@@ -274,17 +274,28 @@ func openPairingIndex(t *testing.T) (*storage.DB, string) {
 func newAttempt(t *testing.T, db *storage.DB, label string, now time.Time) library.PairingAttempt {
 	t.Helper()
 
-	attempt, err := db.PairingAttempts().Open(t.Context(), storage.NewPairingAttempt{
-		DeviceName:     label,
-		UserCodeHash:   "user-code-hash-" + label,
-		DeviceCodeHash: "device-code-hash-" + label,
-		Lifetime:       pairingLifetime,
-		OpenAddr:       pairingOpenAddr,
-	}, storage.OpenLimits{}, now)
+	attempt, err := db.PairingAttempts().Open(t.Context(),
+		labelledAttempt(label, pairingOpenAddr, pairingLifetime), storage.OpenLimits{}, now)
 	if err != nil {
 		t.Fatalf("opening the pairing attempt for %q: %v", label, err)
 	}
 	return attempt
+}
+
+// labelledAttempt returns the NewPairingAttempt every label-driven scenario
+// records: label as the device name, both hashes derived from it — so a failure
+// names the attempt it was about — opened from addr and living for lifetime.
+//
+// A scenario whose fields do not all follow one label, such as the deliberate
+// user-code collision, writes its literal out instead.
+func labelledAttempt(label, addr string, lifetime time.Duration) storage.NewPairingAttempt {
+	return storage.NewPairingAttempt{
+		DeviceName:     label,
+		UserCodeHash:   "user-code-hash-" + label,
+		DeviceCodeHash: "device-code-hash-" + label,
+		Lifetime:       lifetime,
+		OpenAddr:       addr,
+	}
 }
 
 // countRows returns how many rows a table holds, read through a connection of
@@ -536,13 +547,9 @@ func TestDevicePairing(t *testing.T) {
 				"violation on this table is a fault, and only this one is retried", err)
 		}
 
-		if _, err := db.PairingAttempts().Open(ctx, storage.NewPairingAttempt{
-			DeviceName:     "second",
-			UserCodeHash:   "user-code-hash-second",
-			DeviceCodeHash: "device-code-hash-second",
-			Lifetime:       pairingLifetime,
-			OpenAddr:       pairingOpenAddr,
-		}, storage.OpenLimits{}, pairingBase); err != nil {
+		if _, err := db.PairingAttempts().Open(ctx,
+			labelledAttempt("second", pairingOpenAddr, pairingLifetime),
+			storage.OpenLimits{}, pairingBase); err != nil {
 			t.Fatalf("Open() with a fresh user code = %v, want the attempt", err)
 		}
 
@@ -785,13 +792,8 @@ func TestDevicePairing(t *testing.T) {
 		// for a different reason and this scenario would pass without ever
 		// reaching the count it is about — see scenario 14 for that bound.
 		open := func(label string, limits storage.OpenLimits, now time.Time) error {
-			_, err := db.PairingAttempts().Open(ctx, storage.NewPairingAttempt{
-				DeviceName:     label,
-				UserCodeHash:   "user-code-hash-" + label,
-				DeviceCodeHash: "device-code-hash-" + label,
-				Lifetime:       pairingLifetime,
-				OpenAddr:       pairingOpenAddr,
-			}, limits, now)
+			_, err := db.PairingAttempts().Open(ctx,
+				labelledAttempt(label, pairingOpenAddr, pairingLifetime), limits, now)
 			return err
 		}
 		twoGlobal := storage.OpenLimits{Global: 2, PerAddressGroup: -1}
@@ -843,13 +845,8 @@ func TestDevicePairing(t *testing.T) {
 
 		limits := storage.OpenLimits{Global: 8, PerAddressGroup: 2}
 		open := func(label, addr string, now time.Time) error {
-			_, err := db.PairingAttempts().Open(ctx, storage.NewPairingAttempt{
-				DeviceName:     label,
-				UserCodeHash:   "user-code-hash-" + label,
-				DeviceCodeHash: "device-code-hash-" + label,
-				Lifetime:       pairingLifetime,
-				OpenAddr:       addr,
-			}, limits, now)
+			_, err := db.PairingAttempts().Open(ctx,
+				labelledAttempt(label, addr, pairingLifetime), limits, now)
 			return err
 		}
 
@@ -992,13 +989,8 @@ func TestDevicePairing(t *testing.T) {
 
 				limits := storage.OpenLimits{PerAddressGroup: 1}
 				open := func(label, addr string) error {
-					_, err := db.PairingAttempts().Open(ctx, storage.NewPairingAttempt{
-						DeviceName:     label,
-						UserCodeHash:   "user-code-hash-" + label,
-						DeviceCodeHash: "device-code-hash-" + label,
-						Lifetime:       pairingLifetime,
-						OpenAddr:       addr,
-					}, limits, pairingBase)
+					_, err := db.PairingAttempts().Open(ctx,
+						labelledAttempt(label, addr, pairingLifetime), limits, pairingBase)
 					return err
 				}
 
@@ -1594,13 +1586,8 @@ func issueAttempt(
 ) (library.PairingAttempt, library.Device) {
 	t.Helper()
 
-	attempt, device, err := db.PairingAttempts().Issue(t.Context(), storage.NewPairingAttempt{
-		DeviceName:     label,
-		UserCodeHash:   "user-code-hash-" + label,
-		DeviceCodeHash: "device-code-hash-" + label,
-		Lifetime:       pairingLifetime,
-		OpenAddr:       addr,
-	}, now)
+	attempt, device, err := db.PairingAttempts().Issue(t.Context(),
+		labelledAttempt(label, addr, pairingLifetime), now)
 	if err != nil {
 		t.Fatalf("issuing the pairing attempt for %q: %v", label, err)
 	}
@@ -1619,13 +1606,8 @@ func openLimited(
 ) error {
 	t.Helper()
 
-	_, err := db.PairingAttempts().Open(t.Context(), storage.NewPairingAttempt{
-		DeviceName:     label,
-		UserCodeHash:   "user-code-hash-" + label,
-		DeviceCodeHash: "device-code-hash-" + label,
-		Lifetime:       pairingLifetime,
-		OpenAddr:       addr,
-	}, limits, now)
+	_, err := db.PairingAttempts().Open(t.Context(),
+		labelledAttempt(label, addr, pairingLifetime), limits, now)
 	return err
 }
 
@@ -1851,13 +1833,8 @@ func TestAdminIssuedPairing(t *testing.T) {
 			{
 				name: "a later Issue",
 				write: func(t *testing.T, db *storage.DB, now time.Time) error {
-					_, _, err := db.PairingAttempts().Issue(t.Context(), storage.NewPairingAttempt{
-						DeviceName:     "later-issued",
-						UserCodeHash:   "user-code-hash-later-issued",
-						DeviceCodeHash: "device-code-hash-later-issued",
-						Lifetime:       pairingLifetime,
-						OpenAddr:       pairingOpenAddr,
-					}, now)
+					_, _, err := db.PairingAttempts().Issue(t.Context(),
+						labelledAttempt("later-issued", pairingOpenAddr, pairingLifetime), now)
 					return err
 				},
 			},
@@ -2323,13 +2300,8 @@ func TestPairingHorizon(t *testing.T) {
 			// longLifetime is the lifetime the attempt was opened with, six times
 			// pairingLifetime.
 			const longLifetime = 30 * time.Minute
-			opened, err := db.PairingAttempts().Open(ctx, storage.NewPairingAttempt{
-				DeviceName:     "long",
-				UserCodeHash:   "user-code-hash-long",
-				DeviceCodeHash: "device-code-hash-long",
-				Lifetime:       longLifetime,
-				OpenAddr:       pairingOpenAddr,
-			}, storage.OpenLimits{}, pairingBase)
+			opened, err := db.PairingAttempts().Open(ctx,
+				labelledAttempt("long", pairingOpenAddr, longLifetime), storage.OpenLimits{}, pairingBase)
 			if err != nil {
 				t.Fatalf("opening the thirty-minute attempt: %v", err)
 			}
@@ -2397,13 +2369,8 @@ var pairingRecorders = []struct {
 			limits storage.OpenLimits,
 			now time.Time,
 		) (library.PairingAttempt, library.Device, error) {
-			attempt, err := db.PairingAttempts().Open(t.Context(), storage.NewPairingAttempt{
-				DeviceName:     label,
-				UserCodeHash:   "user-code-hash-" + label,
-				DeviceCodeHash: "device-code-hash-" + label,
-				Lifetime:       lifetime,
-				OpenAddr:       pairingOpenAddr,
-			}, limits, now)
+			attempt, err := db.PairingAttempts().Open(t.Context(),
+				labelledAttempt(label, pairingOpenAddr, lifetime), limits, now)
 			return attempt, library.Device{}, err
 		},
 	},
@@ -2417,13 +2384,8 @@ var pairingRecorders = []struct {
 			_ storage.OpenLimits,
 			now time.Time,
 		) (library.PairingAttempt, library.Device, error) {
-			return db.PairingAttempts().Issue(t.Context(), storage.NewPairingAttempt{
-				DeviceName:     label,
-				UserCodeHash:   "user-code-hash-" + label,
-				DeviceCodeHash: "device-code-hash-" + label,
-				Lifetime:       lifetime,
-				OpenAddr:       pairingOpenAddr,
-			}, now)
+			return db.PairingAttempts().Issue(t.Context(),
+				labelledAttempt(label, pairingOpenAddr, lifetime), now)
 		},
 	},
 }

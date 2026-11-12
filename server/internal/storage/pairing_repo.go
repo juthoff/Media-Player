@@ -162,6 +162,43 @@ func checkLifetime(lifetime time.Duration) error {
 	return nil
 }
 
+// validate returns errEmptyOpenAddr if n has no opening address, otherwise
+// whatever checkLifetime says about n.Lifetime. Open and Issue both call it
+// ahead of every query, each wrapping the answer in its own prefix, so a bug
+// path costs neither a write nor a minted device.
+//
+// The address is refused rather than stored as given: the empty string is the
+// default 0005 left on every row from before that migration, specifically so
+// such a row can never be claimed. Storing a fresh empty one would open a new
+// attempt into that same unclaimable state, silently, and Claim's own empty
+// guard exists to make sure that can never happen from its side either — this
+// is the side where it would otherwise originate.
+func (n NewPairingAttempt) validate() error {
+	if n.OpenAddr == "" {
+		return errEmptyOpenAddr
+	}
+	return checkLifetime(n.Lifetime)
+}
+
+// record returns the attempt n describes as Open and Issue store it: a fresh
+// ID, n's device name, no device yet, and both timestamps derived from the one
+// now (#688).
+//
+// Deriving both here is what makes mintedAhead's horizon equal the attempt's
+// lifetime: expires_at <= now + lifetime is created_at <= now only while the
+// two columns share a now. Both are truncated like every other repository's
+// returned timestamps, so the expiry this reports is the one a later read of
+// the same row produces — and, for Open, the one the caller puts in the
+// response body beside a deadline the server enforces to the second.
+func (n NewPairingAttempt) record(now time.Time) library.PairingAttempt {
+	return library.PairingAttempt{
+		ID:         library.NewID(library.PrefixPairing),
+		DeviceName: n.DeviceName,
+		CreatedAt:  now.UTC().Truncate(time.Second),
+		ExpiresAt:  now.Add(n.Lifetime).UTC().Truncate(time.Second),
+	}
+}
+
 // PairingRepo reads and writes pairing attempts, and owns the three writes that
 // span this table and device.
 //
@@ -247,19 +284,10 @@ func (r *PairingRepo) Open(
 	limits OpenLimits,
 	now time.Time,
 ) (library.PairingAttempt, error) {
-	// Refused rather than stored as given: '' is the default 0005 left on every
-	// row from before that migration, specifically so such a row can never be
-	// claimed. Storing a fresh '' here would open a new attempt into that same
-	// unclaimable state, silently, and Claim's own '' guard exists to make sure
-	// that can never happen from its side either — this is the side where it
-	// would otherwise originate. Ahead of purgeExpired too, so this bug path
-	// costs one call's worth of an unpurged expired row rather than a
-	// transaction; the next successful Open purges it same as any other.
-	if opening.OpenAddr == "" {
-		return library.PairingAttempt{}, fmt.Errorf("opening a pairing attempt: %w", errEmptyOpenAddr)
-	}
-	// Ahead of every query for the same reason: a bug path costs nothing.
-	if err := checkLifetime(opening.Lifetime); err != nil {
+	// Ahead of purgeExpired too, so this bug path costs one call's worth of an
+	// unpurged expired row rather than a transaction; the next successful Open
+	// purges it same as any other.
+	if err := opening.validate(); err != nil {
 		return library.PairingAttempt{}, fmt.Errorf("opening a pairing attempt: %w", err)
 	}
 
@@ -293,16 +321,7 @@ func (r *PairingRepo) Open(
 		return library.PairingAttempt{}, fmt.Errorf("opening a pairing attempt: %w", err)
 	}
 
-	attempt := library.PairingAttempt{
-		ID:         library.NewID(library.PrefixPairing),
-		DeviceName: opening.DeviceName,
-		CreatedAt:  now.UTC().Truncate(time.Second),
-		// Truncated like every other repository's returned timestamps, so the
-		// expiry this reports is the one a later read of the same row produces —
-		// and, on this attempt in particular, the one the caller puts in the
-		// response body beside a deadline the server enforces to the second.
-		ExpiresAt: now.Add(opening.Lifetime).UTC().Truncate(time.Second),
-	}
+	attempt := opening.record(now)
 
 	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		// INVARIANT: ahead of the count and the insert. Behind either, a dead
@@ -456,19 +475,11 @@ func (r *PairingRepo) Issue(
 ) (library.PairingAttempt, library.Device, error) {
 	// Ahead of the transaction for the same reason Open checks first: a bug
 	// path should not cost a write, and must not leave a minted device behind.
-	if issuing.OpenAddr == "" {
-		return library.PairingAttempt{}, library.Device{}, fmt.Errorf("issuing a pairing attempt: %w", errEmptyOpenAddr)
-	}
-	if err := checkLifetime(issuing.Lifetime); err != nil {
+	if err := issuing.validate(); err != nil {
 		return library.PairingAttempt{}, library.Device{}, fmt.Errorf("issuing a pairing attempt: %w", err)
 	}
 
-	attempt := library.PairingAttempt{
-		ID:         library.NewID(library.PrefixPairing),
-		DeviceName: issuing.DeviceName,
-		CreatedAt:  now.UTC().Truncate(time.Second),
-		ExpiresAt:  now.Add(issuing.Lifetime).UTC().Truncate(time.Second),
-	}
+	attempt := issuing.record(now)
 	var device library.Device
 
 	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
