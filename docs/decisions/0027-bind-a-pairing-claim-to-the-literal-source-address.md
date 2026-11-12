@@ -101,4 +101,6 @@ The residual is accepted for three reasons:
 - If the deployment ever sits behind a proxy that rewrites the source address
   ([#85](https://github.com/juthoff/Media-Player/issues/85)), every claim arrives from the proxy's
   address. The binding would then pass every claim rather than refuse legitimate ones, which is a
-  separate weakening tracked there.
+  separate weakening tracked there. [0029](0029-attribute-pairing-through-an-explicitly-trusted-proxy.md)
+  settles it: from a configured proxy, the client it forwards for is the address, still taken
+  literally.

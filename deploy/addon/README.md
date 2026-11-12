@@ -40,6 +40,15 @@ has to be added here too or the Supervisor will never offer it. Treat the two as
 commas into `MEDIAPLAYER_HTTP_ALLOWED_HOSTS`; a household reaching the add-on by a router-assigned
 name needs it ([ADR 0017](../../docs/decisions/0017-answer-only-to-host-names-public-dns-cannot-produce.md)).
 
+**Behind Ingress, trust the two Ingress hops.** Every Ingress request reaches the server from the
+Supervisor's proxy. A `trusted_proxies` option is a list of strings, joined with commas into
+`MEDIAPLAYER_HTTP_TRUSTED_PROXIES`. Whenever Ingress is enabled it should default to
+`172.30.32.2,172.30.32.1`: the Supervisor, then Core, whose address the Supervisor appends. It must
+never be the whole `172.30.32.0/23` network, because every other add-on's container has an address
+in it and could then forward for any client it liked. Without the option, the pairing rate limit and the address a pairing claim is bound to see one
+address for the whole household
+([ADR 0029](../../docs/decisions/0029-attribute-pairing-through-an-explicitly-trusted-proxy.md)).
+
 **Each library root is its own mount.** The library is several independent roots, each declaring its
 own type, so each maps to a separate Home Assistant network storage mount and a separate entry in
 the options. The scanner never infers movie-versus-series from a path shape because the root already

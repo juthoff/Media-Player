@@ -3,6 +3,9 @@ package api
 import (
 	"net"
 	"net/http"
+	"net/netip"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -171,7 +174,7 @@ func (s *Server) limitPairing(w http.ResponseWriter, r *http.Request) bool {
 	// INVARIANT: one budget across all three pairing operations, not one each.
 	// A caller working through device codes would otherwise get a fresh
 	// allowance by switching endpoint, which is the whole point of the bound.
-	retryAfter := s.pairingLimit.reserve(clientAddr(r))
+	retryAfter := s.pairingLimit.reserve(s.pairingAddr(r))
 	if retryAfter == 0 {
 		return true
 	}
@@ -199,12 +202,87 @@ func (s *Server) limitPairing(w http.ResponseWriter, r *http.Request) bool {
 // way.
 const tooManyPairings = "too many pairing attempts; wait before trying again"
 
-// clientAddr is the address a pairing request is attributed to: what the
-// pairing limit counts against, and, since issue #83, what a pairing attempt
-// is bound to — startPairing records it and claimPairing must match it. Both
-// uses need the same derivation, so a change made for one has to hold for the
-// other: narrowing it for the limiter's sake would also narrow who may claim
-// an attempt.
+// pairingAddr is the address a pairing request is attributed to: what the
+// pairing limit counts against, what the per-address-group cap on open
+// attempts groups by, and, since issue #83, what a pairing attempt is bound
+// to — startPairing records it and claimPairing must match it. All three need
+// the same derivation, so a change made for one has to hold for the others:
+// narrowing it for the limiter's sake would also narrow who may claim an
+// attempt.
+//
+// With no trusted proxy configured it is clientAddr, the connection's own
+// address. Behind one it is the client the proxy vouches for (ADR 0029, #85);
+// see forwardedClient.
+func (s *Server) pairingAddr(r *http.Request) string {
+	return forwardedClient(clientAddr(r), r.Header.Values("X-Forwarded-For"), s.trustedProxies)
+}
+
+// forwardedClient is the client a request from peer is attributed to, given
+// the X-Forwarded-For header lines it carried and the prefixes trusted to have
+// written them.
+//
+// The header is believed only when peer is inside a trusted prefix; from
+// anywhere else it is something the caller wrote, and peer is the answer. Once
+// believed, it is read as one list across every line, in order, and walked
+// from the right, skipping entries that are themselves trusted proxies: each
+// proxy appends the address it received the request from, so the first
+// untrusted entry from the right is the last address any trusted proxy saw,
+// and everything to its left is whatever the client sent, which it can forge.
+//
+// Every doubtful case falls back to peer rather than to some other entry: no
+// header, every entry trusted, or the deciding entry not parsing as an address
+// (which covers an empty entry and one carrying a port). Falling back puts the
+// request in the proxy's one shared bucket, which costs fairness; taking the
+// next entry left instead would hand the choice to the caller.
+//
+// The chosen entry is returned as the literal, trimmed string, with no
+// unmapping or other folding, on ADR 0027's terms. Trust is decided on the
+// unmapped address, so an IPv4-mapped peer of a trusted IPv4 proxy still
+// counts as that proxy.
+func forwardedClient(peer string, xff []string, trusted []netip.Prefix) string {
+	if !trustedProxy(peer, trusted) {
+		return peer
+	}
+	// Each line is cut from the right in place rather than split: the caller
+	// writes everything left of what the proxy appended, up to the header
+	// limit, and a split would allocate a slice of all of it on every request.
+	for i := len(xff) - 1; i >= 0; i-- {
+		line := xff[i]
+		for {
+			// comma is -1 on the line's last entry, so comma+1 is 0 and the
+			// whole remaining line is that entry; the check below then ends it.
+			comma := strings.LastIndexByte(line, ',')
+			entry := strings.TrimSpace(line[comma+1:])
+			if _, err := netip.ParseAddr(entry); err != nil {
+				return peer
+			}
+			if !trustedProxy(entry, trusted) {
+				return entry
+			}
+			if comma < 0 {
+				break
+			}
+			line = line[:comma]
+		}
+	}
+	return peer
+}
+
+// trustedProxy reports whether addr, a literal address, is inside one of the
+// trusted prefixes. A string that does not parse as an address, such as the
+// RemoteAddr of a Unix socket, is never trusted.
+func trustedProxy(addr string, trusted []netip.Prefix) bool {
+	parsed, err := netip.ParseAddr(addr)
+	if err != nil {
+		return false
+	}
+	parsed = parsed.Unmap()
+	return slices.ContainsFunc(trusted, func(prefix netip.Prefix) bool { return prefix.Contains(parsed) })
+}
+
+// clientAddr is the host half of the connection's RemoteAddr: what a pairing
+// request is attributed to when no trusted proxy stands in front of the
+// server, and the peer forwardedClient decides whether to believe.
 //
 // The literal host, with no folding of address families, IPv6 prefixes or
 // IPv4-mapped forms, is deliberate: a device whose dual-stack connections
@@ -215,10 +293,10 @@ const tooManyPairings = "too many pairing attempts; wait before trying again"
 //
 // The host alone, without the ephemeral port, since a caller gets a new port per
 // connection and counting those would be counting nothing. There is no
-// X-Forwarded-For here on purpose: the server is reached directly on the LAN, so
-// a forwarded-for header is something a caller can write rather than something a
+// X-Forwarded-For here on purpose: from a peer that is not a configured proxy, a
+// forwarded-for header is something a caller can write rather than something a
 // proxy vouches for, and honouring it would hand every address in the limiter to
-// whoever wanted one.
+// whoever wanted one. pairingAddr reads it only from a trusted proxy.
 //
 // A RemoteAddr with no port — which a Unix socket produces — is used as it
 // stands rather than dropped, so a limit still applies where the split fails.

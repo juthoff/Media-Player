@@ -68,7 +68,7 @@ type NewPairingAttempt struct {
 	// taking a duration makes that true by construction rather than by every
 	// caller's discipline.
 	Lifetime time.Duration
-	// OpenAddr is the address the opening request came from, api.clientAddr's
+	// OpenAddr is the address the opening request came from, api's pairingAddr
 	// answer with the port already stripped. Claim requires an exact match
 	// against this before it will hand over a token — see 0005's migration
 	// comment and issue #83 for why — except on an attempt Issue wrote, where
@@ -101,7 +101,7 @@ type ClaimAttempt struct {
 	// TokenHash is the hash of the device token the claim pairs the device
 	// with. The token itself is handed back to the device and never stored.
 	TokenHash string
-	// Addr is the address the claiming request came from, api.clientAddr's
+	// Addr is the address the claiming request came from, api's pairingAddr
 	// answer with the port already stripped. It must equal the attempt's
 	// OpenAddr unless Issue wrote the attempt, and is never empty — Claim
 	// refuses an empty one outright.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -290,6 +291,82 @@ type HTTP struct {
 	// rebound through it. cmd/mediaserver warns at startup about every entry
 	// whose last label is not one routers use privately.
 	AllowedHosts []string
+
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For header the
+	// server believes, each an IP address or a CIDR prefix. Empty, the
+	// default, means none: the server is reached directly on the LAN and a
+	// request is attributed to the connection's own address, whatever header
+	// it carries (ADR 0029).
+	//
+	// It exists for Home Assistant Ingress (#85). Behind Ingress every request
+	// arrives from the Supervisor's proxy, so without this the pairing rate
+	// limit, the per-address-group cap on open pairing attempts and the
+	// binding of a pairing claim to the address that opened it (#83) would all
+	// see one address for the whole household. The add-on lists the two
+	// Ingress hops, the Supervisor (172.30.32.2) and Core (172.30.32.1), here
+	// — never the whole hassio network, 172.30.32.0/23, whose other addresses
+	// are other add-ons' containers that could then forward for anyone.
+	//
+	// Only a connection from inside one of these prefixes has its header read,
+	// and the header is read from the right, skipping entries that are
+	// themselves trusted: the first untrusted entry is the client. A caller
+	// can write anything at the left of the header, but not past the entry its
+	// proxy appended. An entry here that is not a proxy hands that
+	// address the power to name any client it likes, so list only what is.
+	// Nothing outside internal/api's pairing attribution reads it; the
+	// connection caps above count the connection's own address regardless.
+	TrustedProxies []string
+}
+
+// TrustedProxyPrefixes returns TrustedProxies as prefixes, in order: a bare
+// address becomes the single-address prefix of its family (/32 or /128) and a
+// CIDR entry is masked to its network, so 172.30.33.9/23 is 172.30.32.0/23. An
+// IPv4-mapped entry becomes its IPv4 form; see parseTrustedProxy.
+//
+// It assumes Validate has passed and skips an entry that does not parse
+// rather than reporting it; Validate is where a bad entry is refused.
+func (h HTTP) TrustedProxyPrefixes() []netip.Prefix {
+	prefixes := make([]netip.Prefix, 0, len(h.TrustedProxies))
+	for _, entry := range h.TrustedProxies {
+		if prefix, ok := parseTrustedProxy(entry); ok {
+			prefixes = append(prefixes, prefix)
+		}
+	}
+	return prefixes
+}
+
+// parseTrustedProxy reads one http.trustedProxies entry, an IP address or a
+// CIDR prefix, as a masked prefix. An address carrying an IPv6 zone is refused:
+// a zoned address never matches a prefix, so such an entry would trust
+// nothing while looking as though it trusted something.
+//
+// An IPv4-mapped entry is read as the IPv4 address or prefix it maps, since
+// internal/api decides trust on the unmapped address and an IPv6 prefix never
+// contains an IPv4 one: kept as written, ::ffff:172.30.32.2 would trust
+// nothing. A mapped prefix shorter than /96 maps no single IPv4 prefix and is
+// refused.
+func parseTrustedProxy(entry string) (netip.Prefix, bool) {
+	if strings.Contains(entry, "/") {
+		prefix, err := netip.ParsePrefix(entry)
+		if err != nil {
+			return netip.Prefix{}, false
+		}
+		if prefix.Addr().Is4In6() {
+			// The first 96 bits of a mapped address are the fixed ::ffff: head
+			// (RFC 4291 2.5.5.2), so a mapped /n covers the IPv4 /n-96.
+			if prefix.Bits() < 96 {
+				return netip.Prefix{}, false
+			}
+			prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
+		}
+		return prefix.Masked(), true
+	}
+	addr, err := netip.ParseAddr(entry)
+	if err != nil || addr.Zone() != "" {
+		return netip.Prefix{}, false
+	}
+	addr = addr.Unmap()
+	return netip.PrefixFrom(addr, addr.BitLen()), true
 }
 
 // Data is where the server's own state is written.
@@ -677,9 +754,25 @@ func (c Config) Validate() error {
 	}
 
 	problems = append(problems, c.validateAllowedHosts()...)
+	problems = append(problems, c.validateTrustedProxies()...)
 	problems = append(problems, c.validateLibraries()...)
 
 	return errors.Join(problems...)
+}
+
+// validateTrustedProxies checks HTTP.TrustedProxies, one problem per entry
+// that parseTrustedProxy refuses, so that an entry TrustedProxyPrefixes would
+// silently skip is reported at startup instead.
+func (c Config) validateTrustedProxies() []error {
+	var problems []error
+	for i, entry := range c.HTTP.TrustedProxies {
+		if _, ok := parseTrustedProxy(entry); !ok {
+			problems = append(problems, fmt.Errorf(
+				"http.trustedProxies[%d]: %q is not an IP address or a CIDR prefix such as 192.0.2.0/24",
+				i, entry))
+		}
+	}
+	return problems
 }
 
 // maxHostLabel is the longest a single dot-separated label of a DNS name may
@@ -962,6 +1055,12 @@ func (c *Config) normalize() {
 	c.HTTP.AllowedHosts = slices.Clone(c.HTTP.AllowedHosts)
 	for i, host := range c.HTTP.AllowedHosts {
 		c.HTTP.AllowedHosts[i] = strings.TrimSuffix(asciiLower(strings.TrimSpace(host)), ".")
+	}
+	// Cloned for the same reason, and trimmed so a space a person typed after
+	// a comma in the add-on form is not read as part of the address.
+	c.HTTP.TrustedProxies = slices.Clone(c.HTTP.TrustedProxies)
+	for i, entry := range c.HTTP.TrustedProxies {
+		c.HTTP.TrustedProxies[i] = strings.TrimSpace(entry)
 	}
 }
 

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -94,6 +96,9 @@ type Server struct {
 	// the operator configured on top of the ones checkHost answers to without
 	// configuration. Never nil.
 	allowedHosts map[string]struct{}
+	// trustedProxies are the prefixes whose X-Forwarded-For header pairingAddr
+	// reads, a copy of Options.TrustedProxies. Empty when none are.
+	trustedProxies []netip.Prefix
 }
 
 // Options configures New.
@@ -139,6 +144,11 @@ type Options struct {
 	// .internal need no entry; any other name a request carries is answered
 	// 421. Nil or empty means only those. See checkHost.
 	AllowedHosts []string
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For header a
+	// pairing request is attributed through. Nil or empty means none, and the
+	// header is ignored, which is right for a server reached directly on the
+	// LAN. See pairingAddr and ADR 0029.
+	TrustedProxies []netip.Prefix
 }
 
 // Compile-time proof that every operation in the contract has a handler. When
@@ -215,6 +225,8 @@ func New(opts Options) (*Server, error) {
 		subtitleDir:  opts.SubtitleDir,
 		libraries:    libraries,
 		allowedHosts: allowedHosts,
+		// Cloned for the reason libraries is copied above.
+		trustedProxies: slices.Clone(opts.TrustedProxies),
 	}, nil
 }
 

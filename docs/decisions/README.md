@@ -47,6 +47,7 @@ kind: it gathers a decision first recorded in a code comment and the contract.
 | [0026](0026-keep-the-device-token-in-localstorage.md) | Keep the web client's device token in localStorage |
 | [0027](0027-bind-a-pairing-claim-to-the-literal-source-address.md) | Bind a pairing claim to the literal source address, dual-stack included |
 | [0028](0028-convert-eia-608-closed-captions-to-webvtt.md) | Convert eia_608 closed captions to WebVTT |
+| [0029](0029-attribute-pairing-through-an-explicitly-trusted-proxy.md) | Attribute pairing through an explicitly trusted proxy |
 
 ## Writing a new one
 

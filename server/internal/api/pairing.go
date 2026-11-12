@@ -87,7 +87,7 @@ func withinBounds(value string, min, max int) bool {
 // approver as an empty one (#369). Which characters go, which stay and which
 // of the kept ones draw nothing is internal/naming's own subject.
 //
-// The attempt is bound to clientAddr(r) — once approved, ClaimPairing accepts
+// The attempt is bound to pairingAddr(r) — once approved, ClaimPairing accepts
 // it only from that same address, so a device that changes address between
 // the two calls has to start over rather than complete pairing. See issue
 // #83.
@@ -100,7 +100,7 @@ func (s *Server) StartPairing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	session, err := s.auth.Start(r.Context(), auth.StartRequest{DeviceName: deviceName, Addr: clientAddr(r)})
+	session, err := s.auth.Start(r.Context(), auth.StartRequest{DeviceName: deviceName, Addr: s.pairingAddr(r)})
 	switch {
 	case errors.Is(err, auth.ErrTooManyAttempts):
 		// An open-attempt cap rather than the per-address rate limit, and answered
@@ -206,7 +206,7 @@ func (s *Server) IssuePairing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	issued, err := s.auth.Issue(r.Context(), auth.IssueRequest{DeviceName: deviceName, Addr: clientAddr(r)})
+	issued, err := s.auth.Issue(r.Context(), auth.IssueRequest{DeviceName: deviceName, Addr: s.pairingAddr(r)})
 	if err != nil {
 		s.internalError(w, r, err, "issuePairing")
 		return
@@ -252,11 +252,11 @@ func (s *Server) ClaimPairing(w http.ResponseWriter, r *http.Request) {
 
 	// Must be the same derivation Start recorded, or every claim on a
 	// StartPairing attempt 404s (#83) — an issued one is not address-bound.
-	// clientAddr is shared with the pairing rate limit, so a change to it for
+	// pairingAddr is shared with the pairing rate limit, so a change to it for
 	// the limiter's sake breaks pairing too.
 	token, device, err := s.auth.Claim(r.Context(), auth.ClaimRequest{
 		DeviceCode: claim.DeviceCode,
-		Addr:       clientAddr(r),
+		Addr:       s.pairingAddr(r),
 	})
 	switch {
 	case err == nil:

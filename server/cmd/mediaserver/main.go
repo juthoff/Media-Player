@@ -487,17 +487,18 @@ func run(
 	startedAt := time.Now()
 
 	server, err := api.New(api.Options{
-		Logger:       logger,
-		DB:           db,
-		Scanner:      scan,
-		Streamer:     stream,
-		Auth:         credentials,
-		Version:      version,
-		StartedAt:    startedAt,
-		ThumbnailDir: cfg.ThumbnailDir(),
-		SubtitleDir:  cfg.SubtitleDir(),
-		LibraryIDs:   libraryIDs(libraries),
-		AllowedHosts: cfg.HTTP.AllowedHosts,
+		Logger:         logger,
+		DB:             db,
+		Scanner:        scan,
+		Streamer:       stream,
+		Auth:           credentials,
+		Version:        version,
+		StartedAt:      startedAt,
+		ThumbnailDir:   cfg.ThumbnailDir(),
+		SubtitleDir:    cfg.SubtitleDir(),
+		LibraryIDs:     libraryIDs(libraries),
+		AllowedHosts:   cfg.HTTP.AllowedHosts,
+		TrustedProxies: cfg.HTTP.TrustedProxyPrefixes(),
 	})
 	if err != nil {
 		return err

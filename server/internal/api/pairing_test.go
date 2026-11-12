@@ -149,6 +149,23 @@
 //     code, Error.Code, Error.Details, the operation the log names, and the
 //     absence of deviceCode, expiresAt and device from the body
 //
+// Behind a reverse proxy — TestPairingBehindAProxy, issue #85. A request from
+// a peer inside Options.TrustedProxies is attributed to the client its
+// X-Forwarded-For names, and that attribution is what the rate limit counts and
+// what the #83 binding compares:
+//  35. each forwarded client has its own pairing budget, and only behind a
+//     trusted proxy — checks, per configuration: the status of each claim
+//     across one forwarded client's burst and the one past it, and the status
+//     of a claim forwarded for a second client in the same window (404 behind
+//     a trusted proxy; 429 with no proxy trusted or from a peer outside the
+//     trusted prefix)
+//  36. a pairing opened for one forwarded client is claimed by that client
+//     alone — checks: the status code and Error.Code of a claim forwarded for
+//     a second client, the status of a claim from the proxy with no header and
+//     of a direct claim spoofing the first client's address, and the status
+//     code, DeviceToken.Token and Device.Id of the claim forwarded for the
+//     client that opened it
+//
 // Out of scope:
 //   - Which credential each route requires, and what the refusals look like.
 //     auth_test.go's subject.
@@ -162,6 +179,10 @@
 //     authenticator configured to hold one attempt, because sixteen startPairing
 //     calls would spend most of a rate-limit window getting there;
 //     auth/service_test.go owns the cap itself.
+//   - Every edge of the forwarded-for rule — header lines, whitespace, a chain
+//     of proxies, an entry that is not an IP. ratelimit_test.go tables them
+//     against forwardedClient; scenarios 35 and 36 assert only that the
+//     handlers use that rule at both ends.
 package api_test
 
 import (
@@ -170,6 +191,7 @@ import (
 	"database/sql"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -2413,5 +2435,202 @@ func TestIssuePairing(t *testing.T) {
 		// A code handed out for a row that was never written would be one the
 		// device claims until it gives up.
 		assertAbsent(t, rec, "deviceCode", "expiresAt", "device")
+	})
+}
+
+const (
+	// proxyAddr is the RemoteAddr of a reverse proxy inside proxyPrefix: a Home
+	// Assistant ingress proxy on the supervisor network, with an ephemeral port.
+	proxyAddr = "172.30.32.2:50000"
+	// forwardedA and forwardedB are two household devices behind that proxy.
+	forwardedA = "203.0.113.7"
+	forwardedB = "198.51.100.9"
+	// directAddr is a LAN host reaching the server without the proxy, outside
+	// proxyPrefix, so whatever forwarded-for header it writes is its own.
+	directAddr = "192.0.2.66:40000"
+)
+
+// proxyPrefix is the trusted-proxy range the scenarios below configure.
+var proxyPrefix = netip.MustParsePrefix("172.30.32.0/23")
+
+// sendForwarded sends one unauthenticated POST from remoteAddr, carrying one
+// X-Forwarded-For header line per entry of forwardedFor — none when it is
+// empty, which is a request the proxy forwarded without naming anyone.
+func sendForwarded(
+	t *testing.T,
+	handler http.Handler,
+	target, body, remoteAddr string,
+	forwardedFor ...string,
+) *httptest.ResponseRecorder {
+	t.Helper()
+
+	r := newBodyRequest(http.MethodPost, target, body, bodyContentType(body))
+	r.RemoteAddr = remoteAddr
+	for _, line := range forwardedFor {
+		r.Header.Add("X-Forwarded-For", line)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, r)
+	return rec
+}
+
+// TestPairingBehindAProxy checks that the pairing routes attribute a request
+// forwarded by a trusted proxy to the client it names, at the rate limit and at
+// the #83 claim binding alike. See the file header, scenarios 35 and 36.
+func TestPairingBehindAProxy(t *testing.T) {
+	t.Parallel()
+
+	t.Run("each forwarded client has its own pairing budget, and only behind a trusted proxy", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name       string
+			trusted    []netip.Prefix
+			remoteAddr string
+			// wantOther is the status of a claim forwarded for forwardedB once
+			// forwardedA has spent the whole burst: 404 is a budget of its own
+			// (the code is unknown), 429 is forwardedA's budget shared.
+			wantOther int
+		}{
+			{
+				// Without this, every device behind an ingress proxy shares the
+				// proxy's one budget, and one household member pairing twice
+				// throttles everyone else.
+				name:       "behind a trusted proxy a second client is not throttled by the first",
+				trusted:    []netip.Prefix{proxyPrefix},
+				remoteAddr: proxyAddr,
+				wantOther:  http.StatusNotFound,
+			},
+			{
+				// The default: the header is something a caller writes, and a
+				// fresh budget per name written would unbind the limit entirely.
+				name:       "with no proxy trusted the header buys no second budget",
+				trusted:    nil,
+				remoteAddr: proxyAddr,
+				wantOther:  http.StatusTooManyRequests,
+			},
+			{
+				name:       "a peer outside the trusted prefix buys no second budget with the header",
+				trusted:    []netip.Prefix{proxyPrefix},
+				remoteAddr: directAddr,
+				wantOther:  http.StatusTooManyRequests,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the status of each claim across forwardedA's
+				// burst and the one past it, and the status of a claim forwarded
+				// for forwardedB in the same window.
+				t.Parallel()
+
+				now := time.Now()
+				handler := newHandler(t, api.Options{
+					Now:            func() time.Time { return now },
+					TrustedProxies: tc.trusted,
+				})
+
+				// Polls of an unknown code, for the reason scenario 11 gives: they
+				// spend the limiter exactly as a real poll does and open nothing.
+				const unknownCode = "8Qm2vTn6xYc0LpJhR3sWbA7dKfZg1EuN"
+				body := `{"deviceCode":` + quote(unknownCode) + `}`
+				for i := range pairingBurst {
+					rec := sendForwarded(t, handler, "/api/v1/pairing/claim", body, tc.remoteAddr, forwardedA)
+					if rec.Code != http.StatusNotFound {
+						t.Fatalf("claim %d forwarded for %s = %d, want %d (body: %s)",
+							i+1, forwardedA, rec.Code, http.StatusNotFound, rec.Body)
+					}
+				}
+				if rec := sendForwarded(t, handler, "/api/v1/pairing/claim", body, tc.remoteAddr,
+					forwardedA); rec.Code != http.StatusTooManyRequests {
+					t.Fatalf("claim %d forwarded for %s = %d, want %d — one client's burst is still "+
+						"bounded (body: %s)", pairingBurst+1, forwardedA, rec.Code,
+						http.StatusTooManyRequests, rec.Body)
+				}
+
+				other := sendForwarded(t, handler, "/api/v1/pairing/claim", body, tc.remoteAddr, forwardedB)
+				if other.Code != tc.wantOther {
+					t.Errorf("a claim from %s forwarded for %s, after %s spent its burst = %d, want %d "+
+						"(body: %s)", tc.remoteAddr, forwardedB, forwardedA, other.Code, tc.wantOther,
+						other.Body)
+				}
+			})
+		}
+	})
+
+	t.Run("a pairing opened for one forwarded client is claimed by that client alone", func(t *testing.T) {
+		// Attributes checked: the status code and Error.Code of a claim forwarded
+		// for forwardedB, the status of a claim from the proxy with no header and
+		// of a direct claim naming forwardedA, then the status code,
+		// DeviceToken.Token and Device.Id of the claim forwarded for forwardedA.
+		t.Parallel()
+
+		// Scenario 24's replay, moved behind the proxy. Were the binding still
+		// on RemoteAddr, every device behind the proxy would share one address
+		// and a code captured from any of them could be claimed by any other —
+		// the #83 hole reopened for exactly the deployment this issue enables.
+		handler := newHandler(t, api.Options{TrustedProxies: []netip.Prefix{proxyPrefix}})
+
+		started := sendForwarded(t, handler, "/api/v1/pairing",
+			`{"deviceName":"Hallway display"}`, proxyAddr, forwardedA)
+		if started.Code != http.StatusCreated {
+			t.Fatalf("POST /api/v1/pairing forwarded for %s = %d, want %d (body: %s)",
+				forwardedA, started.Code, http.StatusCreated, started.Body)
+		}
+		var session gen.PairingSession
+		decodeJSON(t, started, &session)
+
+		approval := approvePairing(t, handler, session.UserCode)
+		if approval.Code != http.StatusOK {
+			t.Fatalf("POST /api/v1/admin/pairing/approve = %d, want %d (body: %s)",
+				approval.Code, http.StatusOK, approval.Body)
+		}
+		var approved gen.Device
+		decodeJSON(t, approval, &approved)
+
+		claim := `{"deviceCode":` + quote(session.DeviceCode) + `}`
+
+		// Fatal rather than an error: a claim that wrongly succeeded here has
+		// consumed the attempt, and every check after it would fail for that
+		// reason instead of its own.
+		stolen := sendForwarded(t, handler, "/api/v1/pairing/claim", claim, proxyAddr, forwardedB)
+		if stolen.Code != http.StatusNotFound {
+			t.Fatalf("a claim forwarded for %s, against an attempt opened for %s = %d, want %d "+
+				"(body: %s)", forwardedB, forwardedA, stolen.Code, http.StatusNotFound, stolen.Body)
+		}
+		var refusal gen.Error
+		decodeJSON(t, stolen, &refusal)
+		if got, want := refusal.Code, "not_found"; got != want {
+			t.Errorf("Error.Code = %q, want %q", got, want)
+		}
+
+		// The proxy's own address is not a wildcard for the clients behind it.
+		if bare := sendForwarded(t, handler, "/api/v1/pairing/claim", claim,
+			proxyAddr); bare.Code != http.StatusNotFound {
+			t.Fatalf("a claim from the proxy naming no client = %d, want %d (body: %s)",
+				bare.Code, http.StatusNotFound, bare.Body)
+		}
+
+		// A LAN host outside the trusted prefix writing forwardedA's address
+		// into the header is still itself.
+		if spoofed := sendForwarded(t, handler, "/api/v1/pairing/claim", claim,
+			directAddr, forwardedA); spoofed.Code != http.StatusNotFound {
+			t.Fatalf("a direct claim from %s naming %s in X-Forwarded-For = %d, want %d (body: %s)",
+				directAddr, forwardedA, spoofed.Code, http.StatusNotFound, spoofed.Body)
+		}
+
+		claimed := sendForwarded(t, handler, "/api/v1/pairing/claim", claim, proxyAddr, forwardedA)
+		if claimed.Code != http.StatusOK {
+			t.Fatalf("a claim forwarded for %s, which opened the attempt = %d, want %d (body: %s)",
+				forwardedA, claimed.Code, http.StatusOK, claimed.Body)
+		}
+		var issued gen.DeviceToken
+		decodeJSON(t, claimed, &issued)
+		if issued.Token == "" {
+			t.Error("DeviceToken.Token is empty on the claim that succeeded")
+		}
+		if got, want := issued.Device.Id, approved.Id; got != want {
+			t.Errorf("DeviceToken.Device.Id = %q, want %q", got, want)
+		}
 	})
 }

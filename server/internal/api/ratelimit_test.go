@@ -61,6 +61,17 @@
 //  8. concurrent callers cannot exceed the burst between them — checks: the
 //     number of admissions across parallel goroutines, and the bucket count left
 //     behind
+//  9. a forwarded-for client is believed only from a trusted proxy (issue #85)
+//     — checks, per peer, X-Forwarded-For header lines and trusted prefixes:
+//     the string forwardedClient returns. Rows cover no proxy trusted, one
+//     forwarded client, a caller-prepended entry, a chain of trusted proxies
+//     (including both edges of the trusted /23), several header lines read as
+//     one list, no header, every entry trusted, an entry that is not an IP or
+//     carries a port, surrounding whitespace, an IPv4-mapped entry returned
+//     literally (ADR 0027), an IPv4-mapped peer and hop trusted through their
+//     IPv4 prefix, a trailing comma and a leading comma before a trusted hop
+//     (both the peer), IPv6 on both sides, and a peer outside every trusted
+//     prefix
 //
 // Out of scope:
 //   - The status code, Error.Code and Retry-After header a refused caller sees,
@@ -75,6 +86,11 @@
 //     limiter bounds how fast one address may ask, and those bound how many
 //     attempts it may be holding. internal/auth's service_test.go, scenarios 9,
 //     9a and 9b.
+//   - That the handlers attribute a request through forwardedClient, and what
+//     that does to the rate limit and the #83 claim binding. pairing_test.go's
+//     TestPairingBehindAProxy, over HTTP.
+//   - An empty entry between two commas, and a bracketed IPv6 entry. The issue
+//     states no rule for either, so neither is pinned here.
 package api
 
 import (
@@ -82,6 +98,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strconv"
 	"sync"
 	"testing"
@@ -702,4 +719,262 @@ func TestLimiter(t *testing.T) {
 			t.Errorf("the table holds %d addresses, want 1 — every caller used one address", got)
 		}
 	})
+}
+
+// TestForwardedClient checks which address a request is attributed to once a
+// reverse proxy may sit in front of the server (issue #85): scenario 9 in the
+// file header.
+//
+// In-package because forwardedClient is the pure rule clientAddr applies, and
+// its edges — a /23's first and last address, an IPv4-mapped literal, a
+// header split over several lines — are cheaper and clearer as rows here than
+// as a pairing run each over HTTP. pairing_test.go drives the same rule
+// through the handlers.
+func TestForwardedClient(t *testing.T) {
+	t.Parallel()
+
+	// The add-on's own supervisor network, which is where a Home Assistant
+	// ingress proxy reaches the server from, plus a ULA range so IPv6 has a
+	// trusted proxy too.
+	trusted := []netip.Prefix{
+		netip.MustParsePrefix("172.30.32.0/23"),
+		netip.MustParsePrefix("fd00::/8"),
+	}
+	// proxy is a peer inside the trusted /23.
+	const proxy = "172.30.32.1"
+
+	tests := []struct {
+		name string
+		// peer is RemoteAddr's host, as clientAddr has always derived it.
+		peer string
+		// xff are the X-Forwarded-For header lines, as r.Header.Values returns
+		// them.
+		xff     []string
+		trusted []netip.Prefix
+		want    string
+	}{
+		{
+			// Today's behaviour, and the default: with nothing configured the
+			// header is something any LAN caller can write.
+			name:    "with no proxy trusted the header is ignored",
+			peer:    "192.168.1.44",
+			xff:     []string{"203.0.113.7"},
+			trusted: nil,
+			want:    "192.168.1.44",
+		},
+		{
+			name:    "an empty trusted list is the same as none",
+			peer:    proxy,
+			xff:     []string{"203.0.113.7"},
+			trusted: []netip.Prefix{},
+			want:    proxy,
+		},
+		{
+			name:    "a trusted proxy's one forwarded client is the client",
+			peer:    proxy,
+			xff:     []string{"203.0.113.7"},
+			trusted: trusted,
+			want:    "203.0.113.7",
+		},
+		{
+			// The leftmost entry is whatever the caller sent the proxy; only the
+			// entry the proxy appended is vouched for.
+			name:    "an entry the caller prepended is not believed",
+			peer:    proxy,
+			xff:     []string{"198.51.100.1, 198.51.100.9"},
+			trusted: trusted,
+			want:    "198.51.100.9",
+		},
+		{
+			name:    "a chain of trusted proxies is skipped to the client behind it",
+			peer:    proxy,
+			xff:     []string{"192.0.2.50, 172.30.32.1"},
+			trusted: trusted,
+			want:    "192.0.2.50",
+		},
+		{
+			// The last address of the /23: an off-by-one in the containment test
+			// would take the proxy for the client.
+			name:    "the last address of a trusted prefix is still a proxy",
+			peer:    proxy,
+			xff:     []string{"192.0.2.50, 172.30.33.255"},
+			trusted: trusted,
+			want:    "192.0.2.50",
+		},
+		{
+			// The first address past the /23 is somebody else.
+			name:    "the first address past a trusted prefix is a client",
+			peer:    proxy,
+			xff:     []string{"192.0.2.50, 172.30.34.0"},
+			trusted: trusted,
+			want:    "172.30.34.0",
+		},
+		{
+			// net/http keeps repeated header lines apart; a proxy appending a
+			// line of its own rather than extending the last one is still one
+			// list, read in order, so the last line's rightmost entry comes first.
+			name:    "several header lines are one list, the last line's rightmost entry first",
+			peer:    proxy,
+			xff:     []string{"198.51.100.1", "198.51.100.9, 172.30.32.1"},
+			trusted: trusted,
+			want:    "198.51.100.9",
+		},
+		{
+			name:    "the walk carries on into an earlier header line",
+			peer:    proxy,
+			xff:     []string{"198.51.100.1", "172.30.32.1"},
+			trusted: trusted,
+			want:    "198.51.100.1",
+		},
+		{
+			name:    "a trusted peer with no header is the peer",
+			peer:    proxy,
+			xff:     nil,
+			trusted: trusted,
+			want:    proxy,
+		},
+		{
+			name:    "a trusted peer with an empty header is the peer",
+			peer:    proxy,
+			xff:     []string{""},
+			trusted: trusted,
+			want:    proxy,
+		},
+		{
+			// Nothing names a client, so attributing the request to one of the
+			// proxies is as specific as the server can honestly be.
+			name:    "every entry trusted leaves the peer",
+			peer:    proxy,
+			xff:     []string{"172.30.32.5, 172.30.33.1"},
+			trusted: trusted,
+			want:    proxy,
+		},
+		{
+			// The entry that would be chosen is unusable, so the server falls
+			// back rather than reaching further left into what the caller wrote.
+			name:    "a rightmost untrusted entry that is not an IP leaves the peer",
+			peer:    proxy,
+			xff:     []string{"203.0.113.7, garbage"},
+			trusted: trusted,
+			want:    proxy,
+		},
+		{
+			name:    "an entry carrying a port is not an IP and leaves the peer",
+			peer:    proxy,
+			xff:     []string{"203.0.113.7:4711"},
+			trusted: trusted,
+			want:    proxy,
+		},
+		{
+			// The walk stops at the first untrusted entry, so what lies to its
+			// left is never parsed.
+			name:    "garbage left of the chosen entry is never read",
+			peer:    proxy,
+			xff:     []string{"garbage, 203.0.113.7"},
+			trusted: trusted,
+			want:    "203.0.113.7",
+		},
+		{
+			name:    "whitespace around entries is trimmed",
+			peer:    proxy,
+			xff:     []string{"  203.0.113.7  ,   172.30.32.1  "},
+			trusted: trusted,
+			want:    "203.0.113.7",
+		},
+		{
+			// ADR 0027: the literal is the key, with no unmapping, the same as
+			// clientAddr does for RemoteAddr.
+			name:    "an IPv4-mapped entry is returned as written",
+			peer:    proxy,
+			xff:     []string{"::ffff:203.0.113.7"},
+			trusted: trusted,
+			want:    "::ffff:203.0.113.7",
+		},
+		{
+			// A dual-stack listener can report an IPv4 proxy in its mapped
+			// form; trust is decided on the unmapped address, so the proxy is
+			// still the proxy. A /32 rather than the /23 so the row fails if
+			// the mapped peer were matched any other way.
+			name:    "an IPv4-mapped peer of a trusted IPv4 proxy is trusted",
+			peer:    "::ffff:172.30.32.2",
+			xff:     []string{"203.0.113.7"},
+			trusted: []netip.Prefix{netip.MustParsePrefix("172.30.32.2/32")},
+			want:    "203.0.113.7",
+		},
+		{
+			name:    "an IPv4-mapped hop of a trusted IPv4 proxy is skipped",
+			peer:    "172.30.32.2",
+			xff:     []string{"203.0.113.7, ::ffff:172.30.32.1"},
+			trusted: []netip.Prefix{netip.MustParsePrefix("172.30.32.1/32"), netip.MustParsePrefix("172.30.32.2/32")},
+			want:    "203.0.113.7",
+		},
+		{
+			// The empty entry after the comma is the deciding one, and it is
+			// not an address; the client to its left is not reached for.
+			name:    "a trailing comma leaves the peer",
+			peer:    proxy,
+			xff:     []string{"203.0.113.7,"},
+			trusted: trusted,
+			want:    proxy,
+		},
+		{
+			// The trusted hop is skipped and the empty entry left of it decides.
+			name:    "a leading comma before a trusted hop leaves the peer",
+			peer:    proxy,
+			xff:     []string{",172.30.32.1"},
+			trusted: trusted,
+			want:    proxy,
+		},
+		{
+			name:    "an IPv6 proxy forwards an IPv6 client",
+			peer:    "fd00::1",
+			xff:     []string{"2001:db8::7, fd00::2"},
+			trusted: trusted,
+			want:    "2001:db8::7",
+		},
+		{
+			// The spoof the feature must not open: a LAN caller connecting
+			// directly and naming somebody else.
+			name:    "a peer outside every trusted prefix is the peer, header or not",
+			peer:    "192.168.1.66",
+			xff:     []string{"203.0.113.7"},
+			trusted: trusted,
+			want:    "192.168.1.66",
+		},
+		{
+			name:    "a peer just past a trusted prefix is not a proxy",
+			peer:    "172.30.34.1",
+			xff:     []string{"203.0.113.7"},
+			trusted: trusted,
+			want:    "172.30.34.1",
+		},
+		{
+			name:    "an untrusted IPv6 peer is the peer",
+			peer:    "2001:db8::66",
+			xff:     []string{"203.0.113.7"},
+			trusted: trusted,
+			want:    "2001:db8::66",
+		},
+		{
+			// A Unix socket's RemoteAddr, which clientAddr passes through as it
+			// stands, is no address and so no trusted proxy.
+			name:    "a peer that is not an address is never a proxy",
+			peer:    "@",
+			xff:     []string{"203.0.113.7"},
+			trusted: trusted,
+			want:    "@",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the string forwardedClient returns.
+			t.Parallel()
+
+			if got := forwardedClient(tc.peer, tc.xff, tc.trusted); got != tc.want {
+				t.Errorf("forwardedClient(%q, %q, %v) = %q, want %q",
+					tc.peer, tc.xff, tc.trusted, got, tc.want)
+			}
+		})
+	}
 }

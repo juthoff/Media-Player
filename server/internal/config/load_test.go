@@ -154,6 +154,13 @@
 //     variable with stray whitespace and an empty entry, left to the file by a
 //     blank variable; that a malformed entry is refused by its index, that the
 //     snake_case key is unknown, and that there is no flag
+//  42. the trusted proxies resolve from the file and the environment, on the
+//     allowed hosts' terms (#85) — checks: HTTP.TrustedProxies trimmed from the
+//     file; replaced by a comma-separated MEDIAPLAYER_HTTP_TRUSTED_PROXIES
+//     with stray whitespace and an empty entry; left to the file by an empty, a
+//     whitespace-only and a commas-only variable; that a malformed entry from
+//     the variable or the file is refused naming http.trustedProxies[i]; and
+//     that there is no flag
 //
 // Out of scope:
 //   - The individual validation rules; config_test.go tables them against
@@ -2288,6 +2295,115 @@ libraries:
 			var usage bytes.Buffer
 			if cfg, err := config.Load([]string{"--http-allowed-hosts", "nas.lan"}, noEnv, &usage); err == nil {
 				t.Fatalf("Load(--http-allowed-hosts) = %+v, nil; want the undefined flag rejected", cfg)
+			}
+		})
+	})
+
+	t.Run("the trusted proxies resolve from the file and the environment", func(t *testing.T) {
+		t.Parallel()
+
+		// trustedProxiesYAML lists two proxies under http.trustedProxies, the
+		// first quoted so the whitespace around it survives YAML and reaches
+		// normalize.
+		const trustedProxiesYAML = "http:\n  trustedProxies:\n    - ' 172.30.32.0/23 '\n    - fd00::1\n"
+
+		t.Run("the file's list is read and trimmed", func(t *testing.T) {
+			// Attributes checked: HTTP.TrustedProxies, trimmed, in the order the
+			// file listed them.
+			t.Parallel()
+
+			cfg, err := config.Load([]string{"--config", writeConfigFile(t, trustedProxiesYAML)}, noEnv, io.Discard)
+			if err != nil {
+				t.Fatalf("Load() = %v", err)
+			}
+			if got, want := strings.Join(cfg.HTTP.TrustedProxies, ","), "172.30.32.0/23,fd00::1"; got != want {
+				t.Errorf("HTTP.TrustedProxies = %q, want [%s]", cfg.HTTP.TrustedProxies, want)
+			}
+		})
+
+		t.Run("the environment's list replaces the file's", func(t *testing.T) {
+			// Attributes checked: HTTP.TrustedProxies after a variable listing two
+			// entries with stray whitespace and an empty entry.
+			t.Parallel()
+
+			cfg, err := config.Load([]string{"--config", writeConfigFile(t, trustedProxiesYAML)},
+				envOf(map[string]string{config.EnvHTTPTrustedProxies: " 10.0.0.1 , 192.168.0.0/16,"}), io.Discard)
+			if err != nil {
+				t.Fatalf("Load() = %v", err)
+			}
+			if got, want := strings.Join(cfg.HTTP.TrustedProxies, ","), "10.0.0.1,192.168.0.0/16"; got != want {
+				t.Errorf("HTTP.TrustedProxies = %q, want [%s] — the add-on form hands over one "+
+					"comma-separated line, and a list from it replaces the file's rather than adding to it",
+					cfg.HTTP.TrustedProxies, want)
+			}
+		})
+
+		t.Run("a variable that lists nothing falls through to the file", func(t *testing.T) {
+			// Attributes checked: HTTP.TrustedProxies for an empty, a
+			// whitespace-only and a commas-only variable over a file listing two.
+			t.Parallel()
+
+			path := writeConfigFile(t, trustedProxiesYAML)
+			for _, blank := range []string{"", "   ", " , ,"} {
+				cfg, err := config.Load([]string{"--config", path},
+					envOf(map[string]string{config.EnvHTTPTrustedProxies: blank}), io.Discard)
+				if err != nil {
+					t.Fatalf("Load() with %s=%q = %v; an empty form field must not stop the server booting",
+						config.EnvHTTPTrustedProxies, blank, err)
+				}
+				if got, want := strings.Join(cfg.HTTP.TrustedProxies, ","), "172.30.32.0/23,fd00::1"; got != want {
+					t.Errorf("HTTP.TrustedProxies with %s=%q = %q, want [%s]",
+						config.EnvHTTPTrustedProxies, blank, cfg.HTTP.TrustedProxies, want)
+				}
+			}
+		})
+
+		t.Run("a malformed entry is refused by its index, from either source", func(t *testing.T) {
+			t.Parallel()
+
+			tests := []struct {
+				name string
+				args []string
+				env  map[string]string
+				want string
+			}{
+				{
+					name: "from the variable",
+					env:  map[string]string{config.EnvHTTPTrustedProxies: "10.0.0.1,10.0.0.0/33"},
+					want: "http.trustedProxies[1]: ",
+				},
+				{
+					name: "from the file",
+					args: []string{"--config", writeConfigFile(t, "http:\n  trustedProxies:\n    - not-an-ip\n")},
+					want: "http.trustedProxies[0]: ",
+				},
+			}
+			for _, tc := range tests {
+				t.Run(tc.name, func(t *testing.T) {
+					// Attributes checked: that Load returns an error containing the
+					// entry's http.trustedProxies[i] path, and no configuration.
+					t.Parallel()
+
+					cfg, err := config.Load(tc.args, envOf(tc.env), io.Discard)
+					if err == nil || !strings.Contains(err.Error(), tc.want) {
+						t.Fatalf("Load() = %v, want an error naming %q", err, tc.want)
+					}
+					if got := cfg.HTTP.TrustedProxies; got != nil {
+						t.Errorf("Load() returned HTTP.TrustedProxies = %q alongside its error, want "+
+							"no configuration", got)
+					}
+				})
+			}
+		})
+
+		t.Run("there is no flag", func(t *testing.T) {
+			// Attributes checked: that Load rejects --http-trusted-proxies as
+			// undefined, the same decision the allowed hosts got.
+			t.Parallel()
+
+			var usage bytes.Buffer
+			if cfg, err := config.Load([]string{"--http-trusted-proxies", "10.0.0.1"}, noEnv, &usage); err == nil {
+				t.Fatalf("Load(--http-trusted-proxies) = %+v, nil; want the undefined flag rejected", cfg)
 			}
 		})
 	})

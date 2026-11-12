@@ -43,6 +43,14 @@ const (
 	// Entries are trimmed and empty ones dropped; a value that leaves nothing
 	// falls through to the file, on EnvRuntimeMemoryLimitMiB's terms. No flag.
 	EnvHTTPAllowedHosts = "MEDIAPLAYER_HTTP_ALLOWED_HOSTS"
+	// EnvHTTPTrustedProxies overrides http.trustedProxies with a
+	// comma-separated list, on EnvHTTPAllowedHosts' exact terms: it replaces
+	// the file's list, entries are trimmed and empty ones dropped, a value
+	// that leaves nothing falls through to the file, and there is no flag. It
+	// is a variable for the same reason that one is: the proxy in front of
+	// the server is a fact about the deployment, so it belongs on the add-on's
+	// options form. Neither an address nor a CIDR prefix can contain a comma.
+	EnvHTTPTrustedProxies = "MEDIAPLAYER_HTTP_TRUSTED_PROXIES"
 	// EnvDataDir overrides data.dir.
 	EnvDataDir = "MEDIAPLAYER_DATA_DIR"
 	// EnvLogLevel overrides log.level.
@@ -132,6 +140,8 @@ type file struct {
 		MaxConnectionsPerAddressGroup *int `yaml:"maxConnectionsPerAddressGroup"`
 		// AllowedHosts replaces HTTP.AllowedHosts.
 		AllowedHosts *[]string `yaml:"allowedHosts"`
+		// TrustedProxies replaces HTTP.TrustedProxies.
+		TrustedProxies *[]string `yaml:"trustedProxies"`
 	} `yaml:"http"`
 	// Data is the data: block, nil when the document has none.
 	Data *struct {
@@ -386,6 +396,9 @@ func applyFile(cfg *Config, path string) error {
 	if doc.HTTP != nil && doc.HTTP.AllowedHosts != nil {
 		cfg.HTTP.AllowedHosts = *doc.HTTP.AllowedHosts
 	}
+	if doc.HTTP != nil && doc.HTTP.TrustedProxies != nil {
+		cfg.HTTP.TrustedProxies = *doc.HTTP.TrustedProxies
+	}
 	if doc.Data != nil && doc.Data.Dir != nil {
 		cfg.Data.Dir = *doc.Data.Dir
 	}
@@ -501,8 +514,8 @@ func splitListEnv(v string) []string {
 // EnvRuntimeMemoryLimitMiB, the three connection caps and the two streaming
 // durations — go further, treating one that is exported but blank the same as
 // one that was never exported at all; see EnvRuntimeMemoryLimitMiB's doc
-// comment for why, which the other five follow. EnvHTTPAllowedHosts does the
-// same for a list that splits into no entries.
+// comment for why, which the other five follow. EnvHTTPAllowedHosts and
+// EnvHTTPTrustedProxies do the same for a list that splits into no entries.
 func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
 	if v, ok := lookupEnv(EnvHTTPAddr); ok {
 		cfg.HTTP.Addr = v
@@ -530,6 +543,11 @@ func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
 	if v, ok := lookupEnv(EnvHTTPAllowedHosts); ok {
 		if hosts := splitListEnv(v); len(hosts) > 0 {
 			cfg.HTTP.AllowedHosts = hosts
+		}
+	}
+	if v, ok := lookupEnv(EnvHTTPTrustedProxies); ok {
+		if proxies := splitListEnv(v); len(proxies) > 0 {
+			cfg.HTTP.TrustedProxies = proxies
 		}
 	}
 	if v, ok := lookupEnv(EnvDataDir); ok {

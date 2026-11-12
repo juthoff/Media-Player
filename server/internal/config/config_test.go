@@ -46,11 +46,28 @@
 //     checks: the returned path for the default data directory and for a
 //     configured one, and that it collides with none of the other three
 //     paths, the thumbnail cache above all (#607)
+//  11. the defaults trust no proxy (#85) — checks: HTTP.TrustedProxies and
+//     HTTP.TrustedProxyPrefixes() on Defaults()
+//  12. TrustedProxyPrefixes turns each entry into the prefix it names (#85) —
+//     checks, per list: the String() of every returned netip.Prefix, in order,
+//     for a bare IPv4 and IPv6 address (a single-address prefix), a network
+//     written with host bits set (masked), a canonical network, an IPv4-mapped
+//     address and network (unmapped to IPv4, the network 96 bits shorter,
+//     from /128 down to /96), nil and an empty list
+//
+// Scenario 7 carries the trusted-proxy rows (#85): the four accepted shapes
+// and the IPv4-mapped ones down to /96, and per bad entry — not an address, a
+// prefix too long for its family, an empty entry, an address with a port, a
+// mapped prefix shorter than /96, a zoned address — the problem count and
+// "http.trustedProxies[i]: " naming its index, plus several bad entries joined
+// with an unrelated problem.
 //
 // Out of scope:
 //   - normalize, which is unexported and observable only through Load; its one
 //     externally visible consequence — that /media/x and /media/x/ are the same
 //     root — is asserted in load_test.go.
+//   - What TrustedProxyPrefixes returns for an entry Validate refuses. Load
+//     never hands such a configuration back, so no caller can reach it.
 //   - Whether a configured library path exists on disk. Validate deliberately
 //     does not look: the mount can be down at startup and the server still has
 //     to come up. cmd/mediaserver warns about it instead, which main_test.go
@@ -751,6 +768,92 @@ func TestConfig(t *testing.T) {
 				want:         []string{"http.allowedHosts[0]", "not a valid host name"},
 			},
 			{
+				// Issue #85: each of the four shapes an operator may write — a
+				// proxy's own address or its network, in either family — is a
+				// trusted proxy, not a problem.
+				name: "trusted proxies as IPv4 and IPv6 addresses and networks are accepted",
+				mutate: func(c *config.Config) {
+					c.HTTP.TrustedProxies = []string{"172.30.32.1", "172.30.32.0/23", "fd00::1", "fd00::/8"}
+				},
+				wantProblems: 0,
+			},
+			{
+				// A typo here is a proxy never trusted, which silently leaves every
+				// household device behind it sharing one pairing budget.
+				name:         "a trusted proxy that is not an address",
+				mutate:       func(c *config.Config) { c.HTTP.TrustedProxies = []string{"172.30.32.0/23", "not-an-ip"} },
+				wantProblems: 1,
+				want:         []string{"http.trustedProxies[1]: "},
+				unwanted:     []string{"http.trustedProxies[0]"},
+			},
+			{
+				name:         "a trusted network with a prefix longer than its family has bits",
+				mutate:       func(c *config.Config) { c.HTTP.TrustedProxies = []string{"10.0.0.0/33"} },
+				wantProblems: 1,
+				want:         []string{"http.trustedProxies[0]: "},
+			},
+			{
+				name:         "a trusted IPv6 network with a prefix past 128 bits",
+				mutate:       func(c *config.Config) { c.HTTP.TrustedProxies = []string{"fd00::/129"} },
+				wantProblems: 1,
+				want:         []string{"http.trustedProxies[0]: "},
+			},
+			{
+				name:         "an empty trusted proxy",
+				mutate:       func(c *config.Config) { c.HTTP.TrustedProxies = []string{"10.0.0.1", ""} },
+				wantProblems: 1,
+				want:         []string{"http.trustedProxies[1]: "},
+				unwanted:     []string{"http.trustedProxies[0]"},
+			},
+			{
+				// A port names a connection, not a peer; the server compares the
+				// peer's address alone.
+				name:         "a trusted proxy written with a port",
+				mutate:       func(c *config.Config) { c.HTTP.TrustedProxies = []string{"172.30.32.1:8080"} },
+				wantProblems: 1,
+				want:         []string{"http.trustedProxies[0]: "},
+			},
+			{
+				// An IPv4-mapped entry is read as the IPv4 address or network it
+				// maps, so it is a proxy rather than a problem; /96 is the shortest
+				// mapped prefix that still maps an IPv4 one.
+				name: "IPv4-mapped trusted proxies down to a /96 are accepted",
+				mutate: func(c *config.Config) {
+					c.HTTP.TrustedProxies = []string{"::ffff:172.30.32.2", "::ffff:172.30.32.0/119", "::ffff:0.0.0.0/96"}
+				},
+				wantProblems: 0,
+			},
+			{
+				// One bit short of /96 reaches into the ::ffff marker itself and
+				// maps no single IPv4 network.
+				name:         "an IPv4-mapped trusted network shorter than /96",
+				mutate:       func(c *config.Config) { c.HTTP.TrustedProxies = []string{"10.0.0.1", "::ffff:0.0.0.0/95"} },
+				wantProblems: 1,
+				want:         []string{"http.trustedProxies[1]: "},
+				unwanted:     []string{"http.trustedProxies[0]"},
+			},
+			{
+				// A zoned address never matches a prefix, so the entry would trust
+				// nothing while looking as though it trusted fe80::1.
+				name:         "a trusted proxy carrying an IPv6 zone",
+				mutate:       func(c *config.Config) { c.HTTP.TrustedProxies = []string{"fe80::1%eth0"} },
+				wantProblems: 1,
+				want:         []string{"http.trustedProxies[0]: "},
+			},
+			{
+				// One problem per bad entry, joined with whatever else is wrong, so
+				// an add-on form with three typos is one round trip rather than
+				// three.
+				name: "every bad trusted proxy is reported, alongside other problems",
+				mutate: func(c *config.Config) {
+					c.HTTP.Addr = ""
+					c.HTTP.TrustedProxies = []string{"garbage", "10.0.0.1", "10.0.0.0/40"}
+				},
+				wantProblems: 3,
+				want:         []string{"http.addr", "http.trustedProxies[0]: ", "http.trustedProxies[2]: "},
+				unwanted:     []string{"http.trustedProxies[1]"},
+			},
+			{
 				name: "a negative memory limit, which debug.SetMemoryLimit would silently leave " +
 					"unchanged rather than reject",
 				mutate:       func(c *config.Config) { c.Runtime.MemoryLimitMiB = -1 },
@@ -1189,6 +1292,147 @@ func TestConfig(t *testing.T) {
 			t.Errorf("streaming.MaxLifetime = %s, want %s — this server runs on plain HTTP per "+
 				"ADR 0006, so the cap is the window an observed URL keeps working, and the "+
 				"contract states it as an hour", got, want)
+		}
+	})
+}
+
+// prefixStrings renders each prefix with its String method, so a list of
+// netip.Prefix compares as one readable string.
+func prefixStrings[P fmt.Stringer](prefixes []P) string {
+	rendered := make([]string, len(prefixes))
+	for i, p := range prefixes {
+		rendered[i] = p.String()
+	}
+	return strings.Join(rendered, ",")
+}
+
+// TestTrustedProxies checks the trusted-proxy setting's default and the
+// prefixes it resolves to (issue #85). See the file header, scenarios 11 and
+// 12; Validate's rows for it are in scenario 7.
+func TestTrustedProxies(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the defaults trust no proxy", func(t *testing.T) {
+		// Attributes checked: HTTP.TrustedProxies and the length of
+		// HTTP.TrustedProxyPrefixes() on Defaults().
+		t.Parallel()
+
+		// A default proxy would be an address whose X-Forwarded-For the server
+		// believes on a LAN where nobody configured one — any caller there could
+		// then pick the address it is rate limited and bound as.
+		cfg := config.Defaults()
+		if got := cfg.HTTP.TrustedProxies; len(got) != 0 {
+			t.Errorf("HTTP.TrustedProxies = %v, want none", got)
+		}
+		if got := cfg.HTTP.TrustedProxyPrefixes(); len(got) != 0 {
+			t.Errorf("HTTP.TrustedProxyPrefixes() = %v, want none", got)
+		}
+	})
+
+	t.Run("TrustedProxyPrefixes turns each entry into the prefix it names", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name    string
+			entries []string
+			// want is the String() of every returned prefix, comma-joined.
+			want string
+		}{
+			{
+				// A proxy's own address is a prefix holding that address alone,
+				// so a neighbour on the same network is not trusted with it.
+				name:    "a bare IPv4 address is a /32",
+				entries: []string{"172.30.32.1"},
+				want:    "172.30.32.1/32",
+			},
+			{
+				name:    "a bare IPv6 address is a /128",
+				entries: []string{"fd00::1"},
+				want:    "fd00::1/128",
+			},
+			{
+				name:    "a canonical IPv4 network is kept as written",
+				entries: []string{"172.30.32.0/23"},
+				want:    "172.30.32.0/23",
+			},
+			{
+				// Written the way an operator copies it off a router's status
+				// page: the router's own address with its mask. Masked, so a
+				// comparison against the network's addresses is what it says.
+				name:    "an IPv4 network written with host bits set is masked",
+				entries: []string{"172.30.33.9/23"},
+				want:    "172.30.32.0/23",
+			},
+			{
+				name:    "an IPv6 network written with host bits set is masked",
+				entries: []string{"2001:db8:1::5/48"},
+				want:    "2001:db8:1::/48",
+			},
+			{
+				name:    "several entries keep their order",
+				entries: []string{"fd00::/8", "10.0.0.7", "172.30.32.0/23"},
+				want:    "fd00::/8,10.0.0.7/32,172.30.32.0/23",
+			},
+			{
+				// internal/api decides trust on the unmapped peer, and an IPv6
+				// prefix never contains an IPv4 address: kept as written, this
+				// entry would trust nothing.
+				name:    "a bare IPv4-mapped address is its IPv4 /32",
+				entries: []string{"::ffff:172.30.32.2"},
+				want:    "172.30.32.2/32",
+			},
+			{
+				// 119 - 96 = 23: the mapped bits past the ::ffff marker.
+				name:    "an IPv4-mapped network is its IPv4 network, 96 bits shorter",
+				entries: []string{"::ffff:172.30.32.0/119"},
+				want:    "172.30.32.0/23",
+			},
+			{
+				name:    "an IPv4-mapped network with host bits set is masked after unmapping",
+				entries: []string{"::ffff:172.30.33.9/119"},
+				want:    "172.30.32.0/23",
+			},
+			{
+				name:    "a mapped /128 is an IPv4 /32",
+				entries: []string{"::ffff:172.30.32.2/128"},
+				want:    "172.30.32.2/32",
+			},
+			{
+				// The shortest mapped prefix accepted: the ::ffff marker alone,
+				// which is every IPv4 address.
+				name:    "a mapped /96 is the whole IPv4 space",
+				entries: []string{"::ffff:0.0.0.0/96"},
+				want:    "0.0.0.0/0",
+			},
+			{
+				name:    "nil is no prefix",
+				entries: nil,
+				want:    "",
+			},
+			{
+				name:    "an empty list is no prefix",
+				entries: []string{},
+				want:    "",
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the number of prefixes TrustedProxyPrefixes
+				// returns, and the String() of each, in order.
+				t.Parallel()
+
+				h := config.HTTP{TrustedProxies: tc.entries}
+				got := h.TrustedProxyPrefixes()
+				if wantLen := len(tc.entries); len(got) != wantLen {
+					t.Errorf("TrustedProxyPrefixes() for %q returned %d prefixes, want %d",
+						tc.entries, len(got), wantLen)
+				}
+				if rendered := prefixStrings(got); rendered != tc.want {
+					t.Errorf("TrustedProxyPrefixes() for %q = [%s], want [%s]",
+						tc.entries, rendered, tc.want)
+				}
+			})
 		}
 	})
 }

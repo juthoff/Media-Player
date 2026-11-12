@@ -258,7 +258,7 @@ type StartRequest struct {
 	// DeviceName is what the device calls itself, as the device list will show
 	// it once the attempt is claimed.
 	DeviceName string
-	// Addr is the address the request came from, api.clientAddr's answer — the
+	// Addr is the address the request came from, api's pairingAddr answer — the
 	// derivation Claim will compare against and the cap will group by; see
 	// Start.
 	Addr string
@@ -356,7 +356,7 @@ type IssueRequest struct {
 	// DeviceName is the name the new device will be listed under, as the
 	// operator gave it.
 	DeviceName string
-	// Addr is the address the operator's request came from, api.clientAddr's
+	// Addr is the address the operator's request came from, api's pairingAddr
 	// answer. It is recorded and binds nothing: the operator is never the
 	// device that claims the code (#362). See storage.PairingRepo.Issue.
 	Addr string
@@ -436,7 +436,7 @@ type ClaimRequest struct {
 	// DeviceCode is the code the device kept from Start or Issue, as presented.
 	// It is hashed before it is looked up and never logged.
 	DeviceCode string
-	// Addr is the address the claiming request came from, api.clientAddr's
+	// Addr is the address the claiming request came from, api's pairingAddr
 	// answer — the same derivation Start recorded, or a bound attempt is
 	// refused.
 	Addr string
