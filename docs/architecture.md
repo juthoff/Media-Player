@@ -51,7 +51,7 @@ renews the URL once it expires. Pairing and the library pages are not built yet.
 | `server/internal/streaming/` | HTTP range serving and HMAC-signed stream URLs. |
 | `server/internal/webui/` | `go:embed` of the built web assets. |
 | `server/migrations/` | Schema migrations. |
-| `server/*_test.go` | Repo-level checks — the contract and the codegen script. They sit at the module root rather than in a package because their subject is a repository artefact, and this is the only Go module `make test` runs. |
+| `server/*_test.go` | Repo-level checks: the contract, the codegen script, the Makefile and the CI workflow. They sit at the module root rather than in a package because their subject is a repository artefact, and this is the only Go module `make test` runs. |
 | `packages/api-client/` | Generated TypeScript client. An npm workspace. |
 | `web/` | The React + Vite PWA. Reaches the server only through `packages/api-client`. |
 | `ios/` | Placeholder for a future SwiftUI client — see [0004](decisions/0004-react-pwa-instead-of-native-ios.md). |
@@ -59,6 +59,7 @@ renews the URL once it expires. Pairing and the library pages are not built yet.
 | `deploy/docker-compose.yml` | Local development only — not how the add-on runs. Not written yet. |
 | `tools/` | Codegen entrypoint (`generate.sh`) and its `oapi-codegen.yaml` config. |
 | `docs/decisions/` | Architecture decision records. |
+| `.github/workflows/` | CI: runs `make test` on every push and pull request. |
 
 Each of these directories carries the detail this table leaves out — how it
 works and why it is arranged that way. For most that is a `README.md`. The Go
@@ -165,6 +166,10 @@ Two constraints hold across the whole pipeline:
 
 `make build-linux-arm64` cross-compiles the deployment target directly, with no
 Docker and no emulation, so the arm64 constraint is verifiable anywhere.
+
+CI runs `make test`, the same gate a contributor runs, on every push and pull
+request ([`.github/workflows/`](../.github/workflows/README.md)). It installs
+`ffmpeg` and the npm workspaces first, so no part of the gate skips there.
 
 ## Request paths
 

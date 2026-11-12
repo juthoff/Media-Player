@@ -77,6 +77,16 @@ func TestRefuseLinkedThumbnail(t *testing.T) {
 			name: "replaced by a different file",
 			after: func(t *testing.T, dir string) {
 				path := filepath.Join(dir, name)
+				// Hold the original open across the unlink, as openCachedFile's
+				// descriptor does. Without it the inode is freed, and ext4 and
+				// tmpfs hand its number straight to the replacement, so
+				// os.SameFile would see one file where there are two. APFS does
+				// not reuse the number, which is why this passed on macOS only.
+				held, err := os.Open(path)
+				if err != nil {
+					t.Fatalf("holding the frame open: %v", err)
+				}
+				t.Cleanup(func() { held.Close() })
 				if err := os.Remove(path); err != nil {
 					t.Fatalf("unlinking the frame: %v", err)
 				}

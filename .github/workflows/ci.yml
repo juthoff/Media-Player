@@ -1,0 +1,58 @@
+# Runs the commit gate, `make test`, on every push and every pull request.
+#
+# The workflow only prepares a runner on which every part of the gate actually
+# runs, then hands over to the Makefile. What the gate checks is defined there,
+# once; see .github/workflows/README.md for why nothing is restated here.
+# server/ci_workflow_test.go pins the properties below.
+name: CI
+
+# No branch filters: a push to any branch, and any pull request, is checked.
+on:
+  push:
+  pull_request:
+
+# The gate only reads the tree, so the token gets nothing else.
+permissions:
+  contents: read
+
+# A newer push to a pull request makes the older run's result irrelevant, so it
+# is cancelled. Pushes to a branch are not: every commit there keeps its own
+# verdict instead of ending up "cancelled".
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    # A GitHub-hosted runner, never a container: the job runs as the non-root
+    # `runner` user, so the tests that skip themselves under root still run.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # go.mod is the one place the Go version is pinned.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      # package.json declares node >=22 in engines.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      # Without ffprobe and ffmpeg on PATH the media integration tests skip
+      # instead of running.
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      # Without node_modules, typecheck-web and lint-web skip instead of running.
+      - name: Install npm workspaces
+        run: npm ci
+
+      - name: make test
+        run: make test

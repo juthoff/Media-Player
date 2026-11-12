@@ -71,7 +71,10 @@ the reason [`../ios/README.md`](../ios/README.md) is useful despite documenting 
   `test/`) and `.claude/bin/` are documented together in
   [`../.claude/README.md`](../.claude/README.md), because they are one configuration read as one
   thing; splitting them up would fragment it. Likewise `packages/api-client/src/`, which its
-  own package README already covers. The rule is one README per *unit*, not per
+  own package README already covers. `.github/` is covered by
+  [`../.github/workflows/README.md`](../.github/workflows/README.md) and has no README of its own,
+  because GitHub would show a `.github/README.md` on the repository's front page in place of the
+  root one. The rule is one README per *unit*, not per
   node. The test is simple: if the README you are about to write would mostly say "see the parent",
   the parent was enough — and if the parent cannot explain the subdirectory without ballooning, it
   was not a set after all.

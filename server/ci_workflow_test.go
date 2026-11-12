@@ -1,0 +1,403 @@
+// Tests for the GitHub Actions workflow at .github/workflows/ci.yml — the one
+// place `make test` runs on every push and pull request (issue #16), so a red
+// test suite is visible on a branch before it reaches main.
+//
+// Placement note, same as makefile_cgo_test.go's: this sits at the server
+// module's root rather than in an internal package because its subject is a
+// repository-level build file, not server behaviour, and the server module is
+// the only Go module `make test` runs. It reaches outside the module for the
+// workflow under test through makefileRoot, which skips (loudly) if the module
+// was extracted without the surrounding repository. Once the repository root
+// is found, a missing workflow file is a failure, not a skip.
+//
+// The workflow is parsed with gopkg.in/yaml.v3. The YAML 1.1 gotcha — `on`
+// read as the boolean true — does not apply: yaml.v3 keeps `on` as the string
+// key "on" when decoding into a string-keyed map or a tagged struct field.
+//
+// Scenarios:
+//  1. Triggers — checks: `on` names both `push` and `pull_request`, and
+//     neither carries a `branches` or `branches-ignore` filter, so every push
+//     to every branch and every pull request runs the suite
+//  2. The suite itself — checks: some step's `run`, trimmed, is exactly
+//     `make test`, the repository's one test entrypoint
+//  3. Node dependencies — checks: a step whose trimmed `run` is `npm ci` sits
+//     in the same job as, and at a lower index than, the `make test` step
+//     (`make test` runs the web workspace's tests, which need node_modules)
+//  4. Go toolchain — checks: a step using `actions/setup-go@…` has
+//     `with.go-version-file` equal to `server/go.mod`, so CI builds with the
+//     Go version the module declares rather than a second copy of it
+//  5. Node toolchain — checks: a step using `actions/setup-node@…` has
+//     `with.node-version` equal to 22, as a string or an integer
+//  6. ffmpeg — checks: a step whose `run` contains both `apt-get install` and
+//     `ffmpeg` sits in the same job as, and at a lower index than, the
+//     `make test` step, so the media tests that shell out to ffprobe/ffmpeg
+//     run instead of skipping on an absent binary
+//  7. Runner — checks: no job has a `container` key, and every job's
+//     `runs-on` is a string starting with `ubuntu-`; GitHub-hosted runners run
+//     as a non-root user, so the os.Geteuid() == 0 skip guards in the media
+//     and scanner tests do not silently skip their permission cases
+//  8. Supply chain — checks: top-level `permissions` is exactly
+//     {contents: read}, and every step's `uses` is `owner/repo[/path]@` plus a
+//     40-character lowercase hex commit SHA, never a movable tag or branch
+//  9. Fidelity to the local build — checks: no `env` map at workflow, job or
+//     step level sets CGO_ENABLED (the Makefile forces it to 0 and CI must not
+//     second-guess that), and no job or step carries `continue-on-error`, so a
+//     failing step always fails the run
+package server_test
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+// ciWorkflowPath is the workflow file under test, relative to the repository
+// root makefileRoot finds.
+const ciWorkflowPath = ".github/workflows/ci.yml"
+
+// ciPinnedUses matches a `uses` value pinned to a full commit SHA: an
+// owner/repo pair, an optional path inside that repository (as in
+// github/codeql-action/init), then `@` and exactly 40 lowercase hex digits.
+var ciPinnedUses = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$`)
+
+// ciWorkflow is the subset of a GitHub Actions workflow document these tests
+// read.
+type ciWorkflow struct {
+	// On is the `on` trigger block, kept untyped because GitHub accepts a
+	// single event name, a list of names, or a map of name to filter.
+	On any `yaml:"on"`
+	// Permissions is the top-level `permissions` block, untyped because
+	// GitHub accepts both a map and the shorthand strings read-all/write-all.
+	Permissions any `yaml:"permissions"`
+	// Env is the workflow-level `env` map.
+	Env map[string]any `yaml:"env"`
+	// Jobs maps each job id to its definition.
+	Jobs map[string]ciJob `yaml:"jobs"`
+}
+
+// ciJob is the subset of one workflow job these tests read.
+type ciJob struct {
+	// RunsOn is the job's `runs-on`, untyped because GitHub accepts a label
+	// string, a list of labels, or a group/labels map.
+	RunsOn any `yaml:"runs-on"`
+	// Container is the job's `container` key as a raw node; a non-zero Kind
+	// means the key is present, even with a null value.
+	Container yaml.Node `yaml:"container"`
+	// ContinueOnError is the job's `continue-on-error` key as a raw node; a
+	// non-zero Kind means the key is present.
+	ContinueOnError yaml.Node `yaml:"continue-on-error"`
+	// Env is the job-level `env` map.
+	Env map[string]any `yaml:"env"`
+	// Steps are the job's steps in execution order.
+	Steps []ciStep `yaml:"steps"`
+}
+
+// ciStep is the subset of one job step these tests read.
+type ciStep struct {
+	// Name is the step's display name, used only in failure messages.
+	Name string `yaml:"name"`
+	// Uses is the action reference, empty for a `run` step.
+	Uses string `yaml:"uses"`
+	// Run is the shell script, empty for a `uses` step.
+	Run string `yaml:"run"`
+	// With holds the action inputs of a `uses` step.
+	With map[string]any `yaml:"with"`
+	// Env is the step-level `env` map.
+	Env map[string]any `yaml:"env"`
+	// ContinueOnError is the step's `continue-on-error` key as a raw node; a
+	// non-zero Kind means the key is present.
+	ContinueOnError yaml.Node `yaml:"continue-on-error"`
+}
+
+// label renders a step for a failure message: its name if it has one,
+// otherwise its `uses` or `run`.
+func (s ciStep) label() string {
+	switch {
+	case s.Name != "":
+		return s.Name
+	case s.Uses != "":
+		return "uses " + s.Uses
+	default:
+		return "run " + strings.TrimSpace(s.Run)
+	}
+}
+
+// loadCIWorkflow reads and parses the workflow under test, failing the test
+// if the file is missing or is not a YAML document with at least one job.
+func loadCIWorkflow(t *testing.T) ciWorkflow {
+	t.Helper()
+
+	path := filepath.Join(makefileRoot(t), filepath.FromSlash(ciWorkflowPath))
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v — issue #16 needs a workflow there that runs `make test` "+
+			"on every push and pull request", ciWorkflowPath, err)
+	}
+	var wf ciWorkflow
+	if err := yaml.Unmarshal(data, &wf); err != nil {
+		t.Fatalf("parse %s: %v", ciWorkflowPath, err)
+	}
+	if len(wf.Jobs) == 0 {
+		t.Fatalf("%s defines no jobs", ciWorkflowPath)
+	}
+	return wf
+}
+
+// sortedJobIDs returns the workflow's job ids in a stable order, so failure
+// messages and iteration do not depend on map order.
+func sortedJobIDs(wf ciWorkflow) []string {
+	ids := make([]string, 0, len(wf.Jobs))
+	for id := range wf.Jobs {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// ciTriggers normalises the `on` block into a map from event name to that
+// event's configuration (nil when the event is listed without any).
+func ciTriggers(t *testing.T, on any) map[string]any {
+	t.Helper()
+
+	triggers := map[string]any{}
+	switch v := on.(type) {
+	case string:
+		triggers[v] = nil
+	case []any:
+		for _, event := range v {
+			triggers[fmt.Sprint(event)] = nil
+		}
+	case map[string]any:
+		for event, config := range v {
+			triggers[event] = config
+		}
+	default:
+		t.Fatalf("%s: `on` is %T (%v), want an event name, a list or a map", ciWorkflowPath, on, on)
+	}
+	return triggers
+}
+
+// ciMakeTestStep finds the step whose trimmed `run` is exactly `make test`,
+// failing the test if no job has one, and returns its job id and step index.
+func ciMakeTestStep(t *testing.T, wf ciWorkflow) (string, int) {
+	t.Helper()
+
+	for _, id := range sortedJobIDs(wf) {
+		for i, step := range wf.Jobs[id].Steps {
+			if strings.TrimSpace(step.Run) == "make test" {
+				return id, i
+			}
+		}
+	}
+	t.Fatalf("%s: no step has `run: make test`", ciWorkflowPath)
+	return "", 0
+}
+
+// TestCIWorkflowTriggersOnEveryPushAndPullRequest pins scenario 1: both
+// events are listed and neither is narrowed to some branches.
+func TestCIWorkflowTriggersOnEveryPushAndPullRequest(t *testing.T) {
+	t.Parallel()
+
+	triggers := ciTriggers(t, loadCIWorkflow(t).On)
+	for _, event := range []string{"push", "pull_request"} {
+		t.Run(event, func(t *testing.T) {
+			config, ok := triggers[event]
+			if !ok {
+				t.Fatalf("`on` does not list %s, so a %s does not run the suite", event, event)
+			}
+			filters, _ := config.(map[string]any)
+			for _, key := range []string{"branches", "branches-ignore"} {
+				if _, ok := filters[key]; ok {
+					t.Errorf("`on.%s` has a %s filter (%v); the suite must run for every branch",
+						event, key, filters[key])
+				}
+			}
+		})
+	}
+}
+
+// TestCIWorkflowRunsMakeTest pins scenario 2: the workflow runs the
+// repository's own test entrypoint rather than a hand-rolled copy of it.
+func TestCIWorkflowRunsMakeTest(t *testing.T) {
+	t.Parallel()
+
+	ciMakeTestStep(t, loadCIWorkflow(t))
+}
+
+// TestCIWorkflowPreparesTheRunnerBeforeMakeTest pins scenarios 3 and 6: each
+// prerequisite step sits earlier in the job that runs `make test`.
+func TestCIWorkflowPreparesTheRunnerBeforeMakeTest(t *testing.T) {
+	t.Parallel()
+
+	wf := loadCIWorkflow(t)
+	jobID, makeTest := ciMakeTestStep(t, wf)
+	steps := wf.Jobs[jobID].Steps
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// matches reports whether a step is the prerequisite.
+		matches func(run string) bool
+	}{
+		{
+			name:    "npm ci installs the workspace dependencies",
+			matches: func(run string) bool { return run == "npm ci" },
+		},
+		{
+			name: "apt-get installs ffmpeg",
+			matches: func(run string) bool {
+				return strings.Contains(run, "apt-get install") && strings.Contains(run, "ffmpeg")
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for i, step := range steps {
+				if tt.matches(strings.TrimSpace(step.Run)) {
+					if i > makeTest {
+						t.Errorf("job %s: step %d (%s) runs after `make test` at step %d",
+							jobID, i, step.label(), makeTest)
+					}
+					return
+				}
+			}
+			t.Errorf("job %s has no such step before `make test` at step %d", jobID, makeTest)
+		})
+	}
+}
+
+// TestCIWorkflowSetsUpToolchains pins scenarios 4 and 5: the Go and Node
+// setup actions take the versions the repository builds with.
+func TestCIWorkflowSetsUpToolchains(t *testing.T) {
+	t.Parallel()
+
+	wf := loadCIWorkflow(t)
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// action is the `uses` prefix, up to and including the `@`.
+		action string
+		// input is the `with` key under test.
+		input string
+		// want is the input's value, rendered with fmt.Sprint so the integer
+		// 22 and the string "22" compare equal.
+		want string
+	}{
+		{name: "setup-go reads server/go.mod", action: "actions/setup-go@", input: "go-version-file", want: "server/go.mod"},
+		{name: "setup-node pins Node 22", action: "actions/setup-node@", input: "node-version", want: "22"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, id := range sortedJobIDs(wf) {
+				for _, step := range wf.Jobs[id].Steps {
+					if !strings.HasPrefix(step.Uses, tt.action) {
+						continue
+					}
+					value, ok := step.With[tt.input]
+					if !ok {
+						t.Fatalf("job %s: %s has no with.%s", id, step.Uses, tt.input)
+					}
+					if got := fmt.Sprint(value); got != tt.want {
+						t.Errorf("job %s: %s with.%s = %q, want %q", id, step.Uses, tt.input, got, tt.want)
+					}
+					return
+				}
+			}
+			t.Errorf("no step uses %s…", tt.action)
+		})
+	}
+}
+
+// TestCIWorkflowRunsOnGitHubHostedUbuntu pins scenario 7: every job runs
+// directly on a GitHub-hosted Ubuntu runner, as a non-root user.
+func TestCIWorkflowRunsOnGitHubHostedUbuntu(t *testing.T) {
+	t.Parallel()
+
+	wf := loadCIWorkflow(t)
+	for _, id := range sortedJobIDs(wf) {
+		t.Run(id, func(t *testing.T) {
+			job := wf.Jobs[id]
+			if job.Container.Kind != 0 {
+				t.Errorf("job %s has a `container` key; a container usually runs as root, and the "+
+					"media and scanner tests skip their permission cases under root", id)
+			}
+			runsOn, ok := job.RunsOn.(string)
+			if !ok || !strings.HasPrefix(runsOn, "ubuntu-") {
+				t.Errorf("job %s runs-on = %v (%T), want a string starting with ubuntu-", id, job.RunsOn, job.RunsOn)
+			}
+		})
+	}
+}
+
+// TestCIWorkflowGrantsReadOnlyContents pins the permissions half of
+// scenario 8: the workflow token can read the repository and nothing else.
+func TestCIWorkflowGrantsReadOnlyContents(t *testing.T) {
+	t.Parallel()
+
+	perms, ok := loadCIWorkflow(t).Permissions.(map[string]any)
+	if !ok {
+		t.Fatalf("top-level permissions is not a map, want exactly {contents: read}")
+	}
+	if len(perms) != 1 || perms["contents"] != "read" {
+		t.Errorf("top-level permissions = %v, want exactly map[contents:read]", perms)
+	}
+}
+
+// TestCIWorkflowPinsActionsToCommitSHAs pins the supply-chain half of
+// scenario 8: no step follows a tag or branch that can be moved under it.
+func TestCIWorkflowPinsActionsToCommitSHAs(t *testing.T) {
+	t.Parallel()
+
+	wf := loadCIWorkflow(t)
+	for _, id := range sortedJobIDs(wf) {
+		t.Run(id, func(t *testing.T) {
+			for i, step := range wf.Jobs[id].Steps {
+				if step.Uses != "" && !ciPinnedUses.MatchString(step.Uses) {
+					t.Errorf("job %s step %d: uses %q, want owner/repo@<40 lowercase hex commit SHA>",
+						id, i, step.Uses)
+				}
+			}
+		})
+	}
+}
+
+// TestCIWorkflowMatchesTheLocalBuild pins scenario 9: CI neither overrides
+// CGO_ENABLED nor lets a failing step pass the run.
+func TestCIWorkflowMatchesTheLocalBuild(t *testing.T) {
+	t.Parallel()
+
+	wf := loadCIWorkflow(t)
+	t.Run("workflow env", func(t *testing.T) {
+		if _, ok := wf.Env["CGO_ENABLED"]; ok {
+			t.Errorf("workflow env sets CGO_ENABLED; the Makefile owns that value")
+		}
+	})
+	for _, id := range sortedJobIDs(wf) {
+		t.Run("job "+id, func(t *testing.T) {
+			job := wf.Jobs[id]
+			if _, ok := job.Env["CGO_ENABLED"]; ok {
+				t.Errorf("job %s env sets CGO_ENABLED; the Makefile owns that value", id)
+			}
+			if job.ContinueOnError.Kind != 0 {
+				t.Errorf("job %s has continue-on-error; a failing job must fail the run", id)
+			}
+			for i, step := range job.Steps {
+				if _, ok := step.Env["CGO_ENABLED"]; ok {
+					t.Errorf("job %s step %d (%s) env sets CGO_ENABLED; the Makefile owns that value",
+						id, i, step.label())
+				}
+				if step.ContinueOnError.Kind != 0 {
+					t.Errorf("job %s step %d (%s) has continue-on-error; a failing step must fail the run",
+						id, i, step.label())
+				}
+			}
+		})
+	}
+}

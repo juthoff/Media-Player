@@ -1,0 +1,63 @@
+# GitHub Actions workflows
+
+Continuous integration for the repository. GitHub runs the workflows here on every push and on
+every pull request, and their result is the status check a pull request must pass before
+`guard-pr-merge.sh` will let it merge.
+
+This README also covers its parent, `.github/`. There is deliberately no `.github/README.md`:
+GitHub renders a README in `.github/` on the repository's front page instead of the root
+[`README.md`](../../README.md), so documenting the parent there would hide the project README.
+
+## What's in here
+
+| Path | |
+|---|---|
+| [`ci.yml`](ci.yml) | The `CI` workflow: one `test` job that prepares a runner and runs `make test`. |
+
+## How it works
+
+```
+push / pull_request ─► checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► apt ffmpeg ─► npm ci ─► make test
+```
+
+Every step before `make test` exists to make the gate actually run each part on this machine,
+rather than reach a skip. `make test` decides what passes; each step that comes before it closes a
+skip that would otherwise turn green without checking anything:
+
+| Step | Without it |
+|---|---|
+| `setup-go` reading `server/go.mod` | The runner's preinstalled Go might be older than the `go` directive. |
+| `setup-node` 22 | `package.json` declares `engines.node >=22`. |
+| `apt-get install ffmpeg` | `server/internal/media/` integration tests skip because `ffprobe` and `ffmpeg` are not on PATH. |
+| `npm ci` | `typecheck-web` and `lint-web` print "node_modules not installed" and skip. |
+
+The job fails if any target in the gate fails, because `make` stops at the first non-zero recipe
+and nothing in the workflow sets `continue-on-error`.
+
+## Design
+
+- **The Makefile is the single definition of the gate.** The workflow calls `make test` rather
+  than listing `gofmt`, `go vet`, `go test` and the npm scripts itself. A second list would drift
+  from the first, and a contributor's local `make test` would stop meaning what CI means.
+- **A GitHub-hosted runner, never a container.** Hosted runners run as the non-root `runner`
+  user. Several media and scanner tests skip under `os.Geteuid() == 0`, because root can read a
+  file whose permission bits forbid it. A container job running as root would report green with
+  those tests skipped (the concern raised on #16).
+- **Nothing in the environment overrides the Makefile.** No `CGO_ENABLED` is set: the Makefile
+  forces it off itself, and the cgo-free build is what the arm64 add-on depends on
+  ([0003](../../docs/decisions/0003-write-the-server-in-go.md)).
+- **Least privilege, pinned actions.** The token gets `contents: read` and nothing more, and
+  checkout does not keep it in the clone. Every `uses:` is pinned to a full commit SHA with the
+  release tag in a comment, because a tag can be moved and a SHA cannot.
+- **Superseded pull request runs are cancelled.** A newer push to a pull request makes the older
+  run's result meaningless, so the `concurrency` group cancels it. Push runs are never cancelled,
+  so every commit on `main` keeps a pass or fail status instead of "cancelled".
+
+`server/ci_workflow_test.go` pins every property in this list, so a change to `ci.yml` that
+breaks one fails `make test` locally before it reaches GitHub.
+
+## Not covered here
+
+What the gate checks, and why each check is in it, is the [`Makefile`](../../Makefile)'s job.
+`make test-race`, `make test-hooks`, the arm64 cross-build and a regenerate-and-diff check of the
+generated trees are not run in CI yet.
