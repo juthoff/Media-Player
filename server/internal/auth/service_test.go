@@ -110,6 +110,18 @@
 //     and Device.Name on the device Claim returns for both, against a
 //     StartRequest or IssueRequest whose DeviceName and Addr are unlike
 //
+// A clock stepped backwards — TestServiceClockBackwards, issue #674. An attempt
+// is a miss once now lies before the second it was started, whatever lifetime
+// it was started with, and keeps that lifetime whatever the service is later
+// configured with:
+//  30. a backward step past the start of a five-minute attempt makes it
+//     unknown — checks, a minute after Start stepped back six: Pending's error
+//     for an unapproved attempt and Claim's for an approved one
+//  31. an attempt started under a longer lifetime keeps it across a restart
+//     configured with a shorter one — checks, twenty minutes into an attempt
+//     started for thirty, through a second Service over the same index
+//     configured for five: Pending's error and Pending.ExpiresAt
+//
 // Out of scope:
 //   - Which HTTP status each refusal becomes. internal/api decides that by
 //     matching on these sentinels, and api/pairing_test.go asserts the mapping.
@@ -220,7 +232,8 @@ func (c *testClock) now() time.Time {
 	return c.at
 }
 
-// advance moves the clock forward by d.
+// advance moves the clock by d: forward, or backward when d is negative, which
+// is how a clock step is staged (#674).
 func (c *testClock) advance(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1653,4 +1666,103 @@ func TestServiceRequestNames(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestServiceClockBackwards checks that a pairing attempt is bounded by its own
+// lifetime against a clock that moves backwards, and keeps that lifetime across
+// a restart that configures a shorter one. See the file header, scenarios 30
+// and 31.
+//
+// Issue #674: the miss used to be decided by one shared ceiling on how far
+// ahead an expiry may lie, so a five-minute attempt survived a backward step of
+// up to twenty-five minutes. The rule now is the attempt's own start: a clock
+// reading before it is a clock that moved.
+func TestServiceClockBackwards(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a backward step past the start of a five-minute attempt makes it unknown", func(t *testing.T) {
+		// Attributes checked: Pending's error for the unapproved attempt and
+		// Claim's error for the approved one, a minute after Start stepped back
+		// six.
+		t.Parallel()
+
+		const lifetime = 5 * time.Minute
+
+		service, clock, _ := newService(t, auth.Options{Lifetime: lifetime})
+		ctx := t.Context()
+
+		polling, err := service.Start(ctx, auth.StartRequest{DeviceName: "polling", Addr: testDeviceAddr})
+		if err != nil {
+			t.Fatalf("Start() = %v, want a session", err)
+		}
+		approved, err := service.Start(ctx, auth.StartRequest{DeviceName: "approved", Addr: testDeviceAddr})
+		if err != nil {
+			t.Fatalf("Start() = %v, want a session", err)
+		}
+		if _, err := service.Approve(ctx, approved.UserCode); err != nil {
+			t.Fatalf("Approve() = %v, want the device it approved", err)
+		}
+
+		// A minute in, the clock is corrected six minutes back: to a moment
+		// before either attempt was started, with both expiries ten minutes
+		// ahead of it.
+		clock.advance(time.Minute)
+		clock.advance(-6 * time.Minute)
+
+		if _, err := service.Pending(ctx, polling.DeviceCode); !errors.Is(err, auth.ErrUnknownAttempt) {
+			t.Errorf("Pending() at %s of an attempt started at %s = %v, want ErrUnknownAttempt — "+
+				"the clock now reads before the attempt existed", clock.now(), baseTime, err)
+		}
+		if _, _, err := service.Claim(ctx, auth.ClaimRequest{DeviceCode: approved.DeviceCode, Addr: testDeviceAddr}); !errors.Is(
+			err, auth.ErrUnknownAttempt) {
+			t.Errorf("Claim() at %s of an approved attempt started at %s = %v, want ErrUnknownAttempt — "+
+				"a rewound clock must not hand out a token", clock.now(), baseTime, err)
+		}
+	})
+
+	t.Run("an attempt started under a longer lifetime keeps it across a restart", func(t *testing.T) {
+		// Attributes checked: Pending's error and Pending.ExpiresAt, twenty
+		// minutes into a thirty-minute attempt, through a second Service over
+		// the same index configured for five.
+		t.Parallel()
+
+		const (
+			// before is the lifetime the first service starts the attempt with.
+			before = 30 * time.Minute
+			// after is the lifetime the restarted service is configured with.
+			after = 5 * time.Minute
+		)
+
+		db, _ := openIndex(t)
+		clock := newClock()
+
+		first, err := auth.New(auth.Options{
+			DB: db, Logger: discardLogger(), AdminToken: testAdminToken, Lifetime: before, Now: clock.now,
+		})
+		if err != nil {
+			t.Fatalf("auth.New() for the first service = %v, want a service", err)
+		}
+		session, err := first.Start(t.Context(), auth.StartRequest{DeviceName: testDeviceName, Addr: testDeviceAddr})
+		if err != nil {
+			t.Fatalf("Start() = %v, want a session", err)
+		}
+
+		restarted, err := auth.New(auth.Options{
+			DB: db, Logger: discardLogger(), AdminToken: testAdminToken, Lifetime: after, Now: clock.now,
+		})
+		if err != nil {
+			t.Fatalf("auth.New() for the restarted service = %v, want a service", err)
+		}
+
+		clock.advance(20 * time.Minute)
+
+		pending, err := restarted.Pending(t.Context(), session.DeviceCode)
+		if err != nil {
+			t.Fatalf("Pending() twenty minutes into a %s attempt, after a restart configured for %s, "+
+				"= %v, want the attempt — it keeps the lifetime it was started with", before, after, err)
+		}
+		if got, want := pending.ExpiresAt, baseTime.Add(before); !got.Equal(want) {
+			t.Errorf("Pending.ExpiresAt = %s, want %s — the deadline the device was given", got, want)
+		}
+	})
 }

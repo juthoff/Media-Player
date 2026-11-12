@@ -123,12 +123,13 @@
 //     two from a second address, and the rows and Device.ID of their claims
 //     from the address that opened them
 //
-// The pairing horizon — TestPairingHorizon, issue #594. An attempt is live only
-// while now < expires_at <= now + storage.MaxPairingLifetime, so a clock
-// stepped backwards past the horizon cannot revive an attempt that expired but
-// was never purged. Every case opens or issues at pairingBase and then calls at
-// "behind", one second further back than the horizon allows:
-//  24. an attempt whose expiry lies beyond the pairing horizon is a miss
+// The pairing horizon — TestPairingHorizon, issues #594 and #674. An attempt is
+// live only while created_at <= now < expires_at, so a clock stepped backwards
+// to before an attempt was opened cannot revive it, however short its lifetime:
+// the horizon is each attempt's own lifetime rather than one ceiling shared by
+// all of them. Every case opens or issues at pairingBase with pairingLifetime,
+// and most then call at "behind", one second before pairingBase:
+//  24. an attempt opened after now is a miss
 //     a. an approved attempt cannot be claimed, and trying consumes nothing —
 //     checks: Claim's error and Device at behind, the rows in pairing_attempt
 //     and ByToken for that claim's token afterwards, and the Device.ID a claim
@@ -141,12 +142,18 @@
 //     d. an approval cannot reach it, and mints nothing — checks: Approve's error
 //     at behind, the rows in device afterwards, and that Approve at pairingBase
 //     then succeeds
-//     e. an expiry exactly at the horizon is still live — checks: the ID Pending
-//     returns and the Device.ID Claim returns, both at expires_at minus
-//     MaxPairingLifetime
-//     f. an issued attempt cannot be claimed — checks: Claim's error at behind,
+//     e. an issued attempt cannot be claimed — checks: Claim's error at behind,
 //     the rows in pairing_attempt afterwards, and the Device.ID a claim at
 //     pairingBase then returns
+//     f. a backward step longer than the lifetime but far shorter than any
+//     ceiling is still caught — checks: Claim's error for an approved attempt
+//     and Pending's error for an open one, a minute after pairingBase stepped
+//     back six
+//     g. the second the attempt was opened is live — checks: the ID Pending
+//     returns and the Device.ID Claim returns, both at created_at itself
+//     h. an attempt keeps the lifetime it was opened with — checks, twenty
+//     minutes into an attempt opened for thirty: the ID Pending returns, that
+//     Approve succeeds, and the Device.ID Claim returns
 //
 // Out of scope:
 //   - The hashing itself, which happens in internal/auth. This layer is handed
@@ -2010,27 +2017,29 @@ func TestAdminIssuedPairing(t *testing.T) {
 	})
 }
 
-// TestPairingHorizon checks that an attempt whose expiry lies further ahead
-// than storage.MaxPairingLifetime is a miss to every read and write. See the
-// file header, scenario 24.
+// TestPairingHorizon checks that an attempt whose created_at lies after now is
+// a miss to every read and write, and that the second it was opened is not.
+// See the file header, scenario 24.
 func TestPairingHorizon(t *testing.T) {
 	t.Parallel()
 
-	t.Run("an attempt whose expiry lies beyond the pairing horizon is a miss", func(t *testing.T) {
+	t.Run("an attempt opened after now is a miss", func(t *testing.T) {
 		t.Parallel()
 
-		// Issue #594. Liveness used to be expires_at > now alone, so a clock
-		// stepped backwards — an NTP correction, an RTC that lost its battery on
-		// a Pi — turned every expired-but-unpurged attempt live again, an
-		// approved one included. No attempt is ever opened for longer than
-		// MaxPairingLifetime, so an expiry further ahead than that is evidence
-		// the clock moved, not a deadline to honour.
+		// Issues #594 and #674. Liveness used to be expires_at > now alone, so
+		// a clock stepped backwards — an NTP correction, an RTC that lost its
+		// battery on a Pi — turned every expired-but-unpurged attempt live
+		// again, an approved one included. #594 bounded that by one shared
+		// ceiling on how far ahead an expiry may lie, which let a five-minute
+		// attempt survive a step of up to twenty-five minutes; #674 bounds it by
+		// the attempt's own opening second instead. An attempt that was opened
+		// after now is evidence the clock moved, not a deadline to honour.
 		//
-		// Every attempt below is opened or issued at pairingBase, so it expires
-		// at pairingBase+pairingLifetime. behind is one second further back
-		// than the horizon allows, and edge is the horizon itself.
-		behind := pairingBase.Add(pairingLifetime - storage.MaxPairingLifetime - time.Second)
-		edge := pairingBase.Add(pairingLifetime - storage.MaxPairingLifetime)
+		// Every attempt below is opened or issued at pairingBase, so it was
+		// created at pairingBase and expires at pairingBase+pairingLifetime.
+		// behind is one second before it was created — well inside the old
+		// shared ceiling, so these cases separate the two rules.
+		behind := pairingBase.Add(-time.Second)
 
 		t.Run("an approved attempt cannot be claimed, and trying consumes nothing", func(t *testing.T) {
 			// Attributes checked: Claim's error and Device at behind, the rows in
@@ -2051,10 +2060,9 @@ func TestPairingHorizon(t *testing.T) {
 				DeviceCodeHash: "device-code-hash-rewound", TokenHash: "token-hash-behind", Addr: pairingOpenAddr,
 			}, behind)
 			if !errors.Is(err, storage.ErrNotFound) {
-				t.Fatalf("Claim() at %s of an attempt expiring at %s = %v, want ErrNotFound — an "+
-					"expiry further ahead than MaxPairingLifetime means the clock went backwards, "+
-					"and an approved attempt revived by that hands out a token", behind,
-					pairingBase.Add(pairingLifetime), err)
+				t.Fatalf("Claim() at %s of an attempt created at %s = %v, want ErrNotFound — an "+
+					"attempt opened after now means the clock went backwards, and an approved "+
+					"attempt revived by that hands out a token", behind, pairingBase, err)
 			}
 			if revived.ID != "" {
 				t.Errorf("Claim() returned %+v alongside %v, want the zero Device", revived, err)
@@ -2091,8 +2099,8 @@ func TestPairingHorizon(t *testing.T) {
 
 			if _, err := db.PairingAttempts().Pending(ctx, "device-code-hash-polled", behind); !errors.Is(
 				err, storage.ErrNotFound) {
-				t.Errorf("Pending() at %s of an attempt expiring at %s = %v, want ErrNotFound",
-					behind, pairingBase.Add(pairingLifetime), err)
+				t.Errorf("Pending() at %s of an attempt created at %s = %v, want ErrNotFound",
+					behind, pairingBase, err)
 			}
 
 			pending, err := db.PairingAttempts().Pending(ctx, "device-code-hash-polled", pairingBase)
@@ -2118,13 +2126,12 @@ func TestPairingHorizon(t *testing.T) {
 				DeviceCodeHash: "device-code-hash-waiting", TokenHash: "token-hash-waiting", Addr: pairingOpenAddr,
 			}, behind)
 			if !errors.Is(err, storage.ErrNotFound) || errors.Is(err, storage.ErrPendingApproval) {
-				t.Errorf("Claim() at %s of an unapproved attempt expiring at %s = %v, want "+
+				t.Errorf("Claim() at %s of an unapproved attempt created at %s = %v, want "+
 					"ErrNotFound and not ErrPendingApproval — telling the device to keep polling "+
-					"an attempt only a rewound clock keeps alive", behind,
-					pairingBase.Add(pairingLifetime), err)
+					"an attempt only a rewound clock keeps alive", behind, pairingBase, err)
 			}
 
-			// The control: within the horizon the same attempt is still waiting.
+			// The control: at its own opening second the same attempt is still waiting.
 			if _, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
 				DeviceCodeHash: "device-code-hash-waiting", TokenHash: "token-hash-waiting", Addr: pairingOpenAddr,
 			}, pairingBase); !errors.Is(err, storage.ErrPendingApproval) {
@@ -2144,59 +2151,17 @@ func TestPairingHorizon(t *testing.T) {
 
 			if _, err := db.PairingAttempts().Approve(ctx, "user-code-hash-unapproved", behind); !errors.Is(
 				err, storage.ErrNotFound) {
-				t.Fatalf("Approve() at %s of an attempt expiring at %s = %v, want ErrNotFound — the "+
-					"contract folds expired into unknown for approvePairing, and an expiry past the "+
-					"horizon is an expired attempt read through a rewound clock", behind,
-					pairingBase.Add(pairingLifetime), err)
+				t.Fatalf("Approve() at %s of an attempt created at %s = %v, want ErrNotFound — the "+
+					"contract folds expired into unknown for approvePairing, and an attempt opened "+
+					"after now is one read through a rewound clock", behind, pairingBase, err)
 			}
 			if got, want := countRows(t, path, "device"), 0; got != want {
 				t.Errorf("device holds %d rows after the refused approval, want %d", got, want)
 			}
 
-			// The control: within the horizon the same attempt still approves.
+			// The control: at its own opening second the same attempt still approves.
 			if _, err := db.PairingAttempts().Approve(ctx, "user-code-hash-unapproved", pairingBase); err != nil {
 				t.Fatalf("Approve() at %s = %v, want the device it minted", pairingBase, err)
-			}
-		})
-
-		t.Run("an expiry exactly at the horizon is still live", func(t *testing.T) {
-			// Attributes checked: the ID Pending returns and the Device.ID Claim
-			// returns, both at expires_at minus MaxPairingLifetime.
-			t.Parallel()
-
-			// The bound is inclusive: an attempt opened for exactly
-			// MaxPairingLifetime is live for its whole lifetime, from the second it
-			// was opened. Without this the scenarios above would pass just as well
-			// against a horizon a whole lifetime too tight.
-			db, _ := openPairingIndex(t)
-			ctx := t.Context()
-
-			opened := newAttempt(t, db, "edge-pending", pairingBase)
-			newAttempt(t, db, "edge-approved", pairingBase)
-			approved, err := db.PairingAttempts().Approve(ctx, "user-code-hash-edge-approved", pairingBase)
-			if err != nil {
-				t.Fatalf("Approve() = %v, want the device it minted", err)
-			}
-
-			pending, err := db.PairingAttempts().Pending(ctx, "device-code-hash-edge-pending", edge)
-			if err != nil {
-				t.Fatalf("Pending() at %s of an attempt expiring at %s = %v, want the attempt — "+
-					"an expiry exactly MaxPairingLifetime ahead is within the horizon",
-					edge, pairingBase.Add(pairingLifetime), err)
-			}
-			if got, want := pending.ID, opened.ID; got != want {
-				t.Errorf("Pending().ID = %q, want %q", got, want)
-			}
-
-			claimed, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
-				DeviceCodeHash: "device-code-hash-edge-approved", TokenHash: "token-hash-edge", Addr: pairingOpenAddr,
-			}, edge)
-			if err != nil {
-				t.Fatalf("Claim() at %s of an attempt expiring at %s = %v, want the paired device",
-					edge, pairingBase.Add(pairingLifetime), err)
-			}
-			if got, want := claimed.ID, approved.ID; got != want {
-				t.Errorf("Claim returned device %q, want %q", got, want)
 			}
 		})
 
@@ -2218,8 +2183,8 @@ func TestPairingHorizon(t *testing.T) {
 			if _, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
 				DeviceCodeHash: "device-code-hash-issued", TokenHash: "token-hash-behind", Addr: otherOpenAddr,
 			}, behind); !errors.Is(err, storage.ErrNotFound) {
-				t.Fatalf("Claim() at %s of an issued attempt expiring at %s = %v, want ErrNotFound",
-					behind, pairingBase.Add(pairingLifetime), err)
+				t.Fatalf("Claim() at %s of an issued attempt created at %s = %v, want ErrNotFound",
+					behind, pairingBase, err)
 			}
 			if got, want := countRows(t, path, "pairing_attempt"), 1; got != want {
 				t.Errorf("pairing_attempt holds %d rows after the refused claim, want %d", got, want)
@@ -2232,6 +2197,135 @@ func TestPairingHorizon(t *testing.T) {
 				t.Fatalf("Claim() at %s = %v, want the paired device", pairingBase, err)
 			}
 			if got, want := claimed.ID, minted.ID; got != want {
+				t.Errorf("Claim returned device %q, want %q", got, want)
+			}
+		})
+
+		t.Run("a backward step longer than the lifetime is still caught", func(t *testing.T) {
+			// Attributes checked: Claim's error for the approved attempt and
+			// Pending's error for the open one, at pairingBase plus one minute
+			// stepped back six.
+			t.Parallel()
+
+			// The step #674 is about: a minute into a five-minute attempt the
+			// clock is corrected six minutes back, to before the attempt existed.
+			// Its expiry is then ten minutes ahead — well within any shared
+			// ceiling of thirty — yet the attempt was never opened at that time.
+			db, _ := openPairingIndex(t)
+			ctx := t.Context()
+
+			newAttempt(t, db, "stepped-approved", pairingBase)
+			if _, err := db.PairingAttempts().Approve(ctx, "user-code-hash-stepped-approved", pairingBase); err != nil {
+				t.Fatalf("Approve() = %v, want the device it minted", err)
+			}
+			newAttempt(t, db, "stepped-pending", pairingBase)
+
+			stepped := pairingBase.Add(time.Minute).Add(-6 * time.Minute)
+
+			if _, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+				DeviceCodeHash: "device-code-hash-stepped-approved", TokenHash: "token-hash-stepped", Addr: pairingOpenAddr,
+			}, stepped); !errors.Is(err, storage.ErrNotFound) {
+				t.Errorf("Claim() at %s of an approved attempt created at %s = %v, want ErrNotFound — "+
+					"a six-minute backward step outlasts a five-minute lifetime", stepped, pairingBase, err)
+			}
+			if _, err := db.PairingAttempts().Pending(ctx, "device-code-hash-stepped-pending", stepped); !errors.Is(
+				err, storage.ErrNotFound) {
+				t.Errorf("Pending() at %s of an attempt created at %s = %v, want ErrNotFound",
+					stepped, pairingBase, err)
+			}
+		})
+
+		t.Run("the second the attempt was opened is live", func(t *testing.T) {
+			// Attributes checked: the ID Pending returns and the Device.ID Claim
+			// returns, both at created_at itself.
+			t.Parallel()
+
+			// The bound is inclusive: created_at == now is live. Every control
+			// above already calls at pairingBase, but as a second step after a
+			// refusal; this pins the boundary on its own, so a rule that refused
+			// the opening second too would fail here by name.
+			db, _ := openPairingIndex(t)
+			ctx := t.Context()
+
+			opened := newAttempt(t, db, "edge-pending", pairingBase)
+			newAttempt(t, db, "edge-approved", pairingBase)
+			approved, err := db.PairingAttempts().Approve(ctx, "user-code-hash-edge-approved", pairingBase)
+			if err != nil {
+				t.Fatalf("Approve() = %v, want the device it minted", err)
+			}
+
+			pending, err := db.PairingAttempts().Pending(ctx, "device-code-hash-edge-pending", pairingBase)
+			if err != nil {
+				t.Fatalf("Pending() at %s of an attempt created at that second = %v, want the attempt",
+					pairingBase, err)
+			}
+			if got, want := pending.ID, opened.ID; got != want {
+				t.Errorf("Pending().ID = %q, want %q", got, want)
+			}
+
+			claimed, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+				DeviceCodeHash: "device-code-hash-edge-approved", TokenHash: "token-hash-edge", Addr: pairingOpenAddr,
+			}, pairingBase)
+			if err != nil {
+				t.Fatalf("Claim() at %s of an attempt created at that second = %v, want the paired device",
+					pairingBase, err)
+			}
+			if got, want := claimed.ID, approved.ID; got != want {
+				t.Errorf("Claim returned device %q, want %q", got, want)
+			}
+		})
+
+		t.Run("an attempt keeps the lifetime it was opened with", func(t *testing.T) {
+			// Attributes checked: the ID Pending returns, that Approve succeeds,
+			// and the Device.ID Claim returns, all twenty minutes into an attempt
+			// opened for thirty.
+			t.Parallel()
+
+			// The horizon is the attempt's own, not a ceiling the caller may
+			// later lower: an attempt opened for thirty minutes by a server
+			// configured that way is still live at twenty after a restart that
+			// configured five. Written directly rather than through newAttempt,
+			// whose expiry is always pairingLifetime.
+			db, _ := openPairingIndex(t)
+			ctx := t.Context()
+
+			// longLifetime is the lifetime the attempt was opened with, six times
+			// pairingLifetime.
+			const longLifetime = 30 * time.Minute
+			opened, err := db.PairingAttempts().Open(ctx, storage.NewPairingAttempt{
+				DeviceName:     "long",
+				UserCodeHash:   "user-code-hash-long",
+				DeviceCodeHash: "device-code-hash-long",
+				ExpiresAt:      pairingBase.Add(longLifetime),
+				OpenAddr:       pairingOpenAddr,
+			}, storage.OpenLimits{}, pairingBase)
+			if err != nil {
+				t.Fatalf("opening the thirty-minute attempt: %v", err)
+			}
+
+			later := pairingBase.Add(20 * time.Minute)
+
+			pending, err := db.PairingAttempts().Pending(ctx, "device-code-hash-long", later)
+			if err != nil {
+				t.Fatalf("Pending() at %s of an attempt created at %s and expiring at %s = %v, want the attempt",
+					later, pairingBase, pairingBase.Add(longLifetime), err)
+			}
+			if got, want := pending.ID, opened.ID; got != want {
+				t.Errorf("Pending().ID = %q, want %q", got, want)
+			}
+
+			approved, err := db.PairingAttempts().Approve(ctx, "user-code-hash-long", later)
+			if err != nil {
+				t.Fatalf("Approve() at %s = %v, want the device it minted", later, err)
+			}
+
+			claimed, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+				DeviceCodeHash: "device-code-hash-long", TokenHash: "token-hash-long", Addr: pairingOpenAddr,
+			}, later)
+			if err != nil {
+				t.Fatalf("Claim() at %s = %v, want the paired device", later, err)
+			}
+			if got, want := claimed.ID, approved.ID; got != want {
 				t.Errorf("Claim returned device %q, want %q", got, want)
 			}
 		})

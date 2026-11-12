@@ -23,23 +23,20 @@ import (
 // own queries, and nothing above ever needs to read either back.
 const pairingColumns = `id, device_name, device_id, created_at, expires_at`
 
-// MaxPairingLifetime is the longest a pairing attempt may live, and the horizon
-// past which this package refuses to treat an attempt as live.
+// mintedAhead reports whether an attempt created at createdAt was minted later
+// than now, which only a clock that has since gone backwards produces — a Pi 4
+// has no battery-backed RTC, so that is the state before NTP first synchronises
+// after boot or after a backward step. Such an attempt is a miss rather than
+// revived (#594). The second it was created is still live.
 //
-// auth.MaxLifetime is defined as this value, so no attempt is ever minted with
-// an expiry further than this ahead of the clock that minted it. An expiry
-// further than this ahead of now therefore means the clock now reads earlier
-// than it did at minting — a Pi 4 has no battery-backed RTC, so that is the
-// state before NTP first synchronises after boot or after a backward step —
-// and such an attempt is a miss rather than revived. See beyondHorizon, and
-// auth's package comment for what the bound leaves open (#594).
-const MaxPairingLifetime = 30 * time.Minute
-
-// beyondHorizon reports whether an attempt expiring at expiresAt lies further
-// ahead of now than MaxPairingLifetime, which only a clock that has since gone
-// backwards produces. Exactly at the horizon is still live.
-func beyondHorizon(expiresAt, now time.Time) bool {
-	return expiresAt.After(now.Add(MaxPairingLifetime))
+// Checking created_at rather than how far ahead expires_at lies bounds the
+// horizon by each attempt's own lifetime (#674): expires_at <= now + lifetime
+// is created_at <= now, without this package having to be told the lifetime.
+// It also settles a lifetime configured shorter across a restart: an attempt
+// keeps the lifetime it was minted with, the one its expiresAt promised the
+// device. See auth's package comment for what the bound leaves open.
+func mintedAhead(createdAt, now time.Time) bool {
+	return createdAt.After(now)
 }
 
 // NewPairingAttempt is what opening or issuing an attempt records — the
@@ -277,6 +274,10 @@ func (r *PairingRepo) Open(
 			return err
 		}
 
+		// INVARIANT: created_at is the now opening.ExpiresAt was computed from;
+		// mintedAhead's horizon equals the attempt's lifetime only while both
+		// share it, which auth.Service.Start guarantees (#674). Issue relies on
+		// the same.
 		_, err := tx.ExecContext(ctx,
 			`INSERT INTO pairing_attempt
 			   (id, device_name, user_code_hash, device_code_hash, device_id, created_at, expires_at, open_addr)
@@ -352,7 +353,7 @@ func (r *PairingRepo) Approve(ctx context.Context, userCodeHash string, now time
 		// The purge above only takes attempts past their expiry; one minted
 		// under a clock that read later than now survives it and is refused
 		// here, before anything is minted for it (#594).
-		if beyondHorizon(attempt.ExpiresAt, now) {
+		if mintedAhead(attempt.CreatedAt, now) {
 			return ErrNotFound
 		}
 		if attempt.Approved() {
@@ -473,8 +474,8 @@ func mintDevice(ctx context.Context, tx *sql.Tx, name string, now time.Time) (li
 // the device it names with claiming.TokenHash, returning that device.
 //
 // The attempt is consumed by one conditional write. The DELETE names the hash,
-// requires an approval, requires the attempt to be unexpired and no further
-// ahead than MaxPairingLifetime (a clock gone backwards; #594), requires
+// requires an approval, requires the attempt to be unexpired and not minted
+// later than now (a clock gone backwards; #594, #674), requires
 // claiming.Addr to match the one Open recorded (an attempt Issue wrote is
 // exempt; see below), and whether it returned a row is the whole answer: a
 // read, a check and a later write would let two concurrent claims both
@@ -535,16 +536,16 @@ func (r *PairingRepo) Claim(
 		// wrote on the operator's behalf, whose open_addr is the operator's and
 		// so can never be the claiming device's (issue #362).
 		//
-		// INVARIANT: the upper bound agrees with beyondHorizon only because
-		// stored expiries are whole seconds and formatTime truncates; storing
-		// sub-second expiries would split the two (#594).
+		// INVARIANT: the created_at bound agrees with mintedAhead only because
+		// stored timestamps are whole seconds and formatTime truncates; storing
+		// sub-second ones would split the two (#594, #674).
 		err := tx.QueryRowContext(ctx,
 			`DELETE FROM pairing_attempt
 			 WHERE device_code_hash = ? AND device_id IS NOT NULL
-			   AND expires_at > ? AND expires_at <= ?
+			   AND expires_at > ? AND created_at <= ?
 			   AND (open_addr = ? OR admin_issued = 1)
 			 RETURNING device_id`,
-			claiming.DeviceCodeHash, formatTime(now), formatTime(now.Add(MaxPairingLifetime)),
+			claiming.DeviceCodeHash, formatTime(now), formatTime(now),
 			claiming.Addr).Scan(&deviceID)
 
 		if errors.Is(err, sql.ErrNoRows) {
@@ -605,14 +606,14 @@ var ErrAmbiguousCode = errors.New("storage: user code matches more than one atte
 // at ErrNotFound below rather than at a pending answer this function was never
 // asked whether the address agreed with.
 func claimMiss(ctx context.Context, tx *sql.Tx, deviceCodeHash string, now time.Time) error {
-	var expiresAt string
+	var createdAt, expiresAt string
 	// INVARIANT: device_id IS NULL is why this needs no open_addr predicate of
 	// its own — it keeps an approved attempt out of this query's result
 	// entirely, which is what makes a wrong-address claim on one fall through
 	// to ErrNotFound below rather than being told apart here (issue #83).
 	err := tx.QueryRowContext(ctx,
-		`SELECT expires_at FROM pairing_attempt WHERE device_code_hash = ? AND device_id IS NULL`,
-		deviceCodeHash).Scan(&expiresAt)
+		`SELECT created_at, expires_at FROM pairing_attempt WHERE device_code_hash = ? AND device_id IS NULL`,
+		deviceCodeHash).Scan(&createdAt, &expiresAt)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return ErrNotFound
@@ -627,7 +628,11 @@ func claimMiss(ctx context.Context, tx *sql.Tx, deviceCodeHash string, now time.
 	if err != nil {
 		return err
 	}
-	if !now.Before(deadline) || beyondHorizon(deadline, now) {
+	minted, err := parseTime(createdAt)
+	if err != nil {
+		return err
+	}
+	if !now.Before(deadline) || mintedAhead(minted, now) {
 		return ErrNotFound
 	}
 	// Reached from any address: only the token-issuing delete above is bound to
@@ -641,8 +646,8 @@ func claimMiss(ctx context.Context, tx *sql.Tx, deviceCodeHash string, now time.
 //
 // Only unapproved, unexpired attempts are visible here. An approved one is not
 // this caller's business — it is claimed rather than reported on — and an
-// expired one is a miss, as is one whose expiry lies further ahead than
-// MaxPairingLifetime, which only a clock gone backwards produces (#594).
+// expired one is a miss, as is one minted later than now, which only a clock
+// gone backwards produces (#594, #674).
 func (r *PairingRepo) Pending(ctx context.Context, deviceCodeHash string, now time.Time) (library.PairingAttempt, error) {
 	row := r.db.reader.QueryRowContext(ctx,
 		`SELECT `+pairingColumns+` FROM pairing_attempt
@@ -654,9 +659,9 @@ func (r *PairingRepo) Pending(ctx context.Context, deviceCodeHash string, now ti
 		return library.PairingAttempt{}, fmt.Errorf("reading a pairing attempt: %w", translate(err))
 	}
 	// Checked on the parsed value rather than as a second SQL bound, so a row
-	// whose expires_at cannot be read still reaches scanAttempt and is reported
+	// whose created_at cannot be read still reaches scanAttempt and is reported
 	// as the fault it is rather than folded into a miss (#594).
-	if beyondHorizon(attempt.ExpiresAt, now) {
+	if mintedAhead(attempt.CreatedAt, now) {
 		return library.PairingAttempt{}, fmt.Errorf("reading a pairing attempt: %w", ErrNotFound)
 	}
 	return attempt, nil

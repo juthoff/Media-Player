@@ -123,6 +123,10 @@
 //     could not be read — checks: Pending's error for a bad created_at and a bad
 //     expires_at, that neither is ErrNotFound, and the zero attempt returned
 //     with each
+//  93. a miss whose attempt carries an unreadable creation time is reported
+//     rather than answered — checks: the error naming the claiming step and the
+//     unreadable value, that it is neither ErrNotFound nor ErrPendingApproval,
+//     and the zero Device returned
 //
 // Out of scope:
 //   - RowsAffected failing in Revoke, Approve or Claim. sql.Result is a
@@ -1176,6 +1180,50 @@ func TestPairingRepositoryFailures(t *testing.T) {
 		if errors.Is(err, storage.ErrNotFound) || errors.Is(err, storage.ErrPendingApproval) {
 			t.Errorf("Claim() = %v, want neither ErrNotFound nor ErrPendingApproval: the "+
 				"deadline that tells them apart is the value it could not read", err)
+		}
+	})
+
+	t.Run("a miss whose attempt carries an unreadable creation time is reported", func(t *testing.T) {
+		// Attributes checked: the error naming the claiming step and the unreadable
+		// value, the error against ErrNotFound and ErrPendingApproval, and the
+		// Device returned alongside it.
+		t.Parallel()
+
+		db, path := openPairingIndex(t)
+		// Unapproved, so the conditional delete matches nothing and claimMiss reads
+		// the row. The expiry is readable and still ahead, so the only value standing
+		// between this miss and ErrPendingApproval is the creation time a clock gone
+		// backwards is judged by (#594, #674).
+		runDirect(t, path,
+			`INSERT INTO pairing_attempt
+			   (id, device_name, user_code_hash, device_code_hash, device_id, created_at, expires_at)
+			 VALUES ('pair_bad','Küche','user-code-hash','device-code-hash',NULL,
+			         '`+unreadableTime+`','`+storedLater+`')`)
+
+		device, err := db.PairingAttempts().Claim(t.Context(), storage.ClaimAttempt{
+			DeviceCodeHash: "device-code-hash", TokenHash: "token-hash", Addr: pairingOpenAddr,
+		}, pairingBase)
+
+		if err == nil {
+			t.Fatalf("Claim() over an attempt with an unreadable created_at = nil, want an "+
+				"error; it returned %+v", device)
+		}
+		if want := "claiming a pairing attempt"; !strings.Contains(err.Error(), want) {
+			t.Errorf("Claim() = %v, want the message to carry %q", err, want)
+		}
+		if want := unreadableTime; !strings.Contains(err.Error(), want) {
+			t.Errorf("Claim() = %v, want the message to carry the value it could not read, %q",
+				err, want)
+		}
+		// A creation time that cannot be read cannot rule out an attempt minted
+		// ahead of the clock, so answering pending would revive exactly what #594
+		// refuses, and answering not-found would hide a damaged row as a miss.
+		if errors.Is(err, storage.ErrNotFound) || errors.Is(err, storage.ErrPendingApproval) {
+			t.Errorf("Claim() = %v, want neither ErrNotFound nor ErrPendingApproval: the "+
+				"creation time that decides between them is the value it could not read", err)
+		}
+		if device.ID != "" {
+			t.Errorf("Claim() returned %+v alongside %v, want the zero Device", device, err)
 		}
 	})
 
