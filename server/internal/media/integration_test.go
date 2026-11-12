@@ -140,12 +140,21 @@
 //     codec_tag_string and the hearing_impaired and captions dispositions a
 //     control ffprobe run reads off a MOV muxed with a stream-copied SCC
 //     caption, and that Info.SubtitleTracks[0] is HearingImpaired and carries
-//     an UnsupportedReason. The finding it pins is that the track comes back as
-//     a subtitle stream named eia_608 with neither flag, so only its codec can
-//     mark it. ffmpeg encodes no CEA-608 and its mp4 and ipod muxers refuse the
-//     c608 tag, so the MOV is the one fixture this build can make; the .mp4 and
-//     .m4v subtests record that refusal as a skip, and an iTunes .m4v reaches
-//     the same mov demuxer. Its canned twin is scenario 10's eia_608 row
+//     no UnsupportedReason (#636). The finding it pins is that the track comes
+//     back as a subtitle stream named eia_608 with neither flag, so only its
+//     codec can mark it. ffmpeg encodes no CEA-608 and its mp4 and ipod muxers
+//     refuse the c608 tag, so the MOV is the one fixture this build can make;
+//     the .mp4 and .m4v subtests record that refusal as a skip, and an iTunes
+//     .m4v reaches the same mov demuxer. Its canned twin is scenario 10's
+//     eia_608 row
+//  22. a real ffmpeg converts a real c608 closed-caption track to WebVTT
+//     through its cc_dec decoder (#636) — checks: for scenario 21's MOV, that
+//     WebVTTUnsupportedReason of the codec a real ffprobe reports is nil, and
+//     that ConvertTrack of the index it reports produces output beginning with
+//     the WEBVTT signature, carrying a cue timing line and the caption's text,
+//     Hello. This is what earns eia_608 its place among the convertible codecs:
+//     the fake in webvtt_test.go would accept any argv, and only a real cc_dec
+//     can show the caption becomes a cue rather than an empty document
 //
 // Out of scope:
 //   - Encrypted media. `-encryption_scheme` exists on the mp4 muxer, but what
@@ -285,6 +294,22 @@ func requireDemuxer(t *testing.T, name string) {
 	if !strings.Contains(ffmpegDemuxers(), " "+name+" ") {
 		t.Skipf("skipping: this ffmpeg was built without the %s demuxer; probe_test.go covers the same case "+
 			"against a canned document", name)
+	}
+}
+
+// ffmpegDecoders returns ffmpeg's decoder listing, read once per test binary,
+// for the same reason ffmpegEncoders exists: cc_dec, which scenario 22 converts
+// closed captions with, is a decoder a build can leave out.
+var ffmpegDecoders = sync.OnceValue(func() string { return ffmpegListing("-decoders") })
+
+// requireDecoder skips the calling test unless this ffmpeg carries the named
+// decoder. The listing pads each name with spaces, as hasEncoder relies on.
+func requireDecoder(t *testing.T, name string) {
+	t.Helper()
+
+	if !strings.Contains(ffmpegDecoders(), " "+name+" ") {
+		t.Skipf("skipping: this ffmpeg was built without the %s decoder; webvtt_test.go covers the "+
+			"codec verdict without it", name)
 	}
 }
 
@@ -582,6 +607,66 @@ func TestIntegrationConvertSubtitles(t *testing.T) {
 	})
 }
 
+// TestIntegrationConvertClosedCaptions covers a real conversion of a c608
+// closed-caption track. See scenario 22 in the file header.
+func TestIntegrationConvertClosedCaptions(t *testing.T) {
+	// Attributes checked: WebVTTUnsupportedReason of the codec a real ffprobe
+	// reports for the track, and ConvertTrack's output for its index — the
+	// WEBVTT signature, a cue timing line and the caption's text.
+	t.Parallel()
+
+	prober := requireTools(t)
+	converter := requireConverter(t)
+	requireEncoder(t, "libx264")
+	requireDemuxer(t, "scc")
+	requireDecoder(t, "cc_dec")
+
+	scc := filepath.Join(t.TempDir(), "cues.scc")
+	if err := os.WriteFile(scc, []byte(integrationSCC), 0o644); err != nil {
+		t.Fatalf("staging the SCC input: %v", err)
+	}
+	args := append([]string{}, videoSource...)
+	args = append(args, "-i", scc, "-map", "0:v", "-map", "1",
+		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+		"-c:s", "copy", "-tag:s", "c608")
+	// mux, not encode: scenario 21 requires the same MOV, so a build that
+	// passed every skip above has no excuse to refuse it.
+	root, rel, err := mux(t, "Cc.mov", args...)
+	if err != nil {
+		t.Fatalf("muxing the c608 fixture: %v", err)
+	}
+
+	info, err := prober.Probe(t.Context(), root, rel)
+	if err != nil {
+		t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
+	}
+	if len(info.SubtitleTracks) != 1 {
+		t.Fatalf("Info.SubtitleTracks = %d tracks, want the one c608 track the muxer wrote", len(info.SubtitleTracks))
+	}
+	track := info.SubtitleTracks[0]
+	// Reported, not fatal: the conversion below is evidence in its own right,
+	// and a verdict that still refuses the codec should not hide whether
+	// cc_dec can do the work.
+	if reason := media.WebVTTUnsupportedReason(track.Codec); reason != nil {
+		t.Errorf("WebVTTUnsupportedReason(%s) = %q, want nil for a c608 track cc_dec converts", show(track.Codec), *reason)
+	}
+
+	out, err := converter.ConvertTrack(t.Context(), root, rel, track.Index)
+	if err != nil {
+		t.Fatalf("ConvertTrack() = %v, want a conversion", err)
+	}
+	text := string(out)
+	if !strings.HasPrefix(text, "WEBVTT") {
+		t.Fatalf("ConvertTrack() = %q, want output beginning with the WEBVTT signature", text)
+	}
+	if !strings.Contains(text, "-->") {
+		t.Errorf("ConvertTrack() = %q, want a cue timing line: a signature alone means cc_dec decoded no caption", text)
+	}
+	if !strings.Contains(text, "Hello") {
+		t.Errorf("ConvertTrack() = %q, want it to carry the caption text %q", text, "Hello")
+	}
+}
+
 // controlSubtitleStream is one stream of a control ffprobe run, read for the
 // two dispositions scenario 20 pins and the codec names scenario 21 pins
 // beside them. Its own type for the reason
@@ -740,8 +825,8 @@ func TestIntegrationSubtitleDisposition(t *testing.T) {
 
 // integrationSCC is one CEA-608 caption in Scenarist SCC form, starting at the
 // first frame so a one-second video muxed with it keeps it: load, position,
-// a few characters, then display. ffmpeg cannot encode CEA-608, so scenario 21
-// copies these bytes into the container as they are.
+// a few characters, then display. ffmpeg cannot encode CEA-608, so scenarios 21
+// and 22 copy these bytes into the container as they are.
 const integrationSCC = "Scenarist_SCC V1.0\n\n" +
 	// CEA-608 channel 1 byte pairs, odd parity, each control code sent twice as the
 	// spec expects: RCL, ENM, a preamble address, the text, EDM, then EOC to display.
@@ -829,11 +914,10 @@ func TestIntegrationClosedCaptionTrack(t *testing.T) {
 			if !track.HearingImpaired {
 				t.Errorf("Info.SubtitleTracks[0].HearingImpaired = false, want true for a c608 closed-caption track")
 			}
-			const wantReason = "unsupported subtitle codec: eia_608"
-			if track.UnsupportedReason == nil {
-				t.Errorf("Info.SubtitleTracks[0].UnsupportedReason = nil, want %q", wantReason)
-			} else if *track.UnsupportedReason != wantReason {
-				t.Errorf("Info.SubtitleTracks[0].UnsupportedReason = %q, want %q", *track.UnsupportedReason, wantReason)
+			// cc_dec converts it (scenario 22), so the probe lists it as convertible.
+			if track.UnsupportedReason != nil {
+				t.Errorf("Info.SubtitleTracks[0].UnsupportedReason = %q, want nil for a c608 track cc_dec converts",
+					*track.UnsupportedReason)
 			}
 		})
 	}

@@ -84,16 +84,16 @@ type SubtitleTrack struct {
 }
 
 // convertibleSubtitleCodecs are the codecs the WebVTT conversion handles, by
-// ffprobe's names: the text formats, every one of which ffmpeg decodes to ASS
-// dialogue the webvtt encoder consumes (ADR 0019). The bitmap codecs —
-// hdmv_pgs_subtitle, dvd_subtitle, dvb_subtitle — are not listed because they
-// cannot become text without OCR, and an unknown name is treated like them
+// ffprobe's names: the text formats and closedCaptionCodec, every one of which
+// ffmpeg decodes to ASS dialogue the webvtt encoder consumes (ADR 0019, and
+// for closed captions ADR 0028 — cc_dec does it, and scenario 22 of
+// integration_test.go proves a real c608 track comes out as timed cues). The
+// bitmap codecs — hdmv_pgs_subtitle, dvd_subtitle, dvb_subtitle — are not
+// listed because they cannot become text without OCR, and an unknown name is
+// treated like them
 // rather than tried: a conversion that fails every scan costs a process and a
 // warning per track for ever, which is what the verdict exists to avoid.
-// eia_608 closed captions are left off deliberately (#633): ffmpeg's cc_dec
-// decodes them, but no scenario has yet proven a c608 track turns into cues on
-// the add-on's ffmpeg, so they are held to the unknown-name rule until one does.
-var convertibleSubtitleCodecs = []string{"mov_text", "subrip", "webvtt", "ass", "ssa"}
+var convertibleSubtitleCodecs = []string{"mov_text", "subrip", "webvtt", "ass", "ssa", closedCaptionCodec}
 
 // closedCaptionCodec is ffprobe's name for CEA-608 closed captions, which an
 // iTunes-style file carries as a c608 track. ffmpeg's decoder for it reads

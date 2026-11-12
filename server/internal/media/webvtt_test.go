@@ -61,8 +61,9 @@
 //     path that climbs out, an absolute one, an empty one, a negative stream
 //     index and a missing file; and that no error names the root or the file
 //  12. the codec verdict admits the text codecs and names the rest — checks:
-//     WebVTTUnsupportedReason for each of the five convertible codecs, the
-//     three bitmap codecs, an unknown name and a nil codec
+//     WebVTTUnsupportedReason for each of the five convertible text codecs,
+//     eia_608 closed captions (#636), the three bitmap codecs, an unknown
+//     name and a nil codec
 //  13. NewSubtitleConverter refuses what it cannot work without and checks
 //     the binary it resolved — checks: the message for a missing logger;
 //     ErrExtractUnavailable for a binary that is not there; that a binary
@@ -626,8 +627,9 @@ func TestWebVTTUnsupportedReason(t *testing.T) {
 		{codec: ptr("hdmv_pgs_subtitle"), want: ptr("unsupported subtitle codec: hdmv_pgs_subtitle")},
 		{codec: ptr("dvd_subtitle"), want: ptr("unsupported subtitle codec: dvd_subtitle")},
 		{codec: ptr("dvb_subtitle"), want: ptr("unsupported subtitle codec: dvb_subtitle")},
-		// Closed captions are excluded by decision, not by oversight (#633).
-		{codec: ptr("eia_608"), want: ptr("unsupported subtitle codec: eia_608")},
+		// Closed captions convert through ffmpeg's cc_dec, which scenario 22 of
+		// integration_test.go proves against a real c608 track (#636).
+		{codec: ptr("eia_608")},
 		{codec: ptr("something_else"), want: ptr("unsupported subtitle codec: something_else")},
 		{codec: nil, want: ptr("unsupported subtitle codec: unknown")},
 	}

@@ -87,9 +87,9 @@
 //     unsupported reason (#607), a hearing-impaired track beside a forced
 //     one (#630), a captions track and one carrying both flags, each marked
 //     hearing-impaired (#632), an eia_608 closed-caption track with no flag
-//     set, marked hearing-impaired by its codec and unsupported (#633), every
-//     language tag in its canonical code (eng
-//     as en, deu as de, #623), a language key in capitals, a region subtag
+//     set, marked hearing-impaired by its codec (#633) and convertible
+//     (#636), every language tag in its canonical code (eng as en, deu as de,
+//     #623), a language key in capitals, a region subtag
 //     kept and upper-cased (pt-br as pt-BR) and a script subtag kept (#625), a
 //     tag with private use, the undetermined language, a language that is no
 //     code or no string, a title carrying newlines and control and bidi
@@ -1118,19 +1118,19 @@ func TestProbeTracks(t *testing.T) {
 		},
 		{
 			// CEA-608 captions describe sounds and speakers by nature, and iTunes
-			// muxes them with no disposition, so the codec alone has to say so. No
-			// WebVTT is made of them, so the track is listed as unsupported. The
-			// mov_text track beside it carries neither flag either and is the
-			// control: it stays unmarked, so the codec is the only cause here.
-			name:     "an eia_608 closed-caption track with no disposition is marked hearing-impaired",
+			// muxes them with no disposition, so the codec alone has to say so.
+			// ffmpeg's cc_dec turns them into WebVTT (#636), so the track carries
+			// no UnsupportedReason. The mov_text track beside it carries neither
+			// flag either and is the control: it stays unmarked, so the codec is
+			// the only cause here.
+			name:     "an eia_608 closed-caption track with no disposition is marked hearing-impaired and convertible",
 			document: probeJSON(mp4Format, h264Stream, aacStream, engSubtitleStream, eia608SubtitleStream),
 			want: media.Info{
 				AudioCodec: ptr("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 				SubtitleTracks: []media.SubtitleTrack{
 					{Index: 4, Codec: ptr("mov_text"), Language: ptr("en"), Default: true},
-					{Index: 10, Codec: ptr("eia_608"), Language: ptr("en"), HearingImpaired: true,
-						UnsupportedReason: ptr("unsupported subtitle codec: eia_608")},
+					{Index: 10, Codec: ptr("eia_608"), Language: ptr("en"), HearingImpaired: true},
 				},
 			},
 		},

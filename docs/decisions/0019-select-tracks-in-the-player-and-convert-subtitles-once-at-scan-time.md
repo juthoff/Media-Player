@@ -11,7 +11,9 @@ indexed. This record settles which tracks a viewer may choose among, how
 subtitles reach a player, and the one use of `ffmpeg` it adds beside the
 thumbnail. How a cached subtitle is fetched, left open below, is settled by
 [0025](0025-authorise-subtitle-fetches-with-the-device-token.md): with the
-device token.
+device token. The list of converted codecs is extended by
+[0028](0028-convert-eia-608-closed-captions-to-webvtt.md) with `eia_608` closed
+captions.
 
 ## Context
 
