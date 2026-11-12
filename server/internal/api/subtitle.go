@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"regexp"
 
@@ -68,7 +67,7 @@ func (s *Server) GetSubtitle(w http.ResponseWriter, r *http.Request, id gen.Subt
 // parameter is spelled out because WebVTT is UTF-8 by definition and the
 // scanner writes nothing else, so a browser decoding the Blob it makes from
 // the body has nothing to guess. owners is storage.WebVTTRepo.OwningLibraries.
-func subtitleCache(dir string, owners func(context.Context, string) ([]string, error)) cachedFileSpec {
+func subtitleCache(dir string, owners ownerLookup) cachedFileSpec {
 	return cachedFileSpec{
 		owners:       owners,
 		pattern:      subtitleIDPattern,

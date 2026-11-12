@@ -1,5 +1,14 @@
-// Tests for image.go's withoutPath, the three lines that keep a filesystem path
-// out of the error GetImage's one internalError call hands to the log.
+// Tests for two of image.go's unexported helpers: withoutPath, the three lines
+// that keep a filesystem path out of the error GetImage's one internalError
+// call hands to the log, and ownedOnlyByUnconfiguredRoots, the predicate
+// serveCachedFile uses to refuse a cached file only titles under roots this
+// boot was not configured with carry (#639).
+//
+// ownedOnlyByUnconfiguredRoots is in-package for the same reason: it is
+// unexported, and through a request it is only reachable with a scan behind
+// it, where a row that got the configured set wrong would be one of several
+// things that could turn a 200 into a 404. Here each row is one owner set
+// against one configured set, so a failure names the decision that broke.
 //
 // Placement note: this file is `package api` rather than `package api_test`,
 // for errors_internal_test.go's reason and storage/withoutpath_test.go's. The
@@ -29,6 +38,16 @@
 //     against syscall.EACCES by identity, and errors.Is against fs.ErrPermission
 //     afterwards
 //  5. nil is returned as nil — checks: the returned error against nil
+//
+// Scenarios for ownedOnlyByUnconfiguredRoots, each checking the returned bool
+// for one owner set against Server.libraries:
+//  6. no owners at all is not refused — an id no row carries is left to the
+//     sweep after a clean scan — checks: the result is false
+//  7. one owner, not configured, is refused — checks: the result is true
+//  8. several owners, none configured, is refused — checks: the result is true
+//  9. several owners, one of them configured, is served — checks: the result
+//     is false
+//  10. several owners, all configured, is served — checks: the result is false
 //
 // Out of scope:
 //   - The log line itself, which image_test.go asserts against a real ENOTDIR
@@ -161,6 +180,83 @@ func TestWithoutPath(t *testing.T) {
 			if tc.wantNoText != "" && strings.Contains(got.Error(), tc.wantNoText) {
 				t.Errorf("withoutPath(%v) renders as %q, want it not to carry %q: %s",
 					tc.err, got.Error(), tc.wantNoText, tc.why)
+			}
+		})
+	}
+}
+
+// TestOwnedOnlyByUnconfiguredRoots covers each shape of owner set
+// serveCachedFile can hand the predicate against one configured set. See the
+// file header for the scenario list and for why this test is in-package.
+func TestOwnedOnlyByUnconfiguredRoots(t *testing.T) {
+	t.Parallel()
+
+	// The roots this boot was configured with, shared by every row so that
+	// what varies between them is only the owner set.
+	const (
+		films  = "/mnt/nas/films"
+		series = "/mnt/nas/series"
+	)
+	// Roots a previous boot was configured with and this one was not.
+	const (
+		droppedFilms  = "/mnt/old-nas/films"
+		droppedSeries = "/mnt/old-nas/series"
+	)
+
+	s := &Server{libraries: map[string]struct{}{films: {}, series: {}}}
+
+	tests := []struct {
+		name string
+		// why says what the row buys and goes into the failure message.
+		why string
+		// owners is the OwningLibraries result the predicate is handed.
+		owners []string
+		// want is the predicate's expected verdict: true means refused.
+		want bool
+	}{
+		{
+			name: "no owners at all is not refused",
+			why: "an id no row carries is left to the sweep after a clean scan of every " +
+				"root; refusing it here would hide a file the sweep has not reached yet",
+			owners: nil,
+			want:   false,
+		},
+		{
+			name:   "one owner that is not configured is refused",
+			why:    "a frame only a dropped root's titles carry is answered as a miss, like the catalog",
+			owners: []string{droppedFilms},
+			want:   true,
+		},
+		{
+			name: "several owners none of which is configured are refused",
+			why: "every owner being dropped is the same verdict as one, whatever the count; " +
+				"a check on only the first owner would still pass this row, which row 4 catches",
+			owners: []string{droppedFilms, droppedSeries},
+			want:   true,
+		},
+		{
+			name: "several owners one of which is configured are served",
+			why: "a configured title still points at the file, so refusing it would break that " +
+				"title's artwork; the configured owner is last so a first-owner-only check fails",
+			owners: []string{droppedFilms, droppedSeries, series},
+			want:   false,
+		},
+		{
+			name:   "several owners all of which are configured are served",
+			why:    "the ordinary case: every title carrying the file is under a configured root",
+			owners: []string{films, series},
+			want:   false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the returned bool.
+			t.Parallel()
+
+			if got := s.ownedOnlyByUnconfiguredRoots(tc.owners); got != tc.want {
+				t.Errorf("ownedOnlyByUnconfiguredRoots(%q) with libraries %q, %q = %t, want %t: %s",
+					tc.owners, films, series, got, tc.want, tc.why)
 			}
 		})
 	}

@@ -315,7 +315,7 @@ func (s *Server) GetImage(w http.ResponseWriter, r *http.Request, id gen.ImageId
 // for: public caching, since the route takes no credential, and image/jpeg,
 // which is everything the scanner writes there. owners is
 // storage.ImageRepo.OwningLibraries.
-func thumbnailCache(dir string, owners func(context.Context, string) ([]string, error)) cachedFileSpec {
+func thumbnailCache(dir string, owners ownerLookup) cachedFileSpec {
 	return cachedFileSpec{
 		owners:       owners,
 		pattern:      imageIDPattern,
@@ -358,19 +358,25 @@ type cachedFileSpec struct {
 	// contentType is the response's Content-Type — set rather than sniffed,
 	// since every file in dir is that type by construction.
 	contentType string
-	// owners returns the library roots of every index row carrying an id, the
-	// storage repository's OwningLibraries for this cache. serveCachedFile
-	// refuses an id every owner of which is a root this boot was not
-	// configured with (#639).
-	owners func(ctx context.Context, id string) ([]string, error)
+	// owners is the storage repository's OwningLibraries for this cache.
+	// serveCachedFile refuses an id every owner of which is a root this boot
+	// was not configured with (#639).
+	owners ownerLookup
 }
 
-// ownedOnlyElsewhere reports whether owners names at least one root and none
-// of them is configured: a cached file only titles under dropped roots carry,
-// which serveCachedFile answers as a miss for the reason Server.libraries
-// gives the catalog. An id no row carries is not refused here — the sweep
-// after a clean scan of every root is what removes those (see GetSubtitle).
-func (s *Server) ownedOnlyElsewhere(owners []string) bool {
+// ownerLookup returns the library roots of every index row carrying id: the
+// shape of storage.ImageRepo.OwningLibraries and
+// storage.WebVTTRepo.OwningLibraries, which is what a cachedFileSpec asks
+// before it serves a file.
+type ownerLookup func(ctx context.Context, id string) ([]string, error)
+
+// ownedOnlyByUnconfiguredRoots reports whether owners names at least one root
+// and none of them is configured: a cached file only titles under dropped
+// roots carry, which serveCachedFile answers as a miss for the reason
+// Server.libraries gives the catalog. An id no row carries is not refused
+// here — the sweep after a clean scan of every root is what removes those
+// (see GetSubtitle).
+func (s *Server) ownedOnlyByUnconfiguredRoots(owners []string) bool {
 	return len(owners) > 0 && !slices.ContainsFunc(owners, s.configured)
 }
 
@@ -396,7 +402,7 @@ func (s *Server) serveCachedFile(w http.ResponseWriter, r *http.Request, id stri
 		s.internalError(w, r, err, spec.operation)
 		return
 	}
-	if s.ownedOnlyElsewhere(owners) {
+	if s.ownedOnlyByUnconfiguredRoots(owners) {
 		s.missing(w, r, notFound)
 		return
 	}
