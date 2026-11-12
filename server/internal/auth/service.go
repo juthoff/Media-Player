@@ -22,9 +22,12 @@ const (
 
 	// MaxLifetime is the longest a pairing attempt may be configured to live.
 	// Past this it stops being the short-lived thing the flow's safety rests on.
-	// It bounds configuration only: the clock-gone-backwards guard is each
-	// attempt's own created_at, not this ceiling (#594, #674).
-	MaxLifetime = 30 * time.Minute
+	// New refuses a longer configuration, and storage refuses to record a
+	// longer attempt as well (#688), so this is storage.MaxPairingLifetime
+	// rather than a second literal that could drift from it. The
+	// clock-gone-backwards guard is each attempt's own created_at, not this
+	// ceiling (#594, #674).
+	MaxLifetime = storage.MaxPairingLifetime
 
 	// DefaultPollInterval is how long a device waits between claim polls. It is
 	// reported to the device, and polling faster than it is what the rate limit
@@ -287,7 +290,7 @@ func (s *Service) Start(ctx context.Context, req StartRequest) (Session, error) 
 			DeviceName:     req.DeviceName,
 			UserCodeHash:   hash(userCode),
 			DeviceCodeHash: hash(deviceCode),
-			ExpiresAt:      now.Add(s.lifetime),
+			Lifetime:       s.lifetime,
 			OpenAddr:       req.Addr,
 		}, storage.OpenLimits{
 			Global:          s.maxOpenAttempts,
@@ -378,7 +381,7 @@ func (s *Service) Issue(ctx context.Context, req IssueRequest) (Issued, error) {
 		DeviceName:     req.DeviceName,
 		UserCodeHash:   hash(newSecret()),
 		DeviceCodeHash: hash(deviceCode),
-		ExpiresAt:      now.Add(s.lifetime),
+		Lifetime:       s.lifetime,
 		OpenAddr:       req.Addr,
 	}, now)
 	if err != nil {

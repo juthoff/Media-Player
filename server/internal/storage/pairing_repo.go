@@ -30,8 +30,9 @@ const pairingColumns = `id, device_name, device_id, created_at, expires_at`
 // revived (#594). The second it was created is still live.
 //
 // Checking created_at rather than how far ahead expires_at lies bounds the
-// horizon by each attempt's own lifetime (#674): expires_at <= now + lifetime
-// is created_at <= now, without this package having to be told the lifetime.
+// horizon by each attempt's own lifetime (#674): Open and Issue write both
+// columns from the one now they are given, so expires_at <= now + lifetime is
+// created_at <= now, without any later read having to know the lifetime (#688).
 // It also settles a lifetime configured shorter across a restart: an attempt
 // keeps the lifetime it was minted with, the one its expiresAt promised the
 // device. See auth's package comment for what the bound leaves open.
@@ -56,8 +57,16 @@ type NewPairingAttempt struct {
 	UserCodeHash string
 	// DeviceCodeHash is the hash of the code the device keeps.
 	DeviceCodeHash string
-	// ExpiresAt is when both codes stop being accepted.
-	ExpiresAt time.Time
+	// Lifetime is how long after the now Open or Issue is given both codes
+	// stay accepted. It must lie in (0, MaxPairingLifetime]; anything else is
+	// errInvalidLifetime.
+	//
+	// A duration rather than an expiry, so that storage computes expires_at
+	// from the same now it stores as created_at (#688): mintedAhead's horizon
+	// equals the attempt's lifetime only while the two share that now, and
+	// taking a duration makes that true by construction rather than by every
+	// caller's discipline.
+	Lifetime time.Duration
 	// OpenAddr is the address the opening request came from, api.clientAddr's
 	// answer with the port already stripped. Claim requires an exact match
 	// against this before it will hand over a token — see 0005's migration
@@ -117,6 +126,33 @@ var ErrCodeTaken = errors.New("storage: user code already in use")
 // unrecognised error, not a new case threaded through two more layers for a
 // condition neither should see in practice.
 var errEmptyOpenAddr = errors.New("storage: pairing attempt has no opening address")
+
+// MaxPairingLifetime is the longest lifetime Open and Issue will record for an
+// attempt. Past it, an attempt stops being the short-lived thing the pairing
+// flow's safety rests on: its codes are an unauthenticated route to a token
+// for as long as they last.
+//
+// auth.MaxLifetime is this value, and auth refuses a longer configuration at
+// startup. This package enforces it again on every write as defence in depth
+// (CWE-613, #688), so no future caller can store a row claimable for longer.
+const MaxPairingLifetime = 30 * time.Minute
+
+// errInvalidLifetime reports that Open or Issue was asked to record an attempt
+// whose lifetime is not positive or exceeds MaxPairingLifetime.
+//
+// Unexported for the reason errEmptyOpenAddr is: auth.New already refuses
+// such a configuration, so a caller reaching this has a bug, and the right
+// response is whatever internalError does with an unrecognised error.
+var errInvalidLifetime = errors.New("storage: pairing attempt lifetime is out of range")
+
+// checkLifetime returns errInvalidLifetime, naming lifetime and the ceiling,
+// unless lifetime lies in (0, MaxPairingLifetime].
+func checkLifetime(lifetime time.Duration) error {
+	if lifetime <= 0 || lifetime > MaxPairingLifetime {
+		return fmt.Errorf("%w: %s is outside (0, %s]", errInvalidLifetime, lifetime, MaxPairingLifetime)
+	}
+	return nil
+}
 
 // PairingRepo reads and writes pairing attempts, and owns the three writes that
 // span this table and device.
@@ -214,6 +250,10 @@ func (r *PairingRepo) Open(
 	if opening.OpenAddr == "" {
 		return library.PairingAttempt{}, fmt.Errorf("opening a pairing attempt: %w", errEmptyOpenAddr)
 	}
+	// Ahead of every query for the same reason: a bug path costs nothing.
+	if err := checkLifetime(opening.Lifetime); err != nil {
+		return library.PairingAttempt{}, fmt.Errorf("opening a pairing attempt: %w", err)
+	}
 
 	// A cheap refusal on the reader pool, ahead of the writer. Nothing here is
 	// authoritative — this call and the one inside writeTx take the same now
@@ -253,7 +293,7 @@ func (r *PairingRepo) Open(
 		// expiry this reports is the one a later read of the same row produces —
 		// and, on this attempt in particular, the one the caller puts in the
 		// response body beside a deadline the server enforces to the second.
-		ExpiresAt: opening.ExpiresAt.UTC().Truncate(time.Second),
+		ExpiresAt: now.Add(opening.Lifetime).UTC().Truncate(time.Second),
 	}
 
 	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
@@ -274,16 +314,12 @@ func (r *PairingRepo) Open(
 			return err
 		}
 
-		// INVARIANT: created_at is the now opening.ExpiresAt was computed from;
-		// mintedAhead's horizon equals the attempt's lifetime only while both
-		// share it, which auth.Service.Start guarantees (#674). Issue relies on
-		// the same.
 		_, err := tx.ExecContext(ctx,
 			`INSERT INTO pairing_attempt
 			   (id, device_name, user_code_hash, device_code_hash, device_id, created_at, expires_at, open_addr)
 			 VALUES (?, ?, ?, ?, NULL, ?, ?, ?)`,
 			attempt.ID, attempt.DeviceName, opening.UserCodeHash, opening.DeviceCodeHash,
-			formatTime(now), formatTime(attempt.ExpiresAt), opening.OpenAddr)
+			formatTime(attempt.CreatedAt), formatTime(attempt.ExpiresAt), opening.OpenAddr)
 		return err
 	})
 	switch {
@@ -415,12 +451,15 @@ func (r *PairingRepo) Issue(
 	if issuing.OpenAddr == "" {
 		return library.PairingAttempt{}, library.Device{}, fmt.Errorf("issuing a pairing attempt: %w", errEmptyOpenAddr)
 	}
+	if err := checkLifetime(issuing.Lifetime); err != nil {
+		return library.PairingAttempt{}, library.Device{}, fmt.Errorf("issuing a pairing attempt: %w", err)
+	}
 
 	attempt := library.PairingAttempt{
 		ID:         library.NewID(library.PrefixPairing),
 		DeviceName: issuing.DeviceName,
 		CreatedAt:  now.UTC().Truncate(time.Second),
-		ExpiresAt:  issuing.ExpiresAt.UTC().Truncate(time.Second),
+		ExpiresAt:  now.Add(issuing.Lifetime).UTC().Truncate(time.Second),
 	}
 	var device library.Device
 
@@ -441,7 +480,7 @@ func (r *PairingRepo) Issue(
 			   (id, device_name, user_code_hash, device_code_hash, device_id, created_at, expires_at, open_addr, admin_issued)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`,
 			attempt.ID, attempt.DeviceName, issuing.UserCodeHash, issuing.DeviceCodeHash,
-			device.ID, formatTime(now), formatTime(attempt.ExpiresAt), issuing.OpenAddr)
+			device.ID, formatTime(attempt.CreatedAt), formatTime(attempt.ExpiresAt), issuing.OpenAddr)
 		return err
 	})
 	if err != nil {

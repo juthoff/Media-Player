@@ -524,7 +524,7 @@ func TestPairingRepositoryFailures(t *testing.T) {
 			DeviceName:     "Wohnzimmer",
 			UserCodeHash:   "user-code-hash",
 			DeviceCodeHash: "device-code-hash",
-			ExpiresAt:      pairingBase.Add(pairingLifetime),
+			Lifetime:       pairingLifetime,
 			OpenAddr:       pairingOpenAddr,
 		}, storage.OpenLimits{}, pairingBase)
 
@@ -571,7 +571,7 @@ func TestPairingRepositoryFailures(t *testing.T) {
 			DeviceName:     "Wohnzimmer",
 			UserCodeHash:   "user-code-hash-addressless",
 			DeviceCodeHash: "device-code-hash-addressless",
-			ExpiresAt:      pairingBase.Add(pairingLifetime),
+			Lifetime:       pairingLifetime,
 		}, pairingBase)
 
 		if err == nil {
@@ -622,7 +622,7 @@ func TestPairingRepositoryFailures(t *testing.T) {
 				DeviceName:     "Wohnzimmer",
 				UserCodeHash:   "user-code-hash-new",
 				DeviceCodeHash: "device-code-hash-new",
-				ExpiresAt:      pairingBase.Add(pairingLifetime),
+				Lifetime:       pairingLifetime,
 				OpenAddr:       pairingOpenAddr,
 			}, storage.OpenLimits{Global: 5, PerAddressGroup: 4}, pairingBase)
 
@@ -733,7 +733,7 @@ func TestPairingRepositoryFailures(t *testing.T) {
 				DeviceName:     "Wohnzimmer",
 				UserCodeHash:   "user-code-hash-new",
 				DeviceCodeHash: "device-code-hash-new",
-				ExpiresAt:      pairingBase.Add(pairingLifetime),
+				Lifetime:       pairingLifetime,
 				OpenAddr:       pairingOpenAddr,
 			}, storage.OpenLimits{Global: 5, PerAddressGroup: 4}, pairingBase)
 

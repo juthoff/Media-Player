@@ -122,6 +122,10 @@
 //     started for thirty, through a second Service over the same index
 //     configured for five: Pending's error and Pending.ExpiresAt
 //
+// One cap on a pairing lifetime — TestMaxLifetime, issue #688:
+//  32. the longest lifetime New accepts is the longest storage records —
+//     checks: auth.MaxLifetime against storage.MaxPairingLifetime
+//
 // Out of scope:
 //   - Which HTTP status each refusal becomes. internal/api decides that by
 //     matching on these sentinels, and api/pairing_test.go asserts the mapping.
@@ -1763,6 +1767,27 @@ func TestServiceClockBackwards(t *testing.T) {
 		}
 		if got, want := pending.ExpiresAt, baseTime.Add(before); !got.Equal(want) {
 			t.Errorf("Pending.ExpiresAt = %s, want %s — the deadline the device was given", got, want)
+		}
+	})
+}
+
+// TestMaxLifetime checks that the cap New enforces on Options.Lifetime is the
+// cap storage enforces on every attempt it records. See the file header,
+// scenario 32.
+//
+// Issue #688 moves the refusal of an out-of-range lifetime down into
+// storage.PairingRepo, so the two bounds are one bound: were they to drift, a
+// service New had accepted would have every Start and Issue refused by the
+// layer below it, at request time rather than at startup.
+func TestMaxLifetime(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the longest lifetime New accepts is the longest storage records", func(t *testing.T) {
+		// Attributes checked: auth.MaxLifetime against storage.MaxPairingLifetime.
+		t.Parallel()
+
+		if got, want := auth.MaxLifetime, storage.MaxPairingLifetime; got != want {
+			t.Errorf("auth.MaxLifetime = %s, want storage.MaxPairingLifetime, %s", got, want)
 		}
 	})
 }

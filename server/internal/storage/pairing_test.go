@@ -155,6 +155,31 @@
 //     minutes into an attempt opened for thirty: the ID Pending returns, that
 //     Approve succeeds, and the Device.ID Claim returns
 //
+// The lifetime an attempt is recorded with — TestPairingLifetime, issue #688.
+// Open and Issue are handed a lifetime rather than an expiry, and derive
+// expires_at from the same now they stamp created_at with, so the horizon
+// mintedAhead enforces is the attempt's lifetime by construction rather than by
+// a caller's promise:
+//  25. a lifetime outside (0, MaxPairingLifetime] is refused, for Open and for
+//     Issue — checks, per call and per lifetime of zero, negative (minus one second) and
+//     MaxPairingLifetime plus a nanosecond: that the error is non-nil and names
+//     the lifetime, that it is neither ErrCodeTaken nor ErrTooManyAttempts, the
+//     zero attempt and (for Issue) the zero Device returned, and the rows in
+//     pairing_attempt and device afterwards
+//  26. the refusal comes before the index is touched — checks, for Open with
+//     both limits set and for Issue, against an index whose pairing_attempt
+//     table is gone: that the error names the lifetime and not the missing table
+//  27. a lifetime of exactly MaxPairingLifetime is accepted — checks, for Open
+//     and for Issue: the error, and PairingAttempt.ExpiresAt against the cap past
+//     pairingBase
+//  28. the expiry is now plus the lifetime, in UTC and to the second — checks,
+//     for Open and for Issue, from a now with a sub-second part in a zone other
+//     than UTC: the returned PairingAttempt.ExpiresAt, its Location and its
+//     distance from CreatedAt, the expires_at text stored in the row, and, for
+//     Open, the ExpiresAt Pending reads back
+//  29. the cap is thirty minutes — checks: MaxPairingLifetime against the
+//     literal, so widening it is a decision rather than an edit
+//
 // Out of scope:
 //   - The hashing itself, which happens in internal/auth. This layer is handed
 //     a string and stores it.
@@ -189,8 +214,10 @@ import (
 var pairingBase = time.Date(2026, 3, 1, 20, 15, 0, 0, time.UTC)
 
 // pairingLifetime is how long the attempts below stay claimable. It is the
-// caller's choice rather than the schema's — this layer is told an expiry — so
-// any value does, and five minutes is what internal/auth actually passes.
+// caller's choice rather than the schema's — this layer is told a lifetime and
+// derives the expiry from the now it is handed (#688) — so any value inside
+// (0, MaxPairingLifetime] does, and five minutes is what internal/auth actually
+// passes.
 const pairingLifetime = 5 * time.Minute
 
 const (
@@ -247,7 +274,7 @@ func newAttempt(t *testing.T, db *storage.DB, label string, now time.Time) libra
 		DeviceName:     label,
 		UserCodeHash:   "user-code-hash-" + label,
 		DeviceCodeHash: "device-code-hash-" + label,
-		ExpiresAt:      now.Add(pairingLifetime),
+		Lifetime:       pairingLifetime,
 		OpenAddr:       pairingOpenAddr,
 	}, storage.OpenLimits{}, now)
 	if err != nil {
@@ -497,7 +524,7 @@ func TestDevicePairing(t *testing.T) {
 			DeviceName:     "second",
 			UserCodeHash:   "user-code-hash-first",
 			DeviceCodeHash: "device-code-hash-second",
-			ExpiresAt:      pairingBase.Add(pairingLifetime),
+			Lifetime:       pairingLifetime,
 			OpenAddr:       pairingOpenAddr,
 		}, storage.OpenLimits{}, pairingBase)
 		if !errors.Is(err, storage.ErrCodeTaken) {
@@ -509,7 +536,7 @@ func TestDevicePairing(t *testing.T) {
 			DeviceName:     "second",
 			UserCodeHash:   "user-code-hash-second",
 			DeviceCodeHash: "device-code-hash-second",
-			ExpiresAt:      pairingBase.Add(pairingLifetime),
+			Lifetime:       pairingLifetime,
 			OpenAddr:       pairingOpenAddr,
 		}, storage.OpenLimits{}, pairingBase); err != nil {
 			t.Fatalf("Open() with a fresh user code = %v, want the attempt", err)
@@ -758,7 +785,7 @@ func TestDevicePairing(t *testing.T) {
 				DeviceName:     label,
 				UserCodeHash:   "user-code-hash-" + label,
 				DeviceCodeHash: "device-code-hash-" + label,
-				ExpiresAt:      now.Add(pairingLifetime),
+				Lifetime:       pairingLifetime,
 				OpenAddr:       pairingOpenAddr,
 			}, limits, now)
 			return err
@@ -816,7 +843,7 @@ func TestDevicePairing(t *testing.T) {
 				DeviceName:     label,
 				UserCodeHash:   "user-code-hash-" + label,
 				DeviceCodeHash: "device-code-hash-" + label,
-				ExpiresAt:      now.Add(pairingLifetime),
+				Lifetime:       pairingLifetime,
 				OpenAddr:       addr,
 			}, limits, now)
 			return err
@@ -965,7 +992,7 @@ func TestDevicePairing(t *testing.T) {
 						DeviceName:     label,
 						UserCodeHash:   "user-code-hash-" + label,
 						DeviceCodeHash: "device-code-hash-" + label,
-						ExpiresAt:      pairingBase.Add(pairingLifetime),
+						Lifetime:       pairingLifetime,
 						OpenAddr:       addr,
 					}, limits, pairingBase)
 					return err
@@ -1085,7 +1112,7 @@ func TestDevicePairing(t *testing.T) {
 			DeviceName:     "Wohnzimmer",
 			UserCodeHash:   "user-code-hash-new",
 			DeviceCodeHash: "device-code-hash-new",
-			ExpiresAt:      pairingBase.Add(pairingLifetime),
+			Lifetime:       pairingLifetime,
 			OpenAddr:       pairingOpenAddr,
 		}, storage.OpenLimits{Global: 2, PerAddressGroup: -1}, pairingBase)
 
@@ -1150,7 +1177,7 @@ func TestDevicePairing(t *testing.T) {
 			DeviceName:     "Wohnzimmer",
 			UserCodeHash:   "user-code-hash-new",
 			DeviceCodeHash: "device-code-hash-new",
-			ExpiresAt:      pairingBase.Add(pairingLifetime),
+			Lifetime:       pairingLifetime,
 			OpenAddr:       pairingOpenAddr,
 		}, storage.OpenLimits{Global: 5, PerAddressGroup: 4}, pairingBase)
 
@@ -1520,7 +1547,7 @@ func TestDevicePairing(t *testing.T) {
 				DeviceName:     "Küche",
 				UserCodeHash:   "user-code-hash-addressless",
 				DeviceCodeHash: "device-code-hash-addressless",
-				ExpiresAt:      pairingBase.Add(pairingLifetime),
+				Lifetime:       pairingLifetime,
 			}, storage.OpenLimits{}, pairingBase)
 
 			if err == nil {
@@ -1567,7 +1594,7 @@ func issueAttempt(
 		DeviceName:     label,
 		UserCodeHash:   "user-code-hash-" + label,
 		DeviceCodeHash: "device-code-hash-" + label,
-		ExpiresAt:      now.Add(pairingLifetime),
+		Lifetime:       pairingLifetime,
 		OpenAddr:       addr,
 	}, now)
 	if err != nil {
@@ -1592,7 +1619,7 @@ func openLimited(
 		DeviceName:     label,
 		UserCodeHash:   "user-code-hash-" + label,
 		DeviceCodeHash: "device-code-hash-" + label,
-		ExpiresAt:      now.Add(pairingLifetime),
+		Lifetime:       pairingLifetime,
 		OpenAddr:       addr,
 	}, limits, now)
 	return err
@@ -1641,7 +1668,7 @@ func TestAdminIssuedPairing(t *testing.T) {
 			DeviceName:     "Flurdisplay",
 			UserCodeHash:   "user-code-hash-issued",
 			DeviceCodeHash: "device-code-hash-issued",
-			ExpiresAt:      pairingBase.Add(pairingLifetime),
+			Lifetime:       pairingLifetime,
 			OpenAddr:       pairingOpenAddr,
 		}, pairingBase)
 		if err != nil {
@@ -1824,7 +1851,7 @@ func TestAdminIssuedPairing(t *testing.T) {
 						DeviceName:     "later-issued",
 						UserCodeHash:   "user-code-hash-later-issued",
 						DeviceCodeHash: "device-code-hash-later-issued",
-						ExpiresAt:      now.Add(pairingLifetime),
+						Lifetime:       pairingLifetime,
 						OpenAddr:       pairingOpenAddr,
 					}, now)
 					return err
@@ -2296,7 +2323,7 @@ func TestPairingHorizon(t *testing.T) {
 				DeviceName:     "long",
 				UserCodeHash:   "user-code-hash-long",
 				DeviceCodeHash: "device-code-hash-long",
-				ExpiresAt:      pairingBase.Add(longLifetime),
+				Lifetime:       longLifetime,
 				OpenAddr:       pairingOpenAddr,
 			}, storage.OpenLimits{}, pairingBase)
 			if err != nil {
@@ -2329,5 +2356,280 @@ func TestPairingHorizon(t *testing.T) {
 				t.Errorf("Claim returned device %q, want %q", got, want)
 			}
 		})
+	})
+}
+
+// recordAttempt records one pairing attempt labelled label, with hashes
+// derived from it the way newAttempt derives them, that lives for lifetime
+// from now, and returns whatever the method it drives returned. limits binds
+// Open only; Issue is charged against neither cap and ignores it. Open mints no
+// device, so its recordAttempt always returns the zero Device.
+type recordAttempt func(
+	t *testing.T,
+	db *storage.DB,
+	label string,
+	lifetime time.Duration,
+	limits storage.OpenLimits,
+	now time.Time,
+) (library.PairingAttempt, library.Device, error)
+
+// pairingRecorders is the two ways an attempt is recorded, Open and Issue, as
+// one table, because issue #688 gives both the same lifetime field and the
+// same refusal and every scenario in TestPairingLifetime holds of both.
+var pairingRecorders = []struct {
+	// name is the method the entry drives, and the prefix of every subtest
+	// name built from it.
+	name string
+	// record calls that method.
+	record recordAttempt
+}{
+	{
+		name: "Open",
+		record: func(
+			t *testing.T,
+			db *storage.DB,
+			label string,
+			lifetime time.Duration,
+			limits storage.OpenLimits,
+			now time.Time,
+		) (library.PairingAttempt, library.Device, error) {
+			attempt, err := db.PairingAttempts().Open(t.Context(), storage.NewPairingAttempt{
+				DeviceName:     label,
+				UserCodeHash:   "user-code-hash-" + label,
+				DeviceCodeHash: "device-code-hash-" + label,
+				Lifetime:       lifetime,
+				OpenAddr:       pairingOpenAddr,
+			}, limits, now)
+			return attempt, library.Device{}, err
+		},
+	},
+	{
+		name: "Issue",
+		record: func(
+			t *testing.T,
+			db *storage.DB,
+			label string,
+			lifetime time.Duration,
+			_ storage.OpenLimits,
+			now time.Time,
+		) (library.PairingAttempt, library.Device, error) {
+			return db.PairingAttempts().Issue(t.Context(), storage.NewPairingAttempt{
+				DeviceName:     label,
+				UserCodeHash:   "user-code-hash-" + label,
+				DeviceCodeHash: "device-code-hash-" + label,
+				Lifetime:       lifetime,
+				OpenAddr:       pairingOpenAddr,
+			}, now)
+		},
+	},
+}
+
+// TestPairingLifetime checks the lifetime Open and Issue are handed and the
+// expiry each derives from it. See the file header, scenarios 25 to 29.
+//
+// Issue #688: an expiry the caller computed could come from a different now
+// than the created_at this package stamps, and the horizon mintedAhead enforces
+// equals the attempt's lifetime only while both share one. Handing over the
+// lifetime instead makes them one value by construction, and lets this layer
+// refuse a lifetime nothing above it should ever pass.
+func TestPairingLifetime(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a lifetime outside the bounds is refused", func(t *testing.T) {
+		t.Parallel()
+
+		lifetimes := []struct {
+			// name says which side of the bounds the lifetime falls on.
+			name string
+			// lifetime is the value Open or Issue is handed.
+			lifetime time.Duration
+		}{
+			{name: "zero", lifetime: 0},
+			{name: "negative", lifetime: -time.Second},
+			{name: "a nanosecond past the cap", lifetime: storage.MaxPairingLifetime + time.Nanosecond},
+		}
+
+		for _, rec := range pairingRecorders {
+			for _, lc := range lifetimes {
+				t.Run(rec.name+", "+lc.name, func(t *testing.T) {
+					// Attributes checked: that the error is non-nil and names the
+					// lifetime, that it is neither ErrCodeTaken nor
+					// ErrTooManyAttempts, the attempt and Device returned beside it,
+					// and the rows in pairing_attempt and device afterwards.
+					t.Parallel()
+
+					db, path := openPairingIndex(t)
+
+					attempt, device, err := rec.record(t, db, "refused", lc.lifetime, storage.OpenLimits{}, pairingBase)
+
+					if err == nil {
+						t.Fatalf("%s() with a lifetime of %s = nil, want an error; it returned %+v and %+v",
+							rec.name, lc.lifetime, attempt, device)
+					}
+					if want := "lifetime"; !strings.Contains(err.Error(), want) {
+						t.Errorf("%s() = %v, want the message to carry %q, the value it refused",
+							rec.name, err, want)
+					}
+					// Both say "try again", and the same lifetime will be refused the
+					// same way however often the caller does.
+					if errors.Is(err, storage.ErrCodeTaken) || errors.Is(err, storage.ErrTooManyAttempts) {
+						t.Errorf("%s() = %v, want neither ErrCodeTaken nor ErrTooManyAttempts", rec.name, err)
+					}
+					if attempt.ID != "" {
+						t.Errorf("%s() returned %+v alongside %v, want the zero attempt", rec.name, attempt, err)
+					}
+					if device.ID != "" {
+						t.Errorf("%s() returned %+v alongside %v, want the zero Device", rec.name, device, err)
+					}
+					if got, want := countRows(t, path, "pairing_attempt"), 0; got != want {
+						t.Errorf("pairing_attempt holds %d rows afterwards, want %d", got, want)
+					}
+					if got, want := countRows(t, path, "device"), 0; got != want {
+						t.Errorf("device holds %d rows afterwards, want %d — the refusal must not mint "+
+							"the device Issue would have issued to", got, want)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("the refusal comes before the index is touched", func(t *testing.T) {
+		t.Parallel()
+
+		for _, rec := range pairingRecorders {
+			t.Run(rec.name, func(t *testing.T) {
+				// Attributes checked: that the error names the lifetime, and that it
+				// does not name the missing table.
+				t.Parallel()
+
+				// The table is taken away so that any statement this call issued
+				// would fail on it and say so. Both limits are set, so Open's
+				// reader-pool pre-check — its first statement once either is —
+				// would be the one to meet it; Issue's first is the purge. A
+				// refusal that names the lifetime and not the table was decided
+				// before either ran, which is what makes a bug path cost nothing.
+				db, path := openPairingIndex(t)
+				runDirect(t, path, `ALTER TABLE pairing_attempt RENAME TO pairing_attempt_hidden`)
+
+				_, _, err := rec.record(t, db, "untouched", 0,
+					storage.OpenLimits{Global: 5, PerAddressGroup: 4}, pairingBase)
+
+				if err == nil {
+					t.Fatalf("%s() with a zero lifetime against an index with no pairing_attempt = nil, "+
+						"want an error", rec.name)
+				}
+				if want := "lifetime"; !strings.Contains(err.Error(), want) {
+					t.Errorf("%s() = %v, want the message to carry %q", rec.name, err, want)
+				}
+				if unwanted := "no such table"; strings.Contains(err.Error(), unwanted) {
+					t.Errorf("%s() = %v, want no %q — a statement ran before the lifetime was "+
+						"checked", rec.name, err, unwanted)
+				}
+			})
+		}
+	})
+
+	t.Run("a lifetime of exactly the cap is accepted", func(t *testing.T) {
+		t.Parallel()
+
+		for _, rec := range pairingRecorders {
+			t.Run(rec.name, func(t *testing.T) {
+				// Attributes checked: the error, and PairingAttempt.ExpiresAt
+				// against MaxPairingLifetime past pairingBase.
+				t.Parallel()
+
+				db, _ := openPairingIndex(t)
+
+				attempt, _, err := rec.record(t, db, "at-the-cap", storage.MaxPairingLifetime,
+					storage.OpenLimits{}, pairingBase)
+				if err != nil {
+					t.Fatalf("%s() with a lifetime of exactly %s = %v, want the attempt — the cap is "+
+						"inclusive", rec.name, storage.MaxPairingLifetime, err)
+				}
+				if got, want := attempt.ExpiresAt, storedTime(pairingBase.Add(storage.MaxPairingLifetime)); !got.Equal(want) {
+					t.Errorf("PairingAttempt.ExpiresAt = %s, want %s", got, want)
+				}
+			})
+		}
+	})
+
+	t.Run("the expiry is now plus the lifetime, in UTC and to the second", func(t *testing.T) {
+		t.Parallel()
+
+		// A now that is neither a whole second nor UTC, so that an expiry which
+		// skipped either normalisation would differ from the one stored — and
+		// from the created_at beside it, which is the pairing the horizon rests
+		// on.
+		now := pairingBase.Add(750 * time.Millisecond).In(time.FixedZone("CET", 60*60))
+
+		for _, rec := range pairingRecorders {
+			t.Run(rec.name, func(t *testing.T) {
+				// Attributes checked: the returned PairingAttempt.ExpiresAt, its
+				// Location and its distance from CreatedAt; the expires_at text
+				// stored in the row; and, for Open, the ExpiresAt Pending reads
+				// back.
+				t.Parallel()
+
+				db, path := openPairingIndex(t)
+				label := "derived-" + rec.name
+
+				attempt, _, err := rec.record(t, db, label, pairingLifetime, storage.OpenLimits{}, now)
+				if err != nil {
+					t.Fatalf("%s() at %s = %v, want the attempt", rec.name, now, err)
+				}
+
+				want := now.Add(pairingLifetime).UTC().Truncate(time.Second)
+				if !attempt.ExpiresAt.Equal(want) {
+					t.Errorf("PairingAttempt.ExpiresAt = %s, want %s — now plus the lifetime, to the second",
+						attempt.ExpiresAt, want)
+				}
+				if got := attempt.ExpiresAt.Location(); got != time.UTC {
+					t.Errorf("PairingAttempt.ExpiresAt is in %s, want UTC", got)
+				}
+				if got := attempt.ExpiresAt.Sub(attempt.CreatedAt); got != pairingLifetime {
+					t.Errorf("ExpiresAt - CreatedAt = %s, want %s — both are derived from the one now "+
+						"handed in, so they lie exactly the lifetime apart", got, pairingLifetime)
+				}
+
+				// The stored text must be pairingBase plus pairingLifetime as
+				// formatTime writes it (storedLater); the 750ms truncate away.
+				var stored string
+				if err := openRaw(t, path).QueryRow(
+					`SELECT expires_at FROM pairing_attempt WHERE device_code_hash = ?`,
+					"device-code-hash-"+label).Scan(&stored); err != nil {
+					t.Fatalf("reading the stored expires_at back: %v", err)
+				}
+				if stored != storedLater {
+					t.Errorf("stored expires_at = %q, want %q", stored, storedLater)
+				}
+
+				// Pending only sees an unapproved attempt, and an issued one is
+				// approved from birth; the stored text above already covers it.
+				if rec.name != "Open" {
+					return
+				}
+				pending, err := db.PairingAttempts().Pending(t.Context(), "device-code-hash-"+label, now)
+				if err != nil {
+					t.Fatalf("Pending() at %s = %v, want the attempt", now, err)
+				}
+				if !pending.ExpiresAt.Equal(attempt.ExpiresAt) {
+					t.Errorf("Pending().ExpiresAt = %s, want %s — the expiry Open returned is the one "+
+						"a later read of the row produces", pending.ExpiresAt, attempt.ExpiresAt)
+				}
+			})
+		}
+	})
+
+	t.Run("the cap is thirty minutes", func(t *testing.T) {
+		// Attributes checked: MaxPairingLifetime against the literal.
+		t.Parallel()
+
+		// The refusal and acceptance scenarios above are written against the
+		// constant, so they would follow it anywhere; this is what makes moving
+		// it a decision rather than an edit. auth.MaxLifetime is pinned to it
+		// from auth's own tests.
+		if got, want := storage.MaxPairingLifetime, 30*time.Minute; got != want {
+			t.Errorf("storage.MaxPairingLifetime = %s, want %s", got, want)
+		}
 	})
 }
