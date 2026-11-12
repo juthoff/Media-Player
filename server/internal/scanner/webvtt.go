@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,7 +36,9 @@ const conversionWriteGrace = 10 * time.Second
 
 // conversionFailedPrefix starts the unsupported_reason a track earns when
 // ffmpeg refused it, to be told apart from a codec verdict's "unsupported
-// subtitle codec" by anything that reads the column.
+// subtitle codec" by anything that reads the column. Stored rows carry it and
+// recordedFailure matches on it, so changing it retries every recorded failure
+// once.
 const conversionFailedPrefix = "conversion failed: "
 
 // subtitleJob is one track the conversion pass has to see to: an embedded
@@ -100,6 +103,17 @@ func conversionFailure(err error) *string {
 	return nil
 }
 
+// recordedFailure reports whether reason, as a track's row stores it, is a
+// failed conversion conversionFailure recorded rather than a codec verdict.
+// Only the former keeps a track off the work list on its row's say-so: a
+// stored verdict reflects the convertible codecs of the build that probed it,
+// so the pass asks media.WebVTTUnsupportedReason instead, and a track indexed
+// before the list widened converts on the next scan of its unchanged file,
+// the conversion's write clearing the stale reason (#676).
+func recordedFailure(reason *string) bool {
+	return reason != nil && strings.HasPrefix(*reason, conversionFailedPrefix)
+}
+
 // convertSubtitles makes sure every text subtitle track of every file in
 // indexed has a cached WebVTT file or a recorded reason it has none, names it
 // on its row, and adds every name it converted or found to produced for the
@@ -110,14 +124,15 @@ func conversionFailure(err error) *string {
 // file's identity, so it cannot be computed from a row without converting.
 // The cache hit is therefore "the row names a file and the file is there",
 // one stat per row per scan, and the work list is every track whose row
-// names nothing and records no reason — a new file, a changed one whose name
+// names nothing and records no failed conversion —a new file, a changed one whose name
 // the storage layer cleared with its fingerprint, or one whose last attempt
 // failed for a reason about the run rather than the track — plus every row
 // whose named file has gone from the cache, which is the same self-healing
 // thumbnailAll has. A bitmap track is never on the list: it is skipped on
-// media.WebVTTUnsupportedReason's verdict from the codec, asked again here as
-// well as read from the row, so a row that predates that column is never
-// forked for either. Nor is a track whose row records a failed conversion,
+// media.WebVTTUnsupportedReason's verdict from the codec, asked here rather
+// than read from the row, so a row that predates that column is never forked
+// for either; a stale stored verdict does not keep a track off the list (see
+// recordedFailure). Nor is a track whose row records a failed conversion,
 // until its file changes — see conversionFailure.
 //
 // It runs after discoverSubtitles, so the sidecar rows it reads are this
@@ -171,7 +186,7 @@ func (s *Scanner) convertSubtitles(
 	for _, relPath := range slices.Sorted(maps.Keys(indexed)) {
 		file := indexed[relPath]
 		for _, track := range tracks[file.ID] {
-			if track.UnsupportedReason != nil || media.WebVTTUnsupportedReason(track.Codec) != nil {
+			if media.WebVTTUnsupportedReason(track.Codec) != nil || recordedFailure(track.UnsupportedReason) {
 				continue
 			}
 			jobs = append(jobs, subtitleJob{fileID: file.ID, fileRelPath: relPath,

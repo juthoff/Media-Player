@@ -781,7 +781,8 @@
 // records why on the track's row, in the vocabulary a file's own playability
 // reason uses, and the conversion pass skips it on the codec alone rather than
 // on that column, so a row from before the column existed is never forked for
-// either. A track ffmpeg refuses — or whose output is not WebVTT, runs past
+// either, and a verdict a later build has widened does not hold a track back
+// (#676). A track ffmpeg refuses — or whose output is not WebVTT, runs past
 // the cap, or whose sidecar has grown past its own — keeps no name and has
 // "conversion failed: …" recorded in the same column, on both tables, and is
 // not asked again until its file changes and the storage layer clears the

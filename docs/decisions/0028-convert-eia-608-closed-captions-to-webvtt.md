@@ -7,6 +7,9 @@ Accepted 2026-11-12, for
 [0019](0019-select-tracks-in-the-player-and-convert-subtitles-once-at-scan-time.md),
 which stands: subtitles are still converted once, at scan time, by the same
 bounded `ffmpeg` run, and its list of converted codecs gains one name.
+Corrected 2026-11-12 for
+[#676](https://github.com/juthoff/Media-Player/issues/676): the decision
+stands, but a statement of fact in it does not — see **Corrections** at the end.
 
 ## Context
 
@@ -74,3 +77,19 @@ nothing here decides it.
 - Scenario 22's caption is never erased, and it still comes out as a timed
   cue. A file whose last caption stays on screen until the end does not lose
   that caption.
+
+## Corrections
+
+Corrected 2026-11-12 for
+[#676](https://github.com/juthoff/Media-Player/issues/676). The decision above
+stands: `eia_608` is converted with `cc_dec`. One statement of fact in it does
+not.
+
+- **"A c608 track indexed before this change keeps its stored
+  `unsupported subtitle codec: eia_608` … such a track converts once its file
+  changes."** The conversion pass now skips a track on the current codec
+  verdict, and on its stored reason only when that reason is a recorded
+  conversion failure (`recordedFailure` in `server/internal/scanner/webvtt.go`).
+  Such a track converts on the next scan of its unchanged file, and the
+  conversion's result clears the stale reason. The same holds for any later
+  widening of the list.

@@ -43,8 +43,9 @@ import (
 // unsupported_reason follows the same split. A changed file takes the probe's
 // verdict from the codec, which clears a conversion failure the old bytes
 // earned; an unchanged file keeps whatever is stored — the probe's own
-// verdict, which cannot have moved, or a failure the conversion recorded,
-// which a re-probe alone is no reason to retry.
+// verdict, or a failure the conversion recorded, which a re-probe alone is no
+// reason to retry. A stored verdict can go stale when a later build widens the
+// convertible codecs; the scanner does not trust it (scanner.recordedFailure, #676).
 func syncTracks(ctx context.Context, tx *sql.Tx, id string, existed, changed bool,
 	audio []library.AudioTrack, subs []library.SubtitleTrack, now time.Time) error {
 	stamp := formatTime(now)

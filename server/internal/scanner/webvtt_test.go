@@ -46,20 +46,25 @@
 //     with the library and the file and no id or mount, that a rescan of the
 //     unchanged file does not ask again, and that a changed file is converted;
 //     and the same for a refused sidecar, retried once it is rewritten
-//  8. a cached file deleted by hand is regenerated under the same name —
+//  8. a text track whose stored reason is a stale codec verdict converts on
+//     the next scan of an unchanged file (#676) — checks: which input ffmpeg
+//     was run for once a mov_text row carries "unsupported subtitle codec:
+//     mov_text" and no name, and the track's WebVTTName and UnsupportedReason
+//     afterwards
+//  9. a cached file deleted by hand is regenerated under the same name —
 //     checks: which input ffmpeg was run for, WebVTTName across the two runs,
 //     and the restored file's bytes
-//  9. a cached file no row names is swept, and the referenced ones are not —
+//  10. a cached file no row names is swept, and the referenced ones are not —
 //     checks: the cache directory's entries after a scan over a staged orphan
-//  10. only a run that reconciled every root sweeps — checks, for a request
+//  11. only a run that reconciled every root sweeps — checks, for a request
 //     naming one of two roots and for one naming both: Status.State and
 //     whether the staged orphan survived
-//  11. a deployment with no converter indexes normally and names nothing —
+//  12. a deployment with no converter indexes normally and names nothing —
 //     checks: Status.State, every WebVTTName nil, and that ffmpeg was never run
-//  12. a converter with nowhere to cache, or no key to name with, is refused
+//  13. a converter with nowhere to cache, or no key to name with, is refused
 //     at construction — checks: the error from scanner.New and that no
 //     Scanner came back, for a missing SubtitleDir and for a refused key
-//  13. a half-written subtitle file left by an earlier process is collected
+//  14. a half-written subtitle file left by an earlier process is collected
 //     at boot — checks: SweepSubtitleLitter's count and the surviving entries,
 //     with a finished file, thumbnail litter and an unrelated file left alone
 //
@@ -382,7 +387,7 @@ func subtitledLibrary(t *testing.T, db *storage.DB) (films string, root library.
 	return films, roots[0], probe
 }
 
-// TestConvertSubtitles covers scenarios 1 to 8. See the file header.
+// TestConvertSubtitles covers scenarios 1 to 9. See the file header.
 func TestConvertSubtitles(t *testing.T) {
 	t.Parallel()
 
@@ -695,6 +700,45 @@ func TestConvertSubtitles(t *testing.T) {
 		}
 	})
 
+	t.Run("a text track whose stored reason is a stale codec verdict converts on the next scan of an unchanged file", func(t *testing.T) {
+		// Attributes checked: the invocations of a rescan of the unchanged
+		// file, and the track's WebVTTName and UnsupportedReason afterwards.
+		t.Parallel()
+
+		db := openIndex(t)
+		_, root, probe := subtitledLibrary(t, db)
+		ffmpeg := newConverterFFmpeg(t)
+		s := convertingScanner(t, db, probe, ffmpeg, newSubtitleDir(t))
+		scanCompletes(t, s, scanner.Request{})
+
+		// The row as a build with a narrower convertibleSubtitleCodecs left
+		// it: the codec refused, no name. The file itself is untouched, so
+		// nothing re-probes it and only the live verdict can clear the reason.
+		located, err := db.MediaFiles().GetByLocation(t.Context(), root.ID, "Casablanca.mp4")
+		if err != nil {
+			t.Fatalf("MediaFiles().GetByLocation(Casablanca.mp4) = %v, want nil", err)
+		}
+		stale := []library.TrackConversion{{MediaFileID: located.ID, StreamIndex: 3,
+			UnsupportedReason: ptr("unsupported subtitle codec: mov_text")}}
+		if err := db.SubtitleTracks().RecordConversions(t.Context(), stale); err != nil {
+			t.Fatalf("SubtitleTracks().RecordConversions() staging the stale verdict = %v, want nil", err)
+		}
+		first := ffmpeg.conversions(t)
+
+		scanCompletes(t, s, scanner.Request{})
+
+		if got, want := conversionsAfter(t, ffmpeg, first), []string{"Casablanca.mp4 0:3"}; !slices.Equal(got, want) {
+			t.Errorf("the rescan ran ffmpeg for %v, want %v — a codec the build now converts is not refused by a stale verdict", got, want)
+		}
+		after := subtitlesOfFile(t, db, root.ID, "Casablanca.mp4")
+		if len(after.tracks) != 1 {
+			t.Fatalf("the film carries %d subtitle tracks, want 1", len(after.tracks))
+		}
+		if track := after.tracks[0]; track.WebVTTName == nil || track.UnsupportedReason != nil {
+			t.Errorf("after the rescan the track = {reason %s, name %s}, want no reason and a name", show(track.UnsupportedReason), show(track.WebVTTName))
+		}
+	})
+
 	t.Run("a cached file deleted by hand is regenerated under the same name", func(t *testing.T) {
 		// Attributes checked: the invocations, the name across the runs, and
 		// the restored bytes.
@@ -759,7 +803,7 @@ func mapsEqualCached(a, b map[string]cachedFile) bool {
 	return true
 }
 
-// TestSweepSubtitles covers scenarios 9 and 10. See the file header.
+// TestSweepSubtitles covers scenarios 10 and 11. See the file header.
 func TestSweepSubtitles(t *testing.T) {
 	t.Parallel()
 
@@ -807,7 +851,7 @@ func TestSweepSubtitles(t *testing.T) {
 	})
 }
 
-// TestNoConverter covers scenario 11. See the file header.
+// TestNoConverter covers scenario 12. See the file header.
 func TestNoConverter(t *testing.T) {
 	// Attributes checked: Status.State and every WebVTTName.
 	t.Parallel()
@@ -828,7 +872,7 @@ func TestNoConverter(t *testing.T) {
 	}
 }
 
-// TestConverterRefusedAtConstruction covers scenario 12. See the file header.
+// TestConverterRefusedAtConstruction covers scenario 13. See the file header.
 func TestConverterRefusedAtConstruction(t *testing.T) {
 	t.Parallel()
 
@@ -869,7 +913,7 @@ func TestConverterRefusedAtConstruction(t *testing.T) {
 	}
 }
 
-// TestSweepSubtitleLitter covers scenario 13. See the file header.
+// TestSweepSubtitleLitter covers scenario 14. See the file header.
 func TestSweepSubtitleLitter(t *testing.T) {
 	// Attributes checked: the count returned and the directory's entries.
 	t.Parallel()

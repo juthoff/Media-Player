@@ -120,7 +120,9 @@ func isClosedCaptionCodec(codec string) bool {
 //
 // Exported because two callers decide from it: the probe records it on the
 // track, and the scanner's conversion pass asks it again rather than trusting
-// a stored column that a row from before the column existed would leave NULL.
+// a stored column that a row from before the column existed would leave NULL,
+// and that a build which has since widened convertibleSubtitleCodecs would
+// find stale (#676).
 func WebVTTUnsupportedReason(codec *string) *string {
 	name := unknownCodec
 	if codec != nil {
