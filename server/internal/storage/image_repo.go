@@ -100,3 +100,55 @@ func (r *ImageRepo) ReferencedIDs(ctx context.Context) (map[string]struct{}, err
 	}
 	return referenced, nil
 }
+
+// OwningLibraries returns the identifier of every library root a title row
+// carrying the image id lives under, each once and in no particular order, or
+// none when no row carries it.
+//
+// getImage asks this before serving a cached frame, so that a frame only
+// titles under a root this boot was not configured with carry is refused the
+// way the catalog hides those titles (#639). A movie and a series answer with
+// their own library_id; an episode with its series', which is the column the
+// API's configured check asks of every title.
+//
+// Every row counts, a title whose media file is tombstoned included, unlike
+// ReferencedIDs: the question here is which roots a frame belongs to, not
+// whether the title is still on screen, and the tombstone window is #374's.
+func (r *ImageRepo) OwningLibraries(ctx context.Context, id string) ([]string, error) {
+	// INVARIANT: an arm per table carrying an image_id, as in ReferencedIDs. A
+	// table missing here leaves its titles' frames unowned, and an unowned
+	// frame is served whichever roots are configured.
+	return owningLibraries(ctx, r.db, "the libraries a thumbnail belongs to", `
+		SELECT library_id FROM movie WHERE image_id = ?1
+		UNION
+		SELECT library_id FROM series WHERE image_id = ?1
+		UNION
+		SELECT s.library_id FROM episode e
+		  JOIN series s ON s.id = e.series_id
+		 WHERE e.image_id = ?1`, id)
+}
+
+// owningLibraries runs query, which must select one library_id column and
+// take its single argument as ?1, with arg, and returns every identifier it
+// yields. what names the set in the errors. Shared by ImageRepo's and
+// WebVTTRepo's OwningLibraries, which differ only in the query.
+func owningLibraries(ctx context.Context, db *DB, what, query, arg string) ([]string, error) {
+	rows, err := db.reader.QueryContext(ctx, query, arg)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", what, translate(err))
+	}
+	defer rows.Close()
+
+	var owners []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("reading one of %s: %w", what, translate(err))
+		}
+		owners = append(owners, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading the rest of %s: %w", what, translate(err))
+	}
+	return owners, nil
+}

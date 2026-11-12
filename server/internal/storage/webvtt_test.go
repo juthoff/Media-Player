@@ -23,6 +23,17 @@
 //     WebVTTs().ReferencedNames against the names on a live track, a retired
 //     track, a sidecar, a tombstoned file's track and sidecar, and rows with
 //     no name
+//  233. OwningLibraries names the root of every file a cached name belongs to
+//     (#639) — checks, per row: the error WebVTTs().OwningLibraries returns and
+//     the exact, sorted set of library identifiers it names. The rows: a live
+//     embedded track, a retired one, a tombstoned file's track and a sidecar,
+//     each naming its file's root; one name on two files of one root, naming it
+//     once; one name under two roots, naming both; and a name no row carries,
+//     naming none
+//  234. OwningLibraries against a closed index reports the pool rather than an
+//     unowned file (#639) — checks: that the error from
+//     WebVTTs().OwningLibraries is non-nil, that its message names the lookup
+//     step and the closed pool, and that no roots are returned alongside it
 //
 // Out of scope: when the scanner converts and which names it sweeps, which is
 // internal/scanner's; and the shape of a name, which is internal/library's.
@@ -32,9 +43,12 @@ import (
 	"maps"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/storage"
 )
 
 // germanText is a second, text subtitle track beside forcedSubs.
@@ -180,6 +194,185 @@ func TestWebVTTReferencedNames(t *testing.T) {
 		t.Errorf("ReferencedNames() = %v, want %v — a retired track's name is not spoken for, "+
 			"and a NULL is not a name", got, want)
 	}
+}
+
+// namedTrack records a WebVTT name against one embedded track of a file,
+// through the conversion pass's own writer.
+func namedTrack(t *testing.T, db *storage.DB, mediaFileID string, streamIndex int, name string) {
+	t.Helper()
+
+	err := db.SubtitleTracks().RecordConversions(t.Context(), []library.TrackConversion{
+		{MediaFileID: mediaFileID, StreamIndex: streamIndex, WebVTTName: ptr(name)},
+	})
+	if err != nil {
+		t.Fatalf("SubtitleTracks().RecordConversions() = %v, want nil", err)
+	}
+}
+
+// namedSidecar applies a sidecar and records name as its conversion, through
+// the discovery pass's writer and then the conversion pass's.
+func namedSidecar(t *testing.T, db *storage.DB, sidecar library.SidecarSubtitle, name string) {
+	t.Helper()
+
+	mustApply(t, db, []library.SidecarSubtitle{sidecar}, nil)
+	sidecar.WebVTTName = ptr(name)
+	if err := db.SidecarSubtitles().RecordConversions(t.Context(), []library.SidecarSubtitle{sidecar}); err != nil {
+		t.Fatalf("SidecarSubtitles().RecordConversions() = %v, want nil", err)
+	}
+}
+
+// TestWebVTTOwningLibraries checks which roots OwningLibraries says a cached
+// subtitle belongs to (#639), and what it reports when the index cannot answer.
+// See the file header's scenarios 233 and 234.
+//
+// getSubtitle asks this before it opens a file, and refuses one every owner of
+// which is a root the boot was not configured with. Unlike ReferencedNames,
+// every row counts: a retired track and a tombstoned file's still decide whose
+// file it is, since nothing else does until the sweep or the reap.
+func TestWebVTTOwningLibraries(t *testing.T) {
+	t.Parallel()
+
+	// cached is the name every row asks about.
+	const cached = "sb_owned"
+
+	cases := []struct {
+		// name is the claim the row makes.
+		name string
+		// seed stages the index under two fresh film roots.
+		seed func(t *testing.T, db *storage.DB, films, archive library.Library)
+		// asked is the name asked about; empty means cached.
+		asked string
+		// want returns the library identifiers OwningLibraries must name, in any
+		// order.
+		want func(films, archive library.Library) []string
+	}{
+		{
+			name: "a live embedded track's name belongs to its file's root",
+			seed: func(t *testing.T, db *storage.DB, films, _ library.Library) {
+				manitu := withTracks(t, db, seedProbedFile(t, db, films.ID, "Manitu.mp4"), nil, []library.SubtitleTrack{forcedSubs()})
+				namedTrack(t, db, manitu.ID, 3, cached)
+			},
+			want: func(films, _ library.Library) []string { return []string{films.ID} },
+		},
+		{
+			name: "a retired embedded track's name still belongs to its file's root",
+			seed: func(t *testing.T, db *storage.DB, films, _ library.Library) {
+				manitu := withTracks(t, db, seedProbedFile(t, db, films.ID, "Manitu.mp4"),
+					nil, []library.SubtitleTrack{forcedSubs(), germanText()})
+				namedTrack(t, db, manitu.ID, 4, cached)
+				// A re-probe that no longer lists stream 4 retires its row.
+				withTracks(t, db, manitu, nil, []library.SubtitleTrack{forcedSubs()})
+			},
+			want: func(films, _ library.Library) []string { return []string{films.ID} },
+		},
+		{
+			name: "a tombstoned file's track name still belongs to its root",
+			seed: func(t *testing.T, db *storage.DB, films, _ library.Library) {
+				gone := withTracks(t, db, seedProbedFile(t, db, films.ID, "Weg.mp4"), nil, []library.SubtitleTrack{forcedSubs()})
+				namedTrack(t, db, gone.ID, 3, cached)
+				if err := db.MediaFiles().TombstoneMany(t.Context(), []string{gone.ID}); err != nil {
+					t.Fatalf("TombstoneMany() = %v, want nil", err)
+				}
+			},
+			want: func(films, _ library.Library) []string { return []string{films.ID} },
+		},
+		{
+			name: "a sidecar's name belongs to its file's root",
+			seed: func(t *testing.T, db *storage.DB, _, archive library.Library) {
+				manitu := seedProbedFile(t, db, archive.ID, "Manitu.mp4")
+				namedSidecar(t, db, englishSRT(manitu.ID), cached)
+			},
+			want: func(_, archive library.Library) []string { return []string{archive.ID} },
+		},
+		{
+			// Two identical sidecars share a name, since it is derived from the
+			// converted bytes.
+			name: "a name on a track and a sidecar of one root names it once",
+			seed: func(t *testing.T, db *storage.DB, films, _ library.Library) {
+				manitu := withTracks(t, db, seedProbedFile(t, db, films.ID, "Manitu.mp4"), nil, []library.SubtitleTrack{forcedSubs()})
+				namedTrack(t, db, manitu.ID, 3, cached)
+				namedSidecar(t, db, plainVTT(manitu.ID), cached)
+			},
+			want: func(films, _ library.Library) []string { return []string{films.ID} },
+		},
+		{
+			name: "a name carried under two roots names both",
+			seed: func(t *testing.T, db *storage.DB, films, archive library.Library) {
+				manitu := withTracks(t, db, seedProbedFile(t, db, films.ID, "Manitu.mp4"), nil, []library.SubtitleTrack{forcedSubs()})
+				namedTrack(t, db, manitu.ID, 3, cached)
+				brazil := seedProbedFile(t, db, archive.ID, "Brazil.mp4")
+				namedSidecar(t, db, englishSRT(brazil.ID), cached)
+			},
+			want: func(films, archive library.Library) []string { return []string{films.ID, archive.ID} },
+		},
+		{
+			// Other rows carry other names, so an implementation ignoring the
+			// name would answer roots here.
+			name: "a name no row carries names no root",
+			seed: func(t *testing.T, db *storage.DB, films, archive library.Library) {
+				manitu := withTracks(t, db, seedProbedFile(t, db, films.ID, "Manitu.mp4"), nil, []library.SubtitleTrack{forcedSubs()})
+				namedTrack(t, db, manitu.ID, 3, cached)
+				brazil := seedProbedFile(t, db, archive.ID, "Brazil.mp4")
+				namedSidecar(t, db, englishSRT(brazil.ID), cached)
+			},
+			asked: "sb_unknown",
+			want:  func(_, _ library.Library) []string { return nil },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the error OwningLibraries returns and the
+			// exact, sorted set of library identifiers it names.
+			t.Parallel()
+
+			db := openIndex(t)
+			films := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+			archive := seedRoot(t, db, "Archiv", "/media/archiv", library.TypeMovie)
+			tc.seed(t, db, films, archive)
+			asked := tc.asked
+			if asked == "" {
+				asked = cached
+			}
+
+			got, err := db.WebVTTs().OwningLibraries(t.Context(), asked)
+			if err != nil {
+				t.Fatalf("WebVTTs().OwningLibraries(%q) = %v, want the roots of its files", asked, err)
+			}
+			got = slices.Sorted(slices.Values(got))
+			want := slices.Sorted(slices.Values(tc.want(films, archive)))
+			// slices.Equal treats nil and empty alike, which is the contract for
+			// a name no row carries.
+			if !slices.Equal(got, want) {
+				t.Errorf("OwningLibraries(%q) = %v, want %v — getSubtitle refuses a file none of whose "+
+					"owners is configured", asked, got, want)
+			}
+		})
+	}
+
+	t.Run("a closed index reports the pool rather than an unowned file", func(t *testing.T) {
+		// Attributes checked: the error, its message naming the lookup step
+		// and the closed pool, and the roots returned alongside it.
+		t.Parallel()
+
+		// getSubtitle serves a file no row names, so a failed lookup that came
+		// back as nil, nil would serve a dropped root's subtitle.
+		owners, err := closedIndex(t).WebVTTs().OwningLibraries(t.Context(), cached)
+
+		if err == nil {
+			t.Fatalf("WebVTTs().OwningLibraries() against a closed index = nil, want an error: no "+
+				"owners reads as a file no root holds, which getSubtitle serves; it returned %v", owners)
+		}
+		if want := "reading the libraries a subtitle belongs to"; !strings.Contains(err.Error(), want) {
+			t.Errorf("OwningLibraries() = %v, want the message to carry %q", err, want)
+		}
+		if want := "closed"; !strings.Contains(err.Error(), want) {
+			t.Errorf("OwningLibraries() = %v, want the message to say the pool was %q", err, want)
+		}
+		if owners != nil {
+			t.Errorf("OwningLibraries() returned %v alongside %v, want no roots", owners, err)
+		}
+	})
 }
 
 // showByFile renders a per-file track map with its pointers followed, as

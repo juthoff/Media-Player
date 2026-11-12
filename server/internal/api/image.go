@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"syscall"
 
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
@@ -262,6 +264,11 @@ func refuseLinkedCachedFile(root *os.Root, name string, opened fs.FileInfo) erro
 // from a badly-shaped one about. See errCachedFileMissing and
 // errCachedFileLinked for the shapes this collapses.
 //
+// A frame every title carrying it sits under a root this boot was not
+// configured with answers that same 404 too (#639), so a dropped library's
+// thumbnails stop being redeemable along with its titles; an id no row
+// carries is left to the sweep, as GetSubtitle explains.
+//
 // ETag is the id itself rather than anything read off the file. The id
 // already changes whenever the frame it names could have changed — it is
 // derived from the file's size and modification time at the moment the scan
@@ -300,15 +307,17 @@ func refuseLinkedCachedFile(root *os.Root, name string, opened fs.FileInfo) erro
 // a browser rather than advisory — this is the one route in the API that
 // hands a browser-rendered body to a request carrying no credential at all.
 func (s *Server) GetImage(w http.ResponseWriter, r *http.Request, id gen.ImageId, params gen.GetImageParams) {
-	s.serveCachedFile(w, r, string(id), thumbnailCache(s.thumbnailDir))
+	s.serveCachedFile(w, r, string(id), thumbnailCache(s.thumbnailDir, s.db.Images().OwningLibraries))
 }
 
 // thumbnailCache describes the thumbnail cache rooted at dir to
 // serveCachedFile, with the headers GetImage's doc comment gives the reasons
 // for: public caching, since the route takes no credential, and image/jpeg,
-// which is everything the scanner writes there.
-func thumbnailCache(dir string) cachedFileSpec {
+// which is everything the scanner writes there. owners is
+// storage.ImageRepo.OwningLibraries.
+func thumbnailCache(dir string, owners func(context.Context, string) ([]string, error)) cachedFileSpec {
 	return cachedFileSpec{
+		owners:       owners,
 		pattern:      imageIDPattern,
 		dir:          dir,
 		extension:    thumbnailExtension,
@@ -349,6 +358,20 @@ type cachedFileSpec struct {
 	// contentType is the response's Content-Type — set rather than sniffed,
 	// since every file in dir is that type by construction.
 	contentType string
+	// owners returns the library roots of every index row carrying an id, the
+	// storage repository's OwningLibraries for this cache. serveCachedFile
+	// refuses an id every owner of which is a root this boot was not
+	// configured with (#639).
+	owners func(ctx context.Context, id string) ([]string, error)
+}
+
+// ownedOnlyElsewhere reports whether owners names at least one root and none
+// of them is configured: a cached file only titles under dropped roots carry,
+// which serveCachedFile answers as a miss for the reason Server.libraries
+// gives the catalog. An id no row carries is not refused here — the sweep
+// after a clean scan of every root is what removes those (see GetSubtitle).
+func (s *Server) ownedOnlyElsewhere(owners []string) bool {
+	return len(owners) > 0 && !slices.ContainsFunc(owners, s.configured)
 }
 
 // serveCachedFile answers a request for the cached file id names in the cache
@@ -361,6 +384,19 @@ type cachedFileSpec struct {
 func (s *Server) serveCachedFile(w http.ResponseWriter, r *http.Request, id string, spec cachedFileSpec) {
 	notFound := "no " + spec.kind + " with that identifier"
 	if !spec.pattern.MatchString(id) {
+		s.missing(w, r, notFound)
+		return
+	}
+
+	// After the shape check, so a malformed id never costs an index read, and
+	// before the open, so a refused id answers the same 404 — never a 304 —
+	// whether or not its file is still on disk.
+	owners, err := spec.owners(r.Context(), id)
+	if err != nil {
+		s.internalError(w, r, err, spec.operation)
+		return
+	}
+	if s.ownedOnlyElsewhere(owners) {
 		s.missing(w, r, notFound)
 		return
 	}

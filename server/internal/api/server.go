@@ -86,7 +86,9 @@ type Server struct {
 	// nil. LibraryRepo.Sync never removes a root, so a library taken out of the
 	// configuration keeps its rows in the index, and streaming refuses to play
 	// anything under it (#126); a catalog that still listed those titles would
-	// offer a row that answers 404 on every play (#350). See configured.
+	// offer a row that answers 404 on every play (#350). The two cache routes
+	// are held to it too, through the rows that carry a cached id (#639). See
+	// configured.
 	libraries map[string]struct{}
 	// allowedHosts are the names, lowercased and without a trailing dot, that
 	// the operator configured on top of the ones checkHost answers to without

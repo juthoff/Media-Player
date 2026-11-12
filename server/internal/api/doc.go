@@ -62,8 +62,10 @@
 // refuses it. So every catalog read is held to the configured set main.go
 // passes as Options.LibraryIDs: the listings and continue-watching leave such a
 // title out, and its own routes, upsertProgress included, answer the 404 an
-// unknown identifier gets (#350). Nothing is deleted, so configuring the root
-// again brings its titles back with their identifiers and positions.
+// unknown identifier gets (#350). getImage and getSubtitle refuse, with their
+// own miss, a cached id only such titles carry (#639). Nothing is deleted, so
+// configuring the root again brings its titles back with their identifiers,
+// positions, thumbnails and subtitles.
 //
 // Request bodies are validated here or nowhere. The generated server is the
 // non-strict one, which binds path and header parameters and does nothing at all

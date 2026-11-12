@@ -62,3 +62,22 @@ func (r *WebVTTRepo) ReferencedNames(ctx context.Context) (map[string]struct{}, 
 	}
 	return referenced, nil
 }
+
+// OwningLibraries returns the identifier of every library root a media file
+// whose subtitle row carries the cached name lives under, each once and in no
+// particular order, or none when no row carries it.
+//
+// getSubtitle asks this for ImageRepo.OwningLibraries's reason (#639). Every
+// row counts, a retired track and a tombstoned file's included: the question
+// is which roots a converted file belongs to, not whether it is still listed.
+func (r *WebVTTRepo) OwningLibraries(ctx context.Context, name string) ([]string, error) {
+	// INVARIANT: an arm per table carrying a webvtt_name, as in ReferencedNames.
+	return owningLibraries(ctx, r.db, "the libraries a subtitle belongs to", `
+		SELECT mf.library_id FROM subtitle_track t
+		  JOIN media_file mf ON mf.id = t.media_file_id
+		 WHERE t.webvtt_name = ?1
+		UNION
+		SELECT mf.library_id FROM sidecar_subtitle sc
+		  JOIN media_file mf ON mf.id = sc.media_file_id
+		 WHERE sc.webvtt_name = ?1`, name)
+}

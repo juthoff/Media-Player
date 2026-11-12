@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"regexp"
 
@@ -47,24 +48,29 @@ var subtitleIDPattern = regexp.MustCompile(`^` + regexp.QuoteMeta(library.Prefix
 // token) are answered before this handler is reached, as is the 421 the host
 // check gives every operation.
 //
-// No index lookup is made. The file name is the id, which only the scanner
-// can mint, so a file that exists is one some scan wrote. The sweep that
-// removes files no row references runs only after a clean scan of every root,
-// so a track a rescan dropped stays servable to a paired device until then.
+// One index lookup is made, and only to ask which library roots the id's rows
+// live under: an id every one of whose rows is under a root this boot was not
+// configured with answers that same 404, as the catalog hides those titles
+// (#639). An id no row names is still served. The file name is the id, which
+// only the scanner can mint, so a file that exists is one some scan wrote, and
+// the sweep that removes files no row references runs only after a clean scan
+// of every root — so a track a rescan dropped stays servable to a paired
+// device until then.
 //
 // params is unread for GetImage's reason: ServeContent reads If-None-Match off
 // the request itself.
 func (s *Server) GetSubtitle(w http.ResponseWriter, r *http.Request, id gen.SubtitleId, params gen.GetSubtitleParams) {
-	s.serveCachedFile(w, r, string(id), subtitleCache(s.subtitleDir))
+	s.serveCachedFile(w, r, string(id), subtitleCache(s.subtitleDir, s.db.WebVTTs().OwningLibraries))
 }
 
 // subtitleCache describes the WebVTT cache rooted at dir to serveCachedFile.
 // Cache-Control is private for the reason GetSubtitle gives. The charset
 // parameter is spelled out because WebVTT is UTF-8 by definition and the
 // scanner writes nothing else, so a browser decoding the Blob it makes from
-// the body has nothing to guess.
-func subtitleCache(dir string) cachedFileSpec {
+// the body has nothing to guess. owners is storage.WebVTTRepo.OwningLibraries.
+func subtitleCache(dir string, owners func(context.Context, string) ([]string, error)) cachedFileSpec {
 	return cachedFileSpec{
+		owners:       owners,
 		pattern:      subtitleIDPattern,
 		dir:          dir,
 		extension:    subtitleExtension,

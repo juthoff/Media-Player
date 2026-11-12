@@ -34,16 +34,40 @@
 //  6. configuring the root again brings its titles back — checks: the
 //     identifiers listMovies returns, and the position listContinueWatching
 //     reports for the restored film
+//  7. a frame only hidden titles carry is not served (#639) — checks, per
+//     frame: the status code and raw body of getImage against a well-formed
+//     id naming no cached frame, for the frame of a hidden movie, a hidden
+//     series and a hidden episode; and the 200 the visible film's frame and a
+//     frame a visible series shares with a hidden film still get
+//  8. a subtitle of a hidden file is not served (#639) — checks, per cached
+//     file: the status code and raw body of getSubtitle against a well-formed
+//     id naming no cached file, for a hidden film's embedded track and a hidden
+//     episode's sidecar; and the 200 a visible film's track and a visible
+//     episode's sidecar still get
+//  9. configuring the root again serves its frames and subtitles again —
+//     checks: the status code of getImage and getSubtitle for a hidden frame
+//     and a hidden subtitle on a server over the same index and caches with
+//     the dropped roots configured
 //
 // Out of scope:
 //   - Playback of a hidden title, which internal/streaming refuses on its own
 //     and its roots_test.go covers.
-//   - getImage, which reads the thumbnail directory by an opaque identifier and
-//     never touches a library row.
+//   - A cached file no row names at all, which getImage and getSubtitle still
+//     serve: no root owns it, so there is no configuration to hold it to, and
+//     image_test.go and subtitle_test.go serve exactly such files.
+//   - An index that cannot be read during the ownership lookup, which answers
+//     500 like every other index failure. On getSubtitle the credential check
+//     reads the index first and meets the failure before the lookup does, so
+//     only getImage could stage it; that is a test of the 500 path rather than
+//     of which roots are configured, and belongs beside image_test.go's other
+//     internal errors.
 package api_test
 
 import (
+	"bytes"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -139,6 +163,146 @@ func watchingIDs(list gen.ContinueWatchingList) []string {
 		ids = append(ids, item.ItemId)
 	}
 	return ids
+}
+
+// cachedCatalog is a splitCatalog whose titles carry cached frames and whose
+// files carry cached subtitles, with both caches written to disk.
+type cachedCatalog struct {
+	splitCatalog
+	// thumbnailDir and subtitleDir are the two cache directories, holding a
+	// file for every identifier below except the two missing ones.
+	thumbnailDir, subtitleDir string
+	// movieFrame is the visible film's frame.
+	movieFrame string
+	// sharedFrame is carried by the visible series and by a second film under
+	// the dropped film root.
+	sharedFrame string
+	// hiddenMovieFrame, hiddenSeriesFrame and hiddenEpisodeFrame are each
+	// carried by one hidden title and nothing else.
+	hiddenMovieFrame, hiddenSeriesFrame, hiddenEpisodeFrame string
+	// missingFrame is well formed and names no cached frame and no row.
+	missingFrame string
+	// movieTrack and hiddenMovieTrack are the converted embedded tracks of the
+	// visible and the hidden film's files.
+	movieTrack, hiddenMovieTrack string
+	// episodeSidecar and hiddenEpisodeSidecar are the converted sidecars beside
+	// the visible and the hidden episode's files.
+	episodeSidecar, hiddenEpisodeSidecar string
+	// missingSubtitle is well formed and names no cached file and no row.
+	missingSubtitle string
+}
+
+// seedCachedCatalog writes a cachedCatalog into a fresh index and two fresh
+// cache directories.
+//
+// The frames are set on the titles seedSplitCatalog already wrote by writing
+// each back with its image id, which is what a scan that extracted a frame
+// does to a row it already holds.
+func seedCachedCatalog(t *testing.T) cachedCatalog {
+	t.Helper()
+
+	c := cachedCatalog{
+		splitCatalog:         seedSplitCatalog(t),
+		thumbnailDir:         t.TempDir(),
+		subtitleDir:          t.TempDir(),
+		movieFrame:           mintedImageID(t),
+		sharedFrame:          mintedImageID(t),
+		hiddenMovieFrame:     mintedImageID(t),
+		hiddenSeriesFrame:    mintedImageID(t),
+		hiddenEpisodeFrame:   mintedImageID(t),
+		missingFrame:         mintedImageID(t),
+		movieTrack:           mintedSubtitleID(t),
+		hiddenMovieTrack:     mintedSubtitleID(t),
+		episodeSidecar:       mintedSubtitleID(t),
+		hiddenEpisodeSidecar: mintedSubtitleID(t),
+		missingSubtitle:      mintedSubtitleID(t),
+	}
+	ctx := t.Context()
+
+	for _, movie := range []struct {
+		title library.Movie
+		frame string
+	}{
+		{c.movie, c.movieFrame},
+		{c.hiddenMovie, c.hiddenMovieFrame},
+	} {
+		movie.title.ImageID = ptr(movie.frame)
+		if _, err := c.db.Movies().Upsert(ctx, movie.title); err != nil {
+			t.Fatalf("setting the frame of %q: %v", movie.title.Title, err)
+		}
+	}
+	for _, series := range []struct {
+		title library.Series
+		frame string
+	}{
+		{c.series, c.sharedFrame},
+		{c.hiddenSeries, c.hiddenSeriesFrame},
+	} {
+		series.title.ImageID = ptr(series.frame)
+		if _, err := c.db.Series().Upsert(ctx, series.title); err != nil {
+			t.Fatalf("setting the frame of %q: %v", series.title.Title, err)
+		}
+	}
+	hiddenEpisode := c.hiddenEpisode
+	hiddenEpisode.ImageID = ptr(c.hiddenEpisodeFrame)
+	if _, err := c.db.Episodes().Upsert(ctx, hiddenEpisode); err != nil {
+		t.Fatalf("setting the frame of %q: %v", hiddenEpisode.Title, err)
+	}
+	// The second carrier of sharedFrame, under the dropped film root, so that
+	// one frame has a configured owner and a dropped one.
+	seedMovie(t, c.db, droppedRoot(t, c.splitCatalog, library.TypeMovie),
+		library.Movie{Title: "Nosferatu", ImageID: ptr(c.sharedFrame)})
+
+	seedTracks(t, c.db, c.movie.MediaFileID, nil,
+		[]library.SubtitleTrack{{Index: 2, Codec: ptr("subrip"), Language: ptr("de"), WebVTTName: ptr(c.movieTrack)}})
+	seedTracks(t, c.db, c.hiddenMovie.MediaFileID, nil,
+		[]library.SubtitleTrack{{Index: 2, Codec: ptr("subrip"), Language: ptr("de"), WebVTTName: ptr(c.hiddenMovieTrack)}})
+	seedSidecars(t, c.db, []library.SidecarSubtitle{
+		{MediaFileID: c.episode.MediaFileID, RelativePath: "Dark/Geheimnisse.de.srt", Codec: "subrip", WebVTTName: ptr(c.episodeSidecar)},
+		{MediaFileID: c.hiddenEpisode.MediaFileID, RelativePath: "Derrick/Waldweg.de.srt", Codec: "subrip", WebVTTName: ptr(c.hiddenEpisodeSidecar)},
+	})
+
+	for _, frame := range []string{c.movieFrame, c.sharedFrame, c.hiddenMovieFrame, c.hiddenSeriesFrame, c.hiddenEpisodeFrame} {
+		if err := os.WriteFile(filepath.Join(c.thumbnailDir, frame+thumbnailExtension), fakeThumbnail, 0o600); err != nil {
+			t.Fatalf("writing the cached frame %q: %v", frame, err)
+		}
+	}
+	for _, name := range []string{c.movieTrack, c.hiddenMovieTrack, c.episodeSidecar, c.hiddenEpisodeSidecar} {
+		if err := os.WriteFile(filepath.Join(c.subtitleDir, name+subtitleExtension), fakeSubtitle, 0o600); err != nil {
+			t.Fatalf("writing the cached subtitle %q: %v", name, err)
+		}
+	}
+	return c
+}
+
+// droppedRoot returns the dropped root of the given kind as the index holds it.
+func droppedRoot(t *testing.T, c splitCatalog, kind library.Type) library.Library {
+	t.Helper()
+
+	synced, err := c.db.Libraries().List(t.Context())
+	if err != nil {
+		t.Fatalf("listing the synced roots: %v", err)
+	}
+	for _, root := range synced {
+		if root.Type == kind && slices.Contains(c.dropped, root.ID) {
+			return root
+		}
+	}
+	t.Fatalf("the index holds no dropped %s root", kind)
+	return library.Library{}
+}
+
+// newCachedHandler builds a server over c's index and caches, configured with
+// the roots libraryIDs names.
+func newCachedHandler(t *testing.T, c cachedCatalog, libraryIDs []string) http.Handler {
+	t.Helper()
+
+	return newHandler(t, api.Options{
+		DB:           c.db,
+		LibraryIDs:   libraryIDs,
+		ThumbnailDir: c.thumbnailDir,
+		SubtitleDir:  c.subtitleDir,
+	})
 }
 
 // TestDeconfiguredLibraryIsHidden checks that the catalog shows nothing under a
@@ -386,6 +550,139 @@ func TestDeconfiguredLibraryIsHidden(t *testing.T) {
 		if !found {
 			t.Errorf("continue-watching holds %v, want the restored film with its old position",
 				watchingIDs(watching))
+		}
+	})
+
+	t.Run("a frame only hidden titles carry is not served", func(t *testing.T) {
+		t.Parallel()
+
+		c := seedCachedCatalog(t)
+		handler := newCachedHandler(t, c, c.configured)
+		miss := fetchImage(t, handler, c.missingFrame, nil)
+		if miss.Code != http.StatusNotFound {
+			t.Fatalf("GET a frame nothing names = %d, want %d (body: %s)", miss.Code, http.StatusNotFound, miss.Body)
+		}
+
+		hidden := []struct {
+			name string
+			// frame is the identifier asked for.
+			frame string
+		}{
+			{"a hidden movie's frame", c.hiddenMovieFrame},
+			{"a hidden series' frame", c.hiddenSeriesFrame},
+			{"a hidden episode's frame", c.hiddenEpisodeFrame},
+		}
+		for _, tc := range hidden {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the status code, and the raw body against
+				// the well-formed miss.
+				rec := fetchImage(t, handler, tc.frame, nil)
+				if rec.Code != http.StatusNotFound {
+					t.Errorf("GET %s = %d, want %d — every title carrying it is under a dropped root, "+
+						"and getImage takes no credential", tc.name, rec.Code, http.StatusNotFound)
+				}
+				// Byte for byte, so that a caller holding a recorded id cannot
+				// tell a frame it may not see from one that was never cached.
+				if rec.Body.String() != miss.Body.String() {
+					t.Errorf("the hidden frame's body is %q, want the well-formed miss's %q", rec.Body, miss.Body)
+				}
+			})
+		}
+
+		visible := []struct {
+			name string
+			// frame is the identifier asked for.
+			frame string
+		}{
+			{"the visible movie's frame", c.movieFrame},
+			{"a frame a visible series shares with a hidden film", c.sharedFrame},
+		}
+		for _, tc := range visible {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the status code and the body against the
+				// cached bytes.
+				rec := fetchImage(t, handler, tc.frame, nil)
+				if rec.Code != http.StatusOK {
+					t.Errorf("GET %s = %d, want %d — a configured root owns it (body: %s)",
+						tc.name, rec.Code, http.StatusOK, rec.Body)
+				}
+				if !bytes.Equal(rec.Body.Bytes(), fakeThumbnail) {
+					t.Errorf("the body is %q, want the cached frame's own bytes", rec.Body.Bytes())
+				}
+			})
+		}
+	})
+
+	t.Run("a subtitle of a hidden file is not served", func(t *testing.T) {
+		t.Parallel()
+
+		c := seedCachedCatalog(t)
+		handler := newCachedHandler(t, c, c.configured)
+		miss := fetchSubtitle(t, handler, c.missingSubtitle, nil)
+		if miss.Code != http.StatusNotFound {
+			t.Fatalf("GET a subtitle nothing names = %d, want %d (body: %s)", miss.Code, http.StatusNotFound, miss.Body)
+		}
+
+		hidden := []struct {
+			name string
+			// subtitle is the identifier asked for.
+			subtitle string
+		}{
+			{"a hidden film's embedded track", c.hiddenMovieTrack},
+			{"a hidden episode's sidecar", c.hiddenEpisodeSidecar},
+		}
+		for _, tc := range hidden {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the status code, and the raw body against
+				// the well-formed miss.
+				rec := fetchSubtitle(t, handler, tc.subtitle, nil)
+				if rec.Code != http.StatusNotFound {
+					t.Errorf("GET %s = %d, want %d — its file is under a dropped root",
+						tc.name, rec.Code, http.StatusNotFound)
+				}
+				if rec.Body.String() != miss.Body.String() {
+					t.Errorf("the hidden subtitle's body is %q, want the well-formed miss's %q", rec.Body, miss.Body)
+				}
+			})
+		}
+
+		visible := []struct {
+			name string
+			// subtitle is the identifier asked for.
+			subtitle string
+		}{
+			{"a visible film's embedded track", c.movieTrack},
+			{"a visible episode's sidecar", c.episodeSidecar},
+		}
+		for _, tc := range visible {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the status code and the body against the
+				// cached bytes.
+				rec := fetchSubtitle(t, handler, tc.subtitle, nil)
+				if rec.Code != http.StatusOK {
+					t.Errorf("GET %s = %d, want %d — a configured root owns it (body: %s)",
+						tc.name, rec.Code, http.StatusOK, rec.Body)
+				}
+				if !bytes.Equal(rec.Body.Bytes(), fakeSubtitle) {
+					t.Errorf("the body is %q, want the cached file's own bytes", rec.Body.Bytes())
+				}
+			})
+		}
+	})
+
+	t.Run("configuring the root again serves its frames and subtitles again", func(t *testing.T) {
+		// Attributes checked: the status code of getImage and getSubtitle for a
+		// hidden frame and a hidden subtitle once their roots are configured.
+		t.Parallel()
+
+		c := seedCachedCatalog(t)
+		restored := newCachedHandler(t, c, append(slices.Clone(c.configured), c.dropped...))
+
+		if rec := fetchImage(t, restored, c.hiddenEpisodeFrame, nil); rec.Code != http.StatusOK {
+			t.Errorf("GET the restored episode's frame = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body)
+		}
+		if rec := fetchSubtitle(t, restored, c.hiddenMovieTrack, nil); rec.Code != http.StatusOK {
+			t.Errorf("GET the restored film's subtitle = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body)
 		}
 	})
 }

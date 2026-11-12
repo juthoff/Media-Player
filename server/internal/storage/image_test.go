@@ -41,6 +41,18 @@
 //     against the pre-#374 query too, and fail against a fix that drops an
 //     identifier by the row it came from rather than by whether any visible
 //     title still names it
+//  5. OwningLibraries names the root of every title carrying a frame (#639) —
+//     checks, per row: the error OwningLibraries returns and the exact,
+//     sorted set of library identifiers it names. The rows: a film, a series
+//     and an episode, each the only carrier in its root; a film whose file is
+//     tombstoned, which still owns its frame; two titles in one root carrying
+//     the same frame, which name that root once; a frame carried under two
+//     roots, which names both; and an identifier no row carries, which names
+//     none
+//  6. OwningLibraries against a closed index reports the pool rather than an
+//     unowned frame (#639) — checks: that the error is non-nil, that its
+//     message names the lookup step and the closed pool, and that no roots are
+//     returned alongside it
 //
 // Out of scope:
 //   - Whether the three arms are joined with UNION or with UNION ALL. The
@@ -62,6 +74,7 @@ package storage_test
 import (
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
@@ -411,4 +424,153 @@ func TestImagesOfTombstonedTitles(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestImageOwningLibraries checks which roots OwningLibraries says a cached
+// frame belongs to (#639), and what it reports when the index cannot answer.
+// See the file header's scenarios 5 and 6.
+//
+// getImage asks this before it opens a frame, and refuses one every owner of
+// which is a root the boot was not configured with. So a missing owner is a
+// frame served for a library the household took away, and an extra one is a
+// visible title's picture answered with 404 — every arm and the tombstone row
+// below guard one of those two directions.
+func TestImageOwningLibraries(t *testing.T) {
+	t.Parallel()
+
+	// frame is the identifier every row asks about, spelled at the width
+	// library.ImageID produces.
+	const frame = "im_gggggggggggggggggggggggggg"
+
+	cases := []struct {
+		// name is the claim the row makes.
+		name string
+		// seed stages the index under a fresh film root and a fresh series root.
+		seed func(t *testing.T, db *storage.DB, films, shows library.Library)
+		// id is the identifier asked about; empty means frame.
+		id string
+		// want returns the library identifiers OwningLibraries must name, in any
+		// order.
+		want func(films, shows library.Library) []string
+	}{
+		{
+			name: "a film's frame belongs to the film's root",
+			seed: func(t *testing.T, db *storage.DB, films, _ library.Library) {
+				seedMovieImaged(t, db, films.ID, "Casablanca", ptr(frame))
+			},
+			want: func(films, _ library.Library) []string { return []string{films.ID} },
+		},
+		{
+			name: "a series' frame belongs to the series' root",
+			seed: func(t *testing.T, db *storage.DB, _, shows library.Library) {
+				seedSeriesImaged(t, db, shows.ID, "Dark", ptr(frame))
+			},
+			want: func(_, shows library.Library) []string { return []string{shows.ID} },
+		},
+		{
+			// The series carries no picture here, so only the episode arm can
+			// name the root — and episode has no library_id of its own.
+			name: "an episode's frame belongs to its series' root",
+			seed: func(t *testing.T, db *storage.DB, _, shows library.Library) {
+				dark := seedSeriesImaged(t, db, shows.ID, "Dark", nil)
+				season := seedSeason(t, db, dark.ID, 1)
+				seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", ptr(frame))
+			},
+			want: func(_, shows library.Library) []string { return []string{shows.ID} },
+		},
+		{
+			// Unlike ReferencedIDs: a tombstoned title is still a row, and its
+			// root still decides whether the frame may be served until the reap.
+			name: "a film whose file is tombstoned still owns its frame",
+			seed: func(t *testing.T, db *storage.DB, films, _ library.Library) {
+				gone := seedMovieImaged(t, db, films.ID, "Casablanca", ptr(frame))
+				tombstone(t, db, gone.MediaFileID)
+			},
+			want: func(films, _ library.Library) []string { return []string{films.ID} },
+		},
+		{
+			name: "a frame carried by a series and its own episode names the root once",
+			seed: func(t *testing.T, db *storage.DB, _, shows library.Library) {
+				dark := seedSeriesImaged(t, db, shows.ID, "Dark", ptr(frame))
+				season := seedSeason(t, db, dark.ID, 1)
+				seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", ptr(frame))
+			},
+			want: func(_, shows library.Library) []string { return []string{shows.ID} },
+		},
+		{
+			name: "a frame carried under two roots names both",
+			seed: func(t *testing.T, db *storage.DB, films, shows library.Library) {
+				seedMovieImaged(t, db, films.ID, "Metropolis", ptr(frame))
+				seedSeriesImaged(t, db, shows.ID, "Dark", ptr(frame))
+			},
+			want: func(films, shows library.Library) []string { return []string{films.ID, shows.ID} },
+		},
+		{
+			// Other titles carry other frames, so an implementation ignoring
+			// the identifier would name roots here.
+			name: "an identifier no row carries names no root",
+			seed: func(t *testing.T, db *storage.DB, films, shows library.Library) {
+				seedMovieImaged(t, db, films.ID, "Metropolis", ptr(frame))
+				seedSeriesImaged(t, db, shows.ID, "Dark", ptr(frame))
+			},
+			id:   "im_hhhhhhhhhhhhhhhhhhhhhhhhhh",
+			want: func(_, _ library.Library) []string { return nil },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the error OwningLibraries returns and the
+			// exact, sorted set of library identifiers it names.
+			t.Parallel()
+
+			db := openIndex(t)
+			films := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+			shows := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+			tc.seed(t, db, films, shows)
+			id := tc.id
+			if id == "" {
+				id = frame
+			}
+
+			got, err := db.Images().OwningLibraries(t.Context(), id)
+			if err != nil {
+				t.Fatalf("OwningLibraries(%q) = %v, want the roots of its carriers", id, err)
+			}
+			got = slices.Sorted(slices.Values(got))
+			want := slices.Sorted(slices.Values(tc.want(films, shows)))
+			// slices.Equal treats nil and empty alike, which is the contract for
+			// an identifier no row carries.
+			if !slices.Equal(got, want) {
+				t.Errorf("OwningLibraries(%q) = %v, want %v — getImage refuses a frame none of whose "+
+					"owners is configured, so a missing owner hides a visible title's picture and an "+
+					"extra one serves a dropped root's", id, got, want)
+			}
+		})
+	}
+
+	t.Run("a closed index reports the pool rather than an unowned frame", func(t *testing.T) {
+		// Attributes checked: the error, its message naming the lookup step
+		// and the closed pool, and the roots returned alongside it.
+		t.Parallel()
+
+		// getImage serves a frame no row carries, so a failed lookup that came
+		// back as nil, nil would serve a dropped root's frame — the error is
+		// the whole of what keeps this from failing open.
+		owners, err := closedIndex(t).Images().OwningLibraries(t.Context(), frame)
+
+		if err == nil {
+			t.Fatalf("OwningLibraries() against a closed index = nil, want an error: no owners "+
+				"reads as a frame no root holds, which getImage serves; it returned %v", owners)
+		}
+		if want := "reading the libraries a thumbnail belongs to"; !strings.Contains(err.Error(), want) {
+			t.Errorf("OwningLibraries() = %v, want the message to carry %q", err, want)
+		}
+		if want := "closed"; !strings.Contains(err.Error(), want) {
+			t.Errorf("OwningLibraries() = %v, want the message to say the pool was %q", err, want)
+		}
+		if owners != nil {
+			t.Errorf("OwningLibraries() returned %v alongside %v, want no roots", owners, err)
+		}
+	})
 }

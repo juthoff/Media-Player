@@ -63,6 +63,13 @@
 //  12. a percent-encoded route literal is served and its id kept out of the log
 //     — checks: the status code, the response bytes, and the logged path with
 //     the absence of the id from it
+//  17. an index that cannot answer which roots own a frame is an internal
+//     error, not a miss and not the frame (#639) — checks: the status code, the
+//     decoded Error.Code and the absence of Error.Details, that neither the id,
+//     the cache path nor the frame's bytes reach the body, and the log record's
+//     operation, path and ownership-lookup error together with the absence of
+//     the id and the cache path from it. Numbered on from image_unix_test.go's
+//     13 to 16
 //
 // Out of scope:
 //   - That the route demands no credential in the routing table. auth_test.go's
@@ -82,6 +89,10 @@
 //     alongside the build tag that says so; scenario 5 covers the same
 //     regular-file refusal the symlink rows meet through a directory, which is
 //     portable.
+//   - getSubtitle's counterpart of scenario 17. Its credential check looks the
+//     device token up in the index before the handler runs, so an index that
+//     cannot answer is met there first and the ownership lookup is never
+//     reached; auth_test.go covers that 500.
 //   - The os.SameFile mismatch after os.OpenRoot, which is rootdir.Open's and
 //     staged deterministically by internal/rootdir's TestEnter.
 //   - The branches in openCachedFile that only a race can reach: the
@@ -1067,6 +1078,70 @@ func TestGetImage(t *testing.T) {
 		}
 		if !strings.Contains(record, "/api/v1/images/{id}") {
 			t.Errorf("the request log is %s, want the route spelled as the contract spells it", record)
+		}
+	})
+
+	t.Run("an index that cannot answer which roots own a frame is an internal error", func(t *testing.T) {
+		// Attributes checked: the status code, the decoded Error.Code and
+		// Error.Details, the absence of the id, the cache path and the frame's
+		// bytes from the body, and the log record's operation, path and
+		// ownership-lookup error plus the absence of the id and the cache path.
+		t.Parallel()
+
+		// The frame is on disk, so the two wrong answers are both reachable: a
+		// handler that ignored the lookup's error would serve it with a 200, and
+		// one that took the error for "no owner" would do the same, while one
+		// that took it for "owned elsewhere" would answer 404 and hide a fault
+		// as a miss. The index is made unanswerable the way auth_test.go's
+		// doWithUnreadableIndex does it — a cancelled request context — for the
+		// reason pairing_test.go's sendWithUnreadableIndex gives; getImage takes
+		// no credential, so nothing reads the index before the handler does.
+		var logged bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		id := mintedImageID(t)
+		handler, dir := newImageEndpoint(t, logger, map[string][]byte{id: fakeThumbnail})
+
+		rec := doWithUnreadableIndex(t, handler, http.MethodGet, "/api/v1/images/"+id, "")
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("GET /api/v1/images/%s with an unreadable index = %d, want %d — a lookup that "+
+				"failed says nothing about whether a configured root owns the frame (body: %s)",
+				id, rec.Code, http.StatusInternalServerError, rec.Body)
+		}
+
+		var body gen.Error
+		decodeJSON(t, rec, &body)
+		if got, want := body.Code, "internal_error"; got != want {
+			t.Errorf("Error.Code = %q, want %q", got, want)
+		}
+		if body.Details != nil {
+			t.Errorf("Error.Details = %q, want it omitted: the storage error belongs in the log", *body.Details)
+		}
+		if strings.Contains(rec.Body.String(), id) || strings.Contains(rec.Body.String(), dir) {
+			t.Errorf("the error body carries the id or the cache path: %s", rec.Body)
+		}
+		if bytes.Contains(rec.Body.Bytes(), fakeThumbnail) {
+			t.Errorf("the error body carries the cached frame's bytes: %s", rec.Body)
+		}
+
+		record := logged.String()
+		// The storage error's own wording is what says the 500 came from the
+		// ownership lookup rather than from opening the cache directory, which
+		// scenarios 7 and 8 already reach.
+		for _, want := range []string{
+			`"operation":"getImage"`,
+			`"path":"/api/v1/images/{id}"`,
+			"reading the libraries a thumbnail belongs to",
+		} {
+			if !strings.Contains(record, want) {
+				t.Errorf("the log record is %s, want it to contain %s", record, want)
+			}
+		}
+		if strings.Contains(record, id) {
+			t.Errorf("the log record carries the image id, which is this operation's whole "+
+				"credential: %s", record)
+		}
+		if strings.Contains(record, dir) {
+			t.Errorf("the log record carries the thumbnail path: %s", record)
 		}
 	})
 }
