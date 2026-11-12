@@ -48,6 +48,8 @@ const (
 // aloud. The simpler one is the one whose behaviour a test can state exactly.
 //
 // It is not a general-purpose limiter and is not applied to any other route.
+// That includes the unauthenticated getImage. The package doc's "What
+// authenticates, and where" explains why that route is left unlimited (#683).
 // Capping connections on the listener as a whole — in total, per address and
 // per address group — is a separate concern and sits a layer below this one,
 // bounding connections at accept time rather than requests at a route:

@@ -269,6 +269,10 @@ func refuseLinkedCachedFile(root *os.Root, name string, opened fs.FileInfo) erro
 // thumbnails stop being redeemable along with its titles; an id no row
 // carries is left to the sweep, as GetSubtitle explains.
 //
+// It is deliberately not rate limited, unlike the pairing routes (#683). The
+// package doc's "What authenticates, and where" says why, and what a flood of
+// random ids, from a LAN host or a page in a household browser, still costs.
+//
 // ETag is the id itself rather than anything read off the file. The id
 // already changes whenever the frame it names could have changed — it is
 // derived from the file's size and modification time at the moment the scan

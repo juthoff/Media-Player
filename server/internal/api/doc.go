@@ -151,7 +151,36 @@
 // one, which is the distinction both of those rest on. And the two pairing
 // routes, because a device with no token cannot present one to ask for one;
 // those two are the only route this API has from no credential to a
-// credential, which is why they are also the only ones under a rate limit.
+// credential, which is why they are also the only unauthenticated routes under
+// a rate limit (approvePairing shares their budget; see limitedPatterns).
+//
+// /images/{id} is left out of that limit on purpose (#683). A flood of
+// well-shaped random ids costs the server, per request, the shape check, the
+// owning-libraries lookup (three partial-index probes) and a handful of
+// syscalls opening the cache directory and missing the entry. That is the same
+// order of cost a LAN host already imposes on any device route by sending an
+// invented bearer token, which buys one indexed lookup to be refused and is
+// not rate limited either. Neither is bounded in rate. The connection caps
+// under "Bounding connections" below bound only concurrency: how many
+// connections one host, one /64 or everyone together may hold. ADR 0006's LAN
+// boundary is what keeps the senders to the household's own machines.
+//
+// One sender reaches getImage that the bearer comparison does not cover: a
+// web page open in a household browser. It can fire cross-origin <img> or
+// no-cors GETs at random ids, but cannot attach an Authorization header, so
+// getImage is the one route where such a page makes the server touch the
+// index and the disk. What it gets is load while the tab is open, bounded by
+// the browser's own per-host connection limit, and nothing it can read back.
+// A per-address limit would not separate that page from the household either,
+// since both arrive from the same address.
+//
+// Nor would a limit buy anything against guessing, which is the pairing
+// limiter's whole job: there it protects a forty-bit code, while an image id is
+// 128 bits of HMAC (ADR 0010). And it would have to admit the burst of
+// thumbnails a library page fetches at once, from every IPv6 device sharing
+// the household's /64 if it were keyed by address group, so it would be loose
+// enough to bound nothing worth bounding.
+//
 // contract_auth_test.go sends every generated route through the server with no
 // credential and compares the ones it lets through with the operations the
 // specification marks `security: []`, so the list in auth.go and the contract
