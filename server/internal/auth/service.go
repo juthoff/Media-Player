@@ -22,7 +22,10 @@ const (
 
 	// MaxLifetime is the longest a pairing attempt may be configured to live.
 	// Past this it stops being the short-lived thing the flow's safety rests on.
-	MaxLifetime = 30 * time.Minute
+	// It is storage's MaxPairingLifetime, the horizon past which an attempt's
+	// expiry is read as a clock gone backwards rather than as live (#594), so
+	// the two cannot drift apart.
+	MaxLifetime = storage.MaxPairingLifetime
 
 	// DefaultPollInterval is how long a device waits between claim polls. It is
 	// reported to the device, and polling faster than it is what the rate limit

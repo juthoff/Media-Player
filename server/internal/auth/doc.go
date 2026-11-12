@@ -51,6 +51,36 @@
 //     anything a caller restates, and expired attempts are deleted rather than
 //     refused.
 //
+// # A clock that reads behind
+//
+// Expired attempts are deleted only inside the next pairing write, so an attempt
+// can outlive its expiry on disk. A Pi 4 has no battery-backed RTC: until NTP
+// first synchronises after boot, or after a correction steps it back, the clock
+// reads earlier than it did, and an attempt that expired unpurged would read as
+// live again. internal/storage bounds that the way internal/streaming bounds a
+// stream URL (#373): no attempt is minted further than MaxLifetime ahead of the
+// clock, so an expiry further ahead of now than that is a clock gone backwards,
+// and Claim, Approve and the pending poll all treat it as a miss (#594).
+//
+// The bound caps the exposure rather than closing it, and what it leaves is
+// accepted:
+//
+//   - after a backward step, an attempt that had expired unpurged before it is
+//     live again while its expiry lies within MaxLifetime — not the configured
+//     lifetime — ahead of the stepped clock. It is still single-use, still
+//     needs the admin token if it was not yet approved (one already approved
+//     or issued is claimable with its device code alone), and — unless
+//     issued — still bound to the address that opened it. Closing
+//     the window needs a clock high-water mark persisted across restarts, the
+//     same thing internal/streaming declines to keep;
+//   - an attempt opened legitimately just before a backward step is refused once
+//     its expiry lies more than MaxLifetime ahead of the stepped clock. The
+//     device starts pairing again, as it does after any expiry;
+//   - an attempt beyond the horizon is not yet expired, so the purge leaves it
+//     and both open limits still count it until the clock comes within
+//     MaxLifetime of its expiry. After a large step that can hold slots for
+//     attempts nothing can use; it fails closed and heals itself.
+//
 // # Two credentials, not one
 //
 // A device token grants reading the library and recording progress. The admin
