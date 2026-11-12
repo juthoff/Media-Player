@@ -98,9 +98,10 @@ type Options struct {
 	// at the one call site where Reveal is visible in a diff.
 	AdminToken string
 	// Lifetime is how long a pairing attempt stays claimable. Zero means
-	// DefaultLifetime; negative, or longer than MaxLifetime, is an error rather
-	// than a value New clamps — a deployment that asked for an hour should be
-	// told it cannot have one, not given thirty minutes and no explanation.
+	// DefaultLifetime; negative, not a whole number of seconds (#692), or
+	// longer than MaxLifetime is an error rather than a value New clamps — a
+	// deployment that asked for an hour should be told it cannot have one, not
+	// given thirty minutes and no explanation.
 	Lifetime time.Duration
 	// PollInterval is what a polling device is told to wait. Zero means
 	// DefaultPollInterval; negative is an error, since it reaches the device as
@@ -178,8 +179,14 @@ func New(opts Options) (*Service, error) {
 	if lifetime == 0 {
 		lifetime = DefaultLifetime
 	}
-	if lifetime < 0 || lifetime > MaxLifetime {
-		return nil, fmt.Errorf("auth: pairing lifetime %s is outside 0 to %s", lifetime, MaxLifetime)
+	// A whole number of seconds, for the reason storage.checkLifetime refuses
+	// anything else (#692): both stored timestamps are truncated to the second,
+	// so only a whole-second lifetime puts expires_at exactly that far past
+	// created_at, and one under a second could mint an attempt already expired.
+	if lifetime < time.Second || lifetime > MaxLifetime || lifetime%time.Second != 0 {
+		return nil, fmt.Errorf(
+			"auth: pairing lifetime %s must be a whole number of seconds, from %s to %s",
+			lifetime, time.Second, MaxLifetime)
 	}
 
 	pollInterval := opts.PollInterval

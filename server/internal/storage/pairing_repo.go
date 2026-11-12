@@ -58,8 +58,8 @@ type NewPairingAttempt struct {
 	// DeviceCodeHash is the hash of the code the device keeps.
 	DeviceCodeHash string
 	// Lifetime is how long after the now Open or Issue is given both codes
-	// stay accepted. It must lie in (0, MaxPairingLifetime]; anything else is
-	// errInvalidLifetime.
+	// stay accepted. It must be a whole number of seconds in
+	// (0, MaxPairingLifetime]; anything else is errInvalidLifetime (#692).
 	//
 	// A duration rather than an expiry, so that storage computes expires_at
 	// from the same now it stores as created_at (#688): mintedAhead's horizon
@@ -138,7 +138,7 @@ var errEmptyOpenAddr = errors.New("storage: pairing attempt has no opening addre
 const MaxPairingLifetime = 30 * time.Minute
 
 // errInvalidLifetime reports that Open or Issue was asked to record an attempt
-// whose lifetime is not positive or exceeds MaxPairingLifetime.
+// whose lifetime is not a whole number of seconds in (0, MaxPairingLifetime].
 //
 // Unexported for the reason errEmptyOpenAddr is: auth.New already refuses
 // such a configuration, so a caller reaching this has a bug, and the right
@@ -146,10 +146,18 @@ const MaxPairingLifetime = 30 * time.Minute
 var errInvalidLifetime = errors.New("storage: pairing attempt lifetime is out of range")
 
 // checkLifetime returns errInvalidLifetime, naming lifetime and the ceiling,
-// unless lifetime lies in (0, MaxPairingLifetime].
+// unless lifetime is a whole number of seconds in (0, MaxPairingLifetime].
+//
+// Whole seconds because both stored timestamps are truncated to the second
+// (#692): only then is expires_at exactly created_at plus lifetime, whatever
+// fraction of a second now carries. A sub-second lifetime could otherwise store
+// an attempt already expired at birth, and a fractional one would be stored up
+// to a second shorter or longer than asked, so mintedAhead's horizon would
+// equal the lifetime only approximately.
 func checkLifetime(lifetime time.Duration) error {
-	if lifetime <= 0 || lifetime > MaxPairingLifetime {
-		return fmt.Errorf("%w: %s is outside (0, %s]", errInvalidLifetime, lifetime, MaxPairingLifetime)
+	if lifetime < time.Second || lifetime > MaxPairingLifetime || lifetime%time.Second != 0 {
+		return fmt.Errorf("%w: %s is not a whole number of seconds in (0, %s]",
+			errInvalidLifetime, lifetime, MaxPairingLifetime)
 	}
 	return nil
 }

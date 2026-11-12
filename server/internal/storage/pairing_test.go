@@ -160,18 +160,22 @@
 // expires_at from the same now they stamp created_at with, so the horizon
 // mintedAhead enforces is the attempt's lifetime by construction rather than by
 // a caller's promise:
-//  25. a lifetime outside (0, MaxPairingLifetime] is refused, for Open and for
-//     Issue — checks, per call and per lifetime of zero, negative (minus one second) and
-//     MaxPairingLifetime plus a nanosecond: that the error is non-nil and names
+//  25. a lifetime that is not a whole number of seconds in
+//     (0, MaxPairingLifetime] is refused, for Open and for Issue — checks, per
+//     call and per lifetime of zero, negative (minus one second),
+//     MaxPairingLifetime plus a nanosecond, MaxPairingLifetime plus a second,
+//     500ms and 1.5s (issue #692, since
+//     expires_at is stored to the second): that the error is non-nil and names
 //     the lifetime, that it is neither ErrCodeTaken nor ErrTooManyAttempts, the
 //     zero attempt and (for Issue) the zero Device returned, and the rows in
 //     pairing_attempt and device afterwards
 //  26. the refusal comes before the index is touched — checks, for Open with
 //     both limits set and for Issue, against an index whose pairing_attempt
 //     table is gone: that the error names the lifetime and not the missing table
-//  27. a lifetime of exactly MaxPairingLifetime is accepted — checks, for Open
-//     and for Issue: the error, and PairingAttempt.ExpiresAt against the cap past
-//     pairingBase
+//  27. a lifetime of exactly one second or exactly MaxPairingLifetime is
+//     accepted — checks, for Open and for Issue and per bound: the error,
+//     PairingAttempt.CreatedAt against pairingBase, and PairingAttempt.ExpiresAt
+//     against the lifetime past pairingBase
 //  28. the expiry is now plus the lifetime, in UTC and to the second — checks,
 //     for Open and for Issue, from a now with a sub-second part in a zone other
 //     than UTC: the returned PairingAttempt.ExpiresAt, its Location and its
@@ -2425,7 +2429,7 @@ var pairingRecorders = []struct {
 }
 
 // TestPairingLifetime checks the lifetime Open and Issue are handed and the
-// expiry each derives from it. See the file header, scenarios 25 to 29.
+// expiry each derives from it. See the file header, scenarios 25 to 30.
 //
 // Issue #688: an expiry the caller computed could come from a different now
 // than the created_at this package stamps, and the horizon mintedAhead enforces
@@ -2435,11 +2439,12 @@ var pairingRecorders = []struct {
 func TestPairingLifetime(t *testing.T) {
 	t.Parallel()
 
-	t.Run("a lifetime outside the bounds is refused", func(t *testing.T) {
+	t.Run("a lifetime that is not a whole number of seconds in (0, cap] is refused", func(t *testing.T) {
 		t.Parallel()
 
 		lifetimes := []struct {
-			// name says which side of the bounds the lifetime falls on.
+			// name says which side of the bounds the lifetime falls on, or which
+			// part of a second it carries.
 			name string
 			// lifetime is the value Open or Issue is handed.
 			lifetime time.Duration
@@ -2447,6 +2452,15 @@ func TestPairingLifetime(t *testing.T) {
 			{name: "zero", lifetime: 0},
 			{name: "negative", lifetime: -time.Second},
 			{name: "a nanosecond past the cap", lifetime: storage.MaxPairingLifetime + time.Nanosecond},
+			// A whole number of seconds, so that only the cap refuses it: a
+			// nanosecond past the cap is also fractional, and would still be
+			// refused by the whole-seconds check were the cap check gone.
+			{name: "a second past the cap", lifetime: storage.MaxPairingLifetime + time.Second},
+			// Issue #692: expires_at is stored to the second, so a lifetime under
+			// one could store an expiry equal to created_at — an attempt dead on
+			// arrival — and a fractional one is truncated short of what was asked.
+			{name: "under a second", lifetime: 500 * time.Millisecond},
+			{name: "a fractional number of seconds", lifetime: 1500 * time.Millisecond},
 		}
 
 		for _, rec := range pairingRecorders {
@@ -2529,27 +2543,46 @@ func TestPairingLifetime(t *testing.T) {
 		}
 	})
 
-	t.Run("a lifetime of exactly the cap is accepted", func(t *testing.T) {
+	t.Run("a lifetime of exactly one second or exactly the cap is accepted", func(t *testing.T) {
 		t.Parallel()
 
+		bounds := []struct {
+			// name says which bound the lifetime sits on.
+			name string
+			// label tells the attempts' codes apart.
+			label string
+			// lifetime is the value Open or Issue is handed.
+			lifetime time.Duration
+		}{
+			// One second is the smallest whole lifetime (issue #692).
+			{name: "one second", label: "one-second", lifetime: time.Second},
+			// The cap is inclusive.
+			{name: "the cap", label: "at-the-cap", lifetime: storage.MaxPairingLifetime},
+		}
+
 		for _, rec := range pairingRecorders {
-			t.Run(rec.name, func(t *testing.T) {
-				// Attributes checked: the error, and PairingAttempt.ExpiresAt
-				// against MaxPairingLifetime past pairingBase.
-				t.Parallel()
+			for _, bc := range bounds {
+				t.Run(rec.name+", "+bc.name, func(t *testing.T) {
+					// Attributes checked: the error, PairingAttempt.CreatedAt against
+					// pairingBase, and PairingAttempt.ExpiresAt against the lifetime
+					// past pairingBase.
+					t.Parallel()
 
-				db, _ := openPairingIndex(t)
+					db, _ := openPairingIndex(t)
 
-				attempt, _, err := rec.record(t, db, "at-the-cap", storage.MaxPairingLifetime,
-					storage.OpenLimits{}, pairingBase)
-				if err != nil {
-					t.Fatalf("%s() with a lifetime of exactly %s = %v, want the attempt — the cap is "+
-						"inclusive", rec.name, storage.MaxPairingLifetime, err)
-				}
-				if got, want := attempt.ExpiresAt, storedTime(pairingBase.Add(storage.MaxPairingLifetime)); !got.Equal(want) {
-					t.Errorf("PairingAttempt.ExpiresAt = %s, want %s", got, want)
-				}
-			})
+					attempt, _, err := rec.record(t, db, bc.label, bc.lifetime, storage.OpenLimits{}, pairingBase)
+					if err != nil {
+						t.Fatalf("%s() with a lifetime of exactly %s = %v, want the attempt",
+							rec.name, bc.lifetime, err)
+					}
+					if got, want := attempt.CreatedAt, storedTime(pairingBase); !got.Equal(want) {
+						t.Errorf("PairingAttempt.CreatedAt = %s, want %s", got, want)
+					}
+					if got, want := attempt.ExpiresAt, storedTime(pairingBase.Add(bc.lifetime)); !got.Equal(want) {
+						t.Errorf("PairingAttempt.ExpiresAt = %s, want %s", got, want)
+					}
+				})
+			}
 		}
 	})
 

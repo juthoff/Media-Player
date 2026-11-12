@@ -24,8 +24,11 @@
 //
 // Scenarios:
 //  1. New refuses a service it could not run and fills in what it may — checks,
-//     per case: the returned error and that no Service came back with it; and,
-//     for the defaults, Session.PollInterval and Session.ExpiresAt
+//     per case: the returned error and that no Service came back with it, a
+//     lifetime under a second and a fractional one among the refusals (issue
+//     #692); for a lifetime of one second and of MaxLifetime, that New returns
+//     a Service and no error; and, for the defaults, Session.PollInterval and
+//     Session.ExpiresAt
 //  2. a device pairs and its token authenticates — checks: Session.UserCode
 //     against the contract's pattern, Session.DeviceCode, Session.ExpiresAt,
 //     Session.PollInterval; Device.Name, Device.ID and a null Device.PairedAt on
@@ -390,6 +393,19 @@ func TestService(t *testing.T) {
 				opts: auth.Options{DB: db, Logger: discardLogger(), Lifetime: -time.Minute},
 				want: "lifetime",
 			},
+			// Issue #692: expires_at is stored to the second, so a lifetime under one
+			// could mint an attempt that expires the second it is created, and a
+			// fractional one would be truncated short of what was configured.
+			{
+				name: "a lifetime under a second, which could expire the attempt as it is opened",
+				opts: auth.Options{DB: db, Logger: discardLogger(), Lifetime: 500 * time.Millisecond},
+				want: "lifetime",
+			},
+			{
+				name: "a lifetime that is not a whole number of seconds, which would be truncated short",
+				opts: auth.Options{DB: db, Logger: discardLogger(), Lifetime: 1500 * time.Millisecond},
+				want: "lifetime",
+			},
 			{
 				name: "a negative poll interval, which a device would be told to wait",
 				opts: auth.Options{DB: db, Logger: discardLogger(), PollInterval: -time.Second},
@@ -415,6 +431,36 @@ func TestService(t *testing.T) {
 				}
 			})
 		}
+
+		t.Run("a whole-second lifetime at either end of the range is accepted", func(t *testing.T) {
+			t.Parallel()
+
+			accepted := []struct {
+				// name says which end of the range the lifetime sits at.
+				name string
+				// lifetime is the Options.Lifetime New is handed.
+				lifetime time.Duration
+			}{
+				{name: "one second, the smallest whole lifetime", lifetime: time.Second},
+				{name: "MaxLifetime, the cap itself", lifetime: auth.MaxLifetime},
+			}
+
+			for _, tc := range accepted {
+				t.Run(tc.name, func(t *testing.T) {
+					// Attributes checked: the error New returns, and that a Service
+					// came back with it.
+					t.Parallel()
+
+					service, err := auth.New(auth.Options{DB: db, Logger: discardLogger(), Lifetime: tc.lifetime})
+					if err != nil {
+						t.Fatalf("New() with a lifetime of %s = %v, want a service", tc.lifetime, err)
+					}
+					if service == nil {
+						t.Errorf("New() with a lifetime of %s returned no service and no error", tc.lifetime)
+					}
+				})
+			}
+		})
 
 		t.Run("an unset lifetime and poll interval take the documented defaults", func(t *testing.T) {
 			// Attributes checked: Session.PollInterval and Session.ExpiresAt against
