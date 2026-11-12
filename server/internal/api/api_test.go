@@ -335,7 +335,7 @@ func pairTestDevice(t *testing.T, credentials *auth.Service) (string, library.De
 	t.Helper()
 
 	ctx := t.Context()
-	session, err := credentials.Start(ctx, testDeviceName, testClientAddr)
+	session, err := credentials.Start(ctx, auth.StartRequest{DeviceName: testDeviceName, Addr: testClientAddr})
 	if err != nil {
 		t.Fatalf("starting a pairing: %v", err)
 	}

@@ -237,7 +237,7 @@ func TestServiceIndexFailures(t *testing.T) {
 			{
 				name: "Start, which would otherwise report a cap nothing counted",
 				call: func(t *testing.T, ctx context.Context, s *auth.Service) error {
-					session, err := s.Start(ctx, testDeviceName, testDeviceAddr)
+					session, err := s.Start(ctx, auth.StartRequest{DeviceName: testDeviceName, Addr: testDeviceAddr})
 					if session != (auth.Session{}) {
 						t.Errorf("Start() returned %+v alongside the error, want the zero Session — "+
 							"a session handed back is a code a household reads aloud against a row "+
@@ -362,7 +362,7 @@ func TestServiceIndexFailures(t *testing.T) {
 			`CREATE TRIGGER refuse_every_attempt BEFORE INSERT ON pairing_attempt
 			 BEGIN SELECT RAISE(ABORT, 'staged: every generated user code collides'); END`)
 
-		session, err := service.Start(t.Context(), testDeviceName, testDeviceAddr)
+		session, err := service.Start(t.Context(), auth.StartRequest{DeviceName: testDeviceName, Addr: testDeviceAddr})
 
 		if err == nil {
 			t.Fatalf("Start() with every code colliding = nil, want an error; it returned %+v",
@@ -436,7 +436,7 @@ func TestServiceIndexFailures(t *testing.T) {
 			gaveUp    int
 		)
 		for range draws {
-			session, err := service.Start(ctx, testDeviceName, testDeviceAddr)
+			session, err := service.Start(ctx, auth.StartRequest{DeviceName: testDeviceName, Addr: testDeviceAddr})
 			switch {
 			case err == nil:
 				successes++
@@ -496,7 +496,7 @@ func TestServiceIndexFailures(t *testing.T) {
 		service, _, path := newService(t, auth.Options{})
 		ctx := t.Context()
 
-		session, err := service.Start(ctx, testDeviceName, testDeviceAddr)
+		session, err := service.Start(ctx, auth.StartRequest{DeviceName: testDeviceName, Addr: testDeviceAddr})
 		if err != nil {
 			t.Fatalf("Start() = %v, want a session", err)
 		}

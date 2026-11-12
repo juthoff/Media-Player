@@ -104,6 +104,12 @@
 //  28. an issued code is unknown once its lifetime is over — checks, one second
 //     before the expiry and at it: Claim's error
 //
+// Request names — TestServiceRequestNames, issue #672:
+//  29. the name a pairing is opened under is the one its device carries, for
+//     Start once approved and for Issue — checks: Issued.Device.Name for Issue,
+//     and Device.Name on the device Claim returns for both, against a
+//     StartRequest or IssueRequest whose DeviceName and Addr are unlike
+//
 // Out of scope:
 //   - Which HTTP status each refusal becomes. internal/api decides that by
 //     matching on these sentinels, and api/pairing_test.go asserts the mapping.
@@ -316,7 +322,7 @@ func countRows(t *testing.T, path, table string) int {
 func pair(t *testing.T, service *auth.Service, name string) (string, string) {
 	t.Helper()
 
-	session, err := service.Start(t.Context(), name, testDeviceAddr)
+	session, err := service.Start(t.Context(), auth.StartRequest{DeviceName: name, Addr: testDeviceAddr})
 	if err != nil {
 		t.Fatalf("Start() = %v, want a session", err)
 	}
@@ -403,7 +409,7 @@ func TestService(t *testing.T) {
 			// how long an unauthenticated route to a token stays open.
 			service, _, _ := newService(t, auth.Options{})
 
-			session, err := service.Start(t.Context(), testDeviceName, testDeviceAddr)
+			session, err := service.Start(t.Context(), auth.StartRequest{DeviceName: testDeviceName, Addr: testDeviceAddr})
 			if err != nil {
 				t.Fatalf("Start() = %v, want a session", err)
 			}
@@ -433,7 +439,7 @@ func TestService(t *testing.T) {
 			// that quietly fell back to either of them is a failure here rather
 			// than a scenario that never reached the number it was about.
 			for i := range auth.DefaultMaxOpenAttempts + 1 {
-				if _, err := service.Start(t.Context(), testDeviceName, testDeviceAddr); err != nil {
+				if _, err := service.Start(t.Context(), auth.StartRequest{DeviceName: testDeviceName, Addr: testDeviceAddr}); err != nil {
 					t.Fatalf("Start() number %d = %v, want a session under unbounded caps — %d is "+
 						"past DefaultMaxOpenAttempts (%d) and DefaultMaxOpenAttemptsPerAddressGroup "+
 						"(%d), so either default still in force refuses it", i+1, err, i+1,
@@ -453,7 +459,7 @@ func TestService(t *testing.T) {
 		service, _, _ := newService(t, auth.Options{Lifetime: lifetime, PollInterval: 7 * time.Second})
 		ctx := t.Context()
 
-		session, err := service.Start(ctx, testDeviceName, testDeviceAddr)
+		session, err := service.Start(ctx, auth.StartRequest{DeviceName: testDeviceName, Addr: testDeviceAddr})
 		if err != nil {
 			t.Fatalf("Start() = %v, want a session", err)
 		}
@@ -533,7 +539,7 @@ func TestService(t *testing.T) {
 		service, _, _ := newService(t, auth.Options{Lifetime: 3 * time.Minute})
 		ctx := t.Context()
 
-		session, err := service.Start(ctx, testDeviceName, testDeviceAddr)
+		session, err := service.Start(ctx, auth.StartRequest{DeviceName: testDeviceName, Addr: testDeviceAddr})
 		if err != nil {
 			t.Fatalf("Start() = %v, want a session", err)
 		}
@@ -581,7 +587,7 @@ func TestService(t *testing.T) {
 		service, _, _ := newService(t, auth.Options{})
 		ctx := t.Context()
 
-		session, err := service.Start(ctx, testDeviceName, testDeviceAddr)
+		session, err := service.Start(ctx, auth.StartRequest{DeviceName: testDeviceName, Addr: testDeviceAddr})
 		if err != nil {
 			t.Fatalf("Start() = %v, want a session", err)
 		}
@@ -624,7 +630,7 @@ func TestService(t *testing.T) {
 			service, clock, _ := newService(t, auth.Options{Lifetime: lifetime})
 			ctx := t.Context()
 
-			session, err := service.Start(ctx, testDeviceName, testDeviceAddr)
+			session, err := service.Start(ctx, auth.StartRequest{DeviceName: testDeviceName, Addr: testDeviceAddr})
 			if err != nil {
 				t.Fatalf("Start() = %v, want a session", err)
 			}
@@ -647,7 +653,7 @@ func TestService(t *testing.T) {
 			service, clock, _ := newService(t, auth.Options{Lifetime: lifetime})
 			ctx := t.Context()
 
-			session, err := service.Start(ctx, testDeviceName, testDeviceAddr)
+			session, err := service.Start(ctx, auth.StartRequest{DeviceName: testDeviceName, Addr: testDeviceAddr})
 			if err != nil {
 				t.Fatalf("Start() = %v, want a session", err)
 			}
@@ -670,7 +676,7 @@ func TestService(t *testing.T) {
 			service, clock, _ := newService(t, auth.Options{Lifetime: lifetime})
 			ctx := t.Context()
 
-			session, err := service.Start(ctx, testDeviceName, testDeviceAddr)
+			session, err := service.Start(ctx, auth.StartRequest{DeviceName: testDeviceName, Addr: testDeviceAddr})
 			if err != nil {
 				t.Fatalf("Start() = %v, want a session", err)
 			}
@@ -697,7 +703,7 @@ func TestService(t *testing.T) {
 		service, _, _ := newService(t, auth.Options{})
 		ctx := t.Context()
 
-		session, err := service.Start(ctx, testDeviceName, testDeviceAddr)
+		session, err := service.Start(ctx, auth.StartRequest{DeviceName: testDeviceName, Addr: testDeviceAddr})
 		if err != nil {
 			t.Fatalf("Start() = %v, want a session", err)
 		}
@@ -755,7 +761,7 @@ func TestService(t *testing.T) {
 		service, _, _ := newService(t, auth.Options{})
 		ctx := t.Context()
 
-		session, err := service.Start(ctx, testDeviceName, testDeviceAddr)
+		session, err := service.Start(ctx, auth.StartRequest{DeviceName: testDeviceName, Addr: testDeviceAddr})
 		if err != nil {
 			t.Fatalf("Start() = %v, want a session", err)
 		}
@@ -797,16 +803,16 @@ func TestService(t *testing.T) {
 		})
 		ctx := t.Context()
 
-		first, err := service.Start(ctx, "First device", testDeviceAddr)
+		first, err := service.Start(ctx, auth.StartRequest{DeviceName: "First device", Addr: testDeviceAddr})
 		if err != nil {
 			t.Fatalf("the first Start() = %v, want a session", err)
 		}
-		second, err := service.Start(ctx, "Second device", testDeviceAddr)
+		second, err := service.Start(ctx, auth.StartRequest{DeviceName: "Second device", Addr: testDeviceAddr})
 		if err != nil {
 			t.Fatalf("the second Start() = %v, want a session", err)
 		}
 
-		if _, err := service.Start(ctx, "Third device", testDeviceAddr); !errors.Is(
+		if _, err := service.Start(ctx, auth.StartRequest{DeviceName: "Third device", Addr: testDeviceAddr}); !errors.Is(
 			err, auth.ErrTooManyAttempts) {
 			t.Fatalf("the third Start() = %v, want ErrTooManyAttempts", err)
 		}
@@ -860,18 +866,18 @@ func TestService(t *testing.T) {
 		})
 		ctx := t.Context()
 
-		first, err := service.Start(ctx, "First device", flooder)
+		first, err := service.Start(ctx, auth.StartRequest{DeviceName: "First device", Addr: flooder})
 		if err != nil {
 			t.Fatalf("the first Start() from %s = %v, want a session", flooder, err)
 		}
-		second, err := service.Start(ctx, "Second device", flooder)
+		second, err := service.Start(ctx, auth.StartRequest{DeviceName: "Second device", Addr: flooder})
 		if err != nil {
 			t.Fatalf("the second Start() from %s = %v, want a session", flooder, err)
 		}
 
 		// The household ceiling is unbounded here, so nothing but the per-address
 		// bound can produce this.
-		if _, err := service.Start(ctx, "Third device", flooder); !errors.Is(
+		if _, err := service.Start(ctx, auth.StartRequest{DeviceName: "Third device", Addr: flooder}); !errors.Is(
 			err, auth.ErrTooManyAttempts) {
 			t.Fatalf("the third Start() from %s = %v, want ErrTooManyAttempts — the household "+
 				"ceiling is unbounded in this scenario, so only the address's own share can "+
@@ -879,7 +885,7 @@ func TestService(t *testing.T) {
 		}
 		// The whole point of grouping by /64 rather than by address: moving to
 		// the next address in the same block buys nothing.
-		if _, err := service.Start(ctx, "Third device again", sibling); !errors.Is(
+		if _, err := service.Start(ctx, auth.StartRequest{DeviceName: "Third device again", Addr: sibling}); !errors.Is(
 			err, auth.ErrTooManyAttempts) {
 			t.Fatalf("Start() from %s = %v, want ErrTooManyAttempts — %s is the same /64, and a "+
 				"bound one host steps around by picking its next SLAAC address is not a bound",
@@ -887,7 +893,7 @@ func TestService(t *testing.T) {
 		}
 
 		// The half a global-only ceiling could not deliver.
-		if _, err := service.Start(ctx, "Kitchen tablet", neighbour); err != nil {
+		if _, err := service.Start(ctx, auth.StartRequest{DeviceName: "Kitchen tablet", Addr: neighbour}); err != nil {
 			t.Fatalf("Start() from %s = %v, want a session — one caller spending its own share "+
 				"must not close pairing for the rest of the house", neighbour, err)
 		}
@@ -926,14 +932,14 @@ func TestService(t *testing.T) {
 		ctx := t.Context()
 
 		for i := range auth.DefaultMaxOpenAttemptsPerAddressGroup {
-			if _, err := service.Start(ctx, testDeviceName, testDeviceAddr); err != nil {
+			if _, err := service.Start(ctx, auth.StartRequest{DeviceName: testDeviceName, Addr: testDeviceAddr}); err != nil {
 				t.Fatalf("Start() number %d of %d = %v, want a session — a household pairs a "+
 					"television, a phone and a tablet from one segment close together, and the "+
 					"default has to leave room for that", i+1, auth.DefaultMaxOpenAttemptsPerAddressGroup, err)
 			}
 		}
 
-		if _, err := service.Start(ctx, testDeviceName, testDeviceAddr); !errors.Is(
+		if _, err := service.Start(ctx, auth.StartRequest{DeviceName: testDeviceName, Addr: testDeviceAddr}); !errors.Is(
 			err, auth.ErrTooManyAttempts) {
 			t.Errorf("Start() number %d from one address = %v, want ErrTooManyAttempts — the "+
 				"default share is %d and the household ceiling is %d, so this is the address's "+
@@ -941,7 +947,7 @@ func TestService(t *testing.T) {
 				auth.DefaultMaxOpenAttemptsPerAddressGroup+1, err,
 				auth.DefaultMaxOpenAttemptsPerAddressGroup, auth.DefaultMaxOpenAttempts)
 		}
-		if _, err := service.Start(ctx, testDeviceName, otherDeviceAddr); err != nil {
+		if _, err := service.Start(ctx, auth.StartRequest{DeviceName: testDeviceName, Addr: otherDeviceAddr}); err != nil {
 			t.Errorf("Start() from %s = %v, want a session — %d of the household's %d slots are "+
 				"taken, so nothing here should refuse a second address",
 				otherDeviceAddr, err, auth.DefaultMaxOpenAttemptsPerAddressGroup,
@@ -962,7 +968,7 @@ func TestService(t *testing.T) {
 		service, clock, path := newService(t, auth.Options{Lifetime: lifetime})
 		ctx := t.Context()
 
-		if _, err := service.Start(ctx, "Abandoned device", testDeviceAddr); err != nil {
+		if _, err := service.Start(ctx, auth.StartRequest{DeviceName: "Abandoned device", Addr: testDeviceAddr}); err != nil {
 			t.Fatalf("the first Start() = %v, want a session", err)
 		}
 		if got, want := countRows(t, path, "pairing_attempt"), 1; got != want {
@@ -970,7 +976,7 @@ func TestService(t *testing.T) {
 		}
 
 		clock.advance(lifetime + time.Second)
-		if _, err := service.Start(ctx, "Later device", testDeviceAddr); err != nil {
+		if _, err := service.Start(ctx, auth.StartRequest{DeviceName: "Later device", Addr: testDeviceAddr}); err != nil {
 			t.Fatalf("the second Start() = %v, want a session", err)
 		}
 
@@ -1020,7 +1026,7 @@ func TestService(t *testing.T) {
 		service, _, _ := newService(t, auth.Options{})
 		ctx := t.Context()
 
-		session, err := service.Start(ctx, testDeviceName, testDeviceAddr)
+		session, err := service.Start(ctx, auth.StartRequest{DeviceName: testDeviceName, Addr: testDeviceAddr})
 		if err != nil {
 			t.Fatalf("Start() = %v, want a session", err)
 		}
@@ -1064,7 +1070,7 @@ func TestService(t *testing.T) {
 				"success would tell an operator that a device they still want gone has been dealt with", err)
 		}
 
-		session, err := service.Start(ctx, testDeviceName, testDeviceAddr)
+		session, err := service.Start(ctx, auth.StartRequest{DeviceName: testDeviceName, Addr: testDeviceAddr})
 		if err != nil {
 			t.Fatalf("Start() = %v, want a session", err)
 		}
@@ -1099,7 +1105,7 @@ func TestService(t *testing.T) {
 		_, middle := pair(t, service, "Middle device")
 		clock.advance(time.Second)
 
-		session, err := service.Start(ctx, "Approved but unclaimed", testDeviceAddr)
+		session, err := service.Start(ctx, auth.StartRequest{DeviceName: "Approved but unclaimed", Addr: testDeviceAddr})
 		if err != nil {
 			t.Fatalf("Start() = %v, want a session", err)
 		}
@@ -1278,7 +1284,7 @@ func TestService(t *testing.T) {
 		service, _, _ := newService(t, auth.Options{})
 		ctx := t.Context()
 
-		session, err := service.Start(ctx, testDeviceName, testDeviceAddr)
+		session, err := service.Start(ctx, auth.StartRequest{DeviceName: testDeviceName, Addr: testDeviceAddr})
 		if err != nil {
 			t.Fatalf("Start() = %v, want a session", err)
 		}
@@ -1365,16 +1371,16 @@ func TestServiceIssue(t *testing.T) {
 		ctx := t.Context()
 
 		for _, addr := range []string{"2001:db8:1::a1", "2001:db8:1::a2", "2001:db8:1::a3", "2001:db8:1::a4"} {
-			if _, err := service.Start(ctx, testDeviceName, addr); err != nil {
+			if _, err := service.Start(ctx, auth.StartRequest{DeviceName: testDeviceName, Addr: addr}); err != nil {
 				t.Fatalf("Start() from %s = %v, want a session", addr, err)
 			}
 		}
-		if _, err := service.Start(ctx, testDeviceName, "2001:db8:1::b"); !errors.Is(err, auth.ErrTooManyAttempts) {
+		if _, err := service.Start(ctx, auth.StartRequest{DeviceName: testDeviceName, Addr: "2001:db8:1::b"}); !errors.Is(err, auth.ErrTooManyAttempts) {
 			t.Fatalf("Start() from a fifth address in the /64 = %v, want ErrTooManyAttempts — the "+
 				"scenario needs the group's share spent", err)
 		}
 
-		issued, err := service.Issue(ctx, issuedDeviceName, "2001:db8:1::c")
+		issued, err := service.Issue(ctx, auth.IssueRequest{DeviceName: issuedDeviceName, Addr: "2001:db8:1::c"})
 		if err != nil {
 			t.Fatalf("Issue() from inside the full /64 = %v, want a pairing — the operator's path "+
 				"is the one neither cap applies to", err)
@@ -1430,17 +1436,17 @@ func TestServiceIssue(t *testing.T) {
 		ctx := t.Context()
 
 		for i := range 3 {
-			if _, err := service.Issue(ctx, issuedDeviceName, testDeviceAddr); err != nil {
+			if _, err := service.Issue(ctx, auth.IssueRequest{DeviceName: issuedDeviceName, Addr: testDeviceAddr}); err != nil {
 				t.Fatalf("Issue() number %d = %v, want a pairing — issuance has no cap", i+1, err)
 			}
 		}
-		if _, err := service.Start(ctx, testDeviceName, testDeviceAddr); err != nil {
+		if _, err := service.Start(ctx, auth.StartRequest{DeviceName: testDeviceName, Addr: testDeviceAddr}); err != nil {
 			t.Fatalf("Start() after three issued pairings = %v, want a session — an issued "+
 				"pairing that counted would spend the household's allowance on the operator's "+
 				"behalf", err)
 		}
 		// The control: the ceiling is still one for ordinary attempts.
-		if _, err := service.Start(ctx, testDeviceName, otherDeviceAddr); !errors.Is(err, auth.ErrTooManyAttempts) {
+		if _, err := service.Start(ctx, auth.StartRequest{DeviceName: testDeviceName, Addr: otherDeviceAddr}); !errors.Is(err, auth.ErrTooManyAttempts) {
 			t.Errorf("a second Start() under a ceiling of one = %v, want ErrTooManyAttempts", err)
 		}
 	})
@@ -1457,7 +1463,7 @@ func TestServiceIssue(t *testing.T) {
 		service, _, _ := newService(t, auth.Options{})
 		ctx := t.Context()
 
-		issued, err := service.Issue(ctx, issuedDeviceName, testDeviceAddr)
+		issued, err := service.Issue(ctx, auth.IssueRequest{DeviceName: issuedDeviceName, Addr: testDeviceAddr})
 		if err != nil {
 			t.Fatalf("Issue() = %v, want a pairing", err)
 		}
@@ -1500,7 +1506,7 @@ func TestServiceIssue(t *testing.T) {
 		service, _, _ := newService(t, auth.Options{})
 		ctx := t.Context()
 
-		issued, err := service.Issue(ctx, issuedDeviceName, testDeviceAddr)
+		issued, err := service.Issue(ctx, auth.IssueRequest{DeviceName: issuedDeviceName, Addr: testDeviceAddr})
 		if err != nil {
 			t.Fatalf("Issue() = %v, want a pairing", err)
 		}
@@ -1550,7 +1556,7 @@ func TestServiceIssue(t *testing.T) {
 				service, clock, _ := newService(t, auth.Options{Lifetime: lifetime})
 				ctx := t.Context()
 
-				issued, err := service.Issue(ctx, issuedDeviceName, testDeviceAddr)
+				issued, err := service.Issue(ctx, auth.IssueRequest{DeviceName: issuedDeviceName, Addr: testDeviceAddr})
 				if err != nil {
 					t.Fatalf("Issue() = %v, want a pairing", err)
 				}
@@ -1568,4 +1574,83 @@ func TestServiceIssue(t *testing.T) {
 			})
 		}
 	})
+}
+
+// TestServiceRequestNames checks that the name a pairing is opened under is the
+// name the claimed device carries, for both ways of opening one. See the file
+// header, scenario 29.
+//
+// Start and Issue each take a device name and an address, two strings side by
+// side; issue #672 keys them in a request struct so a caller cannot hand them
+// over the wrong way round. The name and address below are deliberately unlike
+// each other, so a swap anywhere between the request and the device row shows
+// up as the address in Device.Name rather than passing unnoticed.
+func TestServiceRequestNames(t *testing.T) {
+	t.Parallel()
+
+	const (
+		// deviceName is what the pairing device calls itself, and nothing like an
+		// address.
+		deviceName = "Bedroom television"
+		// deviceAddr is where it pairs from, and nothing like a name.
+		deviceAddr = testDeviceAddr
+	)
+
+	tests := []struct {
+		name string
+		// open opens a pairing for deviceName from deviceAddr, approved by the
+		// time it returns, checks whatever device the opening call itself hands
+		// back, and returns the device code to claim it with.
+		open func(t *testing.T, service *auth.Service) (deviceCode string)
+	}{
+		{
+			name: "Start, once approved",
+			open: func(t *testing.T, service *auth.Service) string {
+				session, err := service.Start(t.Context(), auth.StartRequest{DeviceName: deviceName, Addr: deviceAddr})
+				if err != nil {
+					t.Fatalf("Start() = %v, want a session", err)
+				}
+				if _, err := service.Approve(t.Context(), session.UserCode); err != nil {
+					t.Fatalf("Approve() = %v, want the device it approved", err)
+				}
+				return session.DeviceCode
+			},
+		},
+		{
+			name: "Issue",
+			open: func(t *testing.T, service *auth.Service) string {
+				req := auth.IssueRequest{DeviceName: deviceName, Addr: deviceAddr}
+				issued, err := service.Issue(t.Context(), req)
+				if err != nil {
+					t.Fatalf("Issue() = %v, want a pairing", err)
+				}
+				if issued.Device.Name != req.DeviceName {
+					t.Errorf("Issued.Device.Name = %q, want %q — the request's DeviceName, not its Addr %q",
+						issued.Device.Name, req.DeviceName, req.Addr)
+				}
+				return issued.DeviceCode
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: Issued.Device.Name inside open for Issue, and
+			// Device.Name on the device Claim returns for both.
+			t.Parallel()
+
+			service, _, _ := newService(t, auth.Options{})
+
+			deviceCode := tc.open(t, service)
+
+			_, claimed, err := service.Claim(t.Context(), auth.ClaimRequest{DeviceCode: deviceCode, Addr: deviceAddr})
+			if err != nil {
+				t.Fatalf("Claim() = %v, want a token", err)
+			}
+			if got, want := claimed.Name, deviceName; got != want {
+				t.Errorf("the claimed Device.Name = %q, want %q — the request's DeviceName, not its Addr %q",
+					got, want, deviceAddr)
+			}
+		})
+	}
 }

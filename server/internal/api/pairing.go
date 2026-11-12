@@ -100,7 +100,7 @@ func (s *Server) StartPairing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	session, err := s.auth.Start(r.Context(), deviceName, clientAddr(r))
+	session, err := s.auth.Start(r.Context(), auth.StartRequest{DeviceName: deviceName, Addr: clientAddr(r)})
 	switch {
 	case errors.Is(err, auth.ErrTooManyAttempts):
 		// An open-attempt cap rather than the per-address rate limit, and answered
@@ -206,7 +206,7 @@ func (s *Server) IssuePairing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	issued, err := s.auth.Issue(r.Context(), deviceName, clientAddr(r))
+	issued, err := s.auth.Issue(r.Context(), auth.IssueRequest{DeviceName: deviceName, Addr: clientAddr(r)})
 	if err != nil {
 		s.internalError(w, r, err, "issuePairing")
 		return

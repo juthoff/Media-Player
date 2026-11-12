@@ -239,8 +239,26 @@ type Session struct {
 	PollInterval time.Duration
 }
 
-// Start opens a pairing attempt for a device calling itself deviceName, from
-// addr.
+// StartRequest is what a device presents to open a pairing attempt — the
+// argument to Start.
+//
+// A parameter object rather than two positional strings for the reason
+// ClaimRequest is one (#581, #672): a name and an address are both strings, and
+// a transposed call would still compile, record the name as the opening
+// address and leave every later claim refused as ErrUnknownAttempt, while the
+// device list showed an address as the device's name.
+type StartRequest struct {
+	// DeviceName is what the device calls itself, as the device list will show
+	// it once the attempt is claimed.
+	DeviceName string
+	// Addr is the address the request came from, api.clientAddr's answer — the
+	// derivation Claim will compare against and the cap will group by; see
+	// Start.
+	Addr string
+}
+
+// Start opens a pairing attempt for a device calling itself req.DeviceName,
+// from req.Addr.
 //
 // It mints both codes, stores a hash of each and returns the pair. A user code
 // that collides with an open attempt's is regenerated rather than reported: the
@@ -248,16 +266,16 @@ type Session struct {
 // rather than by a preceding read, which is what makes two concurrent calls
 // safe.
 //
-// addr is recorded against the attempt and Claim later requires an exact
-// match against it — see issue #83. It is the caller's job to derive addr the
-// same way for both calls; this package does not read a request itself. addr
-// also decides which address group this attempt counts against for
-// DefaultMaxOpenAttemptsPerAddressGroup — see issue #84.
+// req.Addr is recorded against the attempt and Claim later requires an exact
+// match against it — see issue #83. It is the caller's job to derive the
+// address the same way for both calls; this package does not read a request
+// itself. req.Addr also decides which address group this attempt counts
+// against for DefaultMaxOpenAttemptsPerAddressGroup — see issue #84.
 //
 // ErrTooManyAttempts reports either cap the attempt would have exceeded, the
 // household's own ceiling or one address group's share of it, without saying
 // which — see storage.OpenLimits. Nothing else here is a refusal.
-func (s *Service) Start(ctx context.Context, deviceName, addr string) (Session, error) {
+func (s *Service) Start(ctx context.Context, req StartRequest) (Session, error) {
 	now := s.now()
 	// Minted once: only the user code is retried below, and storage reports every
 	// unique violation on the insert as ErrCodeTaken whichever column collided.
@@ -267,11 +285,11 @@ func (s *Service) Start(ctx context.Context, deviceName, addr string) (Session, 
 		userCode := newUserCode()
 
 		attempt, err := s.db.PairingAttempts().Open(ctx, storage.NewPairingAttempt{
-			DeviceName:     deviceName,
+			DeviceName:     req.DeviceName,
 			UserCodeHash:   hash(userCode),
 			DeviceCodeHash: hash(deviceCode),
 			ExpiresAt:      now.Add(s.lifetime),
-			OpenAddr:       addr,
+			OpenAddr:       req.Addr,
 		}, storage.OpenLimits{
 			Global:          s.maxOpenAttempts,
 			PerAddressGroup: s.maxOpenAttemptsPerAddressGroup,
@@ -321,8 +339,24 @@ type Issued struct {
 	Device library.Device
 }
 
+// IssueRequest is what an operator presents to open an already-approved
+// pairing attempt on a device's behalf — the argument to Issue.
+//
+// A parameter object for the same reason StartRequest is one (#672). It is a
+// separate type because its Addr means something else: the operator's address,
+// which binds nothing.
+type IssueRequest struct {
+	// DeviceName is the name the new device will be listed under, as the
+	// operator gave it.
+	DeviceName string
+	// Addr is the address the operator's request came from, api.clientAddr's
+	// answer. It is recorded and binds nothing: the operator is never the
+	// device that claims the code (#362). See storage.PairingRepo.Issue.
+	Addr string
+}
+
 // Issue opens an already-approved pairing attempt for a device calling itself
-// deviceName, on behalf of an operator calling from addr.
+// req.DeviceName, on behalf of an operator calling from req.Addr.
 //
 // It exists for the case Start cannot serve (issue #362): on a home LAN whose
 // devices share one /64, a flood can hold every slot either cap allows and
@@ -335,19 +369,18 @@ type Issued struct {
 // expires, which is the same short lifetime a Start attempt has. Revoking the
 // returned device withdraws it sooner.
 //
-// addr is recorded and binds nothing; see storage.PairingRepo.Issue. There is
-// no retry: no user code is shown for this attempt, so the one stored is a
-// throwaway 128-bit secret that cannot collide in practice.
-func (s *Service) Issue(ctx context.Context, deviceName, addr string) (Issued, error) {
+// There is no retry: no user code is shown for this attempt, so the one stored
+// is a throwaway 128-bit secret that cannot collide in practice.
+func (s *Service) Issue(ctx context.Context, req IssueRequest) (Issued, error) {
 	now := s.now()
 	deviceCode := newSecret()
 
 	attempt, device, err := s.db.PairingAttempts().Issue(ctx, storage.NewPairingAttempt{
-		DeviceName:     deviceName,
+		DeviceName:     req.DeviceName,
 		UserCodeHash:   hash(newSecret()),
 		DeviceCodeHash: hash(deviceCode),
 		ExpiresAt:      now.Add(s.lifetime),
-		OpenAddr:       addr,
+		OpenAddr:       req.Addr,
 	}, now)
 	if err != nil {
 		return Issued{}, err
