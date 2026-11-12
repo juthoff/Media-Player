@@ -184,6 +184,15 @@
 //  29. the cap is thirty minutes — checks: MaxPairingLifetime against the
 //     literal, so widening it is a decision rather than an edit
 //
+// The lifetime rule on its own — TestValidPairingLifetime, issue #695. The rule
+// Open and Issue enforce is exported as a pure predicate, so a caller can check
+// a lifetime before it reaches the index:
+//  30. a lifetime is valid exactly when it is a whole number of seconds in
+//     [1s, MaxPairingLifetime] — checks, per lifetime: ValidPairingLifetime's
+//     result, true for one second, one minute and MaxPairingLifetime, false for
+//     zero, minus a minute, 500ms, 1.5s, MaxPairingLifetime plus a second and
+//     MaxPairingLifetime plus 500ms
+//
 // Out of scope:
 //   - The hashing itself, which happens in internal/auth. This layer is handed
 //     a string and stores it.
@@ -2627,4 +2636,46 @@ func TestPairingLifetime(t *testing.T) {
 			t.Errorf("storage.MaxPairingLifetime = %s, want %s", got, want)
 		}
 	})
+}
+
+// TestValidPairingLifetime checks the exported predicate behind the lifetime
+// Open and Issue refuse. See the file header, scenario 30.
+//
+// Issue #695: a caller that holds a lifetime from configuration or a request
+// should be able to ask whether this layer would take it without opening an
+// attempt to find out. The predicate is pure, so no index is opened here.
+func TestValidPairingLifetime(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		// name says which side of the bounds the lifetime falls on, or which
+		// part of a second it carries.
+		name string
+		// lifetime is the value ValidPairingLifetime is handed.
+		lifetime time.Duration
+		// want is whether that lifetime is valid.
+		want bool
+	}{
+		{name: "one second, the lower bound", lifetime: time.Second, want: true},
+		{name: "one minute", lifetime: time.Minute, want: true},
+		{name: "exactly the cap", lifetime: storage.MaxPairingLifetime, want: true},
+		{name: "zero", lifetime: 0, want: false},
+		{name: "negative", lifetime: -time.Minute, want: false},
+		{name: "under a second", lifetime: 500 * time.Millisecond, want: false},
+		{name: "a fractional number of seconds", lifetime: 1500 * time.Millisecond, want: false},
+		// A whole number of seconds, so that only the cap refuses it.
+		{name: "a second past the cap", lifetime: storage.MaxPairingLifetime + time.Second, want: false},
+		{name: "half a second past the cap", lifetime: storage.MaxPairingLifetime + 500*time.Millisecond, want: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: ValidPairingLifetime's result.
+			t.Parallel()
+
+			if got := storage.ValidPairingLifetime(tc.lifetime); got != tc.want {
+				t.Errorf("storage.ValidPairingLifetime(%s) = %t, want %t", tc.lifetime, got, tc.want)
+			}
+		})
+	}
 }

@@ -179,11 +179,9 @@ func New(opts Options) (*Service, error) {
 	if lifetime == 0 {
 		lifetime = DefaultLifetime
 	}
-	// A whole number of seconds, for the reason storage.checkLifetime refuses
-	// anything else (#692): both stored timestamps are truncated to the second,
-	// so only a whole-second lifetime puts expires_at exactly that far past
-	// created_at, and one under a second could mint an attempt already expired.
-	if lifetime < time.Second || lifetime > MaxLifetime || lifetime%time.Second != 0 {
+	// The rule storage enforces on every write, applied here so a bad
+	// configuration fails at startup; see storage.ValidPairingLifetime (#695).
+	if !storage.ValidPairingLifetime(lifetime) {
 		return nil, fmt.Errorf(
 			"auth: pairing lifetime %s must be a whole number of seconds, from %s to %s",
 			lifetime, time.Second, MaxLifetime)

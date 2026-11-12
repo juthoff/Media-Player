@@ -58,8 +58,9 @@ type NewPairingAttempt struct {
 	// DeviceCodeHash is the hash of the code the device keeps.
 	DeviceCodeHash string
 	// Lifetime is how long after the now Open or Issue is given both codes
-	// stay accepted. It must be a whole number of seconds in
-	// (0, MaxPairingLifetime]; anything else is errInvalidLifetime (#692).
+	// stay accepted. It must satisfy ValidPairingLifetime, a whole number of
+	// seconds in (0, MaxPairingLifetime]; anything else is errInvalidLifetime
+	// (#692).
 	//
 	// A duration rather than an expiry, so that storage computes expires_at
 	// from the same now it stores as created_at (#688): mintedAhead's horizon
@@ -138,15 +139,15 @@ var errEmptyOpenAddr = errors.New("storage: pairing attempt has no opening addre
 const MaxPairingLifetime = 30 * time.Minute
 
 // errInvalidLifetime reports that Open or Issue was asked to record an attempt
-// whose lifetime is not a whole number of seconds in (0, MaxPairingLifetime].
+// whose lifetime ValidPairingLifetime refuses.
 //
 // Unexported for the reason errEmptyOpenAddr is: auth.New already refuses
 // such a configuration, so a caller reaching this has a bug, and the right
 // response is whatever internalError does with an unrecognised error.
 var errInvalidLifetime = errors.New("storage: pairing attempt lifetime is out of range")
 
-// checkLifetime returns errInvalidLifetime, naming lifetime and the ceiling,
-// unless lifetime is a whole number of seconds in (0, MaxPairingLifetime].
+// ValidPairingLifetime reports whether lifetime is one Open and Issue will
+// record: a whole number of seconds in (0, MaxPairingLifetime].
 //
 // Whole seconds because both stored timestamps are truncated to the second
 // (#692): only then is expires_at exactly created_at plus lifetime, whatever
@@ -154,8 +155,22 @@ var errInvalidLifetime = errors.New("storage: pairing attempt lifetime is out of
 // an attempt already expired at birth, and a fractional one would be stored up
 // to a second shorter or longer than asked, so mintedAhead's horizon would
 // equal the lifetime only approximately.
+//
+// Exported so auth.New refuses a configuration by the very rule this package
+// enforces on every write, rather than restating it (#695). A predicate rather
+// than an error, so errInvalidLifetime stays internal and auth words its own
+// operator-facing refusal.
+//
+// For example, ValidPairingLifetime(5*time.Minute) is true, while
+// ValidPairingLifetime(1500*time.Millisecond) is false.
+func ValidPairingLifetime(lifetime time.Duration) bool {
+	return lifetime >= time.Second && lifetime <= MaxPairingLifetime && lifetime%time.Second == 0
+}
+
+// checkLifetime returns errInvalidLifetime, naming lifetime and the ceiling,
+// unless ValidPairingLifetime accepts lifetime.
 func checkLifetime(lifetime time.Duration) error {
-	if lifetime < time.Second || lifetime > MaxPairingLifetime || lifetime%time.Second != 0 {
+	if !ValidPairingLifetime(lifetime) {
 		return fmt.Errorf("%w: %s is not a whole number of seconds in (0, %s]",
 			errInvalidLifetime, lifetime, MaxPairingLifetime)
 	}
