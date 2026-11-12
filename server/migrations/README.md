@@ -3,7 +3,7 @@
 SQL migrations for the SQLite index. Applied in order at startup, before the server accepts a
 request.
 
-**Status: seventeen migrations, all applied.** `0001_initial_schema.sql` creates the nine tables the
+**Status: eighteen migrations, all applied.** `0001_initial_schema.sql` creates the nine tables the
 index is built on, `0002_device_pairing.sql` adds the two that device pairing needs — `device`
 and `pairing_attempt` — `0003_decode_byte_budget.sql` adds `media_file.pix_fmt` and
 `media_file.bits_per_raw_sample`, the two probe-reported fields the extraction pass's byte-aware
@@ -61,11 +61,16 @@ and `0016_sidecar_subtitle_flags.sql` adds `forced` and `hearing_impaired` to `s
 read off a name such as `Film.en.forced.srt` or `Film.en.sdh.srt` — each `DEFAULT 0`, since SQLite
 will not add a `NOT NULL` column without one — no backfill: no stored row came from a flagged name,
 which was an orphan until then, and a full scan relabels any row the new rule reads differently
-(#625), and `0017_subtitle_track_hearing_impaired.sql` gives `subtitle_track` the same
+(#625), `0017_subtitle_track_hearing_impaired.sql` gives `subtitle_track` the same
 `hearing_impaired` flag, read off ffprobe's `hearing_impaired` or `captions` disposition of an
 embedded track (#632) — `DEFAULT 0` for the
 same reason — no backfill: a stored row reads 0 until its file is probed again, which a full scan
-does for every file (#630).
+does for every file (#630), and `0018_cache_owner_indexes.sql` adds five partial indexes, on
+`image_id` of `movie`, `series` and `episode` and on `webvtt_name` of `subtitle_track` and
+`sidecar_subtitle`, each `WHERE <column> IS NOT NULL`, so the owner lookup `getImage` and
+`getSubtitle` run before serving a cached file is an index probe rather than a walk of all five
+tables that any made-up id could trigger — no backfill: `CREATE INDEX` builds from the rows already
+there (#680).
 `0001` reserved the pairing tables by name and said why they were not written
 yet: their shape depended on how pairing worked, which the contract settled first.
 
@@ -73,7 +78,9 @@ Two comments in `0012` and `0013` say a re-probe or a rescan "leaves" `webvtt_na
 that holds only for an unchanged file: a re-probe of a file whose size or modification time moved,
 and an `Apply` of a sidecar whose fingerprint moved, clear the name in the same transaction, because
 the cached file was converted from the file as it was. Those headers cannot be edited, for the
-reason the next paragraph gives about `0001`; the record is corrected here.
+reason the next paragraph gives about `0001`; the record is corrected here. The same two headers say
+the primary key is the only way `subtitle_track` and `sidecar_subtitle` are read; since `0018`,
+the owner lookup reads each through a partial index on `webvtt_name` as well (#680).
 
 The subtitle cache needs no table either, on the thumbnail cache's argument below. A converted
 subtitle is a file on the server's own disk named by a keyed digest of its own bytes, and the

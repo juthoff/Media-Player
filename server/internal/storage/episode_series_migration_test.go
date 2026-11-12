@@ -299,7 +299,10 @@ func TestEpisodeSeriesMigration(t *testing.T) {
 			indexes = append(indexes, fields[1]+"|"+fields[2])
 		}
 		slices.Sort(indexes)
+		// Migrate runs every migration, so this is the episode table as the
+		// latest schema leaves it: 0008's rebuild plus 0018's episode_image_id.
 		wantIndexes := []string{
+			"episode_image_id|0",
 			"episode_media_file_unique|1",
 			"episode_number_unique|1",
 			"episode_series_order|0",

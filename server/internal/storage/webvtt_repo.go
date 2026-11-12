@@ -71,13 +71,18 @@ func (r *WebVTTRepo) ReferencedNames(ctx context.Context) (map[string]struct{}, 
 // row counts, a retired track and a tombstoned file's included: the question
 // is which roots a converted file belongs to, not whether it is still listed.
 func (r *WebVTTRepo) OwningLibraries(ctx context.Context, name string) ([]string, error) {
-	// INVARIANT: an arm per table carrying a webvtt_name, as in ReferencedNames.
-	return owningLibraries(ctx, r.db, "the libraries a subtitle belongs to", `
+	// INVARIANT: an arm per table carrying a webvtt_name, as in ReferencedNames,
+	// and an index under each arm (0018), as ImageRepo.OwningLibraries says.
+	return owningLibraries(ctx, r.db, "the libraries a subtitle belongs to", webvttOwnersQuery, name)
+}
+
+// webvttOwnersQuery is WebVTTRepo.OwningLibraries's statement, taking the
+// cached name as ?1, held as a constant for imageOwnersQuery's reason.
+const webvttOwnersQuery = `
 		SELECT mf.library_id FROM subtitle_track t
 		  JOIN media_file mf ON mf.id = t.media_file_id
 		 WHERE t.webvtt_name = ?1
 		UNION
 		SELECT mf.library_id FROM sidecar_subtitle sc
 		  JOIN media_file mf ON mf.id = sc.media_file_id
-		 WHERE sc.webvtt_name = ?1`, name)
-}
+		 WHERE sc.webvtt_name = ?1`

@@ -117,16 +117,24 @@ func (r *ImageRepo) ReferencedIDs(ctx context.Context) (map[string]struct{}, err
 func (r *ImageRepo) OwningLibraries(ctx context.Context, id string) ([]string, error) {
 	// INVARIANT: an arm per table carrying an image_id, as in ReferencedIDs. A
 	// table missing here leaves its titles' frames unowned, and an unowned
-	// frame is served whichever roots are configured.
-	return owningLibraries(ctx, r.db, "the libraries a thumbnail belongs to", `
+	// frame is served whichever roots are configured. Each arm is also an index
+	// probe (0018's partial indexes on image_id), because getImage runs this
+	// unauthenticated for any id: a new carrying table needs an index as well
+	// as an arm, which TestOwningLibrariesQueryPlan enforces.
+	return owningLibraries(ctx, r.db, "the libraries a thumbnail belongs to", imageOwnersQuery, id)
+}
+
+// imageOwnersQuery is ImageRepo.OwningLibraries's statement, taking the image
+// id as ?1. A constant rather than a literal so the query-plan test explains
+// the statement the method runs instead of a copy that could drift from it.
+const imageOwnersQuery = `
 		SELECT library_id FROM movie WHERE image_id = ?1
 		UNION
 		SELECT library_id FROM series WHERE image_id = ?1
 		UNION
 		SELECT s.library_id FROM episode e
 		  JOIN series s ON s.id = e.series_id
-		 WHERE e.image_id = ?1`, id)
-}
+		 WHERE e.image_id = ?1`
 
 // owningLibraries runs query, which must select one library_id column and
 // take its single argument as ?1, with arg, and returns every identifier it
