@@ -14,6 +14,7 @@ everything else in [`../`](../README.md) is development convenience.
 | `Dockerfile` | Builds the image. A base image plus `ffmpeg`, then a `COPY` of `bin/mediaserver-linux-arm64`. |
 | `run.sh` *(likely)* | Reads `/data/options.json`, translates it into the server's config, and execs the binary. |
 | `options.json` | **Never committed.** Written by the Supervisor at install time; holds the SMB credentials. |
+| `/data/stream-signing.key` | **Never committed, and not a file in this directory.** The server generates it into its data directory on first start unless a key is configured. It signs every stream URL and is what image ids are derived from. |
 
 ## How it will work
 
@@ -60,7 +61,27 @@ and the mount is the cheapest place to guarantee that.
 
 **`options.json` is a credential file.** It is gitignored twice over, denied to `Read` by
 `.claude/settings.json`, and refused by `.claude/hooks/guard-local-only-staging.sh`. Do not copy its
-contents into an issue, a log or a commit message.
+contents into an issue, a log or a commit message. It is not the only credential under `/data`; see
+the next paragraph.
+
+**A backup of `/data` holds the stream-signing key.** `/data` is the server's data directory, and the
+Supervisor puts all of it into every Home Assistant backup by default: `options.json`, the SQLite
+index, the thumbnail cache, and `stream-signing.key`, the key the server generates on first start and
+keeps (mode `0600`). Whoever has a copy of that backup — a download, an off-site copy, a backup
+shared for support — holds a working credential: with it they can sign stream URLs for any file in
+the library. Treat a backup the way `options.json` is treated. Restoring an old backup also
+silently brings back the key it was taken with. Configuring the key through an add-on option
+instead of letting the server generate it changes nothing here, because the option lands in
+`options.json`, which is in `/data` too.
+
+The manifest can leave the file out with `backup_exclude: ["stream-signing.key"]`, but that is a
+trade-off, not a free fix. Image ids are derived from the signing key
+([ADR 0010](../../docs/decisions/0010-image-ids-are-the-capability.md)), and each cached frame is
+named by its id ([ADR 0012](../../docs/decisions/0012-keep-the-image-id-as-the-cache-filename.md)).
+A restore without the key therefore starts with a fresh key, finds none of the restored frames under
+their new names, and re-extracts the whole library with `ffmpeg` on the next scan. Whoever writes
+`config.yaml` makes this choice explicitly and records it here. Either way, the key is rotated by
+deleting the file and restarting the add-on, which invalidates every stream URL already issued.
 
 ## Not covered here
 
