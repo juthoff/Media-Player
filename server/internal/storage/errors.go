@@ -94,7 +94,9 @@ var (
 
 	// ErrDataDirWritable reports that the directory the index lives in is one
 	// somebody other than its owner can create a name in, and that Open could
-	// not narrow it. Open returns this rather than a handle; see tightenDataDir.
+	// not narrow it — or that its owner is neither this process nor root, which
+	// no narrowing reaches. Open returns this rather than a handle; see
+	// tightenDataDir.
 	//
 	// Worth a boot where a mode on the index itself is not, and the asymmetry is
 	// integrity against confidentiality. An index readable beyond its owner is a

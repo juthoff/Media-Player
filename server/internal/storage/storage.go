@@ -84,6 +84,15 @@ const dataDirMode = 0o750
 // mount with cifsacl — an access entry can grant another principal write with
 // every mode bit clear, and neither this predicate nor the chmod the refusal
 // recommends touches it.
+//
+// Mode bits also say nothing about who the owner is, and this mask is only
+// sound while the owner is this process or root. The root-owned 0755 case above
+// is fine because root can write anywhere regardless; a /data owned by a third,
+// unprivileged uid — a host directory bind-mounted into a container whose server
+// runs as root — keeps that uid's own write bit through any chmod, so it can
+// still plant a journal however clean the mode is. foreignDataDirOwner refuses
+// that owner separately, ahead of this test, much as cmd/mediaserver's
+// openSigningKey refuses a key file it did not create.
 const dataDirRefuseMask fs.FileMode = 0o022
 
 // dataDirTightenMask is what tightenDataDir reports and clears: group-write,
@@ -504,6 +513,11 @@ func materialiseReaders(ctx context.Context, reader *sql.DB, n int) error {
 // other outcome returns nil, including a chmod that failed on a directory nobody
 // but its owner can write to anyway.
 //
+// It also returns ErrDataDirWritable, before any of that, when the directory is
+// owned by somebody other than this process and root, on either route: the mode
+// cannot narrow an owner's own bits, so that owner can plant whatever the mode
+// says. foreignDataDirOwner records the deployment that produces it.
+//
 // The mode that survived is what decides, never the chmod's own error, and the
 // two differ in both directions. A chmod that fails with EPERM on a root-owned
 // 0755 mount has left nothing dangerous behind. A chmod that *succeeds* on
@@ -613,12 +627,21 @@ func tightenDataDir(ctx context.Context, logger *slog.Logger, dir string) error 
 		// 0755, which this predicate does not catch, so it would never show up on
 		// the machine the change was written on.
 		found, statErr := os.Stat(dir)
-		if statErr != nil || !found.IsDir() || !plantableDataDir(found.Mode()) {
-			// Three ways to decline, and the middle one is worth naming: if the path
+		if statErr != nil || !found.IsDir() {
+			// Two ways to decline, and the second one is worth naming: if the path
 			// is no longer a directory, nothing can be planted beside an index in it
 			// and the opens after this one will fail on their own terms. Refusing
 			// here would report "writable by others" about something that is not a
 			// directory, which sends an operator after the wrong fault.
+			return nil
+		}
+		// The owner is judged on this branch for the same reason the mode is: it
+		// can add a refusal and never remove one. Ahead of the mode test so a
+		// foreign directory is told to chown rather than chmod, which cannot clear it.
+		if uid, foreign := foreignDataDirOwner(found.Sys()); foreign {
+			return refuseForeignDataDir(dir, uid)
+		}
+		if !plantableDataDir(found.Mode()) {
 			return nil
 		}
 		return refuseWritableDataDir(dir, found.Mode())
@@ -632,6 +655,12 @@ func tightenDataDir(ctx context.Context, logger *slog.Logger, dir string) error 
 		// nothing here has established that the directory is open to anyone, and
 		// the post-chmod stat below is the one that answers differently.
 		return nil
+	}
+	// Ahead of the clean-mode return and the chmod, because neither can help:
+	// a directory at 0700 owned by a third uid is clean by its mode and still
+	// plantable by its owner, and no chmod takes the owner's bits away.
+	if uid, foreign := foreignDataDirOwner(found.Sys()); foreign {
+		return refuseForeignDataDir(dir, uid)
 	}
 	// dataDirTightenMask is group-write plus everything for everyone else — the
 	// complement of dataDirMode's 0750. Deliberately not whether the mode equals
@@ -747,8 +776,70 @@ func plantableAfterRepair(found, survived fs.FileMode, restatErr error) (fs.File
 // above 0o022 and could not reach the answer — so it is a convenience and not a
 // guard, which is worth saying because the sticky bit looks like it ought to
 // matter here and does not. dataDirRefuseMask records why.
+//
+// "Somebody other than its owner" is the whole of its question: an owner who is
+// neither this process nor root is foreignDataDirOwner's to refuse, not this.
 func plantableDataDir(mode fs.FileMode) bool {
 	return mode.Perm()&dataDirRefuseMask != 0
+}
+
+// foreignDataDirOwner reports the uid owning the data directory and whether
+// that owner is somebody other than this process and root.
+//
+// The half of the refusal mode bits cannot answer. plantableDataDir asks
+// whether anyone *besides the owner* can create a name here, and narrowing the
+// group and other bits never touches the owner's own — so when the owner is a
+// third, unprivileged uid, that uid keeps create-and-unlink whatever the mode,
+// and can plant the hot index.db-journal the refusal exists to keep out. The
+// shape is a /data bind-mounted from a host directory an ordinary host account
+// owns, with this server running as root inside the container. Root and this
+// process are the two owners whose write bit is no wider than this server's
+// own: root can write anywhere regardless, and this process is the one being
+// protected.
+//
+// sys is fs.FileInfo.Sys(), taken as such so the decision is a table and not a
+// second uid. It fails closed, as openSigningKey's owner check does in
+// cmd/mediaserver: an owner that cannot be read is not an owner that is fine,
+// and on the two platforms this builds for the assertion always holds, so the
+// closed branch costs nobody a boot. The uid returned with a failed assertion
+// is zero and means nothing.
+//
+// What it costs is a boot on hosts where the owner only looks foreign: an NFS
+// export with root_squash, where root's mkdir comes back owned by the overflow
+// uid, or a user-namespaced container showing a host uid as that same overflow
+// uid. Behind the add-on supervisor that is a restart loop, and it is the same
+// trade the mode refusal makes — the index on such a directory could not be
+// vouched for either. The add-on's own /data is root-owned and outside it.
+func foreignDataDirOwner(sys any) (uid uint32, foreign bool) {
+	stat, ok := sys.(*syscall.Stat_t)
+	if !ok || stat == nil {
+		return 0, true
+	}
+	// Root passes here and not in openSigningKey: /data may be provisioned as root
+	// by the add-on supervisor, but the key file is only ever created by this server.
+	return stat.Uid, stat.Uid != 0 && int(stat.Uid) != os.Geteuid()
+}
+
+// refuseForeignDataDir builds the error that stops the boot over a data
+// directory owned by somebody other than this server and root.
+//
+// ErrDataDirWritable and not a sentinel of its own: the directory is writable
+// by somebody other than this server — its owner — which is exactly what that
+// error reports, and a caller that already handles the one refusal handles
+// this. The message is what differs, because the repair does. A chmod changes
+// nothing here; the owner's write bit is the problem and no mode removes the
+// owner. What clears it is a chown to the uid this server runs as, or another
+// data directory.
+func refuseForeignDataDir(dir string, uid uint32) error {
+	euid := os.Geteuid()
+	// Quoted for a shell, as refuseWritableDataDir's chmod is and for its reason.
+	return fmt.Errorf("%w: %s is owned by uid %d, which is neither root nor the user this server "+
+		"runs as (uid %d) — its owner can create a name in it whatever its mode, and a rollback "+
+		"journal planted at index.db-journal is played back into the index on the next start, so "+
+		"what the index says about the household, its devices and where its library lives stops "+
+		"being this server's to vouch for. Run `chown %d %s` as root, or point --data-dir "+
+		"(MEDIAPLAYER_DATA_DIR) at a directory this server owns",
+		ErrDataDirWritable, dir, uid, euid, euid, shellQuote(dir))
 }
 
 // refuseWritableDataDir builds the error that stops the boot over a data

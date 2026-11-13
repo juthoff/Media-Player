@@ -121,8 +121,33 @@
 //  43. the warning names the exposure the mode actually carries — checks: the
 //     advice returned for a read-only mode, a write-only one, one carrying both,
 //     and the execute-only mode that fires the tightening and means neither
+//  44. the owner predicate lets this process and root through and nobody else —
+//     checks: the foreign flag foreignDataDirOwner returns for a directory owned
+//     by this process's euid, by root, and by a third uid, and the uid it hands
+//     back for that third one; and that it fails closed — foreign — for a nil
+//     Sys() and for two values that are not a *syscall.Stat_t
+//  45. the owner refusal names both uids and the command that clears it —
+//     checks: the error against ErrDataDirWritable, the owner's uid as "owned by
+//     uid <owner>,", this process's euid as "(uid <euid>)", the command as
+//     "chown <euid> <shell-quoted directory>", and the --data-dir alternative.
+//     Each uid is anchored on its surrounding words because a root runner's euid
+//     is 0, which a bare substring check finds anywhere
 //
 // Out of scope:
+//   - The owner check wired into tightenDataDir end to end. Staging a data
+//     directory owned by somebody else needs a second uid, which a test process
+//     cannot arrange and a root runner would ignore — the same wall the chmod
+//     notes below run into. So scenarios 44 and 45 pin the predicate and the
+//     message as functions, and the other direction — that a directory this
+//     server owns still boots once the check is in — is held by the existing
+//     false-refusal guards: 9, 31 and 33 end to end in storage_unix_test.go, and
+//     27, 28 and 32 here, every one of which stages a directory this process
+//     owns and expects no refusal. The two `return refuseForeignDataDir(dir,
+//     uid)` statements in tightenDataDir, one on the descriptor path and one on
+//     the open-failed fallback, are therefore the ones no scenario reaches. Every
+//     other branch of that fallback is reached without one: the stat that fails
+//     by scenario 36, the clean mode let through by 31 and 33, and the writable
+//     mode refused by 30.
 //   - The chmod that fails after the open succeeded, for an index file. Staging
 //     it needs a file this process may open and may not chmod, and there are two
 //     routes: a second uid, which a test process cannot arrange and a root runner
@@ -135,8 +160,10 @@
 //     the argument, since scenario 29 had already brought chflags into the package
 //     and the branch was the last uncovered statement in the function.
 //   - The fstat that fails on a descriptor already opened, before the chmod:
-//     storage.go:536.16,542.3, which is the one statement in tightenDataDir no
-//     scenario reaches and the reason the function measures below 100%. The
+//     the `return nil` under `found, err := file.Stat()`, which is the one
+//     statement in tightenDataDir no scenario reaches besides the two owner
+//     refusals above, and with them the reason the function measures below
+//     100%. The
 //     branch returns in silence by design, and there is no state a test can put a
 //     live descriptor into that makes it fail. That is a claim about fstat(2)
 //     rather than about this package, and it is worth spelling out because
@@ -1317,6 +1344,187 @@ func TestExposureAdvice(t *testing.T) {
 						tt.perm, gotWrite, tt.write, tt.why, got)
 				}
 			})
+		}
+	})
+}
+
+// otherUID returns a uid that is neither this process's euid nor root's, for
+// the scenarios that need a directory owned by somebody else.
+//
+// Derived from the euid rather than written as a literal, so the rows built on
+// it mean the same thing on a root runner, where the euid is 0 and the
+// literal 0 is the add-on's own /data, as on a developer machine, where any
+// fixed number might happen to be the account running the tests. avoid is a
+// further uid the result must not equal, for a caller that wants its owner to
+// be told apart from a value it already prints.
+func otherUID(avoid uint32) uint32 {
+	euid := uint32(os.Geteuid())
+	for _, candidate := range []uint32{euid + 1, euid + 2, euid + 3} {
+		if candidate != 0 && candidate != euid && candidate != avoid {
+			return candidate
+		}
+	}
+	// Unreachable: three consecutive values cannot all collide with two.
+	return 1
+}
+
+// TestForeignDataDirOwner covers the predicate tightenDataDir refuses a boot on
+// when the data directory belongs to somebody else. See scenario 44 in the file
+// header.
+//
+// A table over Sys() values rather than staged directories, for scenario 26's
+// reason and for one of its own: a directory owned by a third uid is exactly
+// what a test process cannot create, so the only way to put that row in front
+// of the predicate at all is to hand it the *syscall.Stat_t a stat of one would
+// have returned.
+func TestForeignDataDirOwner(t *testing.T) {
+	t.Parallel()
+
+	euid := uint32(os.Geteuid())
+	third := otherUID(euid)
+
+	tests := []struct {
+		name string
+		// sys is what fs.FileInfo.Sys() would hand the predicate.
+		sys         any
+		wantForeign bool
+		// checkUID says whether the returned uid is part of the row's contract.
+		// It is only on the foreign row with a real owner: on the rows that are
+		// let through the uid is read by nobody, and on the fail-closed rows
+		// there is no owner to report.
+		checkUID bool
+		wantUID  uint32
+		// why says what the row buys, and goes into the failure message.
+		why string
+	}{
+		{
+			name:        "a directory owned by this process is not foreign",
+			sys:         &syscall.Stat_t{Uid: euid},
+			wantForeign: false,
+			why: "the directory this server created on its first boot, and the false-refusal " +
+				"guard: answering true here is a restart loop on every install",
+		},
+		{
+			name:        "a directory owned by root is not foreign",
+			sys:         &syscall.Stat_t{Uid: 0},
+			wantForeign: false,
+			why: "the add-on's /data is created by the supervisor as root, and root can replace " +
+				"anything on the machine whoever owns the directory — refusing it buys nothing " +
+				"and stops every add-on install from booting",
+		},
+		{
+			name:        "a directory owned by a third uid is foreign and names that uid",
+			sys:         &syscall.Stat_t{Uid: third},
+			wantForeign: true,
+			checkUID:    true,
+			wantUID:     third,
+			why: "the case issue 138 is about: whoever owns the directory can chmod it back open " +
+				"after this server narrowed it, so the mode check alone vouches for nothing. The " +
+				"uid goes into the refusal so an operator knows whose directory it is",
+		},
+		{
+			name:        "a nil Sys value fails closed",
+			sys:         nil,
+			wantForeign: true,
+			why: "an owner that could not be determined is not an owner that is fine — the same " +
+				"stance openSigningKey takes for the key beside the index",
+		},
+		{
+			name:        "a value that is not a Stat_t fails closed",
+			sys:         "not a stat",
+			wantForeign: true,
+			why: "a filesystem or platform that hands back something else has told this server " +
+				"nothing about the owner, and letting it through is the open branch the check exists " +
+				"to remove",
+		},
+		{
+			name:        "a Stat_t value rather than a pointer fails closed",
+			sys:         syscall.Stat_t{Uid: euid},
+			wantForeign: true,
+			why: "carries this process's own uid, so a predicate that read the owner out of any " +
+				"Stat_t-shaped value would let it through — what Sys() returns on unix is a pointer, " +
+				"and the assertion is on exactly that type",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the foreign flag foreignDataDirOwner returns and,
+			// on the row with a third owner, the uid it hands back.
+			t.Parallel()
+
+			uid, foreign := foreignDataDirOwner(tc.sys)
+
+			if foreign != tc.wantForeign {
+				t.Fatalf("foreignDataDirOwner(%#v) = _, %t, want %t (euid %d): %s",
+					tc.sys, foreign, tc.wantForeign, euid, tc.why)
+			}
+			if tc.checkUID && uid != tc.wantUID {
+				t.Errorf("foreignDataDirOwner(%#v) = %d, _, want %d: %s", tc.sys, uid, tc.wantUID, tc.why)
+			}
+		})
+	}
+}
+
+// TestRefuseForeignDataDir covers the message a boot is refused with when the
+// data directory belongs to somebody else. See scenario 45 in the file header.
+//
+// No filesystem, for TestRefuseWritableDataDir's reason: the function is handed
+// a path and a uid and hands back the error, so there is nothing to stage and
+// no root runner to skip for.
+func TestRefuseForeignDataDir(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the owner refusal names both uids and the command that clears it", func(t *testing.T) {
+		// Attributes checked: the error against ErrDataDirWritable, "owned by uid
+		// <owner>,", "(uid <euid>)", "chown <euid> <shell-quoted directory>", and
+		// the --data-dir alternative.
+		t.Parallel()
+
+		// A space in a parent component, for scenario 35's reason: the command in
+		// this message is the one meant to be pasted into a shell, and unquoted it
+		// names two paths that are not this directory.
+		const dir = "/Volumes/My Media/data"
+		euid := os.Geteuid()
+		// Kept away from 1 as well as from the euid and root, so that the decimal
+		// owner is not a substring of anything incidental in the message.
+		owner := otherUID(1)
+
+		err := refuseForeignDataDir(dir, owner)
+
+		if !errors.Is(err, ErrDataDirWritable) {
+			t.Fatalf("refuseForeignDataDir(%s, %d) = %v, want ErrDataDirWritable: cmd/mediaserver tells "+
+				"a refused data directory apart by that sentinel, and a directory somebody else can "+
+				"chmod back open is the same refusal as one already open", dir, owner, err)
+		}
+		msg := err.Error()
+
+		// Each uid anchored on the words around it, never as a bare decimal: on a
+		// root runner — the container this refusal exists for — the euid is 0,
+		// and "0" is a substring of almost any message, so a bare check could
+		// not fail there.
+		if want := fmt.Sprintf("owned by uid %d,", owner); !strings.Contains(msg, want) {
+			t.Errorf("the refusal is %s, want it to contain %q: an operator has to know "+
+				"whose directory it is before they can decide whether that is expected", msg, want)
+		}
+		if want := fmt.Sprintf("(uid %d)", euid); !strings.Contains(msg, want) {
+			t.Errorf("the refusal is %s, want it to contain %q: the fix is to make the two "+
+				"match, and a message naming only one leaves the other to be looked up", msg, want)
+		}
+
+		// The euid and the quoted directory as one command, not merely somewhere in
+		// the message — the sentence naming the directory may well carry it bare,
+		// so a check for the path alone passes on that occurrence and never looks
+		// at the command, and the chown has to name the uid this server runs as.
+		if want := fmt.Sprintf("chown %d %s", euid, shellQuote(dir)); !strings.Contains(msg, want) {
+			t.Errorf("the refusal is %s, want it to contain %q: this is a string meant to be "+
+				"pasted into a shell, unquoted it names two paths that are not this directory, "+
+				"and chowned to any other uid it leaves the refusal standing", msg, want)
+		}
+
+		if want := "--data-dir"; !strings.Contains(msg, want) {
+			t.Errorf("the refusal is %s, want it to mention %s: pointing the server at a directory "+
+				"it owns is the alternative for an operator who cannot chown this one", msg, want)
 		}
 	})
 }
