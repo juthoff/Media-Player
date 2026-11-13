@@ -209,7 +209,10 @@ func (s *Scanner) convertSubtitles(
 		s.logger.WarnContext(ctx, "could not create the subtitle cache directory", "error", err)
 		return nil
 	}
-	tightenCacheDir(ctx, s.logger, s.subtitleDir, subtitleWords)
+	if !tightenCacheDir(ctx, s.logger, s.subtitleDir, subtitleWords) {
+		// A foreign owner, warned about inside; nothing is converted into it.
+		return nil
+	}
 
 	var (
 		mu    sync.Mutex

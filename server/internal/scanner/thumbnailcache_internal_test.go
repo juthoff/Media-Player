@@ -2,10 +2,10 @@
 // driven into from outside: the mode check on the cache directory, and the
 // extraction loop's response to a scan that is being shut down.
 //
-// Package scanner, not scanner_test. tightenThumbnailDir is unexported and
-// reports nothing to its caller — a directory it cannot open is logged and left
-// as it is, deliberately, so thumbnail_test.go's end-to-end scenarios have
-// nothing to assert on for that arm. thumbnailAll is unexported too, and its
+// Package scanner, not scanner_test. tightenThumbnailDir is unexported, and a
+// directory it cannot open is logged, left as it is and still reported usable,
+// deliberately, so thumbnail_test.go's end-to-end scenarios have nothing to
+// assert on for that arm. thumbnailAll is unexported too, and its
 // cancellation arm is the one thing an external scenario cannot stage: Shutdown
 // can cancel a run at some moment and hope, where the pass itself can simply be
 // handed a context that is already done.
@@ -89,9 +89,9 @@ func TestTightenThumbnailDirLeavesADirectoryItCannotOpen(t *testing.T) {
 	// Attributes checked: that the call returns, and that the path it was given
 	// is untouched afterwards.
 	//
-	// There is no return value: thumbnailAll already treats a cache it cannot
-	// use as a scan that produces no images rather than one that fails, and a
-	// permissions problem here is no different. What is asserted is the other
+	// The usable flag it returns is thumbnailcache_unix_internal_test.go's to
+	// pin; a path it cannot open is not a foreign owner, so the scan carries on
+	// and the write fails on its own terms. What is asserted here is the other
 	// half of that promise — that nothing is created, replaced or removed on
 	// the way to giving up.
 	t.Parallel()

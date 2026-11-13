@@ -180,7 +180,10 @@ func (s *Scanner) thumbnailAll(
 	// from a snapshot, or created by an earlier build under a looser umask, keeps
 	// whatever mode it carries — tightenThumbnailDir is what checks for that
 	// rather than trusting the mode just asked for.
-	tightenThumbnailDir(ctx, s.logger, s.thumbnailDir)
+	if !tightenThumbnailDir(ctx, s.logger, s.thumbnailDir) {
+		// Warned about inside; one line for the whole root, as above.
+		return images, nil
+	}
 
 	var (
 		mu    sync.Mutex
@@ -417,13 +420,17 @@ const thumbnailDirTightenMask fs.FileMode = 0o027
 // the same reason tightenDataDir clears rather than forces: a directory an
 // operator deliberately left narrower than 0750 is not a finding.
 //
-// Nothing here is reported back to the caller. A directory this process
-// cannot open or cannot chmod is logged and left as it is — thumbnailAll
-// already treats a cache it cannot use as a scan that produces no images
-// rather than one that fails outright, and a permissions problem here is no
-// different.
-func tightenThumbnailDir(ctx context.Context, logger *slog.Logger, dir string) {
-	tightenCacheDir(ctx, logger, dir, thumbnailWords)
+// It reports whether the cache may be written to, and the answer is false for
+// one reason only: a directory owned by neither this process nor root (#705),
+// whose owner keeps write through any chmod. thumbnailAll answers that the way
+// it answers a cache it could not create — a scan that produces no images
+// rather than one that fails outright. A directory this process cannot open or
+// cannot chmod is logged, left as it is and still reported usable, as it was
+// before the owner check: what stops a write there is the write itself. An
+// open that fails still has the owner asked by path, since a foreign owner can
+// withhold read on the directory and keep it writable.
+func tightenThumbnailDir(ctx context.Context, logger *slog.Logger, dir string) bool {
+	return tightenCacheDir(ctx, logger, dir, thumbnailWords)
 }
 
 // cacheWords are the nouns tightenCacheDir's warnings name a cache by: the
@@ -452,7 +459,11 @@ var (
 // the capability that fetches the file (ADR 0019 keeps a subtitle id keyed for
 // exactly that reason), and a writer could replace a cached file under its
 // name — so the two are held to the one floor and the one response.
-func tightenCacheDir(ctx context.Context, logger *slog.Logger, dir string, words cacheWords) {
+//
+// It returns false when the directory's owner is foreign (see
+// foreignCacheDirOwner), and true on every other path; tightenThumbnailDir
+// says why the open and chmod failures stay on the true side.
+func tightenCacheDir(ctx context.Context, logger *slog.Logger, dir string, words cacheWords) bool {
 	noun := words.noun
 	// O_DIRECTORY and not O_NOFOLLOW, matching tightenDataDir: a cache
 	// directory that is itself a symlink to another volume is an ordinary
@@ -463,7 +474,15 @@ func tightenCacheDir(ctx context.Context, logger *slog.Logger, dir string, words
 	if err != nil {
 		logger.WarnContext(ctx, "the "+noun+" cache directory could not be opened to check its "+
 			"permissions; its mode has been left as it is", "path", dir, "error", err)
-		return
+		// A foreign owner can withhold read (0333) so the open fails while
+		// create-and-rename still succeeds; stat needs no read bit on dir itself.
+		if info, statErr := os.Stat(dir); statErr == nil {
+			if uid, foreign := foreignCacheDirOwner(info.Sys()); foreign {
+				warnForeignCacheDir(ctx, logger, dir, words, uid)
+				return false
+			}
+		}
+		return true
 	}
 	defer file.Close()
 
@@ -471,11 +490,18 @@ func tightenCacheDir(ctx context.Context, logger *slog.Logger, dir string, words
 	if err != nil {
 		// Silent, as tightenDataDir is on the same branch: a stat that fails on a
 		// descriptor already opened says nothing actionable.
-		return
+		return true
+	}
+	// Ahead of the clean-mode return and the chmod, as in tightenDataDir: a
+	// directory at 0700 owned by a third uid is clean by its mode and still
+	// writable by its owner, and no chmod takes the owner's bits away.
+	if uid, foreign := foreignCacheDirOwner(found.Sys()); foreign {
+		warnForeignCacheDir(ctx, logger, dir, words, uid)
+		return false
 	}
 	perm := found.Mode().Perm()
 	if perm&thumbnailDirTightenMask == 0 {
-		return
+		return true
 	}
 	// The prose is pinned by two tests: both select this record on its opening
 	// clause, and thumbnail_test.go asserts the read half still contains "a reader
@@ -496,6 +522,42 @@ func tightenCacheDir(ctx context.Context, logger *slog.Logger, dir string, words
 		logger.WarnContext(ctx, "tightening the "+noun+" cache directory failed", "path", dir,
 			"error", err)
 	}
+	return true
+}
+
+// warnForeignCacheDir logs the refusal tightenCacheDir answers a foreign owner
+// with, from either the descriptor's stat or the fallback stat by path.
+//
+// The path and both uids are attributes rather than a ready-made chown
+// command, so a path with shell metacharacters needs no quoting here.
+func warnForeignCacheDir(ctx context.Context, logger *slog.Logger, dir string, words cacheWords, uid uint32) {
+	logger.WarnContext(ctx, "the "+words.noun+" cache directory is owned by neither this server nor "+
+		"root, and its owner can replace any cached "+words.entry+" in it whatever its mode; "+
+		"nothing is cached there until it is chowned to server_uid",
+		"path", dir, "owner_uid", uid, "server_uid", os.Geteuid())
+}
+
+// foreignCacheDirOwner reports the uid owning a cache directory and whether
+// that owner is somebody other than this process and root.
+//
+// It mirrors internal/storage's foreignDataDirOwner, and is not that function
+// exported, for the reason thumbnailDirTightenMask is not storage's mask: the
+// two directories agree today and are free to diverge. The question is the one
+// mode bits cannot answer — the owner's own write bit survives every chmod, so
+// a third, unprivileged owner can replace a cached file under its derivable
+// name (#202) and list every capability name in the directory (#354) however
+// narrow the mode is.
+//
+// sys is fs.FileInfo.Sys(). It fails closed: an owner that cannot be read is
+// not an owner that is fine, and on the platforms this builds for the
+// assertion always holds. The uid returned with a failed assertion is zero and
+// means nothing.
+func foreignCacheDirOwner(sys any) (uid uint32, foreign bool) {
+	stat, ok := sys.(*syscall.Stat_t)
+	if !ok || stat == nil {
+		return 0, true
+	}
+	return stat.Uid, stat.Uid != 0 && int(stat.Uid) != os.Geteuid()
 }
 
 // runtimeOf converts a probed runtime in seconds into a Duration, and reports
