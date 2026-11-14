@@ -1,0 +1,21 @@
+# Translates the Supervisor's /data/options.json into the server's configuration document.
+#
+# The output is JSON, which the server's YAML decoder reads as it is (JSON is a subset of YAML). The
+# decoder refuses unknown keys, so every key written here is one internal/config declares. Optional
+# options left empty on the add-on form are omitted rather than written blank: a blank log level
+# is a startup error, and an absent one falls back to the server's default.
+#
+# Fixed by the add-on rather than offered as options: the data directory is /data, the directory the
+# Supervisor persists and backs up, and the listen address is :8080, the port config.yaml maps.
+{
+  http: (
+    {addr: ":8080"}
+    + (if ((.allowed_hosts // []) | length) > 0 then {allowedHosts: .allowed_hosts} else {} end)
+  ),
+  data: {dir: "/data"},
+  # Projected to the three keys config.Library declares, so a key the form adds later is dropped
+  # here instead of tripping the loader's unknown-key refusal.
+  libraries: [(.libraries // [])[] | {name, type, path}]
+}
++ (if (.admin_token // "") != "" then {admin: {token: .admin_token}} else {} end)
++ (if (.log_level // "") != "" then {log: {level: .log_level}} else {} end)

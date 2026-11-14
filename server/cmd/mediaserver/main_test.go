@@ -111,6 +111,9 @@
 //     staged "<name>.vtt.<digits>" and of a finished "<name>.vtt" beside it
 //     once the listener was bound, the line recording the collection and the
 //     count it carries, and run's return value
+//  23. the listening line is logged before ready is called — checks: that the
+//     stderr stream, read inside ready itself, already holds msg=listening
+//     with the address ready was handed, and run's return value (#512)
 //
 // Scenarios 5 and 6 lean on a split internal/api makes and this file does not
 // restate lightly: a token that verifies but names a title the index does not
@@ -1127,6 +1130,64 @@ func TestRun(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "listening on") {
 			t.Errorf("run() = %v, want it to say what it could not do", err)
+		}
+	})
+
+	t.Run("the listening line is logged before ready is called", func(t *testing.T) {
+		// Attributes checked: that the stderr stream, read inside ready itself,
+		// already holds msg=listening and the bound address, and run's return
+		// value.
+		t.Parallel()
+
+		// ready is the moment a caller is told the server is up, and startServer
+		// returns at it — so any startup line still unwritten then is a line a
+		// scenario reading stderr can miss (#512). Reading the stream inside the
+		// callback, rather than after startServer returns, removes the race: the
+		// snapshot is exactly what had been written when ready fired.
+		var stdout, stderr syncBuffer
+		type snapshot struct {
+			// addr is the address ready was handed.
+			addr net.Addr
+			// logged is the stderr stream as it stood inside ready.
+			logged string
+		}
+		ready := make(chan snapshot, 1)
+		done := make(chan error, 1)
+
+		dataDir := filepath.Join(t.TempDir(), "data")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() {
+			done <- run(ctx,
+				[]string{"--http-addr", "127.0.0.1:0", "--data-dir", dataDir},
+				noEnv, &stdout, &stderr, func(addr net.Addr) {
+					ready <- snapshot{addr: addr, logged: stderr.String()}
+				})
+		}()
+
+		var got snapshot
+		select {
+		case got = <-ready:
+		case err := <-done:
+			t.Fatalf("run() returned %v before it was listening (stderr: %s)", err, stderr.String())
+		case <-time.After(30 * time.Second):
+			t.Fatalf("run() did not bind a listener within 30s (stderr: %s)", stderr.String())
+		}
+
+		if want := "msg=listening addr=" + got.addr.String(); !strings.Contains(got.logged, want) {
+			t.Errorf("when ready was called the log was %s, want it to already hold %q — "+
+				"every startup line must be written before the server announces itself",
+				got.logged, want)
+		}
+
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("run() = %v after cancellation, want nil", err)
+			}
+		case <-time.After(shutdownTimeout + 10*time.Second):
+			t.Fatalf("run() did not return within the shutdown budget (stderr: %s)", stderr.String())
 		}
 	})
 

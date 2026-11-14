@@ -1,0 +1,3 @@
+# Fixture for block-sensitive-paths cases: a project root whose secret list holds one
+# root-anchored pattern. config.yaml beside this file must be refused; sub/config.yaml must not.
+/config.yaml

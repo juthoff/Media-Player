@@ -107,10 +107,20 @@ for tok in $tokens; do
 
   # 3b. the token is a concrete path to a matching file that exists. A glob with a `/` in it
   #     (`/server/config.yaml`, `**/addon/options.json`) is anchored, so it is matched against
-  #     the whole token, relative or absolute, rather than against the basename.
+  #     the whole token, relative or absolute, rather than against the basename. A glob with a
+  #     leading `/` is anchored to the project root, as in .gitignore: `/config.yaml` is the root
+  #     file only, never deploy/addon/config.yaml, so it matches the root-relative token, its
+  #     `./` spelling or the absolute path under $root, and no `*/` suffix of anything else.
   if [ -e "$tok" ] || [ -e "$root/$tok" ]; then
     for g in "${globs[@]}"; do
       case "$g" in
+        /*)
+          anchored="${g#/}"
+          # shellcheck disable=SC2254  # unquoted on purpose: $anchored is a glob pattern
+          case "$tok" in
+            $anchored|./$anchored|"$root"/$anchored) deny "Refusing: '$tok' is a secret file listed in .rgignore (mirrors .gitignore); Claude must neither read nor touch it." ;;
+          esac
+          ;;
         */*)
           anchored="${g#/}"
           # shellcheck disable=SC2254  # unquoted on purpose: $anchored is a glob pattern

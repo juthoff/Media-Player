@@ -4,27 +4,45 @@ The package the Home Assistant Supervisor installs and runs on the Raspberry Pi.
 server is actually deployed ([ADR 0002](../../docs/decisions/0002-run-as-a-home-assistant-add-on.md));
 everything else in [`../`](../README.md) is development convenience.
 
-**Status: nothing built.** The directory is a placeholder for M4.
+**Status: the image and the manifest are built; Ingress is not.** `make addon-image` builds the
+image locally. How a built image reaches a Supervisor, whether from a registry or a local add-on
+folder, is not settled yet. The add-on is reached on host port 8080. Ingress waits for base-path
+support and [#591](https://github.com/juthoff/Media-Player/issues/591).
 
-## What will be in here
+## What's in here
 
 | Path | |
 |---|---|
-| `config.yaml` | The add-on manifest: name, version, supported architectures, the options schema, port mapping, and the `map:` entries for the library mounts. |
-| `Dockerfile` | Builds the image. A base image plus `ffmpeg`, then a `COPY` of `bin/mediaserver-linux-arm64`. |
-| `run.sh` *(likely)* | Reads `/data/options.json`, translates it into the server's config, and execs the binary. |
-| `options.json` | **Never committed.** Written by the Supervisor at install time; holds the SMB credentials. |
-| `/data/stream-signing.key` | **Never committed, and not a file in this directory.** The server generates it into its data directory on first start unless a key is configured. It signs every stream URL and is what image ids are derived from. |
+| `config.yaml` | The add-on manifest. It declares the name, version, `aarch64` only, port 8080, `/media` and `/share` mounted read-only, the `/healthz` watchdog, and the options schema. |
+| `Dockerfile` | Builds the image. It starts from the HA Debian base, adds Debian's `ffmpeg` and `jq`, refuses an `ffmpeg` that lacks `cc_dec` or `lavfi`, then copies in `bin/mediaserver-linux-arm64`. It is built from the repository root. |
+| `Dockerfile.dockerignore` | An allowlist that limits the root build context to the three files the Dockerfile copies. |
+| `run.sh` | The container's command. It translates `/data/options.json` into a 0600 config file and execs the server with `MEDIAPLAYER_CONFIG` pointing at it. |
+| `options-to-config.jq` | The translation itself: add-on options in, the server's config document out. The output is JSON, which the YAML loader reads as it is. |
+| `options.json` | **Never committed.** The Supervisor writes it at install time, and it holds the admin token. |
+| `/data/stream-signing.key` | **Never committed, and not a file in this directory.** The server generates it into its data directory on first start unless a key is configured. It signs every stream URL, and image ids are derived from it. |
 
-## How it will work
+`server/addon_test.go` pins the manifest, the Dockerfile and `run.sh`. It also runs the jq
+translation on sample options and loads the result through `internal/config`.
+
+## How it works
 
 The Supervisor reads `config.yaml`, presents the `options` schema as a form in the Home Assistant
-UI, and writes the resolved answers to `/data/options.json` inside the container. Whatever starts
-the container reads that file and hands the values to the server.
+UI, and writes the resolved answers to `/data/options.json` inside the container. `run.sh` turns
+that file into the server's configuration and execs the server.
 
 ```
-config.yaml  ──schema──►  HA add-on UI  ──user input──►  /data/options.json  ──►  mediaserver
+config.yaml  ──schema──►  HA add-on UI  ──user input──►  /data/options.json
+                                                               │ run.sh: jq -f options-to-config.jq
+                                                               ▼
+                                         /tmp/mediaserver.yaml (0600)  ──MEDIAPLAYER_CONFIG──►  mediaserver
 ```
+
+The add-on fixes two settings instead of offering them: the data directory is `/data`, the
+directory the Supervisor persists, and the listen address is `:8080`. An optional option left empty
+is omitted from the generated file, so the server's own default applies. A blank `log.level`, for
+example, would stop the server from starting. The options cover libraries, the admin token, allowed
+hosts and the log level. Mirroring everything `internal/config` accepts is
+[#44](https://github.com/juthoff/Media-Player/issues/44).
 
 The image is a `COPY` rather than a build, because `make build-linux-arm64` has already produced a
 static `arm64` binary with no cgo and with the PWA embedded. `ffmpeg` is the only runtime dependency
@@ -33,6 +51,33 @@ the streaming path; the server never transcodes
 ([ADR 0005](../../docs/decisions/0005-direct-play-only.md)).
 
 ## Design
+
+**The ffmpeg build is Debian bookworm's own, dynamically linked.** The base is
+`ghcr.io/home-assistant/aarch64-base-debian:bookworm`, and `ffmpeg` comes from `apt` (5.1). There
+were three candidates: this one, the Alpine base with musl, and a pinned third-party static build.
+Bookworm won because #212's `RLIMIT_AS` measurements were taken on bookworm, including the roughly
+192–256 MiB that its shared libraries need just to load. Those numbers still describe the shipped
+build. Its libraries also sit in the standard paths, and they have to: the memlimit trampoline starts
+`ffprobe` and `ffmpeg` with an empty environment, so `LD_LIBRARY_PATH` is never available to them.
+[#216](https://github.com/juthoff/Media-Player/issues/216) (`ProbeMemoryLimit`,
+`ExtractMemoryLimit`) and [#217](https://github.com/juthoff/Media-Player/issues/217) are measured
+against exactly this image. Changing the base or the `ffmpeg` build means measuring both again.
+
+**The image refuses an `ffmpeg` the server cannot use.** The build fails unless `ffmpeg` lists the
+`cc_dec` decoder and the `lavfi` input. Without `cc_dec`, EIA-608 captions convert to nothing
+([ADR 0028](../../docs/decisions/0028-convert-eia-608-closed-captions-to-webvtt.md),
+[#677](https://github.com/juthoff/Media-Player/issues/677)). The startup self-checks generate their
+test frame through `lavfi`.
+
+**The binary is never setuid or setgid.** The memlimit trampoline execs whatever path it is
+given, so a privileged bit would make it a primitive for anyone who can run it. The Dockerfile
+copies it with mode `0755`, `server/addon_test.go` refuses any special bit, and no wrapper may pass
+an unprivileged caller's arguments through
+([#219](https://github.com/juthoff/Media-Player/issues/219)).
+
+**The admin token never reaches argv or the environment.** `run.sh` writes it into the generated
+config file under `umask 077` and passes only the file's path. The server's ffprobe and ffmpeg
+children get an empty environment anyway, but a process listing still shows argv.
 
 **The options schema must mirror `server/internal/config`.** It is a second declaration of the same
 shape, in a different language, that nothing checks. When a config field is added on the Go side, it
@@ -80,8 +125,12 @@ trade-off, not a free fix. Image ids are derived from the signing key
 named by its id ([ADR 0012](../../docs/decisions/0012-keep-the-image-id-as-the-cache-filename.md)).
 A restore without the key therefore starts with a fresh key, finds none of the restored frames under
 their new names, and re-extracts the whole library with `ffmpeg` on the next scan. Whoever writes
-`config.yaml` makes this choice explicitly and records it here. Either way, the key is rotated by
-deleting the file and restarting the add-on, which invalidates every stream URL already issued.
+`config.yaml` makes this choice explicitly and records it here.
+
+**The choice: backups keep the key.** `config.yaml` has no `backup_exclude`. A restore keeps every
+image id and every cached frame, at the price of every backup being a credential, as described
+above. Either way, the key is rotated by deleting the file and restarting the add-on, which
+invalidates every stream URL already issued.
 
 ## Not covered here
 

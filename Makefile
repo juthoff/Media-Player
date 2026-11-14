@@ -37,6 +37,7 @@ export CGO_ENABLED
 GO         ?= go
 GOFMT      ?= gofmt
 NPM        ?= npm
+DOCKER     ?= docker
 
 SERVER_DIR := server
 SERVER_PKG := ./cmd/mediaserver
@@ -49,7 +50,7 @@ BINARY     := $(BIN_DIR)/mediaserver
 .DEFAULT_GOAL := help
 
 # No target here writes a file of its own name; build and test only aggregate.
-.PHONY: help generate build build-server build-web build-linux-arm64 \
+.PHONY: help generate build build-server build-web build-linux-arm64 addon-image \
         test test-server test-race test-web test-hooks typecheck-web lint-web storybook-web \
         check-binaries fmt fmt-check vet tidy run clean
 
@@ -118,6 +119,15 @@ build-web:
 build-linux-arm64: build-web
 	@mkdir -p $(BIN_DIR)
 	GOOS=linux GOARCH=arm64 $(GO) build -C $(SERVER_DIR) -trimpath -o $(BINARY)-linux-arm64 $(SERVER_PKG)
+
+# The add-on image, built locally for checking it starts and serves. The build
+# context is the repository root because the Dockerfile COPYs the binary from
+# bin/; deploy/addon/README.md covers what goes into the image and why. Not part
+# of `test`: it needs Docker, and its RUN steps execute arm64 binaries, so a
+# non-arm64 host needs QEMU binfmt emulation even to build it.
+## addon-image: build the Home Assistant add-on image (needs Docker)
+addon-image: build-linux-arm64
+	$(DOCKER) build --platform linux/arm64 -f deploy/addon/Dockerfile -t mediaplayer-addon:dev .
 
 # Everything a change has to pass before it is committed. fmt-check and vet are
 # part of the gate rather than optional extras: a constraint nobody runs is not

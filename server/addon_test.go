@@ -1,0 +1,845 @@
+// Tests for the Home Assistant add-on under deploy/addon/ (issue #712) — the
+// package the Supervisor installs and runs on the Raspberry Pi, and so the way
+// the server is actually deployed (ADR 0002).
+//
+// Placement note, same as ci_workflow_test.go's: this sits at the server
+// module's root rather than in an internal package because its subject is a
+// set of repository-level deployment files, not server behaviour, and the
+// server module is the only Go module `make test` runs. It reaches outside the
+// module for the files under test through makefileRoot, which skips (loudly)
+// if the module was extracted without the surrounding repository. Once the
+// repository root is found, a missing add-on file is a failure, not a skip.
+//
+// The manifest is parsed with gopkg.in/yaml.v3. The options translation is
+// exercised end to end: the add-on's jq program turns a fixture options.json
+// into a configuration document, and config.Load — the server's own loader,
+// with its unknown-key refusal and its validation — reads that document back.
+//
+// Scenarios:
+//  1. Manifest — checks: `arch` is exactly [aarch64]; `ports` maps `8080/tcp`
+//     to 8080; `ingress` is absent or false; `init` is present and false;
+//     every `map` entry is read-only and the list holds media:ro and share:ro;
+//     no `backup_exclude` entry names stream-signing.key; `watchdog` is a
+//     string containing `[PORT:8080]` and ending in `/healthz`; `slug`, `name`,
+//     `version` and `description` are non-empty strings
+//  2. Options schema — checks: every `options` key is declared in `schema`;
+//     `schema.libraries` is a one-element list of a map with name, type and
+//     path, whose type is `list(movie|series)`; `schema.admin_token` is
+//     `password`; `schema.allowed_hosts` is `[str]` or `[str?]`;
+//     `schema.log_level` is `list(debug|info|warn|error)?`; the `options`
+//     defaults are an empty libraries list, an empty admin_token, an empty
+//     allowed_hosts list, and a log_level that is absent or a valid level
+//  3. Options translation, skipped without jq — checks, for a full options
+//     file, a minimal one, log_level set to "" and to null, and a library
+//     entry carrying an extra key: config.Load accepts the jq output (so an
+//     extra library key is dropped, not passed to the unknown-key refusal),
+//     and the loaded Config's Libraries (name, type, path), Data.Dir (/data),
+//     HTTP.Addr (:8080), Admin.Token, HTTP.AllowedHosts and Log.Level are the
+//     ones the options asked for, with an empty optional option omitted from
+//     the output so its default applies
+//  4. Dockerfile — checks: the first FROM is the aarch64 Debian bookworm Home
+//     Assistant base; some RUN installs ffmpeg and jq with apt-get; some RUN
+//     checks the ffmpeg build for the cc_dec and lavfi pieces at build time;
+//     COPYs take bin/mediaserver-linux-arm64 to /usr/bin/mediaserver,
+//     deploy/addon/run.sh to /run.sh and deploy/addon/options-to-config.jq to
+//     /usr/share/mediaserver/options-to-config.jq; no chmod (RUN chmod or
+//     COPY --chmod) sets a setuid, setgid or sticky bit; the last CMD runs
+//     /run.sh
+//  5. run.sh — checks: the first line is `#!/bin/sh`; the script contains
+//     `set -eu`, `umask 077` and `set -C` (noclobber, so the config file is
+//     created exclusively rather than written through whatever reappears at
+//     its path); it reads /data/options.json through
+//     options-to-config.jq; its `jq -f` program path is where the Dockerfile
+//     copies options-to-config.jq; it assigns MEDIAPLAYER_CONFIG; the jq
+//     redirect target equals the MEDIAPLAYER_CONFIG value; an `rm -f` line
+//     removes that same path before the jq line writes it, so a leftover file
+//     never keeps a wider mode than the umask gives; its last command line is
+//     an `exec` of mediaserver; it never mentions MEDIAPLAYER_ADMIN_TOKEN,
+//     since the token travels in the configuration file rather than the
+//     environment
+package server_test
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/juthoff/Media-Player/server/internal/config"
+	"github.com/juthoff/Media-Player/server/internal/library"
+)
+
+// addonDir is the add-on's directory, relative to the repository root
+// makefileRoot finds.
+const addonDir = "deploy/addon"
+
+// addonLogLevels are the level names the options form offers, in the order
+// schema.log_level lists them.
+var addonLogLevels = []string{"debug", "info", "warn", "error"}
+
+// addonFilePath returns the absolute path of name inside the add-on directory.
+func addonFilePath(t *testing.T, name string) string {
+	t.Helper()
+
+	return filepath.Join(makefileRoot(t), filepath.FromSlash(addonDir), name)
+}
+
+// readAddonFile reads name from the add-on directory, failing the test if it
+// is missing: issue #712 is what puts it there.
+func readAddonFile(t *testing.T, name string) []byte {
+	t.Helper()
+
+	data, err := os.ReadFile(addonFilePath(t, name))
+	if err != nil {
+		t.Fatalf("read %s/%s: %v — issue #712 needs it there", addonDir, name, err)
+	}
+	return data
+}
+
+// loadAddonManifest parses the add-on's config.yaml into a string-keyed map,
+// failing the test if it is missing or is not a YAML mapping.
+func loadAddonManifest(t *testing.T) map[string]any {
+	t.Helper()
+
+	var manifest map[string]any
+	if err := yaml.Unmarshal(readAddonFile(t, "config.yaml"), &manifest); err != nil {
+		t.Fatalf("parse %s/config.yaml: %v", addonDir, err)
+	}
+	if manifest == nil {
+		t.Fatalf("%s/config.yaml is empty", addonDir)
+	}
+	return manifest
+}
+
+// addonMapping returns manifest[key] as a string-keyed map, failing the test
+// if it is absent or not a mapping.
+func addonMapping(t *testing.T, manifest map[string]any, key string) map[string]any {
+	t.Helper()
+
+	m, ok := manifest[key].(map[string]any)
+	if !ok {
+		t.Fatalf("config.yaml: %s is %T (%v), want a mapping", key, manifest[key], manifest[key])
+	}
+	return m
+}
+
+// addonMapEntry renders one `map` entry of the manifest as `<folder>:<mode>`,
+// accepting both the string form (`media:ro`) and the object form
+// ({type: media, read_only: true}); an object entry counts as read-only only
+// when it says so explicitly. ok is false for any other shape.
+func addonMapEntry(entry any) (string, bool) {
+	switch v := entry.(type) {
+	case string:
+		return v, true
+	case map[string]any:
+		folder, ok := v["type"].(string)
+		if !ok {
+			return "", false
+		}
+		if readOnly, _ := v["read_only"].(bool); readOnly {
+			return folder + ":ro", true
+		}
+		return folder + ":rw", true
+	default:
+		return "", false
+	}
+}
+
+// TestAddonManifestDeclaresThePiDeployment pins scenario 1: the manifest
+// describes an arm64-only, directly reached, read-only-mounted add-on whose
+// health the Supervisor watches through /healthz.
+func TestAddonManifestDeclaresThePiDeployment(t *testing.T) {
+	t.Parallel()
+
+	manifest := loadAddonManifest(t)
+
+	t.Run("arch is aarch64 only", func(t *testing.T) {
+		arch, ok := manifest["arch"].([]any)
+		if !ok || len(arch) != 1 || arch[0] != "aarch64" {
+			t.Errorf("arch = %v, want exactly [aarch64]; the binary is built for linux/arm64 alone", manifest["arch"])
+		}
+	})
+
+	t.Run("port 8080 is published", func(t *testing.T) {
+		ports := addonMapping(t, manifest, "ports")
+		value, ok := ports["8080/tcp"]
+		if !ok {
+			t.Fatalf("ports = %v, want a 8080/tcp key", ports)
+		}
+		if got := fmt.Sprint(value); got != "8080" {
+			t.Errorf("ports[8080/tcp] = %q, want 8080", got)
+		}
+	})
+
+	t.Run("ingress is off", func(t *testing.T) {
+		if value, ok := manifest["ingress"]; ok && value != false {
+			t.Errorf("ingress = %v, want absent or false", value)
+		}
+	})
+
+	t.Run("init is false", func(t *testing.T) {
+		value, ok := manifest["init"]
+		if !ok || value != false {
+			t.Errorf("init = %v (present: %v), want false; run.sh is the container's own entrypoint", value, ok)
+		}
+	})
+
+	t.Run("map entries are read-only", func(t *testing.T) {
+		entries, ok := manifest["map"].([]any)
+		if !ok {
+			t.Fatalf("map = %v (%T), want a list", manifest["map"], manifest["map"])
+		}
+		var rendered []string
+		for i, entry := range entries {
+			value, ok := addonMapEntry(entry)
+			if !ok {
+				t.Errorf("map[%d] = %v (%T), want a string such as media:ro", i, entry, entry)
+				continue
+			}
+			if !strings.HasSuffix(value, ":ro") {
+				t.Errorf("map[%d] = %q, want it read-only (:ro); the server never writes to the library", i, value)
+			}
+			rendered = append(rendered, value)
+		}
+		for _, want := range []string{"media:ro", "share:ro"} {
+			if !slices.Contains(rendered, want) {
+				t.Errorf("map = %v, want it to contain %s", rendered, want)
+			}
+		}
+	})
+
+	t.Run("backup keeps the signing key", func(t *testing.T) {
+		value, ok := manifest["backup_exclude"]
+		if !ok {
+			return
+		}
+		entries, ok := value.([]any)
+		if !ok {
+			t.Fatalf("backup_exclude = %v (%T), want a list", value, value)
+		}
+		for i, entry := range entries {
+			if strings.Contains(fmt.Sprint(entry), "stream-signing.key") {
+				t.Errorf("backup_exclude[%d] = %v; deploy/addon/README.md records keeping the key in the "+
+					"backup so a restore does not re-extract every thumbnail", i, entry)
+			}
+		}
+	})
+
+	t.Run("watchdog polls healthz", func(t *testing.T) {
+		watchdog, ok := manifest["watchdog"].(string)
+		if !ok || !strings.Contains(watchdog, "[PORT:8080]") || !strings.HasSuffix(watchdog, "/healthz") {
+			t.Errorf("watchdog = %v, want a URL containing [PORT:8080] and ending in /healthz", manifest["watchdog"])
+		}
+	})
+
+	for _, key := range []string{"slug", "name", "version", "description"} {
+		t.Run(key+" is set", func(t *testing.T) {
+			value, ok := manifest[key].(string)
+			if !ok || strings.TrimSpace(value) == "" {
+				t.Errorf("%s = %v (%T), want a non-empty string", key, manifest[key], manifest[key])
+			}
+		})
+	}
+}
+
+// TestAddonSchemaMatchesOptions pins scenario 2: the form the Supervisor
+// renders declares every option, in the shapes the translation expects, and
+// a fresh install starts from empty defaults rather than placeholder values.
+func TestAddonSchemaMatchesOptions(t *testing.T) {
+	t.Parallel()
+
+	manifest := loadAddonManifest(t)
+	options := addonMapping(t, manifest, "options")
+	schema := addonMapping(t, manifest, "schema")
+
+	t.Run("every option is declared", func(t *testing.T) {
+		for key := range options {
+			if _, ok := schema[key]; !ok {
+				t.Errorf("options.%s has no schema.%s; the Supervisor refuses an undeclared option", key, key)
+			}
+		}
+	})
+
+	t.Run("libraries is a list of name, type and path", func(t *testing.T) {
+		list, ok := schema["libraries"].([]any)
+		if !ok || len(list) != 1 {
+			t.Fatalf("schema.libraries = %v, want a one-element list", schema["libraries"])
+		}
+		entry, ok := list[0].(map[string]any)
+		if !ok {
+			t.Fatalf("schema.libraries[0] = %v (%T), want a mapping", list[0], list[0])
+		}
+		for _, key := range []string{"name", "type", "path"} {
+			if _, ok := entry[key]; !ok {
+				t.Errorf("schema.libraries[0] = %v, want a %s key", entry, key)
+			}
+		}
+		if got := entry["type"]; got != "list(movie|series)" {
+			t.Errorf("schema.libraries[0].type = %v, want list(movie|series)", got)
+		}
+	})
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// key is the schema key under test.
+		key string
+		// accepts reports whether the schema value is acceptable.
+		accepts func(value any) bool
+		// want describes the acceptable values for the failure message.
+		want string
+	}{
+		{
+			name:    "admin_token is a password",
+			key:     "admin_token",
+			accepts: func(value any) bool { return value == "password" },
+			want:    "password",
+		},
+		{
+			name: "allowed_hosts is a list of strings",
+			key:  "allowed_hosts",
+			accepts: func(value any) bool {
+				list, ok := value.([]any)
+				return ok && len(list) == 1 && (list[0] == "str" || list[0] == "str?")
+			},
+			want: "[str] or [str?]",
+		},
+		{
+			name:    "log_level is an optional level",
+			key:     "log_level",
+			accepts: func(value any) bool { return value == "list(debug|info|warn|error)?" },
+			want:    "list(debug|info|warn|error)?",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if value := schema[tt.key]; !tt.accepts(value) {
+				t.Errorf("schema.%s = %v (%T), want %s", tt.key, value, value, tt.want)
+			}
+		})
+	}
+
+	t.Run("defaults start empty", func(t *testing.T) {
+		if list, ok := options["libraries"].([]any); !ok || len(list) != 0 {
+			t.Errorf("options.libraries = %v, want an empty list", options["libraries"])
+		}
+		if value, ok := options["admin_token"]; !ok || value != "" {
+			t.Errorf("options.admin_token = %v (present: %v), want an empty string", value, ok)
+		}
+		if list, ok := options["allowed_hosts"].([]any); !ok || len(list) != 0 {
+			t.Errorf("options.allowed_hosts = %v, want an empty list", options["allowed_hosts"])
+		}
+		if value, ok := options["log_level"]; ok && !slices.Contains(addonLogLevels, fmt.Sprint(value)) {
+			t.Errorf("options.log_level = %v, want it absent or one of %v", value, addonLogLevels)
+		}
+	})
+}
+
+// addonTranslate runs the add-on's jq program over options, written to a
+// fixture options.json, and returns the path of a file holding its output.
+func addonTranslate(t *testing.T, jq, options string) string {
+	t.Helper()
+
+	program := addonFilePath(t, "options-to-config.jq")
+	if _, err := os.Stat(program); err != nil {
+		t.Fatalf("stat %s/options-to-config.jq: %v — issue #712 needs it there", addonDir, err)
+	}
+
+	dir := t.TempDir()
+	fixture := filepath.Join(dir, "options.json")
+	if err := os.WriteFile(fixture, []byte(options), 0o600); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	out, err := exec.Command(jq, "-f", program, fixture).Output()
+	if err != nil {
+		stderr := ""
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			stderr = string(exitErr.Stderr)
+		}
+		t.Fatalf("jq -f options-to-config.jq %s: %v\nstderr:\n%s", fixture, err, stderr)
+	}
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, out, 0o600); err != nil {
+		t.Fatalf("write translated config: %v", err)
+	}
+	return path
+}
+
+// addonHasPath reports whether the JSON document doc has the dotted path
+// path, such as admin.token.
+func addonHasPath(doc map[string]any, path string) bool {
+	keys := strings.Split(path, ".")
+	current := doc
+	for i, key := range keys {
+		value, ok := current[key]
+		if !ok {
+			return false
+		}
+		if i == len(keys)-1 {
+			return true
+		}
+		if current, ok = value.(map[string]any); !ok {
+			return false
+		}
+	}
+	return false
+}
+
+// TestAddonOptionsTranslateToServerConfig pins scenario 3: what the
+// Supervisor writes to /data/options.json becomes a configuration document
+// the server loads as the operator meant it, with every empty optional value
+// left to its default.
+func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
+	t.Parallel()
+
+	jq, err := exec.LookPath("jq")
+	if err != nil {
+		t.Skip("skipping: jq is not on PATH; the add-on image installs it, this host does not have it")
+	}
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// options is the options.json fixture.
+		options string
+		// wantLibraries are the loaded roots, in order.
+		wantLibraries []config.Library
+		// wantToken is the loaded admin token, revealed.
+		wantToken string
+		// wantHosts are the loaded allowed hosts; nil and empty compare equal.
+		wantHosts []string
+		// wantLevel is the loaded log level.
+		wantLevel slog.Level
+		// omits are dotted paths the translated document must not carry, so
+		// the server's default for each applies.
+		omits []string
+	}{
+		{
+			name: "full options",
+			options: `{
+				"libraries": [
+					{"name": "Filme", "type": "movie", "path": "/media/Filme"},
+					{"name": "Serien", "type": "series", "path": "/share/Serien"}
+				],
+				"admin_token": "correct-horse-battery-staple",
+				"allowed_hosts": ["mediaplayer.lan", "pi.lan"],
+				"log_level": "debug"
+			}`,
+			wantLibraries: []config.Library{
+				{Name: "Filme", Type: library.TypeMovie, Path: "/media/Filme"},
+				{Name: "Serien", Type: library.TypeSeries, Path: "/share/Serien"},
+			},
+			wantToken: "correct-horse-battery-staple",
+			wantHosts: []string{"mediaplayer.lan", "pi.lan"},
+			wantLevel: slog.LevelDebug,
+		},
+		{
+			name: "minimal options leave the defaults",
+			options: `{
+				"libraries": [{"name": "Filme", "type": "movie", "path": "/media/Filme"}],
+				"admin_token": "",
+				"allowed_hosts": []
+			}`,
+			wantLibraries: []config.Library{
+				{Name: "Filme", Type: library.TypeMovie, Path: "/media/Filme"},
+			},
+			wantLevel: slog.LevelInfo,
+			omits:     []string{"admin.token", "http.allowedHosts", "log.level"},
+		},
+		{
+			name: "empty log_level is the default",
+			options: `{
+				"libraries": [{"name": "Filme", "type": "movie", "path": "/media/Filme"}],
+				"admin_token": "",
+				"allowed_hosts": [],
+				"log_level": ""
+			}`,
+			wantLibraries: []config.Library{
+				{Name: "Filme", Type: library.TypeMovie, Path: "/media/Filme"},
+			},
+			wantLevel: slog.LevelInfo,
+			omits:     []string{"log.level"},
+		},
+		{
+			name: "null log_level is the default",
+			options: `{
+				"libraries": [{"name": "Filme", "type": "movie", "path": "/media/Filme"}],
+				"admin_token": "",
+				"allowed_hosts": [],
+				"log_level": null
+			}`,
+			wantLibraries: []config.Library{
+				{Name: "Filme", Type: library.TypeMovie, Path: "/media/Filme"},
+			},
+			wantLevel: slog.LevelInfo,
+			omits:     []string{"log.level"},
+		},
+		{
+			name: "extra library key is dropped",
+			options: `{
+				"libraries": [{"name": "Filme", "type": "movie", "path": "/media/Filme", "foo": "bar"}],
+				"admin_token": "",
+				"allowed_hosts": []
+			}`,
+			wantLibraries: []config.Library{
+				{Name: "Filme", Type: library.TypeMovie, Path: "/media/Filme"},
+			},
+			wantLevel: slog.LevelInfo,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			path := addonTranslate(t, jq, tt.options)
+
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read translated config: %v", err)
+			}
+			var doc map[string]any
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				t.Fatalf("translated config is not one JSON object: %v\n%s", err, raw)
+			}
+			for _, omitted := range tt.omits {
+				if addonHasPath(doc, omitted) {
+					t.Errorf("translated config carries %s; an empty option must be left out so the "+
+						"server's default applies\n%s", omitted, raw)
+				}
+			}
+
+			lookupEnv := func(name string) (string, bool) {
+				if name == config.EnvConfig {
+					return path, true
+				}
+				return "", false
+			}
+			cfg, err := config.Load(nil, lookupEnv, io.Discard)
+			if err != nil {
+				t.Fatalf("config.Load rejected the translated options: %v\n%s", err, raw)
+			}
+
+			if len(cfg.Libraries) != len(tt.wantLibraries) {
+				t.Fatalf("Libraries = %+v, want %+v", cfg.Libraries, tt.wantLibraries)
+			}
+			for i, want := range tt.wantLibraries {
+				got := cfg.Libraries[i]
+				if got.Name != want.Name || got.Type != want.Type || got.Path != want.Path {
+					t.Errorf("Libraries[%d] = {%s %s %s}, want {%s %s %s}",
+						i, got.Name, got.Type, got.Path, want.Name, want.Type, want.Path)
+				}
+			}
+			if cfg.Data.Dir != "/data" {
+				t.Errorf("Data.Dir = %q, want /data, the directory the Supervisor persists", cfg.Data.Dir)
+			}
+			if cfg.HTTP.Addr != ":8080" {
+				t.Errorf("HTTP.Addr = %q, want :8080, the port the manifest publishes", cfg.HTTP.Addr)
+			}
+			if got := cfg.Admin.Token.Reveal(); got != tt.wantToken {
+				t.Errorf("Admin.Token = %q, want %q", got, tt.wantToken)
+			}
+			if !slices.Equal(cfg.HTTP.AllowedHosts, tt.wantHosts) {
+				t.Errorf("HTTP.AllowedHosts = %q, want %q", cfg.HTTP.AllowedHosts, tt.wantHosts)
+			}
+			if cfg.Log.Level != tt.wantLevel {
+				t.Errorf("Log.Level = %s, want %s", cfg.Log.Level, tt.wantLevel)
+			}
+		})
+	}
+}
+
+// addonInstructions splits a Dockerfile into its instructions, one string per
+// instruction with backslash continuations joined and comment and blank lines
+// dropped.
+func addonInstructions(dockerfile string) []string {
+	var instructions []string
+	var current strings.Builder
+	for _, line := range strings.Split(dockerfile, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if current.Len() == 0 && (trimmed == "" || strings.HasPrefix(trimmed, "#")) {
+			continue
+		}
+		if body, continued := strings.CutSuffix(trimmed, "\\"); continued {
+			current.WriteString(body + " ")
+			continue
+		}
+		current.WriteString(trimmed)
+		instructions = append(instructions, current.String())
+		current.Reset()
+	}
+	if current.Len() > 0 {
+		instructions = append(instructions, current.String())
+	}
+	return instructions
+}
+
+// addonKeyword returns an instruction's upper-cased keyword and the rest of
+// it, trimmed.
+func addonKeyword(instruction string) (string, string) {
+	keyword, rest, _ := strings.Cut(instruction, " ")
+	return strings.ToUpper(keyword), strings.TrimSpace(rest)
+}
+
+// addonCopyDest returns the destination of the first two-operand COPY whose
+// source is src, flags such as --chmod ignored, or "" if there is none.
+func addonCopyDest(instructions []string, src string) string {
+	for _, instruction := range instructions {
+		keyword, rest := addonKeyword(instruction)
+		if keyword != "COPY" {
+			continue
+		}
+		var operands []string
+		for _, field := range strings.Fields(rest) {
+			if !strings.HasPrefix(field, "--") {
+				operands = append(operands, field)
+			}
+		}
+		if len(operands) == 2 && operands[0] == src {
+			return operands[1]
+		}
+	}
+	return ""
+}
+
+// addonChmodMode captures the mode of a `chmod` command (after any of its
+// flags) or of a COPY/ADD `--chmod=` flag.
+var addonChmodMode = regexp.MustCompile(`(?:\bchmod\s+(?:-\S+\s+)*|--chmod=)(\S+)`)
+
+// addonSpecialSymbolic matches a symbolic chmod mode that adds or sets the
+// setuid/setgid bit (`s`) or the sticky bit (`t`), such as u+s or g=rxs.
+var addonSpecialSymbolic = regexp.MustCompile(`[+=][rwxXtugo]*[st]`)
+
+// addonSpecialOctal matches an octal chmod mode of four or more digits whose
+// special-bits digit is non-zero, such as 4755, 2755 or 02755.
+var addonSpecialOctal = regexp.MustCompile(`^0*[1-7][0-7]{3}$`)
+
+// TestAddonDockerfileBuildsTheRuntimeImage pins scenario 4: the image is the
+// Home Assistant Debian base plus ffmpeg and jq, a copied static binary with
+// no special permission bits, and run.sh as its command.
+func TestAddonDockerfileBuildsTheRuntimeImage(t *testing.T) {
+	t.Parallel()
+
+	instructions := addonInstructions(string(readAddonFile(t, "Dockerfile")))
+	runs := func() []string {
+		var bodies []string
+		for _, instruction := range instructions {
+			if keyword, rest := addonKeyword(instruction); keyword == "RUN" {
+				bodies = append(bodies, rest)
+			}
+		}
+		return bodies
+	}()
+
+	t.Run("base image is the aarch64 Debian base", func(t *testing.T) {
+		for _, instruction := range instructions {
+			if keyword, _ := addonKeyword(instruction); keyword == "FROM" {
+				if want := "FROM ghcr.io/home-assistant/aarch64-base-debian:bookworm"; instruction != want {
+					t.Errorf("first FROM = %q, want %q", instruction, want)
+				}
+				return
+			}
+		}
+		t.Errorf("Dockerfile has no FROM")
+	})
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// terms must all appear in one RUN instruction.
+		terms []string
+	}{
+		{name: "apt-get installs ffmpeg and jq", terms: []string{"apt-get install", "ffmpeg", "jq"}},
+		{name: "build checks ffmpeg for cc_dec and lavfi", terms: []string{"cc_dec", "lavfi"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, run := range runs {
+				if containsAll(run, tt.terms) {
+					return
+				}
+			}
+			t.Errorf("no RUN instruction contains all of %q", tt.terms)
+		})
+	}
+
+	copies := []struct {
+		// name is the subtest name.
+		name string
+		// src is the COPY source, relative to the repository root.
+		src string
+		// dest is the path the source must land at in the image.
+		dest string
+	}{
+		{name: "binary is copied to /usr/bin/mediaserver", src: "bin/mediaserver-linux-arm64", dest: "/usr/bin/mediaserver"},
+		{name: "run.sh is copied to /run.sh", src: "deploy/addon/run.sh", dest: "/run.sh"},
+		{
+			name: "options-to-config.jq is copied under /usr/share/mediaserver",
+			src:  "deploy/addon/options-to-config.jq",
+			dest: "/usr/share/mediaserver/options-to-config.jq",
+		},
+	}
+	for _, tt := range copies {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := addonCopyDest(instructions, tt.src); got != tt.dest {
+				t.Errorf("COPY %s lands at %q, want %q", tt.src, got, tt.dest)
+			}
+		})
+	}
+
+	t.Run("no chmod sets a special bit", func(t *testing.T) {
+		for _, instruction := range instructions {
+			for _, match := range addonChmodMode.FindAllStringSubmatch(instruction, -1) {
+				mode := match[1]
+				if addonSpecialSymbolic.MatchString(mode) || addonSpecialOctal.MatchString(mode) {
+					t.Errorf("%q sets a setuid, setgid or sticky bit with mode %s", instruction, mode)
+				}
+			}
+		}
+	})
+
+	t.Run("CMD runs /run.sh", func(t *testing.T) {
+		cmd := ""
+		for _, instruction := range instructions {
+			if keyword, rest := addonKeyword(instruction); keyword == "CMD" {
+				cmd = rest
+			}
+		}
+		if cmd == "" {
+			t.Fatalf("Dockerfile has no CMD")
+		}
+		var argv []string
+		if strings.HasPrefix(cmd, "[") {
+			if err := json.Unmarshal([]byte(cmd), &argv); err != nil {
+				t.Fatalf("CMD %s is not a JSON array of strings: %v", cmd, err)
+			}
+		} else {
+			argv = strings.Fields(cmd)
+		}
+		if len(argv) == 0 || argv[0] != "/run.sh" {
+			t.Errorf("CMD = %s, want it to run /run.sh", cmd)
+		}
+	})
+}
+
+// containsAll reports whether s contains every one of terms.
+func containsAll(s string, terms []string) bool {
+	for _, term := range terms {
+		if !strings.Contains(s, term) {
+			return false
+		}
+	}
+	return true
+}
+
+// addonConfigAssignment matches an assignment to MEDIAPLAYER_CONFIG, bare or
+// exported, at the start of a shell line, capturing the assigned value.
+var addonConfigAssignment = regexp.MustCompile(`(?m)^\s*(?:export\s+)?MEDIAPLAYER_CONFIG=(\S+)`)
+
+// addonJqLine matches run.sh's translation line, `jq -f <program> <input> >
+// <output>`, capturing the program path and the redirect target.
+var addonJqLine = regexp.MustCompile(`^\s*jq\s+-f\s+(\S+)\s+\S+\s*>\s*(\S+)\s*$`)
+
+// addonRemoveLine matches an `rm -f <path>` line, capturing the path.
+var addonRemoveLine = regexp.MustCompile(`^\s*rm\s+-f\s+(\S+)\s*$`)
+
+// TestAddonRunScriptExecsTheServer pins scenario 5: run.sh fails fast,
+// writes the translated configuration privately, points the server at it,
+// and hands its process over to the server.
+func TestAddonRunScriptExecsTheServer(t *testing.T) {
+	t.Parallel()
+
+	script := string(readAddonFile(t, "run.sh"))
+	lines := strings.Split(script, "\n")
+
+	t.Run("first line is the POSIX shebang", func(t *testing.T) {
+		if got := strings.TrimRight(lines[0], "\r"); got != "#!/bin/sh" {
+			t.Errorf("first line = %q, want #!/bin/sh", got)
+		}
+	})
+
+	for _, want := range []string{"set -eu", "umask 077", "set -C", "options-to-config.jq", "/data/options.json"} {
+		t.Run("contains "+want, func(t *testing.T) {
+			if !strings.Contains(script, want) {
+				t.Errorf("run.sh does not contain %q", want)
+			}
+		})
+	}
+
+	configPath := ""
+	if match := addonConfigAssignment.FindStringSubmatch(script); match != nil {
+		configPath = match[1]
+	}
+	jqIndex, jqProgram, jqTarget := -1, "", ""
+	for i, line := range lines {
+		if match := addonJqLine.FindStringSubmatch(line); match != nil {
+			jqIndex, jqProgram, jqTarget = i, match[1], match[2]
+			break
+		}
+	}
+
+	t.Run("sets MEDIAPLAYER_CONFIG", func(t *testing.T) {
+		if configPath == "" {
+			t.Errorf("run.sh never assigns MEDIAPLAYER_CONFIG")
+		}
+	})
+
+	t.Run("jq writes the file MEDIAPLAYER_CONFIG names", func(t *testing.T) {
+		if jqIndex < 0 {
+			t.Fatalf("run.sh has no `jq -f <program> <input> > <output>` line")
+		}
+		if jqTarget != configPath {
+			t.Errorf("jq writes %q but MEDIAPLAYER_CONFIG = %q; the server would load a different file",
+				jqTarget, configPath)
+		}
+	})
+
+	t.Run("jq runs the program where the Dockerfile copies it", func(t *testing.T) {
+		instructions := addonInstructions(string(readAddonFile(t, "Dockerfile")))
+		want := addonCopyDest(instructions, "deploy/addon/options-to-config.jq")
+		if jqIndex < 0 || want == "" || jqProgram != want {
+			t.Errorf("jq -f %q, Dockerfile copies options-to-config.jq to %q; want the same path", jqProgram, want)
+		}
+	})
+
+	t.Run("removes the config file before jq writes it", func(t *testing.T) {
+		if jqIndex < 0 {
+			t.Fatalf("run.sh has no `jq -f <program> <input> > <output>` line")
+		}
+		for _, line := range lines[:jqIndex] {
+			if match := addonRemoveLine.FindStringSubmatch(line); match != nil && match[1] == jqTarget {
+				return
+			}
+		}
+		t.Errorf("no `rm -f %s` line before the jq line; a leftover file keeps its old mode through >", jqTarget)
+	})
+
+	t.Run("ends by exec-ing mediaserver", func(t *testing.T) {
+		last := ""
+		for _, line := range lines {
+			if trimmed := strings.TrimSpace(line); trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+				last = trimmed
+			}
+		}
+		if !strings.HasPrefix(last, "exec ") || !strings.Contains(last, "mediaserver") {
+			t.Errorf("last command line = %q, want an exec of mediaserver", last)
+		}
+	})
+
+	t.Run("never exports the admin token", func(t *testing.T) {
+		if strings.Contains(script, config.EnvAdminToken) {
+			t.Errorf("run.sh mentions %s; the token travels in the configuration file, "+
+				"not the environment", config.EnvAdminToken)
+		}
+	})
+}

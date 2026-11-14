@@ -269,7 +269,8 @@ func main() {
 // process exits — os.Exit runs none of them — and what lets a test drive a real
 // server end to end. ready, when non-nil, is called with the bound address once
 // the listener exists, which is how a test started on port 0 discovers the port
-// it was given.
+// it was given. Every startup line, the listening one included, is already
+// written by then, so a caller can read the log as soon as ready returns (#512).
 //
 // It is main's body less one thing: the process umask, which main installs
 // before calling this and which cannot move in here for the reason main
@@ -529,10 +530,12 @@ func run(
 		PerAddressGroup: cfg.HTTP.MaxConnectionsPerAddressGroup,
 	}, logger)
 
+	// Logged before ready is called, so whoever ready tells the address to can
+	// read every startup line, this one included, without waiting for it (#512).
+	logger.Info("listening", "addr", listener.Addr().String())
 	if ready != nil {
 		ready(listener.Addr())
 	}
-	logger.Info("listening", "addr", listener.Addr().String())
 
 	// Serve returning an error stops the accept loop but leaves handler
 	// goroutines running, and run's deferred db.Close would then pull the index

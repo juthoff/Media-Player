@@ -289,6 +289,12 @@
 {"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"cat deploy/addon/config.yaml"}}
 {"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg -n signingKey server/internal"}}
 {"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"git status"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"git add deploy/addon/config.yaml deploy/addon/run.sh"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"cat PROJECT_DIR/deploy/addon/config.yaml"}}
+{"expect":"deny","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/anchored"},"tool_input":{"command":"cat config.yaml"}}
+{"expect":"deny","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/anchored"},"tool_input":{"command":"cat ./config.yaml"}}
+{"expect":"deny","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/anchored"},"tool_input":{"command":"cat PROJECT_DIR/.claude/hooks/test/fixtures/anchored/config.yaml"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/anchored"},"tool_input":{"command":"cat sub/config.yaml"}}
 {"expect":"deny","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add .claude/settings.local.json"}}
 {"expect":"deny","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add .claude/scheduled_tasks.lock"}}
 {"expect":"deny","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add -A"}}

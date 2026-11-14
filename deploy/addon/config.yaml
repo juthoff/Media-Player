@@ -1,0 +1,48 @@
+# The Home Assistant add-on manifest. The Supervisor reads it to install and run the image, and
+# renders `schema` as the add-on's configuration form; run.sh translates the answers
+# (/data/options.json) into the server's own configuration through options-to-config.jq.
+#
+# The schema covers only what a household must set. Mirroring every option internal/config accepts
+# is #44; reaching the server through Ingress is #591.
+name: Media Player
+version: "0.1.0"
+slug: mediaplayer
+description: Indexes a video library on network storage and range-serves it to the Media Player PWA.
+arch:
+  - aarch64
+# The base image's s6-overlay /init is already PID 1 and runs CMD (run.sh); Docker's own init on
+# top of it would be a second one.
+init: false
+startup: application
+boot: auto
+# The container side must match http.addr, which options-to-config.jq fixes at :8080.
+ports:
+  8080/tcp: 8080
+ports_description:
+  8080/tcp: Media Player API and stream port
+# LAN-only plain HTTP on the host port (ADR 0006). No Ingress yet: the server has no base-path support.
+ingress: false
+# Library roots live on Home Assistant network storage mounts under /media or /share. Read-only:
+# the server indexes and serves, and never writes to the NAS.
+map:
+  - media:ro
+  - share:ro
+# The Supervisor probes by IP literal, which the Host check accepts without configuration (ADR 0017).
+watchdog: http://[HOST]:[PORT:8080]/healthz
+# No backup_exclude: backups keep stream-signing.key so a restore keeps every image id and cached
+# frame. A backup is therefore a credential; see README.md.
+# log_level has no default on purpose: unset, it is absent from options.json and the server's own
+# default level applies.
+options:
+  libraries: []
+  admin_token: ""
+  allowed_hosts: []
+schema:
+  libraries:
+    - name: str
+      type: list(movie|series)
+      path: str
+  admin_token: password
+  allowed_hosts:
+    - str
+  log_level: list(debug|info|warn|error)?
