@@ -49,6 +49,10 @@ and nothing in the workflow sets `continue-on-error`.
 - **Least privilege, pinned actions.** The token gets `contents: read` and nothing more, and
   checkout does not keep it in the clone. Every `uses:` is pinned to a full commit SHA with the
   release tag in a comment, because a tag can be moved and a SHA cannot.
+- **`npm ci` runs no dependency install scripts.** The step is a bare `npm ci` because the root
+  `.npmrc` sets `ignore-scripts=true`, so CI installs exactly as a local checkout does. The
+  reasoning, and the test that makes a new installer fail `make test`, are in
+  [0030](../../docs/decisions/0030-ignore-install-scripts.md).
 - **Superseded pull request runs are cancelled.** A newer push to a pull request makes the older
   run's result meaningless, so the `concurrency` group cancels it. Push runs are never cancelled,
   so every commit on `main` keeps a pass or fail status instead of "cancelled".
