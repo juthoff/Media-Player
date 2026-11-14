@@ -9,6 +9,8 @@ README; transcribed here in full. Follows from
 Corrected 2026-08-18 for
 [#37](https://github.com/juthoff/Media-Player/issues/37): the decision stands,
 but statements of fact in it do not — see **Corrections** at the end.
+Extended by [0031](0031-serve-the-web-client-outside-the-contract.md), which
+keeps the embedded web client's static files out of the contract.
 
 ## Context
 

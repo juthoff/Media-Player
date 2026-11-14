@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -15,6 +16,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
 	"github.com/juthoff/Media-Player/server/internal/streaming"
+	"github.com/juthoff/Media-Player/server/internal/webui"
 )
 
 // Scanner is the part of internal/scanner the two admin scan operations drive.
@@ -99,6 +101,9 @@ type Server struct {
 	// trustedProxies are the prefixes whose X-Forwarded-For header pairingAddr
 	// reads, a copy of Options.TrustedProxies. Empty when none are.
 	trustedProxies []netip.Prefix
+	// webui serves the embedded web client's files, handing a miss to notFound.
+	// Nil when Options.WebUI was, and fallback then answers 404 alone.
+	webui http.Handler
 }
 
 // Options configures New.
@@ -149,6 +154,10 @@ type Options struct {
 	// header is ignored, which is right for a server reached directly on the
 	// LAN. See pairingAddr and ADR 0029.
 	TrustedProxies []netip.Prefix
+	// WebUI is the built web client, served from every path no API route
+	// claims. Nil means none, and such a path answers 404 as it always has.
+	// See fallback.
+	WebUI fs.FS
 }
 
 // Compile-time proof that every operation in the contract has a handler. When
@@ -212,7 +221,7 @@ func New(opts Options) (*Server, error) {
 	for _, host := range opts.AllowedHosts {
 		allowedHosts[asciiLower(strings.TrimSuffix(host, "."))] = struct{}{}
 	}
-	return &Server{
+	s := &Server{
 		logger:       opts.Logger,
 		db:           opts.DB,
 		scan:         opts.Scanner,
@@ -227,7 +236,13 @@ func New(opts Options) (*Server, error) {
 		allowedHosts: allowedHosts,
 		// Cloned for the reason libraries is copied above.
 		trustedProxies: slices.Clone(opts.TrustedProxies),
-	}, nil
+	}
+	// Built after the struct because a miss is answered by the server's own
+	// notFound, so it carries the contract's error shape like every other 404.
+	if opts.WebUI != nil {
+		s.webui = webui.Handler(opts.WebUI, http.HandlerFunc(s.notFound))
+	}
+	return s, nil
 }
 
 // configured reports whether libraryID is one of the roots this boot was
@@ -272,7 +287,8 @@ func (s *Server) configured(libraryID string) bool {
 // which that is. See authenticate.
 //
 // A path matching no route is answered by the fallback routes registers rather
-// than by net/http, so a 404 still goes through the whole chain and still
+// than by net/http — with a file of the embedded web client, or a 404 — so
+// either goes through the whole chain, the host check included, and a 404 still
 // carries the contract's error shape. One consequence worth knowing: because
 // "/" matches every method, ServeMux never gets to answer 405 for a wrong
 // method on a real route — the contract describes no 405, so this loses
@@ -299,10 +315,10 @@ func (s *Server) routes() *http.ServeMux {
 		ErrorHandlerFunc: s.handleBindError,
 	})
 
-	// "/" matches everything the generated patterns did not. Without it,
-	// net/http answers with a plain-text body that no client of this API is
-	// written to parse.
-	mux.HandleFunc("/", s.notFound)
+	// "/" matches everything the generated patterns did not: the embedded web
+	// client's files, and a 404 for the rest. Without it, net/http answers with a
+	// plain-text body that no client of this API is written to parse.
+	mux.HandleFunc("/", s.fallback)
 
 	return mux
 }

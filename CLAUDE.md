@@ -160,8 +160,9 @@ not carry what its route requires, with five operations deliberately exempt. A s
 frame per title on the server's own disk, under a name derived from the file, so a rescan of a
 library nothing has touched regenerates none of them and a clean scan of every root sweeps the
 frames nothing points at any more. `getImage` serves those cached frames back, unauthenticated per
-ADR 0010's settled auth question — the content-addressed id itself is the capability — `webui/` is
-still empty, `web/src` (React 18, Vite, Vitest) plays the title a `#/play/{type}/{id}` hash names,
+ADR 0010's settled auth question — the content-addressed id itself is the capability — `webui/`
+embeds the bundle `make build` copies from `web/dist`, which `api/` serves unauthenticated from its
+fallback route, outside the contract (ADR 0031), `web/src` (React 18, Vite, Vitest) plays the title a `#/play/{type}/{id}` hash names,
 fetching its stream URL with the device token it keeps in `localStorage` (ADR 0026) and renewing the
 URL once it expires, and offers its subtitles and, in Safari, its audio tracks in menus that
 remember the viewer's language, with pairing and the library pages still to come, and the directory READMEs describe what each path is *for*, which

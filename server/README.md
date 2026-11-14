@@ -26,7 +26,9 @@ because issue #26 settled in
 itself the capability (issue #196). `getSubtitle` serves a track's cached WebVTT the same way,
 confined to the subtitle cache, but behind the device token because a subtitle carries dialogue
 ([ADR 0025](../docs/decisions/0025-authorise-subtitle-fetches-with-the-device-token.md), #609).
-Every operation the contract declares now has a real handler — `webui/` is still empty.
+Every operation the contract declares now has a real handler, and `internal/webui` embeds the built
+web client, which every path no operation claims is served from
+([ADR 0031](../docs/decisions/0031-serve-the-web-client-outside-the-contract.md)).
 
 ## What's in here
 
@@ -63,7 +65,7 @@ make tidy               # go mod tidy — not part of `make test`; it reaches th
 ```
 
 `build-linux-arm64` depends on `build-web`, and `.NOTPARALLEL:` in the Makefile is what guarantees
-the ordering: once `internal/webui` embeds the bundle, a race there ships a binary with a stale UI.
+the ordering: `internal/webui` embeds the bundle, so a race there ships a binary with a stale UI.
 
 `-count=1` on `test-server` is load-bearing, not defensive. The three root tests read files *outside*
 the module — `../contracts/openapi.yaml`, `../tools/generate.sh`,

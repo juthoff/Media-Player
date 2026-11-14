@@ -216,7 +216,9 @@
 // instead of the error shape every other response uses. Wrapping the mux from
 // outside fixes all three at once, and keeps the chain as ordinary
 // func(http.Handler) http.Handler values that can be tested without touching
-// generated code.
+// generated code. The same holds for the embedded web client, which the
+// fallback route serves outside the contract (ADR 0031): its files go through
+// the host check and the log like any response.
 //
 // It is also what makes the authentication middleware possible in the shape it
 // has. Generated middleware runs inside a per-route wrapper, after the router

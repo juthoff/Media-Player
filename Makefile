@@ -14,8 +14,8 @@
 SHELL := /bin/bash
 
 # Prerequisites of the same target otherwise run concurrently under -j, and
-# `build` depends on build-web finishing before build-server starts — once
-# server/internal/webui embeds the bundle, a race there ships a binary with a
+# `build` depends on build-web finishing before build-server starts —
+# server/internal/webui embeds the bundle, so a race there ships a binary with a
 # stale UI. Nothing here takes long enough for parallelism to be worth the
 # hazard.
 .NOTPARALLEL:
@@ -45,6 +45,9 @@ SERVER_PKG := ./cmd/mediaserver
 # server/, so a relative -o would put the binary in server/bin/ instead.
 BIN_DIR    := $(CURDIR)/bin
 BINARY     := $(BIN_DIR)/mediaserver
+# Where the PWA bundle is copied for the server's `//go:embed all:dist`. It has
+# to be inside the embedding package: go:embed cannot reach web/dist.
+WEBUI_DIST := $(SERVER_DIR)/internal/webui/dist
 
 # A bare `make` lists the targets rather than building anything.
 .DEFAULT_GOAL := help
@@ -92,8 +95,8 @@ build-server:
 	$(GO) build -C $(SERVER_DIR) -trimpath -o $(BINARY) $(SERVER_PKG)
 
 # Builds every workspace that defines a build script. Silently does nothing
-# while web/ is still a stub, and skips outright where npm is not installed so
-# a Go-only contributor can still run the rest.
+# while web/ is still a stub, and skips the npm build, with a message, where npm
+# is not installed so a Go-only contributor can still run the rest.
 #
 # The guard and the command must share one recipe line: each line gets its own
 # shell, so a guard that `exit`s on its own line only ends that shell and make
@@ -102,19 +105,38 @@ build-server:
 # --if-present tolerates a workspace with no build script, but npm still aborts
 # with "No workspaces found" if the globs in package.json resolve to nothing —
 # the web/package.json stub is what keeps this target green.
-## build-web: build the PWA bundle from the npm workspaces
+#
+# Then the bundle is copied next to the server's go:embed directive. The copy
+# replaces the previous one rather than merging into it, so a file an earlier
+# build emitted and this one did not is never embedded; a failed npm build stops
+# make before that, leaving the previous copy in place. .gitkeep is recreated
+# because the directive needs the directory to hold a file even with no bundle
+# in it — it is tracked and empty, so recreating it leaves git clean. Without
+# npm, whatever web/dist already holds is copied as it stands, and the recipe
+# says so; with no web/dist at all, the server embeds only the placeholder and
+# says so when it starts. `cp -R dir/. dest/` copies the contents, dotfiles
+# included, on both BSD and GNU cp.
+## build-web: build the PWA bundle and copy it where the server embeds it
 build-web:
 	@if command -v $(NPM) >/dev/null 2>&1; then \
 	  $(NPM) run build --workspaces --if-present; \
 	else \
-	  echo "npm not found — skipping web build"; \
+	  echo "npm not found — skipping web build; embedding web/dist as it stands, if any"; \
+	fi
+	@rm -rf $(WEBUI_DIST)
+	@mkdir -p $(WEBUI_DIST)
+	@touch $(WEBUI_DIST)/.gitkeep
+	@if [ -f web/dist/index.html ]; then \
+	  cp -R web/dist/. $(WEBUI_DIST)/; \
+	else \
+	  echo "web/dist/index.html not found — the server will embed no web client"; \
 	fi
 
 # The deployment target: a Raspberry Pi 4 running a Home Assistant add-on.
 # Kept in the default toolchain rather than behind Docker so the no-cgo
 # constraint is verifiable on any machine. Depends on build-web for the same
-# reason `build` does — once server/internal/webui embeds the bundle, an
-# arm64 build without it would ship a server with no UI.
+# reason `build` does — server/internal/webui embeds the bundle, so an arm64
+# build without it would ship a server with no UI.
 ## build-linux-arm64: cross-compile the add-on binary for the Raspberry Pi
 build-linux-arm64: build-web
 	@mkdir -p $(BIN_DIR)
@@ -291,7 +313,10 @@ run:
 # Removes build output only. Generated clients are committed and survive.
 # web/dist is Vite's output and internal/webui/dist the copy go:embed reads;
 # web/storybook-static is the workshop build, which nothing ever embeds. Any of
-# them may be missing, which rm -rf tolerates.
+# them may be missing, which rm -rf tolerates. The tracked .gitkeep is put back,
+# so the tree stays clean and the server still compiles against the placeholder.
 ## clean: remove build output
 clean:
-	rm -rf $(BIN_DIR) web/dist web/storybook-static $(SERVER_DIR)/internal/webui/dist
+	rm -rf $(BIN_DIR) web/dist web/storybook-static $(WEBUI_DIST)
+	mkdir -p $(WEBUI_DIST)
+	touch $(WEBUI_DIST)/.gitkeep

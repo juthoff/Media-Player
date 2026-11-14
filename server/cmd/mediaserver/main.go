@@ -51,6 +51,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
 	"github.com/juthoff/Media-Player/server/internal/streaming"
+	"github.com/juthoff/Media-Player/server/internal/webui"
 )
 
 // version is the build's version, stamped at link time by a release build and
@@ -461,6 +462,14 @@ func run(
 		return err
 	}
 
+	// A binary compiled without `make build-web` first embeds no client. It still
+	// serves the API, so this is a warning rather than a refusal, and it is the
+	// one place an operator learns why the root answers 404.
+	ui := webui.FS()
+	if ui == nil {
+		logger.Warn("this binary was built without the web client; build it with `make build`")
+	}
+
 	// Listening explicitly rather than through ListenAndServe means a port
 	// already in use is an error returned from here, before anything has
 	// announced that the server is up. Bound ahead of api.New for the same
@@ -500,6 +509,7 @@ func run(
 		LibraryIDs:     libraryIDs(libraries),
 		AllowedHosts:   cfg.HTTP.AllowedHosts,
 		TrustedProxies: cfg.HTTP.TrustedProxyPrefixes(),
+		WebUI:          ui,
 	})
 	if err != nil {
 		return err

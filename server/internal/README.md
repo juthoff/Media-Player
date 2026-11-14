@@ -24,7 +24,7 @@ contains.
 | `scanner/` | The incremental walk: reconcile what is on disk against what is in the index, convert each text subtitle track once, and sweep the thumbnail and subtitle caches. | real |
 | `storage/` | SQLite, migrations and repositories. | real |
 | `streaming/` | HTTP range serving and HMAC-signed stream URLs. | real |
-| `webui/` | `go:embed` of the built web assets. | empty |
+| `webui/` | `go:embed` of the built web assets, and the handler that serves them. | real |
 
 ## How it fits together
 
@@ -49,8 +49,7 @@ contains.
       addrgroup/ ── the address-group key for api/'s connection cap and storage/'s pairing cap; imports nothing internal
 ```
 
-One arrow in that diagram is not built yet: `api/ ──► webui/` has nothing to embed until the PWA
-exists. One arrow is missing from it rather than unbuilt: `getImage` reads a cached frame straight
+One arrow is missing from that diagram rather than unbuilt: `getImage` reads a cached frame straight
 off the filesystem — the directory `cmd/mediaserver` hands both `api/` and `scanner/`, which is the
 only state those two share without `storage/` between them, and the reason both spell the `.jpg`
 suffix for themselves rather than importing it from the other (issue #196). The route is
@@ -93,7 +92,12 @@ marks it `linguist-generated`, `.gitignore` names it in its "deliberately NOT ig
 
 **`webui/` embeds rather than serves from disk.** `go:embed` cannot reach outside its own package
 directory, which is why `make build-web` copies `web/dist` to `webui/dist` instead of pointing the
-directive at the sibling. The copy step is not incidental.
+directive at the sibling. The copy step is not incidental. The directive is `all:dist` over a
+tracked `.gitkeep`, so a tree with no web build still compiles and embeds no client. `webui/`
+serves whatever path it is handed; `api/` decides which paths reach it — GET and HEAD on the
+fallback route only, never under `/api/`, `/healthz` or `/stream/` — which is why the client needs
+no entry in `openPatterns` and no place in the contract
+([ADR 0031](../../docs/decisions/0031-serve-the-web-client-outside-the-contract.md)).
 
 **`streaming/` gets the raw `ResponseWriter`.** The Go generator is configured as a non-strict
 server precisely for this: `http.ServeContent` writes the 200, 206 and 304 itself and needs the

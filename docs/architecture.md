@@ -30,7 +30,9 @@ sidecar — to the WebVTT a scan caches beside it
 disk by its image id (issue #196). It carries no bearer token, because an `<img>`
 tag cannot send one: issue #26 settled that in
 [0010](decisions/0010-image-ids-are-the-capability.md), which makes the
-content-addressed id itself the capability. `webui/` is empty; `web/src/` is
+content-addressed id itself the capability. `webui/` embeds the bundle
+`make build` copies from `web/dist`, which `api/` serves from its fallback route
+([0031](decisions/0031-serve-the-web-client-outside-the-contract.md)); `web/src/` is
 React, Vite and Vitest, and its player page loads a title and a signed stream
 URL with the device token it keeps in `localStorage`
 ([0026](decisions/0026-keep-the-device-token-in-localstorage.md)), plays it, and
@@ -140,8 +142,22 @@ server/ ────────────────────────
 
 The copy step is not incidental: `go:embed` can only reach files inside its own
 package directory, so the Vite output has to land under `server/internal/webui/`
-before the compiler can see it. `make clean` already removes that copy; the
-target that creates it arrives with the PWA.
+before the compiler can see it. `make build-web` makes the copy, replacing the
+previous one, and `make clean` removes it. The directory always holds a tracked,
+empty `.gitkeep`, so a fresh clone and CI's `make test` compile without a web
+build; a binary built that way embeds no client, logs so at startup, and
+answers the root with a 404.
+
+The server serves the bundle from the fallback route — the one every path no
+contract operation claims reaches — for GET and HEAD, outside `/api/`,
+`/healthz` and `/stream/`. The client is not in the contract and needs no
+credential: those paths were already open and answered 404, and a device has
+to load the client before it can pair
+([0031](decisions/0031-serve-the-web-client-outside-the-contract.md)). Hashed
+files under `assets/` are cached for good, everything else revalidates, and the
+host check applies as it does to every route. There is no fallback to
+`index.html`: the client routes on the URL fragment, so every deep link is a
+request for `/`.
 
 `make build` runs both halves in that order — the web bundle first, because the
 server binary embeds it. `.NOTPARALLEL:` in the `Makefile` is what guarantees

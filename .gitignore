@@ -12,7 +12,14 @@
 # server/cmd/mediaserver from git entirely.
 /bin/
 /web/dist/
-/server/internal/webui/dist/
+# The copy of web/dist that `make build-web` puts next to the server's go:embed
+# directive. Its contents are ignored but the empty .gitkeep is tracked, because
+# `//go:embed all:dist` refuses to compile against a directory that does not
+# exist — a fresh clone and CI's `make test` build against the placeholder alone.
+# `dist/*` rather than `dist/`: git cannot re-include a file under an ignored
+# directory.
+/server/internal/webui/dist/*
+!/server/internal/webui/dist/.gitkeep
 # The static Storybook build. A workshop for checking components by eye, never
 # part of the shipped UI: nothing copies it into server/internal/webui/dist.
 /web/storybook-static/

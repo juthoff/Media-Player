@@ -301,6 +301,12 @@ func (s *Server) refuseAdmin(w http.ResponseWriter, r *http.Request) {
 // regardless of tier ("every generated route requires a credential"). Which
 // tier a route is in is a separate disclosure refuseAdmin's own 403 makes to
 // a caller already holding a valid device token; see its doc.
+//
+// The "/" pattern is also where the embedded web client is served from, and it
+// stays open for that reason too: a device loads the client before it can pair.
+// That is why the client's files have no entry in openPatterns — they are not
+// operations, the fallback reaches them only when no operation matched, and it
+// refuses the API's own namespaces before looking (fallback, ADR 0031).
 func requirementFor(pattern string) requirement {
 	switch {
 	case pattern == "" || pattern == "/":

@@ -41,15 +41,22 @@ web/src ──vite build──► web/dist ──copy──► server/internal/w
 ```
 
 The copy is not incidental: `go:embed` cannot reach outside its own package directory, so the bundle
-has to be moved next to the directive rather than pointed at across the tree. `make clean` removes
-both.
+has to be moved next to the directive rather than pointed at across the tree. `make build-web` makes
+the copy after the Vite build, replacing the previous one; `make clean` removes both and puts back
+the tracked `.gitkeep` the directive needs to compile without a bundle.
+
+The server serves `/` and the exact files in the bundle, unauthenticated and outside the contract
+([ADR 0031](../docs/decisions/0031-serve-the-web-client-outside-the-contract.md)): `assets/` with an
+immutable `Cache-Control` because Vite hashes those names, everything else with `no-cache`. There is
+no server-side fallback to `index.html` for an unknown path, which is safe only because the client
+routes on the URL fragment (`#/play/…`). Switching to path routing would need one.
 
 ```sh
 npm -w web run dev         # Vite dev server: the assembled app, checked by eye
 npm -w web run storybook   # the workshop on 127.0.0.1:6006: one component per state
 make storybook-web         # the same, from make
 npm -w web run build-storybook   # static workshop build into web/storybook-static
-make build-web       # npm run build --workspaces --if-present
+make build-web       # npm run build --workspaces --if-present, then copy web/dist for go:embed
 make typecheck-web   # tsc across the workspaces
 make lint-web        # npm run lint --workspaces --if-present
 make test-web        # npm run test --workspaces --if-present

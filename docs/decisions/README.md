@@ -49,6 +49,7 @@ kind: it gathers a decision first recorded in a code comment and the contract.
 | [0028](0028-convert-eia-608-closed-captions-to-webvtt.md) | Convert eia_608 closed captions to WebVTT |
 | [0029](0029-attribute-pairing-through-an-explicitly-trusted-proxy.md) | Attribute pairing through an explicitly trusted proxy |
 | [0030](0030-ignore-install-scripts.md) | Run no dependency install scripts |
+| [0031](0031-serve-the-web-client-outside-the-contract.md) | Serve the web client outside the contract, from the fallback route |
 
 ## Writing a new one
 
