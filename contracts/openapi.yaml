@@ -524,7 +524,8 @@ paths:
       description: |
         Returns partially watched movies and episodes, most recently played
         first. Titles marked complete are excluded, so this is the row a client
-        can render directly without filtering it further.
+        can render directly without filtering it further. The row is the
+        household's, so every paired device gets the same one (see `Progress`).
       tags:
         - playback
       responses:
@@ -550,6 +551,10 @@ paths:
         periodically during playback and once more when playback stops, so it is
         idempotent: the last write for a title wins and repeating a write changes
         nothing.
+
+        The position is the household's, not this device's (see `Progress`):
+        every paired device writes the same one, so the last write from any
+        device wins, and the next device to open the title resumes from it.
 
         `400` covers everything about the request the server will not act on: a
         `type` that is neither `movie` nor `episode`, a body that is not a
@@ -2239,8 +2244,14 @@ components:
         field in any path or body — so a client can neither read nor write
         anyone else's position, and does not need to know whose it is.
 
-        Today there is one household profile, so every paired device shares a
-        continue-watching row. Named profiles would change which user a token
+        In v1 progress is household-wide, not per-device or per-user: every
+        token resolves to the one household profile, so every paired device
+        reads and writes the same position for each title and the same
+        continue-watching row. A position recorded on one device is the one
+        every other device resumes from, and any paired device can overwrite
+        it — a child's tablet and the living-room TV watching the same title
+        move one shared position. A client that wants a position of its own
+        cannot ask for one. Named profiles would change which user a token
         resolves to and nothing else in this contract.
       required:
         - itemType

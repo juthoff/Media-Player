@@ -1242,8 +1242,14 @@ type PairingSession struct {
 // field in any path or body — so a client can neither read nor write
 // anyone else's position, and does not need to know whose it is.
 //
-// Today there is one household profile, so every paired device shares a
-// continue-watching row. Named profiles would change which user a token
+// In v1 progress is household-wide, not per-device or per-user: every
+// token resolves to the one household profile, so every paired device
+// reads and writes the same position for each title and the same
+// continue-watching row. A position recorded on one device is the one
+// every other device resumes from, and any paired device can overwrite
+// it — a child's tablet and the living-room TV watching the same title
+// move one shared position. A client that wants a position of its own
+// cannot ask for one. Named profiles would change which user a token
 // resolves to and nothing else in this contract.
 type Progress struct {
 	// Completed Whether the viewer finished the title. Completed titles are excluded
