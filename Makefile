@@ -53,7 +53,7 @@ WEBUI_DIST := $(SERVER_DIR)/internal/webui/dist
 .DEFAULT_GOAL := help
 
 # No target here writes a file of its own name; build and test only aggregate.
-.PHONY: help generate build build-server build-web build-linux-arm64 addon-image \
+.PHONY: help generate build build-server build-web build-linux-arm64 addon-image addon-push \
         test test-server test-race test-web test-hooks typecheck-web lint-web storybook-web \
         check-binaries fmt fmt-check vet tidy run clean
 
@@ -150,6 +150,15 @@ build-linux-arm64: build-web
 ## addon-image: build the Home Assistant add-on image (needs Docker)
 addon-image: build-linux-arm64
 	$(DOCKER) build --platform linux/arm64 -f deploy/addon/Dockerfile -t mediaplayer-addon:dev .
+
+# Copies the add-on onto a Home Assistant host as a local add-on, for the
+# Supervisor to build there. The script builds the binary itself, before it
+# connects, so this target has no prerequisite. HOST is required; PORT is the
+# SSH add-on's port. deploy/addon/README.md covers the host-side setup.
+## addon-push: copy the add-on to a Home Assistant host over scp (HOST=root@homeassistant.local)
+addon-push:
+	@if [ -z "$(HOST)" ]; then echo "addon-push: set HOST, e.g. make addon-push HOST=root@homeassistant.local" >&2; exit 2; fi
+	deploy/addon/push.sh $(HOST) $(or $(PORT),22)
 
 # Everything a change has to pass before it is committed. fmt-check and vet are
 # part of the gate rather than optional extras: a constraint nobody runs is not

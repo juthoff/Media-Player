@@ -7,7 +7,7 @@ local-development convenience that is not how the thing actually runs.
 
 | Path | |
 |---|---|
-| [`addon/`](addon/README.md) | The Home Assistant add-on: `config.yaml` and a Dockerfile. This is the real deployment. Image and manifest built (`make addon-image`); Ingress and distribution to a Supervisor still to come. |
+| [`addon/`](addon/README.md) | The Home Assistant add-on: `config.yaml` and a Dockerfile. This is the real deployment. Image and manifest built (`make addon-image`); reaches a Supervisor as a local add-on over scp (`make addon-push`); Ingress and a registry image still to come. |
 | `docker-compose.yml` | Local development only. **Not written yet.** |
 
 ## How it works

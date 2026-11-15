@@ -4,16 +4,29 @@ The package the Home Assistant Supervisor installs and runs on the Raspberry Pi.
 server is actually deployed ([ADR 0002](../../docs/decisions/0002-run-as-a-home-assistant-add-on.md));
 everything else in [`../`](../README.md) is development convenience.
 
-**Status: the image and the manifest are built; Ingress is not.** `make addon-image` builds the
-image locally. It has been run once under Docker
+**Status: the add-on installs and runs under a real Supervisor; Ingress does not exist yet.** `make addon-image` builds the
+image locally, and it has been run once under Docker
 ([#713](https://github.com/juthoff/Media-Player/issues/713)). The build passed its `cc_dec`/`lavfi`
 check, the server started from a sample `options.json` with every `ffmpeg` and `ffprobe` startup
 self-check passing, `/healthz` answered 200, and the signing key and the generated config were both
-mode `0600`. Nothing has run under a real Supervisor yet: the watchdog, `init: false` under the
-Supervisor, and an empty `admin_token` are
-[#731](https://github.com/juthoff/Media-Player/issues/731). How a built image reaches a Supervisor,
-whether from a registry or a local add-on folder, is not settled yet. The add-on is reached on host port 8080. Ingress waits for base-path
-support and [#591](https://github.com/juthoff/Media-Player/issues/591).
+mode `0600`.
+
+On 2026-11-15 it was installed as a local add-on on a Raspberry Pi under the Home Assistant
+Supervisor ([#731](https://github.com/juthoff/Media-Player/issues/731)):
+
+- It starts with `init: false`: the base image's s6-overlay is PID 1 and runs `run.sh`.
+- The Supervisor accepts an empty `admin_token` for schema `password`, so the option stays required.
+  The server starts and warns that no device can pair.
+- The watchdog probes `/healthz` every two minutes and gets 200, so it never restarts the add-on.
+- On a first start the server reports `/data` at `0755` and `index.db`, `-wal` and `-shm` at `0640`,
+  then narrows them. `/data` is how the Supervisor creates it. `0640` is SQLite's `0644` less the
+  server's own `0027` umask, not a property of the mount, so it happens everywhere. A restart finds
+  nothing to narrow.
+
+For now the add-on reaches a Supervisor as a local add-on, copied over by `push.sh` (see "Install on
+the Pi"); distribution from a registry or an add-on repository is not settled yet. The add-on is
+reached on host port 8080. Ingress waits for base-path support and
+[#591](https://github.com/juthoff/Media-Player/issues/591).
 
 ## What's in here
 
@@ -24,6 +37,7 @@ support and [#591](https://github.com/juthoff/Media-Player/issues/591).
 | `Dockerfile.dockerignore` | An allowlist that limits the root build context to the three files the Dockerfile copies. |
 | `run.sh` | The container's command. It translates `/data/options.json` into a 0600 config file and execs the server with `MEDIAPLAYER_CONFIG` pointing at it. |
 | `options-to-config.jq` | The translation itself: add-on options in, the server's config document out. The output is JSON, which the YAML loader reads as it is. |
+| `push.sh` | A developer helper, not part of the image. It builds the binary and copies the add-on to a Home Assistant host's `/addons/mediaplayer` over scp (`make addon-push HOST=…`). |
 | `options.json` | **Never committed.** The Supervisor writes it at install time, and it holds the admin token. |
 | `/data/stream-signing.key` | **Never committed, and not a file in this directory.** The server generates it into its data directory on first start unless a key is configured. It signs every stream URL, and image ids are derived from it. |
 
@@ -55,6 +69,26 @@ static `arm64` binary with no cgo and with the PWA embedded. `ffmpeg` is the onl
 — `ffprobe` inspects each file once during a scan, and `ffmpeg` extracts thumbnails. Neither is on
 the streaming path; the server never transcodes
 ([ADR 0005](../../docs/decisions/0005-direct-play-only.md)).
+
+## Install on the Pi
+
+Until there is a registry image, the Supervisor builds the add-on itself from a local add-on folder.
+
+1. In Home Assistant, install the **Advanced SSH & Web Terminal** add-on. Set `username: root` (only
+   root can write to `/addons`), set a password or `authorized_keys`, keep port 22 under Network,
+   and start it.
+2. From the repository root: `make addon-push HOST=root@homeassistant.local` (add `PORT=…` for a
+   different SSH port). This builds `bin/mediaserver-linux-arm64` and copies five files to
+   `/addons/mediaplayer`. The password is asked for once.
+3. Add-on Store → ⋮ → **Check for updates**, then install **Media Player** under Local add-ons. The
+   Pi runs the Docker build, `apt` and the `cc_dec`/`lavfi` check included, so it takes a few
+   minutes. After a later push, **Rebuild** the installed add-on.
+
+The folder repeats the repository-root layout (`Dockerfile` and `config.yaml` at the top,
+`bin/` and `deploy/addon/` beneath) because the Supervisor uses it as the build context and the
+Dockerfile's `COPY` paths are relative to the repository root. `push.sh` uses scp's legacy protocol
+(`-O`) because the SSH add-on may run without SFTP. It also shares one ssh connection across every
+call, which is why the password is asked for only once.
 
 ## Design
 
