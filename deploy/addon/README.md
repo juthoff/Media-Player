@@ -5,8 +5,14 @@ server is actually deployed ([ADR 0002](../../docs/decisions/0002-run-as-a-home-
 everything else in [`../`](../README.md) is development convenience.
 
 **Status: the image and the manifest are built; Ingress is not.** `make addon-image` builds the
-image locally. How a built image reaches a Supervisor, whether from a registry or a local add-on
-folder, is not settled yet. The add-on is reached on host port 8080. Ingress waits for base-path
+image locally. It has been run once under Docker
+([#713](https://github.com/juthoff/Media-Player/issues/713)). The build passed its `cc_dec`/`lavfi`
+check, the server started from a sample `options.json` with every `ffmpeg` and `ffprobe` startup
+self-check passing, `/healthz` answered 200, and the signing key and the generated config were both
+mode `0600`. Nothing has run under a real Supervisor yet: the watchdog, `init: false` under the
+Supervisor, and an empty `admin_token` are
+[#731](https://github.com/juthoff/Media-Player/issues/731). How a built image reaches a Supervisor,
+whether from a registry or a local add-on folder, is not settled yet. The add-on is reached on host port 8080. Ingress waits for base-path
 support and [#591](https://github.com/juthoff/Media-Player/issues/591).
 
 ## What's in here
