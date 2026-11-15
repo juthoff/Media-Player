@@ -277,7 +277,15 @@ function fakeClient(): FakeClient {
     Promise.reject(new Error("usePlayback must not call getSubtitle")),
   );
   return {
-    client: { getMovie, getEpisode, createStreamUrl, getSubtitle },
+    client: {
+      getMovie,
+      getEpisode,
+      createStreamUrl,
+      getSubtitle,
+      // Neither does it pair.
+      claimPairing: () =>
+        Promise.reject(new Error("usePlayback must not call claimPairing")),
+    },
     getMovie,
     getEpisode,
     createStreamUrl,

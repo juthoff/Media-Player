@@ -179,6 +179,7 @@ function fakeClient(): FakeClient {
       getEpisode: vi.fn<ApiClient["getEpisode"]>(unexpected),
       createStreamUrl: vi.fn<ApiClient["createStreamUrl"]>(unexpected),
       getSubtitle,
+      claimPairing: vi.fn<ApiClient["claimPairing"]>(unexpected),
     },
     getSubtitle,
     answers,

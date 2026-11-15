@@ -45,10 +45,32 @@
  *     without calling `fetch`.
  * 17. `getSubtitle` refuses an id of `.`, `..` and `""`: the rejection's class,
  *     `status` and `code`, and the number of calls to `fetch`.
+ * 18. `claimPairing` posts the device code without a token: the fetched URL,
+ *     the request `method`, the JSON-decoded request body, the `Content-Type`
+ *     and `Accept` request headers, the absence of an `Authorization` header
+ *     even when `getToken` holds one, and that it resolves when `getToken`
+ *     answers null without calling `onUnauthorized`.
+ * 19. `claimPairing` maps its two success answers: a 200 resolves
+ *     `{ status: "approved", token }` and a 202 resolves
+ *     `{ status: "pending", pending }`, each with the body verbatim.
+ * 20. `claimPairing` maps a refusal to an `ApiError`: class, `status` and
+ *     `code` for a 404 and a 400; on a 429, `retryAfterSeconds` read from a
+ *     delta-seconds `Retry-After`, surrounding whitespace allowed, and
+ *     undefined when the header is missing, not a number, fractional or an
+ *     HTTP-date; on any other status (a 503) a `Retry-After` is ignored and
+ *     `retryAfterSeconds` is undefined. `ApiError` itself carries
+ *     `retryAfterSeconds` from its third argument and leaves it undefined
+ *     without one.
+ * 21. `claimPairing` keeps the device code out of the URL and the console: the
+ *     fetched URL, and the number of calls to every console method across
+ *     approved, pending and refused answers.
+ * 22. `claimPairing` forwards the caller's abort signal: the `signal` of the
+ *     fetch init.
  *
  * Out of scope: the response body's shape (the server is trusted to answer per
  * the contract; the generated types describe it), and retries, which the
- * client does not make.
+ * client does not make (the pairing poll's backoff is tested in
+ * `pairing.test.ts`).
  */
 import type { components } from "@media-player/api-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -142,6 +164,10 @@ interface SeenRequest {
   headers: Headers;
   /** The abort signal the init carried, if any. */
   signal: AbortSignal | null | undefined;
+  /** The HTTP method the init named; undefined means fetch's default `GET`. */
+  method: string | undefined;
+  /** The request body the init carried, if any. */
+  body: RequestInit["body"];
 }
 
 /**
@@ -149,7 +175,7 @@ interface SeenRequest {
  *
  * @param fetchMock - The mock passed to the client as `fetch`.
  * @param index - Which call to read, zero-based.
- * @returns The URL, headers and signal of that call.
+ * @returns The URL, headers, signal, method and body of that call.
  */
 function seenRequest(
   fetchMock: ReturnType<typeof vi.fn<typeof fetch>>,
@@ -166,7 +192,13 @@ function seenRequest(
       : input instanceof URL
         ? input.href
         : input.url;
-  return { url, headers: new Headers(init?.headers), signal: init?.signal };
+  return {
+    url,
+    headers: new Headers(init?.headers),
+    signal: init?.signal,
+    method: init?.method,
+    body: init?.body,
+  };
 }
 
 /**
@@ -638,4 +670,275 @@ describe("createApiClient getSubtitle", () => {
       expect(fetchMock).not.toHaveBeenCalled();
     },
   );
+});
+
+/** The device token and device a 200 from `claimPairing` carries. */
+type DeviceToken = components["schemas"]["DeviceToken"];
+
+/** The body of a 202 from `claimPairing`. */
+type PairingPending = components["schemas"]["PairingPending"];
+
+/** The long secret `startPairing` hands the device; never allowed into a URL or a log. */
+const DEVICE_CODE = "8Qm2vTn6xYc0LpJhR3sWbA7dKfZg1EuN";
+
+/** The token and device the fake server answers an approved claim with. */
+const ISSUED: DeviceToken = {
+  token: "mpt_7Fq2LxV9nR4sYb1KdW8jHcZ0aTgE",
+  device: { id: "device-1", name: "Living room iPad" },
+};
+
+/** The body the fake server answers a still-waiting claim with. */
+const PENDING: PairingPending = {
+  expiresAt: "2026-11-14T12:10:00Z",
+  pollIntervalSeconds: 5,
+};
+
+/**
+ * Builds a 429 the way the server answers a claim polled too fast.
+ *
+ * @param retryAfter - The `Retry-After` header value, or undefined to send none.
+ * @returns The response.
+ */
+function tooManyRequests(retryAfter: string | undefined): Response {
+  const headers = new Headers({ "Content-Type": "application/json" });
+  if (retryAfter !== undefined) {
+    headers.set("Retry-After", retryAfter);
+  }
+  return new Response(
+    JSON.stringify({ code: "rate_limited", message: SERVER_MESSAGE }),
+    { status: 429, headers },
+  );
+}
+
+describe("createApiClient claimPairing", () => {
+  it("posts the device code as JSON with no Authorization header even when a token is held", async () => {
+    // Asserts: fetched URL, method, decoded body, Content-Type, Accept, no Authorization.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(200, ISSUED),
+    );
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+
+    await client.claimPairing(DEVICE_CODE);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const request = seenRequest(fetchMock, 0);
+    expect(request.url).toBe("/api/v1/pairing/claim");
+    expect(request.method).toBe("POST");
+    expect(JSON.parse(String(request.body))).toEqual({
+      deviceCode: DEVICE_CODE,
+    });
+    expect(request.headers.get("Content-Type")).toBe("application/json");
+    expect(request.headers.get("Accept")).toBe("application/json");
+    expect(request.headers.has("Authorization")).toBe(false);
+  });
+
+  it("claims without a held token and never reports the device as unpaired", async () => {
+    // Asserts: fetch call count, resolved status, number of onUnauthorized calls.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(200, ISSUED),
+    );
+    const onUnauthorized = vi.fn();
+    const client = createApiClient({
+      fetch: fetchMock,
+      getToken: () => null,
+      onUnauthorized,
+    });
+
+    const result = await client.claimPairing(DEVICE_CODE);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.status).toBe("approved");
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it("resolves a 200 as approved carrying the issued token verbatim", async () => {
+    // Asserts: the resolved ClaimResult equals { status: "approved", token: body }.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(200, ISSUED),
+    );
+    const client = createApiClient({ fetch: fetchMock, getToken: () => null });
+
+    const result = await client.claimPairing(DEVICE_CODE);
+
+    expect(result).toEqual({ status: "approved", token: ISSUED });
+  });
+
+  it("resolves a 202 as pending carrying the poll interval and expiry verbatim", async () => {
+    // Asserts: the resolved ClaimResult equals { status: "pending", pending: body }.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(202, PENDING),
+    );
+    const client = createApiClient({ fetch: fetchMock, getToken: () => null });
+
+    const result = await client.claimPairing(DEVICE_CODE);
+
+    expect(result).toEqual({ status: "pending", pending: PENDING });
+  });
+
+  it.each([
+    { status: 404, code: "not_found" },
+    { status: 400, code: "invalid_request" },
+  ])(
+    "rejects a $status claim with an ApiError carrying the status and code",
+    async ({ status, code }) => {
+      // Asserts: error class, status, code, message not repeating the server text.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(status, { code, message: SERVER_MESSAGE }),
+      );
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => null,
+      });
+
+      const error = await rejectionOf(client.claimPairing(DEVICE_CODE));
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(status);
+      expect((error as ApiError).code).toBe(code);
+      expect((error as ApiError).message).not.toContain(SERVER_MESSAGE);
+    },
+  );
+
+  it("reads a delta-seconds Retry-After on a 429 into retryAfterSeconds", async () => {
+    // Asserts: error class, status 429, code, retryAfterSeconds is 7.
+    const fetchMock = vi.fn<typeof fetch>(async () => tooManyRequests("7"));
+    const client = createApiClient({ fetch: fetchMock, getToken: () => null });
+
+    const error = await rejectionOf(client.claimPairing(DEVICE_CODE));
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(429);
+    expect((error as ApiError).code).toBe("rate_limited");
+    expect((error as ApiError).retryAfterSeconds).toBe(7);
+  });
+
+  it("reads a delta-seconds Retry-After with surrounding whitespace", async () => {
+    // Asserts: status 429, retryAfterSeconds is 12.
+    const fetchMock = vi.fn<typeof fetch>(async () => tooManyRequests(" 12 "));
+    const client = createApiClient({ fetch: fetchMock, getToken: () => null });
+
+    const error = await rejectionOf(client.claimPairing(DEVICE_CODE));
+
+    expect((error as ApiError).status).toBe(429);
+    expect((error as ApiError).retryAfterSeconds).toBe(12);
+  });
+
+  it("ignores a Retry-After on a status other than 429", async () => {
+    // Asserts: error class, status 503, code, retryAfterSeconds is undefined.
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({ code: "unavailable", message: SERVER_MESSAGE }),
+          {
+            status: 503,
+            headers: {
+              "Content-Type": "application/json",
+              "Retry-After": "30",
+            },
+          },
+        ),
+    );
+    const client = createApiClient({ fetch: fetchMock, getToken: () => null });
+
+    const error = await rejectionOf(client.claimPairing(DEVICE_CODE));
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(503);
+    expect((error as ApiError).code).toBe("unavailable");
+    expect((error as ApiError).retryAfterSeconds).toBeUndefined();
+  });
+
+  it.each([
+    { label: "no Retry-After header", retryAfter: undefined },
+    { label: "a Retry-After that is not a number", retryAfter: "soon" },
+    { label: "a fractional Retry-After", retryAfter: "1.5" },
+    {
+      label: "an HTTP-date Retry-After",
+      retryAfter: "Sat, 14 Nov 2026 12:00:30 GMT",
+    },
+  ])(
+    "leaves retryAfterSeconds undefined on a 429 with $label",
+    async ({ retryAfter }) => {
+      // Asserts: error class, status 429, retryAfterSeconds is undefined.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        tooManyRequests(retryAfter),
+      );
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => null,
+      });
+
+      const error = await rejectionOf(client.claimPairing(DEVICE_CODE));
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(429);
+      expect((error as ApiError).retryAfterSeconds).toBeUndefined();
+    },
+  );
+
+  it("carries retryAfterSeconds from ApiError's third argument and leaves it undefined without one", () => {
+    // Asserts: retryAfterSeconds of an ApiError built with and without a third argument.
+    expect(new ApiError(429, "rate_limited", 12).retryAfterSeconds).toBe(12);
+    expect(new ApiError(404, "not_found").retryAfterSeconds).toBeUndefined();
+  });
+
+  it("never puts the device code into the URL", async () => {
+    // Asserts: the fetched URL does not contain the device code.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(202, PENDING),
+    );
+    const client = createApiClient({ fetch: fetchMock, getToken: () => null });
+
+    await client.claimPairing(DEVICE_CODE);
+
+    expect(seenRequest(fetchMock, 0).url).not.toContain(DEVICE_CODE);
+  });
+
+  it("writes nothing to the console on approved, pending or refused claims", async () => {
+    // Asserts: total calls to console.log/info/warn/error/debug is zero.
+    const spies = CONSOLE_METHODS.map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => undefined),
+    );
+    const responses = [
+      jsonResponse(202, PENDING),
+      jsonResponse(200, ISSUED),
+      jsonResponse(404, { code: "not_found", message: SERVER_MESSAGE }),
+      tooManyRequests("7"),
+      new Response("not json", { status: 500 }),
+    ];
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      const next = responses.shift();
+      if (next === undefined) {
+        throw new TypeError("Failed to fetch");
+      }
+      return next;
+    });
+    const client = createApiClient({
+      fetch: fetchMock,
+      getToken: () => null,
+      onUnauthorized: () => undefined,
+    });
+
+    await client.claimPairing(DEVICE_CODE);
+    await client.claimPairing(DEVICE_CODE);
+    await rejectionOf(client.claimPairing(DEVICE_CODE));
+    await rejectionOf(client.claimPairing(DEVICE_CODE));
+    await rejectionOf(client.claimPairing(DEVICE_CODE));
+    await rejectionOf(client.claimPairing(DEVICE_CODE));
+
+    expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
+  });
+
+  it("forwards the caller's abort signal to fetch", async () => {
+    // Asserts: the signal of the fetch init is the caller's signal.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(202, PENDING),
+    );
+    const client = createApiClient({ fetch: fetchMock, getToken: () => null });
+    const controller = new AbortController();
+
+    await client.claimPairing(DEVICE_CODE, controller.signal);
+
+    expect(seenRequest(fetchMock, 0).signal).toBe(controller.signal);
+  });
 });

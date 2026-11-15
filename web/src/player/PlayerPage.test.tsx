@@ -157,6 +157,15 @@ function onlyVideo(container: HTMLElement): HTMLVideoElement {
 }
 
 /**
+ * The fake clients' `claimPairing`: the player never pairs, so a call fails the test.
+ *
+ * @returns A rejection naming the unexpected call.
+ */
+function playerNeverPairs(): Promise<never> {
+  return Promise.reject(new Error("the player must not call claimPairing"));
+}
+
+/**
  * Builds a client whose calls resolve at once: the movie, then
  * {@link FIRST_URL}, then {@link SECOND_URL} on the next stream request.
  *
@@ -179,6 +188,7 @@ function resolvingClient(): {
     getSubtitle: vi
       .fn<ApiClient["getSubtitle"]>()
       .mockRejectedValue(new Error("MOVIE has no subtitle tracks")),
+    claimPairing: playerNeverPairs,
   };
   return { client, createStreamUrl };
 }
@@ -475,6 +485,7 @@ describe("PlayerPage", () => {
       getSubtitle: vi
         .fn<ApiClient["getSubtitle"]>()
         .mockRejectedValue(new Error("MOVIE has no subtitle tracks")),
+      claimPairing: playerNeverPairs,
     };
 
     render(<PlayerPage client={client} item={ITEM} />);
@@ -607,6 +618,7 @@ describe("PlayerPage subtitles", () => {
         .fn<ApiClient["createStreamUrl"]>()
         .mockResolvedValue(stream(FIRST_URL)),
       getSubtitle,
+      claimPairing: playerNeverPairs,
     };
 
     const { container } = render(<PlayerPage client={client} item={ITEM} />);
@@ -657,6 +669,7 @@ describe("PlayerPage subtitles", () => {
             }),
         ),
       getSubtitle,
+      claimPairing: playerNeverPairs,
     };
     /** The `src` of the one `<track>`, or null when there is none. */
     const trackSrc = (root: HTMLElement): string | null =>
@@ -718,6 +731,7 @@ describe("PlayerPage audio", () => {
       getSubtitle: vi
         .fn<ApiClient["getSubtitle"]>()
         .mockRejectedValue(new Error("DUBBED_MOVIE has no subtitle tracks")),
+      claimPairing: playerNeverPairs,
     };
     const { container } = render(<PlayerPage client={client} item={ITEM} />);
     await waitFor(() => expect(videoSrc(container)).toBe(FIRST_URL));

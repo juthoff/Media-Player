@@ -55,6 +55,11 @@ export class ApiError extends Error {
   readonly status: number;
   /** The contract's `Error.code`, or `"unknown"`. */
   readonly code: string;
+  /**
+   * The `Retry-After` delay a `429` named, in whole seconds; undefined when the
+   * answer named none, or named it in a form this client does not read.
+   */
+  readonly retryAfterSeconds?: number;
 
   /**
    * Builds the error. Its `message` names only the status and the code, never
@@ -62,14 +67,27 @@ export class ApiError extends Error {
    *
    * @param status - The HTTP status of the answer.
    * @param code - The contract's error code, or `"unknown"`.
+   * @param retryAfterSeconds - The server's `Retry-After` delay, when it gave one.
    */
-  constructor(status: number, code: string) {
+  constructor(status: number, code: string, retryAfterSeconds?: number) {
     super(`API request failed with status ${status} (${code})`);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    // Set only when given, so an error without one has no own `undefined` property.
+    if (retryAfterSeconds !== undefined) {
+      this.retryAfterSeconds = retryAfterSeconds;
+    }
   }
 }
+
+/**
+ * What one `claimPairing` poll found: the device token, issued exactly once, or
+ * an attempt still waiting for approval. Every refusal is an {@link ApiError}.
+ */
+export type ClaimResult =
+  | { status: "approved"; token: components["schemas"]["DeviceToken"] }
+  | { status: "pending"; pending: components["schemas"]["PairingPending"] };
 
 /** What {@link createApiClient} needs from its host. */
 export interface ApiClientOptions {
@@ -131,10 +149,46 @@ export interface ApiClient {
    * @param signal - Aborts the request.
    */
   getSubtitle(id: string, signal?: AbortSignal): Promise<string>;
+  /**
+   * `claimPairing`: one poll for the device token. Unauthenticated, since a
+   * device that is pairing has no token yet: it sends no `Authorization` header
+   * and a 401 does not call `onUnauthorized`. The `deviceCode` travels only in
+   * the body. A 404 is final (unknown, expired, claimed, or claimed from another
+   * address); a 429 carries `retryAfterSeconds`. Poll it through
+   * `pollForToken`, which caps and backs off, never in a loop of your own.
+   *
+   * @param deviceCode - The `deviceCode` from `startPairing` or `issuePairing`.
+   * @param signal - Aborts the request.
+   */
+  claimPairing(deviceCode: string, signal?: AbortSignal): Promise<ClaimResult>;
 }
 
 /** The `getSubtitle` route; checked against the contract's `paths` so a rename fails `tsc`. */
 const SUBTITLE_PATH = "/api/v1/subtitles/{id}" satisfies keyof paths;
+
+/** The `claimPairing` route; checked against the contract's `paths` so a rename fails `tsc`. */
+const CLAIM_PATH = "/api/v1/pairing/claim" satisfies keyof paths;
+
+/** The `claimPairing` operation as the generated types declare it. */
+type ClaimOperation = paths[typeof CLAIM_PATH]["post"];
+
+/** A `Retry-After` value in delta-seconds: digits only, as RFC 9110 writes it. */
+const DELTA_SECONDS = /^\d+$/;
+
+/**
+ * Reads a `Retry-After` header given in delta-seconds.
+ *
+ * @param value - The header value, or null when the answer had none.
+ * @returns The delay in seconds, or undefined for a missing header or any other
+ *   form (an HTTP-date included), which a caller then backs off by itself.
+ */
+function retryAfterSeconds(value: string | null): number | undefined {
+  const trimmed = value?.trim();
+  if (trimmed === undefined || !DELTA_SECONDS.test(trimmed)) {
+    return undefined;
+  }
+  return Number(trimmed);
+}
 
 /**
  * Percent-encodes one path parameter.
@@ -294,6 +348,38 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
         signal,
       );
       return response.text();
+    },
+    claimPairing: async (deviceCode, signal) => {
+      const body: ClaimOperation["requestBody"]["content"]["application/json"] =
+        { deviceCode };
+      // No token: pairing is how a device gets one, so this bypasses `send`.
+      const response = await options.fetch(CLAIM_PATH, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(body),
+        signal,
+      });
+      if (response.status === 200) {
+        const token =
+          (await response.json()) as ClaimOperation["responses"][200]["content"]["application/json"];
+        return { status: "approved", token };
+      }
+      if (response.status === 202) {
+        const pending =
+          (await response.json()) as ClaimOperation["responses"][202]["content"]["application/json"];
+        return { status: "pending", pending };
+      }
+      throw new ApiError(
+        response.status,
+        await errorCode(response),
+        // The contract declares `Retry-After` on `TooManyRequests` only.
+        response.status === 429
+          ? retryAfterSeconds(response.headers.get("Retry-After"))
+          : undefined,
+      );
     },
   };
 }

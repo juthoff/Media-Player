@@ -7,8 +7,10 @@ device token that authorises it. Everything in `web/` that reaches `/api/v1` goe
 
 | Path | |
 |---|---|
-| `client.ts` | `createApiClient({ fetch, getToken, onUnauthorized })`: `getMovie`, `getEpisode`, `createStreamUrl` and `getSubtitle` (WebVTT as text), typed from `@media-player/api-client`. A non-2xx answer becomes `ApiError { status, code }`. |
-| `client.test.ts` | Paths and id encoding, the Bearer header (never the URL), the `Accept` type, error mapping, 401 handling, and nothing written to the console. |
+| `client.ts` | `createApiClient({ fetch, getToken, onUnauthorized })`: `getMovie`, `getEpisode`, `createStreamUrl`, `getSubtitle` (WebVTT as text) and the unauthenticated `claimPairing`, typed from `@media-player/api-client`. A non-2xx answer becomes `ApiError { status, code, retryAfterSeconds? }`. |
+| `client.test.ts` | Paths and id encoding, the Bearer header (never the URL), the `Accept` type, error mapping, 401 handling, `claimPairing`'s body, missing token header and `Retry-After`, and nothing written to the console. |
+| `pairing.ts` | `pollForToken`: polls `claimPairing` until the token arrives, capped and backed off (#361). |
+| `pairing.test.ts` | Cadence, approval, a 404 ending the poll, expiry, 429 and failure backoff, the consecutive-failure cap, abort, and the claim ceiling, on an injected clock. |
 | `deviceToken.ts` | `readDeviceToken`, `writeDeviceToken`, `clearDeviceToken` on `localStorage` key `media-player.device-token`. |
 | `deviceToken.test.ts` | Round trip, clear, the empty-string case, and storage that throws. |
 
@@ -47,8 +49,20 @@ followed by `tsc` finds every caller a contract change breaks.
   the contract's `paths` with `satisfies`, since `get` admits only JSON answers.
 - **Network failures and aborts are not wrapped.** They reject with what `fetch` gave, so a caller
   can tell an abort from a refusal.
+- **`claimPairing` sends no token.** A device that is pairing has none, so it skips `send`: no
+  `Authorization` header, and a 401 does not call `onUnauthorized`. The `deviceCode` goes in the
+  body, never the URL.
+- **The pairing poll spends the rate limit sparingly.** All three pairing operations share one
+  per-address budget on the server, so one tab polling carelessly can deny pairing to the rest of
+  the household (#361). `pollForToken` therefore treats a `404` as final, since the contract says it
+  never turns into a token on retry (unknown, expired, claimed, or claimed from another address),
+  and it never starts a new pairing by itself. Only answers that can still succeed are retried: a
+  `202` after `pollIntervalSeconds` (at least a second), and a `429`, `5xx` or network failure after
+  an exponential backoff capped at 60 s, or the server's `Retry-After` when that is longer. Five such
+  failures in a row give up. No wait outlasts `expiresAt`, and claims are capped at one per second of
+  the attempt's life.
 
 ## Not covered here
 
-Pairing (obtaining a token) is not built yet. The player that uses `createStreamUrl` is in
-[`../player/README.md`](../player/README.md).
+The pairing screen (`startPairing`, showing the user code, calling `pollForToken`) is not built yet.
+The player that uses `createStreamUrl` is in [`../player/README.md`](../player/README.md).
