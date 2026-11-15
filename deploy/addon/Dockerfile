@@ -10,9 +10,10 @@ RUN apt-get update \
 
 # Refuse to build an image whose ffmpeg lacks what the server relies on: the cc_dec decoder that
 # turns EIA-608 captions into WebVTT (ADR 0028, #677), and the lavfi input the startup self-checks
-# synthesise their test frame with.
-RUN ffmpeg -hide_banner -decoders | grep -q -w cc_dec \
-    && ffmpeg -hide_banner -formats | grep -q -w lavfi
+# synthesise their test frame with. No `grep -q`: it exits on the first match, ffmpeg then dies of
+# SIGPIPE (141), and the base image's `bash -o pipefail` fails the step although the match was found.
+RUN ffmpeg -hide_banner -decoders | grep -w cc_dec > /dev/null \
+    && ffmpeg -hide_banner -formats | grep -w lavfi > /dev/null
 
 # Mode 0755 and nothing more: the memlimit trampoline execs whatever path it is given, so the binary
 # must never carry a setuid or setgid bit (#219).
