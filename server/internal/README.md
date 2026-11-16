@@ -21,6 +21,7 @@ contains.
 | `media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection, thumbnail extraction and subtitle conversion to WebVTT. | real |
 | `memlimit/` | A re-exec trampoline that bounds a child process's total virtual memory. | real |
 | `naming/` | Path and episode-number parsing, including the per-season absolute-versus-relative detection. | real |
+| `realffmpeg/` | Test support only: the linux-plus-real-binaries skip gates and the 50 MiB-fonts Matroska the memory-ceiling tests of `media/` and `scanner/` share. Imported from `_test.go` files, never from shipped code. | real |
 | `rootdir/` | Opens a library root or the thumbnail cache as an `*os.Root`, refusing one that is a symlink or not the directory its Lstat saw. | real |
 | `scanner/` | The incremental walk: reconcile what is on disk against what is in the index, convert each text subtitle track once, and sweep the thumbnail and subtitle caches. | real |
 | `storage/` | SQLite, migrations and repositories. | real |
@@ -49,6 +50,7 @@ contains.
       rootdir/  ─── opens a confined directory for api/, scanner/, media/ and streaming/; imports nothing internal
       addrgroup/ ── the address-group key for api/'s connection cap and storage/'s pairing cap; imports nothing internal
       fakeexec/ ─── stand-in executables for media/ and scanner/ tests only; imports nothing internal
+      realffmpeg/ ─ real-ffmpeg skip gates and fixtures for media/ and scanner/ tests only; imports nothing internal
 ```
 
 One arrow is missing from that diagram rather than unbuilt: `getImage` reads a cached frame straight

@@ -136,7 +136,6 @@ package media_test
 import (
 	"errors"
 	"os"
-	"os/exec"
 	"runtime"
 	"strconv"
 	"strings"
@@ -144,6 +143,7 @@ import (
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/media"
+	"github.com/juthoff/Media-Player/server/internal/realffmpeg"
 )
 
 func TestMemoryLimitThreadsThroughToRealTarget(t *testing.T) {
@@ -379,8 +379,7 @@ func TestIntegrationMemoryCeilingRefusalIsNotTheFilesFault(t *testing.T) {
 	// err is media.ErrProbeMemoryCeiling or a *media.ProbeError with
 	// Unexplained() true, never an explained *media.ProbeError.
 	t.Parallel()
-	requireLinuxTools(t)
-	requireEncoder(t, "libx264")
+	realffmpeg.RequireLinuxX264(t)
 
 	// Between the start-up floor (240-256 MiB) and what the fixture's header
 	// read needs (392-448 MiB), measured by TestMeasureMemoryCeiling.
@@ -526,7 +525,7 @@ func TestMemoryLimitTrampolineAppliesRealUlimit(t *testing.T) {
 // requireLinux skips the calling test unless the RLIMIT_AS enforcement
 // internal/memlimit applies is meaningful — verified only on linux (see that
 // package's comment for why darwin's Setrlimit(RLIMIT_AS, ...) cannot enforce
-// anything at all). Narrower than requireLinuxTools, below: a scenario built
+// anything at all). Narrower than realffmpeg.RequireLinux: a scenario built
 // on the fake harness needs no real ffprobe or ffmpeg on PATH, only a linux
 // kernel to actually apply the limit it asks for.
 func requireLinux(t *testing.T) {
@@ -534,21 +533,6 @@ func requireLinux(t *testing.T) {
 
 	if runtime.GOOS != "linux" {
 		t.Skip("skipping: the memory-limit trampoline only enforces on linux")
-	}
-}
-
-// requireLinuxTools skips the calling test unless both binaries are present
-// and the RLIMIT_AS enforcement internal/memlimit applies is meaningful —
-// verified only on linux (see that package's comment for why darwin's
-// Setrlimit(RLIMIT_AS, ...) cannot enforce anything at all).
-func requireLinuxTools(t *testing.T) {
-	t.Helper()
-
-	requireLinux(t)
-	for _, binary := range []string{"ffmpeg", "ffprobe"} {
-		if _, err := exec.LookPath(binary); err != nil {
-			t.Skipf("skipping: %s is not on PATH", binary)
-		}
 	}
 }
 
@@ -563,8 +547,7 @@ func TestIntegrationMemoryLimitAdmitsOrdinaryWork(t *testing.T) {
 	// scenario in this file green, since a Probe/Extract call given
 	// MemoryLimit 0 behaves identically to one that was never trampolined.
 	t.Parallel()
-	requireLinuxTools(t)
-	requireEncoder(t, "libx264")
+	realffmpeg.RequireLinuxX264(t)
 
 	if media.ProbeMemoryLimit == 0 {
 		t.Fatal("media.ProbeMemoryLimit is 0, want it nonzero: a caller passing this constant would " +
@@ -604,8 +587,7 @@ func TestIntegrationMemoryLimitAdmitsRealisticMultiTrack(t *testing.T) {
 	// film needs, or so close to the start-up floor that a slightly heavier
 	// ffmpeg build could no longer start under it, fails here.
 	t.Parallel()
-	requireLinuxTools(t)
-	requireEncoder(t, "libx264")
+	realffmpeg.RequireLinuxX264(t)
 
 	fixture := realisticFixture(t)
 
@@ -693,7 +675,7 @@ func TestIntegrationMemoryLimitRefusesCleanly(t *testing.T) {
 	// any file is ever probed, so New() itself must fail here, wrapping
 	// ErrProbeMemoryCeilingUnusable.
 	t.Parallel()
-	requireLinuxTools(t)
+	realffmpeg.RequireLinux(t)
 
 	// Well below the shared-library floor a real ffprobe build needs just to
 	// start: measured at 240 MiB on the add-on's ffmpeg 5.1 and 256 MiB on
@@ -719,7 +701,7 @@ func TestIntegrationExtractMemoryLimitRefusesCleanly(t *testing.T) {
 	// catches the same too-tight ceiling at construction, wrapping
 	// ErrExtractMemoryCeilingUnusable.
 	t.Parallel()
-	requireLinuxTools(t)
+	realffmpeg.RequireLinux(t)
 
 	const tooSmall = 8 << 20
 	_, err := media.NewThumbnailer(media.ThumbnailOptions{Logger: discardLogger(), MemoryLimit: tooSmall})

@@ -46,6 +46,7 @@ import (
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/media"
+	"github.com/juthoff/Media-Player/server/internal/realffmpeg"
 )
 
 // measureCeilingEnv is the variable that opts a run into the measurement.
@@ -78,8 +79,7 @@ func TestMeasureMemoryCeiling(t *testing.T) {
 	if os.Getenv(measureCeilingEnv) != "1" {
 		t.Skipf("skipping: set %s=1 to measure the RLIMIT_AS ceilings of this ffmpeg build", measureCeilingEnv)
 	}
-	requireLinuxTools(t)
-	requireEncoder(t, "libx264")
+	realffmpeg.RequireLinuxX264(t)
 
 	probeFloor := searchCeiling(func(limit uint64) bool {
 		_, err := media.New(media.Options{Logger: discardLogger(), MemoryLimit: limit})
@@ -304,34 +304,17 @@ func longFilmFixture(t *testing.T) measureFixture {
 	return measureFixture{name: "long film, 3 h, 8 audio", root: root, rel: rel}
 }
 
-// attachmentsFixture is a Matroska film carrying fifty mebibytes of attached
-// fonts, five files of ten, the way an anime release carries its typesetting.
-// The matroska demuxer reads every attachment into memory while it opens the
-// file. Extract refuses Matroska outright (thumbnailArgs' whitelist is the MP4
-// family), so only this fixture's Probe figures mean anything.
+// attachmentsFixture is realffmpeg.EncodeFontsMatroska's film: a Matroska
+// carrying fifty mebibytes of attached fonts, which the matroska demuxer reads
+// into memory while it opens the file. Extract refuses Matroska outright
+// (thumbnailArgs' whitelist is the MP4 family), so only this fixture's Probe
+// figures mean anything.
 func attachmentsFixture(t *testing.T) measureFixture {
 	t.Helper()
 
-	fonts := t.TempDir()
-	font := make([]byte, 10<<20)
-	for i := range font {
-		font[i] = byte(i * 7)
-	}
-	args := []string{
-		"-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24:duration=2",
-		"-f", "lavfi", "-i", "sine=frequency=440:duration=2",
-		"-map", "0:v", "-map", "1:a",
-		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac",
-	}
-	for i := range 5 {
-		path := filepath.Join(fonts, fmt.Sprintf("Schrift%d.ttf", i))
-		if err := os.WriteFile(path, font, 0o600); err != nil {
-			t.Fatalf("writing attachment %d = %v", i, err)
-		}
-		args = append(args, "-attach", path,
-			fmt.Sprintf("-metadata:s:t:%d", i), "mimetype=application/x-truetype-font")
-	}
-	root, rel := encode(t, "Schriften.mkv", args...)
+	const rel = "Schriften.mkv"
+	root := t.TempDir()
+	realffmpeg.EncodeFontsMatroska(t, filepath.Join(root, rel))
 	return measureFixture{name: "matroska, 50 MiB attachments", root: root, rel: rel}
 }
 

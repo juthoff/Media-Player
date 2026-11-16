@@ -107,7 +107,6 @@ is a Matroska carrying 50 MiB of attached fonts, at 392 MiB. The costliest extra
 three-hour film, whose sample index is built on open, at 400 MiB. Both are sized for Ubuntu
 24.04's `ffmpeg` 6.1 as well, which needs up to 448 MiB to probe and 504 MiB to extract from, so a
 newer base is not refused at the edge.
-[#217](https://github.com/juthoff/Media-Player/issues/217) is measured against this image too.
 
 Changing the base or the `ffmpeg` build means measuring again. Build `make addon-image`, then
 cross-compile the media tests and run the harness inside the image, pinned to the Pi's four cores:
@@ -121,6 +120,47 @@ docker run --rm --cpuset-cpus 0-3 --entrypoint <dir>/media.test -e MEDIAPLAYER_M
 The rules that turn the report into the two constants are in their doc comments:
 `ProbeMemoryLimit` in `server/internal/media/ffprobe.go` and `ExtractMemoryLimit` in
 `server/internal/media/thumbnail.go`.
+
+**Sizing an address-space limit: no lower than 1 GiB.** The add-on sets no limit on the server
+itself, and the Supervisor offers none. An operator who adds one, with a systemd unit's `LimitAS=`
+or `ulimit -v` before exec, cannot go below the floor `mediaserver` needs just to start
+([#217](https://github.com/juthoff/Media-Player/issues/217)). These figures were measured in this
+image on four cores, under Docker Desktop's arm64 kernel, on 2026-11-16:
+
+- **Boot: 736 MiB.** Below that, the Go runtime aborts before `main` with `failed to reserve page
+  summary memory` or `out of memory: cannot allocate 4194304-byte block`. That is address space the
+  runtime reserves at start-up, sized by the architecture's 48-bit heap address range. It is not
+  memory the server uses, so no setting of ours lowers it.
+- **Serving and a scan: 744 MiB in one run, 776 MiB in the next.** The server starts, answers
+  `/healthz` and scans a one-film library, indexing the film and caching its frame. This floor
+  sits above the boot floor and moves between runs because it pays the boot cost twice. Every
+  `ffprobe` and `ffmpeg` is started through the memlimit trampoline, which is `mediaserver`
+  itself, re-executed. It inherits the server's limit and must boot the Go runtime and every
+  package's init under it before it can lower the limit for its child. Close to the edge that
+  boot fails some of the time. The server then refuses to start, reporting that `ffprobe` could
+  not run under its ceiling. At 768 MiB the second run saw exactly that.
+- **Resident: about 20 MiB.** That is the server's own peak across that scan, with no limit.
+
+Two facts decide the recommendation. First, `RLIMIT_AS` is per process. The server's limit and the
+512/640 MiB of each `ffprobe` or `ffmpeg` it forks do not add up, so they are not a shared budget.
+Second, the memlimit trampoline clamps each child to the lower of its own ceiling and the server's
+(`clampRequestedLimit`). A server limit below 640 MiB would shrink `ExtractMemoryLimit` too, but
+nothing that low boots anyway. The smallest limit worth setting is the higher serve floor plus the
+quarter of headroom `TestIntegrationMemoryLimitAdmitsRealisticMultiTrack` keeps, about 970 MiB,
+rounded up to **1 GiB**. Anything lower saves no memory, because what the limit bounds is
+reservations, not use.
+
+What the Pi's physical memory pays is resident memory: the server's ~20 MiB plus the children in
+flight, at most two probes (`defaultProbeConcurrency`) or one extraction
+(`defaultThumbnailConcurrency`), since a scan probes before it extracts. A realistic film stays
+far below the Pi's 1 GiB. [#212](https://github.com/juthoff/Media-Player/issues/212)'s adversarial 64-stream file is the outlier: `ffprobe` 5.1 holds
+439 MiB resident for it, so two such probes at once come close to a 1 GiB Pi's whole memory. An
+address-space limit on the server does not change that, because each child is bounded by its own
+ceiling.
+
+Measure again whenever the Go toolchain or the base image changes. The harness is
+`server/internal/media/serverfloormeasure_test.go`. Run it like the `ffmpeg` one, adding
+`-e MEDIAPLAYER_MEASURE_SERVER_BINARY=mediaserver` and `-test.run MeasureServerFloor`.
 
 **The image refuses an `ffmpeg` the server cannot use.** The build fails unless `ffmpeg` lists the
 `cc_dec` decoder and the `lavfi` input. Without `cc_dec`, EIA-608 captions convert to nothing

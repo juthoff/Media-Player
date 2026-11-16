@@ -15,8 +15,9 @@
 // package, this one runs real ffprobe and real ffmpeg, because the claim is
 // about what a real ffprobe reports under a real RLIMIT_AS; the fake cannot say
 // that. RLIMIT_AS enforces only on linux (see internal/memlimit's package
-// comment), so the scenario skips everywhere else, and wherever either binary
-// is missing.
+// comment), so the scenario skips everywhere else, wherever either binary is
+// missing, and on a build without libx264. The gate and the fixture are
+// internal/realffmpeg's, shared with internal/media.
 //
 // Scenarios (TestMemoryCeilingRefusalKeepsAnIndexedTitle):
 //  1. a film indexed without a ceiling survives a full rescan whose prober runs
@@ -35,16 +36,12 @@
 package scanner_test
 
 import (
-	"bytes"
-	"fmt"
-	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"testing"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
+	"github.com/juthoff/Media-Player/server/internal/realffmpeg"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 )
 
@@ -59,7 +56,7 @@ func TestMemoryCeilingRefusalKeepsAnIndexedTitle(t *testing.T) {
 	// MediaFile.DeletedAt after the rescan; len(Movies().List); and the
 	// report entries' Path and Reason.
 	t.Parallel()
-	requireLinuxFFmpeg(t)
+	realffmpeg.RequireLinuxX264(t)
 
 	// Between ffprobe's start-up floor (240-256 MiB) and what this fixture's
 	// header read needs (392-448 MiB), as internal/media's
@@ -67,7 +64,7 @@ func TestMemoryCeilingRefusalKeepsAnIndexedTitle(t *testing.T) {
 	const ceiling = 320 << 20
 
 	films := t.TempDir()
-	encodeFontsMatroska(t, filepath.Join(films, memoryCeilingFilm))
+	realffmpeg.EncodeFontsMatroska(t, filepath.Join(films, memoryCeilingFilm))
 
 	db := openIndex(t)
 	roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
@@ -123,58 +120,5 @@ func TestMemoryCeilingRefusalKeepsAnIndexedTitle(t *testing.T) {
 		t.Errorf("UnmatchedFile.Reason = %q, want %q or %q — ffprobe's own \"Cannot allocate memory\" "+
 			"reads as the file's fault, which it is not", report[0].Reason,
 			scanner.ReasonProbeMemoryCeiling, scanner.ReasonProbeRefusalUnexplained)
-	}
-}
-
-// requireLinuxFFmpeg skips the calling test unless it runs on linux, where
-// RLIMIT_AS is enforced, with both ffmpeg and ffprobe on PATH.
-func requireLinuxFFmpeg(t *testing.T) {
-	t.Helper()
-
-	if runtime.GOOS != "linux" {
-		t.Skip("skipping: the memory-limit trampoline only enforces on linux")
-	}
-	for _, binary := range []string{"ffmpeg", "ffprobe"} {
-		if _, err := exec.LookPath(binary); err != nil {
-			t.Skipf("skipping: %s is not on PATH", binary)
-		}
-	}
-}
-
-// encodeFontsMatroska writes a two-second 1080p H.264/AAC Matroska carrying
-// fifty mebibytes of attached fonts, five files of ten, to path — the shape of
-// internal/media's attachmentsFixture, which the matroska demuxer reads into
-// memory whole while it opens the file. A build that cannot produce it skips
-// the test rather than failing it.
-func encodeFontsMatroska(t *testing.T, path string) {
-	t.Helper()
-
-	fonts := t.TempDir()
-	font := make([]byte, 10<<20)
-	for i := range font {
-		font[i] = byte(i * 7)
-	}
-	args := []string{
-		"-nostdin", "-loglevel", "error", "-y",
-		"-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24:duration=2",
-		"-f", "lavfi", "-i", "sine=frequency=440:duration=2",
-		"-map", "0:v", "-map", "1:a",
-		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac",
-	}
-	for i := range 5 {
-		fontPath := filepath.Join(fonts, fmt.Sprintf("Schrift%d.ttf", i))
-		if err := os.WriteFile(fontPath, font, 0o600); err != nil {
-			t.Fatalf("writing attachment %d: %v", i, err)
-		}
-		args = append(args, "-attach", fontPath,
-			fmt.Sprintf("-metadata:s:t:%d", i), "mimetype=application/x-truetype-font")
-	}
-	args = append(args, path)
-
-	cmd := exec.CommandContext(t.Context(), "ffmpeg", args...)
-	var diagnostics bytes.Buffer
-	cmd.Stderr = &diagnostics
-	if err := cmd.Run(); err != nil {
-		t.Skipf("skipping: this ffmpeg could not produce the fixture (%v): %s", err, diagnostics.String())
 	}
 }
