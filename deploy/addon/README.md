@@ -95,13 +95,32 @@ call, which is why the password is asked for only once.
 **The ffmpeg build is Debian bookworm's own, dynamically linked.** The base is
 `ghcr.io/home-assistant/aarch64-base-debian:bookworm`, and `ffmpeg` comes from `apt` (5.1). There
 were three candidates: this one, the Alpine base with musl, and a pinned third-party static build.
-Bookworm won because #212's `RLIMIT_AS` measurements were taken on bookworm, including the roughly
-192–256 MiB that its shared libraries need just to load. Those numbers still describe the shipped
-build. Its libraries also sit in the standard paths, and they have to: the memlimit trampoline starts
-`ffprobe` and `ffmpeg` with an empty environment, so `LD_LIBRARY_PATH` is never available to them.
-[#216](https://github.com/juthoff/Media-Player/issues/216) (`ProbeMemoryLimit`,
-`ExtractMemoryLimit`) and [#217](https://github.com/juthoff/Media-Player/issues/217) are measured
-against exactly this image. Changing the base or the `ffmpeg` build means measuring both again.
+Bookworm won because #212's `RLIMIT_AS` measurements were taken on bookworm. Its libraries also sit
+in the standard paths, and they have to: the memlimit trampoline starts `ffprobe` and `ffmpeg` with
+an empty environment, so `LD_LIBRARY_PATH` is never available to them.
+
+`ProbeMemoryLimit` (512 MiB) and `ExtractMemoryLimit` (640 MiB) were measured against this image
+([#216](https://github.com/juthoff/Media-Player/issues/216)). Its `ffprobe` and `ffmpeg` need
+240 MiB of address space just to load their shared libraries. A film with eight audio and eight
+subtitle tracks needs 248 MiB to probe and 288 MiB to extract from. The costliest probe measured
+is a Matroska carrying 50 MiB of attached fonts, at 392 MiB. The costliest extraction is from a
+three-hour film, whose sample index is built on open, at 400 MiB. Both are sized for Ubuntu
+24.04's `ffmpeg` 6.1 as well, which needs up to 448 MiB to probe and 504 MiB to extract from, so a
+newer base is not refused at the edge.
+[#217](https://github.com/juthoff/Media-Player/issues/217) is measured against this image too.
+
+Changing the base or the `ffmpeg` build means measuring again. Build `make addon-image`, then
+cross-compile the media tests and run the harness inside the image, pinned to the Pi's four cores:
+
+```
+env GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go -C server test -c -o <dir>/media.test ./internal/media/
+docker run --rm --cpuset-cpus 0-3 --entrypoint <dir>/media.test -e MEDIAPLAYER_MEASURE_MEMORY_CEILING=1 \
+    -v <dir>:<dir> mediaplayer-addon:dev -test.run MeasureMemoryCeiling -test.v -test.timeout 30m
+```
+
+The rules that turn the report into the two constants are in their doc comments:
+`ProbeMemoryLimit` in `server/internal/media/ffprobe.go` and `ExtractMemoryLimit` in
+`server/internal/media/thumbnail.go`.
 
 **The image refuses an `ffmpeg` the server cannot use.** The build fails unless `ffmpeg` lists the
 `cc_dec` decoder and the `lavfi` input. Without `cc_dec`, EIA-608 captions convert to nothing

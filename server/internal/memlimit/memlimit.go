@@ -11,9 +11,8 @@
 // a cgroup memory.max applied through Cmd.SysProcAttr's cgroup-FD fields, or
 // a container-level limit imposed by whatever runs the add-on — are either
 // unbuilt or unverifiable from this codebase: cgroup v2 needs a pre-created
-// cgroup this package cannot assume exists, and no container-level limit is
-// committed anywhere yet — deploy/addon/ is still an empty M4 placeholder, so
-// there is no image and therefore no container limit to rely on.
+// cgroup this package cannot assume exists, and the add-on image in
+// deploy/addon/ sets no container-level limit, so there is none to rely on.
 //
 // A re-exec sidesteps both problems. RLIMIT_AS is set with the plain standard
 // library — syscall.Setrlimit, syscall.Rlimit and syscall.RLIMIT_AS are all

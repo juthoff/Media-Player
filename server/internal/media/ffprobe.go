@@ -55,7 +55,9 @@ const (
 	// 64 in-budget 4K streams peak around 1.4 GB resident, so the ceiling
 	// narrows the exposure by roughly 15x against the 1000-stream default
 	// rather than bounding it under the Pi's own gigabyte — #212 carries the
-	// measurement.
+	// measurement. That figure is ffprobe 9.0.1's; the add-on's ffmpeg 5.1
+	// peaks at 439 MiB for the same shape, and ProbeMemoryLimit bounds it
+	// either way (#216).
 	maxProbeStreams = 64
 )
 
@@ -65,18 +67,40 @@ const (
 // ffprobe directly, with no trampoline at all. cmd/mediaserver is the one
 // real caller and passes this constant rather than a literal.
 //
-// Five hundred and twelve mebibytes, and it is provisional rather than
-// measured the way maxDecodePixels and maxDecodeAlloc are: verifying it
-// meant building a linux/arm64 rig this repository has no CI for (Docker,
-// standing in for the Pi this cannot run on directly), and what it found was
-// that dynamic-linking overhead — not decode cost — sets the practical floor.
-// Below roughly 192-256 MiB, ffprobe cannot finish loading its own shared
-// libraries under a Debian build, before a single byte of any file is read.
-// That floor moves with the deployment's actual ffmpeg build, which
-// deploy/addon/ does not decide yet (an M4 placeholder) — so this number is a
-// starting point clear of that floor with real headroom, not a final answer;
-// #216 re-derives it once the build is fixed, the way #205 already does for
-// maxDecodePixels and maxDecodeAlloc.
+// Five hundred and twelve mebibytes, measured rather than reasoned (#216,
+// 2026-11-16): memoryceilingmeasure_test.go run inside the add-on image
+// (deploy/addon: Debian bookworm's dynamically linked ffmpeg 5.1, linux/arm64,
+// pinned to the Pi's four cores), and again against Ubuntu 24.04's ffmpeg 6.1,
+// the build CI runs. Start-up alone costs 240 MiB on 5.1 and 256 MiB on 6.1:
+// ffprobe cannot finish loading its own shared libraries under that, before a
+// single byte of any file is read. The rule is the larger of that floor times
+// one and a half and the costliest real file's need times one and a quarter,
+// rounded up to a multiple of 64 MiB, capped at 512 because two probes run at
+// once on a one-gigabyte Pi. TestIntegrationMemoryLimitAdmitsRealisticMultiTrack
+// holds the margin over start-up.
+//
+// The costliest real file is not a large picture but a Matroska carrying
+// fifty mebibytes of attached fonts, as anime releases do: the demuxer reads
+// every attachment while it opens the file, and that needs 392 MiB on 5.1 and
+// up to 448 on 6.1. A film with eight audio and eight subtitle tracks needs
+// 248 MiB, and three hours of one — whose sample index the mov demuxer builds
+// on open — no more. So 384 would have refused the font-heavy file, and a
+// refusal under this ceiling reads as a fact about the file: "Cannot allocate
+// memory", which drops the title from the library. 512 admits it with 30%
+// headroom on 5.1 and about 14% on 6.1, whose outcome near its need is not
+// even monotonic: it can pass at one ceiling and fail at a higher one.
+//
+// It does not refuse #212's aggregate attack, and no ceiling that admits real
+// files could: sixty-four in-budget 4K streams probe under 304 MiB on 5.1 and
+// 320 on 6.1, frame count and stream-copying making no difference. What the
+// ceiling does is bound that file at itself. #212's own figure of 1.4 GB
+// resident was taken with ffprobe 9.0.1 at about 21.5 MB a stream; the
+// shipped 5.1 peaks at 439 MiB for the same shape unbounded, about 7 MB a
+// stream. That unbounded resident figure exceeds the address space the
+// bounded run needs because a bounded ffprobe does not get the decoder threads
+// and malloc arenas an unbounded one spreads across its cores; it adapts
+// rather than fails. A change of base image or ffmpeg build means running the
+// harness again (deploy/addon/README.md, "The ffmpeg build").
 //
 // defaultProbeConcurrency lets two probes run at once, and probeAll never
 // overlaps with the extraction pass (scanner/reconcile.go's scanRoot runs

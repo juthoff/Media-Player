@@ -514,11 +514,10 @@
 // stated worst case is two ProbeMemoryLimit ceilings at once, and neither
 // constant is derived from how much RAM the deployment target actually has
 // to give — a wrong-shaped derivation could still exhaust the machine, just
-// through more children rather than one large one. What remains open past
-// that is the exact ceiling, and whether it should be derived from the
-// deployment's RAM budget rather than only from the shared-library floor —
-// both provisional pending the deployment's actual ffmpeg build; see
-// ProbeMemoryLimit's own comment and #216.
+// through more children rather than one large one. Both ceilings are now
+// measured against the add-on's own ffmpeg build (#216), derived from the
+// shared-library floor and from what real files need rather than from the
+// Pi's RAM; see ProbeMemoryLimit's own comment.
 //
 // RLIMIT_AS counts address space rather than resident size, which is why
 // that build matters as much as it does: a shared library mapped but never
@@ -543,12 +542,11 @@
 // hundreds of megabytes in many separate allocations on a machine that has a
 // gigabyte — the total nothing per-flag bound counts, as above.
 // internal/memlimit's RLIMIT_AS ceiling is what catches the sum instead, on
-// both children, but its own exact value is itself the residual now: it is
-// provisional rather than measured against the deployment's actual ffmpeg
-// build, which does not exist yet, so a household running a build meaningfully
-// different from the one this was checked against is not fully covered by a
-// number chosen for a different one. The deadline bounds only how long any of
-// this is held.
+// both children. Its value is measured against the add-on's ffmpeg 5.1 and
+// Ubuntu 24.04's 6.1 (#216), so a household running a build meaningfully
+// different from those is not fully covered by a number chosen for them; the
+// harness in memoryceilingmeasure_test.go re-derives it. The deadline bounds
+// only how long any of this is held.
 //
 // A file rotated by a display matrix reports its coded orientation, because
 // nothing here reads the matrix.

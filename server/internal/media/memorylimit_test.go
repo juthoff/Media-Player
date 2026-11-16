@@ -82,6 +82,17 @@
 //  8. scenario 4's counterpart for NewThumbnailer/Extract — a limit ffmpeg
 //     cannot even start under is caught at construction, wrapping
 //     media.ErrExtractMemoryCeilingUnusable.
+//  9. the shipped ProbeMemoryLimit and ExtractMemoryLimit admit a realistic
+//     multi-track film and keep headroom over the binary's own start-up cost
+//     (#216) — checks, against real ffprobe/ffmpeg: Probe of the realistic
+//     fixture (1080p H.264, eight AAC, eight mov_text) returns err nil,
+//     len(Info.AudioTracks) 8 and len(Info.SubtitleTracks) 8 under
+//     ProbeMemoryLimit; Extract of a frame of it returns err nil under
+//     ExtractMemoryLimit; and New and NewThumbnailer both still construct at
+//     four fifths of their constant, so each keeps at least 25% over the
+//     floor its construction self-check (#329) measures. No assertion sits
+//     near a measured need: ffmpeg 6.1's extraction is non-monotonic close to
+//     its edge, and a margin that tight would be flaky in CI.
 //
 // Out of scope:
 //   - Proving RLIMIT_AS actually bounds a real decode's memory, as opposed to
@@ -380,6 +391,96 @@ func TestIntegrationMemoryLimitAdmitsOrdinaryWork(t *testing.T) {
 	}
 }
 
+// TestIntegrationMemoryLimitAdmitsRealisticMultiTrack covers scenario 9.
+func TestIntegrationMemoryLimitAdmitsRealisticMultiTrack(t *testing.T) {
+	// Attributes checked: Probe's err, len(Info.AudioTracks) and
+	// len(Info.SubtitleTracks) for the realistic fixture under
+	// ProbeMemoryLimit; Extract's err for it under ExtractMemoryLimit; and
+	// New's and NewThumbnailer's err at four fifths of their constant. A
+	// re-derivation (#216) that set either constant below what a household's
+	// film needs, or so close to the start-up floor that a slightly heavier
+	// ffmpeg build could no longer start under it, fails here.
+	t.Parallel()
+	requireLinuxTools(t)
+	requireEncoder(t, "libx264")
+
+	fixture := realisticFixture(t)
+
+	t.Run("Probe reads every track of the realistic film under ProbeMemoryLimit", func(t *testing.T) {
+		t.Parallel()
+
+		prober, err := media.New(media.Options{Logger: discardLogger(), MemoryLimit: media.ProbeMemoryLimit})
+		if err != nil {
+			t.Fatalf("New(MemoryLimit: ProbeMemoryLimit) = %v, want a Prober", err)
+		}
+		info, err := prober.Probe(t.Context(), fixture.root, fixture.rel)
+		if err != nil {
+			t.Fatalf("Probe() = %v, want the realistic film probed under ProbeMemoryLimit (%d MiB)",
+				err, media.ProbeMemoryLimit>>20)
+		}
+		if got := len(info.AudioTracks); got != 8 {
+			t.Errorf("len(Info.AudioTracks) = %d, want the 8 AAC tracks the fixture muxed", got)
+		}
+		if got := len(info.SubtitleTracks); got != 8 {
+			t.Errorf("len(Info.SubtitleTracks) = %d, want the 8 mov_text tracks the fixture muxed", got)
+		}
+	})
+
+	t.Run("Extract takes a frame of the realistic film under ExtractMemoryLimit", func(t *testing.T) {
+		t.Parallel()
+
+		thumbnailer, err := media.NewThumbnailer(
+			media.ThumbnailOptions{Logger: discardLogger(), MemoryLimit: media.ExtractMemoryLimit})
+		if err != nil {
+			t.Fatalf("NewThumbnailer(MemoryLimit: ExtractMemoryLimit) = %v, want a Thumbnailer", err)
+		}
+		if _, err := thumbnailer.Extract(
+			t.Context(), fixture.root, fixture.rel, 500*time.Millisecond, defaultStreamIndex); err != nil {
+			t.Errorf("Extract() = %v, want a frame of the realistic film under ExtractMemoryLimit (%d MiB)",
+				err, media.ExtractMemoryLimit>>20)
+		}
+	})
+
+	// margins is the construction-headroom table: each entry starts one real
+	// binary under four fifths of the constant that bounds it.
+	margins := []struct {
+		// name says which constructor and constant the subtest exercises.
+		name string
+		// limit is four fifths of the shipped constant, in bytes.
+		limit uint64
+		// construct builds the Prober or Thumbnailer under limit and returns
+		// its construction error.
+		construct func(limit uint64) error
+	}{
+		{
+			name:  "New starts under four fifths of ProbeMemoryLimit",
+			limit: media.ProbeMemoryLimit * 4 / 5,
+			construct: func(limit uint64) error {
+				_, err := media.New(media.Options{Logger: discardLogger(), MemoryLimit: limit})
+				return err
+			},
+		},
+		{
+			name:  "NewThumbnailer starts under four fifths of ExtractMemoryLimit",
+			limit: media.ExtractMemoryLimit * 4 / 5,
+			construct: func(limit uint64) error {
+				_, err := media.NewThumbnailer(media.ThumbnailOptions{Logger: discardLogger(), MemoryLimit: limit})
+				return err
+			},
+		},
+	}
+	for _, tt := range margins {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if err := tt.construct(tt.limit); err != nil {
+				t.Errorf("construction at %d MiB = %v, want it to succeed: the shipped constant keeps "+
+					"less than 25%% headroom over this ffmpeg build's own start-up cost", tt.limit>>20, err)
+			}
+		})
+	}
+}
+
 func TestIntegrationMemoryLimitRefusesCleanly(t *testing.T) {
 	// Attributes checked: that a limit far below what ffprobe needs even to
 	// start is now caught at construction — New's own verifyProbeMemoryCeiling
@@ -392,8 +493,8 @@ func TestIntegrationMemoryLimitRefusesCleanly(t *testing.T) {
 	requireLinuxTools(t)
 
 	// Well below the shared-library floor a real ffprobe build needs just to
-	// start (~192-256 MiB, measured against a Debian build — see
-	// ProbeMemoryLimit's own comment).
+	// start: measured at 240 MiB on the add-on's ffmpeg 5.1 and 256 MiB on
+	// Ubuntu 24.04's 6.1 (#216 — see ProbeMemoryLimit's own comment).
 	const tooSmall = 8 << 20
 	_, err := media.New(media.Options{Logger: discardLogger(), MemoryLimit: tooSmall})
 	if err == nil {

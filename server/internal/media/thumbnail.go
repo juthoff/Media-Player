@@ -88,9 +88,9 @@ const (
 	// expensive-but-legitimate one. Two things narrow that residual now.
 	// ExtractMemoryLimit's RLIMIT_AS ceiling, applied outside this argv by
 	// internal/memlimit (#212), counts the sum a pixel count cannot see; it
-	// is provisional until re-derived against the build the add-on ships
-	// (#216), and it is a backstop rather than a decision — it kills a
-	// process already running rather than skipping one. The decision itself
+	// is measured against the build the add-on ships (#216), and it is a
+	// backstop rather than a decision — it kills a process already running
+	// rather than skipping one. The decision itself
 	// is DecodableGeometry, below, which is byte-aware on the extraction
 	// side: it scales this same pixel ceiling down by pix_fmt and bit depth
 	// before a process is ever forked, using the 113/304 MB pair above as
@@ -205,9 +205,23 @@ const (
 // ProbeMemoryLimit, and cmd/mediaserver's real caller passes this constant
 // rather than a literal, the same way.
 //
-// Five hundred and twelve mebibytes, provisional for the same reason
-// ProbeMemoryLimit is — see its comment for what "provisional" means here and
-// why. Kept as its own constant rather than shared with ProbeMemoryLimit
+// Six hundred and forty mebibytes, measured the way ProbeMemoryLimit is — see
+// its comment for the harness, the builds and the start-up floor (240 MiB on
+// the add-on's ffmpeg 5.1, 312 on Ubuntu 24.04's 6.1). The costliest
+// extractions measured are a frame from a three-hour film, whose sample index
+// the mov demuxer builds on open — 400 MiB on 5.1, 448 on 6.1 — and from
+// #212's sixty-four-stream 4K file: 368 MiB on 5.1, 504 on 6.1. The single
+// pictures DecodableGeometry still admits cost less — HEVC at the full 8-bit
+// budget and at the halved 10-bit one, 320 MiB on 5.1, at most 464 on 6.1.
+// One and a quarter times 6.1's need, rounded up to a
+// multiple of 64 MiB, gives this number; 5.1 alone would have allowed 512, and
+// the extra 128 is so a newer base image's ffmpeg is not refused at the edge.
+// 6.1 does not fail consistently near its need — an extraction can pass at
+// one ceiling, fail at a higher one and pass again — which is a second reason
+// not to sit close to it. TestIntegrationMemoryLimitAdmitsRealisticMultiTrack
+// holds the margin over start-up.
+//
+// Kept as its own constant rather than shared with ProbeMemoryLimit
 // because the two are scaled by different concurrency, not by the same
 // physical decode cost the way maxDecodePixels and maxDecodeAlloc are shared:
 // defaultThumbnailConcurrency is 1 against defaultProbeConcurrency's 2, and
@@ -216,7 +230,7 @@ const (
 // itself alone, never itself plus two of ProbeMemoryLimit. The subtitle
 // conversion pass (#607) runs after both, under the same concurrency and this
 // same ceiling, on the same argument.
-const ExtractMemoryLimit = 512 << 20
+const ExtractMemoryLimit = 640 << 20
 
 // ExtractableContainer reports whether a container name is one Extract can grab
 // a frame from.
