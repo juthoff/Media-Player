@@ -51,11 +51,12 @@ func (s *Server) GetHealth(w http.ResponseWriter, r *http.Request) {
 // with no usable signing key still answers /healthz with 200, on purpose, so
 // this is the only place a monitor can tell "up and cannot stream" from "up".
 //
-// UptimeSeconds is floored at zero rather than reported as time.Since(startedAt)
-// gives it. That call is immune to the wall clock stepping — a startedAt built
-// from time.Now(), as the running server's always is, carries a monotonic
-// reading, and time.Since subtracts monotonic readings when both sides have
-// one, ignoring the wall clock entirely; connLimiterClockStart's own doc
+// UptimeSeconds is measured with s.now, which is time.Now outside a test, and
+// floored at zero rather than reported as the subtraction gives it. That
+// subtraction is immune to the wall clock stepping — a startedAt built from
+// time.Now(), as the running server's always is, carries a monotonic reading,
+// and Time.Sub subtracts monotonic readings when both sides have one, ignoring
+// the wall clock entirely; connLimiterClockStart's own doc
 // records the same guarantee for the same reason (#92). What can still go
 // negative is startedAt itself losing that reading before it reaches here:
 // Options.StartedAt is exported, and a Time decoded from JSON or YAML, or one
@@ -65,7 +66,7 @@ func (s *Server) GetHealth(w http.ResponseWriter, r *http.Request) {
 // future caller to know the difference.
 func (s *Server) GetServerInfo(w http.ResponseWriter, r *http.Request) {
 	info := gen.ServerInfo{
-		UptimeSeconds:     max(int64(time.Since(s.startedAt)/time.Second), 0),
+		UptimeSeconds:     max(int64(s.now().Sub(s.startedAt)/time.Second), 0),
 		StreamingUnsigned: s.stream.Unsigned(),
 	}
 	// Omitted rather than empty when the build has no version to report, which

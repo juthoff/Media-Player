@@ -79,6 +79,9 @@ type Server struct {
 	// startedAt is when the process began serving, which is what GetServerInfo
 	// reports an uptime against.
 	startedAt time.Time
+	// now is the clock GetServerInfo measures that uptime with: Options.Now,
+	// or time.Now when that was nil.
+	now func() time.Time
 	// thumbnailDir is where GetImage reads a cached frame from, one file per
 	// image id, named exactly as the scanner's own thumbnail sweep names them.
 	thumbnailDir string
@@ -118,15 +121,17 @@ type Options struct {
 	Streamer *streaming.Streamer
 	// Auth checks credentials and runs the pairing flow. Required.
 	Auth *auth.Service
-	// Now is the clock the pairing rate limit measures its window against. Nil
-	// means time.Now, and a test supplies its own so that asserting a limit does
-	// not mean sleeping through one.
+	// Now is the clock the pairing rate limit measures its window against and
+	// GetServerInfo measures uptime with. Nil means time.Now, and a test supplies
+	// its own so that asserting a limit does not mean sleeping through one, nor
+	// an uptime depend on how long the test took to reach the request.
 	Now func() time.Time
 	// Version is reported by GetServerInfo. An empty value is omitted from the
 	// response, which is what the contract specifies for a build with no version
 	// to report.
 	Version string
-	// StartedAt is the instant uptime is measured from. Zero means now.
+	// StartedAt is the instant uptime is measured from. Zero means now, read
+	// from Now.
 	StartedAt time.Time
 	// ThumbnailDir is where GetImage reads a cached frame from. Required — the
 	// same directory the scanner was given as its own ThumbnailDir, so the two
@@ -200,13 +205,16 @@ func New(opts Options) (*Server, error) {
 	if opts.SubtitleDir == "" {
 		return nil, errors.New("api: a subtitle directory is required")
 	}
-	startedAt := opts.StartedAt
-	if startedAt.IsZero() {
-		startedAt = time.Now()
-	}
 	now := opts.Now
 	if now == nil {
 		now = time.Now
+	}
+	// Read from the same clock GetServerInfo subtracts it from, so a test that
+	// injects Now without a StartedAt measures an uptime of zero rather than
+	// the distance between its fake clock and the real one.
+	startedAt := opts.StartedAt
+	if startedAt.IsZero() {
+		startedAt = now()
 	}
 	// Copied rather than kept, so a caller reusing its slice cannot change what
 	// a running server shows; and an empty set is a server with no library
@@ -230,6 +238,7 @@ func New(opts Options) (*Server, error) {
 		pairingLimit: newLimiter(now),
 		version:      opts.Version,
 		startedAt:    startedAt,
+		now:          now,
 		thumbnailDir: opts.ThumbnailDir,
 		subtitleDir:  opts.SubtitleDir,
 		libraries:    libraries,

@@ -35,6 +35,10 @@
 //  4. a clock stepped backward past the start time reports zero rather than a
 //     negative uptime — checks, per size of step: the status code, the decoded
 //     ServerInfo.UptimeSeconds, and the raw `uptimeSeconds` number on the wire
+//  5. a server given a clock and no start time measures its uptime from that
+//     clock alone — checks: the status code and ServerInfo.UptimeSeconds of a
+//     first request on the unmoved clock (exactly 0) and of a second one after
+//     the clock is advanced 90 seconds (exactly 90)
 //
 // Out of scope:
 //   - Which credential the contract declares for getServerInfo, and the
@@ -47,13 +51,14 @@
 //     what requirementFor classifies on, so a spelling that routed one way and
 //     read another would be a way past the admin check rather than past the
 //     device one.
-//   - Stepping the host's own clock. time.Since(startedAt) is immune to that
-//     for the running server's own StartedAt, which always carries a
-//     monotonic reading — scenario 4 instead reproduces the negative
-//     subtraction a *stripped* monotonic reading would eventually produce, by
-//     starting the server in the future, without a fake clock, root, or a
-//     container of its own. See scenario 4's own comment for why those are
-//     the same number reached by different routes rather than the same state.
+//   - Stepping the host's own clock. A running server whose StartedAt carries
+//     a monotonic reading is immune to that — scenario 4 instead hands the
+//     handler a fixed clock through Options.Now and a StartedAt placed relative
+//     to it, which reproduces the negative subtraction a *stripped* monotonic
+//     reading would eventually produce without root or a container of its
+//     own, and without any row depending on how much real time the request
+//     takes (issue #747). See scenario 4's own comment for why those are the
+//     same number reached by different routes rather than the same state.
 //   - Whether a closed index is a state a running server actually reaches. It
 //     is not, ordinarily — run holds the index open for the life of the
 //     process. It is used here as the only way to prove a negative the
@@ -67,6 +72,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -435,7 +441,7 @@ func TestServerInfo(t *testing.T) {
 	t.Run("a clock stepped backward past the start time reports zero rather than a negative uptime", func(t *testing.T) {
 		t.Parallel()
 
-		// time.Since(startedAt) is immune to the wall clock stepping, the
+		// The uptime subtraction is immune to the wall clock stepping, the
 		// running server's own startedAt always carrying a monotonic reading —
 		// see connLimiterClockStart's doc in connlimit.go, which records the
 		// same guarantee for the same target hardware. What this floor actually
@@ -449,82 +455,85 @@ func TestServerInfo(t *testing.T) {
 		// what a client is handed has to be floored at zero rather than handed
 		// a value its own generated type calls out of range for a duration.
 		//
-		// A start time in the *future* reproduces a negative subtraction
-		// without needing a StartedAt stripped of its monotonic reading, a
-		// fake clock, root, or a container whose CLOCK_REALTIME this test may
-		// step: time.Now().Add(d) advances the monotonic reading right along
-		// with the wall clock, so the two remain comparable and the result is
-		// exactly as negative as offset says — the same number a stripped
-		// StartedAt's wall-clock-only subtraction would reach by a different
-		// route, not the state a real backward step leaves a monotonic-bearing
-		// StartedAt in, which it never can.
+		// The handler measures uptime against Options.Now, so this test
+		// supplies a clock that always answers the same instant and places
+		// StartedAt relative to it. A start time *after* that instant
+		// reproduces a negative subtraction without needing a StartedAt
+		// stripped of its monotonic reading, root, or a container whose
+		// CLOCK_REALTIME this test may step: neither side carries a monotonic
+		// reading, so the subtraction is exactly as negative as offset says —
+		// the same number a stripped StartedAt's wall-clock-only subtraction
+		// would reach by a different route, not the state a real backward step
+		// leaves a monotonic-bearing StartedAt in, which it never can.
+		//
+		// The fixed clock is also what makes every row exact. Measured against
+		// the real clock, the half-second row reported 1 rather than 0 whenever
+		// more than half a second passed between building StartedAt and
+		// answering the request, which -race on a loaded machine made visible
+		// (issue #747).
 		//
 		// The first row is the other arm of the same floor, kept in the table
 		// rather than left to the scenarios above: a floor that clamped every
 		// reading to zero would satisfy every other row here.
+		at := time.Date(2026, 3, 14, 21, 30, 0, 0, time.UTC)
 		tests := []struct {
 			name string
-			// offset places StartedAt relative to now. Negative is a server that
-			// really has been up that long; positive reproduces the negative
-			// subtraction a stripped-monotonic StartedAt would eventually reach,
-			// not a state a real backward clock step can leave a running server
-			// in — see this test's own comment above for why.
+			// offset places StartedAt relative to the fixed clock's instant.
+			// Negative is a server that really has been up that long; positive
+			// reproduces the negative subtraction a stripped-monotonic StartedAt
+			// would eventually reach, not a state a real backward clock step can
+			// leave a running server in — see this test's own comment above for
+			// why.
 			offset time.Duration
-			// wantMin and wantMax bound the reported uptime. Bounded rather than
-			// exact wherever the row's answer moves with the clock during the
-			// request, which a loaded machine makes visible.
-			wantMin, wantMax int64
+			// want is the exact uptime the handler reports. Exact for every row,
+			// because the clock it is measured against does not move during the
+			// request.
+			want int64
 			// why explains what the row is, so a failure reads as the property
 			// rather than as two numbers.
 			why string
 		}{
 			{
-				name:    "a clock that never stepped",
-				offset:  -90 * time.Second,
-				wantMin: 90,
-				wantMax: 120,
+				name:   "a clock that never stepped",
+				offset: -90 * time.Second,
+				want:   90,
 				why: "this server really has been up 90 seconds, and a floor that clamped a " +
 					"genuine reading would report an appliance that is permanently zero seconds old",
 			},
 			{
-				name:    "a start time of exactly now",
-				offset:  0,
-				wantMin: 0,
-				wantMax: 1,
-				why: "the boundary between the two arms: the subtraction is zero or a few " +
-					"microseconds either side of it, and both floor to the same answer",
+				name:   "a start time of exactly now",
+				offset: 0,
+				want:   0,
+				why: "the boundary between the two arms: the subtraction is exactly zero, " +
+					"which neither the floor nor the truncation changes",
 			},
 			{
-				name:    "a step of half a second",
-				offset:  500 * time.Millisecond,
-				wantMin: 0,
-				wantMax: 0,
+				name:   "a step of half a second",
+				offset: 500 * time.Millisecond,
+				want:   0,
 				why: "a sub-second negative subtraction truncates to zero on its way to an " +
 					"int64 before the floor is reached, so this pins that the truncation " +
 					"rounds towards zero rather than away from it",
 			},
 			{
-				name:    "an offset of five seconds",
-				offset:  5 * time.Second,
-				wantMin: 0,
-				wantMax: 0,
+				name:   "an offset of five seconds",
+				offset: 5 * time.Second,
+				want:   0,
 				why: "the smallest offset here that reaches the floor with a whole negative " +
 					"second in hand: unfloored this reports -5",
 			},
 			{
-				name:    "an offset of an hour",
-				offset:  time.Hour,
-				wantMin: 0,
-				wantMax: 0,
+				name:   "an offset of an hour",
+				offset: time.Hour,
+				want:   0,
 				why: "the size a stripped-monotonic StartedAt reaching wall-clock drift " +
 					"between an unsynced boot and the first NTP correction could plausibly " +
 					"produce; unfloored this reports -3600",
 			},
 			{
-				name:    "an offset of ten years",
-				offset:  10 * 365 * 24 * time.Hour,
-				wantMin: 0,
-				wantMax: 0,
+				name:   "an offset of ten years",
+				offset: 10 * 365 * 24 * time.Hour,
+				want:   0,
 				why: "far beyond any plausible clock drift, so the floor is shown to hold " +
 					"regardless of how large the negative subtraction gets",
 			},
@@ -537,7 +546,10 @@ func TestServerInfo(t *testing.T) {
 				// of the response body.
 				t.Parallel()
 
-				handler := newHandler(t, api.Options{StartedAt: time.Now().Add(tc.offset)})
+				handler := newHandler(t, api.Options{
+					Now:       func() time.Time { return at },
+					StartedAt: at.Add(tc.offset),
+				})
 				rec := do(t, handler, http.MethodGet, infoPath)
 				if rec.Code != http.StatusOK {
 					t.Fatalf("GET %s = %d, want %d (body: %s) — a clock that stepped is not an "+
@@ -547,10 +559,10 @@ func TestServerInfo(t *testing.T) {
 
 				var info gen.ServerInfo
 				decodeJSON(t, rec, &info)
-				if info.UptimeSeconds < tc.wantMin || info.UptimeSeconds > tc.wantMax {
-					t.Errorf("ServerInfo.UptimeSeconds = %d for a start time %s from now, want "+
-						"between %d and %d — %s",
-						info.UptimeSeconds, tc.offset, tc.wantMin, tc.wantMax, tc.why)
+				if info.UptimeSeconds != tc.want {
+					t.Errorf("ServerInfo.UptimeSeconds = %d for a start time %s from the "+
+						"clock's now, want %d — %s",
+						info.UptimeSeconds, tc.offset, tc.want, tc.why)
 				}
 
 				// Read off the wire as well as out of the struct. The generated
@@ -577,6 +589,78 @@ func TestServerInfo(t *testing.T) {
 						wire, info.UptimeSeconds)
 				}
 			})
+		}
+	})
+
+	t.Run("a server given a clock and no start time measures its uptime from that clock alone", func(t *testing.T) {
+		// Attributes checked: the status code and ServerInfo.UptimeSeconds of a
+		// request on the unmoved clock, and of a second request after the clock
+		// has been advanced 90 seconds.
+		t.Parallel()
+
+		// Scenario 4 always passes StartedAt, so it never reaches New's default.
+		// This one leaves StartedAt zero, which New fills from Options.Now — the
+		// same clock GetServerInfo subtracts it from (issue #747). Defaulted from
+		// the real clock instead, the start time and the reading would be
+		// measured on two different clocks, and the uptime would be the distance
+		// between them.
+		//
+		// The injected instant is far in the *future* on purpose. A past one
+		// would hide a real-clock default: the subtraction would come out
+		// negative and the floor would turn it into the 0 the first request
+		// expects. A future one turns that same mistake into an uptime of
+		// decades. The second request, after the clock moves, is what catches
+		// the other half — an uptime read from the real clock rather than from
+		// Options.Now does not move when only the injected clock does.
+		//
+		// The handler newHandler returns builds its server on the first request
+		// (see newHandler in api_test.go), which is when the start time is
+		// read, so the clock is advanced between the two requests rather than
+		// before the first. It is atomic so the reads on whichever goroutine
+		// serves a request and the write here never race, whatever the harness
+		// does with goroutines.
+		at := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+		var elapsed atomic.Int64
+		handler := newHandler(t, api.Options{
+			Now: func() time.Time { return at.Add(time.Duration(elapsed.Load())) },
+		})
+
+		steps := []struct {
+			// advance is how far the clock is moved before this request.
+			advance time.Duration
+			// want is the exact uptime this request reports.
+			want int64
+			// why explains what the step proves.
+			why string
+		}{
+			{
+				advance: 0,
+				want:    0,
+				why: "the start time defaulted to the injected clock's own now, so nothing " +
+					"has elapsed on it yet; any other number is the distance to a second clock",
+			},
+			{
+				advance: 90 * time.Second,
+				want:    90,
+				why: "the injected clock moved 90 seconds since the start time was read from " +
+					"it, so the uptime must be read from that clock as well",
+			},
+		}
+		for _, step := range steps {
+			elapsed.Add(int64(step.advance))
+
+			rec := do(t, handler, http.MethodGet, infoPath)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s = %d, want %d (body: %s)",
+					infoPath, rec.Code, http.StatusOK, rec.Body)
+			}
+			var info gen.ServerInfo
+			decodeJSON(t, rec, &info)
+			if info.UptimeSeconds != step.want {
+				t.Errorf("ServerInfo.UptimeSeconds = %d with the injected clock %s past its "+
+					"first reading and no StartedAt, want %d — %s",
+					info.UptimeSeconds, time.Duration(elapsed.Load()), step.want, step.why)
+			}
 		}
 	})
 }
