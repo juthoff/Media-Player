@@ -132,6 +132,43 @@
 //     "chown <euid> <shell-quoted directory>", and the --data-dir alternative.
 //     Each uid is anchored on its surrounding words because a root runner's euid
 //     is 0, which a bare substring check finds anywhere
+//  235. a loose index file this start created is narrowed at info, not warned
+//     about — checks: the permission bits afterwards, an INFO record carrying
+//     the path and mode=0644, that no WARN record was written, and that the log
+//     never says the file has been "readable for as long as" it has been there.
+//     The fresh-install case of issue 734: SQLite created the file moments
+//     earlier, so there is no exposure to report
+//  236. a loose index file that was there before this start still warns —
+//     checks: a WARN record carrying the path and mode=0644, and the readable
+//     advice exposureAdvice gives for that mode. The guard that 235's quieter
+//     line is reserved for files this process made
+//  237. a loose data directory on a first run is narrowed at info — checks, for
+//     0755 and 0777 owned by this process: the error tightenDataDir returned,
+//     the mode 0750 afterwards, an INFO record carrying the path and the mode as
+//     found, that no WARN record was written, and that the log never tells the
+//     operator to "treat what is in it as exposed"
+//  238. a loose data directory on a later run still warns — checks, for the same
+//     two modes: the error, the mode 0750 afterwards, and a WARN record saying
+//     the directory is "open to the rest of this machine"
+//  239. a first run does not soften the refusal — checks: that a 0333 directory
+//     handed over with firstRun set still answers ErrDataDirWritable. The quieter
+//     log level is about a mode this server can narrow; the refusal is about one
+//     it cannot, and a first run is when a plant is easiest to leave
+//  240. which index names were there before Open touched anything — checks, per
+//     row, the set of indexPaths existingIndexPaths reports as present: none for
+//     an empty directory, exactly index.db and index.db-wal when those two are
+//     staged, none when the parent directory does not exist, and all four when
+//     the parent cannot be searched, because an lstat that fails for any reason
+//     but absence counts as present
+//  243. a loose index file missing from the snapshot but owned by somebody else
+//     still warns — checks: the permission bits afterwards, a WARN record
+//     carrying the path and mode=0644, the readable advice exposureAdvice gives
+//     for that mode, and that no INFO record was written. A name planted between
+//     existingIndexPaths' lstat and the directory's narrowing is absent from the
+//     snapshot too, and this process did not create it. Staging a file owned by
+//     another uid needs os.Chown, so this runs only as root and is skipped
+//     otherwise — on an ordinary runner the owner comparison is reached only on
+//     its this-process side, by scenario 235
 //
 // Out of scope:
 //   - The owner check wired into tightenDataDir end to end. Staging a data
@@ -390,7 +427,7 @@ func tightenWithDeadline(t *testing.T, logger *slog.Logger, path string) {
 		// waiting on a writer — that is what O_NONBLOCK inside is for — and it does
 		// not silence a late warning either, because slog hands the context to the
 		// handler and never consults Err(). The select below is the only deadline.
-		tightenIndexFile(t.Context(), logger, path)
+		tightenIndexFile(t.Context(), logger, path, true)
 	}()
 
 	select {
@@ -421,7 +458,7 @@ func TestTightenIndexFile(t *testing.T) {
 		logger, logged := tightenLogger()
 		absent := filepath.Join(t.TempDir(), "index.db-wal")
 
-		tightenIndexFile(t.Context(), logger, absent)
+		tightenIndexFile(t.Context(), logger, absent, true)
 
 		if got := logged.String(); got != "" {
 			t.Errorf("the log is %s, want nothing: a write-ahead log that is not there is the "+
@@ -454,7 +491,7 @@ func TestTightenIndexFile(t *testing.T) {
 			t.Fatalf("planting a symbolic link at the index path: %v", err)
 		}
 
-		tightenIndexFile(t.Context(), logger, link)
+		tightenIndexFile(t.Context(), logger, link, true)
 
 		// Reported rather than repaired, and reported as a failed open rather than
 		// as its own kind of event: what an operator does about a planted index is
@@ -534,7 +571,7 @@ func TestTightenIndexFile(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "index.db")
 		stageIndexFile(t, path, staged)
 
-		tightenIndexFile(t.Context(), logger, path)
+		tightenIndexFile(t.Context(), logger, path, true)
 
 		// The advice rather than the lead, because the lead is the same sentence for
 		// every mode the tightening fires on and the advice is not. A staged 0644 is
@@ -582,7 +619,7 @@ func TestTightenIndexFile(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "index.db")
 		stageIndexFile(t, path, staged)
 
-		tightenIndexFile(t.Context(), logger, path)
+		tightenIndexFile(t.Context(), logger, path, true)
 
 		if got := permOf(t, path); got != staged {
 			t.Errorf("the index is mode %#o afterwards, want the %#o it was staged with: a file "+
@@ -888,7 +925,7 @@ func TestTightenDataDir(t *testing.T) {
 		logger, logged := tightenLogger()
 		dir := stageDataDir(t, staged)
 
-		if err := tightenDataDir(t.Context(), logger, dir); err != nil {
+		if err := tightenDataDir(t.Context(), logger, dir, false); err != nil {
 			t.Fatalf("tightenDataDir(%s) = %v, want nil: the directory was narrowed, so there is "+
 				"nothing left to refuse over — a household losing its media server to a mode this "+
 				"server has already corrected is the failure this assertion exists to stop", dir, err)
@@ -932,7 +969,7 @@ func TestTightenDataDir(t *testing.T) {
 		logger, logged := tightenLogger()
 		dir := stageDataDir(t, staged)
 
-		if err := tightenDataDir(t.Context(), logger, dir); err != nil {
+		if err := tightenDataDir(t.Context(), logger, dir, false); err != nil {
 			t.Fatalf("tightenDataDir(%s) = %v, want nil: nobody but the owner could get into it to "+
 				"begin with", dir, err)
 		}
@@ -969,7 +1006,7 @@ func TestTightenDataDir(t *testing.T) {
 		target := stageDataDir(t, staged)
 		link := linkToDataDir(t, target)
 
-		if err := tightenDataDir(t.Context(), logger, link); err != nil {
+		if err := tightenDataDir(t.Context(), logger, link, false); err != nil {
 			t.Fatalf("tightenDataDir(%s) = %v, want nil: a data directory behind a symbolic link is "+
 				"the deployment this function is written to follow, not one to refuse", link, err)
 		}
@@ -1022,7 +1059,7 @@ func TestTightenDataDir(t *testing.T) {
 		logger, logged := tightenLogger()
 		dir := stageDataDir(t, staged)
 
-		if err := tightenDataDir(t.Context(), logger, dir); err != nil {
+		if err := tightenDataDir(t.Context(), logger, dir, false); err != nil {
 			t.Fatalf("tightenDataDir(%s) = %v, want nil: 0777 narrows to 0750 and what is left is "+
 				"not plantable", dir, err)
 		}
@@ -1080,7 +1117,7 @@ func TestTightenDataDir(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
-		err := tightenDataDir(t.Context(), logger, dir)
+		err := tightenDataDir(t.Context(), logger, dir, false)
 
 		if !errors.Is(err, ErrDataDirWritable) {
 			t.Fatalf("tightenDataDir(%s) = %v, want ErrDataDirWritable: a space in the path changes "+
@@ -1133,7 +1170,7 @@ func TestTightenDataDir(t *testing.T) {
 		// child while the parent denies search.
 		t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
 
-		if err := tightenDataDir(t.Context(), logger, dir); err != nil {
+		if err := tightenDataDir(t.Context(), logger, dir, false); err != nil {
 			t.Fatalf("tightenDataDir(%s) = %v, want nil: a mode that could not be read is not a mode "+
 				"found wanting, and there is nothing here to refuse on", dir, err)
 		}
@@ -1527,4 +1564,332 @@ func TestRefuseForeignDataDir(t *testing.T) {
 				"it owns is the alternative for an operator who cannot chown this one", msg, want)
 		}
 	})
+}
+
+// TestTightenIndexFileFirstSeen covers whether a loose index file is worth a
+// warning, which depends on whether it was there before this start. See
+// scenarios 235 and 236 in the file header.
+func TestTightenIndexFileFirstSeen(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		existedBefore bool
+		// wantLevel is the level the narrowing is reported at.
+		wantLevel slog.Level
+		// why says what the row buys, and goes into the failure message.
+		why string
+	}{
+		{
+			name:          "a loose file this start created is narrowed at info",
+			existedBefore: false,
+			wantLevel:     slog.LevelInfo,
+			why: "SQLite created this file moments earlier at its own 0644 less the umask, so " +
+				"nobody has had a chance to read it — a warning here fires on every fresh install " +
+				"and teaches an operator to skip the line that matters",
+		},
+		{
+			name:          "a loose file that was there before this start still warns",
+			existedBefore: true,
+			wantLevel:     slog.LevelWarn,
+			why: "a restored backup or an install predating the tightening has been readable for " +
+				"as long as it has been there, and the warning is the only place that survives the repair",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the permission bits afterwards, the level of the
+			// record carrying path and mode=0644, the absence of the other level, and
+			// whether the readable advice appears.
+			t.Parallel()
+
+			const staged fs.FileMode = 0o644
+			logger, logged := tightenLogger()
+			path := filepath.Join(t.TempDir(), "index.db")
+			stageIndexFile(t, path, staged)
+
+			tightenIndexFile(t.Context(), logger, path, tc.existedBefore)
+
+			if got, want := permOf(t, path), fs.FileMode(indexFileMode); got != want {
+				t.Errorf("the index is mode %#o afterwards, want %#o: the level of the report changes, "+
+					"the repair does not", got, want)
+			}
+
+			pair := "path=" + path + " mode=0644"
+			if !recordCarrying(recordsAt(logged, tc.wantLevel), pair) {
+				t.Errorf("the log is %s, want a level=%s record carrying %q: %s",
+					logged.String(), tc.wantLevel, pair, tc.why)
+			}
+
+			advice := "readable for as long as"
+			if tc.existedBefore {
+				if !strings.Contains(logged.String(), advice) {
+					t.Errorf("the log is %s, want it to say %q: %s", logged.String(), advice, tc.why)
+				}
+				return
+			}
+			if warned := recordsAt(logged, slog.LevelWarn); len(warned) != 0 {
+				t.Errorf("the log has WARN records %q, want none: %s", warned, tc.why)
+			}
+			if strings.Contains(logged.String(), advice) {
+				t.Errorf("the log is %s, want it not to say %q: %s", logged.String(), advice, tc.why)
+			}
+		})
+	}
+}
+
+// TestTightenIndexFileForeignOwner covers the owner check that keeps a file
+// missing from the snapshot from being taken for one this start created. See
+// scenario 243 in the file header.
+func TestTightenIndexFileForeignOwner(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a loose file absent from the snapshot but owned by somebody else still warns", func(t *testing.T) {
+		// Attributes checked: the permission bits afterwards, a level=WARN record
+		// carrying path and mode=0644, the readable advice, and that no level=INFO
+		// record was written.
+		t.Parallel()
+
+		// existedBefore=false is what a name planted after existingIndexPaths ran
+		// looks like: the lstat found nothing, so the snapshot cannot vouch for it.
+		// What can is the owner — everything this start created is this process's
+		// own — so a file belonging to another uid is the planter's and is warned
+		// about as found. Only root can hand a file to another uid, and only root
+		// can then fchmod it, which is the deployment this branch is written for.
+		if os.Geteuid() != 0 {
+			t.Skip("staging a file owned by another uid needs os.Chown, which only root may do; " +
+				"run the package as root to reach this branch")
+		}
+		const staged fs.FileMode = 0o644
+		logger, logged := tightenLogger()
+		path := filepath.Join(t.TempDir(), "index.db")
+		stageIndexFile(t, path, staged)
+		owner := otherUID(0)
+		if err := os.Chown(path, int(owner), -1); err != nil {
+			t.Fatalf("handing the staged index to uid %d: %v", owner, err)
+		}
+
+		tightenIndexFile(t.Context(), logger, path, false)
+
+		if got, want := permOf(t, path), fs.FileMode(indexFileMode); got != want {
+			t.Errorf("the index is mode %#o afterwards, want %#o: whose file it is changes what is "+
+				"said, not the repair", got, want)
+		}
+		pair := "path=" + path + " mode=0644"
+		if !recordCarrying(recordsAt(logged, slog.LevelWarn), pair) {
+			t.Errorf("the log is %s, want a level=WARN record carrying %q: a file owned by uid %d "+
+				"was not created by this process, whatever the snapshot says", logged.String(), pair, owner)
+		}
+		if want := "having been readable"; !strings.Contains(logged.String(), want) {
+			t.Errorf("the log is %s, want it to say %q: a file somebody else left is one to treat "+
+				"as exposed", logged.String(), want)
+		}
+		if noted := recordsAt(logged, slog.LevelInfo); len(noted) != 0 {
+			t.Errorf("the log has INFO records %q, want none: the quieter line is reserved for files "+
+				"this process made, and this one belongs to uid %d", noted, owner)
+		}
+	})
+}
+
+// TestTightenDataDirFirstRun covers whether narrowing a loose data directory is
+// worth a warning, which depends on whether this is the server's first run in
+// it. See scenarios 237 and 238 in the file header.
+func TestTightenDataDirFirstRun(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		staged   fs.FileMode
+		firstRun bool
+		// why says what the row buys, and goes into the failure message.
+		why string
+	}{
+		{
+			name:     "a 0755 directory on a first run is narrowed at info",
+			staged:   0o755,
+			firstRun: true,
+			why: "an ordinary directory made under a 022 umask before the server ever wrote into " +
+				"it — there is nothing in it to have been exposed",
+		},
+		{
+			name:     "a 0777 directory on a first run is narrowed at info",
+			staged:   0o777,
+			firstRun: true,
+			why: "the widest mode this process can still narrow; on a first run the index and the " +
+				"signing key have not been written yet, so there is nothing to treat as exposed",
+		},
+		{
+			name:     "a 0755 directory on a later run still warns",
+			staged:   0o755,
+			firstRun: false,
+			why: "an index already lives in it, and whoever reads this line is the only one who can " +
+				"judge whether the signing key beside it needs replacing",
+		},
+		{
+			name:     "a 0777 directory on a later run still warns",
+			staged:   0o777,
+			firstRun: false,
+			why:      "the same judgement over the widest mode",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the error tightenDataDir returned, the mode
+			// afterwards, the level of the record carrying path and the mode as found,
+			// and on a first run that no WARN record was written and that the
+			// exposure advice is absent.
+			t.Parallel()
+
+			logger, logged := tightenLogger()
+			dir := stageDataDir(t, tc.staged)
+
+			if err := tightenDataDir(t.Context(), logger, dir, tc.firstRun); err != nil {
+				t.Fatalf("tightenDataDir(%s, firstRun=%t) = %v, want nil: the directory is this "+
+					"process's own and narrows to 0750", dir, tc.firstRun, err)
+			}
+			if got, want := permOf(t, dir), fs.FileMode(dataDirMode); got != want {
+				t.Errorf("the data directory is mode %#o afterwards, want %#o: the level of the report "+
+					"changes, the repair does not", got, want)
+			}
+
+			pair := fmt.Sprintf("path=%s mode=%#o", dir, tc.staged)
+			if !tc.firstRun {
+				warned := recordsAt(logged, slog.LevelWarn)
+				if !recordCarrying(warned, pair) || !recordCarrying(warned, "open to the rest of this machine") {
+					t.Errorf("the log is %s, want a level=WARN record saying the directory is open to "+
+						"the rest of this machine and carrying %q: %s", logged.String(), pair, tc.why)
+				}
+				return
+			}
+			if !recordCarrying(recordsAt(logged, slog.LevelInfo), pair) {
+				t.Errorf("the log is %s, want a level=INFO record carrying %q: the narrowing is still "+
+					"reported, only not as a fault — %s", logged.String(), pair, tc.why)
+			}
+			if warned := recordsAt(logged, slog.LevelWarn); len(warned) != 0 {
+				t.Errorf("the log has WARN records %q, want none: %s", warned, tc.why)
+			}
+			if unwanted := "treat what is in it as exposed"; strings.Contains(logged.String(), unwanted) {
+				t.Errorf("the log is %s, want it not to say %q: %s", logged.String(), unwanted, tc.why)
+			}
+		})
+	}
+}
+
+// TestTightenDataDirFirstRunStillRefuses covers the refusal a first run must
+// not soften. See scenario 239 in the file header.
+func TestTightenDataDirFirstRunStillRefuses(t *testing.T) {
+	t.Parallel()
+
+	t.Run("an unreadable writable directory is refused on a first run too", func(t *testing.T) {
+		// Attributes checked: the error tightenDataDir returned, against
+		// ErrDataDirWritable.
+		t.Parallel()
+
+		// 0333 through the fallback, scenario 30's mode: no descriptor opens, the
+		// mode read over the path is writable by everybody, and nothing about a first
+		// run makes a directory anybody can plant index.db-journal in safe to boot.
+		if os.Geteuid() == 0 {
+			t.Skip("running as root, whose open of a 0333 directory succeeds: no refusal is " +
+				"produced, first run or not")
+		}
+		logger, _ := tightenLogger()
+		dir := stageDataDir(t, 0o333)
+
+		if err := tightenDataDir(t.Context(), logger, dir, true); !errors.Is(err, ErrDataDirWritable) {
+			t.Fatalf("tightenDataDir(%s, firstRun=true) = %v, want ErrDataDirWritable: the first run "+
+				"quiets the report of a mode this server can narrow, never the refusal of one it "+
+				"cannot — and a first run is when a plant is easiest to leave", dir, err)
+		}
+	})
+}
+
+// TestExistingIndexPaths covers which of the index names Open records as
+// already there before it creates anything. See scenario 240 in the file header.
+func TestExistingIndexPaths(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		// stage prepares the directory and returns the index path to ask about.
+		stage func(t *testing.T) string
+		// want lists the suffixes, appended to the index path, that must be
+		// reported present; every other name in indexPaths must not be.
+		want []string
+		// why says what the row buys, and goes into the failure message.
+		why string
+	}{
+		{
+			name: "an empty directory has no index names",
+			stage: func(t *testing.T) string {
+				return filepath.Join(t.TempDir(), "index.db")
+			},
+			want: nil,
+			why:  "the fresh-install case: every file this start creates is its own, and none is worth a warning",
+		},
+		{
+			name: "the staged names and only those are present",
+			stage: func(t *testing.T) string {
+				path := filepath.Join(t.TempDir(), "index.db")
+				stageIndexFile(t, path, 0o600)
+				stageIndexFile(t, path+"-wal", 0o600)
+				return path
+			},
+			want: []string{"", "-wal"},
+			why: "a restart after a crash leaves the index and its log behind, and each is judged " +
+				"on whether it was there, not on whether its neighbour was",
+		},
+		{
+			name: "a parent directory that does not exist has no index names",
+			stage: func(t *testing.T) string {
+				return filepath.Join(t.TempDir(), "missing", "index.db")
+			},
+			want: nil,
+			why:  "a fresh checkout under make run, where Open's MkdirAll creates the data directory itself",
+		},
+		{
+			name: "a parent that cannot be searched counts every name as present",
+			stage: func(t *testing.T) string {
+				if os.Geteuid() == 0 {
+					t.Skip("running as root, who needs no search bit: every lstat answers ENOENT")
+				}
+				parent := filepath.Join(t.TempDir(), "sealed")
+				if err := os.Mkdir(parent, 0o700); err != nil {
+					t.Fatalf("staging the parent directory: %v", err)
+				}
+				if err := os.Chmod(parent, 0o600); err != nil {
+					t.Fatalf("taking the search bit off the parent: %v", err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
+				return filepath.Join(parent, "index.db")
+			},
+			want: []string{"", "-wal", "-shm", "-journal"},
+			why: "an lstat that fails for any reason but absence cannot vouch that the name is " +
+				"new, so it errs towards the warning rather than towards silence",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: for each of the four indexPaths, whether
+			// existingIndexPaths reports it present.
+			t.Parallel()
+
+			path := tc.stage(t)
+			want := make(map[string]bool, len(tc.want))
+			for _, suffix := range tc.want {
+				want[path+suffix] = true
+			}
+
+			got := existingIndexPaths(path)
+
+			for _, p := range indexPaths(path) {
+				if got[p] != want[p] {
+					t.Errorf("existingIndexPaths(%s)[%s] = %t, want %t (whole result %v): %s",
+						path, p, got[p], want[p], got, tc.why)
+				}
+			}
+		})
+	}
 }

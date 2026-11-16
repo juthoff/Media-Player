@@ -87,7 +87,7 @@ func TestTightenIndexFileCannotNarrow(t *testing.T) {
 	// RemoveAll cannot delete.
 	t.Cleanup(func() { _ = syscall.Chflags(path, 0) })
 
-	tightenIndexFile(t.Context(), logger, path)
+	tightenIndexFile(t.Context(), logger, path, true)
 
 	// Both warnings, and both are load-bearing. The first is what says the mode was
 	// judged rather than the open having failed; the second is what says the repair

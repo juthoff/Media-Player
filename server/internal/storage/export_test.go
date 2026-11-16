@@ -1,0 +1,59 @@
+// export_test.go holds the log-reading helpers both halves of this package's
+// tests use, and exposes them to the external storage_test package.
+//
+// The in-package tests in tighten_unix_test.go call tightenIndexFile and
+// tightenDataDir directly; storage_unix_test.go reaches the same functions
+// through Open from package storage_test. Both read the level of a record back
+// out of a slog.TextHandler, and until this file each side carried its own copy
+// of the loop that does it — a _test.go file in package storage_test cannot see
+// an unexported helper, and the one that can is the in-package file the
+// external one has no access to. Declared here rather than in
+// tighten_unix_test.go because that file is build-tagged unix and this one is
+// not, and an untagged export of a tagged declaration stops compiling the day
+// the package is tested anywhere else.
+//
+// The _test.go suffix keeps all of it out of every non-test build.
+package storage
+
+import (
+	"bytes"
+	"log/slog"
+	"strings"
+)
+
+// RecordsAt exposes recordsAt to the external storage_test package.
+var RecordsAt = recordsAt
+
+// RecordCarrying exposes recordCarrying to the external storage_test package.
+var RecordCarrying = recordCarrying
+
+// recordsAt returns the lines in a text-handler log written at level.
+//
+// The level is the whole of issue 734: the same repair is right on a fresh
+// install and on a restored backup, and what differs is whether it is worth an
+// operator's attention. A substring check on the message cannot tell those
+// apart, so scenarios 235 to 243 read the level slog.TextHandler writes as
+// level=INFO or level=WARN at the front of each record.
+func recordsAt(logged *bytes.Buffer, level slog.Level) []string {
+	var found []string
+	for _, line := range strings.Split(logged.String(), "\n") {
+		if strings.Contains(line, "level="+level.String()+" ") {
+			found = append(found, line)
+		}
+	}
+	return found
+}
+
+// recordCarrying reports whether any of records contains want.
+//
+// Used with a path-and-mode pair, for scenario 14's reason: the four index
+// names share a prefix, so the pair is what makes a record the one about the
+// path the scenario staged.
+func recordCarrying(records []string, want string) bool {
+	for _, record := range records {
+		if strings.Contains(record, want) {
+			return true
+		}
+	}
+	return false
+}

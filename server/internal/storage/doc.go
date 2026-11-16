@@ -103,6 +103,13 @@
 // deployment, and SQLite has followed it already. cmd/mediaserver holds the
 // stream-URL signing key in the same directory to the same rules.
 //
+// A loose mode on something this start created is noted at info level, not
+// warned about: Open records which index names existed before it touched
+// anything, and only those carry the "treat it as exposed" warning. On a first
+// run, with no index name there yet, the same goes for the directory. A
+// warning that fires on every fresh install would teach a household to ignore
+// the one that matters — a loose file that was already there.
+//
 // One of the two can fail the boot, and which one is the whole of the rule. An
 // index this process cannot chmod costs a warning naming the mode it found, and
 // startup carries on: a file readable beyond its owner is a leak that has

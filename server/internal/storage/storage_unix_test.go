@@ -15,7 +15,8 @@
 // cmd/mediaserver gets from calling Open the way it does.
 //
 // Scenarios:
-//  9. a data directory that already exists world-readable is reported and
+//  9. a data directory that already exists world-readable, with an index already
+//     in it, is reported and
 //     tightened — checks: that Open returned no error at all, the permission bits
 //     on the directory afterwards, that its owner and group bits survived, and
 //     the warning text with its path and mode attributes. The Open() = nil check
@@ -56,6 +57,18 @@
 //     regression test for the fallback's own bug, which read the link's mode
 //     instead of its target's; see the note below on which platform it
 //     discriminates on
+//  241. a first run in a data directory that was already standing open warns
+//     about nothing — checks: that Open returned no error, that no level=WARN
+//     record was written at all, and a level=INFO record carrying the
+//     directory's path and mode=0777. Issue 734: no index name existed, so there
+//     was nothing in the directory to have been exposed
+//  242. a fresh install warns about nothing — checks: that Open on a path under
+//     a new directory returned no error and that no level=WARN record was
+//     written. Under the usual 022 umask SQLite creates index.db and its
+//     companions at 0644, which is exactly the four false warnings issue 734
+//     reports; under a 077 umask they arrive at 0600 and this passes without
+//     having exercised the narrowing, which the test cannot detect without
+//     changing the process umask under every parallel test
 //
 // Out of scope:
 //   - An index this process can neither stat nor chmod. That failure is a warning
@@ -167,9 +180,21 @@ func TestOpenTightensDataDir(t *testing.T) {
 	if err := os.Chmod(dir, 0o777); err != nil {
 		t.Fatalf("setting the data directory to 0777: %v", err)
 	}
+	// An index already there, which is what makes this the warning case. A
+	// directory with no index name in it is a first run, and since issue 734 that
+	// narrowing is reported at info — scenario 241 below. Empty, because a
+	// zero-length file is a valid empty database, and 0600 so the index itself
+	// adds no warning of its own to the log this scenario reads.
+	index := filepath.Join(dir, "index.db")
+	if err := os.WriteFile(index, nil, 0o600); err != nil {
+		t.Fatalf("staging the index: %v", err)
+	}
+	if err := os.Chmod(index, 0o600); err != nil {
+		t.Fatalf("setting the staged index to 0600: %v", err)
+	}
 
 	db, err := storage.Open(t.Context(), storage.Options{
-		Path:   filepath.Join(dir, "index.db"),
+		Path:   index,
 		Logger: logger,
 	})
 	if err != nil {
@@ -660,6 +685,74 @@ func TestOpenTightensIndex(t *testing.T) {
 		if _, err := db.Users().Household(t.Context()); err != nil {
 			t.Errorf("Users().Household() = %v, want the profile the first migration inserts: "+
 				"tightening the index must not cost the handle", err)
+		}
+	})
+}
+
+// TestOpenFirstRunWarnsAboutNothing covers what a first start says about the
+// permissions it repairs. See scenarios 241 and 242 in the file header.
+func TestOpenFirstRunWarnsAboutNothing(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a first run in a data directory already standing open warns about nothing", func(t *testing.T) {
+		// Attributes checked: that Open returned no error, that no level=WARN record
+		// was written, and a level=INFO record carrying the directory's path and
+		// mode=0777.
+		t.Parallel()
+
+		// Scenario 9's directory without scenario 9's index: an empty /data the
+		// household made before the first start. The explicit Chmod for the umask
+		// reason scenario 9 records.
+		logger, logged := capturingLogger()
+		dir := filepath.Join(t.TempDir(), "data")
+		if err := os.MkdirAll(dir, 0o777); err != nil {
+			t.Fatalf("staging the data directory: %v", err)
+		}
+		if err := os.Chmod(dir, 0o777); err != nil {
+			t.Fatalf("setting the data directory to 0777: %v", err)
+		}
+
+		db, err := storage.Open(t.Context(), storage.Options{
+			Path:   filepath.Join(dir, "index.db"),
+			Logger: logger,
+		})
+		if err != nil {
+			t.Fatalf("Open() = %v, want nil: a directory this process can narrow is narrowed", err)
+		}
+		defer db.Close()
+
+		if warned := storage.RecordsAt(logged, slog.LevelWarn); len(warned) != 0 {
+			t.Errorf("the log has WARN records %q, want none: no index name existed before this "+
+				"start, so neither the directory nor anything this start created in it had anything "+
+				"in it to have been exposed", warned)
+		}
+		want := "path=" + dir + " mode=0777"
+		if !storage.RecordCarrying(storage.RecordsAt(logged, slog.LevelInfo), want) {
+			t.Errorf("the log is %s, want a level=INFO record carrying %q: the narrowing is still "+
+				"reported, only not as a fault", logged.String(), want)
+		}
+	})
+
+	t.Run("a fresh install warns about nothing", func(t *testing.T) {
+		// Attributes checked: that Open returned no error, and that no level=WARN
+		// record was written.
+		t.Parallel()
+
+		// The issue as reported: a new data directory, which MkdirAll creates at
+		// 0750 less the umask, and an index SQLite creates at 0644 less the umask
+		// along with its -wal and -shm. Every one of those is this start's own.
+		logger, logged := capturingLogger()
+		path := filepath.Join(t.TempDir(), "fresh", "index.db")
+
+		db, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: logger})
+		if err != nil {
+			t.Fatalf("Open() = %v, want nil", err)
+		}
+		defer db.Close()
+
+		if warned := storage.RecordsAt(logged, slog.LevelWarn); len(warned) != 0 {
+			t.Errorf("the log has WARN records %q, want none: every file was created by this start "+
+				"moments earlier, and warning about each is four false alarms on every install", warned)
 		}
 	})
 }

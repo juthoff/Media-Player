@@ -241,10 +241,12 @@ type DB struct {
 // effect worth stating rather than discovering. The parent directory loses
 // group-write and every bit belonging to anyone else if it had them, and the
 // index and whichever of the names SQLite uses beside it are there at the time
-// are narrowed to owner-only. Both are reported at warn level rather than
-// repaired in silence. The file tightening runs after migration, so an Open that
-// fails leaves the files exactly as it found them. See the package
-// documentation, under Permissions.
+// are narrowed to owner-only. Both are reported rather than repaired in silence:
+// at warn level for what was already there before this Open, and at info level
+// for what this start created itself or, for the directory, on a first run with
+// no index in it yet — see existingIndexPaths. The file tightening runs after
+// migration, so an Open that fails leaves the files exactly as it found them.
+// See the package documentation, under Permissions.
 //
 // The two are not symmetrical about what they may cost. A mode on the index that
 // this process cannot change is somebody else's to fix and never fails the open.
@@ -283,6 +285,10 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolving the index path: %w", err)
 	}
+	// INVARIANT: before the writer's first open below, which creates index.db and
+	// its -wal/-shm, and before tightenDataDir, which reads it as firstRun. Taken
+	// any later, every name looks pre-existing and a fresh install warns again.
+	existed := existingIndexPaths(path)
 	// A fresh checkout has no data directory, and `make run` has to work in
 	// one. On the add-on the directory already exists and this is a no-op.
 	if err := os.MkdirAll(filepath.Dir(path), dataDirMode); err != nil {
@@ -291,7 +297,7 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	// After MkdirAll, never before: it is what makes "the directory is there" true
 	// for the open inside, and so what leaves that open with only real faults to
 	// report.
-	if err := tightenDataDir(ctx, opts.Logger, filepath.Dir(path)); err != nil {
+	if err := tightenDataDir(ctx, opts.Logger, filepath.Dir(path), len(existed) == 0); err != nil {
 		// Unwrapped, unlike every other return in this function. What comes back is
 		// already the whole instruction cmd/mediaserver prints to stderr, and a
 		// step-name prefix in front of it would read as a fault report rather than
@@ -365,7 +371,7 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	// point at which they exist to be tightened. The rollback journal is a
 	// different case and one pass cannot cover it — it exists only while a write
 	// transaction is open, and by here the migration's own is long committed.
-	tightenIndex(ctx, opts.Logger, path)
+	tightenIndex(ctx, opts.Logger, path, existed)
 
 	// The reader pool is opened only after migrating. Opening it earlier would
 	// have query_only connections observing a schema mid-change, and would make
@@ -490,6 +496,13 @@ func materialiseReaders(ctx context.Context, reader *sql.DB, n int) error {
 // signing key there too. Whoever sees this line is the only one who can judge
 // whether that key needs replacing.
 //
+// firstRun is true when none of the index names existed before Open, and then
+// that report is made at info rather than warn: nothing of this server's was in
+// the directory yet — cmd/mediaserver creates the signing key only after Open
+// returns — and the add-on supervisor creates /data at 0755, so the
+// warning would otherwise greet every install. It changes what is said and
+// nothing else — the narrowing, the read-back and every refusal are the same.
+//
 // Bits are cleared rather than the mode being forced to dataDirMode. Forcing
 // would widen a directory somebody deliberately left at 0700, and reporting a
 // problem nobody has is worse than saying nothing.
@@ -579,7 +592,7 @@ func materialiseReaders(ctx context.Context, reader *sql.DB, n int) error {
 // text ones, which discard the context, so nothing is correlated today. It is
 // what makes a handler that reads a boot or trace identifier a change in one
 // place rather than in eight.
-func tightenDataDir(ctx context.Context, logger *slog.Logger, dir string) error {
+func tightenDataDir(ctx context.Context, logger *slog.Logger, dir string, firstRun bool) error {
 	// Opened and then narrowed through the descriptor, so that the mode reported
 	// below and the mode repaired are the same directory's; an os.Stat and an
 	// os.Chmod over the path are two resolutions with a window between them.
@@ -676,11 +689,25 @@ func tightenDataDir(ctx context.Context, logger *slog.Logger, dir string) error 
 	if perm&dataDirTightenMask == 0 {
 		return nil
 	}
-	logger.WarnContext(ctx, "the data directory is open to the rest of this machine; "+
-		"tightening it now, but "+
-		"treat what is in it as exposed. It holds the index of what the household watches, and the "+
-		"stream-URL signing key, which is a credential",
-		"path", dir, "mode", fmt.Sprintf("%#o", perm))
+	// The level turns on firstRun; see the doc comment. What the first-run test
+	// cannot see is what an index somebody deleted left behind: the signing key
+	// and the thumbnail cache. The key's own mode and owner are still checked by
+	// cmd/mediaserver, so a read bit on the directory let others see its name and
+	// no more. A write bit is more than that — it is also how somebody else could
+	// have deleted the index and made this look like a first run, and could have
+	// unlinked or renamed the key — and this line does not say so. The refusal
+	// below still stops a write bit that survives.
+	if firstRun {
+		logger.InfoContext(ctx, "narrowing the data directory, which this server is setting up for "+
+			"the first time; nothing of its own was in it yet",
+			"path", dir, "mode", fmt.Sprintf("%#o", perm))
+	} else {
+		logger.WarnContext(ctx, "the data directory is open to the rest of this machine; "+
+			"tightening it now, but "+
+			"treat what is in it as exposed. It holds the index of what the household watches, and the "+
+			"stream-URL signing key, which is a credential",
+			"path", dir, "mode", fmt.Sprintf("%#o", perm))
+	}
 	// The setuid, setgid and sticky bits are carried across rather than dropped.
 	// Perm() masks them off, so narrowing the permission bits alone would silently
 	// un-setgid a directory an operator set up for group inheritance, or unstick a
@@ -1261,6 +1288,10 @@ func refusePlantedIndex(path string) error {
 // tightenIndex narrows the index and the names SQLite uses beside it, reporting
 // any that were readable beyond their owner.
 //
+// existed is existingIndexPaths' answer, taken before Open created anything,
+// and decides per name whether a loose mode is warned about or only noted. A
+// name missing from it is one this start created.
+//
 // A path that is not there is skipped in silence, for the reason indexPaths
 // gives: three of the four are usually absent, and the rollback journal is
 // absent even on the boot where it matters. One pass cannot be what covers that
@@ -1271,10 +1302,44 @@ func refusePlantedIndex(path string) error {
 //
 // The context reaches tightenIndexFile's log records and nothing else; see
 // tightenDataDir for why it is threaded and what it does not do.
-func tightenIndex(ctx context.Context, logger *slog.Logger, path string) {
+func tightenIndex(ctx context.Context, logger *slog.Logger, path string, existed map[string]bool) {
 	for _, p := range indexPaths(path) {
-		tightenIndexFile(ctx, logger, p)
+		tightenIndexFile(ctx, logger, p, existed[p])
 	}
+}
+
+// existingIndexPaths reports which of indexPaths(path) were already standing
+// before this Open put anything there, keyed by the name.
+//
+// It is what tells a loose mode this start made from one it found. SQLite
+// creates the index and its write-ahead companions at its own 0644 less the
+// process umask, which under cmd/mediaserver's 0o027 floor is 0640, and the
+// tightening pass narrows them a moment later. Warning that such a file had
+// "been readable for as long as it has been there" is a false alarm about a
+// file nothing of the household's had been written to, which nobody outside
+// this server's group could reach — tightenIndexFile says what that leaves to
+// the group. The package documentation, under Permissions, says why a false
+// alarm on every first start costs more than it looks. See #734.
+//
+// Taken before the first open — the writer's, which is what creates these
+// names — so that the answer is about what an earlier run, a restore or
+// somebody else left behind and never about what this Open created. Open calls
+// it ahead of os.MkdirAll too, which creates none of them, so that both
+// tightening passes read one answer.
+//
+// Lstat rather than Stat: a symbolic link at one of these names is something
+// standing there, which refusePlantedIndex goes on to refuse, and following it
+// would answer about the target instead. An error other than "not there" — a
+// parent this process cannot search, say — counts as present, because an
+// unanswered question has to fall to the side that still warns.
+func existingIndexPaths(path string) map[string]bool {
+	existed := make(map[string]bool)
+	for _, p := range indexPaths(path) {
+		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
+			existed[p] = true
+		}
+	}
+	return existed
 }
 
 // exposureAdvice returns what an operator has to assume about an index found at
@@ -1370,9 +1435,20 @@ func exposureAdvice(perm fs.FileMode) string {
 // nothing in this package acts on it, and the control that would is the
 // directory mode rather than anything reachable from here.
 //
+// existedBefore says whether the file was standing before this Open created
+// anything. A loose file that was is warned about with exposureAdvice; one this
+// start created is narrowed the same way and logged at info, because nothing
+// of the household's had been written to it and nobody outside this server's
+// group could reach it. That is narrower than "nobody": dataDirMode leaves the
+// group search on the directory, the umask floor leaves group-read on the file
+// until this pass, and a descriptor a group member opens in that window
+// survives the fchmod. A file this process does not own is never treated as
+// its own, whatever the snapshot says. A failed open or chmod warns either
+// way: those are faults, not exposures.
+//
 // The context is the log records', not the syscalls'. O_NONBLOCK above is what
 // bounds this call; see tightenDataDir.
-func tightenIndexFile(ctx context.Context, logger *slog.Logger, path string) {
+func tightenIndexFile(ctx context.Context, logger *slog.Logger, path string, existedBefore bool) {
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		// Absent is expected at all three names beside the index — the WAL
@@ -1406,8 +1482,25 @@ func tightenIndexFile(ctx context.Context, logger *slog.Logger, path string) {
 	if perm&nonOwnerPermBits == 0 {
 		return
 	}
-	logger.WarnContext(ctx, "the index was reachable by somebody other than its owner; tightening "+
-		"it now, but "+exposureAdvice(perm), "path", path, "mode", fmt.Sprintf("%#o", perm))
+	// Which level is the doc comment's to say. Absent from the snapshot is not
+	// enough on its own to call a file this start's: a name planted between that
+	// lstat and the directory's narrowing is missing from it too. What this start
+	// created is owned by this process, so a file owned by anybody else — which a
+	// server running as root can still fchmod below — is warned about as found,
+	// and an owner that cannot be read counts as somebody else, as in
+	// foreignDataDirOwner.
+	found := existedBefore
+	if !found {
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		found = !ok || stat == nil || int(stat.Uid) != os.Geteuid()
+	}
+	if found {
+		logger.WarnContext(ctx, "the index was reachable by somebody other than its owner; tightening "+
+			"it now, but "+exposureAdvice(perm), "path", path, "mode", fmt.Sprintf("%#o", perm))
+	} else {
+		logger.InfoContext(ctx, "narrowing an index file this start created to owner-only; nothing "+
+			"had been written to it before", "path", path, "mode", fmt.Sprintf("%#o", perm))
+	}
 	// Forced to indexFileMode, where tightenDataDir only clears bits. The
 	// asymmetry is deliberate: a directory at 0700 is a choice an operator can
 	// sensibly have made and this package has no business widening it, while what
