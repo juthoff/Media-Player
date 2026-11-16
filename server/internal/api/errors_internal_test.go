@@ -37,6 +37,11 @@
 //  6. the credential routes — streamMedia, getImage and getSubtitle — report
 //     the patterns that scenario 5 keys on — checks, per route: that a failed
 //     bind reached the handler, and r.Pattern
+//  7. the encode-failure body costs the package's init nothing — checks, at
+//     compile time: that encodeFailureBody is a constant (#755)
+//  8. the encode-failure body is what the contract type marshals to — checks,
+//     per case: encodeFailureBody against json.Marshal of gen.Error{codeInternal,
+//     internalErrorMessage} plus a newline, and its count of trailing newlines
 //
 // Out of scope:
 //   - The other seven helpers in errors.go. Each is a single call to writeError,
@@ -66,6 +71,16 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
 )
+
+// _ asserts that encodeFailureBody is a compile-time constant, so the build
+// fails if it ever turns back into a var that package init has to compute.
+//
+// Package init also runs in the memlimit trampoline, where mediaserver
+// re-execs itself under a tight RLIMIT_AS. Marshalling there ran close to
+// the address-space floor and panicked with a JSON error that had nothing to
+// do with the real cause (#755). A constant needs no work at init, so
+// TestEncodeFailureBody guards that the literal stays correct.
+const _ = encodeFailureBody
 
 // failingWriter is a ResponseWriter that accepts a status line and headers and
 // then refuses every body write, standing in for a client that hung up in
@@ -419,6 +434,57 @@ func TestErrorResponses(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestEncodeFailureBody checks that the hand-written encode-failure body is
+// still what the contract's error type marshals to. Because the body is a
+// constant literal now rather than marshalled at init (#755), nothing else
+// would catch it drifting away from gen.Error, codeInternal or
+// internalErrorMessage. See the file header for why this test is in-package.
+func TestEncodeFailureBody(t *testing.T) {
+	t.Parallel()
+
+	marshalled, err := json.Marshal(gen.Error{Code: codeInternal, Message: internalErrorMessage})
+	if err != nil {
+		t.Fatalf("marshalling the contract's internal error: %v", err)
+	}
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// got is the part of encodeFailureBody the case examines.
+		got string
+		// want is what that part must be.
+		want string
+	}{
+		{
+			// The body a client decodes is the one every other 500 carries, so a
+			// client's error handling sees no difference between the two.
+			name: "matches gen.Error marshalled",
+			got:  encodeFailureBody,
+			want: string(marshalled) + "\n",
+		},
+		{
+			// writeJSON ends every other body with a single newline, as
+			// json.Encoder.Encode did. The fallback must end the same way, with
+			// no blank line after it and no missing newline.
+			name: "ends in exactly one newline",
+			got:  encodeFailureBody[len(strings.TrimRight(encodeFailureBody, "\n")):],
+			want: "\n",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the examined part of encodeFailureBody, byte
+			// for byte.
+			t.Parallel()
+
+			if tc.got != tc.want {
+				t.Errorf("encodeFailureBody (full value %q): got %q, want %q", encodeFailureBody, tc.got, tc.want)
+			}
+		})
+	}
 }
 
 // typedBindError is what oapi-codegen's binder returns when value is bound to a

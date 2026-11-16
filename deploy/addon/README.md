@@ -139,6 +139,16 @@ image on four cores, under Docker Desktop's arm64 kernel, on 2026-11-16:
   package's init under it before it can lower the limit for its child. Close to the edge that
   boot fails some of the time. The server then refuses to start, reporting that `ffprobe` could
   not run under its ceiling. At 768 MiB the second run saw exactly that.
+- **Near the floor, a boot fails in no fixed way.** Within about 64 MiB above the boot floor, a few
+  boots in a hundred die ([#755](https://github.com/juthoff/Media-Player/issues/755)). Some die
+  with the runtime's honest `fatal error: out of memory`. Others fault on an instruction of the
+  binary's own code (`SIGSEGV`, fault address equal to `pc`), or misread its read-only data:
+  `invalid type descriptor`, a malformed language tag in `x/text`, a JSON marshal of a fixed
+  value failing. The same binary boots cleanly every time at 2 GiB and at 8 GiB, and it fails the
+  same way when it runs from the container's own disk rather than a bind mount. So the stderr
+  of such a failure names wherever start-up happened to be, not the cause. The server's own init
+  no longer marshals anything, but nothing it can do makes a boot that close to the floor
+  reliable. The headroom below is what does.
 - **Resident: about 20 MiB.** That is the server's own peak across that scan, with no limit.
 
 Two facts decide the recommendation. First, `RLIMIT_AS` is per process. The server's limit and the

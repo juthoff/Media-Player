@@ -71,15 +71,23 @@ const maxLoggedHostBytes = 255
 const internalErrorMessage = "the request could not be completed"
 
 // encodeFailureBody is the 500 body writeJSON falls back to when the value it
-// was handed cannot be encoded, marshalled once here so the fallback can
-// neither fail in turn nor recurse into writeJSON.
-var encodeFailureBody = func() []byte {
-	body, err := json.Marshal(gen.Error{Code: codeInternal, Message: internalErrorMessage})
-	if err != nil {
-		panic("api: marshalling the fixed internal error body: " + err.Error())
-	}
-	return append(body, '\n')
-}()
+// was handed cannot be encoded: gen.Error{Code: codeInternal, Message:
+// internalErrorMessage} as JSON, newline-terminated like every other body. It
+// is written out rather than marshalled so the fallback can neither fail in
+// turn nor recurse into writeJSON. TestEncodeFailureBody holds it to what the
+// contract type marshals to.
+//
+// It is a constant, not a package-level json.Marshal, because package init
+// is not only the server's: internal/memlimit's trampoline is mediaserver
+// re-executed, and it runs every package's init under the server's own
+// RLIMIT_AS before it lowers that limit for its child. Close to the floor
+// that boot is unreliable (#755): this Go build then intermittently faults
+// on its own text or misreads its own read-only data, wherever init happens
+// to be, and a marshal here reported that as "invalid jsontext.Token". A
+// constant takes this package out of that lottery. It does not make a boot
+// that close to the floor safe; deploy/addon/README.md sizes a limit with
+// headroom for that reason.
+const encodeFailureBody = `{"code":"` + codeInternal + `","message":"` + internalErrorMessage + `"}` + "\n"
 
 // writeJSON writes v as a JSON response with the given status.
 //
@@ -100,7 +108,7 @@ func (s *Server) writeJSON(w http.ResponseWriter, r *http.Request, status int, v
 	if err != nil {
 		s.logger.ErrorContext(r.Context(), "encoding a response body failed",
 			"path", redactPath(r), "error", err)
-		status, body = http.StatusInternalServerError, encodeFailureBody
+		status, body = http.StatusInternalServerError, []byte(encodeFailureBody)
 	} else {
 		body = append(body, '\n')
 	}
