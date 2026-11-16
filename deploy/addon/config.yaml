@@ -43,10 +43,13 @@ options:
   libraries: []
   admin_token: ""
   allowed_hosts: []
-  # Every Ingress request arrives from the Supervisor's proxy (.2), which appends Core (.1); never
-  # the whole 172.30.32.0/23, where every other add-on also has an address (ADR 0029).
+  # Every Ingress request arrives from the Supervisor's proxy (.2); never the whole 172.30.32.0/23,
+  # where every other add-on also has an address (ADR 0029).
   trusted_proxies:
     - 172.30.32.2
+  # The Supervisor appends Core (.1) to X-Forwarded-For, so .1 is skipped there; it is only a hop,
+  # never a trusted peer, because everything in the host's network namespace connects from it (#765).
+  trusted_hops:
     - 172.30.32.1
 schema:
   libraries:
@@ -57,5 +60,7 @@ schema:
   allowed_hosts:
     - str
   trusted_proxies:
+    - str
+  trusted_hops:
     - str
   log_level: list(debug|info|warn|error)?

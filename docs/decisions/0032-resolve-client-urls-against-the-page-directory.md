@@ -64,7 +64,7 @@ every root-absolute path. The server and the contract stay unaware of it.
   the container's IP literal, which
   [0017](0017-answer-only-to-host-names-public-dns-cannot-produce.md) accepts
   without configuration. Pairing attribution behind the proxy needs the
-  add-on's `trusted_proxies` default (0029).
+  add-on's `trusted_proxies` and `trusted_hops` defaults (0029).
 - Ingress renders the add-on in an iframe of Home Assistant's own page. A
   framing header added under 0031's consequences must allow that, or the
   sidebar panel goes blank.

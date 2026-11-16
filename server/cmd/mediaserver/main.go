@@ -509,6 +509,7 @@ func run(
 		LibraryIDs:     libraryIDs(libraries),
 		AllowedHosts:   cfg.HTTP.AllowedHosts,
 		TrustedProxies: cfg.HTTP.TrustedProxyPrefixes(),
+		TrustedHops:    cfg.HTTP.TrustedHopPrefixes(),
 		WebUI:          ui,
 	})
 	if err != nil {

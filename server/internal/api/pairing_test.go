@@ -166,6 +166,18 @@
 //     code, DeviceToken.Token and Device.Id of the claim forwarded for the
 //     client that opened it
 //
+// Behind a trusted hop — TestPairingBehindATrustedHop, issue #765. With the
+// add-on's split, the ingress proxy (172.30.32.2) in Options.TrustedProxies and
+// the bridge gateway (172.30.32.1) only in Options.TrustedHops:
+//  37. a caller arriving from a trusted hop is the hop, whatever it forwards —
+//     checks: the status code of a claim through the ingress proxy forwarded
+//     for the address the gateway caller forged (404), then the status code and
+//     Device.Id of a claim from the gateway forging a different one (200)
+//  38. a hop the ingress proxy names is skipped to the client behind it —
+//     checks: the status code of a claim through the proxy naming only the
+//     gateway (404), then the status code and Device.Id of a claim through it
+//     forwarded for the client that opened the attempt via the gateway (200)
+//
 // Out of scope:
 //   - Which credential each route requires, and what the refusals look like.
 //     auth_test.go's subject.
@@ -2629,6 +2641,126 @@ func TestPairingBehindAProxy(t *testing.T) {
 		if issued.Token == "" {
 			t.Error("DeviceToken.Token is empty on the claim that succeeded")
 		}
+		if got, want := issued.Device.Id, approved.Id; got != want {
+			t.Errorf("DeviceToken.Device.Id = %q, want %q", got, want)
+		}
+	})
+}
+
+const (
+	// ingressAddr is the RemoteAddr of the Supervisor's ingress proxy, the one
+	// peer the add-on trusts since issue #765.
+	ingressAddr = "172.30.32.2:50000"
+	// gatewayHost is the Docker bridge gateway: a hop the ingress proxy may
+	// name, and also where a caller reaching the add-on's published port
+	// arrives from, so never a peer to believe.
+	gatewayHost = "172.30.32.1"
+	// gatewayAddr is gatewayHost with an ephemeral port, as RemoteAddr.
+	gatewayAddr = gatewayHost + ":40000"
+)
+
+// hopOptions is the add-on's default split since issue #765: the ingress
+// proxy trusted as a peer, the bridge gateway only skipped as a hop.
+func hopOptions() api.Options {
+	return api.Options{
+		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("172.30.32.2/32")},
+		TrustedHops:    []netip.Prefix{netip.MustParsePrefix("172.30.32.1/32")},
+	}
+}
+
+// startAndApprove opens a pairing from remoteAddr with the given
+// X-Forwarded-For lines, approves it, and returns the claim body for its
+// device code and the approved device. It fails the test at either step.
+func startAndApprove(
+	t *testing.T,
+	handler http.Handler,
+	remoteAddr string,
+	forwardedFor ...string,
+) (claim string, approved gen.Device) {
+	t.Helper()
+
+	started := sendForwarded(t, handler, "/api/v1/pairing",
+		`{"deviceName":"Hallway display"}`, remoteAddr, forwardedFor...)
+	if started.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/pairing from %s forwarded for %q = %d, want %d (body: %s)",
+			remoteAddr, forwardedFor, started.Code, http.StatusCreated, started.Body)
+	}
+	var session gen.PairingSession
+	decodeJSON(t, started, &session)
+
+	approval := approvePairing(t, handler, session.UserCode)
+	if approval.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/admin/pairing/approve = %d, want %d (body: %s)",
+			approval.Code, http.StatusOK, approval.Body)
+	}
+	decodeJSON(t, approval, &approved)
+	return `{"deviceCode":` + quote(session.DeviceCode) + `}`, approved
+}
+
+// TestPairingBehindATrustedHop checks the split issue #765 makes between a
+// peer trusted to write X-Forwarded-For and a hop only skipped in it. See the
+// file header, scenarios 37 and 38.
+func TestPairingBehindATrustedHop(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a caller arriving from a trusted hop is the hop, whatever it forwards", func(t *testing.T) {
+		// Attributes checked: the status code of a claim through the ingress
+		// proxy forwarded for the address the caller forged, then the status
+		// code and Device.Id of a claim from the gateway forging another one.
+		t.Parallel()
+
+		// The #765 hole: with the gateway trusted as a proxy, a caller on the
+		// published port could forge any address and so any budget and any
+		// binding. As a hop only, its header is never read.
+		handler := newHandler(t, hopOptions())
+		claim, approved := startAndApprove(t, handler, gatewayAddr, forwardedA)
+
+		// Fatal rather than an error: a claim that wrongly succeeded here has
+		// consumed the attempt.
+		if forged := sendForwarded(t, handler, "/api/v1/pairing/claim", claim,
+			ingressAddr, forwardedA); forged.Code != http.StatusNotFound {
+			t.Fatalf("a claim through the ingress proxy for %s, the address the gateway caller "+
+				"forged = %d, want %d — the attempt is bound to %s (body: %s)",
+				forwardedA, forged.Code, http.StatusNotFound, gatewayHost, forged.Body)
+		}
+
+		claimed := sendForwarded(t, handler, "/api/v1/pairing/claim", claim, gatewayAddr, forwardedB)
+		if claimed.Code != http.StatusOK {
+			t.Fatalf("a claim from %s forging %s, against its own attempt = %d, want %d (body: %s)",
+				gatewayAddr, forwardedB, claimed.Code, http.StatusOK, claimed.Body)
+		}
+		var issued gen.DeviceToken
+		decodeJSON(t, claimed, &issued)
+		if got, want := issued.Device.Id, approved.Id; got != want {
+			t.Errorf("DeviceToken.Device.Id = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("a hop the ingress proxy names is skipped to the client behind it", func(t *testing.T) {
+		// Attributes checked: the status code of a claim through the ingress
+		// proxy naming only the gateway, then the status code and Device.Id of
+		// a claim through it forwarded for the client.
+		t.Parallel()
+
+		handler := newHandler(t, hopOptions())
+		claim, approved := startAndApprove(t, handler, ingressAddr, forwardedA+", "+gatewayHost)
+
+		// A header naming nothing but the hop is the proxy itself, not the
+		// client the attempt was opened for.
+		if hopOnly := sendForwarded(t, handler, "/api/v1/pairing/claim", claim,
+			ingressAddr, gatewayHost); hopOnly.Code != http.StatusNotFound {
+			t.Fatalf("a claim through the ingress proxy naming only %s = %d, want %d (body: %s)",
+				gatewayHost, hopOnly.Code, http.StatusNotFound, hopOnly.Body)
+		}
+
+		claimed := sendForwarded(t, handler, "/api/v1/pairing/claim", claim, ingressAddr, forwardedA)
+		if claimed.Code != http.StatusOK {
+			t.Fatalf("a claim through the ingress proxy for %s, which opened the attempt via %s "+
+				"= %d, want %d (body: %s)", forwardedA, gatewayHost, claimed.Code, http.StatusOK,
+				claimed.Body)
+		}
+		var issued gen.DeviceToken
+		decodeJSON(t, claimed, &issued)
 		if got, want := issued.Device.Id, approved.Id; got != want {
 			t.Errorf("DeviceToken.Device.Id = %q, want %q", got, want)
 		}

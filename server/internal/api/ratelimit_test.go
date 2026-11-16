@@ -71,7 +71,11 @@
 //     literally (ADR 0027), an IPv4-mapped peer and hop trusted through their
 //     IPv4 prefix, a trailing comma and a leading comma before a trusted hop
 //     (both the peer), IPv6 on both sides, and a peer outside every trusted
-//     prefix
+//     prefix. Since issue #765 it also checks the trusted hops: a peer that
+//     is only a hop (plain and IPv4-mapped) is the peer whatever its header
+//     says, a hop the trusted proxy appended is skipped to the client, a header
+//     naming only a hop leaves the trusted peer, and hops with no proxy
+//     trusted leave the header ignored
 //
 // Out of scope:
 //   - The status code, Error.Code and Retry-After header a refused caller sees,
@@ -743,6 +747,14 @@ func TestForwardedClient(t *testing.T) {
 	// proxy is a peer inside the trusted /23.
 	const proxy = "172.30.32.1"
 
+	// haProxy is the add-on's default trustedProxies since issue #765: the
+	// Supervisor's ingress proxy alone.
+	haProxy := []netip.Prefix{netip.MustParsePrefix("172.30.32.2/32")}
+	// haHop is the add-on's default trustedHops: the Docker bridge gateway,
+	// which a published-port caller also arrives from, so it is skipped in the
+	// header but never believed as the peer.
+	haHop := []netip.Prefix{netip.MustParsePrefix("172.30.32.1/32")}
+
 	tests := []struct {
 		name string
 		// peer is RemoteAddr's host, as clientAddr has always derived it.
@@ -751,7 +763,10 @@ func TestForwardedClient(t *testing.T) {
 		// them.
 		xff     []string
 		trusted []netip.Prefix
-		want    string
+		// hops are the prefixes skipped as a hop in the header without being
+		// trusted as the peer (issue #765); nil in every row that predates them.
+		hops []netip.Prefix
+		want string
 	}{
 		{
 			// Today's behaviour, and the default: with nothing configured the
@@ -964,6 +979,52 @@ func TestForwardedClient(t *testing.T) {
 			trusted: trusted,
 			want:    "@",
 		},
+		{
+			// Issue #765, the add-on's split: the supervisor's ingress proxy at
+			// .2 is trusted, the Docker bridge gateway at .1 is only a hop. A
+			// caller reaching the published port arrives from .1 and must not
+			// be able to name anybody else.
+			name:    "a peer that is only a hop is the peer, header or not",
+			peer:    "172.30.32.1",
+			xff:     []string{"203.0.113.7"},
+			trusted: haProxy,
+			hops:    haHop,
+			want:    "172.30.32.1",
+		},
+		{
+			name:    "a hop the trusted proxy appended is skipped to the client",
+			peer:    "172.30.32.2",
+			xff:     []string{"203.0.113.7, 172.30.32.1"},
+			trusted: haProxy,
+			hops:    haHop,
+			want:    "203.0.113.7",
+		},
+		{
+			name:    "a header naming only a hop leaves the trusted peer",
+			peer:    "172.30.32.2",
+			xff:     []string{"172.30.32.1"},
+			trusted: haProxy,
+			hops:    haHop,
+			want:    "172.30.32.2",
+		},
+		{
+			// The hop list does not make a mapped peer trusted either: being
+			// skipped in the header is the only thing a hop earns.
+			name:    "an IPv4-mapped peer that is only a hop is the peer",
+			peer:    "::ffff:172.30.32.1",
+			xff:     []string{"203.0.113.7"},
+			trusted: haProxy,
+			hops:    haHop,
+			want:    "::ffff:172.30.32.1",
+		},
+		{
+			name:    "hops with no proxy trusted leave the header ignored",
+			peer:    "172.30.32.1",
+			xff:     []string{"203.0.113.7"},
+			trusted: nil,
+			hops:    haHop,
+			want:    "172.30.32.1",
+		},
 	}
 
 	for _, tc := range tests {
@@ -971,9 +1032,9 @@ func TestForwardedClient(t *testing.T) {
 			// Attributes checked: the string forwardedClient returns.
 			t.Parallel()
 
-			if got := forwardedClient(tc.peer, tc.xff, tc.trusted); got != tc.want {
-				t.Errorf("forwardedClient(%q, %q, %v) = %q, want %q",
-					tc.peer, tc.xff, tc.trusted, got, tc.want)
+			if got := forwardedClient(tc.peer, tc.xff, tc.trusted, tc.hops); got != tc.want {
+				t.Errorf("forwardedClient(%q, %q, %v, %v) = %q, want %q",
+					tc.peer, tc.xff, tc.trusted, tc.hops, got, tc.want)
 			}
 		})
 	}

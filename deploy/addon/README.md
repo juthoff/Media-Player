@@ -200,14 +200,23 @@ has to be added here too or the Supervisor will never offer it. Treat the two as
 commas into `MEDIAPLAYER_HTTP_ALLOWED_HOSTS`; a household reaching the add-on by a router-assigned
 name needs it ([ADR 0017](../../docs/decisions/0017-answer-only-to-host-names-public-dns-cannot-produce.md)).
 
-**Behind Ingress, trust the two Ingress hops.** Every Ingress request reaches the server from the
-Supervisor's proxy. The `trusted_proxies` option is a list of strings, which `options-to-config.jq`
-writes to `http.trustedProxies` when it is not empty. It defaults to `172.30.32.2` and `172.30.32.1`:
-the Supervisor, then Core, whose address the Supervisor appends. It must never be the whole
-`172.30.32.0/23` network, because every other add-on's container has an address in it and could
-then forward for any client it liked. `server/addon_test.go` refuses a default entry with a `/`.
-Emptied on the form, the pairing rate limit and the address a pairing claim is bound to see one
-address for the whole household
+**Behind Ingress, trust the Supervisor as a proxy and Core only as a hop.** Every Ingress request
+reaches the server from the Supervisor's proxy. The `trusted_proxies` and `trusted_hops` options
+are lists of strings, which `options-to-config.jq` writes to `http.trustedProxies` and
+`http.trustedHops` when they are not empty.
+- `trusted_proxies` defaults to `172.30.32.2`, the Supervisor.
+- `trusted_hops` defaults to `172.30.32.1`, Core, whose address the Supervisor appends to the
+  header.
+
+Core goes only under `trusted_hops`, because `.1` is the bridge gateway that every host-network
+process connects from. Any of them could forge the header if it were a trusted peer
+([#765](https://github.com/juthoff/Media-Player/issues/765)). An install whose saved options list
+`172.30.32.1` under `trusted_proxies` should move it to `trusted_hops`.
+
+Neither list may be the whole `172.30.32.0/23` network, because every other add-on's container has
+an address in it and could then forward for any client it liked. `server/addon_test.go` refuses a
+default entry with a `/`. If `trusted_proxies` is emptied on the form, the pairing rate limit and the
+address a pairing claim is bound to see one address for the whole household
 ([ADR 0029](../../docs/decisions/0029-attribute-pairing-through-an-explicitly-trusted-proxy.md)).
 
 **The Ingress `Host` is expected to pass the Host check as is.** The Supervisor's proxy addresses the

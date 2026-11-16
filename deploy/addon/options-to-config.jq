@@ -12,6 +12,7 @@
     {addr: ":8080"}
     + (if ((.allowed_hosts // []) | length) > 0 then {allowedHosts: .allowed_hosts} else {} end)
     + (if ((.trusted_proxies // []) | length) > 0 then {trustedProxies: .trusted_proxies} else {} end)
+    + (if ((.trusted_hops // []) | length) > 0 then {trustedHops: .trusted_hops} else {} end)
   ),
   data: {dir: "/data"},
   # Projected to the three keys config.Library declares, so a key the form adds later is dropped

@@ -54,13 +54,21 @@
 //     written with host bits set (masked), a canonical network, an IPv4-mapped
 //     address and network (unmapped to IPv4, the network 96 bits shorter,
 //     from /128 down to /96), nil and an empty list
+//  13. the defaults skip no hop (#765) — checks: HTTP.TrustedHops and
+//     HTTP.TrustedHopPrefixes() on Defaults()
+//  14. TrustedHopPrefixes parses entries as TrustedProxyPrefixes does (#765) —
+//     checks, per list: the count and String() of every returned prefix, in
+//     order, for a bare address beside a network, a masked network, an
+//     IPv4-mapped address and nil, with TrustedProxies set to something else
 //
 // Scenario 7 carries the trusted-proxy rows (#85): the four accepted shapes
 // and the IPv4-mapped ones down to /96, and per bad entry — not an address, a
 // prefix too long for its family, an empty entry, an address with a port, a
 // mapped prefix shorter than /96, a zoned address — the problem count and
 // "http.trustedProxies[i]: " naming its index, plus several bad entries joined
-// with an unrelated problem.
+// with an unrelated problem. It carries the trusted-hop rows too (#765): the
+// accepted shapes, and two bad entries counted and named
+// "http.trustedHops[i]: " with no http.trustedProxies in the message.
 //
 // Out of scope:
 //   - normalize, which is unexported and observable only through Load; its one
@@ -854,6 +862,25 @@ func TestConfig(t *testing.T) {
 				unwanted:     []string{"http.trustedProxies[1]"},
 			},
 			{
+				// Issue #765: trusted hops take the trusted proxies' shapes.
+				name: "trusted hops as IPv4 and IPv6 addresses and networks are accepted",
+				mutate: func(c *config.Config) {
+					c.HTTP.TrustedHops = []string{"172.30.32.1", "172.30.32.0/23", "fd00::1", "::ffff:172.30.32.1"}
+				},
+				wantProblems: 0,
+			},
+			{
+				// The hop list is checked under its own name, so the message
+				// points at the entry the operator actually wrote.
+				name: "every bad trusted hop is reported under http.trustedHops",
+				mutate: func(c *config.Config) {
+					c.HTTP.TrustedHops = []string{"not-an-ip", "172.30.32.1", "172.30.32.1:8080"}
+				},
+				wantProblems: 2,
+				want:         []string{"http.trustedHops[0]: ", "http.trustedHops[2]: "},
+				unwanted:     []string{"http.trustedHops[1]", "http.trustedProxies"},
+			},
+			{
 				name: "a negative memory limit, which debug.SetMemoryLimit would silently leave " +
 					"unchanged rather than reject",
 				mutate:       func(c *config.Config) { c.Runtime.MemoryLimitMiB = -1 },
@@ -1430,6 +1457,80 @@ func TestTrustedProxies(t *testing.T) {
 				}
 				if rendered := prefixStrings(got); rendered != tc.want {
 					t.Errorf("TrustedProxyPrefixes() for %q = [%s], want [%s]",
+						tc.entries, rendered, tc.want)
+				}
+			})
+		}
+	})
+}
+
+// TestTrustedHops checks the trusted-hop setting's default and the prefixes it
+// resolves to (issue #765). See the file header, scenarios 13 and 14;
+// Validate's rows for it are in scenario 7.
+func TestTrustedHops(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the defaults skip no hop", func(t *testing.T) {
+		// Attributes checked: HTTP.TrustedHops and the length of
+		// HTTP.TrustedHopPrefixes() on Defaults().
+		t.Parallel()
+
+		cfg := config.Defaults()
+		if got := cfg.HTTP.TrustedHops; len(got) != 0 {
+			t.Errorf("HTTP.TrustedHops = %v, want none", got)
+		}
+		if got := cfg.HTTP.TrustedHopPrefixes(); len(got) != 0 {
+			t.Errorf("HTTP.TrustedHopPrefixes() = %v, want none", got)
+		}
+	})
+
+	t.Run("TrustedHopPrefixes parses entries as TrustedProxyPrefixes does", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name    string
+			entries []string
+			// want is the String() of every returned prefix, comma-joined.
+			want string
+		}{
+			{
+				name:    "a bare address is a single-address prefix, in order with a network",
+				entries: []string{"172.30.32.1", "fd00::/8"},
+				want:    "172.30.32.1/32,fd00::/8",
+			},
+			{
+				name:    "a network with host bits set is masked",
+				entries: []string{"172.30.33.9/23"},
+				want:    "172.30.32.0/23",
+			},
+			{
+				name:    "an IPv4-mapped address is its IPv4 /32",
+				entries: []string{"::ffff:172.30.32.1"},
+				want:    "172.30.32.1/32",
+			},
+			{
+				name:    "nil is no prefix",
+				entries: nil,
+				want:    "",
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the number of prefixes TrustedHopPrefixes
+				// returns, and the String() of each, in order.
+				t.Parallel()
+
+				// TrustedProxies is set to something else so a hop list read from
+				// the proxy field instead fails the row.
+				h := config.HTTP{TrustedHops: tc.entries, TrustedProxies: []string{"10.9.9.9"}}
+				got := h.TrustedHopPrefixes()
+				if wantLen := len(tc.entries); len(got) != wantLen {
+					t.Errorf("TrustedHopPrefixes() for %q returned %d prefixes, want %d",
+						tc.entries, len(got), wantLen)
+				}
+				if rendered := prefixStrings(got); rendered != tc.want {
+					t.Errorf("TrustedHopPrefixes() for %q = [%s], want [%s]",
 						tc.entries, rendered, tc.want)
 				}
 			})

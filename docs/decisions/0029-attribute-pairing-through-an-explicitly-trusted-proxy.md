@@ -8,6 +8,10 @@ pairing claim is bound to may now come from a forwarded header, when the request
 configured proxy. Everything else in 0027 stands. In particular, the address is still taken
 literally, with nothing folded.
 
+Amended 2026-11-16 by [#765](https://github.com/juthoff/Media-Player/issues/765): a second list,
+`http.trustedHops`, names addresses that are skipped as hops in the header but never trusted as the
+connecting peer. See the last paragraph of the Decision.
+
 ## Context
 
 Three things key on the address a pairing request is attributed to:
@@ -53,11 +57,20 @@ The fallback never steps further left. Everything left of the last entry a trust
 was written by the client.
 
 `api.Server.pairingAddr` is the single derivation. The rate limit, the cap and the binding all go
-through it, so the one setting restores a per-client value for all three together. The add-on is
-expected to list the two Ingress hops: the Supervisor, `172.30.32.2`, which is the connecting peer,
-and Core, `172.30.32.1`, whose address the Supervisor appends to the header. It does not list the
-whole `hassio` network, `172.30.32.0/23`. Every other add-on's container has an address in that
-network, and trusting it would let any of them forward for whichever client it chose.
+through it, so the one setting restores a per-client value for all three together. The add-on
+lists the Supervisor, `172.30.32.2`, which is the connecting peer. It does not list the whole
+`hassio` network, `172.30.32.0/23`. Every other add-on's container has an address in that network,
+and trusting it would let any of them forward for whichever client it chose.
+
+**Being a trusted peer and being a skippable hop are separate settings (#765).** Core,
+`172.30.32.1`, appears in the header because the Supervisor appends it, so the walk must skip it.
+But `.1` is the bridge gateway: everything in the host's network namespace reaches the add-on from
+it, including Core, host-network add-ons such as a terminal, and possibly LAN connections Docker
+proxies to a published port. Trusted as a peer, any of them could set the header and be believed.
+So `.1` goes in `http.trustedHops` (`MEDIAPLAYER_HTTP_TRUSTED_HOPS`, the add-on's `trusted_hops`).
+An entry there is skipped in the header like a trusted proxy, but a connection from it is
+attributed to its own address, whatever header it carries. Without `http.trustedProxies` it has no
+effect, because no header is read.
 
 ## Alternatives considered and rejected
 
@@ -84,13 +97,16 @@ network, and trusting it would let any of them forward for whichever client it c
 - If something in front of Home Assistant Core is not in the list, such as a reverse proxy or a
   tunnel, every client behind it shares that hop's address again. Each extra hop has to be listed
   too.
-- A listed address is trusted both as the connecting peer and as a hop in the header. That matters
-  for `172.30.32.1`, which is listed only because Core appears as a hop. Anything in the host's
-  network namespace reaches the add-on from that same gateway address: Core itself, host-network
-  add-ons such as a terminal, and possibly LAN connections to a published port if Docker proxies
-  them. Any of those could set the header and be believed. Telling apart "trusted as a peer" from
-  "skipped as a hop" would close this. It is a follow-up to #85, to settle against the real
-  Supervisor networking before the add-on ships.
+- An address in `http.trustedProxies` is trusted both as the connecting peer and as a hop in the
+  header. Until #765 that held for `172.30.32.1` too, so anything connecting from the host's gateway
+  could forge the header. Moving `.1` to `http.trustedHops` closed that. An add-on install whose
+  saved options still list `.1` under `trusted_proxies` keeps the old exposure until the entry is
+  moved ([#764](https://github.com/juthoff/Media-Player/issues/764)).
+- Skipping a hop trusts that whatever connected to the Supervisor from `.1` was Core. A
+  host-namespace process holding a valid Home Assistant Ingress session can connect to the
+  Supervisor itself and write the entry left of `.1`. Its header cannot be told apart from Core's.
+  That needs an authenticated session, so it is a much narrower opening than trusting `.1` as a
+  peer, which needed none.
 - The connection caps (`api.LimitConnections`) count connections at the listener. They see no
   headers, so they still collapse behind Ingress. That is tracked as a follow-up to #85, not
   settled here.

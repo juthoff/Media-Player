@@ -30,24 +30,25 @@
 //  2. Options schema — checks: every `options` key is declared in `schema`;
 //     `schema.libraries` is a one-element list of a map with name, type and
 //     path, whose type is `list(movie|series)`; `schema.admin_token` is
-//     `password`; `schema.allowed_hosts` and `schema.trusted_proxies` are
-//     `[str]` or `[str?]`; `schema.log_level` is
+//     `password`; `schema.allowed_hosts`, `schema.trusted_proxies` and
+//     `schema.trusted_hops` are `[str]` or `[str?]`; `schema.log_level` is
 //     `list(debug|info|warn|error)?`; the `options` defaults are an empty
 //     libraries list, an empty admin_token, an empty allowed_hosts list, a
-//     log_level that is absent or a valid level, and a trusted_proxies list of
-//     exactly the Supervisor's two addresses, 172.30.32.2 and 172.30.32.1, with
-//     no entry a CIDR prefix, so the default never trusts the whole hassio
-//     network (#762)
+//     log_level that is absent or a valid level, a trusted_proxies list of
+//     exactly the Ingress proxy, 172.30.32.2, and a trusted_hops list of exactly
+//     the bridge gateway, 172.30.32.1 (#765), with no entry in either a CIDR
+//     prefix, so the default never trusts the whole hassio network (#762)
 //  3. Options translation, skipped without jq — checks, for a full options
 //     file, a minimal one, log_level set to "" and to null, and a library
 //     entry carrying an extra key: config.Load accepts the jq output (so an
 //     extra library key is dropped, not passed to the unknown-key refusal),
 //     and the loaded Config's Libraries (name, type, path), Data.Dir (/data),
-//     HTTP.Addr (:8080), Admin.Token, HTTP.AllowedHosts, HTTP.TrustedProxies
-//     and Log.Level are the ones the options asked for; a non-empty
-//     trusted_proxies list appears in the jq output as http.trustedProxies
-//     (#762); an empty optional option is omitted from the output so its
-//     default applies
+//     HTTP.Addr (:8080), Admin.Token, HTTP.AllowedHosts, HTTP.TrustedProxies,
+//     HTTP.TrustedHops and Log.Level are the ones the options asked for; a
+//     non-empty trusted_proxies list appears in the jq output as
+//     http.trustedProxies (#762), and a non-empty trusted_hops list as
+//     http.trustedHops (#765); an empty optional option, trusted_hops
+//     included, is omitted from the output so its default applies
 //  4. Dockerfile — checks: the first FROM is the aarch64 Debian bookworm Home
 //     Assistant base; some RUN installs ffmpeg and jq with apt-get; some RUN
 //     checks the ffmpeg build for the cc_dec and lavfi pieces at build time;
@@ -354,6 +355,15 @@ func TestAddonSchemaMatchesOptions(t *testing.T) {
 			want: "[str] or [str?]",
 		},
 		{
+			name: "trusted_hops is a list of strings",
+			key:  "trusted_hops",
+			accepts: func(value any) bool {
+				list, ok := value.([]any)
+				return ok && len(list) == 1 && (list[0] == "str" || list[0] == "str?")
+			},
+			want: "[str] or [str?]",
+		},
+		{
 			name:    "log_level is an optional level",
 			key:     "log_level",
 			accepts: func(value any) bool { return value == "list(debug|info|warn|error)?" },
@@ -383,23 +393,51 @@ func TestAddonSchemaMatchesOptions(t *testing.T) {
 		}
 	})
 
-	t.Run("trusted_proxies defaults to the Supervisor's two addresses", func(t *testing.T) {
-		list, ok := options["trusted_proxies"].([]any)
-		var got []string
-		for _, entry := range list {
-			got = append(got, fmt.Sprint(entry))
-		}
-		want := []string{"172.30.32.2", "172.30.32.1"}
-		if !ok || !slices.Equal(got, want) {
-			t.Errorf("options.trusted_proxies = %v, want exactly %v, the Ingress proxy's addresses", options["trusted_proxies"], want)
-		}
-		for i, entry := range got {
-			if strings.Contains(entry, "/") {
-				t.Errorf("options.trusted_proxies[%d] = %q is a CIDR prefix; the default must name the proxy's "+
-					"addresses alone, never the hassio network every add-on shares", i, entry)
+	// Issue #765 splits the Supervisor's two addresses: only the Ingress proxy
+	// (.2) is believed as the peer; the bridge gateway (.1), which a caller on
+	// the published port also arrives from, is only skipped as a hop.
+	addressDefaults := []struct {
+		// name is the subtest name.
+		name string
+		// key is the options key under test.
+		key string
+		// want is the exact default list.
+		want []string
+		// why says what the default stands for, in the failure message.
+		why string
+	}{
+		{
+			name: "trusted_proxies defaults to the Ingress proxy alone",
+			key:  "trusted_proxies",
+			want: []string{"172.30.32.2"},
+			why: "the Supervisor's Ingress proxy; the bridge gateway .1 is also where a published-port " +
+				"caller arrives from and must not be believed as the peer (#765)",
+		},
+		{
+			name: "trusted_hops defaults to the bridge gateway alone",
+			key:  "trusted_hops",
+			want: []string{"172.30.32.1"},
+			why:  "the hop the Ingress proxy appends, skipped in X-Forwarded-For but never trusted as the peer (#765)",
+		},
+	}
+	for _, tt := range addressDefaults {
+		t.Run(tt.name, func(t *testing.T) {
+			list, ok := options[tt.key].([]any)
+			var got []string
+			for _, entry := range list {
+				got = append(got, fmt.Sprint(entry))
 			}
-		}
-	})
+			if !ok || !slices.Equal(got, tt.want) {
+				t.Errorf("options.%s = %v, want exactly %v, %s", tt.key, options[tt.key], tt.want, tt.why)
+			}
+			for i, entry := range got {
+				if strings.Contains(entry, "/") {
+					t.Errorf("options.%s[%d] = %q is a CIDR prefix; the default must name single addresses, "+
+						"never the hassio network every add-on shares", tt.key, i, entry)
+				}
+			}
+		})
+	}
 }
 
 // addonTranslate runs the add-on's jq program over options, written to a
@@ -480,6 +518,10 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 		// equal. When non-empty, the translated document must carry
 		// http.trustedProxies.
 		wantProxies []string
+		// wantHops are the loaded trusted hops; nil and empty compare equal.
+		// When non-empty, the translated document must carry
+		// http.trustedHops (#765).
+		wantHops []string
 		// wantLevel is the loaded log level.
 		wantLevel slog.Level
 		// omits are dotted paths the translated document must not carry, so
@@ -495,7 +537,8 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 				],
 				"admin_token": "correct-horse-battery-staple",
 				"allowed_hosts": ["mediaplayer.lan", "pi.lan"],
-				"trusted_proxies": ["172.30.32.2", "172.30.32.1"],
+				"trusted_proxies": ["172.30.32.2"],
+				"trusted_hops": ["172.30.32.1"],
 				"log_level": "debug"
 			}`,
 			wantLibraries: []config.Library{
@@ -504,7 +547,8 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 			},
 			wantToken:   "correct-horse-battery-staple",
 			wantHosts:   []string{"mediaplayer.lan", "pi.lan"},
-			wantProxies: []string{"172.30.32.2", "172.30.32.1"},
+			wantProxies: []string{"172.30.32.2"},
+			wantHops:    []string{"172.30.32.1"},
 			wantLevel:   slog.LevelDebug,
 		},
 		{
@@ -513,13 +557,15 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 				"libraries": [{"name": "Filme", "type": "movie", "path": "/media/Filme"}],
 				"admin_token": "",
 				"allowed_hosts": [],
-				"trusted_proxies": []
+				"trusted_proxies": [],
+				"trusted_hops": []
 			}`,
 			wantLibraries: []config.Library{
 				{Name: "Filme", Type: library.TypeMovie, Path: "/media/Filme"},
 			},
 			wantLevel: slog.LevelInfo,
-			omits:     []string{"admin.token", "http.allowedHosts", "http.trustedProxies", "log.level"},
+			omits: []string{"admin.token", "http.allowedHosts", "http.trustedProxies", "http.trustedHops",
+				"log.level"},
 		},
 		{
 			name: "empty log_level is the default",
@@ -589,6 +635,10 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 				t.Errorf("translated config has no http.trustedProxies for trusted_proxies %q\n%s",
 					tt.wantProxies, raw)
 			}
+			if len(tt.wantHops) > 0 && !addonHasPath(doc, "http.trustedHops") {
+				t.Errorf("translated config has no http.trustedHops for trusted_hops %q\n%s",
+					tt.wantHops, raw)
+			}
 
 			lookupEnv := func(name string) (string, bool) {
 				if name == config.EnvConfig {
@@ -625,6 +675,9 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 			}
 			if !slices.Equal(cfg.HTTP.TrustedProxies, tt.wantProxies) {
 				t.Errorf("HTTP.TrustedProxies = %q, want %q", cfg.HTTP.TrustedProxies, tt.wantProxies)
+			}
+			if !slices.Equal(cfg.HTTP.TrustedHops, tt.wantHops) {
+				t.Errorf("HTTP.TrustedHops = %q, want %q", cfg.HTTP.TrustedHops, tt.wantHops)
 			}
 			if cfg.Log.Level != tt.wantLevel {
 				t.Errorf("Log.Level = %s, want %s", cfg.Log.Level, tt.wantLevel)

@@ -161,6 +161,13 @@
 //     whitespace-only and a commas-only variable; that a malformed entry from
 //     the variable or the file is refused naming http.trustedProxies[i]; and
 //     that there is no flag
+//  43. the trusted hops resolve from the file and the environment, on the
+//     trusted proxies' terms (#765) — checks: config.EnvHTTPTrustedHops is
+//     MEDIAPLAYER_HTTP_TRUSTED_HOPS; HTTP.TrustedHops trimmed from the file
+//     with HTTP.TrustedProxies kept apart; replaced by a comma-separated
+//     variable with stray whitespace and an empty entry; left to the file by an
+//     empty and a commas-only variable; and that a malformed entry from the
+//     variable or the file is refused naming http.trustedHops[i]
 //
 // Out of scope:
 //   - The individual validation rules; config_test.go tables them against
@@ -2404,6 +2411,115 @@ libraries:
 			var usage bytes.Buffer
 			if cfg, err := config.Load([]string{"--http-trusted-proxies", "10.0.0.1"}, noEnv, &usage); err == nil {
 				t.Fatalf("Load(--http-trusted-proxies) = %+v, nil; want the undefined flag rejected", cfg)
+			}
+		})
+	})
+
+	t.Run("the trusted hops resolve from the file and the environment", func(t *testing.T) {
+		t.Parallel()
+
+		// trustedHopsYAML lists one proxy and two hops, the first hop quoted so
+		// the whitespace around it survives YAML and reaches normalize. The
+		// proxy is there so a hop read into the proxy list, or the other way
+		// round, fails the row.
+		const trustedHopsYAML = "http:\n  trustedProxies:\n    - 172.30.32.2\n" +
+			"  trustedHops:\n    - ' 172.30.32.1 '\n    - fd00::1\n"
+
+		t.Run("the environment variable is named on the trusted proxies' pattern", func(t *testing.T) {
+			// Attributes checked: the value of config.EnvHTTPTrustedHops.
+			t.Parallel()
+
+			if got, want := config.EnvHTTPTrustedHops, "MEDIAPLAYER_HTTP_TRUSTED_HOPS"; got != want {
+				t.Errorf("config.EnvHTTPTrustedHops = %q, want %q", got, want)
+			}
+		})
+
+		t.Run("the file's list is read and trimmed, apart from the proxies", func(t *testing.T) {
+			// Attributes checked: HTTP.TrustedHops, trimmed, in the order the
+			// file listed them, and HTTP.TrustedProxies untouched by them.
+			t.Parallel()
+
+			cfg, err := config.Load([]string{"--config", writeConfigFile(t, trustedHopsYAML)}, noEnv, io.Discard)
+			if err != nil {
+				t.Fatalf("Load() = %v", err)
+			}
+			if got, want := strings.Join(cfg.HTTP.TrustedHops, ","), "172.30.32.1,fd00::1"; got != want {
+				t.Errorf("HTTP.TrustedHops = %q, want [%s]", cfg.HTTP.TrustedHops, want)
+			}
+			if got, want := strings.Join(cfg.HTTP.TrustedProxies, ","), "172.30.32.2"; got != want {
+				t.Errorf("HTTP.TrustedProxies = %q, want [%s]", cfg.HTTP.TrustedProxies, want)
+			}
+		})
+
+		t.Run("the environment's list replaces the file's", func(t *testing.T) {
+			// Attributes checked: HTTP.TrustedHops after a variable listing two
+			// entries with stray whitespace and an empty entry.
+			t.Parallel()
+
+			cfg, err := config.Load([]string{"--config", writeConfigFile(t, trustedHopsYAML)},
+				envOf(map[string]string{config.EnvHTTPTrustedHops: " 10.0.0.1 , 192.168.0.0/16,"}), io.Discard)
+			if err != nil {
+				t.Fatalf("Load() = %v", err)
+			}
+			if got, want := strings.Join(cfg.HTTP.TrustedHops, ","), "10.0.0.1,192.168.0.0/16"; got != want {
+				t.Errorf("HTTP.TrustedHops = %q, want [%s]", cfg.HTTP.TrustedHops, want)
+			}
+		})
+
+		t.Run("a variable that lists nothing falls through to the file", func(t *testing.T) {
+			// Attributes checked: HTTP.TrustedHops for an empty and a
+			// commas-only variable over a file listing two.
+			t.Parallel()
+
+			path := writeConfigFile(t, trustedHopsYAML)
+			for _, blank := range []string{"", " , ,"} {
+				cfg, err := config.Load([]string{"--config", path},
+					envOf(map[string]string{config.EnvHTTPTrustedHops: blank}), io.Discard)
+				if err != nil {
+					t.Fatalf("Load() with %s=%q = %v", config.EnvHTTPTrustedHops, blank, err)
+				}
+				if got, want := strings.Join(cfg.HTTP.TrustedHops, ","), "172.30.32.1,fd00::1"; got != want {
+					t.Errorf("HTTP.TrustedHops with %s=%q = %q, want [%s]",
+						config.EnvHTTPTrustedHops, blank, cfg.HTTP.TrustedHops, want)
+				}
+			}
+		})
+
+		t.Run("a malformed entry is refused by its index, from either source", func(t *testing.T) {
+			t.Parallel()
+
+			tests := []struct {
+				name string
+				args []string
+				env  map[string]string
+				want string
+			}{
+				{
+					name: "from the variable",
+					env:  map[string]string{config.EnvHTTPTrustedHops: "10.0.0.1,10.0.0.0/33"},
+					want: "http.trustedHops[1]: ",
+				},
+				{
+					name: "from the file",
+					args: []string{"--config", writeConfigFile(t, "http:\n  trustedHops:\n    - not-an-ip\n")},
+					want: "http.trustedHops[0]: ",
+				},
+			}
+			for _, tc := range tests {
+				t.Run(tc.name, func(t *testing.T) {
+					// Attributes checked: that Load returns an error containing the
+					// entry's http.trustedHops[i] path, and no configuration.
+					t.Parallel()
+
+					cfg, err := config.Load(tc.args, envOf(tc.env), io.Discard)
+					if err == nil || !strings.Contains(err.Error(), tc.want) {
+						t.Fatalf("Load() = %v, want an error naming %q", err, tc.want)
+					}
+					if got := cfg.HTTP.TrustedHops; got != nil {
+						t.Errorf("Load() returned HTTP.TrustedHops = %q alongside its error, want "+
+							"no configuration", got)
+					}
+				})
 			}
 		})
 	})

@@ -214,20 +214,24 @@ const tooManyPairings = "too many pairing attempts; wait before trying again"
 // address. Behind one it is the client the proxy vouches for (ADR 0029, #85);
 // see forwardedClient.
 func (s *Server) pairingAddr(r *http.Request) string {
-	return forwardedClient(clientAddr(r), r.Header.Values("X-Forwarded-For"), s.trustedProxies)
+	return forwardedClient(clientAddr(r), r.Header.Values("X-Forwarded-For"), s.trustedProxies, s.trustedHops)
 }
 
 // forwardedClient is the client a request from peer is attributed to, given
-// the X-Forwarded-For header lines it carried and the prefixes trusted to have
-// written them.
+// the X-Forwarded-For header lines it carried, the proxies trusted to have
+// written them, and the hops trusted only to appear in them.
 //
-// The header is believed only when peer is inside a trusted prefix; from
-// anywhere else it is something the caller wrote, and peer is the answer. Once
-// believed, it is read as one list across every line, in order, and walked
-// from the right, skipping entries that are themselves trusted proxies: each
-// proxy appends the address it received the request from, so the first
-// untrusted entry from the right is the last address any trusted proxy saw,
-// and everything to its left is whatever the client sent, which it can forge.
+// The header is believed only when peer is inside one of proxies; from
+// anywhere else it is something the caller wrote, and peer is the answer. A
+// peer inside hops alone is in that "anywhere else" (#765): Home Assistant
+// Core appears in the Supervisor's header, but the gateway address it shows
+// up as is shared by everything in the host's network namespace, so a
+// connection from it vouches for nothing. Once believed, the header is read
+// as one list across every line, in order, and walked from the right,
+// skipping entries inside proxies or hops: each proxy appends the address it
+// received the request from, so the first untrusted entry from the right is
+// the last address any trusted proxy saw, and everything to its left is
+// whatever the client sent, which it can forge.
 //
 // Every doubtful case falls back to peer rather than to some other entry: no
 // header, every entry trusted, or the deciding entry not parsing as an address
@@ -239,8 +243,10 @@ func (s *Server) pairingAddr(r *http.Request) string {
 // unmapping or other folding, on ADR 0027's terms. Trust is decided on the
 // unmapped address, so an IPv4-mapped peer of a trusted IPv4 proxy still
 // counts as that proxy.
-func forwardedClient(peer string, xff []string, trusted []netip.Prefix) string {
-	if !trustedProxy(peer, trusted) {
+func forwardedClient(peer string, xff []string, proxies, hops []netip.Prefix) string {
+	// INVARIANT: hops are deliberately not consulted here, only in the walk
+	// below; a connection from a hop is never believed (#765).
+	if !trustedProxy(peer, proxies) {
 		return peer
 	}
 	// Each line is cut from the right in place rather than split: the caller
@@ -256,7 +262,7 @@ func forwardedClient(peer string, xff []string, trusted []netip.Prefix) string {
 			if _, err := netip.ParseAddr(entry); err != nil {
 				return peer
 			}
-			if !trustedProxy(entry, trusted) {
+			if !trustedProxy(entry, proxies) && !trustedProxy(entry, hops) {
 				return entry
 			}
 			if comma < 0 {

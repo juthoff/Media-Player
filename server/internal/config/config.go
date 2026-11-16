@@ -302,20 +302,35 @@ type HTTP struct {
 	// arrives from the Supervisor's proxy, so without this the pairing rate
 	// limit, the per-address-group cap on open pairing attempts and the
 	// binding of a pairing claim to the address that opened it (#83) would all
-	// see one address for the whole household. The add-on lists the two
-	// Ingress hops, the Supervisor (172.30.32.2) and Core (172.30.32.1), here
-	// — never the whole hassio network, 172.30.32.0/23, whose other addresses
-	// are other add-ons' containers that could then forward for anyone.
+	// see one address for the whole household. The add-on lists the
+	// Supervisor (172.30.32.2), the connecting peer, here — never the whole
+	// hassio network, 172.30.32.0/23, whose other addresses are other
+	// add-ons' containers that could then forward for anyone — and Core
+	// (172.30.32.1), which only appears in the header, under TrustedHops.
 	//
 	// Only a connection from inside one of these prefixes has its header read,
-	// and the header is read from the right, skipping entries that are
-	// themselves trusted: the first untrusted entry is the client. A caller
+	// and the header is read from the right, skipping entries inside these
+	// prefixes or TrustedHops: the first entry in neither is the client. A caller
 	// can write anything at the left of the header, but not past the entry its
 	// proxy appended. An entry here that is not a proxy hands that
 	// address the power to name any client it likes, so list only what is.
 	// Nothing outside internal/api's pairing attribution reads it; the
 	// connection caps above count the connection's own address regardless.
 	TrustedProxies []string
+
+	// TrustedHops are addresses believed as hops inside a trusted proxy's
+	// X-Forwarded-For header but never as the connecting peer, each an IP
+	// address or a CIDR prefix. Empty, the default, means none.
+	//
+	// It exists for Home Assistant Core, 172.30.32.1 on the hassio network
+	// (#765). The Supervisor appends Core's address to the header, so it must
+	// be skipped there, but that address is the bridge gateway, which
+	// everything in the host's network namespace connects from: host-network
+	// add-ons, host processes, and possibly LAN clients Docker proxies. Listed
+	// under TrustedProxies, any of them could forge the header; listed here, a
+	// connection from it is attributed to its own address. Without
+	// TrustedProxies this has no effect, since no header is ever read.
+	TrustedHops []string
 }
 
 // TrustedProxyPrefixes returns TrustedProxies as prefixes, in order: a bare
@@ -326,8 +341,21 @@ type HTTP struct {
 // It assumes Validate has passed and skips an entry that does not parse
 // rather than reporting it; Validate is where a bad entry is refused.
 func (h HTTP) TrustedProxyPrefixes() []netip.Prefix {
-	prefixes := make([]netip.Prefix, 0, len(h.TrustedProxies))
-	for _, entry := range h.TrustedProxies {
+	return trustedPrefixes(h.TrustedProxies)
+}
+
+// TrustedHopPrefixes returns TrustedHops as prefixes, on TrustedProxyPrefixes'
+// exact terms.
+func (h HTTP) TrustedHopPrefixes() []netip.Prefix {
+	return trustedPrefixes(h.TrustedHops)
+}
+
+// trustedPrefixes parses entries with parseTrustedProxy, in order, skipping
+// any it refuses: the shared body of TrustedProxyPrefixes and
+// TrustedHopPrefixes.
+func trustedPrefixes(entries []string) []netip.Prefix {
+	prefixes := make([]netip.Prefix, 0, len(entries))
+	for _, entry := range entries {
 		if prefix, ok := parseTrustedProxy(entry); ok {
 			prefixes = append(prefixes, prefix)
 		}
@@ -335,8 +363,8 @@ func (h HTTP) TrustedProxyPrefixes() []netip.Prefix {
 	return prefixes
 }
 
-// parseTrustedProxy reads one http.trustedProxies entry, an IP address or a
-// CIDR prefix, as a masked prefix. An address carrying an IPv6 zone is refused:
+// parseTrustedProxy reads one http.trustedProxies or http.trustedHops entry,
+// an IP address or a CIDR prefix, as a masked prefix. An address carrying an IPv6 zone is refused:
 // a zoned address never matches a prefix, so such an entry would trust
 // nothing while looking as though it trusted something.
 //
@@ -754,22 +782,24 @@ func (c Config) Validate() error {
 	}
 
 	problems = append(problems, c.validateAllowedHosts()...)
-	problems = append(problems, c.validateTrustedProxies()...)
+	problems = append(problems, validateTrustedList("http.trustedProxies", c.HTTP.TrustedProxies)...)
+	problems = append(problems, validateTrustedList("http.trustedHops", c.HTTP.TrustedHops)...)
 	problems = append(problems, c.validateLibraries()...)
 
 	return errors.Join(problems...)
 }
 
-// validateTrustedProxies checks HTTP.TrustedProxies, one problem per entry
-// that parseTrustedProxy refuses, so that an entry TrustedProxyPrefixes would
+// validateTrustedList checks one list of trusted addresses, HTTP.TrustedProxies
+// or HTTP.TrustedHops, which key names in its messages: one problem per entry
+// that parseTrustedProxy refuses, so that an entry trustedPrefixes would
 // silently skip is reported at startup instead.
-func (c Config) validateTrustedProxies() []error {
+func validateTrustedList(key string, entries []string) []error {
 	var problems []error
-	for i, entry := range c.HTTP.TrustedProxies {
+	for i, entry := range entries {
 		if _, ok := parseTrustedProxy(entry); !ok {
 			problems = append(problems, fmt.Errorf(
-				"http.trustedProxies[%d]: %q is not an IP address or a CIDR prefix such as 192.0.2.0/24",
-				i, entry))
+				"%s[%d]: %q is not an IP address or a CIDR prefix such as 192.0.2.0/24",
+				key, i, entry))
 		}
 	}
 	return problems
@@ -1061,6 +1091,10 @@ func (c *Config) normalize() {
 	c.HTTP.TrustedProxies = slices.Clone(c.HTTP.TrustedProxies)
 	for i, entry := range c.HTTP.TrustedProxies {
 		c.HTTP.TrustedProxies[i] = strings.TrimSpace(entry)
+	}
+	c.HTTP.TrustedHops = slices.Clone(c.HTTP.TrustedHops)
+	for i, entry := range c.HTTP.TrustedHops {
+		c.HTTP.TrustedHops[i] = strings.TrimSpace(entry)
 	}
 }
 

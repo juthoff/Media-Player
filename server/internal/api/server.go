@@ -104,6 +104,10 @@ type Server struct {
 	// trustedProxies are the prefixes whose X-Forwarded-For header pairingAddr
 	// reads, a copy of Options.TrustedProxies. Empty when none are.
 	trustedProxies []netip.Prefix
+	// trustedHops are the prefixes pairingAddr skips as hops inside a trusted
+	// proxy's X-Forwarded-For header without ever believing a header they send
+	// themselves, a copy of Options.TrustedHops. Empty when none are.
+	trustedHops []netip.Prefix
 	// webui serves the embedded web client's files, handing a miss to notFound.
 	// Nil when Options.WebUI was, and fallback then answers 404 alone.
 	webui http.Handler
@@ -159,6 +163,13 @@ type Options struct {
 	// header is ignored, which is right for a server reached directly on the
 	// LAN. See pairingAddr and ADR 0029.
 	TrustedProxies []netip.Prefix
+	// TrustedHops are addresses that appear as hops in a trusted proxy's
+	// X-Forwarded-For header but are never trusted as the connecting peer: an
+	// entry inside one is skipped like a trusted proxy's, and a connection from
+	// one is attributed to its own address whatever header it carries. Without
+	// TrustedProxies they have no effect, since no header is read. The add-on
+	// lists Home Assistant Core here (#765, ADR 0029).
+	TrustedHops []netip.Prefix
 	// WebUI is the built web client, served from every path no API route
 	// claims. Nil means none, and such a path answers 404 as it always has.
 	// See fallback.
@@ -245,6 +256,7 @@ func New(opts Options) (*Server, error) {
 		allowedHosts: allowedHosts,
 		// Cloned for the reason libraries is copied above.
 		trustedProxies: slices.Clone(opts.TrustedProxies),
+		trustedHops:    slices.Clone(opts.TrustedHops),
 	}
 	// Built after the struct because a miss is answered by the server's own
 	// notFound, so it carries the contract's error shape like every other 404.
