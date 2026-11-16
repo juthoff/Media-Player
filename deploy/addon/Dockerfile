@@ -3,10 +3,13 @@
 # `make addon-context` assembles it in bin/addon/ from this directory plus the binary, and that is
 # the folder both `make addon-image` and the Supervisor build (README.md, "The build context is the
 # add-on folder"). COPY --chmod needs BuildKit. Why this base and this ffmpeg build: README.md,
-# "The ffmpeg build".
-FROM ghcr.io/home-assistant/aarch64-base-debian:bookworm
+# "The ffmpeg build". The base is pinned by digest, the tag kept only for the reader, because the
+# memory limits were measured against this exact image (#716); bumping it means measuring again.
+FROM ghcr.io/home-assistant/aarch64-base-debian:bookworm@sha256:d4b28f55cbd80f6547f95c288cec6106fc7642894905f71928627ee92acf16d0
 
 # ffmpeg is the only runtime dependency the server has; jq translates the add-on options for run.sh.
+# ffmpeg floats within bookworm's 5.1 on purpose: Debian drops a superseded version from the archive,
+# so an exact `ffmpeg=<version>` would stop the build at the next security update (#716).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg jq \
     && rm -rf /var/lib/apt/lists/*

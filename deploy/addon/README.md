@@ -40,7 +40,7 @@ builds ([ADR 0032](../../docs/decisions/0032-resolve-client-urls-against-the-pag
 | Path | |
 |---|---|
 | `config.yaml` | The add-on manifest. It declares the name, version, `aarch64` only, port 8080, `/media` and `/share` mounted read-only, the `/healthz` watchdog, and the options schema. |
-| `Dockerfile` | Builds the image. It starts from the HA Debian base, adds Debian's `ffmpeg` and `jq`, refuses an `ffmpeg` that lacks `cc_dec` or `lavfi`, then copies in the server binary, `run.sh` and the jq program. Its build context is the flat add-on folder `make addon-context` assembles in `bin/addon/`, never the repository root. |
+| `Dockerfile` | Builds the image. It starts from the HA Debian base, pinned by digest, adds Debian's unversioned `ffmpeg` and `jq`, refuses an `ffmpeg` that lacks `cc_dec` or `lavfi`, then copies in the server binary, `run.sh` and the jq program. Its build context is the flat add-on folder `make addon-context` assembles in `bin/addon/`, never the repository root. |
 | `run.sh` | The container's command. It translates `/data/options.json` into a 0600 config file and execs the server with `MEDIAPLAYER_CONFIG` pointing at it. |
 | `options-to-config.jq` | The translation itself: add-on options in, the server's config document out. The output is JSON, which the YAML loader reads as it is. |
 | `push.sh` | A developer helper, not part of the image. It runs `make addon-context` and copies the assembled folder to a Home Assistant host's `/addons/mediaplayer` over scp (`make addon-push HOST=…`). |
@@ -114,7 +114,8 @@ and Docker Engine 23 and later use BuildKit for `docker build` by default. Under
 the build fails on that flag rather than producing an image with the wrong modes.
 
 **The ffmpeg build is Debian bookworm's own, dynamically linked.** The base is
-`ghcr.io/home-assistant/aarch64-base-debian:bookworm`, and `ffmpeg` comes from `apt` (5.1). There
+`ghcr.io/home-assistant/aarch64-base-debian:bookworm`, pinned by its index digest, and `ffmpeg`
+comes from `apt` (5.1). There
 were three candidates: this one, the Alpine base with musl, and a pinned third-party static build.
 Bookworm won because #212's `RLIMIT_AS` measurements were taken on bookworm. Its libraries also sit
 in the standard paths, and they have to: the memlimit trampoline starts `ffprobe` and `ffmpeg` with
@@ -128,6 +129,18 @@ is a Matroska carrying 50 MiB of attached fonts, at 392 MiB. The costliest extra
 three-hour film, whose sample index is built on open, at 400 MiB. Both are sized for Ubuntu
 24.04's `ffmpeg` 6.1 as well, which needs up to 448 MiB to probe and 504 MiB to extract from, so a
 newer base is not refused at the edge.
+
+**The base is pinned, `ffmpeg` floats.** The `FROM` names the base by digest
+([#716](https://github.com/juthoff/Media-Player/issues/716)), so the image the limits above were
+measured against is the image every build starts from; `server/addon_test.go` holds the exact line.
+`ffmpeg` carries no `apt` version on purpose. Debian keeps only the current bookworm build in its
+archive and drops the superseded one at each security update or point release, so an exact
+`ffmpeg=<version>` would stop the image from building until someone re-pinned it. Floating keeps the
+security fixes and stays on 5.1, the major version bookworm ships for its whole life; the build-time
+`cc_dec` and `lavfi` check below still refuses a build the server cannot use. To bump the base, run
+`docker buildx imagetools inspect ghcr.io/home-assistant/aarch64-base-debian:bookworm` and copy the
+top-level `Digest:` (the index), not the `linux/arm64` entry under `Manifests:`. Put it in the
+`Dockerfile` and the test, and measure again.
 
 Changing the base or the `ffmpeg` build means measuring again. Build `make addon-image`, then
 cross-compile the media tests and run the harness inside the image, pinned to the Pi's four cores:

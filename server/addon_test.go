@@ -49,9 +49,13 @@
 //     http.trustedProxies (#762), and a non-empty trusted_hops list as
 //     http.trustedHops (#765); an empty optional option, trusted_hops
 //     included, is omitted from the output so its default applies
-//  4. Dockerfile — checks: the first FROM is the aarch64 Debian bookworm Home
-//     Assistant base; some RUN installs ffmpeg and jq with apt-get; some RUN
-//     checks the ffmpeg build for the cc_dec and lavfi pieces at build time;
+//  4. Dockerfile — checks: the only FROM is the aarch64 Debian bookworm Home
+//     Assistant base, pinned by its exact index digest (#716); some RUN
+//     installs ffmpeg and jq with apt-get, and no apt-get install names an
+//     ffmpeg with a version, release or architecture suffix or picks a target
+//     release, so ffmpeg floats within bookworm on purpose (#716, README.md
+//     "The ffmpeg build"); some RUN checks the ffmpeg build for the cc_dec and
+//     lavfi pieces at build time;
 //     the image builds from the add-on folder itself as a flat context (#714),
 //     so COPYs take mediaserver-linux-arm64 to /usr/bin/mediaserver, run.sh to
 //     /run.sh and options-to-config.jq to
@@ -798,16 +802,43 @@ func TestAddonDockerfileBuildsTheRuntimeImage(t *testing.T) {
 		return bodies
 	}()
 
-	t.Run("base image is the aarch64 Debian base", func(t *testing.T) {
+	t.Run("the only FROM is the digest-pinned aarch64 Debian base", func(t *testing.T) {
+		// One stage only: a later stage would ship from its own FROM, which this
+		// exact match would then no longer guard (#716).
+		var froms []string
 		for _, instruction := range instructions {
 			if keyword, _ := addonKeyword(instruction); keyword == "FROM" {
-				if want := "FROM ghcr.io/home-assistant/aarch64-base-debian:bookworm"; instruction != want {
-					t.Errorf("first FROM = %q, want %q", instruction, want)
-				}
-				return
+				froms = append(froms, instruction)
 			}
 		}
-		t.Errorf("Dockerfile has no FROM")
+		want := "FROM ghcr.io/home-assistant/aarch64-base-debian:bookworm" +
+			"@sha256:d4b28f55cbd80f6547f95c288cec6106fc7642894905f71928627ee92acf16d0"
+		if len(froms) != 1 || froms[0] != want {
+			t.Errorf("FROM instructions = %q, want exactly [%q]; the memory limits were measured against "+
+				"this image, so a bump replaces the digest and never drops it (#716)", froms, want)
+		}
+	})
+
+	t.Run("ffmpeg is installed without a version or release pin", func(t *testing.T) {
+		plain := false
+		for _, run := range runs {
+			if !strings.Contains(run, "apt-get") || !strings.Contains(run, "install") {
+				continue
+			}
+			for _, field := range strings.Fields(run) {
+				switch {
+				case field == "ffmpeg":
+					plain = true
+				case strings.HasPrefix(field, "ffmpeg"), field == "-t", strings.HasPrefix(field, "--target-release"):
+					t.Errorf("apt-get install carries %q, want plain ffmpeg from bookworm; ffmpeg floats within "+
+						"bookworm's 5.1 on purpose because Debian drops superseded versions from the archive, so "+
+						"a pin would break the build (#716, README.md \"The ffmpeg build\")", field)
+				}
+			}
+		}
+		if !plain {
+			t.Errorf("no apt-get install RUN installs plain ffmpeg")
+		}
 	})
 
 	tests := []struct {
