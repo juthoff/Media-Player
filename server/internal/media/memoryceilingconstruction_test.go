@@ -82,6 +82,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/juthoff/Media-Player/server/internal/fakeexec"
 )
 
 // ceilingLimit is the MemoryLimit every scenario below configures. Any nonzero
@@ -122,9 +124,7 @@ fi
 exit 0
 `, countPath, failFrom, diagnostic)
 
-	if err := os.WriteFile(binary, []byte(script), 0o755); err != nil {
-		t.Fatalf("staging the counting fake %s: %v", name, err)
-	}
+	fakeexec.WriteScript(t, binary, []byte(script))
 	return binary, countPath
 }
 

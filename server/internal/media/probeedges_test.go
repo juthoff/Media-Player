@@ -56,11 +56,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/juthoff/Media-Player/server/internal/fakeexec"
 	"github.com/juthoff/Media-Player/server/internal/media"
 )
 
@@ -84,9 +84,7 @@ func truncatingFake(t *testing.T, targetPath, document string) string {
 		fmt.Sprintf(": > '%s'\n", targetPath) +
 		fmt.Sprintf("cat '%s'\n", stdoutPath) +
 		"exit 0\n"
-	if err := os.WriteFile(binaryPath, []byte(script), 0o755); err != nil {
-		t.Fatalf("staging the truncating fake ffprobe: %v", err)
-	}
+	fakeexec.WriteScript(t, binaryPath, []byte(script))
 	return binaryPath
 }
 

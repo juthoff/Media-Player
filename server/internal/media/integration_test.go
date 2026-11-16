@@ -181,6 +181,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/juthoff/Media-Player/server/internal/fakeexec"
 	"github.com/juthoff/Media-Player/server/internal/media"
 )
 
@@ -2121,9 +2122,7 @@ func wrapWithSentinel(t *testing.T, realBinary string) (wrapperPath, sentinelPat
 	wrapperPath = filepath.Join(dir, filepath.Base(realBinary))
 
 	script := fmt.Sprintf("#!/bin/sh\ntouch '%s'\nexec '%s' \"$@\"\n", sentinelPath, realBinary)
-	if err := os.WriteFile(wrapperPath, []byte(script), 0o755); err != nil {
-		t.Fatalf("staging the sentinel wrapper for %s: %v", realBinary, err)
-	}
+	fakeexec.WriteScript(t, wrapperPath, []byte(script))
 	return wrapperPath, sentinelPath
 }
 
@@ -2359,9 +2358,7 @@ func wrapAlwaysRejectingOneFlag(t *testing.T, realBinary string) (wrapperPath st
 	dir := t.TempDir()
 	wrapperPath = filepath.Join(dir, filepath.Base(realBinary))
 	script := fmt.Sprintf("#!/bin/sh\nexec '%s' \"$@\" '-this-flag-does-not-exist-9c1f'\n", realBinary)
-	if err := os.WriteFile(wrapperPath, []byte(script), 0o755); err != nil {
-		t.Fatalf("staging the rejecting wrapper for %s: %v", realBinary, err)
-	}
+	fakeexec.WriteScript(t, wrapperPath, []byte(script))
 	return wrapperPath
 }
 

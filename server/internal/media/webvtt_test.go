@@ -83,7 +83,6 @@ package media_test
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -91,6 +90,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/juthoff/Media-Player/server/internal/fakeexec"
 	"github.com/juthoff/Media-Player/server/internal/media"
 )
 
@@ -685,9 +685,7 @@ func TestNewSubtitleConverter(t *testing.T) {
 
 		binary := filepath.Join(t.TempDir(), "ffmpeg")
 		script := "#!/bin/sh\necho \"Unknown encoder 'webvtt'\" >&2\nexit 1\n"
-		if err := os.WriteFile(binary, []byte(script), 0o755); err != nil {
-			t.Fatalf("staging the rejecting fake: %v", err)
-		}
+		fakeexec.WriteScript(t, binary, []byte(script))
 
 		converter, err := media.NewSubtitleConverter(media.SubtitleConverterOptions{Binary: binary, Logger: discardLogger()})
 		if converter != nil {

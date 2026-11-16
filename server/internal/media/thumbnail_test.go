@@ -164,6 +164,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/juthoff/Media-Player/server/internal/fakeexec"
 	"github.com/juthoff/Media-Player/server/internal/media"
 )
 
@@ -1905,9 +1906,7 @@ func TestNewThumbnailerArgvSelfCheck(t *testing.T) {
 		// staged here rather than run against a real old build this
 		// repository has no way to pin.
 		script := "#!/bin/sh\necho \"Unrecognized option 'filter_threads'.\" >&2\nexit 1\n"
-		if err := os.WriteFile(binary, []byte(script), 0o755); err != nil {
-			t.Fatalf("staging the rejecting fake: %v", err)
-		}
+		fakeexec.WriteScript(t, binary, []byte(script))
 
 		thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{Binary: binary, Logger: discardLogger()})
 		if thumbnailer != nil {
@@ -1934,9 +1933,7 @@ func TestNewThumbnailerArgvSelfCheck(t *testing.T) {
 
 		dir := t.TempDir()
 		binary := filepath.Join(dir, "ffmpeg")
-		if err := os.WriteFile(binary, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-			t.Fatalf("staging the accepting fake: %v", err)
-		}
+		fakeexec.WriteScript(t, binary, []byte("#!/bin/sh\nexit 0\n"))
 
 		if _, err := media.NewThumbnailer(media.ThumbnailOptions{Binary: binary, Logger: discardLogger()}); err != nil {
 			t.Errorf("NewThumbnailer() = %v, want nil: a binary that exits cleanly for any argv "+

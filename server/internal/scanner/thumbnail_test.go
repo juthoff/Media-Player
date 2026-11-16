@@ -282,6 +282,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/juthoff/Media-Player/server/internal/fakeexec"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
@@ -419,9 +420,7 @@ func newFFmpeg(t *testing.T) *fakeFFmpeg {
 	fmt.Fprintf(&script, "cat '%s'\n", fake.framePath)
 	script.WriteString("exit 0\n")
 
-	if err := os.WriteFile(fake.binary, []byte(script.String()), 0o755); err != nil {
-		t.Fatalf("staging the fake ffmpeg: %v", err)
-	}
+	fakeexec.WriteScript(t, fake.binary, []byte(script.String()))
 	return fake
 }
 

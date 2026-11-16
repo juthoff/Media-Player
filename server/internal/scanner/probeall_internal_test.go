@@ -59,6 +59,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/juthoff/Media-Player/server/internal/fakeexec"
 	"github.com/juthoff/Media-Player/server/internal/media"
 )
 
@@ -80,9 +81,7 @@ func proberPrinting(t *testing.T, stdout string) *media.Prober {
 	}
 
 	binary := filepath.Join(dir, "ffprobe")
-	if err := os.WriteFile(binary, []byte("#!/bin/sh\ncat '"+payload+"'\n"), 0o755); err != nil {
-		t.Fatalf("staging the fake ffprobe: %v", err)
-	}
+	fakeexec.WriteScript(t, binary, []byte("#!/bin/sh\ncat '"+payload+"'\n"))
 
 	prober, err := media.New(media.Options{
 		Binary: binary,

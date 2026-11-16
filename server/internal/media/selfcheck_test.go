@@ -113,6 +113,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/fakeexec"
 )
 
 // discardLogger is this file's own copy of media_test.go's helper of the same
@@ -166,9 +168,7 @@ func stageSelfCheckBinary(t *testing.T, name, body string) (binary, argvPath str
 	script := "#!/bin/sh\n" +
 		fmt.Sprintf("for arg in \"$@\"; do printf '%%s\\n' \"$arg\"; done > '%s'\n", argvPath) +
 		body
-	if err := os.WriteFile(binary, []byte(script), 0o755); err != nil {
-		t.Fatalf("staging the fake %s: %v", name, err)
-	}
+	fakeexec.WriteScript(t, binary, []byte(script))
 	return binary, argvPath
 }
 

@@ -69,6 +69,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/juthoff/Media-Player/server/internal/fakeexec"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
 	"github.com/juthoff/Media-Player/server/internal/storage"
@@ -127,9 +128,7 @@ func probeScript(t *testing.T) string {
 
 	binary := filepath.Join(dir, "ffprobe")
 	script := "#!/bin/sh\ncat '" + document + "'\n"
-	if err := os.WriteFile(binary, []byte(script), 0o755); err != nil {
-		t.Fatalf("staging the fake ffprobe: %v", err)
-	}
+	fakeexec.WriteScript(t, binary, []byte(script))
 	return binary
 }
 

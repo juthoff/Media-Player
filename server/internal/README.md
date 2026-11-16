@@ -16,6 +16,7 @@ contains.
 | `api/gen/` | Request/response types, `ServerInterface`, and a `net/http` mux. **Generated** by oapi-codegen. | generated |
 | `auth/` | Device tokens and the pairing flow that issues them, plus the admin token. | real |
 | `config/` | Library roots, paths and secrets, as supplied by the add-on options. | real |
+| `fakeexec/` | Test support only: stages the stand-in `ffprobe`/`ffmpeg` scripts tests exec, without the `text file busy` race `os.WriteFile` has on Linux. Imported from `_test.go` files, never from shipped code. | real |
 | `library/` | The domain: movies, series, seasons, episodes. **No I/O.** | real |
 | `media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection, thumbnail extraction and subtitle conversion to WebVTT. | real |
 | `memlimit/` | A re-exec trampoline that bounds a child process's total virtual memory. | real |
@@ -47,6 +48,7 @@ contains.
       library/  ─── types only; imported by the packages above, imports none of them
       rootdir/  ─── opens a confined directory for api/, scanner/, media/ and streaming/; imports nothing internal
       addrgroup/ ── the address-group key for api/'s connection cap and storage/'s pairing cap; imports nothing internal
+      fakeexec/ ─── stand-in executables for media/ and scanner/ tests only; imports nothing internal
 ```
 
 One arrow is missing from that diagram rather than unbuilt: `getImage` reads a cached frame straight

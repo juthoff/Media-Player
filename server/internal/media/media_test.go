@@ -77,6 +77,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/juthoff/Media-Player/server/internal/fakeexec"
 	"github.com/juthoff/Media-Player/server/internal/media"
 	"github.com/juthoff/Media-Player/server/internal/memlimit"
 )
@@ -324,9 +325,7 @@ func stageFakeBinary(t *testing.T, name string, opts fakeOptions) (binaryPath, a
 	}
 	fmt.Fprintf(&script, "exit %d\n", opts.exit)
 
-	if err := os.WriteFile(binaryPath, []byte(script.String()), 0o755); err != nil {
-		t.Fatalf("staging the fake %s: %v", name, err)
-	}
+	fakeexec.WriteScript(t, binaryPath, []byte(script.String()))
 	return binaryPath, argvPath, envPath, ulimitPath
 }
 
@@ -841,9 +840,7 @@ func TestNew(t *testing.T) {
 
 		dir := t.TempDir()
 		explicit := filepath.Join(dir, "ffprobe")
-		if err := os.WriteFile(explicit, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-			t.Fatalf("staging an executable: %v", err)
-		}
+		fakeexec.WriteScript(t, explicit, []byte("#!/bin/sh\nexit 0\n"))
 
 		// media.NewForTest, not New: "sh" a few lines below understands none of
 		// the flags New's own argv self-check would run against it, and the
@@ -902,9 +899,7 @@ func TestNewArgvSelfCheck(t *testing.T) {
 		// rather than run against a real old build this repository has no
 		// way to pin.
 		script := "#!/bin/sh\necho \"Unrecognized option 'max_streams'.\" >&2\nexit 1\n"
-		if err := os.WriteFile(binary, []byte(script), 0o755); err != nil {
-			t.Fatalf("staging the rejecting fake: %v", err)
-		}
+		fakeexec.WriteScript(t, binary, []byte(script))
 
 		prober, err := media.New(media.Options{Binary: binary, Logger: discardLogger()})
 		if prober != nil {
@@ -930,9 +925,7 @@ func TestNewArgvSelfCheck(t *testing.T) {
 
 		dir := t.TempDir()
 		binary := filepath.Join(dir, "ffprobe")
-		if err := os.WriteFile(binary, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-			t.Fatalf("staging the accepting fake: %v", err)
-		}
+		fakeexec.WriteScript(t, binary, []byte("#!/bin/sh\nexit 0\n"))
 
 		if _, err := media.New(media.Options{Binary: binary, Logger: discardLogger()}); err != nil {
 			t.Errorf("New() = %v, want nil: a binary that exits cleanly for any argv passes the "+

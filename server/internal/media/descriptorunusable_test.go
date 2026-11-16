@@ -77,11 +77,11 @@ package media_test
 
 import (
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/juthoff/Media-Player/server/internal/fakeexec"
 	"github.com/juthoff/Media-Player/server/internal/media"
 )
 
@@ -127,9 +127,7 @@ func stageTwoPhaseFake(t *testing.T, name, descriptorPhase string) string {
 		"\tif [ \"$arg\" = 'lavfi' ]; then exit 0; fi\n" +
 		"done\n" +
 		descriptorPhase
-	if err := os.WriteFile(binary, []byte(script), 0o755); err != nil {
-		t.Fatalf("staging the two-phase fake %s: %v", name, err)
-	}
+	fakeexec.WriteScript(t, binary, []byte(script))
 	return binary
 }
 

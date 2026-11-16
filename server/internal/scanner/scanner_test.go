@@ -110,6 +110,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/juthoff/Media-Player/server/internal/fakeexec"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
 	"github.com/juthoff/Media-Player/server/internal/naming"
@@ -812,9 +813,7 @@ func newFFprobe(t *testing.T) *fakeFFprobe {
 	fmt.Fprintf(&script, "cat '%s'\n", filepath.Join(dir, "document.json"))
 	script.WriteString("exit 0\n")
 
-	if err := os.WriteFile(fake.binary, []byte(script.String()), 0o755); err != nil {
-		t.Fatalf("staging the fake ffprobe: %v", err)
-	}
+	fakeexec.WriteScript(t, fake.binary, []byte(script.String()))
 	return fake
 }
 
