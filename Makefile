@@ -53,7 +53,7 @@ WEBUI_DIST := $(SERVER_DIR)/internal/webui/dist
 .DEFAULT_GOAL := help
 
 # No target here writes a file of its own name; build and test only aggregate.
-.PHONY: help generate build build-server build-web build-linux-arm64 addon-image addon-push \
+.PHONY: help generate build build-server build-web build-linux-arm64 addon-context addon-image addon-push \
         test test-server test-race test-web test-hooks typecheck-web lint-web storybook-web \
         check-binaries fmt fmt-check vet tidy run clean
 
@@ -142,18 +142,29 @@ build-linux-arm64: build-web
 	@mkdir -p $(BIN_DIR)
 	GOOS=linux GOARCH=arm64 $(GO) build -C $(SERVER_DIR) -trimpath -o $(BINARY)-linux-arm64 $(SERVER_PKG)
 
-# The add-on image, built locally for checking it starts and serves. The build
-# context is the repository root because the Dockerfile COPYs the binary from
-# bin/; deploy/addon/README.md covers what goes into the image and why. Not part
-# of `test`: it needs Docker, and its RUN steps execute arm64 binaries, so a
-# non-arm64 host needs QEMU binfmt emulation even to build it.
+# The add-on folder, assembled flat in bin/addon/: the manifest, the Dockerfile,
+# run.sh, the jq program and the binary. It is the Docker build context for
+# both addon-image and the Supervisor (addon-push copies it as it is), so the
+# image is built locally from exactly what a Home Assistant host gets. Rebuilt
+# from scratch each time, so a file dropped from the add-on never lingers.
+## addon-context: assemble the add-on folder (build context) in bin/addon
+addon-context: build-linux-arm64
+	rm -rf $(BIN_DIR)/addon
+	mkdir -p $(BIN_DIR)/addon
+	cp deploy/addon/config.yaml deploy/addon/Dockerfile deploy/addon/run.sh deploy/addon/options-to-config.jq $(BINARY)-linux-arm64 $(BIN_DIR)/addon/
+
+# The add-on image, built locally for checking it starts and serves, from the
+# folder addon-context assembles; deploy/addon/README.md covers what goes into
+# the image and why. Not part of `test`: it needs Docker with BuildKit (COPY
+# --chmod), and its RUN steps execute arm64 binaries, so a non-arm64 host needs
+# QEMU binfmt emulation even to build it.
 ## addon-image: build the Home Assistant add-on image (needs Docker)
-addon-image: build-linux-arm64
-	$(DOCKER) build --platform linux/arm64 -f deploy/addon/Dockerfile -t mediaplayer-addon:dev .
+addon-image: addon-context
+	$(DOCKER) build --platform linux/arm64 -t mediaplayer-addon:dev $(BIN_DIR)/addon
 
 # Copies the add-on onto a Home Assistant host as a local add-on, for the
-# Supervisor to build there. The script builds the binary itself, before it
-# connects, so this target has no prerequisite. HOST is required; PORT is the
+# Supervisor to build there. The script assembles the add-on folder itself
+# (make addon-context) before it connects, so this target has no prerequisite. HOST is required; PORT is the
 # SSH add-on's port. deploy/addon/README.md covers the host-side setup.
 ## addon-push: copy the add-on to a Home Assistant host over scp (HOST=root@homeassistant.local)
 addon-push:

@@ -1,6 +1,9 @@
 # The Home Assistant add-on image: the HA Debian base, Debian's own ffmpeg, and the server binary
-# `make build-linux-arm64` already produced. Built from the repository root so the COPY can reach
-# bin/ (`make addon-image`). Why this base and this ffmpeg build: README.md, "The ffmpeg build".
+# `make build-linux-arm64` already produced. The build context is the add-on folder itself, flat:
+# `make addon-context` assembles it in bin/addon/ from this directory plus the binary, and that is
+# the folder both `make addon-image` and the Supervisor build (README.md, "The build context is the
+# add-on folder"). COPY --chmod needs BuildKit. Why this base and this ffmpeg build: README.md,
+# "The ffmpeg build".
 FROM ghcr.io/home-assistant/aarch64-base-debian:bookworm
 
 # ffmpeg is the only runtime dependency the server has; jq translates the add-on options for run.sh.
@@ -17,8 +20,8 @@ RUN ffmpeg -hide_banner -decoders | grep -w cc_dec > /dev/null \
 
 # Mode 0755 and nothing more: the memlimit trampoline execs whatever path it is given, so the binary
 # must never carry a setuid or setgid bit (#219).
-COPY --chmod=0755 bin/mediaserver-linux-arm64 /usr/bin/mediaserver
-COPY --chmod=0755 deploy/addon/run.sh /run.sh
-COPY --chmod=0644 deploy/addon/options-to-config.jq /usr/share/mediaserver/options-to-config.jq
+COPY --chmod=0755 mediaserver-linux-arm64 /usr/bin/mediaserver
+COPY --chmod=0755 run.sh /run.sh
+COPY --chmod=0644 options-to-config.jq /usr/share/mediaserver/options-to-config.jq
 
 CMD ["/run.sh"]

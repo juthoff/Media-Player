@@ -52,9 +52,14 @@
 //  4. Dockerfile — checks: the first FROM is the aarch64 Debian bookworm Home
 //     Assistant base; some RUN installs ffmpeg and jq with apt-get; some RUN
 //     checks the ffmpeg build for the cc_dec and lavfi pieces at build time;
-//     COPYs take bin/mediaserver-linux-arm64 to /usr/bin/mediaserver,
-//     deploy/addon/run.sh to /run.sh and deploy/addon/options-to-config.jq to
-//     /usr/share/mediaserver/options-to-config.jq; no chmod (RUN chmod or
+//     the image builds from the add-on folder itself as a flat context (#714),
+//     so COPYs take mediaserver-linux-arm64 to /usr/bin/mediaserver, run.sh to
+//     /run.sh and options-to-config.jq to
+//     /usr/share/mediaserver/options-to-config.jq; every COPY/ADD source is a
+//     bare name (no `/`, not `..`), and every source but the binary, which
+//     `make addon-context` adds, is a file in deploy/addon/; no
+//     Dockerfile.dockerignore remains in deploy/addon/, since a root-context
+//     allowlist would exclude everything from the flat one; no chmod (RUN chmod or
 //     COPY --chmod) sets a setuid, setgid or sticky bit; the last CMD runs
 //     /run.sh
 //  5. run.sh — checks: the first line is `#!/bin/sh`; the script contains
@@ -739,6 +744,31 @@ func addonCopyDest(instructions []string, src string) string {
 	return ""
 }
 
+// addonBinary is the name of the server binary in the add-on build context,
+// the one COPY source `make addon-context` adds rather than deploy/addon/
+// holding it.
+const addonBinary = "mediaserver-linux-arm64"
+
+// addonCopySources returns the source operands of a COPY or ADD instruction —
+// every operand but the last, which is the destination, with flags such as
+// --chmod= skipped — or nil for any other instruction.
+func addonCopySources(instruction string) []string {
+	keyword, rest := addonKeyword(instruction)
+	if keyword != "COPY" && keyword != "ADD" {
+		return nil
+	}
+	var operands []string
+	for _, field := range strings.Fields(rest) {
+		if !strings.HasPrefix(field, "--") {
+			operands = append(operands, field)
+		}
+	}
+	if len(operands) < 2 {
+		return nil
+	}
+	return operands[:len(operands)-1]
+}
+
 // addonChmodMode captures the mode of a `chmod` command (after any of its
 // flags) or of a COPY/ADD `--chmod=` flag.
 var addonChmodMode = regexp.MustCompile(`(?:\bchmod\s+(?:-\S+\s+)*|--chmod=)(\S+)`)
@@ -803,16 +833,17 @@ func TestAddonDockerfileBuildsTheRuntimeImage(t *testing.T) {
 	copies := []struct {
 		// name is the subtest name.
 		name string
-		// src is the COPY source, relative to the repository root.
+		// src is the COPY source, relative to the add-on folder, which is
+		// the build context.
 		src string
 		// dest is the path the source must land at in the image.
 		dest string
 	}{
-		{name: "binary is copied to /usr/bin/mediaserver", src: "bin/mediaserver-linux-arm64", dest: "/usr/bin/mediaserver"},
-		{name: "run.sh is copied to /run.sh", src: "deploy/addon/run.sh", dest: "/run.sh"},
+		{name: "binary is copied to /usr/bin/mediaserver", src: addonBinary, dest: "/usr/bin/mediaserver"},
+		{name: "run.sh is copied to /run.sh", src: "run.sh", dest: "/run.sh"},
 		{
 			name: "options-to-config.jq is copied under /usr/share/mediaserver",
-			src:  "deploy/addon/options-to-config.jq",
+			src:  "options-to-config.jq",
 			dest: "/usr/share/mediaserver/options-to-config.jq",
 		},
 	}
@@ -823,6 +854,34 @@ func TestAddonDockerfileBuildsTheRuntimeImage(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("every COPY source is a bare name in the add-on folder", func(t *testing.T) {
+		for _, instruction := range instructions {
+			for _, src := range addonCopySources(instruction) {
+				// "." passes os.Stat but copies the whole context, so it is no bare name either.
+				if strings.Contains(src, "/") || src == "." || src == ".." {
+					t.Errorf("%q copies %q, want a bare name in the add-on folder, which is the build context (#714)",
+						instruction, src)
+					continue
+				}
+				if src == addonBinary {
+					continue
+				}
+				if _, err := os.Stat(addonFilePath(t, src)); err != nil {
+					t.Errorf("%q copies %q, which is not a file in %s: %v", instruction, src, addonDir, err)
+				}
+			}
+		}
+	})
+
+	t.Run("no root-context dockerignore remains", func(t *testing.T) {
+		const name = "Dockerfile.dockerignore"
+		_, err := os.Stat(addonFilePath(t, name))
+		if !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s/%s exists (stat error: %v); a root-context allowlist would exclude everything "+
+				"from the flat add-on context (#714)", addonDir, name, err)
+		}
+	})
 
 	t.Run("no chmod sets a special bit", func(t *testing.T) {
 		for _, instruction := range instructions {
@@ -933,7 +992,7 @@ func TestAddonRunScriptExecsTheServer(t *testing.T) {
 
 	t.Run("jq runs the program where the Dockerfile copies it", func(t *testing.T) {
 		instructions := addonInstructions(string(readAddonFile(t, "Dockerfile")))
-		want := addonCopyDest(instructions, "deploy/addon/options-to-config.jq")
+		want := addonCopyDest(instructions, "options-to-config.jq")
 		if jqIndex < 0 || want == "" || jqProgram != want {
 			t.Errorf("jq -f %q, Dockerfile copies options-to-config.jq to %q; want the same path", jqProgram, want)
 		}

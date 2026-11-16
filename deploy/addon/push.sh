@@ -3,8 +3,8 @@
 # installs it from /addons/mediaplayer. Run from the repository root, usually as
 # `make addon-push HOST=root@homeassistant.local`.
 #
-# The Supervisor uses the add-on folder as the Docker build context, and the Dockerfile COPYs from
-# repository-root paths (bin/…, deploy/addon/…), so the folder on the host repeats that layout.
+# The Supervisor uses the add-on folder as the Docker build context. `make addon-context` assembles
+# exactly that folder, flat, in bin/addon/, so it is copied to the host as it is.
 #
 # All ssh and scp calls share one multiplexed connection, so a password is asked for once (or not
 # at all with a key). scp runs with -O, the legacy protocol, because the SSH add-on may not offer
@@ -25,7 +25,7 @@ if [ ! -f deploy/addon/config.yaml ]; then
 fi
 
 # Build before connecting, so a failed build never asks for a password.
-make build-linux-arm64
+make addon-context
 
 # The control socket lives in a private directory removed on exit; closing the master connection
 # there too means no ssh process outlives the script, whether it succeeds or fails.
@@ -39,15 +39,13 @@ trap 'exit 1' INT TERM
 
 mux="-o ControlMaster=auto -o ControlPath=$ctl/cm -o ControlPersist=60"
 
-# The first call opens the master connection, and with it the only password prompt.
+# The first call opens the master connection, and with it the only password prompt. It also
+# removes bin/ and deploy/, what an earlier push left under the old repository-root layout (#714).
 # shellcheck disable=SC2086 # $mux is a list of options and must split.
-ssh $mux -p "$port" "$host" mkdir -p "$dest/bin" "$dest/deploy/addon"
+ssh $mux -p "$port" "$host" "mkdir -p $dest && rm -rf $dest/bin $dest/deploy"
 # shellcheck disable=SC2086
-scp -O $mux -P "$port" deploy/addon/config.yaml deploy/addon/Dockerfile "$host:$dest/"
-# shellcheck disable=SC2086
-scp -O $mux -P "$port" bin/mediaserver-linux-arm64 "$host:$dest/bin/"
-# shellcheck disable=SC2086
-scp -O $mux -P "$port" deploy/addon/run.sh deploy/addon/options-to-config.jq "$host:$dest/deploy/addon/"
+scp -O $mux -P "$port" bin/addon/config.yaml bin/addon/Dockerfile bin/addon/run.sh \
+  bin/addon/options-to-config.jq bin/addon/mediaserver-linux-arm64 "$host:$dest/"
 
 echo "Copied to $host:$dest."
 echo "Next: Settings > Add-ons > Add-on Store > ⋮ > Check for updates, then install \"Media Player\""

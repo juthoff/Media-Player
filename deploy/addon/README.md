@@ -26,9 +26,11 @@ Supervisor ([#731](https://github.com/juthoff/Media-Player/issues/731)):
   server's own `0027` umask, not a property of the mount, so it happens everywhere. A restart finds
   nothing to narrow.
 
-For now the add-on reaches a Supervisor as a local add-on, copied over by `push.sh` (see "Install on
-the Pi"); distribution from a registry or an add-on repository is not settled yet. The add-on is
-reached on host port 8080, and from the Home Assistant sidebar through Ingress on the same port
+The add-on reaches a Supervisor as a local add-on: `make addon-context` assembles the add-on folder,
+and `push.sh` copies it over (see "Install on the Pi"). The Supervisor builds the image from that
+folder ([#714](https://github.com/juthoff/Media-Player/issues/714)). No registry image is published,
+so `config.yaml` has no `image:` key. The add-on is reached on host port 8080, and from the Home
+Assistant sidebar through Ingress on the same port
 ([#762](https://github.com/juthoff/Media-Player/issues/762)). The Ingress proxy strips its
 `/api/hassio_ingress/<token>` prefix, and the web client puts it back in front of every URL it
 builds ([ADR 0032](../../docs/decisions/0032-resolve-client-urls-against-the-page-directory.md)).
@@ -38,11 +40,10 @@ builds ([ADR 0032](../../docs/decisions/0032-resolve-client-urls-against-the-pag
 | Path | |
 |---|---|
 | `config.yaml` | The add-on manifest. It declares the name, version, `aarch64` only, port 8080, `/media` and `/share` mounted read-only, the `/healthz` watchdog, and the options schema. |
-| `Dockerfile` | Builds the image. It starts from the HA Debian base, adds Debian's `ffmpeg` and `jq`, refuses an `ffmpeg` that lacks `cc_dec` or `lavfi`, then copies in `bin/mediaserver-linux-arm64`. It is built from the repository root. |
-| `Dockerfile.dockerignore` | An allowlist that limits the root build context to the three files the Dockerfile copies. |
+| `Dockerfile` | Builds the image. It starts from the HA Debian base, adds Debian's `ffmpeg` and `jq`, refuses an `ffmpeg` that lacks `cc_dec` or `lavfi`, then copies in the server binary, `run.sh` and the jq program. Its build context is the flat add-on folder `make addon-context` assembles in `bin/addon/`, never the repository root. |
 | `run.sh` | The container's command. It translates `/data/options.json` into a 0600 config file and execs the server with `MEDIAPLAYER_CONFIG` pointing at it. |
 | `options-to-config.jq` | The translation itself: add-on options in, the server's config document out. The output is JSON, which the YAML loader reads as it is. |
-| `push.sh` | A developer helper, not part of the image. It builds the binary and copies the add-on to a Home Assistant host's `/addons/mediaplayer` over scp (`make addon-push HOST=…`). |
+| `push.sh` | A developer helper, not part of the image. It runs `make addon-context` and copies the assembled folder to a Home Assistant host's `/addons/mediaplayer` over scp (`make addon-push HOST=…`). |
 | `options.json` | **Never committed.** The Supervisor writes it at install time, and it holds the admin token. |
 | `/data/stream-signing.key` | **Never committed, and not a file in this directory.** The server generates it into its data directory on first start unless a key is configured. It signs every stream URL, and image ids are derived from it. |
 
@@ -83,19 +84,34 @@ Until there is a registry image, the Supervisor builds the add-on itself from a 
    root can write to `/addons`), set a password or `authorized_keys`, keep port 22 under Network,
    and start it.
 2. From the repository root: `make addon-push HOST=root@homeassistant.local` (add `PORT=…` for a
-   different SSH port). This builds `bin/mediaserver-linux-arm64` and copies five files to
+   different SSH port). This assembles `bin/addon/` and copies its five files to
    `/addons/mediaplayer`. The password is asked for once.
 3. Add-on Store → ⋮ → **Check for updates**, then install **Media Player** under Local add-ons. The
    Pi runs the Docker build, `apt` and the `cc_dec`/`lavfi` check included, so it takes a few
    minutes. After a later push, **Rebuild** the installed add-on.
 
-The folder repeats the repository-root layout (`Dockerfile` and `config.yaml` at the top,
-`bin/` and `deploy/addon/` beneath) because the Supervisor uses it as the build context and the
-Dockerfile's `COPY` paths are relative to the repository root. `push.sh` uses scp's legacy protocol
+The folder on the host is flat: `config.yaml`, `Dockerfile`, `run.sh`, `options-to-config.jq` and
+`mediaserver-linux-arm64`. An earlier push left `bin/` and `deploy/` subdirectories there, under the
+old repository-root layout; `push.sh` removes them. `push.sh` uses scp's legacy protocol
 (`-O`) because the SSH add-on may run without SFTP. It also shares one ssh connection across every
 call, which is why the password is asked for only once.
 
 ## Design
+
+**The build context is the add-on folder.** A Supervisor builds a local add-on with its own folder
+as the Docker context, so the Dockerfile `COPY`s only bare names that sit in that folder. `make
+addon-context` assembles the folder in `bin/addon/`: the four files from this directory plus the
+`arm64` binary. `make addon-image` builds from that same folder and `push.sh` copies it as it is,
+so the local image comes from exactly what the Pi builds. The binary never lands in this source
+directory, and no `.dockerignore` is needed, because the context holds nothing else.
+`server/addon_test.go` refuses a `COPY` source with a `/` and a non-binary source missing from this
+directory. The other way, a registry image named by `image:`, was set aside because it needs a
+published image and CI to build it ([#715](https://github.com/juthoff/Media-Player/issues/715)).
+
+**The build needs BuildKit.** `COPY --chmod` exists only under BuildKit. The Supervisor's build on
+the Pi accepted it ([#731](https://github.com/juthoff/Media-Player/issues/731)), and Docker Desktop
+and Docker Engine 23 and later use BuildKit for `docker build` by default. Under the legacy builder
+the build fails on that flag rather than producing an image with the wrong modes.
 
 **The ffmpeg build is Debian bookworm's own, dynamically linked.** The base is
 `ghcr.io/home-assistant/aarch64-base-debian:bookworm`, and `ffmpeg` comes from `apt` (5.1). There

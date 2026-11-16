@@ -1,9 +1,0 @@
-# The image is built from the repository root (`make addon-image`), so without this every
-# node_modules tree and Go cache in the checkout would be sent to the builder. BuildKit reads a
-# `<Dockerfile>.dockerignore` beside the Dockerfile in place of a root .dockerignore. Allowlist:
-# exclude everything, then admit exactly the files the Dockerfile COPYs. The legacy (non-BuildKit)
-# builder ignores this file and sends the whole checkout; the build still works, only slowly.
-*
-!bin/mediaserver-linux-arm64
-!deploy/addon/run.sh
-!deploy/addon/options-to-config.jq
