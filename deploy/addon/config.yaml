@@ -3,7 +3,7 @@
 # (/data/options.json) into the server's own configuration through options-to-config.jq.
 #
 # The schema covers only what a household must set. Mirroring every option internal/config accepts
-# is #44; reaching the server through Ingress is #762.
+# is #44.
 name: Media Player
 version: "0.1.0"
 slug: mediaplayer
@@ -20,9 +20,13 @@ ports:
   8080/tcp: 8080
 ports_description:
   8080/tcp: Media Player API and stream port
-# LAN-only plain HTTP on the host port (ADR 0006). No Ingress yet: the server has no base-path
-# support (#762).
-ingress: false
+# LAN-only plain HTTP on the host port (ADR 0006), and Ingress on the same port for the Home
+# Assistant sidebar: the proxy strips its prefix and the web client puts it back in front of every
+# path it sends (ADR 0032).
+ingress: true
+# Not HA's default 8099: Ingress must reach the same container port as http.addr (:8080, fixed
+# in options-to-config.jq).
+ingress_port: 8080
 # Library roots live on Home Assistant network storage mounts under /media or /share. Read-only:
 # the server indexes and serves, and never writes to the NAS.
 map:
@@ -39,6 +43,11 @@ options:
   libraries: []
   admin_token: ""
   allowed_hosts: []
+  # Every Ingress request arrives from the Supervisor's proxy (.2), which appends Core (.1); never
+  # the whole 172.30.32.0/23, where every other add-on also has an address (ADR 0029).
+  trusted_proxies:
+    - 172.30.32.2
+    - 172.30.32.1
 schema:
   libraries:
     - name: str
@@ -46,5 +55,7 @@ schema:
       path: str
   admin_token: password
   allowed_hosts:
+    - str
+  trusted_proxies:
     - str
   log_level: list(debug|info|warn|error)?

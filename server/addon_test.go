@@ -17,7 +17,9 @@
 //
 // Scenarios:
 //  1. Manifest — checks: `arch` is exactly [aarch64]; `ports` maps `8080/tcp`
-//     to 8080; `ingress` is absent or false; `init` is present and false;
+//     to 8080; `ingress` is true and `ingress_port` is 8080, so Home
+//     Assistant's Ingress proxy reaches the same listener the published port
+//     does (#762); `init` is present and false;
 //     every `map` entry is read-only and the list holds media:ro and share:ro;
 //     no `backup_exclude` entry names stream-signing.key; `watchdog` is a
 //     string containing `[PORT:8080]` and ending in `/healthz`; `watchdog`
@@ -28,18 +30,24 @@
 //  2. Options schema — checks: every `options` key is declared in `schema`;
 //     `schema.libraries` is a one-element list of a map with name, type and
 //     path, whose type is `list(movie|series)`; `schema.admin_token` is
-//     `password`; `schema.allowed_hosts` is `[str]` or `[str?]`;
-//     `schema.log_level` is `list(debug|info|warn|error)?`; the `options`
-//     defaults are an empty libraries list, an empty admin_token, an empty
-//     allowed_hosts list, and a log_level that is absent or a valid level
+//     `password`; `schema.allowed_hosts` and `schema.trusted_proxies` are
+//     `[str]` or `[str?]`; `schema.log_level` is
+//     `list(debug|info|warn|error)?`; the `options` defaults are an empty
+//     libraries list, an empty admin_token, an empty allowed_hosts list, a
+//     log_level that is absent or a valid level, and a trusted_proxies list of
+//     exactly the Supervisor's two addresses, 172.30.32.2 and 172.30.32.1, with
+//     no entry a CIDR prefix, so the default never trusts the whole hassio
+//     network (#762)
 //  3. Options translation, skipped without jq — checks, for a full options
 //     file, a minimal one, log_level set to "" and to null, and a library
 //     entry carrying an extra key: config.Load accepts the jq output (so an
 //     extra library key is dropped, not passed to the unknown-key refusal),
 //     and the loaded Config's Libraries (name, type, path), Data.Dir (/data),
-//     HTTP.Addr (:8080), Admin.Token, HTTP.AllowedHosts and Log.Level are the
-//     ones the options asked for, with an empty optional option omitted from
-//     the output so its default applies
+//     HTTP.Addr (:8080), Admin.Token, HTTP.AllowedHosts, HTTP.TrustedProxies
+//     and Log.Level are the ones the options asked for; a non-empty
+//     trusted_proxies list appears in the jq output as http.trustedProxies
+//     (#762); an empty optional option is omitted from the output so its
+//     default applies
 //  4. Dockerfile — checks: the first FROM is the aarch64 Debian bookworm Home
 //     Assistant base; some RUN installs ffmpeg and jq with apt-get; some RUN
 //     checks the ffmpeg build for the cc_dec and lavfi pieces at build time;
@@ -159,7 +167,8 @@ func addonMapEntry(entry any) (string, bool) {
 }
 
 // TestAddonManifestDeclaresThePiDeployment pins scenario 1: the manifest
-// describes an arm64-only, directly reached, read-only-mounted add-on whose
+// describes an arm64-only add-on, reached both directly and through Ingress,
+// read-only-mounted, whose
 // health the Supervisor watches through /healthz.
 func TestAddonManifestDeclaresThePiDeployment(t *testing.T) {
 	t.Parallel()
@@ -184,9 +193,17 @@ func TestAddonManifestDeclaresThePiDeployment(t *testing.T) {
 		}
 	})
 
-	t.Run("ingress is off", func(t *testing.T) {
-		if value, ok := manifest["ingress"]; ok && value != false {
-			t.Errorf("ingress = %v, want absent or false", value)
+	t.Run("ingress is on", func(t *testing.T) {
+		if value, ok := manifest["ingress"]; !ok || value != true {
+			t.Errorf("ingress = %v (present: %v), want true; #762 serves the PWA through Home Assistant's "+
+				"Ingress proxy", value, ok)
+		}
+	})
+
+	t.Run("ingress_port is 8080", func(t *testing.T) {
+		value, ok := manifest["ingress_port"]
+		if got := fmt.Sprint(value); !ok || got != "8080" {
+			t.Errorf("ingress_port = %v (present: %v), want 8080, the port the server listens on", value, ok)
 		}
 	})
 
@@ -328,6 +345,15 @@ func TestAddonSchemaMatchesOptions(t *testing.T) {
 			want: "[str] or [str?]",
 		},
 		{
+			name: "trusted_proxies is a list of strings",
+			key:  "trusted_proxies",
+			accepts: func(value any) bool {
+				list, ok := value.([]any)
+				return ok && len(list) == 1 && (list[0] == "str" || list[0] == "str?")
+			},
+			want: "[str] or [str?]",
+		},
+		{
 			name:    "log_level is an optional level",
 			key:     "log_level",
 			accepts: func(value any) bool { return value == "list(debug|info|warn|error)?" },
@@ -354,6 +380,24 @@ func TestAddonSchemaMatchesOptions(t *testing.T) {
 		}
 		if value, ok := options["log_level"]; ok && !slices.Contains(addonLogLevels, fmt.Sprint(value)) {
 			t.Errorf("options.log_level = %v, want it absent or one of %v", value, addonLogLevels)
+		}
+	})
+
+	t.Run("trusted_proxies defaults to the Supervisor's two addresses", func(t *testing.T) {
+		list, ok := options["trusted_proxies"].([]any)
+		var got []string
+		for _, entry := range list {
+			got = append(got, fmt.Sprint(entry))
+		}
+		want := []string{"172.30.32.2", "172.30.32.1"}
+		if !ok || !slices.Equal(got, want) {
+			t.Errorf("options.trusted_proxies = %v, want exactly %v, the Ingress proxy's addresses", options["trusted_proxies"], want)
+		}
+		for i, entry := range got {
+			if strings.Contains(entry, "/") {
+				t.Errorf("options.trusted_proxies[%d] = %q is a CIDR prefix; the default must name the proxy's "+
+					"addresses alone, never the hassio network every add-on shares", i, entry)
+			}
 		}
 	})
 }
@@ -432,6 +476,10 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 		wantToken string
 		// wantHosts are the loaded allowed hosts; nil and empty compare equal.
 		wantHosts []string
+		// wantProxies are the loaded trusted proxies; nil and empty compare
+		// equal. When non-empty, the translated document must carry
+		// http.trustedProxies.
+		wantProxies []string
 		// wantLevel is the loaded log level.
 		wantLevel slog.Level
 		// omits are dotted paths the translated document must not carry, so
@@ -447,28 +495,31 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 				],
 				"admin_token": "correct-horse-battery-staple",
 				"allowed_hosts": ["mediaplayer.lan", "pi.lan"],
+				"trusted_proxies": ["172.30.32.2", "172.30.32.1"],
 				"log_level": "debug"
 			}`,
 			wantLibraries: []config.Library{
 				{Name: "Filme", Type: library.TypeMovie, Path: "/media/Filme"},
 				{Name: "Serien", Type: library.TypeSeries, Path: "/share/Serien"},
 			},
-			wantToken: "correct-horse-battery-staple",
-			wantHosts: []string{"mediaplayer.lan", "pi.lan"},
-			wantLevel: slog.LevelDebug,
+			wantToken:   "correct-horse-battery-staple",
+			wantHosts:   []string{"mediaplayer.lan", "pi.lan"},
+			wantProxies: []string{"172.30.32.2", "172.30.32.1"},
+			wantLevel:   slog.LevelDebug,
 		},
 		{
 			name: "minimal options leave the defaults",
 			options: `{
 				"libraries": [{"name": "Filme", "type": "movie", "path": "/media/Filme"}],
 				"admin_token": "",
-				"allowed_hosts": []
+				"allowed_hosts": [],
+				"trusted_proxies": []
 			}`,
 			wantLibraries: []config.Library{
 				{Name: "Filme", Type: library.TypeMovie, Path: "/media/Filme"},
 			},
 			wantLevel: slog.LevelInfo,
-			omits:     []string{"admin.token", "http.allowedHosts", "log.level"},
+			omits:     []string{"admin.token", "http.allowedHosts", "http.trustedProxies", "log.level"},
 		},
 		{
 			name: "empty log_level is the default",
@@ -476,6 +527,7 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 				"libraries": [{"name": "Filme", "type": "movie", "path": "/media/Filme"}],
 				"admin_token": "",
 				"allowed_hosts": [],
+				"trusted_proxies": [],
 				"log_level": ""
 			}`,
 			wantLibraries: []config.Library{
@@ -490,6 +542,7 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 				"libraries": [{"name": "Filme", "type": "movie", "path": "/media/Filme"}],
 				"admin_token": "",
 				"allowed_hosts": [],
+				"trusted_proxies": [],
 				"log_level": null
 			}`,
 			wantLibraries: []config.Library{
@@ -503,7 +556,8 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 			options: `{
 				"libraries": [{"name": "Filme", "type": "movie", "path": "/media/Filme", "foo": "bar"}],
 				"admin_token": "",
-				"allowed_hosts": []
+				"allowed_hosts": [],
+				"trusted_proxies": []
 			}`,
 			wantLibraries: []config.Library{
 				{Name: "Filme", Type: library.TypeMovie, Path: "/media/Filme"},
@@ -530,6 +584,10 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 					t.Errorf("translated config carries %s; an empty option must be left out so the "+
 						"server's default applies\n%s", omitted, raw)
 				}
+			}
+			if len(tt.wantProxies) > 0 && !addonHasPath(doc, "http.trustedProxies") {
+				t.Errorf("translated config has no http.trustedProxies for trusted_proxies %q\n%s",
+					tt.wantProxies, raw)
 			}
 
 			lookupEnv := func(name string) (string, bool) {
@@ -564,6 +622,9 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 			}
 			if !slices.Equal(cfg.HTTP.AllowedHosts, tt.wantHosts) {
 				t.Errorf("HTTP.AllowedHosts = %q, want %q", cfg.HTTP.AllowedHosts, tt.wantHosts)
+			}
+			if !slices.Equal(cfg.HTTP.TrustedProxies, tt.wantProxies) {
+				t.Errorf("HTTP.TrustedProxies = %q, want %q", cfg.HTTP.TrustedProxies, tt.wantProxies)
 			}
 			if cfg.Log.Level != tt.wantLevel {
 				t.Errorf("Log.Level = %s, want %s", cfg.Log.Level, tt.wantLevel)

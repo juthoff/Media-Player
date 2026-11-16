@@ -4,7 +4,8 @@ The package the Home Assistant Supervisor installs and runs on the Raspberry Pi.
 server is actually deployed ([ADR 0002](../../docs/decisions/0002-run-as-a-home-assistant-add-on.md));
 everything else in [`../`](../README.md) is development convenience.
 
-**Status: the add-on installs and runs under a real Supervisor; Ingress does not exist yet.** `make addon-image` builds the
+**Status: the add-on installs and runs under a real Supervisor; Ingress is enabled but not yet
+verified on one.** `make addon-image` builds the
 image locally, and it has been run once under Docker
 ([#713](https://github.com/juthoff/Media-Player/issues/713)). The build passed its `cc_dec`/`lavfi`
 check, the server started from a sample `options.json` with every `ffmpeg` and `ffprobe` startup
@@ -27,8 +28,10 @@ Supervisor ([#731](https://github.com/juthoff/Media-Player/issues/731)):
 
 For now the add-on reaches a Supervisor as a local add-on, copied over by `push.sh` (see "Install on
 the Pi"); distribution from a registry or an add-on repository is not settled yet. The add-on is
-reached on host port 8080. Ingress waits for base-path support
-([#762](https://github.com/juthoff/Media-Player/issues/762)).
+reached on host port 8080, and from the Home Assistant sidebar through Ingress on the same port
+([#762](https://github.com/juthoff/Media-Player/issues/762)). The Ingress proxy strips its
+`/api/hassio_ingress/<token>` prefix, and the web client puts it back in front of every URL it
+builds ([ADR 0032](../../docs/decisions/0032-resolve-client-urls-against-the-page-directory.md)).
 
 ## What's in here
 
@@ -198,17 +201,24 @@ commas into `MEDIAPLAYER_HTTP_ALLOWED_HOSTS`; a household reaching the add-on by
 name needs it ([ADR 0017](../../docs/decisions/0017-answer-only-to-host-names-public-dns-cannot-produce.md)).
 
 **Behind Ingress, trust the two Ingress hops.** Every Ingress request reaches the server from the
-Supervisor's proxy. A `trusted_proxies` option is a list of strings, joined with commas into
-`MEDIAPLAYER_HTTP_TRUSTED_PROXIES`. Whenever Ingress is enabled it should default to
-`172.30.32.2,172.30.32.1`: the Supervisor, then Core, whose address the Supervisor appends. It must
-never be the whole `172.30.32.0/23` network, because every other add-on's container has an address
-in it and could then forward for any client it liked. Without the option, the pairing rate limit and the address a pairing claim is bound to see one
+Supervisor's proxy. The `trusted_proxies` option is a list of strings, which `options-to-config.jq`
+writes to `http.trustedProxies` when it is not empty. It defaults to `172.30.32.2` and `172.30.32.1`:
+the Supervisor, then Core, whose address the Supervisor appends. It must never be the whole
+`172.30.32.0/23` network, because every other add-on's container has an address in it and could
+then forward for any client it liked. `server/addon_test.go` refuses a default entry with a `/`.
+Emptied on the form, the pairing rate limit and the address a pairing claim is bound to see one
 address for the whole household
 ([ADR 0029](../../docs/decisions/0029-attribute-pairing-through-an-explicitly-trusted-proxy.md)).
-The `Host` the Ingress proxy forwards is not yet checked against
-[ADR 0017](../../docs/decisions/0017-answer-only-to-host-names-public-dns-cannot-produce.md); a
-public-looking name there would answer 421 until it is listed
-([#762](https://github.com/juthoff/Media-Player/issues/762)).
+
+**The Ingress `Host` is expected to pass the Host check as is.** The Supervisor's proxy addresses the
+container by its IP literal, as the watchdog does, and
+[ADR 0017](../../docs/decisions/0017-answer-only-to-host-names-public-dns-cannot-produce.md) accepts
+that without an `allowed_hosts` entry, so the add-on sets no default. This is not yet confirmed
+under a real Supervisor
+([#762](https://github.com/juthoff/Media-Player/issues/762)). To check it, set `log_level: debug`,
+open the add-on from the sidebar and play a title. Any `421 misdirected_request` in the add-on log
+names the `Host` to list under `allowed_hosts`. A `401` on every API request would instead mean the
+proxy does not pass the `Authorization` header through.
 
 **Each library root is its own mount.** The library is several independent roots, each declaring its
 own type, so each maps to a separate Home Assistant network storage mount and a separate entry in

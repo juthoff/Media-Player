@@ -97,6 +97,12 @@ export interface ApiClientOptions {
   getToken: () => string | null;
   /** Called once per request the server (or the missing token) refused with 401. */
   onUnauthorized?: () => void;
+  /**
+   * Prefixed to every path the client sends and to every stream URL it hands
+   * out: the page's directory from `documentBase`, so the client works behind a
+   * proxy that serves it under a prefix (ADR 0032). Defaults to `""`, the root.
+   */
+  base?: string;
 }
 
 /**
@@ -279,6 +285,9 @@ async function errorCode(response: Response): Promise<string> {
  * ```
  */
 export function createApiClient(options: ApiClientOptions): ApiClient {
+  /** The prefix every contract path and stream URL is resolved under; see {@link ApiClientOptions.base}. */
+  const base = options.base ?? "";
+
   /**
    * Sends one authorised `GET` and returns its 2xx response, body unread.
    *
@@ -298,7 +307,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       options.onUnauthorized?.();
       throw new ApiError(401, "unauthorized");
     }
-    const response = await options.fetch(path, {
+    const response = await options.fetch(base + path, {
       headers: { Authorization: `Bearer ${token}`, Accept: accept },
       signal,
     });
@@ -338,8 +347,15 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     getMovie: (id, signal) => get("/api/v1/movies/{id}", { id }, signal),
     getEpisode: (id, signal) => get("/api/v1/episodes/{id}", { id }, signal),
     // A GET despite its name: the contract defines createStreamUrl as `get`, and JsonGetPath admits only `get`.
-    createStreamUrl: (type, id, signal) =>
-      get("/api/v1/items/{type}/{id}/stream-url", { type, id }, signal),
+    // The server's url is rooted at its own `/stream/`, so it takes the base too.
+    createStreamUrl: async (type, id, signal) => {
+      const grant = await get(
+        "/api/v1/items/{type}/{id}/stream-url",
+        { type, id },
+        signal,
+      );
+      return { ...grant, url: base + grant.url };
+    },
     // text/vtt, not JSON, so it bypasses `get`; the path is still filled and checked.
     getSubtitle: async (id, signal) => {
       const response = await send(
@@ -353,7 +369,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       const body: ClaimOperation["requestBody"]["content"]["application/json"] =
         { deviceCode };
       // No token: pairing is how a device gets one, so this bypasses `send`.
-      const response = await options.fetch(CLAIM_PATH, {
+      const response = await options.fetch(base + CLAIM_PATH, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

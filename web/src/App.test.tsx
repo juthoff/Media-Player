@@ -18,6 +18,11 @@
  *    text and the number of `<video>` elements right after the change, then
  *    the video's `src` and the level-2 heading's text once the second movie
  *    has loaded.
+ * 6. Served under a Home Assistant Ingress prefix, every request and the
+ *    stream URL take that prefix (#762, ADR 0032): the URL of every `fetch`
+ *    call and the video's `src`.
+ *
+ * The document path is reset to `/` after each test as well.
  */
 import type { components } from "@media-player/api-client";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
@@ -70,6 +75,9 @@ const STREAM: StreamUrl = {
   expiresAt: "2026-08-14T22:15:00Z",
 };
 
+/** The directory Home Assistant Ingress serves the page from, without its trailing slash. */
+const INGRESS_PREFIX = "/api/hassio_ingress/abc";
+
 /** The hash that asks the app to play movie `2`. */
 const SECOND_PLAY_HASH = "#/play/movie/2";
 
@@ -89,6 +97,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   window.location.hash = "";
+  window.history.replaceState(null, "", "/");
   localStorage.clear();
   sessionStorage.clear();
 });
@@ -238,5 +247,25 @@ describe("App", () => {
     expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(
       "Brief Encounter",
     );
+  });
+
+  it("prefixes every request and the stream URL with the Ingress directory the page is served from", async () => {
+    // Asserts: URL of every fetch call; video src.
+    const fetchMock = vi.fn<typeof fetch>(fakeServer);
+    vi.stubGlobal("fetch", fetchMock);
+    localStorage.setItem(DEVICE_TOKEN_KEY, SEEDED_TOKEN);
+    window.history.replaceState(null, "", `${INGRESS_PREFIX}/${PLAY_HASH}`);
+
+    const { container } = render(<App />);
+
+    await waitFor(() =>
+      expect(container.querySelector("video")?.getAttribute("src")).toBe(
+        INGRESS_PREFIX + STREAM.url,
+      ),
+    );
+    expect(fetchMock.mock.calls.map(([input]) => urlOf(input))).toEqual([
+      `${INGRESS_PREFIX}/api/v1/movies/1`,
+      `${INGRESS_PREFIX}/api/v1/items/movie/1/stream-url`,
+    ]);
   });
 });

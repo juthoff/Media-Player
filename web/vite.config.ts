@@ -20,6 +20,9 @@ import { defineConfig } from "vitest/config";
  * file, so jsdom is chosen here and nowhere else.
  */
 export default defineConfig({
+  // Relative asset URLs (`./assets/…`), so the bundle loads under whatever
+  // prefix serves the page, Home Assistant Ingress's included (ADR 0032).
+  base: "./",
   plugins: [react()],
   test: {
     // Components render into a DOM; jsdom provides one without a browser.

@@ -66,6 +66,12 @@
  *     approved, pending and refused answers.
  * 22. `claimPairing` forwards the caller's abort signal: the `signal` of the
  *     fetch init.
+ * 23. A `base` option prefixes every request, so the app works under Home
+ *     Assistant Ingress (#762): the fetched URL of `getMovie`, `getSubtitle`
+ *     and `claimPairing` with `base` set to an Ingress prefix.
+ * 24. `createStreamUrl` resolves its signed `url` against the same `base`:
+ *     the fetched URL, the resolved `url` (prefixed) and `expiresAt`
+ *     (unchanged).
  *
  * Out of scope: the response body's shape (the server is trusted to answer per
  * the contract; the generated types describe it), and retries, which the
@@ -940,5 +946,81 @@ describe("createApiClient claimPairing", () => {
     await client.claimPairing(DEVICE_CODE, controller.signal);
 
     expect(seenRequest(fetchMock, 0).signal).toBe(controller.signal);
+  });
+});
+
+/** The prefix Home Assistant Ingress serves the app under, as `documentBase` derives it. */
+const INGRESS_BASE = "/api/hassio_ingress/abc";
+
+describe("createApiClient with a base", () => {
+  it("prefixes the getMovie path with the base", async () => {
+    // Asserts: fetched URL.
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, MOVIE));
+    const client = createApiClient({
+      base: INGRESS_BASE,
+      fetch: fetchMock,
+      getToken: () => TOKEN,
+    });
+
+    await client.getMovie("42");
+
+    expect(seenRequest(fetchMock, 0).url).toBe(
+      `${INGRESS_BASE}/api/v1/movies/42`,
+    );
+  });
+
+  it("prefixes the getSubtitle path with the base", async () => {
+    // Asserts: fetched URL.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      vttResponse(SUBTITLE_BODY),
+    );
+    const client = createApiClient({
+      base: INGRESS_BASE,
+      fetch: fetchMock,
+      getToken: () => TOKEN,
+    });
+
+    await client.getSubtitle("sb_en-1");
+
+    expect(seenRequest(fetchMock, 0).url).toBe(
+      `${INGRESS_BASE}/api/v1/subtitles/sb_en-1`,
+    );
+  });
+
+  it("prefixes the claimPairing path with the base", async () => {
+    // Asserts: fetched URL.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(202, PENDING),
+    );
+    const client = createApiClient({
+      base: INGRESS_BASE,
+      fetch: fetchMock,
+      getToken: () => null,
+    });
+
+    await client.claimPairing(DEVICE_CODE);
+
+    expect(seenRequest(fetchMock, 0).url).toBe(
+      `${INGRESS_BASE}/api/v1/pairing/claim`,
+    );
+  });
+
+  it("prefixes createStreamUrl's request and the signed url it resolves, leaving expiresAt alone", async () => {
+    // Asserts: fetched URL, resolved url (prefixed) and expiresAt (unchanged).
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(200, STREAM),
+    );
+    const client = createApiClient({
+      base: INGRESS_BASE,
+      fetch: fetchMock,
+      getToken: () => TOKEN,
+    });
+
+    const stream = await client.createStreamUrl("movie", "42");
+
+    expect(seenRequest(fetchMock, 0).url).toBe(
+      `${INGRESS_BASE}/api/v1/items/movie/42/stream-url`,
+    );
+    expect(stream).toEqual({ ...STREAM, url: `${INGRESS_BASE}${STREAM.url}` });
   });
 });

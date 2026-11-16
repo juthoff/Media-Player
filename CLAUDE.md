@@ -165,5 +165,7 @@ embeds the bundle `make build` copies from `web/dist`, which `api/` serves unaut
 fallback route, outside the contract (ADR 0031), `web/src` (React 18, Vite, Vitest) plays the title a `#/play/{type}/{id}` hash names,
 fetching its stream URL with the device token it keeps in `localStorage` (ADR 0026) and renewing the
 URL once it expires, and offers its subtitles and, in Safari, its audio tracks in menus that
-remember the viewer's language, with pairing and the library pages still to come, and the directory READMEs describe what each path is *for*, which
+remember the viewer's language, resolving every URL it builds against the directory the page was
+served from so it also works behind Home Assistant Ingress (ADR 0032), with pairing and the library
+pages still to come, and the directory READMEs describe what each path is *for*, which
 is not always what it currently contains.

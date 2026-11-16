@@ -7,8 +7,10 @@ device token that authorises it. Everything in `web/` that reaches `/api/v1` goe
 
 | Path | |
 |---|---|
-| `client.ts` | `createApiClient({ fetch, getToken, onUnauthorized })`: `getMovie`, `getEpisode`, `createStreamUrl`, `getSubtitle` (WebVTT as text) and the unauthenticated `claimPairing`, typed from `@media-player/api-client`. A non-2xx answer becomes `ApiError { status, code, retryAfterSeconds? }`. |
+| `client.ts` | `createApiClient({ fetch, getToken, onUnauthorized, base })`: `getMovie`, `getEpisode`, `createStreamUrl`, `getSubtitle` (WebVTT as text) and the unauthenticated `claimPairing`, typed from `@media-player/api-client`. A non-2xx answer becomes `ApiError { status, code, retryAfterSeconds? }`. |
 | `client.test.ts` | Paths and id encoding, the Bearer header (never the URL), the `Accept` type, error mapping, 401 handling, `claimPairing`'s body, missing token header and `Retry-After`, and nothing written to the console. |
+| `documentBase.ts` | `documentBase(pathname)`: the page's directory without its trailing slash, the `base` `App` passes to the client. |
+| `documentBase.test.ts` | The root, a file at the root, the Ingress prefix with and without `index.html`, and leading slashes collapsed so no base starts with `//` (which would send the token to another host). |
 | `pairing.ts` | `pollForToken`: polls `claimPairing` until the token arrives, capped and backed off (#361). |
 | `pairing.test.ts` | Cadence, approval, a 404 ending the poll, expiry, 429 and failure backoff, the consecutive-failure cap, abort, and the claim ceiling, on an injected clock. |
 | `deviceToken.ts` | `readDeviceToken`, `writeDeviceToken`, `clearDeviceToken` on `localStorage` key `media-player.device-token`. |
@@ -42,6 +44,13 @@ followed by `tsc` finds every caller a contract change breaks.
   that also types the answer, so a path typo or a contract change fails `tsc`. A parameter of `.`,
   `..` or the empty string is refused with `ApiError` 400 before any request, because
   `encodeURIComponent` leaves dots alone and a dot segment would send the token to another route.
+- **Every URL takes the page's base.** Behind Home Assistant Ingress the page is served under
+  `/api/hassio_ingress/<token>/`, which the proxy strips. `send`, `claimPairing` and the `url` of
+  every stream grant are all prefixed with `base`, which `App` reads from `location.pathname` through
+  `documentBase`. It is never read from a header
+  ([ADR 0032](../../../docs/decisions/0032-resolve-client-urls-against-the-page-directory.md)). On
+  the LAN port `base` is `""`. A URL added later, an `<img src>` for an `imageId` for example, takes
+  the same prefix and is built here.
 - **`getSubtitle` returns text, not JSON.** A `<track src>` cannot send the token, so the player
   fetches the WebVTT here and makes a Blob URL of it
   ([ADR 0025](../../../docs/decisions/0025-authorise-subtitle-fetches-with-the-device-token.md)).

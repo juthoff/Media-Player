@@ -109,6 +109,14 @@ scraping. Treat titles as untrusted input and render them as text.
 **Same-origin, always.** The bundle is embedded and served by the same binary, so responses carry no
 CORS headers and none should be added.
 
+**The page is not always served at `/`.** Behind Home Assistant Ingress it is served at
+`/api/hassio_ingress/<token>/`, a prefix that changes per session and that the proxy strips before
+the server sees a request
+([ADR 0032](../docs/decisions/0032-resolve-client-urls-against-the-page-directory.md)). Vite
+therefore builds with `base: "./"`, and the API client prefixes `documentBase(location.pathname)` to
+every path it sends and every stream URL it returns. A URL built anywhere outside the client, or
+written root-absolute (`/…`), works on the LAN port and breaks in the sidebar.
+
 ## Not covered here
 
 The API surface is documented in the contract itself —

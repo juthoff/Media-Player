@@ -50,6 +50,7 @@ kind: it gathers a decision first recorded in a code comment and the contract.
 | [0029](0029-attribute-pairing-through-an-explicitly-trusted-proxy.md) | Attribute pairing through an explicitly trusted proxy |
 | [0030](0030-ignore-install-scripts.md) | Run no dependency install scripts |
 | [0031](0031-serve-the-web-client-outside-the-contract.md) | Serve the web client outside the contract, from the fallback route |
+| [0032](0032-resolve-client-urls-against-the-page-directory.md) | Resolve the client's URLs against the directory it was served from |
 
 ## Writing a new one
 

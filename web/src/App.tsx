@@ -2,6 +2,7 @@ import { type ReactElement, useEffect, useMemo, useState } from "react";
 
 import { type ApiClient, createApiClient } from "./api/client";
 import { clearDeviceToken, readDeviceToken } from "./api/deviceToken";
+import { documentBase } from "./api/documentBase";
 import { PlayerPage } from "./player/PlayerPage";
 import { parsePlayRoute } from "./route";
 
@@ -17,6 +18,8 @@ function browserClient(): ApiClient {
     fetch: (input, init) => globalThis.fetch(input, init),
     getToken: readDeviceToken,
     onUnauthorized: clearDeviceToken,
+    // Non-empty behind Home Assistant Ingress, which serves the page under a prefix (ADR 0032).
+    base: documentBase(window.location.pathname),
   });
 }
 
