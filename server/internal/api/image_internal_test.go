@@ -49,6 +49,23 @@
 //     is false
 //  10. several owners, all configured, is served — checks: the result is false
 //
+// Scenarios for serveCachedFile's owner check on the cache directory (#708),
+// each driven through GetImage and GetSubtitle with a well-formed id whose file
+// is in the cache:
+//  11. a cache directory owned by neither this server nor root is not served
+//     from — checks: the status is 500, the body carries none of the cached
+//     file's bytes, neither Cache-Control nor ETag is set, and the logged
+//     record names the owner uid and says "neither this server nor root"
+//     without carrying the cache directory's path
+//  12. a cache directory this server owns is still served from — checks: the
+//     status is 200 and the body is the cached file's bytes. The guard row that
+//     keeps scenario 11 from being satisfied by a handler that serves nothing
+//
+// serveCachedFile is reached in-package for the same reason the predicate rows
+// are: a directory owned by a third uid cannot be staged by a test process, so
+// the owner predicate is stood in through Server.foreignOwner, which nothing
+// outside the package can set.
+//
 // Out of scope:
 //   - The log line itself, which image_test.go asserts against a real ENOTDIR
 //     staged on a filesystem rather than a constructed error.
@@ -58,12 +75,21 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/juthoff/Media-Player/server/internal/api/gen"
+	"github.com/juthoff/Media-Player/server/internal/library"
 )
 
 // TestWithoutPath covers each shape of error getImage's two branches can hand
@@ -257,6 +283,149 @@ func TestOwnedOnlyByUnconfiguredRoots(t *testing.T) {
 			if got := s.ownedOnlyByUnconfiguredRoots(tc.owners); got != tc.want {
 				t.Errorf("ownedOnlyByUnconfiguredRoots(%q) with libraries %q, %q = %t, want %t: %s",
 					tc.owners, films, series, got, tc.want, tc.why)
+			}
+		})
+	}
+}
+
+// foreignCacheOwnerUID is the owner scenario 11 says its cache directory has:
+// neither root nor any euid a test runner plausibly has.
+const foreignCacheOwnerUID = 4242
+
+// TestServeCachedFileRefusesAForeignOwnedDirectory covers scenarios 11 and 12
+// of the file header: neither cache route serves from a directory a third uid
+// owns (#708), and both still serve from one this server owns.
+func TestServeCachedFileRefusesAForeignOwnedDirectory(t *testing.T) {
+	t.Parallel()
+
+	// route is one of the two operations serveCachedFile answers for.
+	type route struct {
+		// kind is the cache's word in prose, as cachedFileSpec.kind spells it.
+		kind string
+		// id is a well-formed id for this cache.
+		id string
+		// dir picks this cache's directory off the server.
+		dir func(s *Server) string
+		// extension is what the cache names its files with.
+		extension string
+		// serve calls the handler for id.
+		serve func(s *Server, w http.ResponseWriter, r *http.Request, id string)
+	}
+	images := route{
+		kind:      "thumbnail",
+		id:        library.PrefixImage + "_abcdefghijklmnopqrstuvwxyz",
+		dir:       func(s *Server) string { return s.thumbnailDir },
+		extension: thumbnailExtension,
+		serve: func(s *Server, w http.ResponseWriter, r *http.Request, id string) {
+			s.GetImage(w, r, gen.ImageId(id), gen.GetImageParams{})
+		},
+	}
+	subtitles := route{
+		kind:      "subtitle",
+		id:        library.PrefixSubtitle + "_abcdefghijklmnopqrstuvwxyz",
+		dir:       func(s *Server) string { return s.subtitleDir },
+		extension: subtitleExtension,
+		serve: func(s *Server, w http.ResponseWriter, r *http.Request, id string) {
+			s.GetSubtitle(w, r, gen.SubtitleId(id), gen.GetSubtitleParams{})
+		},
+	}
+
+	// cached is what the staged file holds: distinctive enough that a body
+	// carrying any run of it is unmistakable.
+	const cached = "CACHED-BYTES-A-THIRD-UID-COULD-HAVE-PLANTED"
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// route is the operation the row requests.
+		route route
+		// ownerUID and foreign are what the stood-in owner predicate answers.
+		ownerUID uint32
+		foreign  bool
+		// why goes into every failure message.
+		why string
+	}{
+		{
+			name: "getImage refuses a foreign-owned thumbnail cache", route: images,
+			ownerUID: foreignCacheOwnerUID, foreign: true,
+			why: "the owner's write bit survives every chmod, so a third uid can replace a frame " +
+				"under its id and getImage, which takes no credential, would hand it out (#708)",
+		},
+		{
+			name: "getSubtitle refuses a foreign-owned subtitle cache", route: subtitles,
+			ownerUID: foreignCacheOwnerUID, foreign: true,
+			why: "the subtitle cache is held to the thumbnail cache's owner rule (#705, #708)",
+		},
+		{
+			name: "getImage serves from a thumbnail cache this server owns", route: images,
+			ownerUID: uint32(os.Geteuid()), foreign: false,
+			why: "the guard row: the refusal must be about the owner, not a route that serves nothing",
+		},
+		{
+			name: "getSubtitle serves from a subtitle cache this server owns", route: subtitles,
+			ownerUID: uint32(os.Geteuid()), foreign: false,
+			why: "the guard row for the subtitle cache",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the status, the body, the Cache-Control and
+			// ETag headers, and the logged record's text.
+			t.Parallel()
+
+			server, logged := testServer(t)
+			server.foreignOwner = func(any) (uint32, bool) { return tc.ownerUID, tc.foreign }
+			dir := tc.route.dir(server)
+			if err := os.WriteFile(filepath.Join(dir, tc.route.id+tc.route.extension), []byte(cached), 0o600); err != nil {
+				t.Fatalf("staging the cached %s: %v", tc.route.kind, err)
+			}
+
+			rec := httptest.NewRecorder()
+			tc.route.serve(server, rec, httptest.NewRequest(http.MethodGet, "/", nil), tc.route.id)
+
+			if !tc.foreign {
+				if rec.Code != http.StatusOK || rec.Body.String() != cached {
+					t.Errorf("the %s route answered %d with %q, want %d with the cached bytes: %s",
+						tc.route.kind, rec.Code, rec.Body.String(), http.StatusOK, tc.why)
+				}
+				return
+			}
+
+			if rec.Code != http.StatusInternalServerError {
+				t.Errorf("the %s route answered %d, want %d: %s",
+					tc.route.kind, rec.Code, http.StatusInternalServerError, tc.why)
+			}
+			if strings.Contains(rec.Body.String(), "CACHED-BYTES") {
+				t.Errorf("the body is %q, want none of the cached file's bytes in it: %s",
+					rec.Body.String(), tc.why)
+			}
+			for _, header := range []string{"Cache-Control", "ETag"} {
+				if got := rec.Header().Get(header); got != "" {
+					t.Errorf("%s is %q, want it unset on a refusal: a cached error is cached for a year",
+						header, got)
+				}
+			}
+			// The error attribute rather than the whole line, so the uid cannot be
+			// found by accident in a timestamp's digits.
+			var cause string
+			for line := range strings.Lines(logged.String()) {
+				fields := map[string]any{}
+				if err := json.Unmarshal([]byte(line), &fields); err != nil {
+					t.Fatalf("decoding the log line %q: %v", line, err)
+				}
+				if fields["level"] == "ERROR" {
+					cause, _ = fields["error"].(string)
+				}
+			}
+			for _, want := range []string{"neither this server nor root", strconv.Itoa(foreignCacheOwnerUID)} {
+				if !strings.Contains(cause, want) {
+					t.Errorf("the logged error is %q, want it to carry %q so an operator can find the owner",
+						cause, want)
+				}
+			}
+			if record := logged.String(); strings.Contains(record, dir) {
+				t.Errorf("the log holds %q, want the cache directory's path %q left out of it", record, dir)
 			}
 		})
 	}

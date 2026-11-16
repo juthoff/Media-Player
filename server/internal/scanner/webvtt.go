@@ -362,5 +362,5 @@ func (s *Scanner) sweepSubtitles(ctx context.Context, produced map[string]struct
 // how many it took — SweepThumbnailLitter for the subtitle cache, called from
 // cmd/mediaserver at the same point and for the same reason.
 func SweepSubtitleLitter(dir string) int {
-	return sweepLitter(dir, subtitleTempGlob)
+	return sweepLitter(dir, subtitleTempGlob, foreignCacheDirOwner)
 }

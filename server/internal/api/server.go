@@ -89,6 +89,12 @@ type Server struct {
 	// file per subtitle id, named exactly as the scanner's WebVTT cache names
 	// them.
 	subtitleDir string
+	// foreignOwner is the owner predicate serveCachedFile asks of a cache
+	// directory before it serves anything from it (#708), or nil for
+	// foreignCacheDirOwner — which is what New leaves it as. A field only so an
+	// internal test can stand in a directory owned by a third uid, which a test
+	// process cannot create; see ownerCheck.
+	foreignOwner func(sys any) (uid uint32, foreign bool)
 	// libraries is the set of library identifiers the catalog is held to, never
 	// nil. LibraryRepo.Sync never removes a root, so a library taken out of the
 	// configuration keeps its rows in the index, and streaming refuses to play

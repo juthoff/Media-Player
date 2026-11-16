@@ -429,6 +429,11 @@ const thumbnailDirTightenMask fs.FileMode = 0o027
 // before the owner check: what stops a write there is the write itself. An
 // open that fails still has the owner asked by path, since a foreign owner can
 // withhold read on the directory and keep it writable.
+//
+// Refusing to write is only a third of the answer to a foreign owner (#708):
+// sweepCache will not list or unlink in such a directory either, and
+// internal/api's openCachedFile will not serve from it, each asking its own
+// copy of foreignCacheDirOwner.
 func tightenThumbnailDir(ctx context.Context, logger *slog.Logger, dir string) bool {
 	return tightenCacheDir(ctx, logger, dir, thumbnailWords)
 }
@@ -533,7 +538,7 @@ func tightenCacheDir(ctx context.Context, logger *slog.Logger, dir string, words
 func warnForeignCacheDir(ctx context.Context, logger *slog.Logger, dir string, words cacheWords, uid uint32) {
 	logger.WarnContext(ctx, "the "+words.noun+" cache directory is owned by neither this server nor "+
 		"root, and its owner can replace any cached "+words.entry+" in it whatever its mode; "+
-		"nothing is cached there until it is chowned to server_uid",
+		"nothing is cached, served or swept there until it is chowned to server_uid",
 		"path", dir, "owner_uid", uid, "server_uid", os.Geteuid())
 }
 

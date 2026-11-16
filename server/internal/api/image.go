@@ -92,8 +92,13 @@ var errCachedFileLinked = errors.New("the cached file has more than one hard lin
 
 // openCachedFile opens the file stored as name within the cache directory
 // dir, refusing any symlink or other substitution at either the directory or
-// the entry. kind names the cache — "thumbnail", "subtitle" — in the one error
+// the entry. kind names the cache — "thumbnail", "subtitle" — in the two errors
 // whose text would otherwise not say which directory is misconfigured.
+//
+// foreign is the owner predicate the opened directory is held to
+// (Server.ownerCheck): a directory it reports foreign is refused with an error
+// naming its owner's uid and no path, before any entry in it is looked at
+// (#708).
 //
 // name must be a single local path component — both callers guarantee this
 // with their id pattern (imageIDPattern, subtitleIDPattern) before they ever
@@ -138,7 +143,7 @@ var errCachedFileLinked = errors.New("the cached file has more than one hard lin
 // the caller's use of the descriptor it opened: closing it does not affect an
 // already-open *os.File, and nothing past this point opens anything else
 // inside dir.
-func openCachedFile(dir, name, kind string) (*os.File, fs.FileInfo, error) {
+func openCachedFile(dir, name, kind string, foreign func(sys any) (uint32, bool)) (*os.File, fs.FileInfo, error) {
 	root, err := rootdir.Open(dir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -157,6 +162,22 @@ func openCachedFile(dir, name, kind string) (*os.File, fs.FileInfo, error) {
 		return nil, nil, err
 	}
 	defer root.Close()
+
+	// The scanner refuses to write into a cache directory a third uid owns
+	// (#705), and the same owner could still swap a file this is about to
+	// serve (#708), so such a directory is not served from at all. Asked of
+	// "." on the root just opened rather than of dir by name, so the stat is of
+	// the very directory the entry is opened from. Not a 404: like a cache path
+	// that is not a directory, it is a deployment fault for an operator to
+	// chown, and the 500's log record is what tells them.
+	self, err := root.Stat(".")
+	if err != nil {
+		return nil, nil, err
+	}
+	if uid, refused := foreign(self.Sys()); refused {
+		return nil, nil, fmt.Errorf("the %s cache directory is owned by uid %d, neither this server nor root",
+			kind, uid)
+	}
 
 	info, err := root.Lstat(name)
 	switch {
@@ -421,7 +442,7 @@ func (s *Server) serveCachedFile(w http.ResponseWriter, r *http.Request, id stri
 	// derive.
 	name := id + spec.extension
 
-	f, info, err := openCachedFile(spec.dir, name, spec.kind)
+	f, info, err := openCachedFile(spec.dir, name, spec.kind, s.ownerCheck())
 	if errors.Is(err, errCachedFileLinked) {
 		// Neither the id nor the path goes into the record: for getImage the id
 		// is the credential, for getSubtitle it is redacted from every log
@@ -465,6 +486,38 @@ func (s *Server) serveCachedFile(w http.ResponseWriter, r *http.Request, id stri
 	r.Header.Del("If-Unmodified-Since")
 
 	http.ServeContent(w, r, "", info.ModTime(), f)
+}
+
+// ownerCheck returns the owner predicate this Server holds its cache
+// directories to: foreignOwner when a test has set one, foreignCacheDirOwner
+// otherwise.
+func (s *Server) ownerCheck() func(sys any) (uint32, bool) {
+	if s.foreignOwner != nil {
+		return s.foreignOwner
+	}
+	return foreignCacheDirOwner
+}
+
+// foreignCacheDirOwner reports the uid owning a cache directory and whether
+// that owner is somebody other than this process and root.
+//
+// A copy of internal/scanner's predicate of the same name, which refuses to
+// write into such a directory (#705), and not an import of it, for the reason
+// withoutPath is a copy: the two packages open the cache for unrelated purposes
+// and neither depends on the other. The rule is the one mode bits cannot
+// answer — the owner's own write bit survives every chmod, so a third,
+// unprivileged owner can replace a cached file under its id (#202, #708)
+// however narrow the mode is.
+//
+// sys is fs.FileInfo.Sys(). It fails closed: an owner that cannot be read is
+// not an owner that is fine. The uid returned with a failed assertion is zero
+// and means nothing.
+func foreignCacheDirOwner(sys any) (uid uint32, foreign bool) {
+	stat, ok := sys.(*syscall.Stat_t)
+	if !ok || stat == nil {
+		return 0, true
+	}
+	return stat.Uid, stat.Uid != 0 && int(stat.Uid) != os.Geteuid()
 }
 
 // withoutPath returns a filesystem error without the path it carries.

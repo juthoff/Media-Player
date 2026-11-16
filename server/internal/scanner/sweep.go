@@ -3,6 +3,7 @@ package scanner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -126,12 +127,15 @@ func sweepBlockedBy(mode scanMode, blocking []string, runErr error) string {
 // No context. A directory listing and a few unlinks on the local disk, with
 // nothing to cancel and nothing to wait on.
 func SweepThumbnailLitter(dir string) int {
-	return sweepLitter(dir, thumbnailTempGlob)
+	return sweepLitter(dir, thumbnailTempGlob, foreignCacheDirOwner)
 }
 
 // sweepLitter lists dir and removes the half-written entries matching
-// tempGlob, for SweepThumbnailLitter and SweepSubtitleLitter.
-func sweepLitter(dir, tempGlob string) int {
+// tempGlob, for SweepThumbnailLitter and SweepSubtitleLitter. A directory
+// foreign reports owned by a third uid is left alone, as sweepCache leaves it
+// (#708); foreign is a parameter rather than foreignCacheDirOwner itself only
+// so an internal test can stand such a directory in.
+func sweepLitter(dir, tempGlob string, foreign func(sys any) (uint32, bool)) int {
 	// Refused rather than resolved. A Scanner built without a thumbnailer or a
 	// converter legally has no cache directory, and os.ReadDir("") happens to
 	// error rather than listing anything — but resting on that would make the
@@ -140,11 +144,51 @@ func sweepLitter(dir, tempGlob string) int {
 		return 0
 	}
 
-	entries, err := os.ReadDir(dir)
+	entries, err := readOwnedCacheDir(dir, foreign)
 	if err != nil {
 		return 0
 	}
 	return removeLitter(dir, entries, tempGlob)
+}
+
+// foreignCacheDirError is what readOwnedCacheDir refuses a cache directory
+// owned by a third uid with. uid is that owner.
+type foreignCacheDirError struct {
+	// uid is the directory's owner, neither this process's euid nor root.
+	uid uint32
+}
+
+// Error names the owner's uid and not the path.
+func (e *foreignCacheDirError) Error() string {
+	return fmt.Sprintf("the cache directory is owned by uid %d, neither this server nor root", e.uid)
+}
+
+// readOwnedCacheDir lists dir, sorted by name as os.ReadDir sorts it, unless
+// foreign reports the directory's owner as a third uid, in which case it
+// returns a *foreignCacheDirError and lists nothing (#708). The owner is read
+// from the descriptor the listing then comes from, so the directory checked is
+// the directory listed whatever is renamed into place at dir in between. An
+// error opening dir is returned as is, so fs.ErrNotExist still matches.
+func readOwnedCacheDir(dir string, foreign func(sys any) (uint32, bool)) ([]os.DirEntry, error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if uid, refused := foreign(info.Sys()); refused {
+		return nil, &foreignCacheDirError{uid: uid}
+	}
+	entries, err := f.ReadDir(-1)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	return entries, nil
 }
 
 // removeLitter unlinks the half-written entries among entries — the ones
@@ -256,6 +300,16 @@ func (s *Scanner) sweepThumbnails(ctx context.Context, produced map[string]struc
 	}, referenced, produced)
 }
 
+// ownerCheck returns the owner predicate this Scanner holds its cache
+// directories to: foreignOwner when a test has set one, foreignCacheDirOwner
+// otherwise.
+func (s *Scanner) ownerCheck() func(sys any) (uint32, bool) {
+	if s.foreignOwner != nil {
+		return s.foreignOwner
+	}
+	return foreignCacheDirOwner
+}
+
 // sweepCache is the loop sweepThumbnails and sweepSubtitles share, over the
 // cache shape describes: every regular file named with shape's prefix and
 // extension that is neither in referenced nor in produced is unlinked, and
@@ -264,13 +318,22 @@ func (s *Scanner) sweepThumbnails(ctx context.Context, produced map[string]struc
 // deletes nothing — and the rules below are the ones sweepThumbnails' own
 // comment states.
 func (s *Scanner) sweepCache(ctx context.Context, shape cacheShape, referenced, produced map[string]struct{}) {
-	entries, err := os.ReadDir(shape.dir)
+	entries, err := readOwnedCacheDir(shape.dir, s.ownerCheck())
+	var refused *foreignCacheDirError
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		// Only the pass that fills the cache creates the directory, so a
 		// deployment with no ffmpeg — or one whose library holds nothing to
 		// cache — has none. That is an ordinary state rather than a fault, and
 		// silence is what says so.
+		return
+	case errors.As(err, &refused):
+		// No path attribute: the uids are what an operator acts on, and
+		// warnForeignCacheDir, which names the path, has already run for this
+		// directory on any scan that tried to fill it.
+		s.logger.WarnContext(ctx, "the "+shape.noun+" cache directory is owned by neither this "+
+			"server nor root; the cache was not swept",
+			"owner_uid", refused.uid, "server_uid", os.Geteuid())
 		return
 	case err != nil:
 		s.logger.WarnContext(ctx,

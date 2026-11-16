@@ -1,7 +1,8 @@
 //go:build unix
 
 // Tests for image.go's refuseLinkedCachedFile, the link-count check openCachedFile
-// runs on the descriptor it opened.
+// runs on the descriptor it opened, and for foreignCacheDirOwner, the owner
+// predicate it holds the cache directory to (#708).
 //
 // Placement note: package api rather than api_test, and not driven through a
 // request, because what three of these rows stage is a race. The check compares
@@ -20,6 +21,12 @@
 //  4. the descriptor's stat read one link and the name has since been linked
 //     back — checks: errCachedFileLinked by errors.Is, and that the rendered
 //     error carries the link count
+//  5. the owner predicate lets this process and root through and refuses
+//     anybody else, failing closed on anything that is not a non-nil
+//     *syscall.Stat_t — checks: the foreign flag foreignCacheDirOwner returns
+//     for each row, and the uid it returns on the row with a third owner. The
+//     api-local copy of internal/scanner's predicate, pinned by the same table
+//     as that package's TestForeignCacheDirOwner so the two cannot drift
 //
 // Out of scope:
 //   - A descriptor stat that already reads two links, which image_unix_test.go's
@@ -33,6 +40,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -148,6 +156,117 @@ func TestRefuseLinkedThumbnail(t *testing.T) {
 			if tc.wantText != "" && !strings.Contains(got.Error(), tc.wantText) {
 				t.Errorf("refuseLinkedCachedFile renders as %q, want it to carry %q: %s",
 					got.Error(), tc.wantText, tc.why)
+			}
+		})
+	}
+}
+
+// otherCacheUID returns a uid that is neither this process's euid nor root's,
+// for the predicate row that needs a cache directory owned by somebody else.
+//
+// Derived from the euid rather than written as a literal, so the row means the
+// same thing on a root runner as on a developer machine. An api-local copy of
+// internal/scanner's helper of the same name: test helpers do not cross
+// package boundaries.
+func otherCacheUID() uint32 {
+	euid := uint32(os.Geteuid())
+	for _, candidate := range []uint32{euid + 1, euid + 2} {
+		if candidate != 0 && candidate != euid {
+			return candidate
+		}
+	}
+	// Unreachable: neither candidate is the euid, and at most one of two
+	// consecutive values can wrap to 0.
+	return 1
+}
+
+// TestForeignCacheDirOwner covers the predicate openCachedFile refuses a cache
+// directory on when it belongs to somebody else. See scenario 5 in the file
+// header.
+//
+// A table over Sys() values rather than staged directories: a directory owned
+// by a third uid is exactly what a test process cannot create.
+func TestForeignCacheDirOwner(t *testing.T) {
+	t.Parallel()
+
+	euid := uint32(os.Geteuid())
+	third := otherCacheUID()
+
+	tests := []struct {
+		// name is the subtest's title.
+		name string
+		// sys is what fs.FileInfo.Sys() would hand the predicate.
+		sys any
+		// wantForeign is the verdict the row expects.
+		wantForeign bool
+		// checkUID says whether the returned uid is part of the row's contract:
+		// only on the foreign row with a real owner.
+		checkUID bool
+		// wantUID is the owner the row expects back when checkUID is set.
+		wantUID uint32
+		// why says what the row buys, and goes into the failure message.
+		why string
+	}{
+		{
+			name:        "a cache directory owned by this process is not foreign",
+			sys:         &syscall.Stat_t{Uid: euid},
+			wantForeign: false,
+			why:         "the false-refusal guard: answering true here serves no thumbnail or subtitle at all",
+		},
+		{
+			name:        "a cache directory owned by root is not foreign",
+			sys:         &syscall.Stat_t{Uid: 0},
+			wantForeign: false,
+			why:         "the add-on's /data is created as root, and root can replace anything whoever owns the directory",
+		},
+		{
+			name:        "a cache directory owned by a third uid is foreign and names that uid",
+			sys:         &syscall.Stat_t{Uid: third},
+			wantForeign: true,
+			checkUID:    true,
+			wantUID:     third,
+			why:         "the case #708 is about: that owner can swap a cached file under its id, and the uid goes into the 500's log",
+		},
+		{
+			name:        "a nil Sys value fails closed",
+			sys:         nil,
+			wantForeign: true,
+			why:         "an owner that could not be determined is not an owner that is fine",
+		},
+		{
+			name:        "a value that is not a Stat_t fails closed",
+			sys:         "not a stat",
+			wantForeign: true,
+			why:         "a Sys() of another type has told this server nothing about the owner",
+		},
+		{
+			name:        "a Stat_t value rather than a pointer fails closed",
+			sys:         syscall.Stat_t{Uid: euid},
+			wantForeign: true,
+			why:         "carries this process's own uid, so only the exact pointer assertion refuses it",
+		},
+		{
+			name:        "a nil Stat_t pointer fails closed",
+			sys:         (*syscall.Stat_t)(nil),
+			wantForeign: true,
+			why:         "the right type with nothing behind it: dereferencing it would panic the handler",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the foreign flag foreignCacheDirOwner returns
+			// and, on the row with a third owner, the uid it hands back.
+			t.Parallel()
+
+			uid, foreign := foreignCacheDirOwner(tc.sys)
+
+			if foreign != tc.wantForeign {
+				t.Fatalf("foreignCacheDirOwner(%#v) = _, %t, want %t (euid %d): %s",
+					tc.sys, foreign, tc.wantForeign, euid, tc.why)
+			}
+			if tc.checkUID && uid != tc.wantUID {
+				t.Errorf("foreignCacheDirOwner(%#v) = %d, _, want %d: %s", tc.sys, uid, tc.wantUID, tc.why)
 			}
 		})
 	}
