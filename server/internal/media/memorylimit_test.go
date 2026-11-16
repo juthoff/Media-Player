@@ -93,6 +93,30 @@
 //     floor its construction self-check (#329) measures. No assertion sits
 //     near a measured need: ffmpeg 6.1's extraction is non-monotonic close to
 //     its edge, and a margin that tight would be flaky in CI.
+//  10. an ffprobe that runs out of address space under the trampoline is not
+//     the file's own refusal (#741) — against the fake harness, which prints
+//     the -show_error object a real ffprobe prints for AVERROR(ENOMEM) and
+//     exits 1. Checks, under MemoryLimit 64 MiB: errors.Is(err,
+//     media.ErrProbeMemoryCeiling) true, errors.As(err, *media.ProbeError)
+//     false, err.Error() naming neither the root nor the file, and exactly one
+//     WARN record, carrying limitMiB=64. Checks the two neighbours that must
+//     stay ordinary refusals: the same ENOMEM document with MemoryLimit 0 is
+//     still a *media.ProbeError with Code -12, and an explained refusal with
+//     another code (AVERROR_INVALIDDATA) under 64 MiB is still a
+//     *media.ProbeError with that code; neither matches
+//     ErrProbeMemoryCeiling, and neither logs a limitMiB attribute.
+//  11. scenario 10 against real ffprobe — checks, for a Matroska carrying 50
+//     MiB of attached fonts (the measurement harness's attachmentsFixture,
+//     which needs 392-448 MiB to probe): Probe returns err nil with no
+//     MemoryLimit, and under a 320 MiB Prober returns either an error matching
+//     media.ErrProbeMemoryCeiling (arm64, where ffprobe explains the refusal as
+//     ENOMEM) or an unexplained *media.ProbeError (CI's x86_64 ffmpeg 6.1, which
+//     runs out before printing -show_error), never an explained
+//     *media.ProbeError. The ENOMEM mapping itself is pinned by scenario 10's
+//     fake, which does not depend on the build. Linux-only,
+//     like scenario 4; skipped when New itself cannot start at 320 MiB (the
+//     start-up floor is 240-256 MiB), and failed outright when 320 MiB admits
+//     the fixture, since the scenario then proves nothing.
 //
 // Out of scope:
 //   - Proving RLIMIT_AS actually bounds a real decode's memory, as opposed to
@@ -115,6 +139,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -222,6 +247,184 @@ func TestMemoryLimitFailedTrampolineYieldsErrExtractMemoryLimitFailed(t *testing
 	if errors.As(err, &extractErr) {
 		t.Errorf("Extract() = %v, want it not to be a *media.ExtractError: that shape would read as "+
 			"a machine fault having something to do with this file, which it does not", err)
+	}
+}
+
+// enomemShowError is the -show_error object a real ffprobe prints when its
+// header read runs out of address space: AVERROR(ENOMEM), which is -12.
+const enomemShowError = `{"error":{"code":-12,"string":"Cannot allocate memory"}}`
+
+// TestMemoryCeilingRefusalIsNotTheFilesFault covers scenario 10 (#741).
+func TestMemoryCeilingRefusalIsNotTheFilesFault(t *testing.T) {
+	// Attributes checked: errors.Is(err, media.ErrProbeMemoryCeiling),
+	// errors.As(err, *media.ProbeError) and that ProbeError's Code,
+	// err.Error() against the root and the file name, and the WARN records
+	// Options.Logger received, by count and by their limitMiB attribute.
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+		// memoryLimit is Options.MemoryLimit for the Prober under test.
+		memoryLimit uint64
+		// stdout is the -show_error document the fake prints before exiting 1.
+		stdout string
+		// wantCeiling says the error must match ErrProbeMemoryCeiling and not be
+		// a *media.ProbeError; false says the opposite.
+		wantCeiling bool
+		// wantCode is the *media.ProbeError's Code when wantCeiling is false.
+		wantCode int
+	}{
+		{
+			name:        "ENOMEM under a configured ceiling is the ceiling, not the file",
+			memoryLimit: 64 << 20,
+			stdout:      enomemShowError,
+			wantCeiling: true,
+		},
+		{
+			// With no ceiling configured, nothing this server imposed can have
+			// caused the ENOMEM, so it stays ffprobe's own explained refusal.
+			name:        "ENOMEM with no ceiling configured stays an explained refusal",
+			memoryLimit: 0,
+			stdout:      enomemShowError,
+			wantCode:    -12,
+		},
+		{
+			// The ceiling must not widen into every explained refusal under it:
+			// a file that is not media still has to lose its row.
+			name:        "another explained refusal under a ceiling stays an explained refusal",
+			memoryLimit: 64 << 20,
+			stdout:      `{"error":{"code":-1094995529,"string":"Invalid data found when processing input"}}`,
+			wantCode:    -1094995529,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			logger, logged := recordingLogger()
+			binary, _, _, _ := stageFakeBinary(t, "ffprobe", fakeOptions{stdout: tt.stdout, exit: 1})
+			prober, err := media.NewForTest(media.Options{
+				Binary: binary, Logger: logger, MemoryLimit: tt.memoryLimit,
+			})
+			if err != nil {
+				t.Fatalf("NewForTest() = %v, want a Prober", err)
+			}
+			root, rel := mediaFile(t, "Manitu.mp4", notMP4)
+
+			_, err = prober.Probe(t.Context(), root, rel)
+			if err == nil {
+				t.Fatal("Probe() = nil, want an error: the fake exited 1 with a -show_error object")
+			}
+
+			var probeErr *media.ProbeError
+			isProbeErr := errors.As(err, &probeErr)
+			isCeiling := errors.Is(err, media.ErrProbeMemoryCeiling)
+			warnings := warnLines(logged())
+
+			if !tt.wantCeiling {
+				if isCeiling {
+					t.Errorf("Probe() = %v, want it not to match media.ErrProbeMemoryCeiling", err)
+				}
+				if !isProbeErr {
+					t.Fatalf("Probe() = %v (%T), want a *media.ProbeError: an explained refusal the "+
+						"ceiling did not cause is still the file's own", err, err)
+				}
+				if probeErr.Code != tt.wantCode {
+					t.Errorf("ProbeError.Code = %d, want %d", probeErr.Code, tt.wantCode)
+				}
+				for _, line := range warnings {
+					if strings.Contains(line, "limitMiB=") {
+						t.Errorf("logged %q, want no limitMiB attribute: no ceiling was blamed", line)
+					}
+				}
+				return
+			}
+
+			if !isCeiling {
+				t.Errorf("Probe() = %v, want it to match media.ErrProbeMemoryCeiling: ffprobe ran out "+
+					"of the address space this server granted it, which says nothing about the file", err)
+			}
+			if isProbeErr {
+				t.Errorf("Probe() = %v, want it not to be a *media.ProbeError: that shape is an "+
+					"explained refusal, and the scanner tombstones an indexed title for one", err)
+			}
+			if msg := err.Error(); strings.Contains(msg, root) || strings.Contains(msg, rel) {
+				t.Errorf("Probe() error = %q, want it to name neither %q nor %q: it reaches clients", msg, root, rel)
+			}
+			if len(warnings) != 1 || !strings.Contains(warnings[0], "limitMiB=64") {
+				t.Errorf("WARN records = %q, want exactly one, carrying limitMiB=64 — the log line is "+
+					"the operator's only sign the ceiling, not the file, refused the probe", warnings)
+			}
+		})
+	}
+}
+
+// warnLines returns the lines of a recordingLogger's text output that slog
+// wrote at WARN.
+func warnLines(logged string) []string {
+	var warnings []string
+	for _, line := range strings.Split(logged, "\n") {
+		if strings.Contains(line, "level=WARN") {
+			warnings = append(warnings, line)
+		}
+	}
+	return warnings
+}
+
+// TestIntegrationMemoryCeilingRefusalIsNotTheFilesFault covers scenario 11
+// (#741).
+func TestIntegrationMemoryCeilingRefusalIsNotTheFilesFault(t *testing.T) {
+	// Attributes checked: Probe's err with no MemoryLimit; under 320 MiB, that
+	// err is media.ErrProbeMemoryCeiling or a *media.ProbeError with
+	// Unexplained() true, never an explained *media.ProbeError.
+	t.Parallel()
+	requireLinuxTools(t)
+	requireEncoder(t, "libx264")
+
+	// Between the start-up floor (240-256 MiB) and what the fixture's header
+	// read needs (392-448 MiB), measured by TestMeasureMemoryCeiling.
+	const ceiling = 320 << 20
+	fixture := attachmentsFixture(t)
+
+	unlimited, err := media.New(media.Options{Logger: discardLogger()})
+	if err != nil {
+		t.Fatalf("New() = %v, want a Prober", err)
+	}
+	if _, err := unlimited.Probe(t.Context(), fixture.root, fixture.rel); err != nil {
+		t.Fatalf("Probe() with no MemoryLimit = %v, want the fixture probed cleanly: without that, "+
+			"a refusal under the ceiling below proves nothing about the ceiling", err)
+	}
+
+	bounded, err := media.New(media.Options{Logger: discardLogger(), MemoryLimit: ceiling})
+	if err != nil {
+		t.Skipf("skipping: this ffprobe cannot start under %d MiB (New() = %v)", ceiling>>20, err)
+	}
+	_, err = bounded.Probe(t.Context(), fixture.root, fixture.rel)
+	if err == nil {
+		t.Fatalf("Probe() under %d MiB = nil, want a refusal: the fixture was measured to need "+
+			"392-448 MiB, so this build no longer reproduces #741 and the scenario proves nothing", ceiling>>20)
+	}
+	// Two shapes are correct, and which one a run gets depends on the build,
+	// not on this package. On arm64 (the add-on's ffmpeg 5.1, and 6.1) ffprobe
+	// explains the refusal as AVERROR(ENOMEM), which Probe turns into
+	// ErrProbeMemoryCeiling. On CI's x86_64 6.1 it runs out before it can
+	// print -show_error at all, the unexplained *ProbeError #213 already keeps.
+	// Either way the scanner keeps the title. The one wrong shape is an
+	// explained *ProbeError, which is #741 itself: it drops the title.
+	var probeErr *media.ProbeError
+	switch {
+	case errors.Is(err, media.ErrProbeMemoryCeiling):
+		t.Logf("Probe() under %d MiB = %v: explained ENOMEM, recognised as the ceiling", ceiling>>20, err)
+	case errors.As(err, &probeErr) && probeErr.Unexplained():
+		t.Logf("Probe() under %d MiB = %v: unexplained refusal, already kept since #213", ceiling>>20, err)
+	case errors.As(err, &probeErr):
+		t.Errorf("Probe() under %d MiB = %v (Code %d), want media.ErrProbeMemoryCeiling or an unexplained "+
+			"*media.ProbeError: the scanner tombstones an indexed title for an explained refusal", ceiling>>20,
+			err, probeErr.Code)
+	default:
+		t.Errorf("Probe() under %d MiB = %v, want media.ErrProbeMemoryCeiling or an unexplained "+
+			"*media.ProbeError — anything else is not the refusal this scenario is about", ceiling>>20, err)
 	}
 }
 

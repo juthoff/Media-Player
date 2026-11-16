@@ -370,11 +370,11 @@ const (
 	// #262, naming.ReasonPathNotRelative by #263 — so that nothing but another
 	// root-escape signal can crowd either out of a full report.
 	tierRootEscape = iota
-	// tierProbeCeiling is ReasonProbeOutputTooLarge and
-	// ReasonProbeRefusalUnexplained — indistinguishable from a file crafted to
-	// hit ffprobe's own ceilings, and so cheap for whoever can write to the
-	// share to produce in bulk that #262 keeps them below tierRootEscape rather
-	// than level with it.
+	// tierProbeCeiling is ReasonProbeOutputTooLarge,
+	// ReasonProbeRefusalUnexplained and ReasonProbeMemoryCeiling (#741) —
+	// indistinguishable from a file crafted to hit ffprobe's own ceilings, and
+	// so cheap for whoever can write to the share to produce in bulk that #262
+	// keeps them below tierRootEscape rather than level with it.
 	tierProbeCeiling
 	// tierOperational is trouble with the mount or the walk rather than with a
 	// file's contents: an unreadable file or subtree, one too deep to descend
@@ -488,13 +488,16 @@ func (a unmatchedRank) less(b unmatchedRank) bool {
 // tiers can no longer be compared as equals — unmatchedRank.compare still
 // decides by tier first, unchanged.
 //
-// tierProbeCeiling is ReasonProbeOutputTooLarge and
-// ReasonProbeRefusalUnexplained, both documented, where they are declared,
-// as indistinguishable from a crafted file built to hit ffprobe's own
-// ceilings — cheaply reproducible by whoever can write to the share, which
-// is exactly why #262 keeps them below tierRootEscape rather than merged
-// back into it: within this tier they still only compete against each
-// other, the same way ordinary junk always has. One caveat this tier
+// tierProbeCeiling is ReasonProbeOutputTooLarge,
+// ReasonProbeRefusalUnexplained and ReasonProbeMemoryCeiling (#741). The
+// first two are documented, where they are declared, as indistinguishable
+// from a crafted file built to hit ffprobe's own ceilings; the third is a
+// refusal by this server's own memory ceiling, which a crafted file can
+// provoke just as cheaply — through attachments, or more streams than the
+// probe admits. All three are cheaply reproducible by whoever can write to
+// the share, which is exactly why #262 keeps them below tierRootEscape
+// rather than merged back into it: within this tier they still only compete
+// against each other, the same way ordinary junk always has. One caveat this tier
 // carries: ReasonProbeRefusalUnexplained is built from ffprobe's own
 // message text (truncateReason in probe.go), so its safety here depends on
 // media.ProbeError.Error() always prefixing that text distinctly enough
@@ -630,7 +633,7 @@ func unmatchedPriority(reason string) int {
 	switch reason {
 	case ReasonNotRegularFile, naming.ReasonPathNotRelative:
 		return tierRootEscape
-	case ReasonProbeOutputTooLarge, ReasonProbeRefusalUnexplained:
+	case ReasonProbeOutputTooLarge, ReasonProbeRefusalUnexplained, ReasonProbeMemoryCeiling:
 		return tierProbeCeiling
 	case ReasonUnreadableFile, ReasonProbeTimedOut, ReasonWalkTruncated,
 		ReasonPruneBudgetExhausted, ReasonIrregularEntriesTruncated, ReasonSeriesFolderTruncated,

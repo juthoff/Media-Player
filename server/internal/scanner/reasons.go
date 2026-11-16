@@ -116,6 +116,19 @@ const (
 	// the file's own fault and dropped.
 	ReasonProbeRefusalUnexplained = "the file's media details could not be read for a reason ffprobe did not explain"
 
+	// ReasonProbeMemoryCeiling is a file ffprobe ran out of memory reading
+	// under the RLIMIT_AS ceiling this server puts on every probe
+	// (media.ErrProbeMemoryCeiling). Kept rather than dropped: the refusal is
+	// about the ceiling, not the file — a Matroska carrying fifty mebibytes of
+	// attached fonts needs more than 384 MiB to open — so a title the
+	// household can already watch must not be deleted over it (#741). The
+	// text says what the household can act on, not why ffprobe gave up: the
+	// same refusal also covers a file carrying more streams than the probe
+	// admits, which is about memory too. A build whose ffprobe runs out before
+	// it can explain itself (x86_64 ffmpeg 6.1) reports the same refusal as
+	// ReasonProbeRefusalUnexplained instead, which is kept as well.
+	ReasonProbeMemoryCeiling = "the file needs more memory to read than this server allows"
+
 	// ReasonWalkTruncated is not one file's own problem: this root holds more
 	// than one walk will take on — more entries than it will visit, counting
 	// directories and the names the walk drops in silence along with the

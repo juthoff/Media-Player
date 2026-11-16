@@ -84,8 +84,10 @@
 //     past them does, and the numbering-mode overrides of #45, whose wiring is
 //     series_internal_test.go's subject too and whose rules are
 //     internal/naming's.
-//   - Real ffprobe, covered by internal/media's integration_test.go, and the
-//     numbering rules themselves, covered by internal/naming.
+//   - Real ffprobe, covered by internal/media's integration_test.go — except
+//     for memoryceiling_test.go, whose claim (#741) is about what a real
+//     ffprobe reports under RLIMIT_AS — and the numbering rules themselves,
+//     covered by internal/naming.
 package scanner_test
 
 import (
@@ -113,6 +115,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/fakeexec"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
+	"github.com/juthoff/Media-Player/server/internal/memlimit"
 	"github.com/juthoff/Media-Player/server/internal/naming"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
@@ -125,9 +128,17 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// TestMain skips the whole package on Windows. Every scenario stands ffprobe up
-// as a shell script, and several of them also rely on POSIX file modes.
+// TestMain answers memlimit's trampoline before anything else, then skips the
+// whole package on Windows. Every scenario stands ffprobe up as a shell script,
+// and several of them also rely on POSIX file modes.
+//
+// The Dispatch call is for memoryceiling_test.go, the one scenario here that
+// builds a Prober with Options.MemoryLimit set: the trampoline re-executes this
+// process's own binary, which inside go test is this test binary rather than
+// mediaserver, so it has to answer the sentinel mediaserver's main does. For
+// every other invocation it recognises nothing and returns at once.
 func TestMain(m *testing.M) {
+	memlimit.Dispatch(os.Args[1:])
 	if runtime.GOOS == "windows" {
 		fmt.Println("skipping internal/scanner: the scenarios need a POSIX shell")
 		os.Exit(0)

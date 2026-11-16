@@ -110,6 +110,16 @@ func classifyProbeFailure(err error, path string) (disposition, string) {
 		// explained *media.ProbeError below would (issue #324).
 		return abortRoot, ""
 
+	case errors.Is(err, media.ErrProbeMemoryCeiling):
+		// ffprobe explained this refusal, but what it explained is that it
+		// ran out of the address space media.Options.MemoryLimit granted it:
+		// a verdict about the ceiling, not the file, so it must not cost an
+		// indexed title its row on a routine rescan (#741). internal/media
+		// returns it in place of the *media.ProbeError below, never as one,
+		// so this case does not depend on coming first; it is placed ahead of
+		// that case anyway, so the two read side by side.
+		return keepFile, ReasonProbeMemoryCeiling
+
 	case errors.As(err, &probeErr):
 		if probeErr.Unexplained() {
 			// Unexplained tests Message alone, not Code too: Error() itself

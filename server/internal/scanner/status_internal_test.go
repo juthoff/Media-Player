@@ -1313,6 +1313,16 @@ var unmatchedPriorityCases = []unmatchedPriorityCase{
 		want:     1,
 	},
 	{
+		// #741: ffprobe running out of the memory ceiling this server set. As
+		// cheap to provoke in bulk as the two above — a file that needs more
+		// address space than the ceiling allows — so it ranks with them in
+		// tierProbeCeiling rather than with operational trouble.
+		name:     "a probe that ran out of its memory ceiling ranks in the same tier",
+		constant: "ReasonProbeMemoryCeiling",
+		reason:   ReasonProbeMemoryCeiling,
+		want:     1,
+	},
+	{
 		name:     "a file that could not be read is operational trouble",
 		constant: "ReasonUnreadableFile",
 		reason:   ReasonUnreadableFile,

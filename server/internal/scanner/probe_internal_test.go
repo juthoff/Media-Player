@@ -27,11 +27,12 @@
 //     where every ProbeError was dropFile, and -max_pixels' own message-less
 //     refusal (#206) therefore deleted an already-indexed file's row on the
 //     next scan.
-//  3. media.ErrOutputTooLarge, media.ErrNotRegularFile, fs.ErrPermission and
-//     context.DeadlineExceeded each classify as keepFile with their own
+//  3. media.ErrOutputTooLarge, media.ErrNotRegularFile, fs.ErrPermission,
+//     media.ErrProbeMemoryCeiling (wrapped, as internal/media returns it, #741)
+//     and context.DeadlineExceeded each classify as keepFile with their own
 //     constant reason — checks: the disposition and reason returned, for each.
-//     None of the four says anything about the title that was there before the
-//     probe failed, so all four are kept rather than dropped; each is its own
+//     None of the five says anything about the title that was there before the
+//     probe failed, so all five are kept rather than dropped; each is its own
 //     switch case in probe.go and would otherwise go untested by anything
 //     shorter than an end-to-end scan (rescan_test.go drives some of them that
 //     way, but not as a direct-call assertion on the classification itself).
@@ -321,6 +322,14 @@ func TestClassifyProbeFailureKeepsFileForItsOwnFaults(t *testing.T) {
 			name:       "a permission refusal keeps the file",
 			err:        fs.ErrPermission,
 			wantReason: ReasonUnreadableFile,
+		},
+		{
+			name: "an ffprobe that ran out of its memory ceiling keeps the file",
+			// #741: ffprobe reports ENOMEM through a full -show_error object,
+			// which used to arrive as an explained *media.ProbeError and drop
+			// an indexed title. The ceiling is this server's, not the file's.
+			err:        fmt.Errorf("%w: Cannot allocate memory", media.ErrProbeMemoryCeiling),
+			wantReason: ReasonProbeMemoryCeiling,
 		},
 		{
 			name: "a per-file probe timeout keeps the file",

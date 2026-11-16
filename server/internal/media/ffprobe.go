@@ -84,11 +84,14 @@ const (
 // every attachment while it opens the file, and that needs 392 MiB on 5.1 and
 // up to 448 on 6.1. A film with eight audio and eight subtitle tracks needs
 // 248 MiB, and three hours of one — whose sample index the mov demuxer builds
-// on open — no more. So 384 would have refused the font-heavy file, and a
-// refusal under this ceiling reads as a fact about the file: "Cannot allocate
-// memory", which drops the title from the library. 512 admits it with 30%
-// headroom on 5.1 and about 14% on 6.1, whose outcome near its need is not
-// even monotonic: it can pass at one ceiling and fail at a higher one.
+// on open — no more. So 384 would have refused the font-heavy file. That
+// refusal no longer costs the title (#741): Probe reports it as
+// ErrProbeMemoryCeiling (or, on x86_64 6.1, as the unexplained refusal the
+// scanner already kept), which the scanner keeps and reports, rather than as
+// the explained *ProbeError it drops for. It still costs the file its fresh
+// metadata until the ceiling admits it, so the margin matters. 512 admits it
+// with 30% headroom on 5.1 and about 14% on 6.1, whose outcome near its need
+// is not even monotonic: it can pass at one ceiling and fail at a higher one.
 //
 // It does not refuse #212's aggregate attack, and no ceiling that admits real
 // files could: sixty-four in-budget 4K streams probe under 304 MiB on 5.1 and

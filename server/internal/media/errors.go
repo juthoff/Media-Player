@@ -78,6 +78,32 @@ var (
 	// trampoline and never sees it.
 	ErrProbeMemoryLimitFailed = errors.New("media: the memory-limit trampoline could not run ffprobe")
 
+	// ErrProbeMemoryCeiling reports that ffprobe ran under Options.MemoryLimit
+	// and refused the file with AVERROR(ENOMEM): it ran out of the address
+	// space this package granted it. ffprobe explains that refusal with a
+	// complete -show_error object ("Cannot allocate memory"), which would
+	// otherwise reach the caller as an explained *ProbeError, a fact about
+	// the file. It is a fact about the ceiling instead (#741): a Matroska
+	// carrying fifty mebibytes of attached fonts needs more than 384 MiB to
+	// open, so a ceiling below that refuses an honest file this way.
+	//
+	// Whether ffprobe gets to explain the refusal depends on the build: on
+	// arm64 (the add-on's ffmpeg 5.1, and 6.1) it does; on x86_64 6.1 it runs
+	// out before printing -show_error at all, which reaches the caller as an
+	// unexplained *ProbeError instead, the shape #213 already keeps.
+	//
+	// Probe returns it wrapped, with ffprobe's own message, in place of the
+	// *ProbeError, never alongside it, so errors.As against *ProbeError does
+	// not match. Only reachable when Options.MemoryLimit is set; with no
+	// ceiling, ENOMEM stays an ordinary *ProbeError.
+	//
+	// The same code is what -max_streams' own refusal prints, and the two
+	// cannot be told apart here. Under a ceiling a file carrying more streams
+	// than maxProbeStreams therefore reports this too: the safe direction,
+	// since a caller keeps the title rather than dropping it, the rule
+	// ErrOutputTooLarge already follows.
+	ErrProbeMemoryCeiling = errors.New("media: ffprobe ran out of the memory its ceiling allows")
+
 	// ErrProbeArgvRejected reports that the ffprobe New resolved refused one
 	// of the flags probeArgs builds — not a file, since New discovers this
 	// once at construction, against a synthetic self-test frame, before any
@@ -340,6 +366,15 @@ func (e *ProbeError) Error() string {
 // rather than comparing e.Message to "" themselves, so the meaning of an
 // empty Message stays defined in one place.
 func (e *ProbeError) Unexplained() bool { return e.Message == "" }
+
+// averrorENOMEM is AVERROR(ENOMEM), the ProbeError.Code ffprobe reports when
+// an allocation fails, which under Options.MemoryLimit is the RLIMIT_AS
+// ceiling refusing it (ErrProbeMemoryCeiling). Portable for the reason
+// descriptorOpenFailedCases' codes are: AVERROR(e) is -e, and Linux and
+// Darwin both number ENOMEM 12. The code alone decides, not the message: a
+// ceiling refusal is the safe direction to be wrong in, and libavutil's
+// strerror wording is not something to depend on here.
+const averrorENOMEM = -12
 
 // descriptorOpenFailedCases maps each ProbeError.Code this package recognizes
 // as a failed open of probeDescriptorPath to the one ProbeError.Message

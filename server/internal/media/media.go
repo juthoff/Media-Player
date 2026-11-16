@@ -353,6 +353,10 @@ func (p *Prober) Binary() string { return p.binary }
 //   - ErrProbeMemoryLimitFailed, when Options.MemoryLimit is set and the
 //     trampoline could not apply its ceiling or could not start ffprobe at all,
 //     so nothing ever read this file — a fact about the machine, not about it
+//   - ErrProbeMemoryCeiling, when Options.MemoryLimit is set and ffprobe ran
+//     out of the address space it allows, which it explains as AVERROR(ENOMEM)
+//     — a fact about the ceiling, returned in place of the *ProbeError that
+//     explanation would otherwise be (#741)
 //   - ErrProbeDescriptorUnusable, when ffprobe could not open the descriptor
 //     this call had already opened and fstat'd, so it never read this file
 //     either — /dev/fd has stopped resolving and every later probe will fail
@@ -588,6 +592,16 @@ func (p *Prober) output(ctx context.Context, file *os.File, path string) (probeO
 		// nothing.
 		if descriptorOpenFailed(probeErr) && strings.HasPrefix(diagnostics, operand+":") {
 			return probeOutput{}, fmt.Errorf("%w: %s", ErrProbeDescriptorUnusable, probeErr.Message)
+		}
+		// Recognised ahead of the plain *ProbeError return for the same reason
+		// as the descriptor case above: an explained refusal is read as a fact
+		// about the file, and this one is a fact about the RLIMIT_AS ceiling
+		// this Prober put on ffprobe (#741). Only this Prober knows a ceiling
+		// was set at all, so the decision is made here rather than by a caller.
+		if p.memoryLimit > 0 && probeErr.Code == averrorENOMEM {
+			p.logger.WarnContext(ctx, "ffprobe ran out of the memory its ceiling allows; the file is kept",
+				"path", path, "limitMiB", p.memoryLimit>>20, "output", probeErr.Message)
+			return probeOutput{}, fmt.Errorf("%w: %s", ErrProbeMemoryCeiling, probeErr.Message)
 		}
 		return probeOutput{}, probeErr
 	}

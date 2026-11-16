@@ -254,7 +254,11 @@
 // belongs to that group and is the one member of it that is not about ffprobe at
 // all: internal/memlimit's trampoline could not apply its ceiling, or could not
 // start the binary, so no file was ever read and the next file would fail
-// identically (#212). And a file that probes cleanly but will not direct-play is
+// identically (#212). ErrProbeMemoryCeiling sits between a *ProbeError and that
+// machine group: ffprobe did run and explained its refusal, AVERROR(ENOMEM), but
+// under Options.MemoryLimit what it explained is the ceiling, so it is returned
+// in place of the *ProbeError and the scanner keeps the title rather than
+// blaming it (#741). And a file that probes cleanly but will not direct-play is
 // not an error at all: it is a verdict.
 //
 // ErrProbeArgvRejected is not one of Probe's own outcomes at all: New returns
