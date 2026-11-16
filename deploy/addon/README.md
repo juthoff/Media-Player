@@ -18,6 +18,8 @@ Supervisor ([#731](https://github.com/juthoff/Media-Player/issues/731)):
 - The Supervisor accepts an empty `admin_token` for schema `password`, so the option stays required.
   The server starts and warns that no device can pair.
 - The watchdog probes `/healthz` every two minutes and gets 200, so it never restarts the add-on.
+  Its `[HOST]` is the container's IP literal, which ADR 0017's Host check accepts without an
+  `allowed_hosts` entry ([#591](https://github.com/juthoff/Media-Player/issues/591)).
 - On a first start the server reports `/data` at `0755` and `index.db`, `-wal` and `-shm` at `0640`,
   then narrows them. `/data` is how the Supervisor creates it. `0640` is SQLite's `0644` less the
   server's own `0027` umask, not a property of the mount, so it happens everywhere. A restart finds
@@ -25,8 +27,8 @@ Supervisor ([#731](https://github.com/juthoff/Media-Player/issues/731)):
 
 For now the add-on reaches a Supervisor as a local add-on, copied over by `push.sh` (see "Install on
 the Pi"); distribution from a registry or an add-on repository is not settled yet. The add-on is
-reached on host port 8080. Ingress waits for base-path support and
-[#591](https://github.com/juthoff/Media-Player/issues/591).
+reached on host port 8080. Ingress waits for base-path support
+([#762](https://github.com/juthoff/Media-Player/issues/762)).
 
 ## What's in here
 
@@ -203,6 +205,10 @@ never be the whole `172.30.32.0/23` network, because every other add-on's contai
 in it and could then forward for any client it liked. Without the option, the pairing rate limit and the address a pairing claim is bound to see one
 address for the whole household
 ([ADR 0029](../../docs/decisions/0029-attribute-pairing-through-an-explicitly-trusted-proxy.md)).
+The `Host` the Ingress proxy forwards is not yet checked against
+[ADR 0017](../../docs/decisions/0017-answer-only-to-host-names-public-dns-cannot-produce.md); a
+public-looking name there would answer 421 until it is listed
+([#762](https://github.com/juthoff/Media-Player/issues/762)).
 
 **Each library root is its own mount.** The library is several independent roots, each declaring its
 own type, so each maps to a separate Home Assistant network storage mount and a separate entry in

@@ -3,7 +3,7 @@
 # (/data/options.json) into the server's own configuration through options-to-config.jq.
 #
 # The schema covers only what a household must set. Mirroring every option internal/config accepts
-# is #44; reaching the server through Ingress is #591.
+# is #44; reaching the server through Ingress is #762.
 name: Media Player
 version: "0.1.0"
 slug: mediaplayer
@@ -20,14 +20,16 @@ ports:
   8080/tcp: 8080
 ports_description:
   8080/tcp: Media Player API and stream port
-# LAN-only plain HTTP on the host port (ADR 0006). No Ingress yet: the server has no base-path support.
+# LAN-only plain HTTP on the host port (ADR 0006). No Ingress yet: the server has no base-path
+# support (#762).
 ingress: false
 # Library roots live on Home Assistant network storage mounts under /media or /share. Read-only:
 # the server indexes and serves, and never writes to the NAS.
 map:
   - media:ro
   - share:ro
-# The Supervisor probes by IP literal, which the Host check accepts without configuration (ADR 0017).
+# The Supervisor probes by IP literal, which the Host check accepts without configuration (ADR 0017;
+# verified under a real Supervisor, #731).
 watchdog: http://[HOST]:[PORT:8080]/healthz
 # No backup_exclude: backups keep stream-signing.key so a restore keeps every image id and cached
 # frame. A backup is therefore a credential; see README.md.

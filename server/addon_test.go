@@ -20,7 +20,10 @@
 //     to 8080; `ingress` is absent or false; `init` is present and false;
 //     every `map` entry is read-only and the list holds media:ro and share:ro;
 //     no `backup_exclude` entry names stream-signing.key; `watchdog` is a
-//     string containing `[PORT:8080]` and ending in `/healthz`; `slug`, `name`,
+//     string containing `[PORT:8080]` and ending in `/healthz`; `watchdog`
+//     starts with `http://[HOST]:`, so the Supervisor puts the container's IP
+//     literal there, which ADR 0017's Host check accepts without configuration
+//     (a hostname could draw 421 and a restart loop, #591); `slug`, `name`,
 //     `version` and `description` are non-empty strings
 //  2. Options schema — checks: every `options` key is declared in `schema`;
 //     `schema.libraries` is a one-element list of a map with name, type and
@@ -239,6 +242,16 @@ func TestAddonManifestDeclaresThePiDeployment(t *testing.T) {
 		watchdog, ok := manifest["watchdog"].(string)
 		if !ok || !strings.Contains(watchdog, "[PORT:8080]") || !strings.HasSuffix(watchdog, "/healthz") {
 			t.Errorf("watchdog = %v, want a URL containing [PORT:8080] and ending in /healthz", manifest["watchdog"])
+		}
+	})
+
+	t.Run("watchdog addresses the container by [HOST]", func(t *testing.T) {
+		watchdog, _ := manifest["watchdog"].(string)
+		if !strings.HasPrefix(watchdog, "http://[HOST]:") {
+			t.Errorf("watchdog = %v, want it to start with http://[HOST]: so the Supervisor substitutes the "+
+				"container's IP literal; ADR 0017's Host check accepts an IP literal without configuration "+
+				"but may answer a hostname with 421, which the Supervisor reads as unhealthy and restarts the "+
+				"add-on in a loop", manifest["watchdog"])
 		}
 	})
 
