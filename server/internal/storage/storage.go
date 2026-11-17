@@ -263,7 +263,9 @@ type DB struct {
 // at those names that is not an ordinary file at all — a named pipe, a
 // directory, a device node — returns ErrIndexNotRegular, and a path that cannot
 // be examined at all returns the reason it could not. See refusePlantedIndex
-// for why what stands at these paths is worth a boot where a mode is not.
+// for why what stands at these paths is worth a boot where a mode is not. An
+// ordinary file at one of them with more than one hard link is logged as a
+// warning and opened; see warnLinkedIndex.
 //
 // The directory is judged before any of those four names is looked at, so a host
 // where the directory could not be narrowed answers ErrDataDirWritable and never
@@ -319,6 +321,11 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	if err := refusePlantedIndex(path); err != nil {
 		return nil, err
 	}
+	// After the refusal, so it only ever reads ordinary files, and before the
+	// writer's ping, so what it reports is what was standing there before this
+	// start created anything. It warns and never fails the open; see
+	// warnLinkedIndex for why a hard link is not a refusal.
+	warnLinkedIndex(ctx, opts.Logger, path)
 
 	maxReaders := opts.MaxReaders
 	if maxReaders <= 0 {
@@ -1218,7 +1225,9 @@ func indexPaths(path string) []string {
 //
 // Two other things it does not tell apart: a hard link, and a regular file
 // another user planted and owns. Neither differs from the index by file type,
-// which is all this reads, and no owner check is made here the way
+// which is all this reads. The hard link is reported rather than refused, by
+// warnLinkedIndex, which Open calls right after this; the planted file is not
+// reported at all. No owner check is made here the way
 // cmd/mediaserver makes one for the signing key — an index restored under the
 // wrong uid is a plausible ordinary state, where a key under the wrong uid is
 // not. That is a weaker argument than it sounds, and worth saying so rather
@@ -1283,6 +1292,47 @@ func refusePlantedIndex(path string) error {
 		}
 	}
 	return nil
+}
+
+// warnLinkedIndex logs a warning for each of the index and the names SQLite
+// uses beside it that is a regular file with more than one hard link (#127).
+//
+// A hard link is a regular file in every field refusePlantedIndex reads, so it
+// passes that check. Linked to a file elsewhere, it has this server write the
+// index into that file, as this server's uid: the same primitive as a symbolic
+// link. It is warned about rather than refused because a second link is also
+// what an ordinary backup can leave: a hard-link snapshot of the data
+// directory on the same filesystem, such as cp -al, links every live file into
+// the snapshot. Refusing that would break a reasonable backup strategy. Linux's
+// fs.protected_hardlinks (on by default) already stops an unprivileged user
+// linking a file they neither own nor can both read and write, which makes this
+// narrower than the symlink case.
+//
+// Each warning names the file that is linked, which is a companion's own path
+// rather than the configured index path when it is the companion that is
+// linked. A path that cannot be read, is absent, or is not a regular file is
+// skipped in silence: refusePlantedIndex has already ruled on all three. So has
+// a platform whose FileInfo carries no *syscall.Stat_t, which neither platform
+// this builds for is. Nlink is widened to uint64 because its width varies by
+// platform: uint16 on darwin, uint32 on linux/arm64, uint64 on linux/amd64.
+//
+// Example: an index.db with a second link from a backup directory logs one
+// WARN with path=/data/index.db and links=2, and Open goes on to open it.
+func warnLinkedIndex(ctx context.Context, logger *slog.Logger, path string) {
+	for _, p := range indexPaths(path) {
+		info, err := os.Lstat(p)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat != nil && stat.Nlink > 1 {
+			// "more than one hard link" is the text scenarios 244 to 246 in
+			// linked_unix_test.go find this record by; see hardLinkWarningText.
+			logger.WarnContext(ctx, "an index file has more than one hard link; if nothing here made "+
+				"the other, such as a link-based backup, it may be a file somebody else wants this "+
+				"server to write into. Check what else shares it, or copy the index to a fresh file",
+				"path", p, "links", uint64(stat.Nlink))
+		}
+	}
 }
 
 // tightenIndex narrows the index and the names SQLite uses beside it, reporting

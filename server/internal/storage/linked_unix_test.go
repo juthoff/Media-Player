@@ -12,15 +12,20 @@
 // ordinary files at all — while scenario 7's unwritable parent is the
 // disk-shaped failure and a different question again.
 //
+// A hard link is here too, as the one link Open does not refuse: it is
+// reported and the start goes on (#127). Scenarios 244 to 246 are that half,
+// and the only ones in this file whose boot does not stop.
+//
 // Package storage_test, continuing the external package storage_test.go
 // establishes and reusing its helpers: what is asserted is what cmd/mediaserver
-// gets from calling Open the way it does, which for these scenarios is a boot
-// that stops.
+// gets from calling Open the way it does, which for scenarios 16 to 20 is a
+// boot that stops and for 244 to 246 is a boot that goes on with a warning.
 //
-// Build-tagged for storage_unix_test.go's reason. A symbolic link is what every
-// scenario stages, and creating one on Windows needs a privilege a test runner
-// does not have — an untagged version of this file would fail there for a reason
-// that has nothing to do with the subject.
+// Build-tagged for storage_unix_test.go's reason. A symbolic link is what
+// scenarios 16 to 20 stage, and creating one on Windows needs a privilege a test
+// runner does not have — an untagged version of this file would fail there for a
+// reason that has nothing to do with the subject. The hard-link scenarios need
+// the tag on their own account: the link count Open reads is syscall.Stat_t's.
 //
 // The numbering continues storage_test.go, storage_unix_test.go and
 // tighten_unix_test.go rather than restarting; the package keeps one sequence.
@@ -55,6 +60,18 @@
 //  20. a boot the planted link stops still narrows the data directory it was
 //     planted in — checks: the error against ErrIndexSymlink, the directory's
 //     permission bits afterwards, and the warning text with its mode attribute
+//  244. an index with a second hard link is reported and still opened — checks:
+//     that Open returns a handle and no error, and that the log carries a
+//     level=WARN record saying "more than one hard link" whose path attribute is
+//     the index path and whose links attribute is 2
+//  245. a second hard link at a name SQLite keeps beside the index is reported
+//     against that name — checks, for -wal, -shm and -journal: that Open returns
+//     a handle and no error, and that the warning's path attribute is exactly the
+//     companion path rather than the index path the operator configured, with
+//     links=2
+//  246. an ordinary index says nothing about hard links — checks: that a reopen
+//     of an index nothing else links to succeeds and that no log record mentions
+//     a hard link
 //
 // Out of scope:
 //   - The race between the check and SQLite's own open. The driver takes a path
@@ -63,11 +80,16 @@
 //     there is no way to stage it that would not be staging the test's own
 //     timing. A link planted after Open has returned is a different case and is
 //     staged: see seal_unix_test.go.
-//   - A hard link, and a regular file another user planted and owns. Neither is
-//     distinguishable from the index by file type, which is all this check reads.
-//     Unlike cmd/mediaserver's signing key no owner check is made here, because
-//     an index restored under the wrong uid is a plausible ordinary state rather
-//     than a forgery.
+//   - Refusing a hard link. One is reported (scenarios 244 and 245) and never
+//     refused: a hard-link snapshot of the data directory, such as cp -al,
+//     leaves the live index with a second link as an ordinary matter, and a
+//     server that would not start after every snapshot is the worse failure. A link count above 2 is the
+//     same branch with a different number and is not staged separately.
+//   - A regular file another user planted and owns. It is not distinguishable
+//     from the index by file type, which is all the refusal reads. Unlike
+//     cmd/mediaserver's signing key no owner check is made here, because an index
+//     restored under the wrong uid is a plausible ordinary state rather than a
+//     forgery.
 //   - A symbolic link in a parent component, which is followed on purpose: a
 //     /data pointing at whichever volume the household has is an ordinary
 //     deployment. See tightenDataDir.
@@ -79,9 +101,11 @@
 package storage_test
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -466,5 +490,219 @@ func TestOpenRefusesUncheckableIndex(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), path) {
 		t.Errorf("Open() = %v, want the message to name %s", err, path)
+	}
+}
+
+// hardLinkWarningText is the phrase the hard-link warning carries, and the one
+// thing scenarios 244 to 246 look for to tell that record from the other
+// warnings Open may log over the same start.
+const hardLinkWarningText = "more than one hard link"
+
+// hardLinkFromElsewhere makes path a second hard link to an empty file in a
+// directory of its own, and returns that file's path.
+//
+// The other name sits in a second t.TempDir rather than beside path, the way a
+// backup tool's snapshot directory or a planter's own copy would, so the link
+// count Open reads is 2 because of a name outside the data directory — which is
+// the whole of what makes it worth saying. Empty because it is the one content
+// every staged name accepts: SQLite treats an empty index.db as a new database,
+// and scenario 18 records why an empty companion is safe beside a populated one.
+func hardLinkFromElsewhere(t *testing.T, path string) string {
+	t.Helper()
+
+	source := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.WriteFile(source, nil, 0o600); err != nil {
+		t.Fatalf("staging the file to link from: %v", err)
+	}
+	if err := os.Link(source, path); err != nil {
+		t.Fatalf("hard-linking %s to %s: %v", path, source, err)
+	}
+	return source
+}
+
+// textAttr renders attr the way slog's text handler writes it inside a record,
+// key=value with the value quoted only when the handler would quote it.
+//
+// Rendered by the handler itself rather than spelled out here, because whether a
+// path is quoted depends on what is in it: t.TempDir keeps spaces from a subtest
+// name, and a hand-rolled rule would pass or fail on how the subtest was titled
+// rather than on what Open logged. Time, level and message are dropped so the
+// output is the attribute alone.
+func textAttr(attr slog.Attr) string {
+	var buf bytes.Buffer
+	handler := slog.NewTextHandler(&buf, &slog.HandlerOptions{
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if len(groups) == 0 && (a.Key == slog.TimeKey || a.Key == slog.LevelKey || a.Key == slog.MessageKey) {
+				return slog.Attr{}
+			}
+			return a
+		},
+	})
+	slog.New(handler).Info("", attr)
+	return strings.TrimSpace(buf.String())
+}
+
+// hardLinkRecord returns the one log line carrying hardLinkWarningText, failing
+// the test if there is none or more than one.
+//
+// One line rather than the whole log, so that a path or a link count asserted
+// afterwards is asserted on the warning itself and cannot be satisfied by a
+// tighten record that happens to name the same file.
+func hardLinkRecord(t *testing.T, log string) string {
+	t.Helper()
+
+	var found []string
+	for _, line := range strings.Split(log, "\n") {
+		if strings.Contains(line, hardLinkWarningText) {
+			found = append(found, line)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("the log has %d records saying %q, want exactly 1; the log is:\n%s",
+			len(found), hardLinkWarningText, log)
+	}
+	return found[0]
+}
+
+// assertHasAttr fails the test unless record carries attr as one whole
+// key=value field.
+//
+// Padded with spaces on both sides so the match is the whole field: without the
+// trailing one, path=/x/index.db would be found inside path=/x/index.db-wal and
+// a warning naming the companion would pass as one naming the index.
+func assertHasAttr(t *testing.T, record string, attr slog.Attr, why string) {
+	t.Helper()
+
+	if want := textAttr(attr); !strings.Contains(" "+record+" ", " "+want+" ") {
+		t.Errorf("the warning is %s, want it to carry %s: %s", record, want, why)
+	}
+}
+
+// TestOpenReportsHardLinkedIndex covers a second hard link at the index and at
+// each of the names SQLite keeps beside it. See scenarios 244 and 245 in the
+// file header.
+func TestOpenReportsHardLinkedIndex(t *testing.T) {
+	t.Parallel()
+
+	// A hard link is not a different file type, so refusePlantedIndex cannot see
+	// it and must not be taught to: a hard-link snapshot such as cp -al leaves
+	// exactly this behind on every run. What is left is to say so, because the other name is a
+	// second way into the household's index that no mode on this directory
+	// governs.
+	tests := []struct {
+		// name is the subtest title, read as the scenario it stages.
+		name string
+		// suffix is appended to the index path to give the name that is linked:
+		// empty for index.db itself, otherwise the companion SQLite keeps beside it.
+		suffix string
+		// prime opens and closes the index once before the link is staged.
+		// Companions are staged beside an index that already holds a schema, as
+		// scenario 18 stages them: a clean Close unlinks -wal and -shm, so a linked
+		// companion is only ever there because something put it there between two
+		// starts. The index row cannot be primed, because os.Link refuses a name
+		// that already exists.
+		prime bool
+		// pathWhy is the reason the path attribute must be exactly this name,
+		// reported when it is not.
+		pathWhy string
+	}{
+		{
+			name:    "an index with a second hard link is reported and still opened",
+			suffix:  "",
+			prime:   false,
+			pathWhy: "the operator is told which file has the second name",
+		},
+		// The companion rows assert the companion's own path for the reason scenario
+		// 17 asserts it in its message: index.db is fine here, and a warning naming
+		// it would send the operator to the one file with nothing to find.
+		{
+			name:    "a second hard link at the -wal file is reported against that file",
+			suffix:  "-wal",
+			prime:   true,
+			pathWhy: "the file with the second name is the -wal companion, not the index the operator configured",
+		},
+		{
+			name:    "a second hard link at the -shm file is reported against that file",
+			suffix:  "-shm",
+			prime:   true,
+			pathWhy: "the file with the second name is the -shm companion, not the index the operator configured",
+		},
+		{
+			name:    "a second hard link at the -journal file is reported against that file",
+			suffix:  "-journal",
+			prime:   true,
+			pathWhy: "the file with the second name is the -journal companion, not the index the operator configured",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Attributes checked: that Open returns a handle and no error, and the
+			// warning record's level, path attribute and links attribute.
+			t.Parallel()
+
+			path := indexPath(t)
+			if tt.prime {
+				first, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
+				if err != nil {
+					t.Fatalf("the first Open() = %v, want nil", err)
+				}
+				if err := first.Close(); err != nil {
+					t.Fatalf("closing the first handle: %v", err)
+				}
+			}
+			linked := path + tt.suffix
+			hardLinkFromElsewhere(t, linked)
+			logger, logged := capturingLogger()
+
+			db, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: logger})
+			if err != nil {
+				t.Fatalf("Open() = %v, want nil: a hard link is reported, never refused", err)
+			}
+			defer db.Close()
+
+			record := hardLinkRecord(t, logged.String())
+			if !strings.Contains(record, "level=WARN") {
+				t.Errorf("the record is %s, want level=WARN: a second name for the index is something "+
+					"an operator has to look at", record)
+			}
+			assertHasAttr(t, record, slog.String("path", linked), tt.pathWhy)
+			assertHasAttr(t, record, slog.Int("links", 2), "one name here and one elsewhere, and the "+
+				"count is what tells a backup's one extra name from more")
+		})
+	}
+}
+
+// TestOpenQuietOverUnlinkedIndex covers the ordinary index, which nothing else
+// links to. See scenario 246 in the file header.
+func TestOpenQuietOverUnlinkedIndex(t *testing.T) {
+	// Attributes checked: that the reopen returns no error, and that no log record
+	// mentions a hard link.
+	t.Parallel()
+
+	// The false-positive guard, and a reopen rather than a first open so that the
+	// index and whatever Close leaves beside it are already on disk when the check
+	// runs. A check that counted links wrongly — reading the directory's count, or
+	// warning at 1 — would warn on every start of every install and train the
+	// operator to skip the line that matters.
+	path := indexPath(t)
+	first, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
+	if err != nil {
+		t.Fatalf("the first Open() = %v, want nil", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("closing the first handle: %v", err)
+	}
+	logger, logged := capturingLogger()
+
+	db, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: logger})
+	if err != nil {
+		t.Fatalf("Open() = %v, want nil", err)
+	}
+	defer db.Close()
+
+	if strings.Contains(logged.String(), "hard link") {
+		t.Errorf("the log is %s, want nothing about a hard link: nothing else links to this index",
+			logged.String())
 	}
 }

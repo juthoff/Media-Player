@@ -156,6 +156,11 @@
 // empty log to explain it. Refusing before the open is what turns the second
 // into the first.
 //
+// A hard link at one of those names is the exception. It is an ordinary file
+// by type, and an index with a second link is also what a link-based backup
+// snapshot such as cp -al leaves behind. So Open logs a warning naming the
+// linked file and its link count, and goes on to open it (#127).
+//
 // The check is taken here rather than left to the driver, which appears to do
 // it and does not. modernc.org/sqlite passes O_NOFOLLOW on every file it opens,
 // the journal's read-only probe included, but it resolves the main database's
