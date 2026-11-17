@@ -141,4 +141,15 @@
 // A configuration file that was asked for and is not there is always an error,
 // though. Silently starting with defaults because a path was mistyped is how a
 // server ends up serving an empty library and looking healthy while it does it.
+//
+// # What the file may not contain
+//
+// The file is refused outright if it holds a raw U+0085, U+2028 or U+2029
+// anywhere, comments included. YAML reads each of the three as a line break,
+// so inside a quoted value it folds them and the value loads changed, with no
+// error. The add-on's jq filter writes JSON, and JSON treats all three as
+// ordinary characters, so the hand-off from jq to this loader is where it
+// would happen. A value that really needs one of them can write it as a YAML
+// escape inside a double-quoted scalar: a backslash, a u, and the four hex
+// digits.
 package config

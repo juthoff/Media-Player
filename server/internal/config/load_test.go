@@ -178,6 +178,15 @@
 //     per refusal, that the error names the variable and quotes a non-number,
 //     names both keys for a uid set alone in the file, and names
 //     runtime.childGid for a negative gid, with no configuration returned
+//  45. a raw U+0085, U+2028 or U+2029 anywhere in the file is refused (#718) —
+//     checks, per rune: that the error names the code point as U+XXXX and the
+//     1-based line, for the rune inside a JSON string as jq writes it (line 1),
+//     in a plain YAML scalar (line 2), on line 4, and in a YAML comment; and
+//     that Load returned no configuration
+//  46. what #718 does not refuse still loads — checks: Admin.Token.Reveal() is
+//     the real rune for each YAML \uXXXX escape of the three, and
+//     Libraries[0].Name and Admin.Token.Reveal() keep accented letters and an
+//     emoji, from YAML and from JSON
 //
 // Out of scope:
 //   - The individual validation rules; config_test.go tables them against
@@ -2715,6 +2724,174 @@ libraries:
 				}
 				if cfg.HTTP.Addr != "" {
 					t.Errorf("Load() returned %+v alongside the error, want the zero Config", cfg)
+				}
+			})
+		}
+	})
+}
+
+// lineSeparator is one of the three code points yaml.v3 reads as a line break
+// although JSON, and so the add-on's jq filter, writes it raw inside a string.
+type lineSeparator struct {
+	// name is how a subtest names the code point.
+	name string
+	// raw is the code point itself, built from its number so the source shows
+	// which one it is and holds no invisible character.
+	raw string
+	// codePoint is how Load's error must name it.
+	codePoint string
+}
+
+// lineSeparators returns NEL, LINE SEPARATOR and PARAGRAPH SEPARATOR, the three
+// runes #718 refuses.
+func lineSeparators() []lineSeparator {
+	return []lineSeparator{
+		{name: "NEL", raw: string(rune(0x0085)), codePoint: "U+0085"},
+		{name: "LINE SEPARATOR", raw: string(rune(0x2028)), codePoint: "U+2028"},
+		{name: "PARAGRAPH SEPARATOR", raw: string(rune(0x2029)), codePoint: "U+2029"},
+	}
+}
+
+// TestLoadLineSeparators checks that a configuration file carrying a raw U+0085,
+// U+2028 or U+2029 is refused rather than read with the rune folded into a line
+// break (#718), while the escaped form and other non-ASCII text load unchanged.
+// See the file header's scenarios 45 and 46.
+func TestLoadLineSeparators(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a raw line separator anywhere in the file is refused, naming the code point and line", func(t *testing.T) {
+		t.Parallel()
+
+		type refusal struct {
+			// name says where the rune sits.
+			name string
+			// body is the whole file.
+			body string
+			// codePoint is the U+XXXX the error must carry.
+			codePoint string
+			// line is the "line N" the error must carry.
+			line string
+		}
+		var refusals []refusal
+		for _, sep := range lineSeparators() {
+			refusals = append(refusals,
+				refusal{
+					name:      sep.name + " inside a JSON string, as jq writes it",
+					body:      "{\"admin\":{\"token\":\"a" + sep.raw + "b\"}}\n",
+					codePoint: sep.codePoint,
+					line:      "line 1",
+				},
+				refusal{
+					name:      sep.name + " inside a plain YAML scalar",
+					body:      "data:\n  dir: /a" + sep.raw + "b\n",
+					codePoint: sep.codePoint,
+					line:      "line 2",
+				},
+				refusal{
+					name:      sep.name + " on the fourth line",
+					body:      "http:\n  addr: :8080\nadmin:\n  token: a" + sep.raw + "b\n",
+					codePoint: sep.codePoint,
+					line:      "line 4",
+				},
+				refusal{
+					name:      sep.name + " inside a YAML comment",
+					body:      "http:\n  addr: :8080 # note" + sep.raw + "\n",
+					codePoint: sep.codePoint,
+					line:      "line 2",
+				},
+			)
+		}
+
+		for _, tc := range refusals {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: that Load's error carries the code point
+				// and the 1-based line, and that it returned no configuration.
+				t.Parallel()
+
+				path := writeConfigFile(t, tc.body)
+				cfg, err := config.Load(nil, envOf(map[string]string{config.EnvConfig: path}), io.Discard)
+				if err == nil {
+					t.Fatalf("Load() = %+v, nil; want the file refused — yaml.v3 folds a raw %s into a "+
+						"line break, so the value read is not the value written", cfg, tc.codePoint)
+				}
+				for _, want := range []string{tc.codePoint, tc.line} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("Load() = %v, want it to contain %q", err, want)
+					}
+				}
+				if cfg.HTTP.Addr != "" {
+					t.Errorf("Load() returned %+v alongside the error, want the zero Config", cfg)
+				}
+			})
+		}
+	})
+
+	t.Run("the escaped form of a line separator loads as the rune itself", func(t *testing.T) {
+		t.Parallel()
+
+		for _, sep := range lineSeparators() {
+			t.Run(sep.name, func(t *testing.T) {
+				// Attributes checked: Admin.Token.Reveal() is the real rune
+				// between a and b, read from a YAML double-quoted \uXXXX escape.
+				t.Parallel()
+
+				escape := `\u` + strings.TrimPrefix(sep.codePoint, "U+")
+				path := writeConfigFile(t, "admin:\n  token: \"a"+escape+"b\"\n")
+				cfg, err := config.Load([]string{"--config", path}, noEnv, io.Discard)
+				if err != nil {
+					t.Fatalf("Load() = %v, want nil — an escape is six ASCII characters, not a raw %s",
+						err, sep.codePoint)
+				}
+				if got, want := cfg.Admin.Token.Reveal(), "a"+sep.raw+"b"; got != want {
+					t.Errorf("Admin.Token.Reveal() = %q, want %q", got, want)
+				}
+			})
+		}
+	})
+
+	t.Run("other non-ASCII text loads unchanged", func(t *testing.T) {
+		// Attributes checked: Libraries[0].Name and Admin.Token.Reveal(), both
+		// carrying accented letters and an emoji, from YAML and from JSON.
+		t.Parallel()
+
+		const (
+			name  = "Filme é ü 🎬"
+			token = "tök€n-🎬"
+		)
+		documents := []struct {
+			// name says which syntax the document uses.
+			name string
+			// body is the whole file.
+			body string
+		}{
+			{
+				name: "YAML",
+				body: "admin:\n  token: " + token + "\n" +
+					"libraries:\n  - name: " + name + "\n    type: movie\n    path: /media/filme\n",
+			},
+			{
+				name: "JSON, as jq writes it",
+				body: "{\"admin\":{\"token\":\"" + token + "\"}," +
+					"\"libraries\":[{\"name\":\"" + name + "\",\"type\":\"movie\",\"path\":\"/media/filme\"}]}\n",
+			},
+		}
+		for _, doc := range documents {
+			t.Run(doc.name, func(t *testing.T) {
+				t.Parallel()
+
+				path := writeConfigFile(t, doc.body)
+				cfg, err := config.Load([]string{"--config", path}, noEnv, io.Discard)
+				if err != nil {
+					t.Fatalf("Load() = %v, want nil — only the three line separators are refused", err)
+				}
+				if len(cfg.Libraries) != 1 {
+					t.Fatalf("Libraries = %v, want 1 root", cfg.Libraries)
+				}
+				if got := cfg.Libraries[0].Name; got != name {
+					t.Errorf("Libraries[0].Name = %q, want %q", got, name)
+				}
+				if got := cfg.Admin.Token.Reveal(); got != token {
+					t.Errorf("Admin.Token.Reveal() = %q, want %q", got, token)
 				}
 			})
 		}

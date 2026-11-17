@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
@@ -383,14 +384,16 @@ func visited(set *flag.FlagSet, name string) bool {
 
 // applyFile reads the YAML document at path and applies whatever it specifies.
 func applyFile(cfg *Config, path string) error {
-	f, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("opening configuration file: %w", err)
+		return fmt.Errorf("reading configuration file: %w", err)
 	}
-	defer f.Close()
+	if err := checkLineBreaks(data); err != nil {
+		return fmt.Errorf("reading %s: %w", path, err)
+	}
 
 	var doc file
-	dec := yaml.NewDecoder(f)
+	dec := yaml.NewDecoder(bytes.NewReader(data))
 	// An unknown key is an error rather than something to ignore. A typo in a
 	// setting that is silently dropped leaves a server running with a value the
 	// person who configured it believes they changed.
@@ -494,6 +497,46 @@ func applyFile(cfg *Config, path string) error {
 				lib.NumberingOverrides = append(lib.NumberingOverrides, override)
 			}
 			cfg.Libraries = append(cfg.Libraries, lib)
+		}
+	}
+	return nil
+}
+
+// yamlOnlyLineBreaks names the three characters YAML 1.1, and so yaml.v3,
+// reads as line breaks although JSON treats them as ordinary text, keyed by
+// the rune with the name an error message gives it.
+var yamlOnlyLineBreaks = map[rune]string{
+	// Written as numbers, not '\u' escapes or the characters themselves: a raw
+	// U+2028 or U+2029 in source is invisible in review and in a diff.
+	0x0085: "next line",
+	0x2028: "line separator",
+	0x2029: "paragraph separator",
+}
+
+// checkLineBreaks refuses a document that holds any character of
+// yamlOnlyLineBreaks as a raw character, anywhere in it, comments included.
+//
+// The add-on's jq filter writes JSON, and jq leaves these three unescaped.
+// yaml.v3 then folds them inside a quoted scalar, so an option value would
+// load different from what was typed, with no error. `jq -a` is no way out:
+// it escapes astral characters as surrogate pairs, which yaml.v3 refuses.
+// Refusing is safer than loading a changed admin token or library path. A
+// person who really means one of these characters can write it as a YAML
+// escape in a double-quoted scalar: a backslash, a u, and the four hex digits.
+// The scan reads raw bytes only, so the escape is never refused.
+//
+// The line it reports is 1-based and counts only '\n', the way an editor
+// does. yaml.v3's own line numbers count these characters as breaks too.
+func checkLineBreaks(data []byte) error {
+	line := 1
+	for _, r := range string(data) {
+		if r == '\n' {
+			line++
+			continue
+		}
+		if name, ok := yamlOnlyLineBreaks[r]; ok {
+			return fmt.Errorf("line %d: U+%04X (%s) is not allowed: YAML reads it as a line break, "+
+				"which would change the value it sits in", line, r, name)
 		}
 	}
 	return nil

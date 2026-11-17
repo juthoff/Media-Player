@@ -5,6 +5,11 @@
 # options left empty on the add-on form are omitted rather than written blank: a blank log level
 # is a startup error, and an absent one falls back to the server's default.
 #
+# jq writes U+0085, U+2028 and U+2029 raw, and YAML reads those as line breaks, which would change
+# the value they sit in. The loader refuses a document holding any of them, so an option holding one
+# fails the start instead of loading altered (#718). `jq -a` is not an escape hatch: its surrogate
+# escapes for astral characters are refused by the YAML decoder.
+#
 # Fixed by the add-on rather than offered as options: the data directory is /data, the directory the
 # Supervisor persists and backs up; the listen address is :8080, the port config.yaml maps; and
 # the ffprobe/ffmpeg children run as mediachild, uid and gid 2001, the account the Dockerfile
