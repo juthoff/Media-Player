@@ -38,15 +38,14 @@
 //     scenario 6 rather than merely repeating it
 //
 // Out of scope:
-//   - memlimit.go:335-337, the error branch of
-//     syscall.SlicePtrFromStrings(nil). Unreachable rather than untested:
-//     SlicePtrFromStrings returns an error only from inside its loop over the
-//     strings it was given, and the argument at that call site is the nil
-//     literal written into Dispatch itself. No input exists for a scenario to
-//     supply.
-//   - memlimit.go:339-383, the whole runtime.GOOS == "linux" block —
-//     Getrlimit, the clampRequestedLimit call, Setrlimit and its
-//     exitSetrlimitFailed exit, the raw execve and its exitExecFailed exit.
+//   - Dispatch's error branch after syscall.SlicePtrFromStrings(nil).
+//     Unreachable rather than untested: SlicePtrFromStrings returns an error
+//     only from inside its loop over the strings it was given, and the argument
+//     at that call site is the nil literal written into Dispatch itself. No
+//     input exists for a scenario to supply.
+//   - Dispatch's whole runtime.GOOS == "linux" block — Getrlimit, the
+//     clampRequestedLimit call, Setrlimit and its exitSetrlimitFailed exit,
+//     the raw execve and its exitExecFailed exit.
 //     runtime.GOOS is a compile-time constant, so on a darwin host that block
 //     is dead code in the binary under test and no argv can enter it. See the
 //     package comment for why the gate is there at all (Setrlimit returns

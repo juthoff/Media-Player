@@ -38,7 +38,7 @@
 //     it. os.Exit ends the process, so a test that reached it would take the
 //     test binary and every result it had not yet reported with it, and no
 //     in-process assertion can observe a call that never returns. Named rather
-//     than left silent: main.go:259 and main.go:260.
+//     than left silent: main's fmt.Fprintln(os.Stderr, …) and its os.Exit(1).
 //   - That applyUmask runs before run rather than after it. Both orders leave
 //     the same mask installed once main has returned, so nothing behavioural
 //     tells them apart; asserting on it would be a claim about the syntax tree.

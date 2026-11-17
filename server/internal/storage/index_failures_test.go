@@ -131,14 +131,15 @@
 //     failure in the second chunk exercises no branch the first does not.
 //   - What the scanner does with any of these answers — the sweep, the removal
 //     pass and the scan report all live in internal/scanner.
-//   - image_repo.go:74-76, the return after ReferencedIDs' loop when rows.Err()
+//   - ImageRepo.ReferencedIDs' return after its rows.Next loop when rows.Err()
 //     is set. It is unreachable through this package's exported surface, and the
 //     reason is the query's own shape rather than a gap in the staging. SQLite
 //     runs a compound UNION by collecting every arm into an ephemeral index and
 //     yields no row until all of them are in it, and modernc.org/sqlite takes
 //     that first step inside Query — so every failure the read can produce
-//     arrives at line 61 instead. Measured, not assumed: under this suite's
-//     driver `SELECT 'a' UNION SELECT CAST(abs(-9223372036854775808) AS TEXT)`
+//     arrives at ReferencedIDs' QueryContext error return instead. Measured,
+//     not assumed: under this suite's driver
+//     `SELECT 'a' UNION SELECT CAST(abs(-9223372036854775808) AS TEXT)`
 //     fails from Query, while the same statement with UNION ALL returns one row
 //     and then reports the identical failure from rows.Err(). The UNION is
 //     deliberate — the repository documents why a set wants it — so this is a

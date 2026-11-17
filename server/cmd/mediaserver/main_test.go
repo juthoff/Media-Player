@@ -149,8 +149,8 @@
 //     streaming.New a configured lifetime (scenario 17), no configuration this
 //     binary accepts can carry one those branches would reject. No scenario can
 //     enter them without a seam this package does not have.
-//   - The `case err := <-serveErr:` arm at main.go:450-454, both halves. Serve
-//     returns only when the listener fails permanently or when the server is
+//   - The `case err := <-serveErr:` arm of run's final select, both halves.
+//     Serve returns only when the listener fails permanently or when the server is
 //     closed, and run closes it in a deferred call that cannot execute before
 //     this select — so the arm is reachable only from a listener a caller could
 //     close, and ready is handed a net.Addr rather than the net.Listener.
@@ -162,14 +162,14 @@
 //     configured value is not misrouted into Lifetime, which it asserts by
 //     configuring the two to different durations and pinning the expiry to the
 //     lifetime's.
-//   - The db.Close() failure log at main.go:318-319 and the scan.Shutdown()
-//     failure log at main.go:371-372, both in run's deferred teardown. The
-//     first needs the write-ahead checkpoint to fail on a handle this process
-//     opened successfully; the second needs a scan still running when the drain
-//     budget expires, which internal/scanner's own Shutdown already records as
-//     untested for the reason that applies here too — forcing that ordering
-//     races a deadline against goroutines unwinding, so a test would be flaky
-//     rather than reliable.
+//   - The db.Close() failure log and the scan.Shutdown(drainCtx) failure log,
+//     both in run's deferred teardown. The first needs the write-ahead
+//     checkpoint to fail on a handle this process opened successfully; the
+//     second needs a scan still running when the drain budget expires, which
+//     internal/scanner's own Shutdown already records as untested for the
+//     reason that applies here too — forcing that ordering races a deadline
+//     against goroutines unwinding, so a test would be flaky rather than
+//     reliable.
 package main
 
 import (

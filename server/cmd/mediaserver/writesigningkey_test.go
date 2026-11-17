@@ -37,8 +37,8 @@
 //     descriptor this function has just created in a directory it has just
 //     proved writable, so reaching one needs a filesystem fault (ENOSPC, EIO)
 //     that no portable staging can produce and that writeSigningKey offers no
-//     seam to inject. Named rather than left silent: signingkey.go:552, :556,
-//     :563 and :572.
+//     seam to inject. Named rather than left silent: writeSigningKey's error
+//     returns from tmp.Chmod, tmp.Write, tmp.Sync and the final tmp.Close.
 //   - A data directory that cannot be created or cannot be written into. Both
 //     need a mode the test process must not already be able to ignore, so they
 //     are in signingkey_unix_test.go behind a build tag and a root check.
