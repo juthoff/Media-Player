@@ -145,13 +145,21 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// contractPath locates the checked-in contract. repoRoot is declared in
-// generate_script_test.go — same package, same walk-up-to-the-Makefile problem —
-// so it is reused rather than duplicated here.
+// contractPath locates the checked-in contract through testdata/openapi.yaml,
+// the module's symlink to contracts/openapi.yaml. `go test` leaves files opened
+// outside the module root out of its cache key, so reading the contract
+// directly would let a bare `go test ./...` report a stale cached pass after a
+// contract edit (#33); the link's path lies inside the module, and the cache
+// stats it through to the contract's own mtime and size. The path is relative
+// because `go test` runs this package from the module root. repoRoot, declared
+// in generate_script_test.go, is still called first so that a module checked
+// out without the surrounding repository — where the link dangles — skips
+// rather than fails.
 func contractPath(t *testing.T) string {
 	t.Helper()
 
-	return filepath.Join(repoRoot(t), "contracts", "openapi.yaml")
+	repoRoot(t)
+	return filepath.Join("testdata", "openapi.yaml")
 }
 
 // loadContract parses the contract into a generic node tree and returns its root

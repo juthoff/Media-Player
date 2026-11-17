@@ -45,12 +45,16 @@ import (
 )
 
 // contractPath locates the checked-in contract by walking up from the test's
-// working directory until it finds contracts/openapi.yaml. `go test
+// working directory until it finds testdata/openapi.yaml — server/testdata's
+// symlink to contracts/openapi.yaml. The contract is opened through that link
+// rather than directly because `go test` leaves files opened outside the module
+// root out of its cache key, so a direct read would let an edited contract
+// pass from the cache (#33); the link's path lies inside the module, and
+// os.Stat follows it to the contract's own mtime and size. `go test
 // ./server/...` runs each package from its own directory, so this package sees
-// server/internal/scanner rather than the repository root that
-// server/contract_test.go's equivalent walk starts from. A module checked out
-// or vendored without the surrounding repository has nothing to compare
-// against, so the caller skips rather than fails.
+// server/internal/scanner rather than the module root. A module checked out or
+// vendored without the surrounding repository leaves the link dangling, which
+// os.Stat does not find, so the caller skips rather than fails.
 func contractPath(t *testing.T) string {
 	t.Helper()
 
@@ -59,13 +63,13 @@ func contractPath(t *testing.T) string {
 		t.Fatalf("os.Getwd: %v", err)
 	}
 	for {
-		path := filepath.Join(dir, "contracts", "openapi.yaml")
+		path := filepath.Join(dir, "testdata", "openapi.yaml")
 		if _, err := os.Stat(path); err == nil {
 			return path
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			t.Skip("skipping: contracts/openapi.yaml not found above this package — " +
+			t.Skip("skipping: testdata/openapi.yaml (the link to contracts/openapi.yaml) not found or dangling above this package — " +
 				"the server module appears to be checked out without the surrounding repository")
 		}
 		dir = parent

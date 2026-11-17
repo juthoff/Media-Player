@@ -183,8 +183,10 @@ test: fmt-check vet test-server typecheck-web lint-web test-web check-binaries
 #
 # -count=1 disables the test cache, and it is load-bearing rather than
 # defensive. Those repo-level checks read files outside the module —
-# contracts/openapi.yaml, tools/generate.sh, and the generated TypeScript in
-# packages/api-client/src/generated.
+# tools/generate.sh and the generated TypeScript in
+# packages/api-client/src/generated. The contract is no longer one of them: it is
+# opened through server/testdata/openapi.yaml, an in-module symlink the cache
+# does see (#33, server/README.md).
 #
 # The cache does track files a test opens at runtime, so the flag looks
 # redundant until you know the exception: `go test` deliberately drops any
@@ -200,8 +202,9 @@ test: fmt-check vet test-server typecheck-web lint-web test-web check-binaries
 # (internal/scanner's own proof that a walk genuinely stops at its own size
 # bound, rather than merely asserting the arithmetic that is supposed to make
 # it stop) is not worth a special case just to get its result cached. Note
-# this only fixes `make test`: a bare `go test ./...` still caches, so a
-# contract edit verified that way can report a stale pass.
+# this only fixes `make test`: a bare `go test ./...` still caches, so an edit
+# to generate.sh or the generated TypeScript verified that way can report a
+# stale pass.
 ## test-server: run the Go test suite
 test-server:
 	$(GO) test -C $(SERVER_DIR) -count=1 ./...

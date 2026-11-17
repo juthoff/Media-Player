@@ -39,6 +39,7 @@ web client, which every path no operation claims is served from
 | `migrations/` | SQLite schema migrations, and the `go:embed` that carries them into the binary. |
 | `go.mod`, `go.sum` | The module — `github.com/juthoff/Media-Player/server`, Go 1.26. The only Go module in the repository. |
 | `contract_test.go`, `generated_output_test.go`, `generate_script_test.go` | Repository-level checks. See below. |
+| `testdata/openapi.yaml` | A committed symlink to `../../contracts/openapi.yaml`, through which every test that reads the contract opens it, so `go test`'s cache sees a contract edit (#33). See below. |
 
 Four direct dependencies, all deliberate: `github.com/oapi-codegen/runtime` (parameter binding,
 which the generated code is written against), `gopkg.in/yaml.v3` (the configuration file, and the
@@ -67,11 +68,19 @@ make tidy               # go mod tidy — not part of `make test`; it reaches th
 `build-linux-arm64` depends on `build-web`, and `.NOTPARALLEL:` in the Makefile is what guarantees
 the ordering: `internal/webui` embeds the bundle, so a race there ships a binary with a stale UI.
 
-`-count=1` on `test-server` is load-bearing, not defensive. The three root tests read files *outside*
-the module — `../contracts/openapi.yaml`, `../tools/generate.sh`,
-`../packages/api-client/src/generated/schema.ts` — and `go test` drops opened paths outside the
-module root from its cache key while still caching the result. A bare `go test ./...` reports a
-stale pass after a contract edit.
+`go test` drops opened paths outside the module root from its cache key while still caching the
+result. The contract is therefore never opened at `../contracts/openapi.yaml`: the root tests and
+the contract checks in `internal/api` and `internal/scanner` open it through `testdata/openapi.yaml`,
+a symlink whose path lies inside the module. The cache records that path and stats it through the
+link, so a contract edit changes the key and a bare `go test ./...` re-runs them (#33). Each of the
+three packages checks that its contract path stays inside the module and names the same file as
+`../contracts/openapi.yaml`, and the root package checks that the link is still a link, because a
+regular-file copy would drift silently.
+
+`-count=1` on `test-server` is still load-bearing for the files the root tests read outside the
+module without such a link — `../tools/generate.sh` and
+`../packages/api-client/src/generated/schema.ts`. A bare `go test ./...` can report a stale pass
+after editing either of those.
 
 `go test` runs a fuzz target's seeds and nothing more, and no make target fuzzes. The module has two
 fuzz targets, both in `internal/naming`: `FuzzEscapeLookalikePath` holds the lookalike-row escape to
