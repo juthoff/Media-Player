@@ -38,7 +38,7 @@ web client, which every path no operation claims is served from
 | `internal/` | Everything the server does. See [`internal/README.md`](internal/README.md). |
 | `migrations/` | SQLite schema migrations, and the `go:embed` that carries them into the binary. |
 | `go.mod`, `go.sum` | The module — `github.com/juthoff/Media-Player/server`, Go 1.26. The only Go module in the repository. |
-| `contract_test.go`, `generated_output_test.go`, `generate_script_test.go` | Repository-level checks. See below. |
+| `contract_test.go`, `generated_output_test.go`, `generated_trees_test.go`, `generate_script_test.go` | Repository-level checks. See below. |
 | `testdata/openapi.yaml` | A committed symlink to `../../contracts/openapi.yaml`, through which every test that reads the contract opens it, so `go test`'s cache sees a contract edit (#33). See below. |
 
 Four direct dependencies, all deliberate: `github.com/oapi-codegen/runtime` (parameter binding,
@@ -78,9 +78,10 @@ three packages checks that its contract path stays inside the module and names t
 regular-file copy would drift silently.
 
 `-count=1` on `test-server` is still load-bearing for the files the root tests read outside the
-module without such a link — `../tools/generate.sh` and
-`../packages/api-client/src/generated/schema.ts`. A bare `go test ./...` can report a stale pass
-after editing either of those.
+module without such a link — `../tools/generate.sh`,
+`../packages/api-client/src/generated/schema.ts`, and the four files `generated_trees_test.go`
+compares (`.gitattributes`, `.gitignore`, `.claude/hooks/allow-tracked-source-edits.sh`,
+`docs/architecture.md`). A bare `go test ./...` can report a stale pass after editing any of those.
 
 `go test` runs a fuzz target's seeds and nothing more, and no make target fuzzes. The module has two
 fuzz targets, both in `internal/naming`: `FuzzEscapeLookalikePath` holds the lookalike-row escape to
@@ -103,7 +104,7 @@ interesting is kept in the build cache, where `go clean -cache` does not reach i
 
 ## The module-root tests
 
-Three `package server_test` files sit at the module root rather than inside a package, because their
+The `package server_test` files below sit at the module root rather than inside a package, because their
 subject is a *repository* artifact rather than any Go code, and this is the only Go module `make
 test` runs. Each walks up to the repository root and skips loudly if the module was checked out
 without the surrounding repository.
@@ -112,6 +113,7 @@ without the surrounding repository.
 |---|---|
 | `contract_test.go` | The contract describes *this* API: every v1 endpoint present, `operationId`s unique, prose on every node, exactly five unauthenticated operations, list responses resolve to named components. Parses into generic `yaml.Node`s on purpose — typed structs would silently drop the very fields a missing-description check is looking for. |
 | `generated_output_test.go` | Drift. Every `operationId` appears in `ServerInterface` and in `schema.ts`'s `operations`, and the generator versions in both banners match what `go.mod` pins. Fully offline; it never runs a generator. |
+| `generated_trees_test.go` | The list of generated trees. `.gitattributes`' `<dir>/** linguist-generated=true` lines are the registry; `allow-tracked-source-edits.sh`'s case arms, `.gitignore`'s "Deliberately NOT ignored" block and `docs/architecture.md`'s "Generated code" section must each name the same set, compared in both directions. |
 | `generate_script_test.go` | `tools/generate.sh`'s exit contract, by removing each prerequisite in turn from a stubbed `PATH` in a `t.TempDir()` copy. |
 
 The presence checks in `generated_output_test.go` are scoped to a single declaration block and

@@ -117,7 +117,10 @@ prevents breaking either one:
   deny the write. Note the second pattern names a subdirectory: the rest of
   `packages/api-client/` — its `package.json`, `tsconfig.json`, `src/index.ts`
   and `README.md` — is hand-maintained, because none of it is derivable from the
-  contract.
+  contract. The list of trees, unlike the rule, is checked:
+  `.gitattributes` registers each one as `linguist-generated`, and
+  `server/generated_trees_test.go` fails when this hook, `.gitignore` or this
+  section names a different set.
 - **Generated output is committed**, alongside the contract change that produced
   it. A clone therefore builds without running any generator, and a diff shows
   what a contract change did to each client. `server/generated_output_test.go`

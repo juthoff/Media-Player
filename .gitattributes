@@ -20,6 +20,11 @@ Makefile text eol=lf
 # Generated from contracts/openapi.yaml by `make generate`. Committed and
 # reviewable, but collapsed by default in diffs and excluded from language
 # statistics — they are tool output, not hand-written code.
+#
+# These `<dir>/** linguist-generated=true` lines are the registry of generated
+# trees. allow-tracked-source-edits.sh, .gitignore's "Deliberately NOT ignored"
+# block and docs/architecture.md must name the same trees;
+# server/generated_trees_test.go fails when they do not.
 server/internal/api/gen/** linguist-generated=true
 packages/api-client/src/generated/** linguist-generated=true
 

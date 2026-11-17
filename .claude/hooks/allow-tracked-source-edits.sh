@@ -47,10 +47,11 @@ esac
 
 # Generated trees are never hand-edited — don't smooth the path to doing so.
 #
-# The same two paths are spelled out in .gitattributes (linguist-generated),
-# .gitignore's "deliberately NOT ignored" block and docs/architecture.md. Keep
-# them in step, the way .gitignore's secrets block says of its own three lists: a
-# tree only one of them knows about is a tree that gets hand-edited.
+# .gitattributes (linguist-generated=true) is the registry of generated trees;
+# these arms, .gitignore's "Deliberately NOT ignored" block and
+# docs/architecture.md must name exactly the trees it does, and
+# server/generated_trees_test.go fails when one of them drifts. Keep each arm in
+# the `*/<dir>/*|<dir>/*) exit 0 ;;` shape that test parses.
 case "$file" in
   */server/internal/api/gen/*|server/internal/api/gen/*) exit 0 ;;
   */packages/api-client/src/generated/*|packages/api-client/src/generated/*) exit 0 ;;

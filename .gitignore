@@ -117,3 +117,5 @@ logs/
 #   packages/api-client/src/generated/**  — same. The rest of that package
 #                                     (package.json, tsconfig.json, src/index.ts,
 #                                     README.md) is hand-written, not generated.
+# The `<dir>/**` entries above must match .gitattributes' linguist-generated
+# trees; server/generated_trees_test.go checks it.
