@@ -5,7 +5,10 @@
 # The schema covers only what a household must set. Mirroring every option internal/config accepts
 # is #44.
 name: Media Player
-version: "0.1.0"
+# Bump on every change to this manifest. The Supervisor reads it at install and update only: Rebuild
+# rebuilds the image against the copy it already holds, so a new option, schema entry or the
+# Ingress keys stay invisible until a higher version offers Update (#764).
+version: "0.2.1"
 slug: mediaplayer
 description: Indexes a video library on network storage and range-serves it to the Media Player PWA.
 arch:
@@ -22,7 +25,8 @@ ports_description:
   8080/tcp: Media Player API and stream port
 # LAN-only plain HTTP on the host port (ADR 0006), and Ingress on the same port for the Home
 # Assistant sidebar: the proxy strips its prefix and the web client puts it back in front of every
-# path it sends (ADR 0032).
+# path it sends (ADR 0032). Verified under a real Supervisor, Host check and Authorization included
+# (#764).
 ingress: true
 # Not HA's default 8099: Ingress must reach the same container port as http.addr (:8080, fixed
 # in options-to-config.jq).

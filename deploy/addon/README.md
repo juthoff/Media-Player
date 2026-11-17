@@ -4,8 +4,8 @@ The package the Home Assistant Supervisor installs and runs on the Raspberry Pi.
 server is actually deployed ([ADR 0002](../../docs/decisions/0002-run-as-a-home-assistant-add-on.md));
 everything else in [`../`](../README.md) is development convenience.
 
-**Status: the add-on installs and runs under a real Supervisor; Ingress is enabled but not yet
-verified on one.** `make addon-image` builds the
+**Status: the add-on installs and runs under a real Supervisor, and serves the PWA through Ingress
+there.** `make addon-image` builds the
 image locally, CI builds it on every push, and it has been run once under Docker
 ([#713](https://github.com/juthoff/Media-Player/issues/713)). The build passed its `cc_dec`/`lavfi`
 check, the server started from a sample `options.json` with every `ffmpeg` and `ffprobe` startup
@@ -25,6 +25,25 @@ Supervisor ([#731](https://github.com/juthoff/Media-Player/issues/731)):
   then narrows them. `/data` is how the Supervisor creates it. `0640` is SQLite's `0644` less the
   server's own `0027` umask, not a property of the mount, so it happens everywhere. A restart finds
   nothing to narrow.
+
+On 2026-11-17 it was checked under Ingress on the same Pi
+([#764](https://github.com/juthoff/Media-Player/issues/764)), with a Synology NAS mounted as network
+storage and 89 films indexed:
+
+- Opened from the sidebar, the PWA loads, and every request through the Ingress proxy answers 200.
+  No 421 appears, so the proxy's `Host` passes ADR 0017's check with `allowed_hosts` left empty
+  ([#591](https://github.com/juthoff/Media-Player/issues/591)).
+- The proxy passes `Authorization` through: `listMovies` with a device token answers 200, and a film
+  plays from `#/play/movie/{id}`.
+- The `trusted_proxies` and `trusted_hops` defaults attribute each client correctly. A pairing was
+  started from one LAN machine through Ingress and approved. A `claimPairing` from a second machine
+  through Ingress got 404, and the first machine's own claim got 200. Had every Ingress request
+  collapsed to one address, the second claim would have got 200. The server logs no client address,
+  so this binding is the observable proof.
+- A fresh install shows both defaults in the form. An install made before those options existed
+  showed neither after a push and a Rebuild, because the version had not changed. A version bump,
+  then **Check for updates** and **Update**, upgraded a running install with every saved option
+  kept (see "Install on the Pi").
 
 The add-on reaches a Supervisor as a local add-on: `make addon-context` assembles the add-on folder,
 and `push.sh` copies it over (see "Install on the Pi"). The Supervisor builds the image from that
@@ -89,13 +108,43 @@ Until there is a registry image, the Supervisor builds the add-on itself from a 
    `/addons/mediaplayer`. The password is asked for once.
 3. Add-on Store → ⋮ → **Check for updates**, then install **Media Player** under Local add-ons. The
    Pi runs the Docker build, `apt` and the `cc_dec`/`lavfi` check included, so it takes a few
-   minutes. After a later push, **Rebuild** the installed add-on.
+   minutes.
+
+After a later push, what to press depends on what changed. A change only to the binary, the
+Dockerfile, `run.sh` or the jq program needs **Rebuild**. A change to `config.yaml` (an option, the
+schema, ports, Ingress) needs a higher `version` there as well, then **Check for updates** and
+**Update**. The Supervisor reads the manifest at install and update only. Rebuild rebuilds the image
+against the copy it already holds. On the Pi, `trusted_proxies` and `trusted_hops` never appeared
+in the form of an install that predated them. The bump from 0.2.0 to 0.2.1 was then offered as an
+Update, and it kept every saved option
+([#764](https://github.com/juthoff/Media-Player/issues/764)). Uninstalling and installing again also
+reads the manifest afresh, but it deletes `/data`, and with it the index, the cached frames, the
+signing key and every paired device.
 
 The folder on the host is flat: `config.yaml`, `Dockerfile`, `run.sh`, `options-to-config.jq` and
 `mediaserver-linux-arm64`. An earlier push left `bin/` and `deploy/` subdirectories there, under the
 old repository-root layout; `push.sh` removes them. `push.sh` uses scp's legacy protocol
 (`-O`) because the SSH add-on may run without SFTP. It also shares one ssh connection across every
 call, which is why the password is asked for only once.
+
+### A library on a NAS
+
+The add-on reads a NAS only through a Home Assistant network storage mount. A NAS integration, such
+as Synology DSM's, only reports the NAS's state and makes no file reachable.
+
+1. On the NAS, enable SMB (minimum SMB2) and create a user with read-only access to the shared
+   folder that holds the videos and to nothing else.
+2. Settings → System → Storage → **Add network storage**: protocol Samba/Windows (CIFS), the share
+   and that user, and **Usage: Media**. The add-on maps only `/media` and `/share`, and only
+   read-only, so a mount with Usage: Media named `nas` appears in the container as `/media/nas`.
+3. In the add-on's configuration, add one `libraries` entry per folder: `name`, `type` (`movie` or
+   `series`), and `path` under the mount, such as `/media/nas/Filme`. Set an `admin_token`, then
+   restart the add-on.
+4. Start the first scan: `POST /api/v1/admin/scan` with the admin token as a bearer token, and
+   follow it with `GET /api/v1/admin/scan/status`.
+
+The files must be readable by uid 2001, which the CIFS mount's default `file_mode=0755` already
+allows (see "`ffprobe` and `ffmpeg` run as `mediachild`" below).
 
 ## Design
 
@@ -267,15 +316,14 @@ default entry with a `/`. If `trusted_proxies` is emptied on the form, the pairi
 address a pairing claim is bound to see one address for the whole household
 ([ADR 0029](../../docs/decisions/0029-attribute-pairing-through-an-explicitly-trusted-proxy.md)).
 
-**The Ingress `Host` is expected to pass the Host check as is.** The Supervisor's proxy addresses the
-container by its IP literal, as the watchdog does, and
+**The Ingress `Host` passes the Host check as is.** The Supervisor's proxy reaches the container
+under a `Host` that
 [ADR 0017](../../docs/decisions/0017-answer-only-to-host-names-public-dns-cannot-produce.md) accepts
-that without an `allowed_hosts` entry, so the add-on sets no default. This is not yet confirmed
-under a real Supervisor
-([#762](https://github.com/juthoff/Media-Player/issues/762)). To check it, set `log_level: debug`,
-open the add-on from the sidebar and play a title. Any `421 misdirected_request` in the add-on log
-names the `Host` to list under `allowed_hosts`. A `401` on every API request would instead mean the
-proxy does not pass the `Authorization` header through.
+without an `allowed_hosts` entry, so the add-on sets no default. This was confirmed under a real
+Supervisor ([#764](https://github.com/juthoff/Media-Player/issues/764)). Should a later Supervisor
+change that, the add-on log names the cause: a `421 misdirected_request` line carries the `Host` to
+list under `allowed_hosts`. A `401` on every API request would instead mean the proxy had stopped
+passing the `Authorization` header through.
 
 **Each library root is its own mount.** The library is several independent roots, each declaring its
 own type, so each maps to a separate Home Assistant network storage mount and a separate entry in
