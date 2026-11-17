@@ -1,0 +1,68 @@
+# 0033. Run the ffprobe and ffmpeg children as an unprivileged uid; the server stays root
+
+## Status
+
+Accepted, 2026-11-17, for
+[#717](https://github.com/juthoff/Media-Player/issues/717), a follow-up of
+[#712](https://github.com/juthoff/Media-Player/issues/712).
+
+## Context
+
+Everything in the add-on container ran as root. The one code here that parses
+bytes nobody in this repository wrote is the ffmpeg family: `ffprobe` reads
+every library file once per scan, and `ffmpeg` decodes a frame and converts
+subtitles. Anyone who can write to the share can hand them a crafted file. A
+decoder exploit would run as root in the container, where it could read
+`/data/options.json` (the admin token) and `/data/stream-signing.key`, and
+write to the index.
+
+`/data` is created by the Supervisor, owned by root. The server's data-directory
+checks ([#707](https://github.com/juthoff/Media-Player/issues/707)) accept a
+directory owned by root or by the server's own uid, and the signing key is
+`0600`, owned by whoever runs the server.
+
+## Decision
+
+Only the children drop privileges. The server keeps running as root and starts
+every child (`ffprobe`, `ffmpeg`, and the `internal/memlimit` trampoline in
+front of them) through `SysProcAttr.Credential` as a fixed unprivileged account,
+with no supplementary groups.
+
+- The image creates `mediachild`, uid and gid `2001`, with no home and no shell.
+- `options-to-config.jq` always sets `runtime.childUid` and `runtime.childGid` to
+  `2001`. It is not an add-on option.
+- `internal/media` takes the identity as `RunAs` on all three constructors and
+  applies it to the construction self-checks as well, so an identity the server
+  cannot switch to fails the boot rather than the first scan.
+- The server warns at boot when it runs as root on linux with no child identity.
+
+## Alternatives considered and rejected
+
+- **Run the whole server as a non-root uid** (`run.sh` chowns `/data` and drops
+  privileges before exec). The children would then share the server's uid, which
+  owns the signing key and the index, so a decoder exploit would still read the
+  key. It also means re-owning a Supervisor-created `/data` on every start.
+- **Server and children each under their own non-root uid.** This isolates the
+  most, but a non-root server cannot switch its children to another uid without
+  keeping `CAP_SETUID` as an ambient capability, which is more machinery than the
+  gain over this decision justifies on a single-purpose container.
+- **Landlock or seccomp on the children.** Neither is reachable from the Go
+  standard library without cgo or a new dependency, and both depend on the
+  host's kernel.
+
+## Consequences
+
+- **Library files must be readable by uid 2001.** The child gets the file as an
+  open descriptor, but `ffmpeg` re-opens `/dev/fd/3`, and Linux checks that open
+  against the inode's own mode for the child's uid. A file that is not
+  other-readable fails as an unusable descriptor. On the probe side that stops
+  the scan of its root rather than recording every title as broken (#324).
+  CIFS mounts default to `file_mode=0755`, so a Supervisor network-storage mount
+  is readable unless its options say otherwise.
+- The descriptor self-check stages its throwaway file `0644` when an identity is
+  set, so it proves the same other-readable access a real probe needs.
+- A non-root server configured with a child identity it is not already cannot
+  boot: the self-checks fail with `EPERM`. That is the intended failure.
+- `/data`, the #707 owner rule, the signing key and `run.sh` are unchanged.
+- The children still read every library file and can still write to their
+  standard output. What they lose is everything else root can reach.

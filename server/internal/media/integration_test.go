@@ -155,6 +155,16 @@
 //     Hello. This is what earns eia_608 its place among the convertible codecs:
 //     the fake in webvtt_test.go would accept any argv, and only a real cc_dec
 //     can show the caption becomes a cue rather than an empty document
+//  23. the children run as the configured identity, not as root (#717) —
+//     linux and root only, skipped elsewhere: checks that New with RunAs
+//     nobody (65534/65534) succeeds, so its descriptor self-check's child can
+//     read the staged file; that Probe of a root-owned 0644 fixture returns
+//     nil; that Probe of the same fixture at 0600 unwraps to
+//     ErrProbeDescriptorUnusable, which is only possible if ffprobe did not
+//     run as root; and that NewThumbnailer and NewSubtitleConverter under the
+//     same identity pass their own self-checks. MemoryLimit stays zero: the
+//     trampoline under another uid is the add-on's to prove, since a go test
+//     binary sits in a root-only build directory nobody cannot exec
 //
 // Out of scope:
 //   - Encrypted media. `-encryption_scheme` exists on the mp4 muxer, but what
@@ -175,6 +185,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -2443,6 +2454,106 @@ func TestIntegrationSelfCheckRejectsABrokenBinary(t *testing.T) {
 		if !strings.Contains(err.Error(), "this-flag-does-not-exist-9c1f") {
 			t.Errorf("NewThumbnailer() = %v, want the message to name the flag a real ffmpeg "+
 				"rejected", err)
+		}
+	})
+}
+
+// nobody is the identity scenario 23 drops its children to: 65534 is the
+// overflow uid and gid every linux distribution reserves for "no one", so it
+// owns nothing a root-created fixture could be readable to by accident.
+var nobody = media.Identity{UID: 65534, GID: 65534}
+
+// requireRootOnLinux skips the calling test unless it runs as root on linux:
+// only root can hand a child another uid, and only linux re-checks a
+// re-opened /dev/fd entry against the inode's own mode, which is the
+// behaviour scenario 23 exists to observe.
+func requireRootOnLinux(t *testing.T) {
+	t.Helper()
+
+	if runtime.GOOS != "linux" {
+		t.Skipf("skipping: /dev/fd re-opens the inode only on linux, this is %s", runtime.GOOS)
+	}
+	if os.Geteuid() != 0 {
+		t.Skip("skipping: only root can start a child under another uid")
+	}
+}
+
+// TestIntegrationProbeRunsAsTheChildIdentity covers scenario 23 in the file
+// header: the kernel's side of #717's privilege drop.
+func TestIntegrationProbeRunsAsTheChildIdentity(t *testing.T) {
+	t.Parallel()
+
+	requireRootOnLinux(t)
+	requireTools(t)
+
+	// Built once and shared: New under nobody is itself the first assertion,
+	// since its descriptor self-check is a child under nobody re-opening a
+	// root-owned throwaway file.
+	prober, err := media.New(media.Options{Logger: discardLogger(), RunAs: &nobody})
+	if err != nil {
+		t.Fatalf("New(RunAs: nobody) = %v, want a Prober — the descriptor self-check's throwaway "+
+			"file must be readable to the child identity, or every drop refuses construction", err)
+	}
+
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+		// mode is the permission the root-owned fixture is given.
+		mode os.FileMode
+		// wantUnusable is whether Probe must fail with
+		// ErrProbeDescriptorUnusable rather than succeed.
+		wantUnusable bool
+	}{
+		{name: "a world-readable file probes", mode: 0o644},
+		{
+			// The child holds the server's descriptor, but /dev/fd/3 re-opens
+			// the inode as nobody, so a file only root may read is unreadable
+			// to it — the proof the drop happened at all.
+			name:         "a file only root may read is refused as an unusable descriptor",
+			mode:         0o600,
+			wantUnusable: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: Probe's error — nil for the 0644 fixture,
+			// unwrapping to ErrProbeDescriptorUnusable for the 0600 one.
+			t.Parallel()
+
+			// mpeg4 rather than libx264: a native encoder every build has, and
+			// playability is beside the point here.
+			root, rel := encode(t, "Das Boot.mp4", append(append([]string{}, videoSource...), "-c:v", "mpeg4")...)
+			if err := os.Chmod(filepath.Join(root, rel), tc.mode); err != nil {
+				t.Fatalf("chmod %#o on the fixture: %v", tc.mode, err)
+			}
+
+			_, err := prober.Probe(t.Context(), root, rel)
+
+			if !tc.wantUnusable {
+				if err != nil {
+					t.Errorf("Probe() = %v, want nil: a world-readable file is readable to nobody", err)
+				}
+				return
+			}
+			if !errors.Is(err, media.ErrProbeDescriptorUnusable) {
+				t.Errorf("Probe() = %v, want it to unwrap to ErrProbeDescriptorUnusable: ffprobe "+
+					"under nobody must be denied a file only root may read — success means the "+
+					"child still ran as root", err)
+			}
+		})
+	}
+
+	t.Run("the ffmpeg constructors pass their self-checks under the identity", func(t *testing.T) {
+		// Attributes checked: NewThumbnailer's and NewSubtitleConverter's
+		// errors, both nil — each stages a throwaway file a child under nobody
+		// re-opens, exactly as New's descriptor check does.
+		t.Parallel()
+
+		if _, err := media.NewThumbnailer(media.ThumbnailOptions{Logger: discardLogger(), RunAs: &nobody}); err != nil {
+			t.Errorf("NewThumbnailer(RunAs: nobody) = %v, want nil", err)
+		}
+		if _, err := media.NewSubtitleConverter(media.SubtitleConverterOptions{Logger: discardLogger(), RunAs: &nobody}); err != nil {
+			t.Errorf("NewSubtitleConverter(RunAs: nobody) = %v, want nil", err)
 		}
 	})
 }

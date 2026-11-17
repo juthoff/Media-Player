@@ -81,7 +81,7 @@ func TestRunDescriptorSelfCheckCannotStageTheThrowawayFile(t *testing.T) {
 	unstageableTempDir(t)
 
 	stdout, stderr, timedOut, err := runDescriptorSelfCheck(t.Context(), binary, descriptorCheckContent,
-		func(string) []string { return []string{"-v", "error"} })
+		func(string) []string { return []string{"-v", "error"} }, nil)
 
 	if !errors.Is(err, errDescriptorCheckNotStaged) {
 		t.Fatalf("runDescriptorSelfCheck() = %v, want it to unwrap to errDescriptorCheckNotStaged "+
@@ -124,7 +124,7 @@ func TestDescriptorChecksProceedWhenTheyCannotBeStaged(t *testing.T) {
 			binaryName: "ffprobe",
 			verify: func(t *testing.T, binary string, logger *slog.Logger) error {
 				t.Helper()
-				return verifyProbeDescriptor(t.Context(), binary, logger)
+				return verifyProbeDescriptor(t.Context(), binary, logger, nil)
 			},
 			wantInLog: "proceeding without proof ffprobe can read it",
 		},
@@ -133,7 +133,7 @@ func TestDescriptorChecksProceedWhenTheyCannotBeStaged(t *testing.T) {
 			binaryName: "ffmpeg",
 			verify: func(t *testing.T, binary string, logger *slog.Logger) error {
 				t.Helper()
-				return verifyExtractDescriptor(t.Context(), binary, logger)
+				return verifyExtractDescriptor(t.Context(), binary, logger, nil)
 			},
 			wantInLog: "proceeding without proof ffmpeg can read it",
 		},

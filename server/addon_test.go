@@ -48,14 +48,20 @@
 //     non-empty trusted_proxies list appears in the jq output as
 //     http.trustedProxies (#762), and a non-empty trusted_hops list as
 //     http.trustedHops (#765); an empty optional option, trusted_hops
-//     included, is omitted from the output so its default applies
+//     included, is omitted from the output so its default applies; and for
+//     every case Runtime.ChildUID and Runtime.ChildGID are 2001, the
+//     mediachild account's ids, whatever the options say (#717)
 //  4. Dockerfile — checks: the only FROM is the aarch64 Debian bookworm Home
 //     Assistant base, pinned by its exact index digest (#716); some RUN
 //     installs ffmpeg and jq with apt-get, and no apt-get install names an
 //     ffmpeg with a version, release or architecture suffix or picks a target
 //     release, so ffmpeg floats within bookworm on purpose (#716, README.md
 //     "The ffmpeg build"); some RUN checks the ffmpeg build for the cc_dec and
-//     lavfi pieces at build time;
+//     lavfi pieces at build time; some RUN creates the mediachild system group
+//     with `groupadd --system --gid 2001 mediachild` and some RUN the user with
+//     `useradd --system --uid 2001 --gid 2001 --no-create-home --shell
+//     /usr/sbin/nologin mediachild`, the identity ffprobe and ffmpeg drop to
+//     (#717);
 //     the image builds from the add-on folder itself as a flat context (#714),
 //     so COPYs take mediaserver-linux-arm64 to /usr/bin/mediaserver, run.sh to
 //     /run.sh and options-to-config.jq to
@@ -91,6 +97,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -691,6 +698,17 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 			if cfg.Log.Level != tt.wantLevel {
 				t.Errorf("Log.Level = %s, want %s", cfg.Log.Level, tt.wantLevel)
 			}
+			// #717: whatever the options say, the add-on's children run as the
+			// mediachild account the Dockerfile creates. Not an option: an
+			// operator who could clear it would put ffprobe back under root.
+			if got, want := strconv.Itoa(cfg.Runtime.ChildUID), addonChildID; got != want {
+				t.Errorf("Runtime.ChildUID = %s, want %s, the uid the Dockerfile gives %s\n%s",
+					got, want, addonChildUser, raw)
+			}
+			if got, want := strconv.Itoa(cfg.Runtime.ChildGID), addonChildID; got != want {
+				t.Errorf("Runtime.ChildGID = %s, want %s, the gid the Dockerfile gives %s\n%s",
+					got, want, addonChildUser, raw)
+			}
 		})
 	}
 }
@@ -747,6 +765,15 @@ func addonCopyDest(instructions []string, src string) string {
 	}
 	return ""
 }
+
+// addonChildUser is the system account the Dockerfile creates for the server's
+// ffprobe and ffmpeg children (#717).
+const addonChildUser = "mediachild"
+
+// addonChildID is the uid and gid of addonChildUser, as the Dockerfile writes
+// it and as options-to-config.jq hands it to the server in
+// runtime.childUid/childGid.
+const addonChildID = "2001"
 
 // addonBinary is the name of the server binary in the add-on build context,
 // the one COPY source `make addon-context` adds rather than deploy/addon/
@@ -849,6 +876,20 @@ func TestAddonDockerfileBuildsTheRuntimeImage(t *testing.T) {
 	}{
 		{name: "apt-get installs ffmpeg and jq", terms: []string{"apt-get install", "ffmpeg", "jq"}},
 		{name: "build checks ffmpeg for cc_dec and lavfi", terms: []string{"cc_dec", "lavfi"}},
+		{
+			// #717: the unprivileged identity ffprobe and ffmpeg drop to. A
+			// fixed id rather than one useradd picks, because
+			// options-to-config.jq hands the same literal to the server.
+			name:  "a system group for the media children is created with gid 2001",
+			terms: []string{"groupadd --system --gid " + addonChildID + " " + addonChildUser},
+		},
+		{
+			// No home and no login shell: the account exists to own no files
+			// and run nothing but ffprobe and ffmpeg.
+			name: "a system user for the media children is created with uid 2001",
+			terms: []string{"useradd --system --uid " + addonChildID + " --gid " + addonChildID +
+				" --no-create-home --shell /usr/sbin/nologin " + addonChildUser},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -437,6 +437,9 @@ type ThumbnailOptions struct {
 	// the descriptor one, and, when MemoryLimit is nonzero, the
 	// memory-ceiling one; cmd/mediaserver never sets this.
 	SkipArgvSelfCheck bool
+	// RunAs is the identity every ffmpeg child runs as, on Options.RunAs'
+	// terms: the self-checks included, nil for none.
+	RunAs *Identity
 }
 
 // Thumbnailer grabs a single frame out of a media file by running ffmpeg.
@@ -462,6 +465,8 @@ type Thumbnailer struct {
 	self string
 	// memoryLimit is ThumbnailOptions.MemoryLimit, carried through unchanged.
 	memoryLimit uint64
+	// runAs is a copy of ThumbnailOptions.RunAs, nil for none.
+	runAs *Identity
 }
 
 // NewThumbnailer resolves the ffmpeg binary and returns a Thumbnailer that uses
@@ -537,11 +542,12 @@ func NewThumbnailer(opts ThumbnailOptions) (*Thumbnailer, error) {
 		// execute bit.
 		return nil, fmt.Errorf("locating %q: %w: %w", name, ErrExtractUnavailable, err)
 	}
+	runAs := copyIdentity(opts.RunAs)
 	if !opts.SkipArgvSelfCheck {
-		if err := verifyExtractArgv(context.Background(), binary); err != nil {
+		if err := verifyExtractArgv(context.Background(), binary, runAs); err != nil {
 			return nil, err
 		}
-		if err := verifyExtractDescriptor(context.Background(), binary, opts.Logger); err != nil {
+		if err := verifyExtractDescriptor(context.Background(), binary, opts.Logger, runAs); err != nil {
 			return nil, err
 		}
 	}
@@ -556,7 +562,7 @@ func NewThumbnailer(opts ThumbnailOptions) (*Thumbnailer, error) {
 	// memoryLimit, not opts.MemoryLimit, for the reason New gives at the same
 	// step: a degraded resolution zeroes both returns and leaves no self to exec.
 	if !opts.SkipArgvSelfCheck && memoryLimit > 0 {
-		if err := verifyExtractMemoryCeiling(context.Background(), self, binary, memoryLimit); err != nil {
+		if err := verifyExtractMemoryCeiling(context.Background(), self, binary, memoryLimit, runAs); err != nil {
 			return nil, err
 		}
 	}
@@ -572,6 +578,7 @@ func NewThumbnailer(opts ThumbnailOptions) (*Thumbnailer, error) {
 		logger:      opts.Logger,
 		self:        self,
 		memoryLimit: memoryLimit,
+		runAs:       runAs,
 	}, nil
 }
 
@@ -937,7 +944,7 @@ func thumbnailArgs(offset time.Duration, streamIndex int, operand string) []stri
 // by verifyExtractDescriptor and never reclassified per file — see
 // ErrExtractDescriptorUnusable for why the two sides differ there.
 func (t *Thumbnailer) run(ctx context.Context, file *os.File, offset time.Duration, streamIndex int) (stdout, stderr *cappedBuffer, err error) {
-	return runFFmpeg(ctx, t.binary, t.self, t.memoryLimit, file, maxImage,
+	return runFFmpeg(ctx, t.binary, t.self, t.memoryLimit, t.runAs, file, maxImage,
 		func(operand string) []string { return thumbnailArgs(offset, streamIndex, operand) })
 }
 
@@ -946,16 +953,16 @@ func (t *Thumbnailer) run(ctx context.Context, file *os.File, offset time.Durati
 // attaches file as the child's descriptor, builds the argv around the operand
 // that attachment yields, substitutes the memory-limit trampoline when
 // memoryLimit is nonzero, caps both output streams and runs the child under
-// ctx with an empty environment. stdoutLimit is the cap on what the child may
-// print, maxImage for a frame and MaxWebVTTBytes for a subtitle; stderr is
-// always capped at maxStderr.
+// ctx with an empty environment, as runAs when that is set (childCmd).
+// stdoutLimit is the cap on what the child may print, maxImage for a frame
+// and MaxWebVTTBytes for a subtitle; stderr is always capped at maxStderr.
 //
 // A non-zero exit comes back in err uninterpreted, for the caller to classify
 // through ffmpegExit — except that a cancelled or expired ctx replaces it, so
 // the caller can tell a deadline from a verdict. Only on the failing path: a
 // run that finished a moment before the deadline produced usable output, and
 // throwing it away would turn a success into a retry.
-func runFFmpeg(ctx context.Context, binary, self string, memoryLimit uint64, file *os.File,
+func runFFmpeg(ctx context.Context, binary, self string, memoryLimit uint64, runAs *Identity, file *os.File,
 	stdoutLimit int, buildArgs func(operand string) []string) (stdout, stderr *cappedBuffer, err error) {
 	stdout = &cappedBuffer{limit: stdoutLimit}
 	stderr = &cappedBuffer{limit: maxStderr}
@@ -973,7 +980,7 @@ func runFFmpeg(ctx context.Context, binary, self string, memoryLimit uint64, fil
 		// path, which binary holds until self replaces it on this same line.
 		binary, args = self, memlimit.Args(memoryLimit, binary, args)
 	}
-	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd := childCmd(ctx, binary, args, runAs)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	cmd.WaitDelay = waitDelay
@@ -981,12 +988,6 @@ func runFFmpeg(ctx context.Context, binary, self string, memoryLimit uint64, fil
 	// extraFiles' current header, so a later append into the same variable
 	// would leave cmd holding a shorter slice than operand names in args.
 	cmd.ExtraFiles = extraFiles
-	// An empty environment, for the reason Prober.run gives at length: the
-	// stream-signing key arrives through the environment precisely because a
-	// command line is world-readable, and handing it to a process that parses
-	// bytes nobody here wrote would undo that. The binary is already an absolute
-	// path, so not even PATH is needed.
-	cmd.Env = []string{}
 
 	err = cmd.Run()
 	// A cancelled or expired context surfaces as a signal in err, which says

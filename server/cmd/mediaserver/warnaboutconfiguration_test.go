@@ -52,6 +52,12 @@
 //  11. a stream lifetime at or below the default is reported as nothing —
 //     checks: that no stream-lifetime warning appears for an unset lifetime, for
 //     exactly streaming.DefaultLifetime, and for a lowered one
+//  12. ffprobe and ffmpeg left running as root are reported (#717) — through
+//     warnAboutChildIdentity, which takes the effective uid and GOOS as
+//     parameters: checks that a WARN line naming runtime.childUid, and only
+//     that line, is logged for euid 0 on linux with no child identity, and
+//     that nothing is logged with a child identity, for a non-root euid, or
+//     off linux
 //
 // Out of scope:
 //   - The signing key, which used to be reported here and now belongs to
@@ -221,12 +227,18 @@ func TestWarnAboutConfiguration(t *testing.T) {
 
 		root := t.TempDir()
 		logger, logged := warningLogger()
-
-		warnAboutConfiguration(t.Context(), logger, warnConfig(usableAdminToken, config.Library{
+		cfg := warnConfig(usableAdminToken, config.Library{
 			Name: "Filme",
 			Type: library.TypeMovie,
 			Path: root,
-		}))
+		})
+		// A child identity, as the add-on configures: warnAboutConfiguration
+		// reads the real os.Geteuid() and runtime.GOOS, so without one this
+		// "nothing at all" assertion would fail for a test run as root on
+		// linux, which scenario 12's warning rightly addresses.
+		cfg.Runtime.ChildUID, cfg.Runtime.ChildGID = 2001, 2001
+
+		warnAboutConfiguration(t.Context(), logger, cfg)
 
 		if got := logged.String(); got != "" {
 			t.Errorf("the log is %s, want nothing: a configuration with a usable token and a "+
@@ -496,6 +508,92 @@ func TestWarnAboutConfiguration(t *testing.T) {
 				t.Errorf("the log is %s, want no %q line for a lifetime of %s: a window no wider than the "+
 					"default is the trade-off ADR 0006 already accepts, and warning about it would teach a "+
 					"household to ignore the line that matters", got, unwanted, tt.lifetime)
+			}
+		})
+	}
+}
+
+// childAsRootWarning is a substring the boot warning about ffprobe and ffmpeg
+// running as root must carry: the setting that fixes it, so an operator reading
+// the add-on log knows what to set.
+const childAsRootWarning = "runtime.childUid"
+
+// TestWarnAboutChildIdentity covers scenario 12 in the file header (#717).
+//
+// A function of its own rather than a case of TestWarnAboutConfiguration:
+// whether the server is root and on linux is a fact about the process, which
+// warnAboutChildIdentity takes as euid and goos so a test that is neither can
+// still drive the branch.
+func TestWarnAboutChildIdentity(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+		// rt is the runtime configuration.
+		rt config.Runtime
+		// euid and goos stand in for os.Geteuid() and runtime.GOOS.
+		euid int
+		goos string
+		// wantWarning is whether the root-children warning must appear.
+		wantWarning bool
+	}{
+		{
+			// The add-on before #717, or an image whose options drop the pair:
+			// every child parsing bytes from the library runs as root.
+			name:        "root on linux with no child identity is reported",
+			rt:          config.Runtime{},
+			euid:        0,
+			goos:        "linux",
+			wantWarning: true,
+		},
+		{
+			name: "root on linux with a child identity is reported as nothing",
+			rt:   config.Runtime{ChildUID: 2001, ChildGID: 2001},
+			euid: 0,
+			goos: "linux",
+		},
+		{
+			// An unprivileged server has nothing to drop to and nothing to
+			// lose; a developer's `make run` must stay quiet.
+			name: "an unprivileged server on linux is reported as nothing",
+			rt:   config.Runtime{},
+			euid: 1000,
+			goos: "linux",
+		},
+		{
+			name: "root off linux is reported as nothing",
+			rt:   config.Runtime{},
+			euid: 0,
+			goos: "darwin",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Attributes checked: whether the log carries childAsRootWarning,
+			// and that it is the only line when it does.
+			t.Parallel()
+
+			logger, logged := warningLogger()
+
+			warnAboutChildIdentity(t.Context(), logger, tt.rt, tt.euid, tt.goos)
+
+			got := logged.String()
+			if !tt.wantWarning {
+				if got != "" {
+					t.Errorf("the log is %s, want nothing", got)
+				}
+				return
+			}
+			if !strings.Contains(got, childAsRootWarning) {
+				t.Errorf("the log is %s, want a warning naming %q: ffprobe and ffmpeg parse files "+
+					"nobody here wrote, and as root a decoder bug owns the machine", got, childAsRootWarning)
+			}
+			if !strings.Contains(got, "level=WARN") {
+				t.Errorf("the log is %s, want the line at WARN", got)
+			}
+			if n := strings.Count(got, "\n"); n != 1 {
+				t.Errorf("the log carries %d lines, want exactly 1", n)
 			}
 		})
 	}

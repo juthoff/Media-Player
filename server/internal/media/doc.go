@@ -385,6 +385,15 @@
 // a file crafted to hang or to print gigabytes costs one slot for one timeout
 // rather than the scan.
 //
+// A configured Identity goes one step further than the empty environment: the
+// child, and the memlimit trampoline in front of it, runs as that uid and gid
+// with no supplementary groups, so a decoder exploit lands in a process that
+// cannot read what root owns under the data directory (#717, ADR 0033). Every
+// exec here, construction self-checks included, is built by childCmd, which is
+// what keeps a new exec site from forgetting either half. The price is that
+// the file must be readable by that identity, since the child's re-open of
+// /dev/fd/N is checked against the inode's own mode; see Identity.
+//
 // The two binaries are given deliberately different input policies, and the
 // difference is a duty rather than an oversight. Both are held to
 // -protocol_whitelist file, so neither can be steered onto the network. Only the

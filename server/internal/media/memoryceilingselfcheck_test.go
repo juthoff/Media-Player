@@ -99,7 +99,7 @@ func TestRunTrampolineSelfCheckGoesThroughSelf(t *testing.T) {
 	binary, _ := exitingBinary(t, "ffprobe", "", "", 0)
 	missingSelf := binary + "-does-not-exist"
 
-	err := runTrampolineSelfCheck(t.Context(), missingSelf, binary, 64<<20, probeArgvSelfCheckArgs(), ErrProbeMemoryCeilingUnusable)
+	err := runTrampolineSelfCheck(t.Context(), missingSelf, binary, 64<<20, probeArgvSelfCheckArgs(), ErrProbeMemoryCeilingUnusable, nil)
 	if err == nil {
 		t.Fatal("runTrampolineSelfCheck() = nil, want an error: self does not exist, so the run " +
 			"could not have gone through it — a nil error here would mean binary was exec'd directly")
@@ -121,7 +121,7 @@ func TestRunTrampolineSelfCheckReachesBinaryWithArgsIntact(t *testing.T) {
 	binary, argvPath := exitingBinary(t, "ffprobe", "", "", 0)
 	args := probeArgvSelfCheckArgs()
 
-	if err := runTrampolineSelfCheck(t.Context(), self, binary, 64<<20, args, ErrProbeMemoryCeilingUnusable); err != nil {
+	if err := runTrampolineSelfCheck(t.Context(), self, binary, 64<<20, args, ErrProbeMemoryCeilingUnusable, nil); err != nil {
 		t.Fatalf("runTrampolineSelfCheck() = %v, want nil: the fake exits 0 for any argv", err)
 	}
 
@@ -141,7 +141,7 @@ func TestRunTrampolineSelfCheckAcceptsAHealthyRun(t *testing.T) {
 	self := resolveSelfForTest(t)
 	binary, _ := exitingBinary(t, "ffprobe", "", "", 0)
 
-	if err := runTrampolineSelfCheck(t.Context(), self, binary, 64<<20, probeArgvSelfCheckArgs(), ErrProbeMemoryCeilingUnusable); err != nil {
+	if err := runTrampolineSelfCheck(t.Context(), self, binary, 64<<20, probeArgvSelfCheckArgs(), ErrProbeMemoryCeilingUnusable, nil); err != nil {
 		t.Errorf("runTrampolineSelfCheck() = %v, want nil", err)
 	}
 }
@@ -157,7 +157,7 @@ func TestRunTrampolineSelfCheckRejectsAFailedRun(t *testing.T) {
 	self := resolveSelfForTest(t)
 	binary, _ := exitingBinary(t, "ffprobe", "", "error while loading shared libraries: libavcodec.so", 1)
 
-	err := runTrampolineSelfCheck(t.Context(), self, binary, 64<<20, probeArgvSelfCheckArgs(), ErrProbeMemoryCeilingUnusable)
+	err := runTrampolineSelfCheck(t.Context(), self, binary, 64<<20, probeArgvSelfCheckArgs(), ErrProbeMemoryCeilingUnusable, nil)
 	if !errors.Is(err, ErrProbeMemoryCeilingUnusable) {
 		t.Fatalf("runTrampolineSelfCheck() = %v, want it to unwrap to ErrProbeMemoryCeilingUnusable", err)
 	}
@@ -177,7 +177,7 @@ func TestRunTrampolineSelfCheckRejectsATimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 
-	err := runTrampolineSelfCheck(ctx, self, binary, 64<<20, probeArgvSelfCheckArgs(), ErrProbeMemoryCeilingUnusable)
+	err := runTrampolineSelfCheck(ctx, self, binary, 64<<20, probeArgvSelfCheckArgs(), ErrProbeMemoryCeilingUnusable, nil)
 	if !errors.Is(err, ErrProbeMemoryCeilingUnusable) {
 		t.Errorf("runTrampolineSelfCheck() = %v, want it to unwrap to ErrProbeMemoryCeilingUnusable", err)
 	}
@@ -200,7 +200,7 @@ func TestVerifyMemoryCeilingRunsTheArgvSelfCheckArgsUnmodified(t *testing.T) {
 		self := resolveSelfForTest(t)
 		binary, argvPath := exitingBinary(t, "ffprobe", "", "", 0)
 
-		if err := verifyProbeMemoryCeiling(t.Context(), self, binary, 64<<20); err != nil {
+		if err := verifyProbeMemoryCeiling(t.Context(), self, binary, 64<<20, nil); err != nil {
 			t.Fatalf("verifyProbeMemoryCeiling() = %v, want nil: the fake exits 0 for any argv", err)
 		}
 		got := recordedSelfCheckArgv(t, argvPath)
@@ -215,7 +215,7 @@ func TestVerifyMemoryCeilingRunsTheArgvSelfCheckArgsUnmodified(t *testing.T) {
 		self := resolveSelfForTest(t)
 		binary, argvPath := exitingBinary(t, "ffmpeg", "", "", 0)
 
-		if err := verifyExtractMemoryCeiling(t.Context(), self, binary, 64<<20); err != nil {
+		if err := verifyExtractMemoryCeiling(t.Context(), self, binary, 64<<20, nil); err != nil {
 			t.Fatalf("verifyExtractMemoryCeiling() = %v, want nil: the fake exits 0 for any argv", err)
 		}
 		got := recordedSelfCheckArgv(t, argvPath)
@@ -245,7 +245,7 @@ func TestMemoryCeilingSelfCheckAcceptsRealBinaries(t *testing.T) {
 
 		self := resolveSelfForTest(t)
 		binary := requireRealBinary(t, "ffprobe")
-		if err := verifyProbeMemoryCeiling(t.Context(), self, binary, generous); err != nil {
+		if err := verifyProbeMemoryCeiling(t.Context(), self, binary, generous, nil); err != nil {
 			t.Errorf("verifyProbeMemoryCeiling() = %v, want nil against this machine's real ffprobe", err)
 		}
 	})
@@ -255,7 +255,7 @@ func TestMemoryCeilingSelfCheckAcceptsRealBinaries(t *testing.T) {
 
 		self := resolveSelfForTest(t)
 		binary := requireRealBinary(t, "ffmpeg")
-		if err := verifyExtractMemoryCeiling(t.Context(), self, binary, generous); err != nil {
+		if err := verifyExtractMemoryCeiling(t.Context(), self, binary, generous, nil); err != nil {
 			t.Errorf("verifyExtractMemoryCeiling() = %v, want nil against this machine's real ffmpeg", err)
 		}
 	})

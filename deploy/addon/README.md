@@ -40,7 +40,7 @@ builds ([ADR 0032](../../docs/decisions/0032-resolve-client-urls-against-the-pag
 | Path | |
 |---|---|
 | `config.yaml` | The add-on manifest. It declares the name, version, `aarch64` only, port 8080, `/media` and `/share` mounted read-only, the `/healthz` watchdog, and the options schema. |
-| `Dockerfile` | Builds the image. It starts from the HA Debian base, pinned by digest, adds Debian's unversioned `ffmpeg` and `jq`, refuses an `ffmpeg` that lacks `cc_dec` or `lavfi`, then copies in the server binary, `run.sh` and the jq program. Its build context is the flat add-on folder `make addon-context` assembles in `bin/addon/`, never the repository root. |
+| `Dockerfile` | Builds the image. It starts from the HA Debian base, pinned by digest, adds Debian's unversioned `ffmpeg` and `jq`, refuses an `ffmpeg` that lacks `cc_dec` or `lavfi`, creates the `mediachild` account (uid and gid 2001) the media children run as, then copies in the server binary, `run.sh` and the jq program. Its build context is the flat add-on folder `make addon-context` assembles in `bin/addon/`, never the repository root. |
 | `run.sh` | The container's command. It translates `/data/options.json` into a 0600 config file and execs the server with `MEDIAPLAYER_CONFIG` pointing at it. |
 | `options-to-config.jq` | The translation itself: add-on options in, the server's config document out. The output is JSON, which the YAML loader reads as it is. |
 | `push.sh` | A developer helper, not part of the image. It runs `make addon-context` and copies the assembled folder to a Home Assistant host's `/addons/mediaplayer` over scp (`make addon-push HOST=…`). |
@@ -63,8 +63,9 @@ config.yaml  ──schema──►  HA add-on UI  ──user input──►  /da
                                          /tmp/mediaserver.yaml (0600)  ──MEDIAPLAYER_CONFIG──►  mediaserver
 ```
 
-The add-on fixes two settings instead of offering them: the data directory is `/data`, the
-directory the Supervisor persists, and the listen address is `:8080`. An optional option left empty
+The add-on fixes three settings instead of offering them: the data directory is `/data`, the
+directory the Supervisor persists; the listen address is `:8080`; and the child identity,
+`runtime.childUid`/`childGid`, is `2001`, the `mediachild` account. An optional option left empty
 is omitted from the generated file, so the server's own default applies. A blank `log.level`, for
 example, would stop the server from starting. The options cover libraries, the admin token, allowed
 hosts and the log level. Mirroring everything `internal/config` accepts is
@@ -218,6 +219,23 @@ given, so a privileged bit would make it a primitive for anyone who can run it. 
 copies it with mode `0755`, `server/addon_test.go` refuses any special bit, and no wrapper may pass
 an unprivileged caller's arguments through
 ([#219](https://github.com/juthoff/Media-Player/issues/219)).
+
+**`ffprobe` and `ffmpeg` run as `mediachild`, the server as root.** They are the only processes that
+parse files nobody in this repository wrote, so they run as uid and gid `2001`, with no
+supplementary groups. A decoder exploit in a crafted file then cannot read `options.json` or
+`stream-signing.key`, which belong to root under `/data`
+([ADR 0033](../../docs/decisions/0033-run-media-children-as-an-unprivileged-uid.md),
+[#717](https://github.com/juthoff/Media-Player/issues/717)). The server stays root, so `/data`
+and its ownership checks are unchanged. The memlimit trampoline drops with the child, and the
+startup self-checks run as `mediachild` too, so an image where the switch cannot happen refuses to
+boot.
+
+The cost: **every library file must be readable by uid 2001**, which in practice means
+other-readable. The child re-opens the descriptor it is handed through `/dev/fd/3`, and Linux
+checks that open against the file's own mode. A Supervisor CIFS mount defaults to `file_mode=0755`
+and passes. A file that is not readable stops the scan of its root with an unusable-descriptor
+error rather than dropping titles; widen the mount's `file_mode` (or the NFS export's modes) to fix
+it.
 
 **The admin token never reaches argv or the environment.** `run.sh` writes it into the generated
 config file under `umask 077` and passes only the file's path. The server's ffprobe and ffmpeg

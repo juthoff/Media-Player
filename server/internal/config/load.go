@@ -110,6 +110,15 @@ const (
 	// not a valid slog.Level name the way 0 is a valid, meaningful memory
 	// limit.
 	EnvRuntimeMemoryLimitMiB = "MEDIAPLAYER_RUNTIME_MEMORY_LIMIT_MIB"
+	// EnvRuntimeChildUID overrides runtime.childUid. No flag counterpart, for
+	// EnvRuntimeMemoryLimitMiB's reason, and parsed on the same terms: a whole
+	// number, trimmed, with a blank value falling through to the file. A value
+	// that is not a number fails the boot. Whether the number is a usable uid is
+	// Config.Validate's decision, so the error is the same whichever source set it.
+	EnvRuntimeChildUID = "MEDIAPLAYER_RUNTIME_CHILD_UID"
+	// EnvRuntimeChildGID overrides runtime.childGid, on EnvRuntimeChildUID's
+	// terms.
+	EnvRuntimeChildGID = "MEDIAPLAYER_RUNTIME_CHILD_GID"
 )
 
 // ErrVersionRequested is returned by Load when --version was passed. It is a
@@ -200,6 +209,10 @@ type file struct {
 	Runtime *struct {
 		// MemoryLimitMiB overrides Runtime.MemoryLimitMiB.
 		MemoryLimitMiB *int `yaml:"memoryLimitMiB"`
+		// ChildUID overrides Runtime.ChildUID.
+		ChildUID *int `yaml:"childUid"`
+		// ChildGID overrides Runtime.ChildGID.
+		ChildGID *int `yaml:"childGid"`
 	} `yaml:"runtime"`
 	// Libraries is the libraries: block. Nil means the document said nothing
 	// and the roots are left alone; an empty list means it said "none", which
@@ -447,8 +460,16 @@ func applyFile(cfg *Config, path string) error {
 	if doc.Admin != nil && doc.Admin.Token != nil {
 		cfg.Admin.Token = Secret(*doc.Admin.Token)
 	}
-	if doc.Runtime != nil && doc.Runtime.MemoryLimitMiB != nil {
-		cfg.Runtime.MemoryLimitMiB = *doc.Runtime.MemoryLimitMiB
+	if doc.Runtime != nil {
+		if doc.Runtime.MemoryLimitMiB != nil {
+			cfg.Runtime.MemoryLimitMiB = *doc.Runtime.MemoryLimitMiB
+		}
+		if doc.Runtime.ChildUID != nil {
+			cfg.Runtime.ChildUID = *doc.Runtime.ChildUID
+		}
+		if doc.Runtime.ChildGID != nil {
+			cfg.Runtime.ChildGID = *doc.Runtime.ChildGID
+		}
 	}
 	if doc.Libraries != nil {
 		cfg.Libraries = make([]Library, 0, len(*doc.Libraries))
@@ -518,17 +539,22 @@ func splitListEnv(v string) []string {
 
 // applyEnv applies the environment variables that are present. An unset
 // variable is left alone rather than read as an empty string, so exporting
-// nothing is the same as saying nothing. The six parsed variables —
-// EnvRuntimeMemoryLimitMiB, the three connection caps and the two streaming
-// durations — go further, treating one that is exported but blank the same as
-// one that was never exported at all; see EnvRuntimeMemoryLimitMiB's doc
-// comment for why, which the other five follow. EnvHTTPAllowedHosts,
-// EnvHTTPTrustedProxies and EnvHTTPTrustedHops do the same for a list that
-// splits into no entries.
+// nothing is the same as saying nothing. The eight parsed variables —
+// EnvRuntimeMemoryLimitMiB, the three connection caps, the child uid and gid
+// and the two streaming durations — go further, treating one that is exported
+// but blank the same as one that was never exported at all; see
+// EnvRuntimeMemoryLimitMiB's doc comment for why, which the other seven
+// follow. EnvHTTPAllowedHosts, EnvHTTPTrustedProxies and EnvHTTPTrustedHops do
+// the same for a list that splits into no entries.
 func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
 	if v, ok := lookupEnv(EnvHTTPAddr); ok {
 		cfg.HTTP.Addr = v
 	}
+	// The child identity parses on the caps' terms: a whole number, blank falls
+	// through. Unlike a cap, its zero is meaningful (no identity): "0" in both
+	// variables lifts a pair the file set, as EnvRuntimeMemoryLimitMiB's "0"
+	// lifts the file's limit, and "0" in one alone leaves a half-set pair
+	// Validate refuses.
 	for _, c := range []struct {
 		name string
 		dst  *int
@@ -536,6 +562,8 @@ func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
 		{EnvHTTPMaxConnections, &cfg.HTTP.MaxConnections},
 		{EnvHTTPMaxConnectionsPerAddress, &cfg.HTTP.MaxConnectionsPerAddress},
 		{EnvHTTPMaxConnectionsPerAddressGroup, &cfg.HTTP.MaxConnectionsPerAddressGroup},
+		{EnvRuntimeChildUID, &cfg.Runtime.ChildUID},
+		{EnvRuntimeChildGID, &cfg.Runtime.ChildGID},
 	} {
 		v, ok := lookupEnv(c.name)
 		if !ok {

@@ -9,6 +9,9 @@
 // fake-ffprobe harness needs the identical exemption from outside this
 // package, where a _test.go file cannot reach it.
 //
+// The three RunAsForTest accessors below read back the child identity each
+// constructor carried (#717).
+//
 // The _test.go suffix here keeps these constructors, and ProbeArgsForTest
 // below, out of every non-test build, so only this package's own test binary
 // carries them.
@@ -56,6 +59,19 @@ func NewSubtitleConverterForTest(opts SubtitleConverterOptions) (*SubtitleConver
 	opts.SkipArgvSelfCheck = true
 	return NewSubtitleConverter(opts)
 }
+
+// RunAsForTest returns the child identity New carried over from
+// Options.RunAs, nil when none was configured, so childcmd_internal_test.go
+// can assert the constructor kept it without starting a child (#717).
+func (p *Prober) RunAsForTest() *Identity { return p.runAs }
+
+// RunAsForTest is Prober.RunAsForTest's counterpart for NewThumbnailer and
+// ThumbnailOptions.RunAs.
+func (t *Thumbnailer) RunAsForTest() *Identity { return t.runAs }
+
+// RunAsForTest is Prober.RunAsForTest's counterpart for NewSubtitleConverter
+// and SubtitleConverterOptions.RunAs.
+func (c *SubtitleConverter) RunAsForTest() *Identity { return c.runAs }
 
 // ProbeArgsForTest returns the argv probeArgs builds, unmodified.
 //

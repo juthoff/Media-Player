@@ -35,6 +35,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -329,7 +330,7 @@ func run(
 		return err
 	}
 
-	prober, err := newProber(ctx, logger)
+	prober, err := newProber(ctx, logger, childIdentity(cfg.Runtime))
 	if err != nil {
 		return err
 	}
@@ -624,9 +625,11 @@ func newLogger(cfg config.Log, w io.Writer) *slog.Logger {
 // this build cannot actually use for every probe alike — a rejected argv
 // (#208) or an unusable /dev/fd (#324) — and letting a scan run against it
 // would misread that machine fault as a wave of per-file refusals rather
-// than surface it at boot, where an operator can act on it.
-func newProber(ctx context.Context, logger *slog.Logger) (*media.Prober, error) {
-	prober, err := media.New(media.Options{Logger: logger, MemoryLimit: media.ProbeMemoryLimit})
+// than surface it at boot, where an operator can act on it. A configured
+// runAs this server cannot switch to, because it is not root, fails the same
+// way, through the self-checks media.New runs as that identity.
+func newProber(ctx context.Context, logger *slog.Logger, runAs *media.Identity) (*media.Prober, error) {
+	prober, err := media.New(media.Options{Logger: logger, MemoryLimit: media.ProbeMemoryLimit, RunAs: runAs})
 	switch {
 	case errors.Is(err, media.ErrProbeUnavailable):
 		// The error itself is not logged: it names the binary and repeats
@@ -683,7 +686,9 @@ func newThumbnailer(ctx context.Context, logger *slog.Logger, cfg config.Config,
 		return nil, nil
 	}
 
-	thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{Logger: logger, MemoryLimit: media.ExtractMemoryLimit})
+	thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{
+		Logger: logger, MemoryLimit: media.ExtractMemoryLimit, RunAs: childIdentity(cfg.Runtime),
+	})
 	switch {
 	case errors.Is(err, media.ErrExtractUnavailable):
 		// The error itself is not logged, for the reason newProber gives: it
@@ -725,6 +730,7 @@ func newSubtitleConverter(ctx context.Context, logger *slog.Logger, cfg config.C
 
 	converter, err := media.NewSubtitleConverter(media.SubtitleConverterOptions{
 		Binary: thumbnailer.Binary(), Logger: logger, MemoryLimit: media.ExtractMemoryLimit,
+		RunAs: childIdentity(cfg.Runtime),
 	})
 	if err != nil {
 		return nil, err
@@ -733,6 +739,34 @@ func newSubtitleConverter(ctx context.Context, logger *slog.Logger, cfg config.C
 	logger.InfoContext(ctx, "subtitle conversion is ready",
 		"ffmpeg", converter.Binary(), "cache", cfg.SubtitleDir())
 	return converter, nil
+}
+
+// childIdentity turns runtime.childUid and runtime.childGid into the identity
+// the three media constructors run their children as (#717), or nil when the
+// pair is unset and the children run as this server. config.Validate has
+// already held both to a uint32 and to being set together, so the conversion
+// cannot wrap and a half-set pair never reaches here.
+func childIdentity(rt config.Runtime) *media.Identity {
+	if rt.ChildUID == 0 && rt.ChildGID == 0 {
+		return nil
+	}
+	return &media.Identity{UID: uint32(rt.ChildUID), GID: uint32(rt.ChildGID)}
+}
+
+// warnAboutChildIdentity warns when the server runs as root on linux with no
+// child identity configured: every ffprobe and ffmpeg it starts then parses
+// files from the share as root, where a decoder exploit could read the admin
+// token and the signing key. euid and goos are os.Geteuid() and runtime.GOOS,
+// parameters so a test that is neither root nor on linux can drive the branch.
+// A server that is not root has nothing to drop, and off linux the add-on does
+// not run, so both stay quiet.
+func warnAboutChildIdentity(ctx context.Context, logger *slog.Logger, rt config.Runtime, euid int, goos string) {
+	if euid != 0 || goos != "linux" || childIdentity(rt) != nil {
+		return
+	}
+	logger.WarnContext(ctx,
+		"running as root with no runtime.childUid and runtime.childGid; ffprobe and ffmpeg will "+
+			"parse library files as root")
 }
 
 // versionString renders the build's version for --version.
@@ -927,6 +961,7 @@ func warnAboutConfiguration(ctx context.Context, logger *slog.Logger, cfg config
 		logger.WarnContext(ctx,
 			"no library roots are configured; there is nothing to index")
 	}
+	warnAboutChildIdentity(ctx, logger, cfg.Runtime, os.Geteuid(), runtime.GOOS)
 
 	// Unlike the settings above, a zero cap is not a typo this server can
 	// tell apart from a deliberate choice — internal/config.Defaults ships

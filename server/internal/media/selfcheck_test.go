@@ -256,7 +256,7 @@ func TestRunDescriptorSelfCheckHandsTheFileToTheChild(t *testing.T) {
 		binary, _ := stageSelfCheckBinary(t, "ffprobe",
 			"wc -c <&3\nprintf '%s' 'a diagnostic line' >&2\nexit 0\n")
 
-		stdout, stderr, timedOut, err := runDescriptorSelfCheck(t.Context(), binary, descriptorCheckContent, func(string) []string { return []string{"-v", "error"} })
+		stdout, stderr, timedOut, err := runDescriptorSelfCheck(t.Context(), binary, descriptorCheckContent, func(string) []string { return []string{"-v", "error"} }, nil)
 
 		if err != nil {
 			t.Fatalf("runDescriptorSelfCheck() err = %v, want nil: the fake exits 0", err)
@@ -283,7 +283,7 @@ func TestRunDescriptorSelfCheckHandsTheFileToTheChild(t *testing.T) {
 
 		binary, _ := exitingBinary(t, "ffprobe", contentRefusalJSON, "refused\n", 1)
 
-		stdout, stderr, timedOut, err := runDescriptorSelfCheck(t.Context(), binary, descriptorCheckContent, func(string) []string { return []string{"-v", "error"} })
+		stdout, stderr, timedOut, err := runDescriptorSelfCheck(t.Context(), binary, descriptorCheckContent, func(string) []string { return []string{"-v", "error"} }, nil)
 
 		if err == nil {
 			t.Fatal("runDescriptorSelfCheck() err = nil, want a failure: the fake exits 1")
@@ -320,7 +320,7 @@ func TestRunDescriptorSelfCheckHandsTheFileToTheChild(t *testing.T) {
 		defer cancel()
 		binary := unresponsiveBinary(t, "ffprobe")
 
-		_, _, timedOut, err := runDescriptorSelfCheck(ctx, binary, descriptorCheckContent, func(string) []string { return []string{"-v", "error"} })
+		_, _, timedOut, err := runDescriptorSelfCheck(ctx, binary, descriptorCheckContent, func(string) []string { return []string{"-v", "error"} }, nil)
 
 		if !timedOut {
 			t.Error("runDescriptorSelfCheck() timedOut = false, want true: the fake outlives its " +
@@ -414,7 +414,7 @@ func TestVerifyProbeDescriptorAcceptsAnythingButAFailedOpen(t *testing.T) {
 
 			binary, _ := exitingBinary(t, "ffprobe", tc.stdout, "", tc.exit)
 
-			if err := verifyProbeDescriptor(t.Context(), binary, discardLogger()); err != nil {
+			if err := verifyProbeDescriptor(t.Context(), binary, discardLogger(), nil); err != nil {
 				t.Errorf("verifyProbeDescriptor() = %v, want nil — only a failure to open %s "+
 					"itself may stop New from constructing; every other outcome is what a "+
 					"throwaway file holding no media is expected to produce",
@@ -437,7 +437,7 @@ func TestVerifyProbeDescriptorRejectsAFailedOpen(t *testing.T) {
 
 		binary, _ := exitingBinary(t, "ffprobe", failedOpenJSON, "", 1)
 
-		err := verifyProbeDescriptor(t.Context(), binary, discardLogger())
+		err := verifyProbeDescriptor(t.Context(), binary, discardLogger(), nil)
 
 		if !errors.Is(err, ErrProbeDescriptorUnusable) {
 			t.Fatalf("verifyProbeDescriptor() = %v, want it to unwrap to "+
@@ -460,7 +460,7 @@ func TestVerifyProbeDescriptorRejectsAFailedOpen(t *testing.T) {
 
 		binary, _ := exitingBinary(t, "ffprobe", eaccesOpenJSON, "", 1)
 
-		err := verifyProbeDescriptor(t.Context(), binary, discardLogger())
+		err := verifyProbeDescriptor(t.Context(), binary, discardLogger(), nil)
 
 		if !errors.Is(err, ErrProbeDescriptorUnusable) {
 			t.Fatalf("verifyProbeDescriptor() = %v, want it to unwrap to "+
@@ -484,7 +484,7 @@ func TestVerifyProbeDescriptorRejectsAFailedOpen(t *testing.T) {
 		defer cancel()
 		binary := unresponsiveBinary(t, "ffprobe")
 
-		err := verifyProbeDescriptor(ctx, binary, discardLogger())
+		err := verifyProbeDescriptor(ctx, binary, discardLogger(), nil)
 
 		if !errors.Is(err, ErrProbeDescriptorUnusable) {
 			t.Fatalf("verifyProbeDescriptor() = %v, want it to unwrap to "+
@@ -513,7 +513,7 @@ func TestVerifyProbeDescriptorRunsProbeArgsUnmodified(t *testing.T) {
 
 	binary, argvPath := exitingBinary(t, "ffprobe", contentRefusalJSON, "", 1)
 
-	if err := verifyProbeDescriptor(t.Context(), binary, discardLogger()); err != nil {
+	if err := verifyProbeDescriptor(t.Context(), binary, discardLogger(), nil); err != nil {
 		t.Fatalf("verifyProbeDescriptor() = %v, want nil for an ordinary content refusal", err)
 	}
 
@@ -602,7 +602,7 @@ func TestVerifyExtractDescriptorAcceptsAnythingButAFailedOpen(t *testing.T) {
 
 			binary, _ := exitingBinary(t, "ffmpeg", "", tc.stderr, tc.exit)
 
-			if err := verifyExtractDescriptor(t.Context(), binary, discardLogger()); err != nil {
+			if err := verifyExtractDescriptor(t.Context(), binary, discardLogger(), nil); err != nil {
 				t.Errorf("verifyExtractDescriptor() = %v, want nil — only a failure to open %s "+
 					"itself may stop NewThumbnailer from constructing", err, probeDescriptorPath)
 			}
@@ -622,7 +622,7 @@ func TestVerifyExtractDescriptorRejectsAFailedOpen(t *testing.T) {
 
 		binary, _ := exitingBinary(t, "ffmpeg", "", failedOpenStderr, 1)
 
-		err := verifyExtractDescriptor(t.Context(), binary, discardLogger())
+		err := verifyExtractDescriptor(t.Context(), binary, discardLogger(), nil)
 
 		if !errors.Is(err, ErrExtractDescriptorUnusable) {
 			t.Fatalf("verifyExtractDescriptor() = %v, want it to unwrap to "+
@@ -640,7 +640,7 @@ func TestVerifyExtractDescriptorRejectsAFailedOpen(t *testing.T) {
 
 		binary, _ := exitingBinary(t, "ffmpeg", "", "No such file or directory\n", 1)
 
-		if err := verifyExtractDescriptor(t.Context(), binary, discardLogger()); !errors.Is(err, ErrExtractDescriptorUnusable) {
+		if err := verifyExtractDescriptor(t.Context(), binary, discardLogger(), nil); !errors.Is(err, ErrExtractDescriptorUnusable) {
 			t.Errorf("verifyExtractDescriptor() = %v, want it to unwrap to "+
 				"ErrExtractDescriptorUnusable: the operand prefix is the build's choice, the "+
 				"sentence at the end is libavutil's", err)
@@ -656,7 +656,7 @@ func TestVerifyExtractDescriptorRejectsAFailedOpen(t *testing.T) {
 		defer cancel()
 		binary := unresponsiveBinary(t, "ffmpeg")
 
-		err := verifyExtractDescriptor(ctx, binary, discardLogger())
+		err := verifyExtractDescriptor(ctx, binary, discardLogger(), nil)
 
 		if !errors.Is(err, ErrExtractDescriptorUnusable) {
 			t.Fatalf("verifyExtractDescriptor() = %v, want it to unwrap to "+
@@ -682,7 +682,7 @@ func TestVerifyExtractDescriptorRunsThumbnailArgsUnmodified(t *testing.T) {
 	binary, argvPath := exitingBinary(t, "ffmpeg", "",
 		probeDescriptorPath+": Invalid data found when processing input\n", 1)
 
-	if err := verifyExtractDescriptor(t.Context(), binary, discardLogger()); err != nil {
+	if err := verifyExtractDescriptor(t.Context(), binary, discardLogger(), nil); err != nil {
 		t.Fatalf("verifyExtractDescriptor() = %v, want nil for an ordinary content refusal", err)
 	}
 
@@ -716,7 +716,7 @@ func TestDescriptorSelfCheckAcceptsRealBinaries(t *testing.T) {
 
 		binary := requireRealBinary(t, "ffprobe")
 
-		if err := verifyProbeDescriptor(t.Context(), binary, discardLogger()); err != nil {
+		if err := verifyProbeDescriptor(t.Context(), binary, discardLogger(), nil); err != nil {
 			t.Errorf("verifyProbeDescriptor(%s) = %v, want nil: this machine's ffprobe can open "+
 				"%s, and refusing four zero bytes behind it is not a reason to fail "+
 				"construction — a real ffprobe failing this check would make it the boot failure "+
@@ -731,7 +731,7 @@ func TestDescriptorSelfCheckAcceptsRealBinaries(t *testing.T) {
 
 		binary := requireRealBinary(t, "ffmpeg")
 
-		if err := verifyExtractDescriptor(t.Context(), binary, discardLogger()); err != nil {
+		if err := verifyExtractDescriptor(t.Context(), binary, discardLogger(), nil); err != nil {
 			t.Errorf("verifyExtractDescriptor(%s) = %v, want nil: this machine's ffmpeg can open "+
 				"%s, and refusing four zero bytes behind it is not a reason to fail "+
 				"construction", binary, err, probeDescriptorPath)

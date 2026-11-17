@@ -12,10 +12,60 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/memlimit"
 )
+
+// Identity is the uid and gid every ffprobe and ffmpeg this package starts runs
+// as, the memlimit trampoline in front of them included (#717). The server that
+// sets it stays root; only the children drop, so a decoder exploit in a crafted
+// file lands in a process that cannot read the admin token or the
+// stream-signing key under the data directory.
+//
+// What the children still need is the file. Each one reads it through
+// /dev/fd/N, and on linux opening that path re-checks the inode's own mode
+// against the child's identity, the descriptor this process already holds
+// notwithstanding. So a library file this identity cannot read fails as
+// unusable descriptor (ErrProbeDescriptorUnusable on the probe side), which
+// stops the scan of its root rather than recording every title as broken.
+type Identity struct {
+	// UID is the child's user id.
+	UID uint32
+	// GID is the child's group id. The child gets no supplementary groups.
+	GID uint32
+}
+
+// childCmd builds the *exec.Cmd for every child this package starts: an
+// exec.CommandContext of binary and args with an empty environment, and, when
+// runAs is set, a Credential that runs the child as that identity with no
+// supplementary groups.
+//
+// One builder so no exec site can forget either half. The environment is
+// emptied because the stream-signing key may arrive as
+// MEDIAPLAYER_STREAMING_SIGNING_KEY, and the one process here that parses bytes
+// nobody in this repository wrote must not inherit it; ffprobe and ffmpeg need
+// nothing from it, since binary is already an absolute path. Groups is an
+// explicit empty slice to say what is meant: on linux the fork calls
+// setgroups(len(Groups)) for any Credential without NoSetGroups, so even nil
+// would leave the child with none of the supplementary groups it would
+// otherwise inherit from this process; the empty slice states that rather
+// than relying on it. A nil runAs leaves SysProcAttr nil rather
+// than asking for 0/0, because setting any Credential calls setgroups, which
+// a non-root server may not.
+func childCmd(ctx context.Context, binary string, args []string, runAs *Identity) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Env = []string{}
+	if runAs != nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{
+			Uid:    runAs.UID,
+			Gid:    runAs.GID,
+			Groups: []uint32{},
+		}}
+	}
+	return cmd
+}
 
 const (
 	// defaultBinary is what New looks for on PATH when Options.Binary is empty.
@@ -175,6 +225,12 @@ type Options struct {
 	// synthetic invocation as a call against no real file, corrupting every
 	// assertion built on that log.
 	SkipArgvSelfCheck bool
+	// RunAs is the identity every ffprobe child runs as, the self-checks New
+	// runs included, so a configured identity that cannot run ffprobe or read
+	// what it is handed fails construction rather than the first scan. Nil runs
+	// the children as this process. A non-nil value needs a server privileged to
+	// switch to it; see Identity.
+	RunAs *Identity
 }
 
 // Prober inspects media files by running ffprobe.
@@ -206,6 +262,8 @@ type Prober struct {
 	// disables the trampoline; see that field's comment for why this is not
 	// treated as "select a default".
 	memoryLimit uint64
+	// runAs is a copy of Options.RunAs, nil for none.
+	runAs *Identity
 }
 
 // New resolves the ffprobe binary and returns a Prober that uses it.
@@ -282,11 +340,12 @@ func New(opts Options) (*Prober, error) {
 		// missing ffmpeg package from one installed without an execute bit.
 		return nil, fmt.Errorf("locating %q: %w: %w", name, ErrProbeUnavailable, err)
 	}
+	runAs := copyIdentity(opts.RunAs)
 	if !opts.SkipArgvSelfCheck {
-		if err := verifyProbeArgv(context.Background(), binary); err != nil {
+		if err := verifyProbeArgv(context.Background(), binary, runAs); err != nil {
 			return nil, err
 		}
-		if err := verifyProbeDescriptor(context.Background(), binary, opts.Logger); err != nil {
+		if err := verifyProbeDescriptor(context.Background(), binary, opts.Logger, runAs); err != nil {
 			return nil, err
 		}
 	}
@@ -302,7 +361,7 @@ func New(opts Options) (*Prober, error) {
 	// memoryLimit, not opts.MemoryLimit: a degraded resolution zeroes both
 	// returns above, and gating on what was asked for would exec an empty self.
 	if !opts.SkipArgvSelfCheck && memoryLimit > 0 {
-		if err := verifyProbeMemoryCeiling(context.Background(), self, binary, memoryLimit); err != nil {
+		if err := verifyProbeMemoryCeiling(context.Background(), self, binary, memoryLimit, runAs); err != nil {
 			return nil, err
 		}
 	}
@@ -318,7 +377,19 @@ func New(opts Options) (*Prober, error) {
 		logger:      opts.Logger,
 		self:        self,
 		memoryLimit: memoryLimit,
+		runAs:       runAs,
 	}, nil
+}
+
+// copyIdentity returns a copy of id, or nil for nil, so a caller that changes
+// the Identity it configured after construction cannot change which uid a
+// running scan's children get.
+func copyIdentity(id *Identity) *Identity {
+	if id == nil {
+		return nil
+	}
+	c := *id
+	return &c
 }
 
 // Binary returns the resolved ffprobe path, so that a startup log line can

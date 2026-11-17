@@ -26,7 +26,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -88,8 +87,11 @@ const (
 // what keeps this check needing no protocol or format whitelist at all —
 // selfCheckSource's own comment is why a synthetic lavfi source does not
 // have to satisfy either.
-func verifyProbeArgv(ctx context.Context, binary string) error {
-	return runSelfCheck(ctx, binary, probeArgvSelfCheckArgs(), ErrProbeArgvRejected)
+//
+// runAs, like every self-check's, is the identity real probes will run as, so
+// a configured identity this server cannot switch to fails here, at boot.
+func verifyProbeArgv(ctx context.Context, binary string, runAs *Identity) error {
+	return runSelfCheck(ctx, binary, probeArgvSelfCheckArgs(), ErrProbeArgvRejected, runAs)
 }
 
 // probeArgvSelfCheckArgs builds the argv verifyProbeArgv runs directly and
@@ -126,8 +128,8 @@ func probeArgvSelfCheckArgs() []string {
 // a deployment without an MJPEG encoder has nothing this package can do
 // for it regardless of which flag triggers the failure, so there is no
 // reason to hide that from this check.
-func verifyExtractArgv(ctx context.Context, binary string) error {
-	return runSelfCheck(ctx, binary, extractArgvSelfCheckArgs(), ErrExtractArgvRejected)
+func verifyExtractArgv(ctx context.Context, binary string, runAs *Identity) error {
+	return runSelfCheck(ctx, binary, extractArgvSelfCheckArgs(), ErrExtractArgvRejected, runAs)
 }
 
 // extractArgvSelfCheckArgs is probeArgvSelfCheckArgs' counterpart for
@@ -182,18 +184,15 @@ func extractArgvSelfCheckArgs() []string {
 // operator guessing which. verifyProbeMemoryCeiling and
 // verifyExtractMemoryCeiling are where the second question is asked, as
 // their own checks, precisely so the two stay distinguishable (issue #329).
-func runSelfCheck(ctx context.Context, binary string, args []string, rejectedErr error) error {
+func runSelfCheck(ctx context.Context, binary string, args []string, rejectedErr error, runAs *Identity) error {
 	ctx, cancel := context.WithTimeout(ctx, selfCheckTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, binary, args...)
+	// childCmd, as every real exec in this package: an empty environment and
+	// the identity real runs get, so the check proves what they will need.
+	cmd := childCmd(ctx, binary, args, runAs)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	// Empty rather than inherited, on the same rule Prober.run and
-	// Thumbnailer.run apply to every real exec in this package: nothing this
-	// check runs needs anything from the environment, and it is still a
-	// process running with this one's own privileges.
-	cmd.Env = []string{}
 
 	if err := cmd.Run(); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -235,11 +234,11 @@ const convertCheckContent = "1\n00:00:00,000 --> 00:00:01,000\nself-check\n"
 // checks for itself (ErrNoWebVTT). That is what lets a stand-in binary that
 // answers any argv with exit 0 construct a converter, as it constructs a
 // Thumbnailer.
-func verifyConvertArgv(ctx context.Context, binary string) error {
+func verifyConvertArgv(ctx context.Context, binary string, runAs *Identity) error {
 	buildArgs := func(operand string) []string { return webvttArgs(sidecarDemuxers["subrip"], sidecarMapSpec, operand) }
 	// The run is the sidecar conversion itself, so a build that cannot convert
 	// is refused on the exit status alone — see the function comment.
-	_, stderr, timedOut, runErr := runDescriptorSelfCheck(ctx, binary, []byte(convertCheckContent), buildArgs)
+	_, stderr, timedOut, runErr := runDescriptorSelfCheck(ctx, binary, []byte(convertCheckContent), buildArgs, runAs)
 	switch {
 	case runErr == nil:
 		return nil
@@ -264,8 +263,8 @@ func verifyConvertArgv(ctx context.Context, binary string) error {
 // runs, because what it proves is that this ffmpeg starts under the ceiling
 // at all, not which argv it is given. An error wraps
 // ErrConvertMemoryCeilingUnusable.
-func verifyConvertMemoryCeiling(ctx context.Context, self, binary string, memoryLimit uint64) error {
-	return runTrampolineSelfCheck(ctx, self, binary, memoryLimit, extractArgvSelfCheckArgs(), ErrConvertMemoryCeilingUnusable)
+func verifyConvertMemoryCeiling(ctx context.Context, self, binary string, memoryLimit uint64, runAs *Identity) error {
+	return runTrampolineSelfCheck(ctx, self, binary, memoryLimit, extractArgvSelfCheckArgs(), ErrConvertMemoryCeilingUnusable, runAs)
 }
 
 // verifyProbeMemoryCeiling proves that the resolved ffprobe can still start
@@ -283,15 +282,15 @@ func verifyConvertMemoryCeiling(ctx context.Context, self, binary string, memory
 // Only called when memoryLimit is nonzero — a zero MemoryLimit runs no
 // trampoline for any real probe either, so there is nothing this check would
 // prove.
-func verifyProbeMemoryCeiling(ctx context.Context, self, binary string, memoryLimit uint64) error {
-	return runTrampolineSelfCheck(ctx, self, binary, memoryLimit, probeArgvSelfCheckArgs(), ErrProbeMemoryCeilingUnusable)
+func verifyProbeMemoryCeiling(ctx context.Context, self, binary string, memoryLimit uint64, runAs *Identity) error {
+	return runTrampolineSelfCheck(ctx, self, binary, memoryLimit, probeArgvSelfCheckArgs(), ErrProbeMemoryCeilingUnusable, runAs)
 }
 
 // verifyExtractMemoryCeiling is verifyProbeMemoryCeiling's counterpart for
 // the ffmpeg NewThumbnailer resolves, run when ThumbnailOptions.MemoryLimit
 // is nonzero. An error wraps ErrExtractMemoryCeilingUnusable.
-func verifyExtractMemoryCeiling(ctx context.Context, self, binary string, memoryLimit uint64) error {
-	return runTrampolineSelfCheck(ctx, self, binary, memoryLimit, extractArgvSelfCheckArgs(), ErrExtractMemoryCeilingUnusable)
+func verifyExtractMemoryCeiling(ctx context.Context, self, binary string, memoryLimit uint64, runAs *Identity) error {
+	return runTrampolineSelfCheck(ctx, self, binary, memoryLimit, extractArgvSelfCheckArgs(), ErrExtractMemoryCeilingUnusable, runAs)
 }
 
 // runTrampolineSelfCheck is runSelfCheck's counterpart for a check that must
@@ -311,18 +310,16 @@ func verifyExtractMemoryCeiling(ctx context.Context, self, binary string, memory
 // memoryLimit's combination that a caller cannot run against either, and
 // rejectedErr's own doc comment is what tells an operator which of the two
 // this is.
-func runTrampolineSelfCheck(ctx context.Context, self, binary string, memoryLimit uint64, args []string, rejectedErr error) error {
+func runTrampolineSelfCheck(ctx context.Context, self, binary string, memoryLimit uint64, args []string, rejectedErr error, runAs *Identity) error {
 	ctx, cancel := context.WithTimeout(ctx, selfCheckTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, self, memlimit.Args(memoryLimit, binary, args)...)
+	// childCmd, as runSelfCheck: memlimit.Dispatch also hands the real target
+	// an empty environment unconditionally, and the identity applies to the
+	// trampoline, whose execve the real target inherits it through.
+	cmd := childCmd(ctx, self, memlimit.Args(memoryLimit, binary, args), runAs)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	// Empty rather than inherited, on the same rule runSelfCheck and every
-	// real exec in this package apply — memlimit.Dispatch also hands the
-	// real target an empty environment unconditionally, so this changes
-	// nothing about what the trampoline itself does.
-	cmd.Env = []string{}
 
 	if err := cmd.Run(); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -335,6 +332,42 @@ func runTrampolineSelfCheck(ctx context.Context, self, binary string, memoryLimi
 		return fmt.Errorf("%w (%s): %v", rejectedErr, binary, err)
 	}
 	return nil
+}
+
+// stageDescriptorCheckFile creates the throwaway file a descriptor self-check
+// hands its child, writes content into it and rewinds it, returning it open
+// and on disk for the caller to close and remove. Every failure wraps
+// errDescriptorCheckNotStaged and leaves nothing behind.
+//
+// With a child identity the file is made 0644 rather than os.CreateTemp's
+// 0600. The child re-opens /dev/fd/3, and on linux that open is checked against
+// the inode's mode for the child's own uid, so a file only this process can
+// read would fail the check for a reason no real library file has to share. An
+// other-readable file is exactly what a real probe under that identity needs,
+// so the check proves that and nothing stricter. The content is a fixed
+// synthetic test input, so nothing is disclosed by the wider mode.
+func stageDescriptorCheckFile(content []byte, runAs *Identity) (*os.File, error) {
+	f, err := os.CreateTemp("", "mediaplayer-descriptor-check-*")
+	if err != nil {
+		return nil, fmt.Errorf("creating a throwaway descriptor for the self-check: %w: %w", errDescriptorCheckNotStaged, err)
+	}
+	fail := func(step string, err error) (*os.File, error) {
+		f.Close()
+		os.Remove(f.Name())
+		return nil, fmt.Errorf("%s the throwaway descriptor: %w: %w", step, errDescriptorCheckNotStaged, err)
+	}
+	if runAs != nil {
+		if err := f.Chmod(0o644); err != nil {
+			return fail("opening up", err)
+		}
+	}
+	if _, err := f.Write(content); err != nil {
+		return fail("writing the content of", err)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return fail("rewinding", err)
+	}
+	return f, nil
 }
 
 // verifyProbeDescriptor proves that binary can open a file handed to it at
@@ -372,8 +405,8 @@ func runTrampolineSelfCheck(ctx context.Context, self, binary string, memoryLimi
 // container, not the binary" rule resolveTrampolineSelf applies, but it is
 // logged first: unlike an ordinary content refusal, this leaves #324's
 // protection silently withdrawn, and logger is what lets an operator notice.
-func verifyProbeDescriptor(ctx context.Context, binary string, logger *slog.Logger) error {
-	stdout, _, timedOut, runErr := runDescriptorSelfCheck(ctx, binary, descriptorCheckContent, probeArgs)
+func verifyProbeDescriptor(ctx context.Context, binary string, logger *slog.Logger, runAs *Identity) error {
+	stdout, _, timedOut, runErr := runDescriptorSelfCheck(ctx, binary, descriptorCheckContent, probeArgs, runAs)
 	if runErr == nil {
 		return nil
 	}
@@ -402,7 +435,10 @@ func verifyProbeDescriptor(ctx context.Context, binary string, logger *slog.Logg
 	// exactly what a throwaway file with no real media is expected to
 	// produce, and proves the descriptor opened regardless. Construction
 	// proceeds; a genuine, non-descriptor probe failure surfaces normally
-	// once real files are probed.
+	// once real files are probed. One exception, a child that never
+	// started (setgroups denied under a runAs this server cannot apply), also
+	// lands here, but verifyProbeArgv runs first as the same identity and
+	// fails construction for it.
 	return nil
 }
 
@@ -438,9 +474,9 @@ func verifyProbeDescriptor(ctx context.Context, binary string, logger *slog.Logg
 // thumbnailArgs' own -format_whitelist, or a check that could not be staged
 // at all — returns nil and lets NewThumbnailer proceed; a staging failure is
 // logged first, on the same rule verifyProbeDescriptor documents.
-func verifyExtractDescriptor(ctx context.Context, binary string, logger *slog.Logger) error {
+func verifyExtractDescriptor(ctx context.Context, binary string, logger *slog.Logger, runAs *Identity) error {
 	buildArgs := func(operand string) []string { return thumbnailArgs(0, 0, operand) }
-	_, stderr, timedOut, runErr := runDescriptorSelfCheck(ctx, binary, descriptorCheckContent, buildArgs)
+	_, stderr, timedOut, runErr := runDescriptorSelfCheck(ctx, binary, descriptorCheckContent, buildArgs, runAs)
 	if runErr == nil {
 		return nil
 	}
@@ -476,7 +512,8 @@ func verifyExtractDescriptor(ctx context.Context, binary string, logger *slog.Lo
 	// Any other failure shape is exactly what a throwaway file with no real
 	// media is expected to produce (an unrecognised format, refused by
 	// thumbnailArgs' own -format_whitelist), and proves the descriptor
-	// opened regardless.
+	// opened regardless, except for a child that never started, which
+	// verifyExtractArgv, run first as the same identity, has already refused.
 	return nil
 }
 
@@ -517,25 +554,19 @@ func verifyExtractDescriptor(ctx context.Context, binary string, logger *slog.Lo
 // exec'd — and a caller tells the two apart with errors.Is against
 // errDescriptorCheckNotStaged, since only the latter means the deployment
 // itself was never asked anything.
-func runDescriptorSelfCheck(ctx context.Context, binary string, content []byte, buildArgs func(operand string) []string) (stdout, stderr []byte, timedOut bool, err error) {
+func runDescriptorSelfCheck(ctx context.Context, binary string, content []byte, buildArgs func(operand string) []string, runAs *Identity) (stdout, stderr []byte, timedOut bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, selfCheckTimeout)
 	defer cancel()
 
-	f, err := os.CreateTemp("", "mediaplayer-descriptor-check-*")
+	f, err := stageDescriptorCheckFile(content, runAs)
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("creating a throwaway descriptor for the self-check: %w: %w", errDescriptorCheckNotStaged, err)
+		return nil, nil, false, err
 	}
 	defer os.Remove(f.Name())
 	// Held open across cmd.Run below: ExtraFiles hands the child this
 	// descriptor at fork, so closing it any earlier leaves nothing at
 	// /dev/fd/3 for binary to open.
 	defer f.Close()
-	if _, err := f.Write(content); err != nil {
-		return nil, nil, false, fmt.Errorf("writing the throwaway descriptor's content: %w: %w", errDescriptorCheckNotStaged, err)
-	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return nil, nil, false, fmt.Errorf("rewinding the throwaway descriptor: %w: %w", errDescriptorCheckNotStaged, err)
-	}
 
 	// Attached, and the argv built around the operand this returns, before
 	// cmd exists — buildArgs needs that operand as its own argument, so the
@@ -544,15 +575,12 @@ func runDescriptorSelfCheck(ctx context.Context, binary string, content []byte, 
 	var extraFiles []*os.File
 	operand := attachDescriptor(&extraFiles, f)
 
-	cmd := exec.CommandContext(ctx, binary, buildArgs(operand)...)
+	cmd := childCmd(ctx, binary, buildArgs(operand), runAs)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 	cmd.WaitDelay = waitDelay
 	cmd.ExtraFiles = extraFiles
-	// Empty rather than inherited, on the same rule the other self-checks and
-	// every real exec in this package apply.
-	cmd.Env = []string{}
 
 	if runErr := cmd.Run(); runErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {

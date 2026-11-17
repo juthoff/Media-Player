@@ -572,6 +572,58 @@ type Runtime struct {
 	// runtime GC-thrashing) stays unwarned-against until #217 supplies a
 	// real-hardware floor to reason from.
 	MemoryLimitMiB int
+	// ChildUID and ChildGID are the identity every ffprobe and ffmpeg child,
+	// and the memlimit trampoline that starts them, runs as (#717). Zero for
+	// both, the default, means the children run as this server does. The add-on
+	// sets both to its own unprivileged system account, so a decoder exploit in
+	// a crafted file on the share cannot read the admin token or the
+	// stream-signing key under /data, both of which belong to root.
+	//
+	// They are numbers rather than an account name because the static, cgo-free
+	// binary has no name service to ask, and the add-on creates the account
+	// with a fixed id anyway. They come as a pair: Validate refuses one without
+	// the other, because a child with root's gid and another uid still reads
+	// whatever root's group can.
+	//
+	// Setting them takes privilege. A server that is not root cannot switch to
+	// them, not even to its own uid and gid, because the switch also empties the
+	// supplementary groups and setgroups needs CAP_SETGID; so the media
+	// constructors' startup self-checks fail and the server refuses to boot
+	// rather than probing nothing.
+	ChildUID int
+	// ChildGID is the group half of ChildUID's pair; see that field.
+	ChildGID int
+}
+
+// validateChildIdentity reports what is wrong with ChildUID and ChildGID. Each
+// must fit a uint32, the width of a Linux uid_t and gid_t, short of its
+// maximum: 4294967295 is (uid_t)-1, which setuid and setgid read as "leave
+// unchanged" and refuse with EINVAL, so it is reported here by name rather than
+// as a self-check failure at boot. Once both are in range, they must be set
+// together or not at all. The pair check waits for the range checks so one bad
+// value is reported once, under its own key.
+func (r Runtime) validateChildIdentity() []error {
+	var problems []error
+	for _, id := range []struct {
+		key   string
+		value int
+	}{
+		{"runtime.childUid", r.ChildUID},
+		{"runtime.childGid", r.ChildGID},
+	} {
+		switch {
+		case id.value < 0:
+			problems = append(problems, fmt.Errorf("%s: must not be negative", id.key))
+		case uint64(id.value) >= math.MaxUint32:
+			problems = append(problems, fmt.Errorf("%s: %d exceeds %d, the largest id Linux accepts",
+				id.key, id.value, uint64(math.MaxUint32-1)))
+		}
+	}
+	if len(problems) == 0 && (r.ChildUID == 0) != (r.ChildGID == 0) {
+		problems = append(problems, errors.New("runtime.childUid and runtime.childGid: set both "+
+			"or neither; a child with only one of them dropped keeps the other at root's"))
+	}
+	return problems
 }
 
 // Library is one configured root of the collection.
@@ -780,6 +832,7 @@ func (c Config) Validate() error {
 			"runtime.memoryLimitMiB: %d exceeds the largest value that converts to bytes without "+
 				"overflowing, %d", c.Runtime.MemoryLimitMiB, maxMemoryLimitMiB))
 	}
+	problems = append(problems, c.Runtime.validateChildIdentity()...)
 
 	problems = append(problems, c.validateAllowedHosts()...)
 	problems = append(problems, validateTrustedList("http.trustedProxies", c.HTTP.TrustedProxies)...)

@@ -82,6 +82,9 @@ type SubtitleConverterOptions struct {
 	// checks, for the fake-binary harnesses and nothing else — see
 	// ThumbnailOptions.SkipArgvSelfCheck.
 	SkipArgvSelfCheck bool
+	// RunAs is the identity every ffmpeg child runs as, on Options.RunAs'
+	// terms: the self-checks included, nil for none.
+	RunAs *Identity
 }
 
 // SubtitleConverter turns one subtitle track — a stream inside a media file,
@@ -106,6 +109,8 @@ type SubtitleConverter struct {
 	self string
 	// memoryLimit is SubtitleConverterOptions.MemoryLimit, carried through.
 	memoryLimit uint64
+	// runAs is a copy of SubtitleConverterOptions.RunAs, nil for none.
+	runAs *Identity
 }
 
 // NewSubtitleConverter resolves the ffmpeg binary and returns a converter that
@@ -135,8 +140,9 @@ func NewSubtitleConverter(opts SubtitleConverterOptions) (*SubtitleConverter, er
 	if err != nil {
 		return nil, fmt.Errorf("locating %q: %w: %w", name, ErrExtractUnavailable, err)
 	}
+	runAs := copyIdentity(opts.RunAs)
 	if !opts.SkipArgvSelfCheck {
-		if err := verifyConvertArgv(context.Background(), binary); err != nil {
+		if err := verifyConvertArgv(context.Background(), binary, runAs); err != nil {
 			return nil, err
 		}
 	}
@@ -145,7 +151,7 @@ func NewSubtitleConverter(opts SubtitleConverterOptions) (*SubtitleConverter, er
 	// converter needs self and memoryLimit whether or not any check ran.
 	self, memoryLimit := resolveTrampolineSelf(opts.MemoryLimit, opts.Logger, subsystemConversions)
 	if !opts.SkipArgvSelfCheck && memoryLimit > 0 {
-		if err := verifyConvertMemoryCeiling(context.Background(), self, binary, memoryLimit); err != nil {
+		if err := verifyConvertMemoryCeiling(context.Background(), self, binary, memoryLimit, runAs); err != nil {
 			return nil, err
 		}
 	}
@@ -160,6 +166,7 @@ func NewSubtitleConverter(opts SubtitleConverterOptions) (*SubtitleConverter, er
 		logger:      opts.Logger,
 		self:        self,
 		memoryLimit: memoryLimit,
+		runAs:       runAs,
 	}, nil
 }
 
@@ -246,7 +253,7 @@ func (c *SubtitleConverter) convert(ctx context.Context, rootPath, name string,
 		return nil, ErrSidecarTooLarge
 	}
 
-	stdout, stderr, runErr := runFFmpeg(ctx, c.binary, c.self, c.memoryLimit, file, MaxWebVTTBytes, buildArgs)
+	stdout, stderr, runErr := runFFmpeg(ctx, c.binary, c.self, c.memoryLimit, c.runAs, file, MaxWebVTTBytes, buildArgs)
 
 	// The terminus for ffmpeg's diagnostics, as in Extract: first line only,
 	// and no further than this log.

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"math"
 	"os"
-	"os/exec"
 	"strconv"
 
 	"github.com/juthoff/Media-Player/server/internal/memlimit"
@@ -414,7 +413,9 @@ func (p *Prober) run(ctx context.Context, file *os.File) (stdout, stderr *capped
 	if p.memoryLimit > 0 {
 		binary, args = p.self, memlimit.Args(p.memoryLimit, p.binary, args)
 	}
-	cmd := exec.CommandContext(ctx, binary, args...)
+	// childCmd empties the environment and applies the configured identity:
+	// see its comment for why each.
+	cmd := childCmd(ctx, binary, args, p.runAs)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	cmd.WaitDelay = waitDelay
@@ -423,13 +424,6 @@ func (p *Prober) run(ctx context.Context, file *os.File) (stdout, stderr *capped
 	// variable would leave cmd holding a shorter slice than the operand
 	// baked into args names.
 	cmd.ExtraFiles = extraFiles
-	// An empty environment, not an inherited one. The stream-signing key arrives
-	// as MEDIAPLAYER_STREAMING_SIGNING_KEY precisely because a command line is
-	// world-readable, and handing it to the one process in this system that
-	// parses bytes nobody here wrote would undo that. ffprobe needs nothing from
-	// the environment: the binary was already resolved to an absolute path, so
-	// not even PATH is required.
-	cmd.Env = []string{}
 
 	err = cmd.Run()
 	// A cancelled or expired context surfaces as a signal in err, which says

@@ -170,7 +170,7 @@ func TestNewProber(t *testing.T) {
 		stubBinaries(t, nil)
 		logger, logged := signingKeyLogger()
 
-		prober, err := newProber(t.Context(), logger)
+		prober, err := newProber(t.Context(), logger, nil)
 
 		if err != nil {
 			t.Fatalf("newProber() = %v, want nil: refusing to boot over a missing ffmpeg package "+
@@ -197,7 +197,7 @@ func TestNewProber(t *testing.T) {
 		dir := stubBinaries(t, map[string]string{"ffprobe": "exit 0"})
 		logger, logged := signingKeyLogger()
 
-		prober, err := newProber(t.Context(), logger)
+		prober, err := newProber(t.Context(), logger, nil)
 
 		if err != nil {
 			t.Fatalf("newProber() = %v, want a prober", err)
@@ -229,7 +229,7 @@ func TestNewProber(t *testing.T) {
 		stubBinaries(t, map[string]string{"ffprobe": "exit 1"})
 		logger, logged := signingKeyLogger()
 
-		prober, err := newProber(t.Context(), logger)
+		prober, err := newProber(t.Context(), logger, nil)
 
 		if !errors.Is(err, media.ErrProbeArgvRejected) {
 			t.Fatalf("newProber() = %v, want an error unwrapping to media.ErrProbeArgvRejected", err)

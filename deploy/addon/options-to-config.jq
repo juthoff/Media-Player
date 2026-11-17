@@ -6,8 +6,11 @@
 # is a startup error, and an absent one falls back to the server's default.
 #
 # Fixed by the add-on rather than offered as options: the data directory is /data, the directory the
-# Supervisor persists and backs up, and the listen address is :8080, the port config.yaml maps.
+# Supervisor persists and backs up; the listen address is :8080, the port config.yaml maps; and
+# the ffprobe/ffmpeg children run as mediachild, uid and gid 2001, the account the Dockerfile
+# creates, so a decoder exploit cannot read /data (#717).
 {
+  runtime: {childUid: 2001, childGid: 2001},
   http: (
     {addr: ":8080"}
     + (if ((.allowed_hosts // []) | length) > 0 then {allowedHosts: .allowed_hosts} else {} end)

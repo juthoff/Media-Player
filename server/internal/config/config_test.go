@@ -68,7 +68,12 @@
 // "http.trustedProxies[i]: " naming its index, plus several bad entries joined
 // with an unrelated problem. It carries the trusted-hop rows too (#765): the
 // accepted shapes, and two bad entries counted and named
-// "http.trustedHops[i]: " with no http.trustedProxies in the message.
+// "http.trustedHops[i]: " with no http.trustedProxies in the message. And it
+// carries the child-identity rows (#717): a uid and gid set together, at 2001
+// and at the uint32 maximum, are accepted; one without the other is one
+// problem naming both runtime.childUid and runtime.childGid; a negative or
+// past-uint32 value on either side is one problem naming that side alone.
+// Scenario 1 also checks Runtime.ChildUID and Runtime.ChildGID default to 0.
 //
 // Out of scope:
 //   - normalize, which is unexported and observable only through Load; its one
@@ -127,6 +132,17 @@ func problemCount(t *testing.T, err error) int {
 	}
 	return len(joined.Unwrap())
 }
+
+// maxUint32 is the largest value syscall.Credential can carry, held in a
+// variable rather than written as a constant conversion so that int(maxUint32)
+// compiles on a build where int is 32 bits (where it wraps, and the rows using
+// it are meaningless, but the add-on only ships 64-bit binaries). It is
+// (uid_t)-1, which the kernel refuses as an id, so Validate refuses it too.
+var maxUint32 uint64 = math.MaxUint32
+
+// pastMaxUint32 is one past maxUint32: a child uid or gid Validate must refuse
+// because it does not fit a uint32 at all.
+var pastMaxUint32 = maxUint32 + 1
 
 // manyRoots builds n distinct, individually valid library roots. It is what the
 // maxLibraries boundary case is built from: every root is well formed, so the
@@ -248,6 +264,15 @@ func TestConfig(t *testing.T) {
 		if got := cfg.Runtime.MemoryLimitMiB; got != 0 {
 			t.Errorf("Runtime.MemoryLimitMiB = %d, want 0 — the runtime must be unbounded "+
 				"unless an operator asks for a ceiling", got)
+		}
+		// Zero means no drop (#717): a fresh checkout runs its ffprobe and
+		// ffmpeg children as whoever it runs as, since no development machine
+		// has the add-on's dedicated child user.
+		if got := cfg.Runtime.ChildUID; got != 0 {
+			t.Errorf("Runtime.ChildUID = %d, want 0 — no child identity unless one is configured", got)
+		}
+		if got := cfg.Runtime.ChildGID; got != 0 {
+			t.Errorf("Runtime.ChildGID = %d, want 0 — no child identity unless one is configured", got)
 		}
 
 		// The whole point of the defaults: `make run` passes no arguments, so a
@@ -908,6 +933,103 @@ func TestConfig(t *testing.T) {
 				// above, neither of which exercises it.
 				name:         "the smallest enabled memory limit is accepted",
 				mutate:       func(c *config.Config) { c.Runtime.MemoryLimitMiB = 1 },
+				wantProblems: 0,
+			},
+			{
+				// Issue #717: the add-on's own pair, both set, is the ordinary
+				// enabled case.
+				name: "a child uid and gid set together are accepted",
+				mutate: func(c *config.Config) {
+					c.Runtime.ChildUID = 2001
+					c.Runtime.ChildGID = 2001
+				},
+				wantProblems: 0,
+			},
+			{
+				// A uid with no gid would leave the children in root's group,
+				// which is half a drop that looks like a whole one.
+				name:         "a child uid without a child gid",
+				mutate:       func(c *config.Config) { c.Runtime.ChildUID = 2001 },
+				wantProblems: 1,
+				want:         []string{"runtime.childUid", "runtime.childGid"},
+			},
+			{
+				name:         "a child gid without a child uid",
+				mutate:       func(c *config.Config) { c.Runtime.ChildGID = 2001 },
+				wantProblems: 1,
+				want:         []string{"runtime.childUid", "runtime.childGid"},
+			},
+			{
+				// The other half is set, so the only thing wrong is the sign.
+				name: "a negative child uid",
+				mutate: func(c *config.Config) {
+					c.Runtime.ChildUID = -1
+					c.Runtime.ChildGID = 2001
+				},
+				wantProblems: 1,
+				want:         []string{"runtime.childUid"},
+				unwanted:     []string{"runtime.childGid"},
+			},
+			{
+				name: "a negative child gid",
+				mutate: func(c *config.Config) {
+					c.Runtime.ChildUID = 2001
+					c.Runtime.ChildGID = -1
+				},
+				wantProblems: 1,
+				want:         []string{"runtime.childGid"},
+				unwanted:     []string{"runtime.childUid"},
+			},
+			{
+				// syscall.Credential carries a uint32; a larger value would wrap
+				// to some other user's id rather than fail.
+				name: "a child uid past what a uint32 holds",
+				mutate: func(c *config.Config) {
+					c.Runtime.ChildUID = int(pastMaxUint32)
+					c.Runtime.ChildGID = 2001
+				},
+				wantProblems: 1,
+				want:         []string{"runtime.childUid"},
+				unwanted:     []string{"runtime.childGid"},
+			},
+			{
+				name: "a child gid past what a uint32 holds",
+				mutate: func(c *config.Config) {
+					c.Runtime.ChildUID = 2001
+					c.Runtime.ChildGID = int(pastMaxUint32)
+				},
+				wantProblems: 1,
+				want:         []string{"runtime.childGid"},
+				unwanted:     []string{"runtime.childUid"},
+			},
+			{
+				// (uid_t)-1: setuid reads it as "leave unchanged" and fails with
+				// EINVAL, so it would only surface as a self-check failure.
+				name: "the uint32 maximum, (uid_t)-1, is refused for the uid",
+				mutate: func(c *config.Config) {
+					c.Runtime.ChildUID = int(maxUint32)
+					c.Runtime.ChildGID = 2001
+				},
+				wantProblems: 1,
+				want:         []string{"runtime.childUid"},
+				unwanted:     []string{"runtime.childGid"},
+			},
+			{
+				name: "the uint32 maximum, (gid_t)-1, is refused for the gid",
+				mutate: func(c *config.Config) {
+					c.Runtime.ChildUID = 2001
+					c.Runtime.ChildGID = int(maxUint32)
+				},
+				wantProblems: 1,
+				want:         []string{"runtime.childGid"},
+				unwanted:     []string{"runtime.childUid"},
+			},
+			{
+				name: "one below the uint32 maximum is accepted for both",
+				mutate: func(c *config.Config) {
+					c.Runtime.ChildUID = int(maxUint32 - 1)
+					c.Runtime.ChildGID = int(maxUint32 - 1)
+				},
 				wantProblems: 0,
 			},
 			{

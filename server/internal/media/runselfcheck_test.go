@@ -94,7 +94,7 @@ func TestRunSelfCheckReportsAFailedRun(t *testing.T) {
 
 			binary, _ := exitingBinary(t, "ffprobe", "", tc.stderr, tc.exit)
 
-			err := runSelfCheck(t.Context(), binary, probeArgvSelfCheckArgs(), ErrProbeArgvRejected)
+			err := runSelfCheck(t.Context(), binary, probeArgvSelfCheckArgs(), ErrProbeArgvRejected, nil)
 
 			if !errors.Is(err, ErrProbeArgvRejected) {
 				t.Fatalf("runSelfCheck() = %v, want it to unwrap to the sentinel it was given — "+
@@ -127,7 +127,7 @@ func TestRunSelfCheckReportsATimeout(t *testing.T) {
 	defer cancel()
 	binary := unresponsiveBinary(t, "ffprobe")
 
-	err := runSelfCheck(ctx, binary, probeArgvSelfCheckArgs(), ErrProbeArgvRejected)
+	err := runSelfCheck(ctx, binary, probeArgvSelfCheckArgs(), ErrProbeArgvRejected, nil)
 
 	if !errors.Is(err, ErrProbeArgvRejected) {
 		t.Fatalf("runSelfCheck() = %v, want it to unwrap to ErrProbeArgvRejected: a wedged binary "+

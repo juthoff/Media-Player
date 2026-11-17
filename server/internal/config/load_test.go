@@ -168,6 +168,16 @@
 //     variable with stray whitespace and an empty entry; left to the file by an
 //     empty and a commas-only variable; and that a malformed entry from the
 //     variable or the file is refused naming http.trustedHops[i]
+//  44. the child identity resolves from the file and the environment (#717) —
+//     checks: config.EnvRuntimeChildUID and config.EnvRuntimeChildGID are
+//     MEDIAPLAYER_RUNTIME_CHILD_UID and MEDIAPLAYER_RUNTIME_CHILD_GID;
+//     Runtime.ChildUID and Runtime.ChildGID with nothing set, from
+//     runtime.childUid/childGid beside an untouched runtime.memoryLimitMiB,
+//     from the variables, the variables over the file, zeros lifting the
+//     file's pair, blank variables falling through, padded digits parsing; and
+//     per refusal, that the error names the variable and quotes a non-number,
+//     names both keys for a uid set alone in the file, and names
+//     runtime.childGid for a negative gid, with no configuration returned
 //
 // Out of scope:
 //   - The individual validation rules; config_test.go tables them against
@@ -2522,5 +2532,191 @@ libraries:
 				})
 			}
 		})
+	})
+
+	t.Run("the child identity resolves from the file and the environment", func(t *testing.T) {
+		t.Parallel()
+
+		// childIdentityYAML sets the pair beside runtime.memoryLimitMiB, at
+		// three different numbers, so no key can pass by being read into a
+		// neighbour's field.
+		const childIdentityYAML = "runtime:\n  memoryLimitMiB: 512\n  childUid: 2001\n  childGid: 2002\n"
+
+		t.Run("the environment variables are named on the runtime section's pattern", func(t *testing.T) {
+			// Attributes checked: the values of config.EnvRuntimeChildUID and
+			// config.EnvRuntimeChildGID.
+			t.Parallel()
+
+			if got, want := config.EnvRuntimeChildUID, "MEDIAPLAYER_RUNTIME_CHILD_UID"; got != want {
+				t.Errorf("config.EnvRuntimeChildUID = %q, want %q", got, want)
+			}
+			if got, want := config.EnvRuntimeChildGID, "MEDIAPLAYER_RUNTIME_CHILD_GID"; got != want {
+				t.Errorf("config.EnvRuntimeChildGID = %q, want %q", got, want)
+			}
+		})
+
+		tests := []struct {
+			// name is the subtest's name.
+			name string
+			// yaml is the document to load, or empty for no file.
+			yaml string
+			// env is the environment Load sees.
+			env map[string]string
+			// wantUID and wantGID are the resolved Runtime.ChildUID and ChildGID.
+			wantUID, wantGID int
+		}{
+			{
+				name: "nothing set leaves both at zero",
+			},
+			{
+				name:    "the file sets both, apart from the memory limit",
+				yaml:    childIdentityYAML,
+				wantUID: 2001,
+				wantGID: 2002,
+			},
+			{
+				name: "the environment sets both",
+				env: map[string]string{
+					config.EnvRuntimeChildUID: "3001",
+					config.EnvRuntimeChildGID: "3002",
+				},
+				wantUID: 3001,
+				wantGID: 3002,
+			},
+			{
+				name: "the environment beats the file",
+				yaml: childIdentityYAML,
+				env: map[string]string{
+					config.EnvRuntimeChildUID: "3001",
+					config.EnvRuntimeChildGID: "3002",
+				},
+				wantUID: 3001,
+				wantGID: 3002,
+			},
+			{
+				// The same zero-means-unset lift the memory limit gets.
+				name: "the environment can lift the file's pair with zeros",
+				yaml: childIdentityYAML,
+				env: map[string]string{
+					config.EnvRuntimeChildUID: "0",
+					config.EnvRuntimeChildGID: "0",
+				},
+				wantUID: 0,
+				wantGID: 0,
+			},
+			{
+				// An empty add-on form field must not boot-loop the server.
+				name: "blank variables fall through to the file",
+				yaml: childIdentityYAML,
+				env: map[string]string{
+					config.EnvRuntimeChildUID: "",
+					config.EnvRuntimeChildGID: "   ",
+				},
+				wantUID: 2001,
+				wantGID: 2002,
+			},
+			{
+				name: "whitespace-padded digits still parse",
+				env: map[string]string{
+					config.EnvRuntimeChildUID: " 3001 ",
+					config.EnvRuntimeChildGID: " 3002 ",
+				},
+				wantUID: 3001,
+				wantGID: 3002,
+			},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: Runtime.ChildUID and Runtime.ChildGID, and
+				// Runtime.MemoryLimitMiB untouched when the file set it too.
+				t.Parallel()
+
+				var args []string
+				if tc.yaml != "" {
+					args = []string{"--config", writeConfigFile(t, tc.yaml)}
+				}
+				cfg, err := config.Load(args, envOf(tc.env), io.Discard)
+				if err != nil {
+					t.Fatalf("Load() = %v, want nil", err)
+				}
+				if got := cfg.Runtime.ChildUID; got != tc.wantUID {
+					t.Errorf("Runtime.ChildUID = %d, want %d", got, tc.wantUID)
+				}
+				if got := cfg.Runtime.ChildGID; got != tc.wantGID {
+					t.Errorf("Runtime.ChildGID = %d, want %d", got, tc.wantGID)
+				}
+				if tc.yaml != "" && cfg.Runtime.MemoryLimitMiB != 512 {
+					t.Errorf("Runtime.MemoryLimitMiB = %d, want 512 — a child-identity key was read "+
+						"into its neighbour", cfg.Runtime.MemoryLimitMiB)
+				}
+			})
+		}
+
+		refusals := []struct {
+			// name is the subtest's name.
+			name string
+			// yaml is the document to load, or empty for no file.
+			yaml string
+			// env is the environment Load sees.
+			env map[string]string
+			// want are substrings the error must carry.
+			want []string
+		}{
+			{
+				name: "a uid variable that is not a whole number",
+				env: map[string]string{
+					config.EnvRuntimeChildUID: "mediachild",
+					config.EnvRuntimeChildGID: "2001",
+				},
+				want: []string{config.EnvRuntimeChildUID, `"mediachild"`},
+			},
+			{
+				name: "a gid variable that is not a whole number",
+				env: map[string]string{
+					config.EnvRuntimeChildUID: "2001",
+					config.EnvRuntimeChildGID: "2001.5",
+				},
+				want: []string{config.EnvRuntimeChildGID, `"2001.5"`},
+			},
+			{
+				// Validate's pairing rule reaches Load: one half set is refused,
+				// whichever source set it.
+				name: "the file sets a uid alone",
+				yaml: "runtime:\n  childUid: 2001\n",
+				want: []string{"runtime.childUid", "runtime.childGid"},
+			},
+			{
+				name: "the environment sets a negative gid",
+				env: map[string]string{
+					config.EnvRuntimeChildUID: "2001",
+					config.EnvRuntimeChildGID: "-1",
+				},
+				want: []string{"runtime.childGid"},
+			},
+		}
+		for _, tc := range refusals {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: that Load's error carries every substring
+				// in want, and that it returned no configuration.
+				t.Parallel()
+
+				var args []string
+				if tc.yaml != "" {
+					args = []string{"--config", writeConfigFile(t, tc.yaml)}
+				}
+				cfg, err := config.Load(args, envOf(tc.env), io.Discard)
+				if err == nil {
+					t.Fatalf("Load() = %+v, nil; want the child identity refused", cfg)
+				}
+				for _, want := range tc.want {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("Load() = %v, want it to contain %q", err, want)
+					}
+				}
+				if cfg.HTTP.Addr != "" {
+					t.Errorf("Load() returned %+v alongside the error, want the zero Config", cfg)
+				}
+			})
+		}
 	})
 }

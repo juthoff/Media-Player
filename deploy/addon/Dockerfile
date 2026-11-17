@@ -21,6 +21,12 @@ RUN apt-get update \
 RUN ffmpeg -hide_banner -decoders | grep -w cc_dec > /dev/null \
     && ffmpeg -hide_banner -formats | grep -w lavfi > /dev/null
 
+# The unprivileged account every ffprobe and ffmpeg child runs as; the server itself stays root and
+# switches each child to it (#717, ADR 0033). A fixed id, because the server is told the number
+# (options-to-config.jq), not the name. No home and no shell: nothing ever logs in as it.
+RUN groupadd --system --gid 2001 mediachild \
+    && useradd --system --uid 2001 --gid 2001 --no-create-home --shell /usr/sbin/nologin mediachild
+
 # Mode 0755 and nothing more: the memlimit trampoline execs whatever path it is given, so the binary
 # must never carry a setuid or setgid bit (#219).
 COPY --chmod=0755 mediaserver-linux-arm64 /usr/bin/mediaserver
