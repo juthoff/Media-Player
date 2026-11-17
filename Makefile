@@ -294,7 +294,7 @@ test-hooks:
 # .gitignore only helps for the paths it anticipates, so this checks what git
 # actually tracks. The logic lives in a script rather than a recipe so it can
 # use pipefail and a real exit status, the same way `generate` does.
-## check-binaries: fail if a compiled executable is tracked by git
+## check-binaries: fail if git tracks a compiled binary or a base64 payload in a text file
 check-binaries:
 	@bash tools/check-binaries.sh
 
