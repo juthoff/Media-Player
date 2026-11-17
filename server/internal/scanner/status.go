@@ -635,7 +635,7 @@ func unmatchedPriority(reason string) int {
 		return tierRootEscape
 	case ReasonProbeOutputTooLarge, ReasonProbeRefusalUnexplained, ReasonProbeMemoryCeiling:
 		return tierProbeCeiling
-	case ReasonUnreadableFile, ReasonProbeTimedOut, ReasonWalkTruncated,
+	case ReasonUnreadableFile, ReasonNotReadableByChild, ReasonProbeTimedOut, ReasonWalkTruncated,
 		ReasonPruneBudgetExhausted, ReasonIrregularEntriesTruncated, ReasonSeriesFolderTruncated,
 		ReasonSubtreeUnreadable, ReasonSubtreeTooDeep, ReasonDirectoryRenamed, ReasonEpisodeSlotHeld,
 		ReasonEpisodeSlotHeldTruncated, ReasonEpisodeSlotHeldRootTruncated:

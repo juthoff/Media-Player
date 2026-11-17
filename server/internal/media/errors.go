@@ -142,6 +142,20 @@ var (
 	// next full rescan would delete every title for it (issue #324).
 	ErrProbeDescriptorUnusable = errors.New("media: ffprobe could not open the file descriptor it was handed")
 
+	// ErrNotReadableByChild reports that the file's own mode does not let
+	// Options.RunAs read it, so Probe refused it before starting ffprobe
+	// (#780). Probe returns it wrapped together with fs.ErrPermission, so a
+	// caller that only knows the filesystem sentinel still reads it as an
+	// unreadable file.
+	//
+	// It exists to keep the one file apart from the machine. Without it the
+	// child's re-open of /dev/fd/3 fails with EACCES, which is the exact shape
+	// ErrProbeDescriptorUnusable recognises, and the scanner stops the whole
+	// root over one chmod. This sentinel is a fact about one file and nothing
+	// else, so scanner.classifyProbeFailure keeps that file's row, reports it,
+	// and carries on with the rest of the root.
+	ErrNotReadableByChild = errors.New("media: the file is not readable by the identity ffprobe runs as")
+
 	// ErrProbeMemoryCeilingUnusable reports that Options.MemoryLimit's
 	// RLIMIT_AS ceiling is too tight for the resolved ffprobe to even start
 	// under internal/memlimit's trampoline — as opposed to

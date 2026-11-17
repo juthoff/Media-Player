@@ -54,9 +54,12 @@ with no supplementary groups.
 
 - **Library files must be readable by uid 2001.** The child gets the file as an
   open descriptor, but `ffmpeg` re-opens `/dev/fd/3`, and Linux checks that open
-  against the inode's own mode for the child's uid. A file that is not
-  other-readable fails as an unusable descriptor. On the probe side that stops
-  the scan of its root rather than recording every title as broken (#324).
+  against the inode's own mode for the child's uid. The probe checks that mode
+  itself before it forks: a file that is not other-readable is reported against
+  that file ("the file is not readable by the account the media tools run as"),
+  its index entry is kept, and the rest of its root scans on (#780). Before that
+  check, ffprobe's failed re-open read as an unusable descriptor, which stops
+  the scan of the whole root (#324), so one `0600` file blocked a library.
   CIFS mounts default to `file_mode=0755`, so a Supervisor network-storage mount
   is readable unless its options say otherwise.
 - The descriptor self-check stages its throwaway file `0644` when an identity is

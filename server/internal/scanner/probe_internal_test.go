@@ -28,11 +28,15 @@
 //     refusal (#206) therefore deleted an already-indexed file's row on the
 //     next scan.
 //  3. media.ErrOutputTooLarge, media.ErrNotRegularFile, fs.ErrPermission,
-//     media.ErrProbeMemoryCeiling (wrapped, as internal/media returns it, #741)
-//     and context.DeadlineExceeded each classify as keepFile with their own
-//     constant reason — checks: the disposition and reason returned, for each.
-//     None of the five says anything about the title that was there before the
-//     probe failed, so all five are kept rather than dropped; each is its own
+//     media.ErrNotReadableByChild (wrapped with fs.ErrPermission, as
+//     internal/media returns it, #780), media.ErrProbeMemoryCeiling (wrapped,
+//     as internal/media returns it, #741) and context.DeadlineExceeded each
+//     classify as keepFile with their own constant reason — checks: the
+//     disposition and reason returned, for each. ErrNotReadableByChild's row
+//     also matches fs.ErrPermission, so its reason being its own rather than
+//     ReasonUnreadableFile proves its case comes first. None of the six says
+//     anything about the title that was there before the
+//     probe failed, so all six are kept rather than dropped; each is its own
 //     switch case in probe.go and would otherwise go untested by anything
 //     shorter than an end-to-end scan (rescan_test.go drives some of them that
 //     way, but not as a direct-call assertion on the classification itself).
@@ -322,6 +326,15 @@ func TestClassifyProbeFailureKeepsFileForItsOwnFaults(t *testing.T) {
 			name:       "a permission refusal keeps the file",
 			err:        fs.ErrPermission,
 			wantReason: ReasonUnreadableFile,
+		},
+		{
+			name: "a file the media tools' account cannot read keeps the file with its own reason",
+			// #780: wrapped exactly as internal/media returns it, so it also
+			// matches fs.ErrPermission — the row above. It must be told apart
+			// ahead of that case, or the household is told the server cannot
+			// read a file the server itself reads fine.
+			err:        fmt.Errorf("%w: %w", media.ErrNotReadableByChild, fs.ErrPermission),
+			wantReason: ReasonNotReadableByChild,
 		},
 		{
 			name: "an ffprobe that ran out of its memory ceiling keeps the file",

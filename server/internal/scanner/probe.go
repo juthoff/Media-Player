@@ -108,6 +108,11 @@ func classifyProbeFailure(err error, path string) (disposition, string) {
 		// passed. Every remaining probe in this root would fail identically,
 		// so this must not read as a wave of per-file refusals the way an
 		// explained *media.ProbeError below would (issue #324).
+		//
+		// A file whose mode the child identity cannot read used to land here
+		// too, and stop its whole root over one chmod. internal/media now
+		// refuses that file before forking, as media.ErrNotReadableByChild
+		// below, so what still arrives here is the machine's fault (#780).
 		return abortRoot, ""
 
 	case errors.Is(err, media.ErrProbeMemoryCeiling):
@@ -193,6 +198,13 @@ func classifyProbeFailure(err error, path string) (disposition, string) {
 			return abortRoot, ""
 		}
 		return forgetFile, ""
+
+	case errors.Is(err, media.ErrNotReadableByChild):
+		// Ahead of fs.ErrPermission, which internal/media wraps alongside it:
+		// the narrower reason names the fix, a mode the media tools' identity
+		// can read. Kept for the same reason as any unreadable file, and never
+		// abortRoot: one file the household chmod'd is not the machine (#780).
+		return keepFile, ReasonNotReadableByChild
 
 	case errors.Is(err, fs.ErrPermission):
 		return keepFile, ReasonUnreadableFile

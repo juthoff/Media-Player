@@ -27,9 +27,11 @@ import (
 // What the children still need is the file. Each one reads it through
 // /dev/fd/N, and on linux opening that path re-checks the inode's own mode
 // against the child's identity, the descriptor this process already holds
-// notwithstanding. So a library file this identity cannot read fails as
-// unusable descriptor (ErrProbeDescriptorUnusable on the probe side), which
-// stops the scan of its root rather than recording every title as broken.
+// notwithstanding. So Probe checks a library file's mode against this
+// identity before it forks, and refuses one the identity cannot read with
+// ErrNotReadableByChild: a fact about that file, which the scanner reports
+// against it, rather than the unusable descriptor ffprobe would otherwise
+// report and the scanner would stop the whole root for (#780).
 type Identity struct {
 	// UID is the child's user id.
 	UID uint32
@@ -59,8 +61,11 @@ func childCmd(ctx context.Context, binary string, args []string, runAs *Identity
 	cmd.Env = []string{}
 	if runAs != nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{
-			Uid:    runAs.UID,
-			Gid:    runAs.GID,
+			Uid: runAs.UID,
+			Gid: runAs.GID,
+			// readableBy compares Identity.GID alone because of this empty
+			// list; granting supplementary groups here would make Probe refuse
+			// files the child could in fact read (#780).
 			Groups: []uint32{},
 		}}
 	}
@@ -433,6 +438,9 @@ func (p *Prober) Binary() string { return p.binary }
 //     either — /dev/fd has stopped resolving and every later probe will fail
 //     identically, which is why it is told apart from the *ProbeError it
 //     arrives looking like (issue #324)
+//   - ErrNotReadableByChild, also matching fs.ErrPermission, when
+//     Options.RunAs is set and the file's mode does not let that identity
+//     read it, so no ffprobe was started for it (#780)
 //   - an fs error, matching fs.ErrNotExist or fs.ErrPermission, when the file
 //     could not be opened
 //   - context.DeadlineExceeded when the probe outlived Options.Timeout, or
@@ -489,8 +497,29 @@ func (p *Prober) Probe(ctx context.Context, rootPath, relPath string) (Info, err
 	}
 	defer file.Close()
 
+	// On the descriptor's own fstat rather than the name, for the reason
+	// openInRoot's last check gives. Ahead of the fork: once ffprobe runs, a
+	// refusal here would come back as ErrProbeDescriptorUnusable and cost the
+	// whole root rather than this file (#780).
+	if p.runAs != nil && !readableBy(stat, *p.runAs) {
+		p.logger.WarnContext(ctx, "the file is not readable by the identity ffprobe runs as; it is kept and reported",
+			"path", path, "mode", stat.Mode().Perm().String(), "childUID", p.runAs.UID, "childGID", p.runAs.GID)
+		return Info{}, fmt.Errorf("%w: %w", ErrNotReadableByChild, fs.ErrPermission)
+	}
+
 	output, err := p.output(ctx, file, path)
 	if err != nil {
+		// The check above is a moment before the fork, and the share is
+		// writable: a chmod in between fails ffprobe's re-open exactly as a
+		// broken /dev/fd does. Asked again of the same descriptor, so a mode
+		// that now denies the child is still this file's fault, not the root's.
+		if p.runAs != nil && errors.Is(err, ErrProbeDescriptorUnusable) {
+			if now, statErr := file.Stat(); statErr == nil && !readableBy(now, *p.runAs) {
+				p.logger.WarnContext(ctx, "the file stopped being readable by the identity ffprobe runs as while it was probed; it is kept and reported",
+					"path", path, "mode", now.Mode().Perm().String(), "childUID", p.runAs.UID, "childGID", p.runAs.GID)
+				return Info{}, fmt.Errorf("%w: %w", ErrNotReadableByChild, fs.ErrPermission)
+			}
+		}
 		return Info{}, err
 	}
 

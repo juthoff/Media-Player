@@ -88,6 +88,14 @@ const (
 	// minute is not a file that has gone.
 	ReasonUnreadableFile = "the file could not be read"
 
+	// ReasonNotReadableByChild is a file whose mode does not let the identity
+	// ffprobe and ffmpeg run as read it (ADR 0033), which on this server means
+	// a library file that is not other-readable. A narrower ReasonUnreadableFile
+	// that names the fix: the server itself can open the file, but the media
+	// tools it starts cannot. The existing index entry is kept for the same
+	// reason, and the rest of the root scans on (#780).
+	ReasonNotReadableByChild = "the file is not readable by the account the media tools run as"
+
 	// ReasonProbeTimedOut is a file ffprobe did not finish reading in the time
 	// allowed, which is what a wedged mount looks like from here. Kept for the
 	// same reason as ReasonUnreadableFile: the timeout says nothing about the

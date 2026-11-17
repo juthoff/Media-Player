@@ -160,8 +160,9 @@
 //     nobody (65534/65534) succeeds, so its descriptor self-check's child can
 //     read the staged file; that Probe of a root-owned 0644 fixture returns
 //     nil; that Probe of the same fixture at 0600 unwraps to
-//     ErrProbeDescriptorUnusable, which is only possible if ffprobe did not
-//     run as root; and that NewThumbnailer and NewSubtitleConverter under the
+//     ErrNotReadableByChild and fs.ErrPermission and not to
+//     ErrProbeDescriptorUnusable, refused from the inode's mode before
+//     ffprobe is forked (#780); and that NewThumbnailer and NewSubtitleConverter under the
 //     same identity pass their own self-checks. MemoryLimit stays zero: the
 //     trampoline under another uid is the add-on's to prove, since a go test
 //     binary sits in a root-only build directory nobody cannot exec
@@ -182,6 +183,7 @@ import (
 	"fmt"
 	"image"
 	_ "image/jpeg"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -2500,24 +2502,28 @@ func TestIntegrationProbeRunsAsTheChildIdentity(t *testing.T) {
 		name string
 		// mode is the permission the root-owned fixture is given.
 		mode os.FileMode
-		// wantUnusable is whether Probe must fail with
-		// ErrProbeDescriptorUnusable rather than succeed.
-		wantUnusable bool
+		// wantNotReadable is whether Probe must fail with
+		// ErrNotReadableByChild rather than succeed.
+		wantNotReadable bool
 	}{
 		{name: "a world-readable file probes", mode: 0o644},
 		{
-			// The child holds the server's descriptor, but /dev/fd/3 re-opens
-			// the inode as nobody, so a file only root may read is unreadable
-			// to it — the proof the drop happened at all.
-			name:         "a file only root may read is refused as an unusable descriptor",
-			mode:         0o600,
-			wantUnusable: true,
+			// The child would hold the server's descriptor, but /dev/fd/3
+			// re-opens the inode as nobody, so a file only root may read is
+			// unreadable to it. Since #780 Probe sees that from the inode's
+			// own mode before forking, and reports it as a fact about the
+			// file rather than as an unusable descriptor, which would stop
+			// the scan of the whole root.
+			name:            "a file only root may read is refused as not readable by the child",
+			mode:            0o600,
+			wantNotReadable: true,
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			// Attributes checked: Probe's error — nil for the 0644 fixture,
-			// unwrapping to ErrProbeDescriptorUnusable for the 0600 one.
+			// unwrapping to ErrNotReadableByChild and fs.ErrPermission, and
+			// not to ErrProbeDescriptorUnusable, for the 0600 one.
 			t.Parallel()
 
 			// mpeg4 rather than libx264: a native encoder every build has, and
@@ -2529,16 +2535,23 @@ func TestIntegrationProbeRunsAsTheChildIdentity(t *testing.T) {
 
 			_, err := prober.Probe(t.Context(), root, rel)
 
-			if !tc.wantUnusable {
+			if !tc.wantNotReadable {
 				if err != nil {
 					t.Errorf("Probe() = %v, want nil: a world-readable file is readable to nobody", err)
 				}
 				return
 			}
-			if !errors.Is(err, media.ErrProbeDescriptorUnusable) {
-				t.Errorf("Probe() = %v, want it to unwrap to ErrProbeDescriptorUnusable: ffprobe "+
-					"under nobody must be denied a file only root may read — success means the "+
-					"child still ran as root", err)
+			if !errors.Is(err, media.ErrNotReadableByChild) {
+				t.Errorf("Probe() = %v, want it to unwrap to ErrNotReadableByChild: ffprobe under "+
+					"nobody cannot read a file only root may read, and Probe must say so before "+
+					"forking it (#780)", err)
+			}
+			if !errors.Is(err, fs.ErrPermission) {
+				t.Errorf("Probe() = %v, want it to unwrap to fs.ErrPermission as well", err)
+			}
+			if errors.Is(err, media.ErrProbeDescriptorUnusable) {
+				t.Errorf("Probe() = %v, want it not to unwrap to ErrProbeDescriptorUnusable — "+
+					"internal/scanner aborts the whole root for that, over one file's mode (#780)", err)
 			}
 		})
 	}

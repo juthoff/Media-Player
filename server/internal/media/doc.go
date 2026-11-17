@@ -392,7 +392,11 @@
 // exec here, construction self-checks included, is built by childCmd, which is
 // what keeps a new exec site from forgetting either half. The price is that
 // the file must be readable by that identity, since the child's re-open of
-// /dev/fd/N is checked against the inode's own mode; see Identity.
+// /dev/fd/N is checked against the inode's own mode; see Identity. Probe
+// checks that mode itself before it forks, and refuses a file the identity
+// cannot read with ErrNotReadableByChild, so one unreadable file is reported
+// as itself rather than as the machine fault ErrProbeDescriptorUnusable
+// describes (#780).
 //
 // The two binaries are given deliberately different input policies, and the
 // difference is a duty rather than an oversight. Both are held to

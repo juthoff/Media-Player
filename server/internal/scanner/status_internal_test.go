@@ -1329,6 +1329,16 @@ var unmatchedPriorityCases = []unmatchedPriorityCase{
 		want:     2,
 	},
 	{
+		// #780: a library file the media tools' own unprivileged identity
+		// cannot read. The same kind of trouble as ReasonUnreadableFile beside
+		// it — a permission on the mount, fixed by the operator, saying
+		// nothing about the title — so it ranks with it.
+		name:     "a file the media tools' account cannot read is operational trouble",
+		constant: "ReasonNotReadableByChild",
+		reason:   ReasonNotReadableByChild,
+		want:     2,
+	},
+	{
 		name:     "a probe that timed out is operational trouble",
 		constant: "ReasonProbeTimedOut",
 		reason:   ReasonProbeTimedOut,
