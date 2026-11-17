@@ -12,13 +12,21 @@ GitHub renders a README in `.github/` on the repository's front page instead of 
 
 | Path | |
 |---|---|
-| [`ci.yml`](ci.yml) | The `CI` workflow: one `test` job that prepares a runner and runs `make test`. |
+| [`ci.yml`](ci.yml) | The `CI` workflow: a `test` job that prepares a runner and runs `make test`, and beside it an `addon-image` job that runs `make addon-image`. |
 
 ## How it works
 
 ```
-push / pull_request ─► checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► apt ffmpeg ─► npm ci ─► make test
+push / pull_request ─┬─► test:        checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► apt ffmpeg ─► npm ci ─► make test
+                     └─► addon-image: checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► make addon-image
 ```
+
+The two jobs run in parallel, so the image build does not slow the gate down. `addon-image` builds
+the Home Assistant add-on image the way a developer does locally: the arm64 cross-build, the web
+bundle it embeds, then `docker build` of the flat add-on folder. The Dockerfile's own `RUN` steps
+include the check that refuses an `ffmpeg` without `cc_dec` or `lavfi`, so that gate runs on every
+push too ([#715](https://github.com/juthoff/Media-Player/issues/715),
+[`deploy/addon/README.md`](../../deploy/addon/README.md)).
 
 Every step before `make test` exists to make the gate actually run each part on this machine,
 rather than reach a skip. `make test` decides what passes; each step that comes before it closes a
@@ -29,9 +37,10 @@ skip that would otherwise turn green without checking anything:
 | `setup-go` reading `server/go.mod` | The runner's preinstalled Go might be older than the `go` directive. |
 | `setup-node` 22 | `package.json` declares `engines.node >=22`. |
 | `apt-get install ffmpeg` | `server/internal/media/` integration tests skip because `ffprobe` and `ffmpeg` are not on PATH. |
-| `npm ci` | `typecheck-web` and `lint-web` print "node_modules not installed" and skip. |
+| `npm ci` | `typecheck-web` and `lint-web` print "node_modules not installed" and skip. In `addon-image`, `build-web` fails because Vite is missing. |
+| `setup-qemu-action` (`addon-image` only) | The Dockerfile's `RUN` steps execute arm64 binaries, which an amd64 runner cannot run without binfmt emulation. |
 
-The job fails if any target in the gate fails, because `make` stops at the first non-zero recipe
+Each job fails if any target in the gate fails, because `make` stops at the first non-zero recipe
 and nothing in the workflow sets `continue-on-error`.
 
 ## Design
@@ -53,6 +62,13 @@ and nothing in the workflow sets `continue-on-error`.
   `.npmrc` sets `ignore-scripts=true`, so CI installs exactly as a local checkout does. The
   reasoning, and the test that makes a new installer fail `make test`, are in
   [0030](../../docs/decisions/0030-ignore-install-scripts.md).
+- **The image is built, never published.** `addon-image` only checks that the image builds; it
+  pushes it nowhere, so the token still needs nothing beyond `contents: read`. The Supervisor keeps
+  building the add-on from its local folder. The QEMU step pins the `tonistiigi/binfmt` image by
+  digest too, because the action would otherwise pull `:latest`. Its `cache-image` is off, because
+  a copy restored from the Actions cache is not checked against that digest again. There is no
+  `setup-buildx` step: the runner's `docker build` is already BuildKit, which is all
+  `COPY --chmod` needs.
 - **Superseded pull request runs are cancelled.** A newer push to a pull request makes the older
   run's result meaningless, so the `concurrency` group cancels it. Push runs are never cancelled,
   so every commit on `main` keeps a pass or fail status instead of "cancelled".
@@ -63,5 +79,6 @@ breaks one fails `make test` locally before it reaches GitHub.
 ## Not covered here
 
 What the gate checks, and why each check is in it, is the [`Makefile`](../../Makefile)'s job.
-`make test-race`, `make test-hooks`, the arm64 cross-build and a regenerate-and-diff check of the
-generated trees are not run in CI yet.
+`make test-race`, `make test-hooks` and a regenerate-and-diff check of the generated trees are not
+run in CI yet. What goes into the add-on image, and why, is in
+[`deploy/addon/README.md`](../../deploy/addon/README.md).

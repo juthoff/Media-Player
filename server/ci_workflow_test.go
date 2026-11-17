@@ -23,11 +23,13 @@
 //  3. Node dependencies — checks: a step whose trimmed `run` is `npm ci` sits
 //     in the same job as, and at a lower index than, the `make test` step
 //     (`make test` runs the web workspace's tests, which need node_modules)
-//  4. Go toolchain — checks: a step using `actions/setup-go@…` has
-//     `with.go-version-file` equal to `server/go.mod`, so CI builds with the
-//     Go version the module declares rather than a second copy of it
-//  5. Node toolchain — checks: a step using `actions/setup-node@…` has
-//     `with.node-version` equal to 22, as a string or an integer
+//  4. Go toolchain — checks: at least one step uses `actions/setup-go@…`, and
+//     every such step in every job has `with.go-version-file` equal to
+//     `server/go.mod`, so CI builds with the Go version the module declares
+//     rather than a second copy of it
+//  5. Node toolchain — checks: at least one step uses `actions/setup-node@…`,
+//     and every such step in every job has `with.node-version` equal to 22, as
+//     a string or an integer
 //  6. ffmpeg — checks: a step whose `run` contains both `apt-get install` and
 //     `ffmpeg` sits in the same job as, and at a lower index than, the
 //     `make test` step, so the media tests that shell out to ffprobe/ffmpeg
@@ -43,6 +45,20 @@
 //     step level sets CGO_ENABLED (the Makefile forces it to 0 and CI must not
 //     second-guess that), and no job or step carries `continue-on-error`, so a
 //     failing step always fails the run
+//  10. The add-on image (issue #715), in two parts:
+//     10a. Build — checks: some job has a step whose trimmed `run` is exactly
+//     `make addon-image`, so the Home Assistant add-on image the Makefile
+//     defines is built on every push and pull request
+//     10b. Prerequisites — checks: in the job that runs `make addon-image`, at
+//     a lower step index: a step whose `uses` starts with
+//     `docker/setup-qemu-action@`, whose `with.platforms` (a comma-separated
+//     string) lists `arm64` or `linux/arm64`, and whose `with.image` ends in
+//     `@sha256:` plus 64 lowercase hex digits (the binfmt image pinned by
+//     digest, never a movable tag), and whose `with.cache-image` is present
+//     and false (a cached binfmt image is restored without its digest being
+//     re-checked, so the pin would hold only on the first run); a step whose
+//     trimmed `run` is `npm ci`;
+//     and a step whose `uses` starts with `actions/setup-go@`
 package server_test
 
 import (
@@ -65,6 +81,11 @@ const ciWorkflowPath = ".github/workflows/ci.yml"
 // owner/repo pair, an optional path inside that repository (as in
 // github/codeql-action/init), then `@` and exactly 40 lowercase hex digits.
 var ciPinnedUses = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$`)
+
+// ciPinnedImage matches a container image reference that ends in a sha256
+// digest — `@sha256:` and exactly 64 lowercase hex digits — so the image
+// cannot move under the workflow the way a tag such as :latest can.
+var ciPinnedImage = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
 
 // ciWorkflow is the subset of a GitHub Actions workflow document these tests
 // read.
@@ -183,20 +204,29 @@ func ciTriggers(t *testing.T, on any) map[string]any {
 	return triggers
 }
 
+// ciRunStep finds the first step, in sorted job order, whose trimmed `run` is
+// exactly cmd, failing the test if no job has one, and returns its job id and
+// step index.
+func ciRunStep(t *testing.T, wf ciWorkflow, cmd string) (string, int) {
+	t.Helper()
+
+	for _, id := range sortedJobIDs(wf) {
+		for i, step := range wf.Jobs[id].Steps {
+			if strings.TrimSpace(step.Run) == cmd {
+				return id, i
+			}
+		}
+	}
+	t.Fatalf("%s: no step has `run: %s`", ciWorkflowPath, cmd)
+	return "", 0
+}
+
 // ciMakeTestStep finds the step whose trimmed `run` is exactly `make test`,
 // failing the test if no job has one, and returns its job id and step index.
 func ciMakeTestStep(t *testing.T, wf ciWorkflow) (string, int) {
 	t.Helper()
 
-	for _, id := range sortedJobIDs(wf) {
-		for i, step := range wf.Jobs[id].Steps {
-			if strings.TrimSpace(step.Run) == "make test" {
-				return id, i
-			}
-		}
-	}
-	t.Fatalf("%s: no step has `run: make test`", ciWorkflowPath)
-	return "", 0
+	return ciRunStep(t, wf, "make test")
 }
 
 // TestCIWorkflowTriggersOnEveryPushAndPullRequest pins scenario 1: both
@@ -295,22 +325,104 @@ func TestCIWorkflowSetsUpToolchains(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			found := 0
 			for _, id := range sortedJobIDs(wf) {
-				for _, step := range wf.Jobs[id].Steps {
+				for i, step := range wf.Jobs[id].Steps {
 					if !strings.HasPrefix(step.Uses, tt.action) {
 						continue
 					}
+					found++
 					value, ok := step.With[tt.input]
 					if !ok {
-						t.Fatalf("job %s: %s has no with.%s", id, step.Uses, tt.input)
+						t.Errorf("job %s step %d: %s has no with.%s", id, i, step.Uses, tt.input)
+						continue
 					}
 					if got := fmt.Sprint(value); got != tt.want {
-						t.Errorf("job %s: %s with.%s = %q, want %q", id, step.Uses, tt.input, got, tt.want)
+						t.Errorf("job %s step %d: %s with.%s = %q, want %q", id, i, step.Uses, tt.input, got, tt.want)
+					}
+				}
+			}
+			if found == 0 {
+				t.Errorf("no step uses %s…", tt.action)
+			}
+		})
+	}
+}
+
+// TestCIWorkflowBuildsTheAddonImage pins scenario 10a: the workflow builds
+// the add-on image through the Makefile's own target.
+func TestCIWorkflowBuildsTheAddonImage(t *testing.T) {
+	t.Parallel()
+
+	ciRunStep(t, loadCIWorkflow(t), "make addon-image")
+}
+
+// TestCIWorkflowPreparesTheRunnerBeforeMakeAddonImage pins scenario 10b: each
+// prerequisite of the arm64 image build sits earlier in the job that runs
+// `make addon-image`.
+func TestCIWorkflowPreparesTheRunnerBeforeMakeAddonImage(t *testing.T) {
+	t.Parallel()
+
+	wf := loadCIWorkflow(t)
+	jobID, addonImage := ciRunStep(t, wf, "make addon-image")
+	steps := wf.Jobs[jobID].Steps
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// matches reports whether a step is the prerequisite.
+		matches func(step ciStep) bool
+		// check, when non-nil, reports what is wrong with the matched step's
+		// configuration.
+		check func(t *testing.T, step ciStep)
+	}{
+		{
+			name:    "setup-qemu registers arm64 from a digest-pinned binfmt image",
+			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "docker/setup-qemu-action@") },
+			check: func(t *testing.T, step ciStep) {
+				platforms := fmt.Sprint(step.With["platforms"])
+				listsArm64 := false
+				for _, platform := range strings.Split(platforms, ",") {
+					switch strings.TrimSpace(platform) {
+					case "arm64", "linux/arm64":
+						listsArm64 = true
+					}
+				}
+				if !listsArm64 {
+					t.Errorf("job %s: %s with.platforms = %q, want a comma-separated list naming arm64",
+						jobID, step.label(), platforms)
+				}
+				image, _ := step.With["image"].(string)
+				if !ciPinnedImage.MatchString(image) {
+					t.Errorf("job %s: %s with.image = %q, want a binfmt image ending in @sha256:<64 lowercase hex>",
+						jobID, step.label(), image)
+				}
+				if cache, ok := step.With["cache-image"]; !ok || fmt.Sprint(cache) != "false" {
+					t.Errorf("job %s: %s with.cache-image = %v (set: %t), want false so the pinned image is pulled, never restored from cache",
+						jobID, step.label(), cache, ok)
+				}
+			},
+		},
+		{
+			name:    "npm ci installs the workspace dependencies",
+			matches: func(step ciStep) bool { return strings.TrimSpace(step.Run) == "npm ci" },
+		},
+		{
+			name:    "setup-go installs the Go toolchain",
+			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-go@") },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, step := range steps[:addonImage] {
+				if tt.matches(step) {
+					if tt.check != nil {
+						tt.check(t, step)
 					}
 					return
 				}
 			}
-			t.Errorf("no step uses %s…", tt.action)
+			t.Errorf("job %s has no such step before `make addon-image` at step %d", jobID, addonImage)
 		})
 	}
 }

@@ -6,7 +6,7 @@ everything else in [`../`](../README.md) is development convenience.
 
 **Status: the add-on installs and runs under a real Supervisor; Ingress is enabled but not yet
 verified on one.** `make addon-image` builds the
-image locally, and it has been run once under Docker
+image locally, CI builds it on every push, and it has been run once under Docker
 ([#713](https://github.com/juthoff/Media-Player/issues/713)). The build passed its `cc_dec`/`lavfi`
 check, the server started from a sample `options.json` with every `ffmpeg` and `ffprobe` startup
 self-check passing, `/healthz` answered 200, and the signing key and the generated config were both
@@ -106,7 +106,8 @@ so the local image comes from exactly what the Pi builds. The binary never lands
 directory, and no `.dockerignore` is needed, because the context holds nothing else.
 `server/addon_test.go` refuses a `COPY` source with a `/` and a non-binary source missing from this
 directory. The other way, a registry image named by `image:`, was set aside because it needs a
-published image and CI to build it ([#715](https://github.com/juthoff/Media-Player/issues/715)).
+published image. CI builds the image from this same folder on every push, through the `addon-image`
+job, but publishes nothing ([#715](https://github.com/juthoff/Media-Player/issues/715)).
 
 **The build needs BuildKit.** `COPY --chmod` exists only under BuildKit. The Supervisor's build on
 the Pi accepted it ([#731](https://github.com/juthoff/Media-Player/issues/731)), and Docker Desktop

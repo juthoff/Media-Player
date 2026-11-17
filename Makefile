@@ -157,7 +157,8 @@ addon-context: build-linux-arm64
 # folder addon-context assembles; deploy/addon/README.md covers what goes into
 # the image and why. Not part of `test`: it needs Docker with BuildKit (COPY
 # --chmod), and its RUN steps execute arm64 binaries, so a non-arm64 host needs
-# QEMU binfmt emulation even to build it.
+# QEMU binfmt emulation even to build it. CI's addon-image job runs it on every
+# push, beside `test`.
 ## addon-image: build the Home Assistant add-on image (needs Docker)
 addon-image: addon-context
 	$(DOCKER) build --platform linux/arm64 -t mediaplayer-addon:dev $(BIN_DIR)/addon
