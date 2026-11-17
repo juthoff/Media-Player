@@ -128,10 +128,12 @@ var (
 	// refusing to build a Prober rather than one that would fail every probe
 	// it is ever given identically. Probe returns this sentinel itself if the
 	// same failure appears anyway — on a deployment where /dev/fd stops
-	// resolving between construction and a later probe, or one that set
-	// Options.SkipArgvSelfCheck and so ran no check at all — wrapped with
+	// resolving between construction and a later probe — wrapped with
 	// ffprobe's own -show_error message, which states the fault and names no
-	// path.
+	// path. It first runs that same check again, whatever
+	// Options.SkipArgvSelfCheck says, and returns this only when the check
+	// fails too or never ran; a check that passes makes the failure the
+	// file's (#784).
 	//
 	// Either way it is a fact about the machine that ran ffprobe rather than
 	// about the file it was handed, and a caller has to treat it as one:
@@ -142,9 +144,12 @@ var (
 	// next full rescan would delete every title for it (issue #324).
 	ErrProbeDescriptorUnusable = errors.New("media: ffprobe could not open the file descriptor it was handed")
 
-	// ErrNotReadableByChild reports that the file's own mode does not let
-	// Options.RunAs read it, so Probe refused it before starting ffprobe
-	// (#780). Probe returns it wrapped together with fs.ErrPermission, so a
+	// ErrNotReadableByChild reports that Options.RunAs cannot read the file:
+	// either its own mode says so, and Probe refused it before starting
+	// ffprobe (#780), or ffprobe running as that identity could not open it
+	// while the descriptor self-check, run again, could — an ACL, an
+	// idmapped server-side check or a mode toggled back in between (#784).
+	// Probe returns it wrapped together with fs.ErrPermission, so a
 	// caller that only knows the filesystem sentinel still reads it as an
 	// unreadable file.
 	//
@@ -456,8 +461,9 @@ var descriptorOpenFailedCases = map[int]string{
 // whatever that inode's mode is now — unlike ENOENT, which a magic link to
 // an already-open, already-unlinkable file cannot produce no matter what
 // changes after openInRoot succeeds. A permission or ACL change on the
-// file itself, mid-scan, is thin ground to stand a whole-root abort on, but
-// it costs nothing worse than that abort: nothing is removed either way.
+// file itself, mid-scan, is thin ground to stand a whole-root abort on, so
+// Probe no longer stands one on this answer alone: it re-runs
+// checkProbeDescriptor first, and blames the file when that passes (#784).
 //
 // A nil e answers false, so a caller may ask before it has decided it has an
 // error worth building.

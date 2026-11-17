@@ -88,9 +88,10 @@ const (
 	// minute is not a file that has gone.
 	ReasonUnreadableFile = "the file could not be read"
 
-	// ReasonNotReadableByChild is a file whose mode does not let the identity
-	// ffprobe and ffmpeg run as read it (ADR 0033), which on this server means
-	// a library file that is not other-readable. A narrower ReasonUnreadableFile
+	// ReasonNotReadableByChild is a file the identity ffprobe and ffmpeg run
+	// as cannot read (ADR 0033), which on this server usually means a library
+	// file that is not other-readable, and otherwise an ACL or a server-side
+	// check denying that identity alone (#784). A narrower ReasonUnreadableFile
 	// that names the fix: the server itself can open the file, but the media
 	// tools it starts cannot. The existing index entry is kept for the same
 	// reason, and the rest of the root scans on (#780).

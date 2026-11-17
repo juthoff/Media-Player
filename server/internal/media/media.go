@@ -437,10 +437,15 @@ func (p *Prober) Binary() string { return p.binary }
 //     this call had already opened and fstat'd, so it never read this file
 //     either — /dev/fd has stopped resolving and every later probe will fail
 //     identically, which is why it is told apart from the *ProbeError it
-//     arrives looking like (issue #324)
+//     arrives looking like (issue #324). Returned only once New's own
+//     descriptor check, run again, fails too (#784)
 //   - ErrNotReadableByChild, also matching fs.ErrPermission, when
 //     Options.RunAs is set and the file's mode does not let that identity
-//     read it, so no ffprobe was started for it (#780)
+//     read it, so no ffprobe was started for it (#780) — or when that
+//     identity's ffprobe could not open the file while the descriptor check
+//     run again passes, so something other than the mode denied it (#784)
+//   - an error matching fs.ErrPermission alone, for that same last case with
+//     no Options.RunAs
 //   - an fs error, matching fs.ErrNotExist or fs.ErrPermission, when the file
 //     could not be opened
 //   - context.DeadlineExceeded when the probe outlived Options.Timeout, or
@@ -519,6 +524,24 @@ func (p *Prober) Probe(ctx context.Context, rootPath, relPath string) (Info, err
 					"path", path, "mode", now.Mode().Perm().String(), "childUID", p.runAs.UID, "childGID", p.runAs.GID)
 				return Info{}, fmt.Errorf("%w: %w", ErrNotReadableByChild, fs.ErrPermission)
 			}
+		}
+		// A mode that still reads as allowed does not clear the file: a
+		// toggle the re-fstat missed, an NFSv4 deny ACE or an idmapped
+		// server-side check denies the child just the same. So the machine is
+		// asked instead — New's own descriptor check, against a throwaway file
+		// of its own — and only a machine that fails it too stops the root.
+		// One that passes has a working /dev/fd, and the failure was this
+		// file's (#784). The check spends what is left of this probe's deadline,
+		// so one that runs out of it keeps the error that stops the root.
+		if errors.Is(err, ErrProbeDescriptorUnusable) && checkProbeDescriptor(ctx, p.binary, p.runAs) == nil {
+			if p.runAs != nil {
+				p.logger.WarnContext(ctx, "the identity ffprobe runs as could not open the file although the descriptor self-check passes; it is kept and reported",
+					"path", path, "childUID", p.runAs.UID, "childGID", p.runAs.GID)
+				return Info{}, fmt.Errorf("%w: %w", ErrNotReadableByChild, fs.ErrPermission)
+			}
+			p.logger.WarnContext(ctx, "ffprobe could not open the file although the descriptor self-check passes; it is kept and reported",
+				"path", path)
+			return Info{}, fmt.Errorf("media: ffprobe could not open the file it was handed: %w", fs.ErrPermission)
 		}
 		return Info{}, err
 	}

@@ -113,6 +113,11 @@ func classifyProbeFailure(err error, path string) (disposition, string) {
 		// too, and stop its whole root over one chmod. internal/media now
 		// refuses that file before forking, as media.ErrNotReadableByChild
 		// below, so what still arrives here is the machine's fault (#780).
+		// What a mode cannot show — an ACL, an idmapped check, a toggle the
+		// re-fstat missed — internal/media sorts out by running its
+		// descriptor self-check again: only a machine that fails it too
+		// reaches this case, and the file it cleared arrives as
+		// ErrNotReadableByChild or fs.ErrPermission below (#784).
 		return abortRoot, ""
 
 	case errors.Is(err, media.ErrProbeMemoryCeiling):

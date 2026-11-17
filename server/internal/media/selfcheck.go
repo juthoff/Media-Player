@@ -14,7 +14,9 @@
 // under it (verifyProbeMemoryCeiling, verifyExtractMemoryCeiling — issue
 // #329). All three fail identically for every file in a library, which is
 // why all three are worth a process's whole startup rather than a per-file
-// discovery.
+// discovery. One of them also runs later: Probe repeats the probe-side
+// descriptor check, as checkProbeDescriptor, to confirm a descriptor failure
+// is the machine's before it stops a root over it (#784).
 package media
 
 import (
@@ -26,6 +28,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -35,14 +38,25 @@ import (
 
 // errDescriptorCheckNotStaged wraps a runDescriptorSelfCheck failure that
 // happened before binary was ever exec'd — the throwaway file could not be
-// created, written or rewound. verifyProbeDescriptor and
-// verifyExtractDescriptor match it with errors.Is to tell "the deployment
+// created, written or rewound. verifyProbeDescriptor (through
+// checkProbeDescriptor) and verifyExtractDescriptor match it with errors.Is to tell "the deployment
 // answered and failed" apart from "the deployment was never asked": the
 // second says nothing about whether ffprobe or ffmpeg can open /dev/fd, and
 // is logged and let through rather than treated as a rejection, on the same
 // "degrade rather than fail construction over a fact about the container"
 // rule resolveTrampolineSelf applies elsewhere in this package.
+// checkProbeDescriptor passes it up instead: for Probe, a check that never ran
+// clears nothing (#784).
 var errDescriptorCheckNotStaged = errors.New("media: could not stage the descriptor self-check")
+
+// errDescriptorCheckNotStarted wraps a checkProbeDescriptor run whose child
+// never reached an exit status of its own — exec found no binary, fork or
+// setgroups failed, or a signal killed it — so ffprobe never answered whether
+// it could open anything. verifyProbeDescriptor
+// lets it through, because verifyProbeArgv has already run as the same
+// identity and refuses construction for it; Probe does not, because for Probe
+// a check that never ran clears nothing (#784).
+var errDescriptorCheckNotStarted = errors.New("media: could not start the descriptor self-check")
 
 const (
 	// selfCheckTimeout bounds each of the four self-checks, end to end: the
@@ -57,6 +71,9 @@ const (
 	// actually bounds is a wedged or badly misconfigured binary, so
 	// construction fails fast rather than hanging main forever — not the
 	// ordinary case, which never comes close to it.
+	//
+	// checkProbeDescriptor also pays it once per descriptor failure Probe
+	// confirms (#784), within that probe's own deadline.
 	selfCheckTimeout = 10 * time.Second
 
 	// selfCheckSource is the -f lavfi input both self-checks read: a small,
@@ -405,7 +422,32 @@ func stageDescriptorCheckFile(content []byte, runAs *Identity) (*os.File, error)
 // container, not the binary" rule resolveTrampolineSelf applies, but it is
 // logged first: unlike an ordinary content refusal, this leaves #324's
 // protection silently withdrawn, and logger is what lets an operator notice.
+// A child that never reached an exit status returns nil as well, unlogged:
+// verifyProbeArgv has already run as the same identity and refuses that case.
 func verifyProbeDescriptor(ctx context.Context, binary string, logger *slog.Logger, runAs *Identity) error {
+	err := checkProbeDescriptor(ctx, binary, runAs)
+	switch {
+	case errors.Is(err, errDescriptorCheckNotStaged):
+		logger.Warn(
+			"could not stage the /dev/fd self-check; proceeding without proof ffprobe can read it",
+			"error", err)
+		return nil
+	case errors.Is(err, errDescriptorCheckNotStarted):
+		// See the function comment: verifyProbeArgv's to refuse.
+		return nil
+	}
+	return err
+}
+
+// checkProbeDescriptor is verifyProbeDescriptor without its leniencies: a check
+// that could not be staged, or whose child could not be started, comes back as
+// an error wrapping errDescriptorCheckNotStaged or errDescriptorCheckNotStarted
+// rather than as nil. New can afford to proceed on either; Probe, asking whether
+// a descriptor failure it just saw is the machine's or one file's (#784),
+// cannot — a check that never ran has proved nothing, and only nil may clear
+// the machine. Everything verifyProbeDescriptor's comment says about what the
+// check runs and what it rejects describes this function.
+func checkProbeDescriptor(ctx context.Context, binary string, runAs *Identity) error {
 	stdout, _, timedOut, runErr := runDescriptorSelfCheck(ctx, binary, descriptorCheckContent, probeArgs, runAs)
 	if runErr == nil {
 		return nil
@@ -415,10 +457,19 @@ func verifyProbeDescriptor(ctx context.Context, binary string, logger *slog.Logg
 			ErrProbeDescriptorUnusable, binary, selfCheckTimeout, runErr)
 	}
 	if errors.Is(runErr, errDescriptorCheckNotStaged) {
-		logger.Warn(
-			"could not stage the /dev/fd self-check; proceeding without proof ffprobe can read it",
-			"error", runErr)
+		return runErr
+	}
+	// The one failure that is no ExitError although the child ran: it exited 0
+	// and something it left behind held its output open past WaitDelay. A
+	// clean exit is a descriptor that opened.
+	if errors.Is(runErr, exec.ErrWaitDelay) {
 		return nil
+	}
+	// A child that never started, or that a signal killed before it could
+	// exit (ExitCode reports -1 then), answered nothing about /dev/fd.
+	var exitErr *exec.ExitError
+	if !errors.As(runErr, &exitErr) || exitErr.ExitCode() < 0 {
+		return fmt.Errorf("%w: %w", errDescriptorCheckNotStarted, runErr)
 	}
 	var out probeOutput
 	if json.Unmarshal(stdout, &out) == nil && out.Error != nil {
@@ -433,12 +484,9 @@ func verifyProbeDescriptor(ctx context.Context, binary string, logger *slog.Logg
 	}
 	// Any other failure shape — malformed output, a plain non-zero exit — is
 	// exactly what a throwaway file with no real media is expected to
-	// produce, and proves the descriptor opened regardless. Construction
-	// proceeds; a genuine, non-descriptor probe failure surfaces normally
-	// once real files are probed. One exception, a child that never
-	// started (setgroups denied under a runAs this server cannot apply), also
-	// lands here, but verifyProbeArgv runs first as the same identity and
-	// fails construction for it.
+	// produce, and proves the descriptor opened regardless. New proceeds on
+	// it, and Probe reads it as a working /dev/fd that clears the machine
+	// (#784).
 	return nil
 }
 
