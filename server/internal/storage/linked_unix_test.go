@@ -72,6 +72,12 @@
 //  246. an ordinary index says nothing about hard links — checks: that a reopen
 //     of an index nothing else links to succeeds and that no log record mentions
 //     a hard link
+//  249. every linked name gets its own warning (#799) — checks: that Open over
+//     an index.db and an index.db-wal that each have a second hard link returns
+//     a handle and no error, and that the log carries exactly two "more than
+//     one hard link" records, one whose path attribute is the index and one
+//     whose path attribute is the -wal file. A warnLinkedIndex that returned
+//     after its first warning passes every row of 244 and 245 and fails here
 //
 // Out of scope:
 //   - The race between the check and SQLite's own open. The driver takes a path
@@ -643,13 +649,7 @@ func TestOpenReportsHardLinkedIndex(t *testing.T) {
 
 			path := indexPath(t)
 			if tt.prime {
-				first, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
-				if err != nil {
-					t.Fatalf("the first Open() = %v, want nil", err)
-				}
-				if err := first.Close(); err != nil {
-					t.Fatalf("closing the first handle: %v", err)
-				}
+				primeIndex(t, path)
 			}
 			linked := path + tt.suffix
 			hardLinkFromElsewhere(t, linked)
@@ -686,13 +686,7 @@ func TestOpenQuietOverUnlinkedIndex(t *testing.T) {
 	// warning at 1 — would warn on every start of every install and train the
 	// operator to skip the line that matters.
 	path := indexPath(t)
-	first, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
-	if err != nil {
-		t.Fatalf("the first Open() = %v, want nil", err)
-	}
-	if err := first.Close(); err != nil {
-		t.Fatalf("closing the first handle: %v", err)
-	}
+	primeIndex(t, path)
 	logger, logged := capturingLogger()
 
 	db, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: logger})
@@ -704,5 +698,43 @@ func TestOpenQuietOverUnlinkedIndex(t *testing.T) {
 	if strings.Contains(logged.String(), "hard link") {
 		t.Errorf("the log is %s, want nothing about a hard link: nothing else links to this index",
 			logged.String())
+	}
+}
+
+// TestOpenReportsEveryHardLinkedName covers scenario 249 in the file header.
+func TestOpenReportsEveryHardLinkedName(t *testing.T) {
+	// Attributes checked: that Open returns a handle and no error, the number of
+	// hard-link records, and each one's path attribute.
+	t.Parallel()
+
+	// Not primed, for the reason TestOpenReportsHardLinkedIndex's index row is not:
+	// os.Link refuses a name that already exists. An empty -wal beside an empty
+	// index is one SQLite opens over.
+	path := indexPath(t)
+	names := []string{path, path + "-wal"}
+	for _, name := range names {
+		hardLinkFromElsewhere(t, name)
+	}
+	logger, logged := capturingLogger()
+
+	db, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: logger})
+	if err != nil {
+		t.Fatalf("Open() = %v, want nil: a hard link is reported, never refused", err)
+	}
+	defer db.Close()
+
+	var records []string
+	for line := range strings.Lines(logged.String()) {
+		if strings.Contains(line, hardLinkWarningText) {
+			records = append(records, strings.TrimSpace(line))
+		}
+	}
+	if len(records) != len(names) {
+		t.Fatalf("the log has %d records saying %q, want %d, one per linked name; the log is:\n%s",
+			len(records), hardLinkWarningText, len(names), logged.String())
+	}
+	for i, name := range names {
+		assertHasAttr(t, records[i], slog.String("path", name), "each linked name is reported against "+
+			"itself, in the order warnLinkedIndex walks the names")
 	}
 }

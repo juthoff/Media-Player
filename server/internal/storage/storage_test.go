@@ -102,6 +102,23 @@ func openIndex(t *testing.T) *storage.DB {
 	return db
 }
 
+// primeIndex opens the index at path once and closes it again, failing the test
+// on either error (#799). What it leaves is a migrated index with no -wal or
+// -shm beside it, since a clean Close checkpoints and unlinks both: the state a
+// scenario that stages something between two starts needs to stage against.
+// A scenario that seeds rows before that Close opens the index itself.
+func primeIndex(t *testing.T, path string) {
+	t.Helper()
+
+	db, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
+	if err != nil {
+		t.Fatalf("priming the index: Open() = %v, want nil", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("priming the index: Close() = %v, want nil", err)
+	}
+}
+
 // openRaw opens an independent connection to an index file, with no pragmas
 // beyond the driver's defaults. It is how a scenario reads back what the
 // package's unexported pools left behind — schema_migration rows, the journal

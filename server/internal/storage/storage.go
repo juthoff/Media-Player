@@ -1371,7 +1371,7 @@ func warnLinkedIndex(ctx context.Context, logger *slog.Logger, path string) {
 			continue
 		}
 		if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat != nil && stat.Nlink > 1 {
-			// "more than one hard link" is the text scenarios 244 to 246 in
+			// "more than one hard link" is the text scenarios 244 to 246 and 249 in
 			// linked_unix_test.go find this record by; see hardLinkWarningText.
 			logger.WarnContext(ctx, "an index file has more than one hard link; if nothing here made "+
 				"the other, such as a link-based backup, it may be a file somebody else wants this "+
