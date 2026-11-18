@@ -253,7 +253,7 @@ func (c *SubtitleConverter) convert(ctx context.Context, rootPath, name string,
 		return nil, ErrSidecarTooLarge
 	}
 
-	stdout, stderr, runErr := runFFmpeg(ctx, c.binary, c.self, c.memoryLimit, c.runAs, file, MaxWebVTTBytes, buildArgs)
+	stdout, stderr, runErr := runFFmpeg(ctx, c.binary, c.trampoline(), c.runAs, file, MaxWebVTTBytes, buildArgs)
 
 	// The terminus for ffmpeg's diagnostics, as in Extract: first line only,
 	// and no further than this log.
@@ -261,7 +261,7 @@ func (c *SubtitleConverter) convert(ctx context.Context, rootPath, name string,
 		c.logger.WarnContext(ctx, "ffmpeg reported a problem", "path", path, "output", diagnostics)
 	}
 	if runErr != nil {
-		return nil, ffmpegExit(runErr, c.memoryLimit)
+		return nil, ffmpegExit(runErr, c.trampoline())
 	}
 	// After the exit status, on Extract's precedence: a refused file should
 	// report that it was refused, not that its output was long.

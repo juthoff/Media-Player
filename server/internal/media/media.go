@@ -14,8 +14,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"github.com/juthoff/Media-Player/server/internal/memlimit"
 )
 
 // Identity is the uid and gid every ffprobe and ffmpeg this package starts runs
@@ -552,7 +550,7 @@ func (p *Prober) Probe(ctx context.Context, rootPath, relPath string) (Info, err
 		// execs the way this probe did, through the trampoline under a memory
 		// limit, so a fault only that path has is not cleared by a direct run
 		// (#788).
-		if errors.Is(err, ErrProbeDescriptorUnusable) && checkProbeDescriptor(ctx, p.self, p.binary, p.memoryLimit, p.runAs) == nil {
+		if errors.Is(err, ErrProbeDescriptorUnusable) && checkProbeDescriptor(ctx, p.trampoline(), p.binary, p.runAs) == nil {
 			if p.runAs != nil {
 				return Info{}, p.notReadableByChild(ctx, "the identity ffprobe runs as could not open the file although the descriptor self-check passes; it is kept and reported",
 					path)
@@ -697,7 +695,7 @@ func (p *Prober) output(ctx context.Context, file *os.File, path string) (probeO
 		// Options.MemoryLimit left at zero — every caller before #212, and
 		// every fake-backed test in this package today — never reaches
 		// ffprobe's own exit codes through this branch at all.
-		if p.memoryLimit > 0 && memlimit.Failed(exitErr.ExitCode()) {
+		if p.trampoline().failed(exitErr.ExitCode()) {
 			return probeOutput{}, ErrProbeMemoryLimitFailed
 		}
 		probeErr := &ProbeError{ExitCode: exitErr.ExitCode()}

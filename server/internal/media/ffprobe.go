@@ -6,8 +6,6 @@ import (
 	"math"
 	"os"
 	"strconv"
-
-	"github.com/juthoff/Media-Player/server/internal/memlimit"
 )
 
 const (
@@ -406,13 +404,10 @@ func (p *Prober) run(ctx context.Context, file *os.File) (stdout, stderr *capped
 
 	// The trampoline stands in for ffprobe only when a memory limit was
 	// configured; every other caller of New leaves memoryLimit zero and gets
-	// the direct form unchanged. See memlimit's own package comment for why a
-	// re-exec is what applies the bound at all, and internal/media/doc.go for
-	// what it closes (#212).
-	binary, args := p.binary, probeArgs(operand)
-	if p.memoryLimit > 0 {
-		binary, args = p.self, memlimit.Args(p.memoryLimit, p.binary, args)
-	}
+	// the direct form unchanged. trampoline.wrap is the one place that swap is
+	// decided, shared with checkProbeDescriptor so the check confirming a
+	// descriptor failure execs exactly as this probe did (#788, #805).
+	binary, args := p.trampoline().wrap(p.binary, probeArgs(operand))
 	// childCmd empties the environment and applies the configured identity:
 	// see its comment for why each.
 	cmd := childCmd(ctx, binary, args, p.runAs)

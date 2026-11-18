@@ -1,0 +1,141 @@
+// Tests for the trampoline value (#805): the one place a Prober, Thumbnailer
+// or SubtitleConverter decides whether a child runs directly or through
+// internal/memlimit's re-exec, and whether an exit status is the trampoline's
+// own failure rather than the real binary's.
+//
+// Package media, not media_test: trampoline and its two methods are
+// unexported. Both methods are pure, so nothing here forks; whether a wrapped
+// argv actually reaches the real binary is memorylimit_test.go's to prove.
+//
+// Scenarios:
+//  1. wrap on a trampoline with no limit hands back the binary and args
+//     untouched, whether or not self is set — checks: the returned program
+//     equals binary, and the returned argv equals args element for element
+//  2. wrap with a limit routes the exec through self with memlimit's own argv —
+//     checks: the returned program equals self, and the returned argv equals
+//     memlimit.Args(limit, binary, args) element for element
+//  3. failed with no limit is false for every code, memlimit's own failure
+//     codes included, because no trampoline ran to produce one — checks: the
+//     returned bool for 0, 1, 70 and 71
+//  4. failed with a limit agrees with memlimit.Failed — checks: the returned
+//     bool is true for 70 and 71, false for 0 and 1, and equals
+//     memlimit.Failed of the same code
+//
+// Out of scope:
+//   - What Dispatch does with the argv wrap builds: internal/memlimit's own
+//     tests and memorylimit_test.go cover the re-exec end to end.
+package media
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/juthoff/Media-Player/server/internal/memlimit"
+)
+
+// TestTrampolineWrap covers scenarios 1 and 2 in the file header.
+func TestTrampolineWrap(t *testing.T) {
+	t.Parallel()
+
+	const (
+		// self stands in for this process's own executable.
+		self = "/proc/self/exe"
+		// binary stands in for a resolved ffprobe path.
+		binary = "/usr/bin/ffprobe"
+	)
+	// args is a representative probe argv, the file path last.
+	args := []string{"-v", "error", "-show_streams", "film.mp4"}
+
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+		// tr is the trampoline under test.
+		tr trampoline
+		// wantProgram is the program wrap must return.
+		wantProgram string
+		// wantArgv is the argv wrap must return.
+		wantArgv []string
+	}{
+		{
+			name:        "the zero value execs the binary directly",
+			tr:          trampoline{},
+			wantProgram: binary,
+			wantArgv:    args,
+		},
+		{
+			name:        "a self with no limit still execs the binary directly",
+			tr:          trampoline{self: self, limit: 0},
+			wantProgram: binary,
+			wantArgv:    args,
+		},
+		{
+			name:        "a limit execs self with memlimit's trampoline argv",
+			tr:          trampoline{self: self, limit: 512 << 20},
+			wantProgram: self,
+			wantArgv:    memlimit.Args(512<<20, binary, args),
+		},
+		{
+			name:        "a one-byte limit is still a limit",
+			tr:          trampoline{self: self, limit: 1},
+			wantProgram: self,
+			wantArgv:    memlimit.Args(1, binary, args),
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the returned program and argv.
+			t.Parallel()
+
+			program, argv := tc.tr.wrap(binary, args)
+
+			if program != tc.wantProgram {
+				t.Errorf("%+v.wrap() program = %q, want %q", tc.tr, program, tc.wantProgram)
+			}
+			if !slices.Equal(argv, tc.wantArgv) {
+				t.Errorf("%+v.wrap() argv = %q, want %q", tc.tr, argv, tc.wantArgv)
+			}
+		})
+	}
+}
+
+// TestTrampolineFailed covers scenarios 3 and 4 in the file header.
+func TestTrampolineFailed(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+		// tr is the trampoline under test.
+		tr trampoline
+		// exitCode is the child's exit status handed to failed.
+		exitCode int
+		// want is what failed must return.
+		want bool
+	}{
+		{name: "no limit, success", tr: trampoline{self: "/proc/self/exe"}, exitCode: 0, want: false},
+		{name: "no limit, ordinary refusal", tr: trampoline{self: "/proc/self/exe"}, exitCode: 1, want: false},
+		{name: "no limit, setrlimit code is the binary's own", tr: trampoline{self: "/proc/self/exe"}, exitCode: 70, want: false},
+		{name: "no limit, exec code is the binary's own", tr: trampoline{}, exitCode: 71, want: false},
+		{name: "limit, success", tr: trampoline{self: "/proc/self/exe", limit: 512 << 20}, exitCode: 0, want: false},
+		{name: "limit, ordinary refusal", tr: trampoline{self: "/proc/self/exe", limit: 512 << 20}, exitCode: 1, want: false},
+		{name: "limit, setrlimit failure", tr: trampoline{self: "/proc/self/exe", limit: 512 << 20}, exitCode: 70, want: true},
+		{name: "limit, exec failure", tr: trampoline{self: "/proc/self/exe", limit: 512 << 20}, exitCode: 71, want: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the returned bool and, with a limit, that it
+			// matches memlimit.Failed for the same code.
+			t.Parallel()
+
+			got := tc.tr.failed(tc.exitCode)
+
+			if got != tc.want {
+				t.Errorf("%+v.failed(%d) = %t, want %t", tc.tr, tc.exitCode, got, tc.want)
+			}
+			if tc.tr.limit > 0 && got != memlimit.Failed(tc.exitCode) {
+				t.Errorf("%+v.failed(%d) = %t, but memlimit.Failed(%d) = %t — with a limit the "+
+					"two must agree", tc.tr, tc.exitCode, got, tc.exitCode, memlimit.Failed(tc.exitCode))
+			}
+		})
+	}
+}

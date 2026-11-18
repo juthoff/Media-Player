@@ -33,8 +33,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/juthoff/Media-Player/server/internal/memlimit"
 )
 
 // errDescriptorCheckNotStaged wraps a runDescriptorSelfCheck failure that
@@ -314,9 +312,9 @@ func verifyExtractMemoryCeiling(ctx context.Context, self, binary string, memory
 
 // runTrampolineSelfCheck is runSelfCheck's counterpart for a check that must
 // go through internal/memlimit's trampoline rather than exec binary
-// directly — self and memoryLimit are exactly what Prober.run and
-// Thumbnailer.run already read off memoryLimit > 0 to build their own real
-// trampoline execs, so this runs args under the identical mechanism a real
+// directly — self and memoryLimit are exactly the fields Prober.run and
+// Thumbnailer.run build their trampoline from and pass to trampoline.wrap for
+// their own real execs, so this runs args under the identical mechanism a real
 // probe or extraction would.
 //
 // Any failure is reported as rejectedErr, deliberately without first asking
@@ -336,7 +334,12 @@ func runTrampolineSelfCheck(ctx context.Context, self, binary string, memoryLimi
 	// childCmd, as runSelfCheck: memlimit.Dispatch also hands the real target
 	// an empty environment unconditionally, and the identity applies to the
 	// trampoline, whose execve the real target inherits it through.
-	cmd := childCmd(ctx, self, memlimit.Args(memoryLimit, binary, args), runAs)
+	// INVARIANT: every caller gates on memoryLimit > 0 (New, NewThumbnailer,
+	// NewSubtitleConverter), so wrap always yields the trampoline exec here.
+	// With a zero limit it would exec binary directly, and this ceiling check
+	// would pass without ever crossing the trampoline.
+	program, argv := trampoline{self: self, limit: memoryLimit}.wrap(binary, args)
+	cmd := childCmd(ctx, program, argv, runAs)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
@@ -427,7 +430,7 @@ func stageDescriptorCheckFile(content []byte, runAs *Identity) (*os.File, error)
 // A child that never reached an exit status returns nil as well, unlogged:
 // verifyProbeArgv has already run as the same identity and refuses that case.
 func verifyProbeDescriptor(ctx context.Context, binary string, logger *slog.Logger, runAs *Identity) error {
-	err := checkProbeDescriptor(ctx, "", binary, 0, runAs)
+	err := checkProbeDescriptor(ctx, trampoline{}, binary, runAs)
 	switch {
 	case errors.Is(err, errDescriptorCheckNotStaged):
 		logger.Warn(
@@ -450,20 +453,21 @@ func verifyProbeDescriptor(ctx context.Context, binary string, logger *slog.Logg
 // the machine. Everything verifyProbeDescriptor's comment says about what the
 // check runs and what it rejects describes this function.
 //
-// self and memoryLimit are Prober.run's own: with memoryLimit nonzero the check
-// execs self with memlimit.Args around probeArgs, exactly as the probe it
-// confirms did, so a fault only the trampoline path has — fd 3 lost across its
-// execve, the #218 class — fails the check too rather than being cleared by a
-// direct run that never crosses it (#788). Under the trampoline, an exit code
-// memlimit.Failed recognises is Dispatch's own failure, not ffprobe's answer,
-// and wraps errDescriptorCheckNotStarted. verifyProbeDescriptor passes "" and
-// 0: New's check stays direct, and the trampoline is verifyProbeMemoryCeiling's
-// to prove.
-func checkProbeDescriptor(ctx context.Context, self, binary string, memoryLimit uint64, runAs *Identity) error {
-	program, buildArgs := binary, probeArgs
-	if memoryLimit > 0 {
-		program = self
-		buildArgs = func(operand string) []string { return memlimit.Args(memoryLimit, binary, probeArgs(operand)) }
+// tr is Prober.run's own (Prober.trampoline), and the check execs through
+// tr.wrap exactly as the probe it confirms did, so a fault only the trampoline
+// path has — fd 3 lost across its execve, the #218 class — fails the check too
+// rather than being cleared by a direct run that never crosses it (#788). An
+// exit code tr.failed recognises is Dispatch's own failure, not ffprobe's
+// answer, and wraps errDescriptorCheckNotStarted. verifyProbeDescriptor passes
+// the zero trampoline: New's check stays direct, and the trampoline is
+// verifyProbeMemoryCeiling's to prove.
+func checkProbeDescriptor(ctx context.Context, tr trampoline, binary string, runAs *Identity) error {
+	// wrap's program does not depend on the argv, so it is read once here
+	// with none; the builder re-wraps each operand's argv the same way.
+	program, _ := tr.wrap(binary, nil)
+	buildArgs := func(operand string) []string {
+		_, argv := tr.wrap(binary, probeArgs(operand))
+		return argv
 	}
 	stdout, _, timedOut, runErr := runDescriptorSelfCheck(ctx, program, descriptorCheckContent, buildArgs, runAs)
 	if runErr == nil {
@@ -491,7 +495,7 @@ func checkProbeDescriptor(ctx context.Context, self, binary string, memoryLimit 
 	// Nor did one the trampoline failed to hand over: Dispatch exits positive
 	// on purpose, and read as a plain non-zero exit below it would clear the
 	// machine without ffprobe ever having run.
-	if memoryLimit > 0 && memlimit.Failed(exitErr.ExitCode()) {
+	if tr.failed(exitErr.ExitCode()) {
 		return fmt.Errorf("%w: the memory-limit trampoline could not run %s: %w",
 			errDescriptorCheckNotStarted, binary, runErr)
 	}

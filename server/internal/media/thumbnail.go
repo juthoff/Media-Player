@@ -13,8 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/juthoff/Media-Player/server/internal/memlimit"
 )
 
 const (
@@ -691,7 +689,7 @@ func (t *Thumbnailer) Extract(ctx context.Context, rootPath, relPath string, dur
 	}
 
 	if runErr != nil {
-		return nil, ffmpegExit(runErr, t.memoryLimit)
+		return nil, ffmpegExit(runErr, t.trampoline())
 	}
 
 	// After the exit status, on the same precedence Probe uses: a file ffmpeg
@@ -944,16 +942,17 @@ func thumbnailArgs(offset time.Duration, streamIndex int, operand string) []stri
 // by verifyExtractDescriptor and never reclassified per file — see
 // ErrExtractDescriptorUnusable for why the two sides differ there.
 func (t *Thumbnailer) run(ctx context.Context, file *os.File, offset time.Duration, streamIndex int) (stdout, stderr *cappedBuffer, err error) {
-	return runFFmpeg(ctx, t.binary, t.self, t.memoryLimit, t.runAs, file, maxImage,
+	return runFFmpeg(ctx, t.binary, t.trampoline(), t.runAs, file, maxImage,
 		func(operand string) []string { return thumbnailArgs(offset, streamIndex, operand) })
 }
 
 // runFFmpeg is the one exec every ffmpeg run in this package goes through —
 // Thumbnailer.run for a frame, SubtitleConverter's two methods for WebVTT. It
 // attaches file as the child's descriptor, builds the argv around the operand
-// that attachment yields, substitutes the memory-limit trampoline when
-// memoryLimit is nonzero, caps both output streams and runs the child under
-// ctx with an empty environment, as runAs when that is set (childCmd).
+// that attachment yields, substitutes the memory-limit trampoline through
+// tr.wrap (a direct exec for the zero trampoline), caps both output streams and
+// runs the child under ctx with an empty environment, as runAs when that is set
+// (childCmd).
 // stdoutLimit is the cap on what the child may print, maxImage for a frame
 // and MaxWebVTTBytes for a subtitle; stderr is always capped at maxStderr.
 //
@@ -962,7 +961,7 @@ func (t *Thumbnailer) run(ctx context.Context, file *os.File, offset time.Durati
 // the caller can tell a deadline from a verdict. Only on the failing path: a
 // run that finished a moment before the deadline produced usable output, and
 // throwing it away would turn a success into a retry.
-func runFFmpeg(ctx context.Context, binary, self string, memoryLimit uint64, runAs *Identity, file *os.File,
+func runFFmpeg(ctx context.Context, binary string, tr trampoline, runAs *Identity, file *os.File,
 	stdoutLimit int, buildArgs func(operand string) []string) (stdout, stderr *cappedBuffer, err error) {
 	stdout = &cappedBuffer{limit: stdoutLimit}
 	stderr = &cappedBuffer{limit: maxStderr}
@@ -974,13 +973,8 @@ func runFFmpeg(ctx context.Context, binary, self string, memoryLimit uint64, run
 	// limit was configured. cmd/mediaserver's real Thumbnailer and converter set
 	// one (ExtractMemoryLimit); one built with its MemoryLimit left at zero —
 	// every fake-backed test in this package — never takes it.
-	args := buildArgs(operand)
-	if memoryLimit > 0 {
-		// One tuple assignment on purpose: memlimit.Args must be handed ffmpeg's
-		// path, which binary holds until self replaces it on this same line.
-		binary, args = self, memlimit.Args(memoryLimit, binary, args)
-	}
-	cmd := childCmd(ctx, binary, args, runAs)
+	program, args := tr.wrap(binary, buildArgs(operand))
+	cmd := childCmd(ctx, program, args, runAs)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	cmd.WaitDelay = waitDelay
@@ -1010,10 +1004,11 @@ func runFFmpeg(ctx context.Context, binary, self string, memoryLimit uint64, run
 // is a signal, which is not a verdict on the rule ProbeError states: blaming a
 // title for the Pi running out of memory would be wrong. When the trampoline is
 // in play an ordinary positive exit is not automatically one either — see
-// Prober.output's identical check — so memlimit.Failed is asked first, and only
-// when a limit was actually configured. What is left is ffmpeg having run and
-// refused the file, an *ExtractError carrying the status and nothing else.
-func ffmpegExit(err error, memoryLimit uint64) error {
+// Prober.output's identical check — so tr.failed is asked first, which is only
+// ever true when a limit was actually configured. What is left is ffmpeg having
+// run and refused the file, an *ExtractError carrying the status and nothing
+// else.
+func ffmpegExit(err error, tr trampoline) error {
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) {
 		return fmt.Errorf("running ffmpeg: %w", err)
@@ -1021,7 +1016,7 @@ func ffmpegExit(err error, memoryLimit uint64) error {
 	if exitErr.ExitCode() < 0 {
 		return ErrExtractInterrupted
 	}
-	if memoryLimit > 0 && memlimit.Failed(exitErr.ExitCode()) {
+	if tr.failed(exitErr.ExitCode()) {
 		return ErrExtractMemoryLimitFailed
 	}
 	return &ExtractError{ExitCode: exitErr.ExitCode()}
