@@ -60,6 +60,11 @@
 //  12. a cache directory this server owns is still served from — checks: the
 //     status is 200 and the body is the cached file's bytes. The guard row that
 //     keeps scenario 11 from being satisfied by a handler that serves nothing
+//  13. a foreign-owned cache directory is logged once while it persists, not
+//     once per request (#770) — checks, for both routes: that three requests
+//     each answer 500 and leave exactly one ERROR record between them; that a
+//     request after the owner is put right is served 200; and that the fault
+//     returning after that logs one ERROR record again
 //
 // serveCachedFile is reached in-package for the same reason the predicate rows
 // are: a directory owned by a third uid cannot be staged by a test process, so
@@ -426,6 +431,86 @@ func TestServeCachedFileRefusesAForeignOwnedDirectory(t *testing.T) {
 			}
 			if record := logged.String(); strings.Contains(record, dir) {
 				t.Errorf("the log holds %q, want the cache directory's path %q left out of it", record, dir)
+			}
+		})
+	}
+}
+
+// TestServeCachedFileLogsAForeignOwnedDirectoryOnce covers scenario 13 of the
+// file header: a misconfigured cache directory is one fault, however many
+// requests the library grid sends into it (#770).
+func TestServeCachedFileLogsAForeignOwnedDirectoryOnce(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// id is a well-formed id for the route's cache.
+		id string
+		// dir picks the route's cache directory off the server.
+		dir func(s *Server) string
+		// extension is what the cache names its files with.
+		extension string
+		// serve calls the route's handler for id.
+		serve func(s *Server, w http.ResponseWriter, r *http.Request, id string)
+	}{
+		{
+			name: "getImage", id: library.PrefixImage + "_abcdefghijklmnopqrstuvwxyz",
+			dir: func(s *Server) string { return s.thumbnailDir }, extension: thumbnailExtension,
+			serve: func(s *Server, w http.ResponseWriter, r *http.Request, id string) {
+				s.GetImage(w, r, gen.ImageId(id), gen.GetImageParams{})
+			},
+		},
+		{
+			name: "getSubtitle", id: library.PrefixSubtitle + "_abcdefghijklmnopqrstuvwxyz",
+			dir: func(s *Server) string { return s.subtitleDir }, extension: subtitleExtension,
+			serve: func(s *Server, w http.ResponseWriter, r *http.Request, id string) {
+				s.GetSubtitle(w, r, gen.SubtitleId(id), gen.GetSubtitleParams{})
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: each response's status, and the number of ERROR
+			// records after each phase.
+			t.Parallel()
+
+			server, logged := testServer(t)
+			// Requests below run one after another, so a plain bool is safe to flip.
+			foreign := true
+			server.foreignOwner = func(any) (uint32, bool) { return foreignCacheOwnerUID, foreign }
+			if err := os.WriteFile(filepath.Join(tc.dir(server), tc.id+tc.extension), []byte("cached"), 0o600); err != nil {
+				t.Fatalf("staging the cached file: %v", err)
+			}
+			request := func(want int) {
+				t.Helper()
+				rec := httptest.NewRecorder()
+				tc.serve(server, rec, httptest.NewRequest(http.MethodGet, "/", nil), tc.id)
+				if rec.Code != want {
+					t.Errorf("the route answered %d, want %d", rec.Code, want)
+				}
+			}
+			errorRecords := func() int {
+				return strings.Count(logged.String(), `"level":"ERROR"`)
+			}
+
+			for range 3 {
+				request(http.StatusInternalServerError)
+			}
+			if got := errorRecords(); got != 1 {
+				t.Errorf("three refused requests left %d ERROR records, want 1: one misconfiguration "+
+					"is one fault, and the grid sends many requests per page", got)
+			}
+
+			foreign = false
+			request(http.StatusOK)
+
+			foreign = true
+			request(http.StatusInternalServerError)
+			if got := errorRecords(); got != 2 {
+				t.Errorf("the fault returning after a recovery left %d ERROR records in all, want 2: "+
+					"a new occurrence is news to an operator", got)
 			}
 		})
 	}

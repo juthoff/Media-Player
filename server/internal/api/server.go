@@ -95,6 +95,10 @@ type Server struct {
 	// internal test can stand in a directory owned by a third uid, which a test
 	// process cannot create; see ownerCheck.
 	foreignOwner func(sys any) (uid uint32, foreign bool)
+	// foreignCacheLogged records which cache directories' foreign-owner fault
+	// serveCachedFile has already logged (#770). Mutable, like pairingLimit, and
+	// it guards itself.
+	foreignCacheLogged faultOnce
 	// libraries is the set of library identifiers the catalog is held to, never
 	// nil. LibraryRepo.Sync never removes a root, so a library taken out of the
 	// configuration keeps its rows in the index, and streaming refuses to play

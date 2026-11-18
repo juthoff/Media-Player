@@ -9,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"sync"
 	"syscall"
 
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
@@ -175,8 +176,7 @@ func openCachedFile(dir, name, kind string, foreign func(sys any) (uint32, bool)
 		return nil, nil, err
 	}
 	if uid, refused := foreign(self.Sys()); refused {
-		return nil, nil, fmt.Errorf("the %s cache directory is owned by uid %d, neither this server nor root",
-			kind, uid)
+		return nil, nil, &foreignCacheDirError{kind: kind, uid: uid}
 	}
 
 	info, err := root.Lstat(name)
@@ -405,6 +405,54 @@ func (s *Server) ownedOnlyByUnconfiguredRoots(owners []string) bool {
 	return len(owners) > 0 && !slices.ContainsFunc(owners, s.configured)
 }
 
+// foreignCacheDirError is what openCachedFile refuses a cache directory owned
+// by neither this server nor root with (#708). Its own type so serveCachedFile
+// can log it once per directory rather than once per request (#770).
+type foreignCacheDirError struct {
+	// kind is the cache's word in prose: "thumbnail" or "subtitle".
+	kind string
+	// uid is the directory's owner.
+	uid uint32
+}
+
+// Error names the cache and the owner's uid, and not the path.
+func (e *foreignCacheDirError) Error() string {
+	return fmt.Sprintf("the %s cache directory is owned by uid %d, neither this server nor root", e.kind, e.uid)
+}
+
+// faultOnce remembers which cache directories have had their foreign-owner
+// fault logged, so serveCachedFile logs it once while it persists (#770). The
+// zero value is ready to use, and it guards itself: unlike the set-once fields
+// beside it on Server, every request may touch it.
+type faultOnce struct {
+	// mu guards logged.
+	mu sync.Mutex
+	// logged holds the directories whose fault has been logged and not since
+	// cleared.
+	logged map[string]struct{}
+}
+
+// first reports whether key's fault is not yet logged, and marks it logged.
+func (f *faultOnce) first(key string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, seen := f.logged[key]; seen {
+		return false
+	}
+	if f.logged == nil {
+		f.logged = make(map[string]struct{})
+	}
+	f.logged[key] = struct{}{}
+	return true
+}
+
+// clear forgets key, so its fault is logged again should it come back.
+func (f *faultOnce) clear(key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.logged, key)
+}
+
 // serveCachedFile answers a request for the cached file id names in the cache
 // spec describes. GetImage's doc comment gives the reasoning behind every step
 // here, which both cache routes share: the id-shape check that collapses a
@@ -443,6 +491,20 @@ func (s *Server) serveCachedFile(w http.ResponseWriter, r *http.Request, id stri
 	name := id + spec.extension
 
 	f, info, err := openCachedFile(spec.dir, name, spec.kind, s.ownerCheck())
+	var refused *foreignCacheDirError
+	if errors.As(err, &refused) {
+		// Still a 500 every time, but logged once while it lasts: the library grid
+		// sends many requests a page, and one chown is the whole fix (#770).
+		if s.foreignCacheLogged.first(spec.dir) {
+			s.internalError(w, r, err, spec.operation)
+			return
+		}
+		s.writeError(w, r, http.StatusInternalServerError, codeInternal, internalErrorMessage, "")
+		return
+	}
+	// Any other outcome means the owner check passed or never ran, so a fault
+	// that comes back later is news again.
+	s.foreignCacheLogged.clear(spec.dir)
 	if errors.Is(err, errCachedFileLinked) {
 		// Neither the id nor the path goes into the record: for getImage the id
 		// is the credential, for getSubtitle it is redacted from every log
