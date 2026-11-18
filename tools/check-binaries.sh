@@ -16,9 +16,10 @@ set -euo pipefail
 # keeps a file with an invalid UTF-8 byte; this pins it for every grep.)
 export LC_ALL=C
 
-# The MIME check below tolerates a failing pipeline, so a `git ls-files` that
-# errors (not a work tree, a dubious-ownership refusal) would feed it an empty
-# list and pass. Let set -e stop on it here instead.
+# Every pass below reads `git ls-files` inside a pipeline or a command
+# substitution, where a git that errors (not a work tree, a dubious-ownership
+# refusal) is easy to mistake for an empty list. Let set -e stop on it here,
+# before any pass runs, so that failure gets git's own message.
 git ls-files >/dev/null
 
 # Without file(1) this check would pass while inspecting nothing, which is worse
@@ -27,6 +28,18 @@ if ! command -v file >/dev/null 2>&1; then
   echo "check-binaries: file(1) not found — cannot verify tracked files." >&2
   exit 1
 fi
+
+# tracked_paths prints `git ls-files -z`, with a top-level path named "-"
+# written as "./-": file(1) and grep both read stdin for a bare "-" operand,
+# even after --, so that file would be inspected as empty and pass every check.
+tracked_paths() {
+  git ls-files -z | while IFS= read -r -d '' path; do
+    if [ "$path" = - ]; then
+      path=./-
+    fi
+    printf '%s\0' "$path"
+  done
+}
 
 # The types below are a host matrix, not a guess. Removing one blinds the check
 # on that platform: Mach-O covers a macOS developer build, the three ELF forms
@@ -38,15 +51,30 @@ fi
 # This reads `git ls-files`, so it sees the index and not history. A payload
 # smuggled inside a text file (a base64 blob in a shell script reports as
 # text/x-shellscript) is caught by the encoded-payload heuristic further down.
+#
+# A file(1) or xargs that fails partway through must fail the guard instead of
+# passing as "nothing found". pipefail reports a pipeline's rightmost non-zero
+# status, so in one pipeline grep's no-match 1 would mask xargs' 123 exactly
+# when the tree looks clean. The listing and the match are therefore two steps:
+# the first carries any git, xargs or file(1) failure, and the second
+# accepts grep's 1 (no match, the passing case) but nothing higher, so a grep
+# that cannot run (126, 127) stops the guard here, the first pass to use it.
+# A path deleted from the working tree is not a failure: file(1) prints
+# "cannot open" for it and exits 0, and no MIME type in that line matches.
+# -r skips file(1) when nothing is tracked, since a file(1) with no operand
+# is a usage error.
+mime_failed() {
+  echo "check-binaries: the MIME scan failed (git, xargs, file(1) or grep exited non-zero) — cannot verify tracked files." >&2
+  exit 1
+}
+mime=$(tracked_paths | xargs -0 -r file --mime-type --) || mime_failed
+# "$?" below is the substitution's status, which a bare assignment passes on; an
+# `export` or `readonly` prefix would turn it into 0 and let a broken grep pass.
 offenders=$(
-  git ls-files -z \
-    | xargs -0 file --mime-type -- \
-    | grep -E ':[[:space:]]*application/(x-(mach-binary|executable|pie-executable|sharedlib|dosexec|archive)|gzip|zip|wasm)$' \
-    || true
-)
+  printf '%s\n' "$mime" \
+    | grep -E ':[[:space:]]*application/(x-(mach-binary|executable|pie-executable|sharedlib|dosexec|archive)|gzip|zip|wasm)$'
+) || [ "$?" -le 1 ] || mime_failed
 
-# grep exits 1 when nothing matches, and nothing matching is the passing case,
-# which is why the pipeline above tolerates a non-zero status.
 status=0
 
 # report prints the heading $1 and the offender list $2 to stderr and marks the
@@ -107,7 +135,7 @@ wrapped_re="^[[:space:]]*[A-Za-z0-9+/]{${wrapped_min_width},}={0,2}[[:space:]]*$
 #     success and anything higher (2 for a read error, 126 and 127 for a grep
 #     that cannot run) into failure, which xargs then reports as non-zero.
 tracked_files() {
-  git ls-files -z | while IFS= read -r -d '' path; do
+  tracked_paths | while IFS= read -r -d '' path; do
     # INVARIANT: keep the if-form. `[ -f ] && printf` leaves the loop at status 1 when
     # the last path is not a regular file, and pipefail turns that into a scan failure.
     if [ -f "$path" ]; then

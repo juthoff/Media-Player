@@ -80,7 +80,10 @@ and `wasm`. The type list is a host matrix rather than a guess: macOS Mach-O, th
 forms, Windows PE — and the archive and compression types, because bundling the binary is the
 obvious way around a check that only looks for binaries.
 
-It hard-fails if `file(1)` is absent. A guard that cannot run must say so rather than succeed.
+It hard-fails if `file(1)` is absent, and if `git`, `xargs` or `file(1)` exits non-zero partway
+through the listing. A guard that cannot run must say so rather than succeed. Only `grep` finding no
+match counts as a pass. A top-level path named `-` is handed to `file(1)` and `grep` as `./-`,
+because both read stdin for a bare `-` operand even after `--`.
 
 A binary pasted into a text file as base64 reports as `text/*`, so a second pass greps the tracked
 text files (`grep -I`) for the two shapes such a payload takes: one long base64 run on a single line

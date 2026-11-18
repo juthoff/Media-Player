@@ -51,8 +51,9 @@
 //     read a file must fail the guard closed rather than report nothing found
 //     (issue #792). Skipped as root, which reads the file regardless of its mode.
 //  13. the script run with a PATH holding every program it needs except grep:
-//     exit status exactly 1, stderr carrying the same guard reason as
-//     scenario 12. A grep that cannot run must fail the guard closed too (#792).
+//     exit status exactly 1, stderr carrying the guard's own "check-binaries:
+//     the MIME scan failed" reason, since the MIME pass is the first to run
+//     grep (#830). A grep that cannot run must fail the guard closed too (#792).
 //     The PATH is a temp dir of symlinks to the real bash, sh, git, file and
 //     xargs and nothing else, so no grep is reachable through it.
 //  14. one tree holding the scenario 8 gzip stream, the scenario 2 payload and
@@ -77,6 +78,21 @@
 //  20. a staged symlink whose 120-character link text is removed from the
 //     working tree before the run: exit status 1, stderr names the link, so
 //     the pass reads the index blob rather than the working tree.
+//  21. the script run with a PATH like scenario 13's, grep included, whose
+//     file(1) is a stub that prints one plausible text/plain line and exits 1:
+//     exit status exactly 1, stderr carrying the guard's own "check-binaries:
+//     the MIME scan failed" reason. A file(1) that fails must fail the MIME pass
+//     closed rather than pass as "no binary found" (#830).
+//  22. the same PATH whose xargs is a stub that exits 1 without running
+//     anything: exit status exactly 1, stderr carrying the same MIME reason as
+//     scenario 21. The base64 passes run xargs too and already fail with their
+//     own reason, so only the MIME reason proves the MIME pass noticed (#830).
+//  23. the scenario 8 gzip stream tracked at the top-level path "-": exit
+//     status 1, stderr names "./-". file(1) and grep read stdin for a bare "-"
+//     operand even after --, so without the script's rewrite to "./-" the file
+//     would be inspected as empty and pass every check.
+//  24. the scenario 2 payload tracked at the top-level path "-": exit status 1,
+//     stderr names "./-", for the same reason, through the base64 pass.
 //
 // Every scenario in TestCheckBinariesScript also asserts that stderr does not
 // name the clean file staged beside the fixtures.
@@ -416,6 +432,18 @@ func TestCheckBinariesScript(t *testing.T) {
 			wantExit:           1,
 			wantNamed:          []string{"assets/link"},
 		},
+		{
+			name:      "a gzip stream tracked at the top-level path - fails naming ./-",
+			files:     []checkBinariesFixture{{path: "-", body: checkBinariesGzip(t), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"./-"},
+		},
+		{
+			name:      "a 120-character base64 run tracked at the top-level path - fails naming ./-",
+			files:     []checkBinariesFixture{{path: "-", body: payload(120), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"./-"},
+		},
 	}
 
 	for _, tc := range tests {
@@ -500,25 +528,61 @@ func checkBinariesWantFailClosed(t *testing.T, code int, stdout, stderr, why str
 	}
 }
 
-// checkBinariesGuardReason is the start of the script's own message for a
+// checkBinariesBase64Reason is the start of the script's own message for a
 // base64 scan whose grep could not read a file or could not run, as opposed to
 // a message grep printed on its own behalf or the guard's other reasons (a
 // missing file(1) also starts "check-binaries:").
-const checkBinariesGuardReason = "check-binaries: the base64 scan failed"
+const checkBinariesBase64Reason = "check-binaries: the base64 scan failed"
 
-// checkBinariesWantGrepFailure fails the test unless a run failed closed with
-// exit status exactly 1 and stderr carrying the guard's own reason, which is
-// how the script reports a grep that could not read a file or could not run.
-func checkBinariesWantGrepFailure(t *testing.T, code int, stdout, stderr, why string) {
+// checkBinariesMIMEReason is the start of the script's own message for a MIME
+// pass whose file(1) or xargs failed, as opposed to the base64 passes' reason
+// in checkBinariesBase64Reason, which an xargs failure would also produce.
+const checkBinariesMIMEReason = "check-binaries: the MIME scan failed"
+
+// checkBinariesWantGuardFailure fails the test unless a run failed closed with
+// exit status exactly 1 and stderr carrying reason, the guard's own message
+// for the pass that should have stopped it. why names the condition, for the
+// failure message.
+func checkBinariesWantGuardFailure(t *testing.T, code int, stdout, stderr, reason, why string) {
 	t.Helper()
 
 	checkBinariesWantFailClosed(t, code, stdout, stderr, why)
 	if code != 1 {
 		t.Errorf("exit status = %d, want exactly 1 (stdout: %q, stderr: %q)", code, stdout, stderr)
 	}
-	if !strings.Contains(stderr, checkBinariesGuardReason) {
-		t.Errorf("stderr = %q, want the guard's own %q reason, not only the failing tool's message", stderr, checkBinariesGuardReason)
+	if !strings.Contains(stderr, reason) {
+		t.Errorf("stderr = %q, want the guard's own %q reason, not only the failing tool's message: %s", stderr, reason, why)
 	}
+}
+
+// checkBinariesScrubbedEnv returns a bin dir holding a symlink to each of the
+// real tools, found on the test's PATH, and the test's environment with PATH
+// replaced by that dir alone. It skips the test when a tool is missing.
+// Symlinks keep each program's own name as argv[0], which a multi-call binary
+// such as busybox dispatches on. The script's own shebang is not used: exitCode
+// starts bash from the test's PATH and hands it the script, so env(1) is not
+// needed in the bin dir.
+func checkBinariesScrubbedEnv(t *testing.T, tools []string) (bin string, env []string) {
+	t.Helper()
+
+	bin = t.TempDir()
+	for _, tool := range tools {
+		target, err := exec.LookPath(tool)
+		if err != nil {
+			t.Skipf("skipping: %s not found on PATH; tools/check-binaries.sh needs it", tool)
+		}
+		if err := os.Symlink(target, filepath.Join(bin, tool)); err != nil {
+			t.Fatalf("symlink %s: %v", tool, err)
+		}
+	}
+
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "PATH=") {
+			env = append(env, kv)
+		}
+	}
+	env = append(env, "PATH="+bin)
+	return bin, env
 }
 
 // TestCheckBinariesScriptUnreadable runs tools/check-binaries.sh against a
@@ -602,7 +666,7 @@ func TestCheckBinariesScriptUnreadable(t *testing.T) {
 				}
 				return
 			}
-			checkBinariesWantGrepFailure(t, code, stdout, stderr, "a file grep cannot read must fail the guard")
+			checkBinariesWantGuardFailure(t, code, stdout, stderr, checkBinariesBase64Reason, "a file grep cannot read must fail the guard")
 		})
 	}
 }
@@ -620,30 +684,69 @@ func TestCheckBinariesScriptNoGrep(t *testing.T) {
 	checkBinariesWrite(t, root, checkBinariesFixture{path: checkBinariesCleanFile, body: []byte(checkBinariesCleanBody)})
 	checkBinariesGit(t, root, "add", "--", checkBinariesCleanFile)
 
-	// Symlinks keep each program's own name as argv[0], which a multi-call
-	// binary such as busybox dispatches on.
-	bin := t.TempDir()
-	for _, tool := range []string{"bash", "sh", "git", "file", "xargs"} {
-		target, err := exec.LookPath(tool)
-		if err != nil {
-			t.Skipf("skipping: %s not found on PATH; tools/check-binaries.sh needs it", tool)
-		}
-		if err := os.Symlink(target, filepath.Join(bin, tool)); err != nil {
-			t.Fatalf("symlink %s: %v", tool, err)
-		}
-	}
-
-	var env []string
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "PATH=") {
-			env = append(env, kv)
-		}
-	}
-	// The script's own shebang is not used: exitCode starts bash from the
-	// test's PATH and hands it the script, so env(1) is not needed here.
-	env = append(env, "PATH="+bin)
+	_, env := checkBinariesScrubbedEnv(t, []string{"bash", "sh", "git", "file", "xargs"})
 
 	code, stdout, stderr := exitCode(t, filepath.Join("tools", "check-binaries.sh"), root, env)
 
-	checkBinariesWantGrepFailure(t, code, stdout, stderr, "a grep that cannot run must fail the guard")
+	checkBinariesWantGuardFailure(t, code, stdout, stderr, checkBinariesMIMEReason, "a grep that cannot run must fail the guard")
+}
+
+// TestCheckBinariesScriptMIMEFailure runs tools/check-binaries.sh with a
+// scrubbed PATH in which one tool the MIME pass pipes through is a stub that
+// exits 1. These are scenarios 21 and 22 in the file header.
+func TestCheckBinariesScriptMIMEFailure(t *testing.T) {
+	t.Parallel()
+	checkBinariesNeedTools(t)
+
+	tests := []struct {
+		// name is the subtest title, read as a plain-English scenario.
+		name string
+		// stub is the tool replaced in the bin dir; every other tool the script
+		// runs stays a symlink to the real one.
+		stub string
+		// body is the stub's full contents, a #!/bin/sh script.
+		body string
+		// why names the failure the guard must notice, for the failure message.
+		why string
+	}{
+		{
+			name: "a file(1) that exits 1 after printing a text line fails the MIME pass closed",
+			stub: "file",
+			body: "#!/bin/sh\necho 'tools/check-binaries.sh: text/plain'\nexit 1\n",
+			why:  "a failing file(1) must fail the MIME pass",
+		},
+		{
+			name: "an xargs that exits 1 fails the MIME pass closed",
+			stub: "xargs",
+			body: "#!/bin/sh\nexit 1\n",
+			why:  "a failing xargs must fail the MIME pass",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: process exit status, and whether stderr carries
+			// the guard's own MIME-scan reason.
+			t.Parallel()
+
+			root := checkBinariesRepo(t)
+			checkBinariesWrite(t, root, checkBinariesFixture{path: checkBinariesCleanFile, body: []byte(checkBinariesCleanBody)})
+			checkBinariesGit(t, root, "add", "--", checkBinariesCleanFile)
+
+			var tools []string
+			for _, tool := range []string{"bash", "sh", "git", "grep", "file", "xargs"} {
+				if tool != tc.stub {
+					tools = append(tools, tool)
+				}
+			}
+			bin, env := checkBinariesScrubbedEnv(t, tools)
+			if err := os.WriteFile(filepath.Join(bin, tc.stub), []byte(tc.body), 0o755); err != nil {
+				t.Fatalf("write %s stub: %v", tc.stub, err)
+			}
+
+			code, stdout, stderr := exitCode(t, filepath.Join("tools", "check-binaries.sh"), root, env)
+
+			checkBinariesWantGuardFailure(t, code, stdout, stderr, checkBinariesMIMEReason, tc.why)
+		})
+	}
 }
