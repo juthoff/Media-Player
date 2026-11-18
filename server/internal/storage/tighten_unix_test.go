@@ -169,7 +169,7 @@
 //     another uid needs os.Chown, so this runs only as root and is skipped
 //     otherwise — on an ordinary runner the owner comparison is reached only on
 //     its this-process side, by scenario 235
-//  244. the index-file owner predicate lets only this process through — checks:
+//  247. the index-file owner predicate lets only this process through — checks:
 //     the answer ownedByThisProcess gives for a file owned by this process's
 //     euid, by a third uid, and by root (its own only on a root runner), and that it
 //     fails closed — not owned — for a nil Sys(), a nil *syscall.Stat_t and a
@@ -1499,7 +1499,7 @@ func TestForeignDataDirOwner(t *testing.T) {
 
 // TestOwnedByThisProcess covers the predicate tightenIndexFile uses to decide
 // whether a loose index file missing from the snapshot is this start's own. See
-// scenario 244 in the file header.
+// scenario 247 in the file header.
 //
 // A table over Sys() values, for TestForeignDataDirOwner's reason: a file owned
 // by a third uid is what a test process cannot create, and a nil or foreign Sys()

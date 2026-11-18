@@ -66,9 +66,9 @@
 //     a new directory returned no error and that no level=WARN record was
 //     written. Before #737, under the usual 022 umask SQLite created index.db
 //     and its companions at 0644, which is exactly the four false warnings issue
-//     734 reports; they now start at 0600 (scenario 245), so this stands as the
+//     734 reports; they now start at 0600 (scenario 248), so this stands as the
 //     guard that a fresh install stays quiet should that creation ever fail
-//  245. a fresh install creates every index file owner-only — checks: that Open
+//  248. a fresh install creates every index file owner-only — checks: that Open
 //     on a path under a new directory returned no error, that index.db, -wal and
 //     -shm are mode 0600 afterwards, and that no record says an index file this
 //     start created was narrowed: a file that needed narrowing was group-readable
@@ -679,7 +679,7 @@ func TestOpenTightensIndex(t *testing.T) {
 }
 
 // TestOpenFirstRunWarnsAboutNothing covers what a first start says about the
-// permissions it repairs. See scenarios 241 and 242 in the file header.
+// permissions it repairs. See scenarios 241, 242 and 248 in the file header.
 func TestOpenFirstRunWarnsAboutNothing(t *testing.T) {
 	t.Parallel()
 
