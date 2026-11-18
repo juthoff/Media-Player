@@ -48,11 +48,21 @@ offenders=$(
 # grep exits 1 when nothing matches, and nothing matching is the passing case,
 # which is why the pipeline above tolerates a non-zero status.
 status=0
-if [ -n "$offenders" ]; then
-  echo "compiled binaries must not be committed:" >&2
-  echo "$offenders" >&2
-  status=1
-fi
+
+# report prints the heading $1 and the offender list $2 to stderr and marks the
+# run failed; with an empty list it does nothing. Every pass reports before the
+# script exits, so one offender never hides another found by a different pass.
+report() {
+  # INVARIANT: keep the if-form. `[ -n ] && ...` would return 1 on an empty list,
+  # and set -e would end the script at the first clean pass.
+  if [ -n "$2" ]; then
+    echo "$1" >&2
+    echo "$2" >&2
+    status=1
+  fi
+}
+
+report "compiled binaries must not be committed:" "$offenders"
 
 # Encoded payloads in text files. Two shapes, each with a threshold measured
 # against the tree rather than guessed: the longest base64-alphabet run tracked
@@ -127,15 +137,7 @@ wrapped=$(
       done
 ) || grep_failed
 
-if [ -n "$unwrapped" ]; then
-  echo "text files must not carry an encoded payload (a base64 run of ${unwrapped_min_run}+ characters on one line):" >&2
-  echo "$unwrapped" >&2
-  status=1
-fi
-if [ -n "$wrapped" ]; then
-  echo "text files must not carry an encoded payload (${wrapped_min_lines}+ lines of pure base64, ${wrapped_min_width}+ characters wide):" >&2
-  echo "$wrapped" >&2
-  status=1
-fi
+report "text files must not carry an encoded payload (a base64 run of ${unwrapped_min_run}+ characters on one line):" "$unwrapped"
+report "text files must not carry an encoded payload (${wrapped_min_lines}+ lines of pure base64, ${wrapped_min_width}+ characters wide):" "$wrapped"
 
 exit "$status"

@@ -55,6 +55,11 @@
 //     scenario 12. A grep that cannot run must fail the guard closed too (#792).
 //     The PATH is a temp dir of symlinks to the real bash, sh, git, file and
 //     xargs and nothing else, so no grep is reachable through it.
+//  14. one tree holding the scenario 8 gzip stream, the scenario 2 payload and
+//     the scenario 5 wrapped lines, each in its own file: exit status 1, stderr
+//     names all three files and not the clean file beside them. Every pass
+//     reports its offenders before the script exits, so one offender never
+//     hides another found by a different pass.
 //
 // Every scenario in TestCheckBinariesScript also asserts that stderr does not
 // name the clean file staged beside the fixtures.
@@ -325,6 +330,16 @@ func TestCheckBinariesScript(t *testing.T) {
 			env:       utf8Env,
 			wantExit:  1,
 			wantNamed: []string{"tools/stray.sh"},
+		},
+		{
+			name: "an archive, an unwrapped run and wrapped lines in one tree fail naming all three",
+			files: []checkBinariesFixture{
+				{path: "assets/bundle.gz", body: checkBinariesGzip(t), tracked: true},
+				{path: "tools/install.sh", body: payload(120), tracked: true},
+				{path: "docs/release.txt", body: wrapped(4), tracked: true},
+			},
+			wantExit:  1,
+			wantNamed: []string{"assets/bundle.gz", "tools/install.sh", "docs/release.txt"},
 		},
 	}
 
