@@ -498,11 +498,13 @@ func (a unmatchedRank) less(b unmatchedRank) bool {
 // the share, which is exactly why #262 keeps them below tierRootEscape
 // rather than merged back into it: within this tier they still only compete
 // against each other, the same way ordinary junk always has. One caveat this tier
-// carries: ReasonProbeRefusalUnexplained is built from ffprobe's own
-// message text (truncateReason in probe.go), so its safety here depends on
-// media.ProbeError.Error() always prefixing that text distinctly enough
-// that it can never collide with a different reason string — true today,
-// not enforced by anything in this package.
+// carries: the three reasons above are constants, but the reason an
+// explained *media.ProbeError records is built from ffprobe's own message
+// text (truncateReason(probeErr.Error()) in probe.go), and that row is ranked
+// by its string like any other. So this tier stays closed to it only while
+// media.ProbeError.Error() prefixes that text distinctly enough that it can
+// never equal one of the constants — true today, not enforced by anything in
+// this package.
 //
 // tierOperational is ordinary operational trouble — a permission the mount
 // would not grant, a wedged mount, a subtree or whole root too large or too
