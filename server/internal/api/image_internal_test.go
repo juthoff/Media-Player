@@ -68,7 +68,7 @@
 //
 // serveCachedFile is reached in-package for the same reason the predicate rows
 // are: a directory owned by a third uid cannot be staged by a test process, so
-// the owner predicate is stood in through Server.foreignOwner, which nothing
+// the owner predicate is stood in through Server.ownerCheckOverride, which nothing
 // outside the package can set.
 //
 // Out of scope:
@@ -380,7 +380,7 @@ func TestServeCachedFileRefusesAForeignOwnedDirectory(t *testing.T) {
 			t.Parallel()
 
 			server, logged := testServer(t)
-			server.foreignOwner = func(any) (uint32, bool) { return tc.ownerUID, tc.foreign }
+			server.ownerCheckOverride = func(any) (uint32, bool) { return tc.ownerUID, tc.foreign }
 			dir := tc.route.dir(server)
 			if err := os.WriteFile(filepath.Join(dir, tc.route.id+tc.route.extension), []byte(cached), 0o600); err != nil {
 				t.Fatalf("staging the cached %s: %v", tc.route.kind, err)
@@ -479,7 +479,7 @@ func TestServeCachedFileLogsAForeignOwnedDirectoryOnce(t *testing.T) {
 			server, logged := testServer(t)
 			// Requests below run one after another, so a plain bool is safe to flip.
 			foreign := true
-			server.foreignOwner = func(any) (uint32, bool) { return foreignCacheOwnerUID, foreign }
+			server.ownerCheckOverride = func(any) (uint32, bool) { return foreignCacheOwnerUID, foreign }
 			if err := os.WriteFile(filepath.Join(tc.dir(server), tc.id+tc.extension), []byte("cached"), 0o600); err != nil {
 				t.Fatalf("staging the cached file: %v", err)
 			}

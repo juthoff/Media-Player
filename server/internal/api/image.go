@@ -144,7 +144,7 @@ var errCachedFileLinked = errors.New("the cached file has more than one hard lin
 // the caller's use of the descriptor it opened: closing it does not affect an
 // already-open *os.File, and nothing past this point opens anything else
 // inside dir.
-func openCachedFile(dir, name, kind string, foreign func(sys any) (uint32, bool)) (*os.File, fs.FileInfo, error) {
+func openCachedFile(dir, name, kind string, foreign ownerPredicate) (*os.File, fs.FileInfo, error) {
 	root, err := rootdir.Open(dir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -550,12 +550,17 @@ func (s *Server) serveCachedFile(w http.ResponseWriter, r *http.Request, id stri
 	http.ServeContent(w, r, "", info.ModTime(), f)
 }
 
+// ownerPredicate reports the uid owning a cache directory, from its
+// fs.FileInfo.Sys(), and whether that owner is foreign: neither this process
+// nor root. foreignCacheDirOwner is the real one.
+type ownerPredicate func(sys any) (uid uint32, foreign bool)
+
 // ownerCheck returns the owner predicate this Server holds its cache
-// directories to: foreignOwner when a test has set one, foreignCacheDirOwner
-// otherwise.
-func (s *Server) ownerCheck() func(sys any) (uint32, bool) {
-	if s.foreignOwner != nil {
-		return s.foreignOwner
+// directories to: ownerCheckOverride when a test has set one,
+// foreignCacheDirOwner otherwise.
+func (s *Server) ownerCheck() ownerPredicate {
+	if s.ownerCheckOverride != nil {
+		return s.ownerCheckOverride
 	}
 	return foreignCacheDirOwner
 }

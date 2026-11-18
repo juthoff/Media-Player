@@ -135,7 +135,7 @@ func SweepThumbnailLitter(dir string) int {
 // foreign reports owned by a third uid is left alone, as sweepCache leaves it
 // (#708); foreign is a parameter rather than foreignCacheDirOwner itself only
 // so an internal test can stand such a directory in.
-func sweepLitter(dir, tempGlob string, foreign func(sys any) (uint32, bool)) int {
+func sweepLitter(dir, tempGlob string, foreign ownerPredicate) int {
 	// Refused rather than resolved. A Scanner built without a thumbnailer or a
 	// converter legally has no cache directory, and os.ReadDir("") happens to
 	// error rather than listing anything — but resting on that would make the
@@ -173,7 +173,7 @@ func (e *foreignCacheDirError) Error() string {
 // renamed into place at dir in between (#769). On success the caller closes
 // the root; on any error there is none. An error opening dir is returned as
 // is, so fs.ErrNotExist still matches.
-func readOwnedCacheDir(dir string, foreign func(sys any) (uint32, bool)) (*os.Root, []os.DirEntry, error) {
+func readOwnedCacheDir(dir string, foreign ownerPredicate) (*os.Root, []os.DirEntry, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, nil, err
@@ -188,7 +188,7 @@ func readOwnedCacheDir(dir string, foreign func(sys any) (uint32, bool)) (*os.Ro
 
 // listOwnedRoot is readOwnedCacheDir's check and listing over a root already
 // open, so that function has one place to close it on failure.
-func listOwnedRoot(root *os.Root, foreign func(sys any) (uint32, bool)) ([]os.DirEntry, error) {
+func listOwnedRoot(root *os.Root, foreign ownerPredicate) ([]os.DirEntry, error) {
 	f, err := root.Open(".")
 	if err != nil {
 		return nil, err
@@ -321,12 +321,17 @@ func (s *Scanner) sweepThumbnails(ctx context.Context, produced map[string]struc
 	}, referenced, produced)
 }
 
+// ownerPredicate reports the uid owning a cache directory, from its
+// fs.FileInfo.Sys(), and whether that owner is foreign: neither this process
+// nor root. foreignCacheDirOwner is the real one.
+type ownerPredicate func(sys any) (uid uint32, foreign bool)
+
 // ownerCheck returns the owner predicate this Scanner holds its cache
-// directories to: foreignOwner when a test has set one, foreignCacheDirOwner
-// otherwise.
-func (s *Scanner) ownerCheck() func(sys any) (uint32, bool) {
-	if s.foreignOwner != nil {
-		return s.foreignOwner
+// directories to: ownerCheckOverride when a test has set one,
+// foreignCacheDirOwner otherwise.
+func (s *Scanner) ownerCheck() ownerPredicate {
+	if s.ownerCheckOverride != nil {
+		return s.ownerCheckOverride
 	}
 	return foreignCacheDirOwner
 }

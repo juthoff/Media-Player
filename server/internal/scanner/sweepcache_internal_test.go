@@ -49,7 +49,7 @@
 //     now under another name, is gone
 //
 // A directory owned by a third uid cannot be staged by a test process, so
-// scenarios 4 to 7 stand the owner predicate in — through Scanner.foreignOwner
+// scenarios 4 to 7 stand the owner predicate in — through Scanner.ownerCheckOverride
 // or as sweepLitter's and readOwnedCacheDir's own parameter — rather than
 // chowning anything; what foreignCacheDirOwner itself answers for a real stat
 // is thumbnailcache_unix_internal_test.go's subject.
@@ -290,7 +290,7 @@ func TestSweepCacheSkipsAForeignOwnedDirectory(t *testing.T) {
 			var logged bytes.Buffer
 			s := sweeper(t, liveIndex(t), "")
 			s.logger = slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
-			s.foreignOwner = func(any) (uint32, bool) { return tc.ownerUID, tc.foreign }
+			s.ownerCheckOverride = func(any) (uint32, bool) { return tc.ownerUID, tc.foreign }
 
 			tc.cache.sweep(s, t.Context(), cacheDir)
 
@@ -353,7 +353,7 @@ func TestSweepLitterSkipsAForeignOwnedDirectory(t *testing.T) {
 		// litter is a half-written entry matching tempGlob.
 		litter string
 		// foreign is the owner predicate stood in for the directory.
-		foreign func(sys any) (uint32, bool)
+		foreign ownerPredicate
 		// wantRemoved is the count sweepLitter must return.
 		wantRemoved int
 		// why goes into every failure message.
