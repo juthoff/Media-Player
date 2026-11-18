@@ -43,6 +43,18 @@
 //  10. the script run in a directory that is not a git repository: exit status
 //     non-zero, stderr non-empty. A failing `git ls-files` must fail the guard
 //     closed rather than feed every check an empty list.
+//  11. a tracked plain-text file then deleted from the working tree: exit
+//     status 0, stderr does not name the clean file (a regression guard).
+//  12. a tracked plain-text file made unreadable (mode 000) after staging:
+//     exit status exactly 1, stderr carrying the guard's own "check-binaries:
+//     the base64 scan failed" reason, not only grep's message. A grep that cannot
+//     read a file must fail the guard closed rather than report nothing found
+//     (issue #792). Skipped as root, which reads the file regardless of its mode.
+//  13. the script run with a PATH holding every program it needs except grep:
+//     exit status exactly 1, stderr carrying the same guard reason as
+//     scenario 12. A grep that cannot run must fail the guard closed too (#792).
+//     The PATH is a temp dir of symlinks to the real bash, sh, git, file and
+//     xargs and nothing else, so no grep is reachable through it.
 //
 // Every scenario in TestCheckBinariesScript also asserts that stderr does not
 // name the clean file staged beside the fixtures.
@@ -374,10 +386,169 @@ func TestCheckBinariesScriptOutsideRepo(t *testing.T) {
 
 	code, stdout, stderr := exitCode(t, filepath.Join("tools", "check-binaries.sh"), root, env)
 
+	checkBinariesWantFailClosed(t, code, stdout, stderr, "a failing git ls-files must fail the guard")
+}
+
+// checkBinariesWantFailClosed fails the test unless a run of the script failed
+// closed: a non-zero exit status and a non-empty stderr saying why. why names
+// the condition that should have stopped the guard, for the failure message.
+// Scenarios that pin the exact status or the guard's own wording assert those
+// on top of this.
+func checkBinariesWantFailClosed(t *testing.T, code int, stdout, stderr, why string) {
+	t.Helper()
+
 	if code == 0 {
-		t.Errorf("exit status = 0, want non-zero: a failing git ls-files must fail the guard (stdout: %q, stderr: %q)", stdout, stderr)
+		t.Errorf("exit status = 0, want non-zero: %s (stdout: %q, stderr: %q)", why, stdout, stderr)
 	}
 	if strings.TrimSpace(stderr) == "" {
 		t.Errorf("stderr is empty, want the reason the guard could not run (exit status %d, stdout: %q)", code, stdout)
 	}
+}
+
+// checkBinariesGuardReason is the start of the script's own message for a
+// base64 scan whose grep could not read a file or could not run, as opposed to
+// a message grep printed on its own behalf or the guard's other reasons (a
+// missing file(1) also starts "check-binaries:").
+const checkBinariesGuardReason = "check-binaries: the base64 scan failed"
+
+// checkBinariesWantGrepFailure fails the test unless a run failed closed with
+// exit status exactly 1 and stderr carrying the guard's own reason, which is
+// how the script reports a grep that could not read a file or could not run.
+func checkBinariesWantGrepFailure(t *testing.T, code int, stdout, stderr, why string) {
+	t.Helper()
+
+	checkBinariesWantFailClosed(t, code, stdout, stderr, why)
+	if code != 1 {
+		t.Errorf("exit status = %d, want exactly 1 (stdout: %q, stderr: %q)", code, stdout, stderr)
+	}
+	if !strings.Contains(stderr, checkBinariesGuardReason) {
+		t.Errorf("stderr = %q, want the guard's own %q reason, not only the failing tool's message", stderr, checkBinariesGuardReason)
+	}
+}
+
+// TestCheckBinariesScriptUnreadable runs tools/check-binaries.sh against a
+// repository where one tracked plain-text file cannot be read from the working
+// tree after staging. These are scenarios 11 and 12 in the file header.
+func TestCheckBinariesScriptUnreadable(t *testing.T) {
+	t.Parallel()
+	checkBinariesNeedTools(t)
+
+	// checkBinariesBrokenFile is the tracked fixture each scenario breaks.
+	const checkBinariesBrokenFile = "docs/broken.md"
+
+	tests := []struct {
+		// name is the subtest title, read as a plain-English scenario.
+		name string
+		// breakFile damages the staged fixture at path in the working tree.
+		breakFile func(t *testing.T, path string)
+		// skipAsRoot skips the scenario under euid 0, where file modes do not
+		// stop a read and the damage would not take effect.
+		skipAsRoot bool
+		// wantPass is true when the script must exit 0 and false when it must
+		// exit non-zero with a reason on stderr.
+		wantPass bool
+	}{
+		{
+			name: "a tracked file deleted from the working tree passes",
+			breakFile: func(t *testing.T, path string) {
+				t.Helper()
+				if err := os.Remove(path); err != nil {
+					t.Fatalf("remove %s: %v", path, err)
+				}
+			},
+			wantPass: true,
+		},
+		{
+			name: "a tracked file grep cannot read fails closed",
+			breakFile: func(t *testing.T, path string) {
+				t.Helper()
+				if err := os.Chmod(path, 0o000); err != nil {
+					t.Fatalf("chmod %s: %v", path, err)
+				}
+				// Restore the mode so t.TempDir's removal is not refused.
+				t.Cleanup(func() {
+					if err := os.Chmod(path, 0o644); err != nil {
+						t.Errorf("restore mode of %s: %v", path, err)
+					}
+				})
+			},
+			skipAsRoot: true,
+			wantPass:   false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: process exit status, and stderr (empty or not,
+			// and whether it names the clean file).
+			t.Parallel()
+			if tc.skipAsRoot && os.Geteuid() == 0 {
+				t.Skip("skipping: root reads a file whatever its mode")
+			}
+
+			root := checkBinariesRepo(t)
+			for _, f := range []checkBinariesFixture{
+				{path: checkBinariesCleanFile, body: []byte(checkBinariesCleanBody), tracked: true},
+				{path: checkBinariesBrokenFile, body: []byte("# Broken\n\nPlain prose.\n"), tracked: true},
+			} {
+				checkBinariesWrite(t, root, f)
+				checkBinariesGit(t, root, "add", "--", f.path)
+			}
+			tc.breakFile(t, filepath.Join(root, filepath.FromSlash(checkBinariesBrokenFile)))
+
+			code, stdout, stderr := exitCode(t, filepath.Join("tools", "check-binaries.sh"), root, nil)
+
+			if tc.wantPass {
+				if code != 0 {
+					t.Errorf("exit status = %d, want 0 (stdout: %q, stderr: %q)", code, stdout, stderr)
+				}
+				if strings.Contains(stderr, checkBinariesCleanFile) {
+					t.Errorf("stderr = %q, want it not to name %s: that file holds no payload", stderr, checkBinariesCleanFile)
+				}
+				return
+			}
+			checkBinariesWantGrepFailure(t, code, stdout, stderr, "a file grep cannot read must fail the guard")
+		})
+	}
+}
+
+// TestCheckBinariesScriptNoGrep runs tools/check-binaries.sh with a PATH that
+// holds every program the script runs except grep. This is scenario 13 in the
+// file header.
+func TestCheckBinariesScriptNoGrep(t *testing.T) {
+	// Attributes checked: process exit status, and whether stderr carries the
+	// guard's own reason.
+	t.Parallel()
+	checkBinariesNeedTools(t)
+
+	root := checkBinariesRepo(t)
+	checkBinariesWrite(t, root, checkBinariesFixture{path: checkBinariesCleanFile, body: []byte(checkBinariesCleanBody)})
+	checkBinariesGit(t, root, "add", "--", checkBinariesCleanFile)
+
+	// Symlinks keep each program's own name as argv[0], which a multi-call
+	// binary such as busybox dispatches on.
+	bin := t.TempDir()
+	for _, tool := range []string{"bash", "sh", "git", "file", "xargs"} {
+		target, err := exec.LookPath(tool)
+		if err != nil {
+			t.Skipf("skipping: %s not found on PATH; tools/check-binaries.sh needs it", tool)
+		}
+		if err := os.Symlink(target, filepath.Join(bin, tool)); err != nil {
+			t.Fatalf("symlink %s: %v", tool, err)
+		}
+	}
+
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "PATH=") {
+			env = append(env, kv)
+		}
+	}
+	// The script's own shebang is not used: exitCode starts bash from the
+	// test's PATH and hands it the script, so env(1) is not needed here.
+	env = append(env, "PATH="+bin)
+
+	code, stdout, stderr := exitCode(t, filepath.Join("tools", "check-binaries.sh"), root, env)
+
+	checkBinariesWantGrepFailure(t, code, stdout, stderr, "a grep that cannot run must fail the guard")
 }

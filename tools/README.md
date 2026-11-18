@@ -88,7 +88,9 @@ text files (`grep -I`) for the two shapes such a payload takes: one long base64 
 `base64` and PEM print it). Both thresholds were measured against the tree rather than guessed. The
 numbers, the measurement behind them and what the check does not cover live in one place, the
 comment block above the thresholds in `check-binaries.sh`, so a re-measurement edits only that.
-Every pass reports all its offenders before the script exits 1.
+Every pass reports all its offenders before the script exits 1. A `grep` that cannot read a tracked
+file, or cannot run, fails the guard the same way a missing `file(1)` does; a tracked file deleted
+from the working tree is skipped, not an error.
 
 `server/check_binaries_script_test.go` runs the script in throwaway git repositories, one per
 scenario, with the base64 fixtures generated at run time so the test file never trips the guard

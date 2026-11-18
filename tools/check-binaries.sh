@@ -16,9 +16,9 @@ set -euo pipefail
 # keeps a file with an invalid UTF-8 byte; this pins it for every grep.)
 export LC_ALL=C
 
-# Every check below tolerates a failing pipeline, so a `git ls-files` that
-# errors (not a work tree, a dubious-ownership refusal) would feed them an
-# empty list and pass. Let set -e stop on it here instead.
+# The MIME check below tolerates a failing pipeline, so a `git ls-files` that
+# errors (not a work tree, a dubious-ownership refusal) would feed it an empty
+# list and pass. Let set -e stop on it here instead.
 git ls-files >/dev/null
 
 # Without file(1) this check would pass while inspecting nothing, which is worse
@@ -46,7 +46,7 @@ offenders=$(
 )
 
 # grep exits 1 when nothing matches, and nothing matching is the passing case,
-# which is why the pipelines in this script tolerate a non-zero status.
+# which is why the pipeline above tolerates a non-zero status.
 status=0
 if [ -n "$offenders" ]; then
   echo "compiled binaries must not be committed:" >&2
@@ -68,8 +68,7 @@ fi
 # The lines are counted per file, not required to be consecutive, which keeps
 # the check to grep alone.
 #
-# `grep -I` skips any file holding a NUL byte, and `-s` silences files that are
-# in the index but deleted from the working tree. Not covered: a file that is
+# `grep -I` skips any file holding a NUL byte. Not covered: a file that is
 # neither text to grep nor on the MIME list above (one NUL byte, UTF-16,
 # application/octet-stream), hex and other encodings, base64 wrapped narrower
 # than wrapped_min_width, and history. A file that legitimately needs a blob would
@@ -78,26 +77,55 @@ unwrapped_min_run=120
 wrapped_min_lines=4
 wrapped_min_width=60
 
+# A grep that cannot read a tracked file, or cannot run at all, must fail the
+# guard rather than pass as "nothing found". xargs folds every grep status from
+# 1 to 125 into 123, so a no-match (1) and a read error (2) look alike through
+# it. Two steps keep them apart without giving up xargs' batching:
+#
+#   - tracked_files passes on only the tracked paths that are regular files.
+#     A file deleted from the working tree, a dangling symlink, a symlink to a
+#     directory and a submodule are not text to grep, and leaving them out is
+#     what lets grep run without -s, so its own read errors reach stderr.
+#   - grep_batch runs grep on one xargs batch and turns its 0 and 1 into
+#     success and anything higher (2 for a read error, 126 and 127 for a grep
+#     that cannot run) into failure, which xargs then reports as non-zero.
+tracked_files() {
+  git ls-files -z | while IFS= read -r -d '' path; do
+    # INVARIANT: keep the if-form. `[ -f ] && printf` leaves the loop at status 1 when
+    # the last path is not a regular file, and pipefail turns that into a scan failure.
+    if [ -f "$path" ]; then
+      printf '%s\0' "$path"
+    fi
+  done
+}
+# Single-quoted so $@ and $? expand in the inner sh. In each `sh -c "$grep_batch" grep ...`
+# call the bare `grep` is that shell's $0, not a second command; the flags start after it.
+grep_batch='grep "$@"; [ "$?" -le 1 ]'
+grep_failed() {
+  echo "check-binaries: the base64 scan failed (grep could not read a tracked file or could not run) — cannot verify tracked files." >&2
+  exit 1
+}
+
 unwrapped=$(
-  git ls-files -z \
-    | xargs -0 grep -I -s -l -E -e "[A-Za-z0-9+/]{${unwrapped_min_run},}" -- \
-    || true
-)
+  tracked_files \
+    | xargs -0 sh -c "$grep_batch" grep -I -l -E -e "[A-Za-z0-9+/]{${unwrapped_min_run},}" --
+) || grep_failed
 
 # -H keeps the path prefix even when xargs hands grep a single file; the count
 # is whatever follows the last colon. A line may be indented (a PEM block in
 # YAML, a heredoc body) and end in ={0,2} padding; only the alphabet counts.
 wrapped=$(
-  git ls-files -z \
-    | xargs -0 grep -I -s -H -c -E \
+  tracked_files \
+    | xargs -0 sh -c "$grep_batch" grep -I -H -c -E \
         -e "^[[:space:]]*[A-Za-z0-9+/]{${wrapped_min_width},}={0,2}[[:space:]]*$" -- \
     | while IFS= read -r line; do
+        # INVARIANT: keep the if-form, as in tracked_files: a status-1 last iteration
+        # would reach `|| grep_failed` through pipefail and fail a clean tree.
         if [ "${line##*:}" -ge "$wrapped_min_lines" ]; then
           echo "${line%:*}"
         fi
-      done \
-    || true
-)
+      done
+) || grep_failed
 
 if [ -n "$unwrapped" ]; then
   echo "text files must not carry an encoded payload (a base64 run of ${unwrapped_min_run}+ characters on one line):" >&2
