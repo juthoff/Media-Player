@@ -1948,7 +1948,7 @@ func TestExistingIndexPaths(t *testing.T) {
 				want[path+suffix] = true
 			}
 
-			got := existingIndexPaths(path)
+			got := existingIndexPaths(statIndexPaths(path))
 
 			for _, p := range indexPaths(path) {
 				if got[p] != want[p] {

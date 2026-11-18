@@ -290,7 +290,9 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	// INVARIANT: before the writer's first open below, which creates index.db and
 	// its -wal/-shm, and before tightenDataDir, which reads it as firstRun. Taken
 	// any later, every name looks pre-existing and a fresh install warns again.
-	existed := existingIndexPaths(path)
+	// Its own snapshot rather than the one the checks below read, which has to
+	// be taken after tightenDataDir: no single moment meets both invariants.
+	existed := existingIndexPaths(statIndexPaths(path))
 	firstRun := len(existed) == 0
 	// A fresh checkout has no data directory, and `make run` has to work in
 	// one. On the add-on the directory already exists and this is a no-op.
@@ -319,14 +321,19 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	// nothing left to refuse; a pipe the ping reaches is a call that may never
 	// return at all, and there is nothing left to refuse it from. Running after
 	// would not weaken this check, it would delete it.
-	if err := refusePlantedIndex(path); err != nil {
+	//
+	// One snapshot feeds both this refusal and the link warning below, so the
+	// two rule on the same files: a name swapped between them cannot pass the
+	// one and escape the other (#798).
+	snap := statIndexPaths(path)
+	if err := refusePlantedIndex(snap); err != nil {
 		return nil, err
 	}
 	// After the refusal, so it only ever reads ordinary files, and before the
 	// writer's ping, so what it reports is what was standing there before this
 	// start created anything. It warns and never fails the open; see
 	// warnLinkedIndex for why a hard link is not a refusal.
-	warnLinkedIndex(ctx, opts.Logger, path)
+	warnLinkedIndex(ctx, opts.Logger, snap)
 	// After both checks above, so they only ever see what was standing before
 	// this start, and before the writer's ping, which is the first open SQLite
 	// makes. See createIndexOwnerOnly. Not under a context already cancelled: the
@@ -438,8 +445,9 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	// Still two resolutions rather than one: a swap that lands after the readers
 	// opened and is undone before this runs goes unseen. What it turns into a
 	// refused boot is the swap that is still there, which is every one that was
-	// not timed against this check.
-	if err := refusePlantedIndex(path); err != nil {
+	// not timed against this check. A fresh snapshot, because looking again is
+	// the whole point of this one.
+	if err := refusePlantedIndex(statIndexPaths(path)); err != nil {
 		reader.Close()
 		writer.Close()
 		return nil, err
@@ -1280,9 +1288,13 @@ func indexPaths(path string) []string {
 // than leaving a reader to assume the gap was measured: everything above this
 // package trusts what the index says, including which filesystem root a library
 // lives at, so a planted index is not merely a stale one.
-func refusePlantedIndex(path string) error {
-	for _, p := range indexPaths(path) {
-		info, err := os.Lstat(p)
+//
+// It rules on snap, statIndexPaths' answer, rather than resolving the names
+// itself, so that warnLinkedIndex can read the very same answer; Open says
+// when each snapshot is taken.
+func refusePlantedIndex(snap []indexPathStat) error {
+	for _, e := range snap {
+		p, info, err := e.path, e.info, e.err
 		if err != nil {
 			// Absent is the ordinary case and the common one: all four paths on a
 			// first run, and every name beside the index on every start after a clean
@@ -1305,10 +1317,11 @@ func refusePlantedIndex(path string) error {
 			return fmt.Errorf("checking the index path: %w", err)
 		}
 		if info.Mode()&fs.ModeSymlink != 0 {
-			// p and not path: for a companion the two differ, and the file somebody
-			// has to deal with is the one beside the index rather than the one that
-			// was configured. Reporting the configured path would send an operator
-			// to a file that is perfectly fine.
+			// p, this entry's own name, and not the configured index path: for a
+			// companion the two differ, and the file somebody has to deal with is the
+			// one beside the index rather than the one that was configured. Reporting
+			// the configured path would send an operator to a file that is perfectly
+			// fine.
 			return fmt.Errorf("%w: %s — nothing here creates a link at that path, and following it "+
 				"would put the index somewhere this server was not asked to write; replace it with "+
 				"the index itself, or delete it and one will be created", ErrIndexSymlink, p)
@@ -1326,8 +1339,8 @@ func refusePlantedIndex(path string) error {
 			// The mode goes in the message because the file type is the whole
 			// diagnosis and nothing else reports it: drwxr-xr-x says a directory
 			// stands where the index goes, prw-rw-rw- says somebody left a pipe
-			// there, and the two have different fixes. p and not path, for the
-			// reason the branch above gives.
+			// there, and the two have different fixes. p and not the configured
+			// index path, for the reason the branch above gives.
 			return fmt.Errorf("%w: %s is %s — nothing here creates anything but an ordinary file "+
 				"at that path, and SQLite opens whatever the name resolves to: a directory "+
 				"answers opaquely once the start is already under way, and a named pipe may not "+
@@ -1364,19 +1377,22 @@ func refusePlantedIndex(path string) error {
 //
 // Example: an index.db with a second link from a backup directory logs one
 // WARN with path=/data/index.db and links=2, and Open goes on to open it.
-func warnLinkedIndex(ctx context.Context, logger *slog.Logger, path string) {
-	for _, p := range indexPaths(path) {
-		info, err := os.Lstat(p)
-		if err != nil || !info.Mode().IsRegular() {
+//
+// It reads snap, the same statIndexPaths answer Open handed refusePlantedIndex,
+// rather than resolving the names again, so the file warned about is the file
+// that was ruled ordinary.
+func warnLinkedIndex(ctx context.Context, logger *slog.Logger, snap []indexPathStat) {
+	for _, e := range snap {
+		if e.err != nil || !e.info.Mode().IsRegular() {
 			continue
 		}
-		if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat != nil && stat.Nlink > 1 {
+		if stat, ok := e.info.Sys().(*syscall.Stat_t); ok && stat != nil && stat.Nlink > 1 {
 			// "more than one hard link" is the text scenarios 244 to 246 and 249 in
 			// linked_unix_test.go find this record by; see hardLinkWarningText.
 			logger.WarnContext(ctx, "an index file has more than one hard link; if nothing here made "+
 				"the other, such as a link-based backup, it may be a file somebody else wants this "+
 				"server to write into. Check what else shares it, or copy the index to a fresh file",
-				"path", p, "links", uint64(stat.Nlink))
+				"path", e.path, "links", uint64(stat.Nlink))
 		}
 	}
 }
@@ -1404,7 +1420,7 @@ func tightenIndex(ctx context.Context, logger *slog.Logger, path string, existed
 	}
 }
 
-// existingIndexPaths reports which of indexPaths(path) were already standing
+// existingIndexPaths reports which of the names in snap were already standing
 // before this Open put anything there, keyed by the name.
 //
 // It is what tells a loose mode this start made from one it found. SQLite
@@ -1428,14 +1444,49 @@ func tightenIndex(ctx context.Context, logger *slog.Logger, path string, existed
 // would answer about the target instead. An error other than "not there" — a
 // parent this process cannot search, say — counts as present, because an
 // unanswered question has to fall to the side that still warns.
-func existingIndexPaths(path string) map[string]bool {
+//
+// It reads snap, a statIndexPaths answer Open takes for it alone; see Open for
+// why this one cannot be shared with the checks after tightenDataDir.
+func existingIndexPaths(snap []indexPathStat) map[string]bool {
 	existed := make(map[string]bool)
-	for _, p := range indexPaths(path) {
-		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
-			existed[p] = true
+	for _, e := range snap {
+		if !errors.Is(e.err, fs.ErrNotExist) {
+			existed[e.path] = true
 		}
 	}
 	return existed
+}
+
+// indexPathStat is what one os.Lstat said about one of indexPaths' names.
+//
+// Exactly one of info and err is set, as os.Lstat returns them.
+type indexPathStat struct {
+	// path is the name that was examined: the index or a companion beside it.
+	path string
+	// info is the name's own inode, never a link's target; nil when err is set.
+	info fs.FileInfo
+	// err is why the name could not be examined, fs.ErrNotExist included.
+	err error
+}
+
+// statIndexPaths takes one snapshot of indexPaths(path): one os.Lstat per name,
+// in that order, so a check reading it reports the first bad name the way a
+// walk of indexPaths would.
+//
+// It exists so that checks meant to rule on the same files read the same
+// answer instead of each resolving the names again (#798). Lstat for the
+// reasons refusePlantedIndex and existingIndexPaths give.
+//
+// Example: on a first run statIndexPaths("/data/index.db") returns four
+// entries, each with err matching fs.ErrNotExist.
+func statIndexPaths(path string) []indexPathStat {
+	names := indexPaths(path)
+	snap := make([]indexPathStat, 0, len(names))
+	for _, p := range names {
+		info, err := os.Lstat(p)
+		snap = append(snap, indexPathStat{path: p, info: info, err: err})
+	}
+	return snap
 }
 
 // exposureAdvice returns what an operator has to assume about an index found at
