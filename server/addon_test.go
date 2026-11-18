@@ -84,6 +84,10 @@
 //     an `exec` of mediaserver; it never mentions MEDIAPLAYER_ADMIN_TOKEN,
 //     since the token travels in the configuration file rather than the
 //     environment
+//  6. make addon-context, skipped without make — checks: the recipe `make -n`
+//     prints has a cp into bin/addon/, and the base names it copies include
+//     every Dockerfile COPY/ADD source, the binary included, plus config.yaml
+//     and Dockerfile, which the Supervisor reads from the same folder (#773)
 package server_test
 
 import (
@@ -988,6 +992,50 @@ func TestAddonDockerfileBuildsTheRuntimeImage(t *testing.T) {
 			t.Errorf("CMD = %s, want it to run /run.sh", cmd)
 		}
 	})
+}
+
+// TestAddonContextCopiesEveryCopySource pins scenario 6: a COPY source the
+// Makefile forgets to put in the build context fails here, not at image build
+// time on the Pi (#773).
+func TestAddonContextCopiesEveryCopySource(t *testing.T) {
+	t.Parallel()
+
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip("skipping: make is not on PATH")
+	}
+	// -n prints the recipe with every variable expanded, $(BINARY) included,
+	// and runs nothing — the build-linux-arm64 prerequisite is printed too.
+	cmd := exec.Command("make", "-n", "addon-context")
+	cmd.Dir = makefileRoot(t)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("make -n addon-context: %v\noutput:\n%s", err, out)
+	}
+
+	copied := map[string]bool{}
+	for line := range strings.Lines(string(out)) {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || fields[0] != "cp" || !strings.HasSuffix(fields[len(fields)-1], "/addon/") {
+			continue
+		}
+		for _, src := range fields[1 : len(fields)-1] {
+			copied[filepath.Base(src)] = true
+		}
+	}
+	if len(copied) == 0 {
+		t.Fatalf("make -n addon-context printed no cp into bin/addon/:\n%s", out)
+	}
+
+	want := []string{"config.yaml", "Dockerfile"}
+	for _, instruction := range addonInstructions(string(readAddonFile(t, "Dockerfile"))) {
+		want = append(want, addonCopySources(instruction)...)
+	}
+	for _, name := range want {
+		if !copied[name] {
+			t.Errorf("make addon-context does not copy %q into the build context; the image build "+
+				"would fail on it (#773)", name)
+		}
+	}
 }
 
 // containsAll reports whether s contains every one of terms.
