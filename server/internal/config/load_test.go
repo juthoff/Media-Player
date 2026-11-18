@@ -187,6 +187,24 @@
 //     the real rune for each YAML \uXXXX escape of the three, and
 //     Libraries[0].Name and Admin.Token.Reveal() keep accented letters and an
 //     emoji, from YAML and from JSON
+//  47. every streaming-duration parse error carries an example and wraps
+//     time.ParseDuration's own error (#588) — checks, per duration and source
+//     (environment, file) and value: that the error text holds
+//     `such as "5m" or "1h"`, and that some error down its errors.Unwrap chain
+//     reads exactly as the error time.ParseDuration returns for that value
+//  48. a whitespace-padded streaming duration in the environment is trimmed
+//     before parsing but quoted untrimmed (#588) — checks, per duration: the
+//     resolved value for " 90s\n"; for " bogus\n", that the error holds
+//     strconv.Quote of the raw value and that the wrapped time.ParseDuration
+//     error is the one for the trimmed value
+//  49. an explicit empty streaming duration in the file is refused, unlike a
+//     blank variable (#588) — checks, per duration: that the error names the
+//     setting's YAML path and the file, and that Load returned no
+//     configuration
+//  50. the environment can set both streaming durations at once (#588) —
+//     checks: Streaming.Lifetime and Streaming.IdleTimeout from the two
+//     variables at two different durations, so neither variable can be read
+//     into the other's field (scenario 32 is the file's counterpart)
 //
 // Out of scope:
 //   - The individual validation rules; config_test.go tables them against
@@ -215,6 +233,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -377,6 +396,35 @@ func streamingDurations() []streamingDuration {
 			wantDefault: 0,
 		},
 	}
+}
+
+// durationExample is the example every streaming-duration parse error offers,
+// so an operator who typed a bare number is shown the form the field wants.
+const durationExample = `such as "5m" or "1h"`
+
+// parseDurationErr returns the error time.ParseDuration gives for v, failing
+// the test if v parses: a scenario that compares against that error needs a
+// value the clock cannot read.
+func parseDurationErr(t *testing.T, v string) error {
+	t.Helper()
+	d, err := time.ParseDuration(v)
+	if err == nil {
+		t.Fatalf("time.ParseDuration(%q) = %s, nil; the scenario needs a value it refuses", v, d)
+	}
+	return err
+}
+
+// unwrapsToText reports whether an error strictly below err on its
+// errors.Unwrap chain reads exactly as want. err itself is not considered, so
+// a loader that formatted the parse error into its own text with %v rather
+// than wrapping it with %w does not pass.
+func unwrapsToText(err error, want string) bool {
+	for inner := errors.Unwrap(err); inner != nil; inner = errors.Unwrap(inner) {
+		if inner.Error() == want {
+			return true
+		}
+	}
+	return false
 }
 
 // manyLibrariesYAML renders a document declaring n valid library roots. It is
@@ -1830,6 +1878,32 @@ libraries:
 		}
 	})
 
+	t.Run("the environment can set both streaming durations at once", func(t *testing.T) {
+		// Attributes checked: Streaming.Lifetime and Streaming.IdleTimeout when
+		// both variables are exported together.
+		t.Parallel()
+
+		// Scenario 32 is the file's half of this. applyEnv reads both
+		// variables through one table loop, so the risk is in its rows: two
+		// rows swapped, or one pointing at the other's field, or the loop
+		// stopping after the first row it applies. Exporting both at
+		// different values makes any of those visible in the fields.
+		cfg, err := config.Load(nil, envOf(map[string]string{
+			config.EnvStreamingLifetime:    "45s",
+			config.EnvStreamingIdleTimeout: "90s",
+		}), io.Discard)
+		if err != nil {
+			t.Fatalf("Load() = %v, want nil", err)
+		}
+		if got, want := cfg.Streaming.Lifetime, 45*time.Second; got != want {
+			t.Errorf("Streaming.Lifetime = %s, want %s", got, want)
+		}
+		if got, want := cfg.Streaming.IdleTimeout, 90*time.Second; got != want {
+			t.Errorf("Streaming.IdleTimeout = %s, want %s — a value of %s would mean %s was "+
+				"read into this field", got, want, 45*time.Second, config.EnvStreamingLifetime)
+		}
+	})
+
 	t.Run("a realistic base64 signing key round-trips verbatim", func(t *testing.T) {
 		t.Parallel()
 
@@ -2084,6 +2158,137 @@ libraries:
 				}
 				if !strings.Contains(err.Error(), bare) {
 					t.Errorf("a bare number: Load() = %v, want it to name the file at %s", err, bare)
+				}
+			})
+		}
+	})
+
+	t.Run("every streaming-duration parse error offers an example and wraps the clock's own error", func(t *testing.T) {
+		t.Parallel()
+
+		// Quoted in the YAML so the document hands the decoder a string and the
+		// refusal is time.ParseDuration's, not yaml.v3's — scenario 36's bare
+		// number is the decoder's case.
+		values := []struct {
+			name  string
+			value string
+		}{
+			{name: "a word", value: "bogus"},
+			{name: "a bare number with no unit", value: "300"},
+		}
+		sources := []struct {
+			name string
+			load func(t *testing.T, dur streamingDuration, v string) (config.Config, error)
+		}{
+			{
+				name: "from the environment",
+				load: func(t *testing.T, dur streamingDuration, v string) (config.Config, error) {
+					return config.Load(nil, envOf(map[string]string{dur.env: v}), io.Discard)
+				},
+			},
+			{
+				name: "from the file",
+				load: func(t *testing.T, dur streamingDuration, v string) (config.Config, error) {
+					path := writeConfigFile(t, dur.yaml(strconv.Quote(v)))
+					return config.Load([]string{"--config", path}, noEnv, io.Discard)
+				},
+			},
+		}
+
+		for _, dur := range streamingDurations() {
+			for _, src := range sources {
+				for _, tc := range values {
+					t.Run(dur.name+", "+src.name+", "+tc.name, func(t *testing.T) {
+						// Attributes checked: that the error text holds the
+						// example, and that its errors.Unwrap chain reaches an
+						// error reading exactly as time.ParseDuration's own.
+						t.Parallel()
+
+						cfg, err := src.load(t, dur, tc.value)
+						if err == nil {
+							t.Fatalf("Load() = %+v, nil; want the value rejected", cfg)
+						}
+						if !strings.Contains(err.Error(), durationExample) {
+							t.Errorf("Load() = %v, want it to offer the example %s", err, durationExample)
+						}
+						want := parseDurationErr(t, tc.value).Error()
+						if !unwrapsToText(err, want) {
+							t.Errorf("Load() = %v, want its errors.Unwrap chain to reach %q — the "+
+								"parse error is wrapped with %%w, not flattened into the text", err, want)
+						}
+					})
+				}
+			}
+		}
+	})
+
+	t.Run("a padded streaming duration in the environment is trimmed to parse but quoted as given", func(t *testing.T) {
+		t.Parallel()
+
+		for _, dur := range streamingDurations() {
+			t.Run(dur.name, func(t *testing.T) {
+				// Attributes checked: the resolved duration for " 90s\n"; for
+				// " bogus\n", that the error holds strconv.Quote of the raw
+				// value and that the wrapped parse error is the trimmed value's.
+				t.Parallel()
+
+				// A trailing newline is what a value pasted from a terminal
+				// carries; scenario 34 covers spaces alone.
+				cfg, err := config.Load(nil, envOf(map[string]string{dur.env: " 90s\n"}), io.Discard)
+				if err != nil {
+					t.Fatalf("padded duration: Load() = %v, want nil", err)
+				}
+				if got, want := dur.get(cfg), 90*time.Second; got != want {
+					t.Errorf("padded duration: %s = %s, want %s", dur.setting, got, want)
+				}
+
+				const raw = " bogus\n"
+				cfg, err = config.Load(nil, envOf(map[string]string{dur.env: raw}), io.Discard)
+				if err == nil {
+					t.Fatalf("padded bad value: Load() = %+v, nil; want the value rejected", cfg)
+				}
+				// Quoted as given, so the operator sees the stray whitespace
+				// that came with the value rather than a tidied copy of it.
+				if quoted := strconv.Quote(raw); !strings.Contains(err.Error(), quoted) {
+					t.Errorf("padded bad value: Load() = %v, want it to quote the raw value as %s",
+						err, quoted)
+				}
+				// The parse itself saw the trimmed text, so the wrapped error
+				// names "bogus" without its padding.
+				want := parseDurationErr(t, strings.TrimSpace(raw)).Error()
+				if !unwrapsToText(err, want) {
+					t.Errorf("padded bad value: Load() = %v, want its errors.Unwrap chain to reach %q",
+						err, want)
+				}
+			})
+		}
+	})
+
+	t.Run("an empty streaming duration in the file is refused, unlike a blank variable", func(t *testing.T) {
+		t.Parallel()
+
+		for _, dur := range streamingDurations() {
+			t.Run(dur.name, func(t *testing.T) {
+				// Attributes checked: that the error names the setting's YAML
+				// path and the file, and that Load returned no configuration.
+				t.Parallel()
+
+				// Deliberately not blank-tolerant the way the variable is: the
+				// key being present at all is the operator's choice, and no
+				// options form writes it empty by accident.
+				path := writeConfigFile(t, dur.yaml(`""`))
+				cfg, err := config.Load([]string{"--config", path}, noEnv, io.Discard)
+				if err == nil {
+					t.Fatalf("Load() = %+v, nil; want the empty value refused", cfg)
+				}
+				if !strings.Contains(err.Error(), dur.setting+": ") {
+					t.Errorf("Load() = %v, want it to name %s", err, dur.setting)
+				}
+				if !strings.Contains(err.Error(), path) {
+					t.Errorf("Load() = %v, want it to name the file at %s", err, path)
+				}
+				if cfg.HTTP.Addr != "" {
+					t.Errorf("Load() returned %+v alongside the error, want the zero Config", cfg)
 				}
 			})
 		}

@@ -442,23 +442,15 @@ func applyFile(cfg *Config, path string) error {
 	if doc.Streaming != nil && doc.Streaming.SigningKey != nil {
 		cfg.Streaming.SigningKey = Secret(*doc.Streaming.SigningKey)
 	}
-	if doc.Streaming != nil && doc.Streaming.Lifetime != nil {
-		// Not blank-tolerant the way applyEnv is: the pointer already expresses
-		// "absent", and no options form can leave this one set-but-empty by accident.
-		lifetime, err := time.ParseDuration(*doc.Streaming.Lifetime)
-		if err != nil {
-			return fmt.Errorf("%s: streaming.lifetime: not a duration such as \"5m\" or \"1h\": %w",
-				path, err)
+	if doc.Streaming != nil {
+		if err := applyDurationFile(path, "streaming.lifetime",
+			doc.Streaming.Lifetime, &cfg.Streaming.Lifetime); err != nil {
+			return err
 		}
-		cfg.Streaming.Lifetime = lifetime
-	}
-	if doc.Streaming != nil && doc.Streaming.IdleTimeout != nil {
-		idleTimeout, err := time.ParseDuration(*doc.Streaming.IdleTimeout)
-		if err != nil {
-			return fmt.Errorf("%s: streaming.idleTimeout: not a duration such as \"5m\" or \"1h\": %w",
-				path, err)
+		if err := applyDurationFile(path, "streaming.idleTimeout",
+			doc.Streaming.IdleTimeout, &cfg.Streaming.IdleTimeout); err != nil {
+			return err
 		}
-		cfg.Streaming.IdleTimeout = idleTimeout
 	}
 	if doc.Admin != nil && doc.Admin.Token != nil {
 		cfg.Admin.Token = Secret(*doc.Admin.Token)
@@ -567,6 +559,57 @@ func parseCapEnv(name, v string) (n int, set bool, err error) {
 	return n, true, nil
 }
 
+// durationExample is the hint every streaming-duration parse error offers, so
+// an operator who typed "300" or "5 minutes" is shown the form
+// time.ParseDuration wants. One constant, so the environment's and the file's
+// errors cannot drift apart.
+//
+// INVARIANT: every example must be within maxStreamLifetime and
+// maxStreamIdleTimeout, or the hint names a value Validate refuses — #368 had
+// to fix "1h30m" by hand in two copies of this text when the idle cap arrived.
+const durationExample = `such as "5m" or "1h"`
+
+// parseDurationEnv parses v, the value of the streaming-duration variable
+// name, with time.ParseDuration. set is false when v is blank once trimmed:
+// that falls through to the file or the default, on EnvRuntimeMemoryLimitMiB's
+// own reasoning — both durations default to zero, which already means
+// "unset", so there is nothing a blank export would usefully change. The value
+// is trimmed before parsing, but the error quotes v as given and wraps the
+// parse error.
+//
+// It is parseCapEnv's counterpart: one function for both durations so their
+// parsing cannot drift apart, which load_test.go's streamingDurations table
+// pins.
+func parseDurationEnv(name, v string) (d time.Duration, set bool, err error) {
+	trimmed := strings.TrimSpace(v)
+	if trimmed == "" {
+		return 0, false, nil
+	}
+	d, err = time.ParseDuration(trimmed)
+	if err != nil {
+		return 0, false, fmt.Errorf("%s: %q is not a duration "+durationExample+": %w", name, v, err)
+	}
+	return d, true, nil
+}
+
+// applyDurationFile parses v, the file's value at YAML path key, into dst,
+// leaving dst alone when v is nil. Unlike parseDurationEnv it is not
+// blank-tolerant: the pointer already expresses "absent", and no options form
+// can leave a file's key set-but-empty by accident, so "" is refused like any
+// other text time.ParseDuration cannot read. The error names the file at path
+// and key, and wraps the parse error.
+func applyDurationFile(path, key string, v *string, dst *time.Duration) error {
+	if v == nil {
+		return nil
+	}
+	d, err := time.ParseDuration(*v)
+	if err != nil {
+		return fmt.Errorf("%s: %s: not a duration "+durationExample+": %w", path, key, err)
+	}
+	*dst = d
+	return nil
+}
+
 // splitListEnv splits a comma-separated variable into its entries, trimming
 // each and dropping the empty ones, so "a, b," is two entries. A value that is
 // blank, or only commas and spaces, yields none.
@@ -651,29 +694,23 @@ func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
 	if v, ok := lookupEnv(EnvSigningKey); ok {
 		cfg.Streaming.SigningKey = Secret(v)
 	}
-	if v, ok := lookupEnv(EnvStreamingLifetime); ok {
-		// Blank once trimmed falls through, on EnvRuntimeMemoryLimitMiB's own
-		// reasoning: this variable's own zero-value default already means
-		// "unset", so there is nothing a blank export would usefully change.
-		trimmed := strings.TrimSpace(v)
-		if trimmed != "" {
-			lifetime, err := time.ParseDuration(trimmed)
-			if err != nil {
-				return fmt.Errorf("%s: %q is not a duration such as \"5m\" or \"1h\": %w",
-					EnvStreamingLifetime, v, err)
-			}
-			cfg.Streaming.Lifetime = lifetime
+	for _, d := range []struct {
+		name string
+		dst  *time.Duration
+	}{
+		{EnvStreamingLifetime, &cfg.Streaming.Lifetime},
+		{EnvStreamingIdleTimeout, &cfg.Streaming.IdleTimeout},
+	} {
+		v, ok := lookupEnv(d.name)
+		if !ok {
+			continue
 		}
-	}
-	if v, ok := lookupEnv(EnvStreamingIdleTimeout); ok {
-		trimmed := strings.TrimSpace(v)
-		if trimmed != "" {
-			idleTimeout, err := time.ParseDuration(trimmed)
-			if err != nil {
-				return fmt.Errorf("%s: %q is not a duration such as \"5m\" or \"1h\": %w",
-					EnvStreamingIdleTimeout, v, err)
-			}
-			cfg.Streaming.IdleTimeout = idleTimeout
+		duration, set, err := parseDurationEnv(d.name, v)
+		if err != nil {
+			return err
+		}
+		if set {
+			*d.dst = duration
 		}
 	}
 	if v, ok := lookupEnv(EnvAdminToken); ok {
