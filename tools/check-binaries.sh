@@ -87,6 +87,13 @@ unwrapped_min_run=120
 wrapped_min_lines=4
 wrapped_min_width=60
 
+# unwrapped_re matches a line holding an unwrapped run; wrapped_re matches one
+# line of a wrapped payload. Both the text-file and the symlink passes use them.
+# A wrapped line may be indented (a PEM block in YAML, a heredoc body) and end in
+# ={0,2} padding; only the alphabet counts towards the width.
+unwrapped_re="[A-Za-z0-9+/]{${unwrapped_min_run},}"
+wrapped_re="^[[:space:]]*[A-Za-z0-9+/]{${wrapped_min_width},}={0,2}[[:space:]]*$"
+
 # A grep that cannot read a tracked file, or cannot run at all, must fail the
 # guard rather than pass as "nothing found". xargs folds every grep status from
 # 1 to 125 into 123, so a no-match (1) and a read error (2) look alike through
@@ -112,22 +119,20 @@ tracked_files() {
 # call the bare `grep` is that shell's $0, not a second command; the flags start after it.
 grep_batch='grep "$@"; [ "$?" -le 1 ]'
 grep_failed() {
-  echo "check-binaries: the base64 scan failed (grep could not read a tracked file or could not run) — cannot verify tracked files." >&2
+  echo "check-binaries: the base64 scan failed (grep could not read a tracked file or could not run, or git could not read a symlink's link text) — cannot verify tracked files." >&2
   exit 1
 }
 
 unwrapped=$(
   tracked_files \
-    | xargs -0 sh -c "$grep_batch" grep -I -l -E -e "[A-Za-z0-9+/]{${unwrapped_min_run},}" --
+    | xargs -0 sh -c "$grep_batch" grep -I -l -E -e "$unwrapped_re" --
 ) || grep_failed
 
 # -H keeps the path prefix even when xargs hands grep a single file; the count
-# is whatever follows the last colon. A line may be indented (a PEM block in
-# YAML, a heredoc body) and end in ={0,2} padding; only the alphabet counts.
+# is whatever follows the last colon.
 wrapped=$(
   tracked_files \
-    | xargs -0 sh -c "$grep_batch" grep -I -H -c -E \
-        -e "^[[:space:]]*[A-Za-z0-9+/]{${wrapped_min_width},}={0,2}[[:space:]]*$" -- \
+    | xargs -0 sh -c "$grep_batch" grep -I -H -c -E -e "$wrapped_re" -- \
     | while IFS= read -r line; do
         # INVARIANT: keep the if-form, as in tracked_files: a status-1 last iteration
         # would reach `|| grep_failed` through pipefail and fail a clean tree.
@@ -137,7 +142,41 @@ wrapped=$(
       done
 ) || grep_failed
 
+# A symlink's own link text is never read by the passes above: tracked_files
+# follows a live link to its target and drops a dangling one, and file(1)
+# reports inode/symlink. Git stores that text as the blob of a mode-120000 index
+# entry, so this reads it from there — whatever the working tree holds — and
+# applies both shapes to it.
+#
+# symlink_offenders prints the path of every tracked symlink whose link text
+# holds an unwrapped run or wrapped_min_lines wrapped lines. Each entry of
+# `git ls-files -s -z` reads "<mode> <object> <stage><TAB><path>". A grep
+# status of 0 or 1 is a result; anything higher, or a cat-file that fails, ends
+# the loop at status 1 so the caller's `|| grep_failed` stops the guard.
+symlink_offenders() {
+  git ls-files -s -z | while IFS= read -r -d '' entry; do
+    # INVARIANT: keep the if-forms, as in tracked_files.
+    if [ "${entry%% *}" = 120000 ]; then
+      object=${entry#* }
+      object=${object%% *}
+      text=$(git cat-file blob "$object") || exit 1
+      # grep -c still prints 0 when it exits 1, so runs and lines are always numbers.
+      runs=$(printf '%s\n' "$text" | grep -c -E -e "$unwrapped_re") || [ "$?" -le 1 ] || exit 1
+      lines=$(printf '%s\n' "$text" | grep -c -E -e "$wrapped_re") || [ "$?" -le 1 ] || exit 1
+      if [ "$runs" -ge 1 ] || [ "$lines" -ge "$wrapped_min_lines" ]; then
+        # The tab sits in a variable because bash 3.2 (macOS /bin/bash) does
+        # not expand $'\t' inside a double-quoted ${...#...} pattern.
+        tab=$'\t'
+        printf '%s\n' "${entry#*"$tab"}"
+      fi
+    fi
+  done
+}
+
+symlinks=$(symlink_offenders) || grep_failed
+
 report "text files must not carry an encoded payload (a base64 run of ${unwrapped_min_run}+ characters on one line):" "$unwrapped"
 report "text files must not carry an encoded payload (${wrapped_min_lines}+ lines of pure base64, ${wrapped_min_width}+ characters wide):" "$wrapped"
+report "tracked symlinks must not carry an encoded payload in their link text (either shape above):" "$symlinks"
 
 exit "$status"

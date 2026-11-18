@@ -60,6 +60,23 @@
 //     names all three files and not the clean file beside them. Every pass
 //     reports its offenders before the script exits, so one offender never
 //     hides another found by a different pass.
+//  15. a tracked dangling symlink whose link text (the blob git stores for a
+//     mode-120000 entry) is a 120-character base64 run: exit status 1, stderr
+//     names the link. The link text is tracked content like any file's body, and a
+//     dangling link is neither a regular file nor anything file(1) reads past
+//     inode/symlink, so only a check of the stored text can see it (#829).
+//  16. a tracked dangling symlink whose link text is a 119-character base64
+//     run: exit status 0, stderr does not name the link.
+//  17. a tracked symlink pointing at the clean file, live and with short link
+//     text: exit status 0, stderr does not name the link (a regression guard).
+//  18. a tracked dangling symlink whose link text is four wrapped 76-character
+//     base64 lines (newlines inside the link text): exit status 1, stderr names
+//     the link. Skipped where the host refuses a link text holding a newline.
+//  19. the same with three wrapped lines: exit status 0, stderr does not name
+//     the link.
+//  20. a staged symlink whose 120-character link text is removed from the
+//     working tree before the run: exit status 1, stderr names the link, so
+//     the pass reads the index blob rather than the working tree.
 //
 // Every scenario in TestCheckBinariesScript also asserts that stderr does not
 // name the clean file staged beside the fixtures.
@@ -98,6 +115,12 @@ type checkBinariesFixture struct {
 	// disk only, which is what scenario 7 needs to prove the script reads the
 	// index rather than the directory.
 	tracked bool
+	// linkTo, when non-empty, makes the fixture a symbolic link whose link
+	// text is linkTo, written in place of body. The target need not exist, so
+	// a scenario can stage a dangling link, which git stores at mode 120000
+	// with the link text as its blob. A host that refuses a linkTo holding a
+	// newline skips the scenario rather than failing it.
+	linkTo string
 }
 
 // checkBinariesCleanFile is the path of an ordinary prose file staged beside
@@ -214,13 +237,23 @@ func checkBinariesRepo(t *testing.T) string {
 }
 
 // checkBinariesWrite writes one fixture under root, creating its parent
-// directories as needed.
+// directories as needed. A fixture with linkTo set becomes a symbolic link
+// to linkTo rather than a file holding body.
 func checkBinariesWrite(t *testing.T, root string, f checkBinariesFixture) {
 	t.Helper()
 
 	path := filepath.Join(root, filepath.FromSlash(f.path))
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatalf("mkdir for %s: %v", f.path, err)
+	}
+	if f.linkTo != "" {
+		if err := os.Symlink(f.linkTo, path); err != nil {
+			if strings.Contains(f.linkTo, "\n") {
+				t.Skipf("skipping: the host refuses a symlink whose link text holds a newline: %v", err)
+			}
+			t.Fatalf("symlink %s -> %s: %v", f.path, f.linkTo, err)
+		}
+		return
 	}
 	if err := os.WriteFile(path, f.body, 0o644); err != nil {
 		t.Fatalf("write %s: %v", f.path, err)
@@ -267,6 +300,9 @@ func TestCheckBinariesScript(t *testing.T) {
 		files []checkBinariesFixture
 		// env is the script's environment; nil inherits the test's own.
 		env []string
+		// removeAfterStaging are fixture paths deleted from the working tree
+		// once every fixture is staged, leaving only their index entries.
+		removeAfterStaging []string
 		// wantExit is the exact exit status the script must return.
 		wantExit int
 		// wantNamed are the paths stderr must mention.
@@ -341,6 +377,45 @@ func TestCheckBinariesScript(t *testing.T) {
 			wantExit:  1,
 			wantNamed: []string{"assets/bundle.gz", "tools/install.sh", "docs/release.txt"},
 		},
+		{
+			name:      "a tracked dangling symlink whose link text is a 120-character base64 run fails naming the link",
+			files:     []checkBinariesFixture{{path: "assets/link", linkTo: checkBinariesRun(120), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/link"},
+		},
+		{
+			name:         "a tracked dangling symlink whose link text is a 119-character base64 run passes",
+			files:        []checkBinariesFixture{{path: "assets/link", linkTo: checkBinariesRun(119), tracked: true}},
+			wantExit:     0,
+			wantNotNamed: []string{"assets/link"},
+		},
+		{
+			name: "a tracked symlink to the clean file passes",
+			// linkTo is relative to docs/, so it resolves to checkBinariesCleanFile
+			// and the link is live; keep the two in step.
+			files:        []checkBinariesFixture{{path: "docs/notes-link.md", linkTo: "notes.md", tracked: true}},
+			wantExit:     0,
+			wantNotNamed: []string{"docs/notes-link.md"},
+		},
+		{
+			name:      "a tracked dangling symlink whose link text is four wrapped base64 lines fails naming the link",
+			files:     []checkBinariesFixture{{path: "assets/link", linkTo: checkBinariesWrapped(4), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/link"},
+		},
+		{
+			name:         "a tracked dangling symlink whose link text is three wrapped base64 lines passes",
+			files:        []checkBinariesFixture{{path: "assets/link", linkTo: checkBinariesWrapped(3), tracked: true}},
+			wantExit:     0,
+			wantNotNamed: []string{"assets/link"},
+		},
+		{
+			name:               "a staged symlink with a 120-character run removed from the working tree fails naming it",
+			files:              []checkBinariesFixture{{path: "assets/link", linkTo: checkBinariesRun(120), tracked: true}},
+			removeAfterStaging: []string{"assets/link"},
+			wantExit:           1,
+			wantNamed:          []string{"assets/link"},
+		},
 	}
 
 	for _, tc := range tests {
@@ -354,6 +429,11 @@ func TestCheckBinariesScript(t *testing.T) {
 				checkBinariesWrite(t, root, f)
 				if f.tracked {
 					checkBinariesGit(t, root, "add", "--", f.path)
+				}
+			}
+			for _, p := range tc.removeAfterStaging {
+				if err := os.Remove(filepath.Join(root, filepath.FromSlash(p))); err != nil {
+					t.Fatalf("remove %s: %v", p, err)
 				}
 			}
 
