@@ -27,8 +27,10 @@
 // exactly where a missing description hides.
 //
 // Scenarios:
-//  1. every endpoint of the v1 surface is present — checks: the path item, the
-//     HTTP method under it, and a non-empty operationId on the operation
+//  1. every endpoint of the v1 surface is present, and nothing else is — checks:
+//     the path item, the HTTP method under it, and a non-empty operationId on the
+//     operation; and, in the other direction, that every operation in the
+//     contract is listed in the route table (#78)
 //  2. operationIds are unique document-wide — checks: the operationId of every
 //     path+method pair, and which routes collide when one repeats
 //  3. every operation, request body, response, schema, property, parameter,
@@ -745,9 +747,9 @@ func TestContract(t *testing.T) {
 		// endpoint dropped or renamed in the contract fails here rather than
 		// surfacing as a 404 in a client months later.
 		//
-		// It checks one direction only. An endpoint added to the contract but
-		// not added here is asserted on by nothing in this scenario, so extend
-		// the table in the same commit as the contract.
+		// It is checked in both directions: a route listed here must be in the
+		// contract, and an operation in the contract must be listed here, so an
+		// endpoint added to the contract fails until the table names it too (#78).
 		wantRoutes := []struct {
 			method string
 			path   string
@@ -802,6 +804,23 @@ func TestContract(t *testing.T) {
 				}
 			})
 		}
+
+		t.Run("every contract operation is in the table", func(t *testing.T) {
+			// Attributes checked: the method and path of every operation under
+			// paths, against the routes wantRoutes lists.
+			t.Parallel()
+
+			listed := make(map[string]bool, len(wantRoutes))
+			for _, want := range wantRoutes {
+				listed[operation{method: want.method, path: want.path}.route()] = true
+			}
+			for _, op := range operations(root) {
+				if !listed[op.route()] {
+					t.Errorf("%s (operationId %q) is in the contract but not in wantRoutes; "+
+						"add it to the table in the same commit as the contract", op.route(), op.id)
+				}
+			}
+		})
 	})
 
 	t.Run("operationIds are unique across the document", func(t *testing.T) {
