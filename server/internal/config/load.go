@@ -535,28 +535,30 @@ func checkLineBreaks(data []byte) error {
 }
 
 // parseIntEnv parses v, the value of the whole-number variable name, as a
-// whole number: one of the three connection caps, EnvRuntimeChildUID or
-// EnvRuntimeChildGID. set is false when v is blank once trimmed: that falls
-// through to the file or the default, on EnvRuntimeMemoryLimitMiB's own
-// reasoning — an operator leaving the field blank on the add-on's options form
-// must not boot-loop the server. Unlike the memory limit, a cap's default is
-// not its zero value, so falling through keeps the shipped cap rather than
-// lifting it. The returned error names the variable and quotes v as given.
+// whole number: one of the three connection caps, EnvRuntimeChildUID,
+// EnvRuntimeChildGID or EnvRuntimeMemoryLimitMiB. set is false when v is blank
+// once trimmed: that falls through to the file or the default, on
+// EnvRuntimeMemoryLimitMiB's own reasoning — an operator leaving the field
+// blank on the add-on's options form must not boot-loop the server. Unlike the
+// memory limit, a cap's default is not its zero value, so falling through
+// keeps the shipped cap rather than lifting it. The returned error names the
+// variable and quotes v as given; unit, empty or " of MiB", follows "number"
+// in it, so each variable's message reads as it did before they shared this.
 //
-// One function for all five so their parsing cannot drift apart; for the caps
+// One function for all six so their parsing cannot drift apart; for the caps
 // that is what load_test.go's connectionCaps table would otherwise have to
-// catch.
-func parseIntEnv(name, v string) (n int, set bool, err error) {
+// catch, and for the memory limit its own rows there pin the wording (#803).
+func parseIntEnv(name, v, unit string) (n int, set bool, err error) {
 	trimmed := strings.TrimSpace(v)
 	if trimmed == "" {
 		return 0, false, nil
 	}
 	n, err = strconv.Atoi(trimmed)
 	if errors.Is(err, strconv.ErrRange) {
-		return 0, false, fmt.Errorf("%s: %q is too large a number", name, v)
+		return 0, false, fmt.Errorf("%s: %q is too large a number%s", name, v, unit)
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("%s: %q is not a whole number", name, v)
+		return 0, false, fmt.Errorf("%s: %q is not a whole number%s", name, v, unit)
 	}
 	return n, true, nil
 }
@@ -657,7 +659,7 @@ func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
 		if !ok {
 			continue
 		}
-		n, set, err := parseIntEnv(c.name, v)
+		n, set, err := parseIntEnv(c.name, v, "")
 		if err != nil {
 			return err
 		}
@@ -719,22 +721,16 @@ func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
 		cfg.Admin.Token = Secret(v)
 	}
 	if v, ok := lookupEnv(EnvRuntimeMemoryLimitMiB); ok {
-		// Blank once trimmed — an empty value, or one that is only
-		// whitespace — is left alone rather than parsed: see
+		// Blank once trimmed is left alone rather than parsed — see
 		// EnvRuntimeMemoryLimitMiB's doc for why this variable falls through
-		// to the file or default instead of failing to boot. Surrounding
-		// whitespace on an otherwise-numeric value is trimmed before Atoi
-		// either way, so a value copied with a trailing newline or a leading
-		// space still parses.
-		trimmed := strings.TrimSpace(v)
-		if trimmed != "" {
-			limit, err := strconv.Atoi(trimmed)
-			if errors.Is(err, strconv.ErrRange) {
-				return fmt.Errorf("%s: %q is too large a number of MiB", EnvRuntimeMemoryLimitMiB, v)
-			}
-			if err != nil {
-				return fmt.Errorf("%s: %q is not a whole number of MiB", EnvRuntimeMemoryLimitMiB, v)
-			}
+		// to the file or default instead of failing to boot — and surrounding
+		// whitespace on an otherwise-numeric value is trimmed, so a value
+		// copied with a trailing newline or a leading space still parses.
+		limit, set, err := parseIntEnv(EnvRuntimeMemoryLimitMiB, v, " of MiB")
+		if err != nil {
+			return err
+		}
+		if set {
 			cfg.Runtime.MemoryLimitMiB = limit
 		}
 	}
