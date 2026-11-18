@@ -246,7 +246,7 @@ func (s *Server) pairingAddr(r *http.Request) string {
 func forwardedClient(peer string, xff []string, proxies, hops []netip.Prefix) string {
 	// INVARIANT: hops are deliberately not consulted here, only in the walk
 	// below; a connection from a hop is never believed (#765).
-	if !trustedProxy(peer, proxies) {
+	if !inPrefixes(peer, proxies) {
 		return peer
 	}
 	// Each line is cut from the right in place rather than split: the caller
@@ -262,7 +262,7 @@ func forwardedClient(peer string, xff []string, proxies, hops []netip.Prefix) st
 			if _, err := netip.ParseAddr(entry); err != nil {
 				return peer
 			}
-			if !trustedProxy(entry, proxies) && !trustedProxy(entry, hops) {
+			if !inPrefixes(entry, proxies) && !inPrefixes(entry, hops) {
 				return entry
 			}
 			if comma < 0 {
@@ -274,10 +274,10 @@ func forwardedClient(peer string, xff []string, proxies, hops []netip.Prefix) st
 	return peer
 }
 
-// trustedProxy reports whether addr, a literal address, is inside one of the
-// trusted prefixes. A string that does not parse as an address, such as the
+// inPrefixes reports whether addr, a literal address, is inside one of the
+// trusted prefixes — the proxies or the hops, whichever list is passed. A string that does not parse as an address, such as the
 // RemoteAddr of a Unix socket, is never trusted.
-func trustedProxy(addr string, trusted []netip.Prefix) bool {
+func inPrefixes(addr string, trusted []netip.Prefix) bool {
 	parsed, err := netip.ParseAddr(addr)
 	if err != nil {
 		return false

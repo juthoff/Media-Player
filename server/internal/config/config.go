@@ -336,7 +336,7 @@ type HTTP struct {
 // TrustedProxyPrefixes returns TrustedProxies as prefixes, in order: a bare
 // address becomes the single-address prefix of its family (/32 or /128) and a
 // CIDR entry is masked to its network, so 172.30.33.9/23 is 172.30.32.0/23. An
-// IPv4-mapped entry becomes its IPv4 form; see parseTrustedProxy.
+// IPv4-mapped entry becomes its IPv4 form; see parseTrustedPrefix.
 //
 // It assumes Validate has passed and skips an entry that does not parse
 // rather than reporting it; Validate is where a bad entry is refused.
@@ -350,20 +350,20 @@ func (h HTTP) TrustedHopPrefixes() []netip.Prefix {
 	return trustedPrefixes(h.TrustedHops)
 }
 
-// trustedPrefixes parses entries with parseTrustedProxy, in order, skipping
+// trustedPrefixes parses entries with parseTrustedPrefix, in order, skipping
 // any it refuses: the shared body of TrustedProxyPrefixes and
 // TrustedHopPrefixes.
 func trustedPrefixes(entries []string) []netip.Prefix {
 	prefixes := make([]netip.Prefix, 0, len(entries))
 	for _, entry := range entries {
-		if prefix, ok := parseTrustedProxy(entry); ok {
+		if prefix, ok := parseTrustedPrefix(entry); ok {
 			prefixes = append(prefixes, prefix)
 		}
 	}
 	return prefixes
 }
 
-// parseTrustedProxy reads one http.trustedProxies or http.trustedHops entry,
+// parseTrustedPrefix reads one http.trustedProxies or http.trustedHops entry,
 // an IP address or a CIDR prefix, as a masked prefix. An address carrying an IPv6 zone is refused:
 // a zoned address never matches a prefix, so such an entry would trust
 // nothing while looking as though it trusted something.
@@ -373,7 +373,7 @@ func trustedPrefixes(entries []string) []netip.Prefix {
 // contains an IPv4 one: kept as written, ::ffff:172.30.32.2 would trust
 // nothing. A mapped prefix shorter than /96 maps no single IPv4 prefix and is
 // refused.
-func parseTrustedProxy(entry string) (netip.Prefix, bool) {
+func parseTrustedPrefix(entry string) (netip.Prefix, bool) {
 	if strings.Contains(entry, "/") {
 		prefix, err := netip.ParsePrefix(entry)
 		if err != nil {
@@ -844,12 +844,12 @@ func (c Config) Validate() error {
 
 // validateTrustedList checks one list of trusted addresses, HTTP.TrustedProxies
 // or HTTP.TrustedHops, which key names in its messages: one problem per entry
-// that parseTrustedProxy refuses, so that an entry trustedPrefixes would
+// that parseTrustedPrefix refuses, so that an entry trustedPrefixes would
 // silently skip is reported at startup instead.
 func validateTrustedList(key string, entries []string) []error {
 	var problems []error
 	for i, entry := range entries {
-		if _, ok := parseTrustedProxy(entry); !ok {
+		if _, ok := parseTrustedPrefix(entry); !ok {
 			problems = append(problems, fmt.Errorf(
 				"%s[%d]: %q is not an IP address or a CIDR prefix such as 192.0.2.0/24",
 				key, i, entry))
@@ -1139,16 +1139,23 @@ func (c *Config) normalize() {
 	for i, host := range c.HTTP.AllowedHosts {
 		c.HTTP.AllowedHosts[i] = strings.TrimSuffix(asciiLower(strings.TrimSpace(host)), ".")
 	}
-	// Cloned for the same reason, and trimmed so a space a person typed after
-	// a comma in the add-on form is not read as part of the address.
-	c.HTTP.TrustedProxies = slices.Clone(c.HTTP.TrustedProxies)
-	for i, entry := range c.HTTP.TrustedProxies {
-		c.HTTP.TrustedProxies[i] = strings.TrimSpace(entry)
+	c.HTTP.TrustedProxies = trimmedClone(c.HTTP.TrustedProxies)
+	c.HTTP.TrustedHops = trimmedClone(c.HTTP.TrustedHops)
+}
+
+// trimmedClone returns a copy of entries with each one's surrounding space
+// trimmed, for the two trusted-address lists.
+//
+// Cloned for normalize's reason — the slice can alias the one the YAML decoder
+// produced, and normalizing must not reach back into the caller's document —
+// and trimmed so a space a person typed after a comma in the add-on form is not
+// read as part of the address.
+func trimmedClone(entries []string) []string {
+	trimmed := slices.Clone(entries)
+	for i, entry := range trimmed {
+		trimmed[i] = strings.TrimSpace(entry)
 	}
-	c.HTTP.TrustedHops = slices.Clone(c.HTTP.TrustedHops)
-	for i, entry := range c.HTTP.TrustedHops {
-		c.HTTP.TrustedHops[i] = strings.TrimSpace(entry)
-	}
+	return trimmed
 }
 
 // cleanPath is filepath.Clean, except that it leaves an empty path empty.
