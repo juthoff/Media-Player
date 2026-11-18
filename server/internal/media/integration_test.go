@@ -196,6 +196,7 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/fakeexec"
 	"github.com/juthoff/Media-Player/server/internal/media"
+	"github.com/juthoff/Media-Player/server/internal/realffmpeg"
 )
 
 // The two synthetic sources every fixture is built from. One second at a small
@@ -207,11 +208,6 @@ var (
 	// audioSource is a 440 Hz tone.
 	audioSource = []string{"-f", "lavfi", "-i", "sine=frequency=440:duration=1"}
 )
-
-// ffmpegEncoders returns ffmpeg's encoder listing, read once per test binary.
-// libx264 and libx265 are build-time options rather than guarantees, so a
-// scenario that needs one has to ask first.
-var ffmpegEncoders = sync.OnceValue(func() string { return ffmpegListing("-encoders") })
 
 // ffmpegListing runs ffmpeg with one listing flag and returns what it prints,
 // or "" when it fails. It is bounded because it runs outside any test's
@@ -225,13 +221,6 @@ func ffmpegListing(flag string) string {
 		return ""
 	}
 	return string(out)
-}
-
-// hasEncoder reports whether this ffmpeg can encode with the named encoder. The
-// listing pads each name with spaces, so matching on a padded name avoids
-// libx264 answering for libx264rgb.
-func hasEncoder(name string) bool {
-	return strings.Contains(ffmpegEncoders(), " "+name+" ")
 }
 
 // requireTools skips the calling test unless both binaries are present, and
@@ -286,22 +275,23 @@ func requireConverter(t *testing.T) *media.SubtitleConverter {
 }
 
 // requireEncoder skips the calling test unless this ffmpeg carries the encoder.
+// It delegates to realffmpeg.RequireEncoder, the module's one encoder-listing
+// parser and cache (#753). A scenario it skips is still covered against a
+// canned document in probe_test.go.
 func requireEncoder(t *testing.T, name string) {
 	t.Helper()
 
-	if !hasEncoder(name) {
-		t.Skipf("skipping: this ffmpeg was built without %s; probe_test.go covers the same case "+
-			"against a canned document", name)
-	}
+	realffmpeg.RequireEncoder(t, name)
 }
 
-// ffmpegDemuxers returns ffmpeg's demuxer listing, read once per test binary,
-// for the same reason ffmpegEncoders exists: the SCC demuxer is a build-time
-// option too.
+// ffmpegDemuxers returns ffmpeg's demuxer listing, read once per test binary:
+// libx264 and libx265 are build-time options rather than guarantees, and the
+// SCC demuxer is one too.
 var ffmpegDemuxers = sync.OnceValue(func() string { return ffmpegListing("-demuxers") })
 
 // requireDemuxer skips the calling test unless this ffmpeg can read the named
-// input format. The listing pads each name with spaces, as hasEncoder relies on.
+// input format. The listing pads each name with spaces, as
+// realffmpeg.RequireEncoder relies on.
 func requireDemuxer(t *testing.T, name string) {
 	t.Helper()
 
@@ -312,12 +302,13 @@ func requireDemuxer(t *testing.T, name string) {
 }
 
 // ffmpegDecoders returns ffmpeg's decoder listing, read once per test binary,
-// for the same reason ffmpegEncoders exists: cc_dec, which scenario 22 converts
+// for the same reason ffmpegDemuxers exists: cc_dec, which scenario 22 converts
 // closed captions with, is a decoder a build can leave out.
 var ffmpegDecoders = sync.OnceValue(func() string { return ffmpegListing("-decoders") })
 
 // requireDecoder skips the calling test unless this ffmpeg carries the named
-// decoder. The listing pads each name with spaces, as hasEncoder relies on.
+// decoder. The listing pads each name with spaces, as
+// realffmpeg.RequireEncoder relies on.
 func requireDecoder(t *testing.T, name string) {
 	t.Helper()
 
@@ -1891,7 +1882,7 @@ func TestIntegrationHonestOversizedFile(t *testing.T) {
 	// carries no reason for this refusal.
 	t.Parallel()
 
-	// The PATH check first: requireEncoder's ffmpegEncoders() swallows a
+	// The PATH check first: requireEncoder's encoder listing swallows a
 	// failed exec.Command and returns "", so calling it before this loop
 	// would skip a machine with no ffmpeg at all with "built without
 	// libx264" — blaming the build for a missing binary.

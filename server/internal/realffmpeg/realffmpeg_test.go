@@ -12,6 +12,12 @@
 //	   the calling test — checks t.Skipped() of a subtest that called each one
 //	C. on linux with ffmpeg and ffprobe on PATH, RequireLinux does not skip the
 //	   calling test — checks t.Skipped() of a subtest that called it
+//	D. RequireEncoder skips the calling test for an encoder no ffmpeg build
+//	   carries — checks t.Skipped() of a subtest that called it (runs anywhere:
+//	   without ffmpeg the listing is empty and it skips too)
+//	E. with ffmpeg on PATH, RequireEncoder does not skip for rawvideo, an
+//	   encoder native to every build — checks t.Skipped() of a subtest that
+//	   called it (#753)
 //
 // Out of scope:
 //   - RequireLinuxX264 not skipping on a linux host whose ffmpeg lists
@@ -139,6 +145,28 @@ func TestRequireSkipsOffLinux(t *testing.T) {
 			t.Errorf("%s did not skip on GOOS %s", tc.name, runtime.GOOS)
 		}
 	}
+}
+
+// TestRequireEncoder covers scenarios D and E in the file header.
+func TestRequireEncoder(t *testing.T) {
+	t.Run("an encoder no build carries skips", func(t *testing.T) {
+		if !skippedBy(t, "RequireEncoder", func(t *testing.T) {
+			realffmpeg.RequireEncoder(t, "no-such-encoder")
+		}) {
+			t.Error("RequireEncoder(no-such-encoder) did not skip")
+		}
+	})
+
+	t.Run("a native encoder is admitted", func(t *testing.T) {
+		if _, err := exec.LookPath("ffmpeg"); err != nil {
+			t.Skip("skipping: ffmpeg is not on PATH")
+		}
+		if skippedBy(t, "RequireEncoder", func(t *testing.T) {
+			realffmpeg.RequireEncoder(t, "rawvideo")
+		}) {
+			t.Error("RequireEncoder(rawvideo) skipped with ffmpeg on PATH")
+		}
+	})
 }
 
 // TestRequireLinuxAdmitsLinuxWithTools covers scenario C in the file header.

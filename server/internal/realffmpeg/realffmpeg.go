@@ -7,9 +7,11 @@
 // files and never from code the server ships. Stand-in executables live in
 // internal/fakeexec instead; nothing here fakes a binary.
 //
-// The gates are linux-only because the memory ceiling these fixtures exist for
-// is RLIMIT_AS, which enforces only there (see internal/memlimit's package
-// comment for why darwin's Setrlimit(RLIMIT_AS, …) cannot).
+// The Linux gates are linux-only because the memory ceiling these fixtures
+// exist for is RLIMIT_AS, which enforces only there (see internal/memlimit's
+// package comment for why darwin's Setrlimit(RLIMIT_AS, …) cannot).
+// RequireEncoder is the exception: an encoder is a build question, not a
+// kernel one, so it gates on any GOOS.
 package realffmpeg
 
 import (
@@ -59,18 +61,32 @@ func RequireLinux(t *testing.T) {
 	}
 }
 
+// RequireEncoder skips the calling test unless this ffmpeg carries the named
+// encoder, a build-time option rather than a guarantee for libx264, libx265
+// and their kind. Unlike the Linux gates it runs on any GOOS. The listing pads
+// each encoder name with spaces, so matching on the padded name keeps
+// libx264rgb from answering for libx264.
+//
+// It is the one encoder-listing parser and cache in the module (#753):
+// internal/media's requireEncoder delegates here. An ffmpeg that is missing or
+// fails to list reads as an empty listing, so the skip blames the build; a
+// caller that wants the missing binary named checks PATH first.
+func RequireEncoder(t *testing.T, name string) {
+	t.Helper()
+
+	if !strings.Contains(ffmpegEncoders(), " "+name+" ") {
+		t.Skipf("skipping: this ffmpeg was built without %s", name)
+	}
+}
+
 // RequireLinuxX264 is RequireLinux for a test that encodes H.264, as
 // EncodeFontsMatroska does: it also skips unless this ffmpeg carries libx264,
-// a build-time option rather than a guarantee. The listing pads each encoder
-// name with spaces, so matching on the padded name keeps libx264rgb from
-// answering for it.
+// through RequireEncoder.
 func RequireLinuxX264(t *testing.T) {
 	t.Helper()
 
 	RequireLinux(t)
-	if !strings.Contains(ffmpegEncoders(), " libx264 ") {
-		t.Skip("skipping: this ffmpeg was built without libx264")
-	}
+	RequireEncoder(t, "libx264")
 }
 
 // fontCount and fontBytes size EncodeFontsMatroska's attachments: five files
