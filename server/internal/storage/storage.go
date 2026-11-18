@@ -291,6 +291,7 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	// its -wal/-shm, and before tightenDataDir, which reads it as firstRun. Taken
 	// any later, every name looks pre-existing and a fresh install warns again.
 	existed := existingIndexPaths(path)
+	firstRun := len(existed) == 0
 	// A fresh checkout has no data directory, and `make run` has to work in
 	// one. On the add-on the directory already exists and this is a no-op.
 	if err := os.MkdirAll(filepath.Dir(path), dataDirMode); err != nil {
@@ -299,7 +300,7 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	// After MkdirAll, never before: it is what makes "the directory is there" true
 	// for the open inside, and so what leaves that open with only real faults to
 	// report.
-	if err := tightenDataDir(ctx, opts.Logger, filepath.Dir(path), len(existed) == 0); err != nil {
+	if err := tightenDataDir(ctx, opts.Logger, filepath.Dir(path), firstRun); err != nil {
 		// Unwrapped, unlike every other return in this function. What comes back is
 		// already the whole instruction cmd/mediaserver prints to stderr, and a
 		// step-name prefix in front of it would read as a fault report rather than
@@ -852,6 +853,19 @@ func foreignDataDirOwner(sys any) (uid uint32, foreign bool) {
 	// Root passes here and not in openSigningKey: /data may be provisioned as root
 	// by the add-on supervisor, but the key file is only ever created by this server.
 	return stat.Uid, stat.Uid != 0 && int(stat.Uid) != os.Geteuid()
+}
+
+// ownedByThisProcess reports whether the file whose fs.FileInfo.Sys() is sys
+// belongs to this process's effective uid.
+//
+// Unlike foreignDataDirOwner, root is not exempt: the supervisor may create
+// /data as root, but nothing but this server creates an index file, so a
+// root-owned one is not this start's own. It fails closed the same way — an
+// owner that cannot be read (a nil Sys(), a nil *syscall.Stat_t, or any other
+// type) is not this process.
+func ownedByThisProcess(sys any) bool {
+	stat, ok := sys.(*syscall.Stat_t)
+	return ok && stat != nil && int(stat.Uid) == os.Geteuid()
 }
 
 // refuseForeignDataDir builds the error that stops the boot over a data
@@ -1536,15 +1550,10 @@ func tightenIndexFile(ctx context.Context, logger *slog.Logger, path string, exi
 	// enough on its own to call a file this start's: a name planted between that
 	// lstat and the directory's narrowing is missing from it too. What this start
 	// created is owned by this process, so a file owned by anybody else — which a
-	// server running as root can still fchmod below — is warned about as found,
-	// and an owner that cannot be read counts as somebody else, as in
-	// foreignDataDirOwner.
-	found := existedBefore
-	if !found {
-		stat, ok := info.Sys().(*syscall.Stat_t)
-		found = !ok || stat == nil || int(stat.Uid) != os.Geteuid()
-	}
-	if found {
+	// server running as root can still fchmod below — is warned about as found;
+	// ownedByThisProcess says who counts as somebody else.
+	treatAsFound := existedBefore || !ownedByThisProcess(info.Sys())
+	if treatAsFound {
 		logger.WarnContext(ctx, "the index was reachable by somebody other than its owner; tightening "+
 			"it now, but "+exposureAdvice(perm), "path", path, "mode", fmt.Sprintf("%#o", perm))
 	} else {

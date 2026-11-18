@@ -1,5 +1,6 @@
-// export_test.go holds the log-reading helpers both halves of this package's
-// tests use, and exposes them to the external storage_test package.
+// export_test.go holds the log-reading helpers and the log-message constant
+// both halves of this package's tests use, and exposes them to the external
+// storage_test package.
 //
 // The in-package tests in tighten_unix_test.go call tightenIndexFile and
 // tightenDataDir directly; storage_unix_test.go reaches the same functions
@@ -20,6 +21,23 @@ import (
 	"log/slog"
 	"strings"
 )
+
+// dataDirOpenFailed is the warning tightenDataDir logs when it cannot open the
+// data directory, matched by every scenario on either side of the package
+// boundary that reaches the fallback behind it.
+//
+// It starts at "the data directory" rather than at the phrase after it, and that
+// is the whole reason it is a constant instead of a literal at each site.
+// tightenIndexFile warns that "the index could not be opened to check its
+// permissions" in otherwise identical words, so a matcher beginning at "could
+// not be opened" is satisfied by a line about a different file — and in a
+// scenario whose subject is the directory, that is a matcher which can pass
+// while the directory was never examined at all.
+const dataDirOpenFailed = "the data directory could not be opened"
+
+// DataDirOpenFailed exposes dataDirOpenFailed to the external storage_test
+// package, so both halves of the tests match the one copy (#735).
+const DataDirOpenFailed = dataDirOpenFailed
 
 // RecordsAt exposes recordsAt to the external storage_test package.
 var RecordsAt = recordsAt

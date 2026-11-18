@@ -116,22 +116,6 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/storage"
 )
 
-// dataDirOpenFailed is the warning tightenDataDir logs when it cannot open the
-// data directory, matched by the scenarios that reach the fallback behind it.
-//
-// It starts at "the data directory" rather than at the phrase after it, which is
-// the whole reason it is a constant rather than a literal at each site: the
-// warning about an *index* that could not be opened says "could not be opened to
-// check its permissions" in otherwise identical words, so a matcher starting
-// there is satisfied by a line about a different file — and in a scenario whose
-// subject is the directory, that is a matcher that can pass while the directory
-// was never examined at all.
-//
-// Declared again here because tighten_unix_test.go's copy is in package storage
-// and this file is not. The duplication is two lines and the alternative is
-// exporting a test constant across the package boundary for it.
-const dataDirOpenFailed = "the data directory could not be opened"
-
 // capturingLogger returns a logger writing into a buffer the caller reads back.
 //
 // storage_test.go's discardLogger is right for every scenario that is about what
@@ -343,7 +327,7 @@ func TestOpenRefusesUnreadableDataDir(t *testing.T) {
 	// tightenIndexFile warns that the *index* "could not be opened to check its
 	// permissions" in nearly identical words, so the short form is satisfied by a
 	// line about a different subject.
-	if want := dataDirOpenFailed; !strings.Contains(logged.String(), want) {
+	if want := storage.DataDirOpenFailed; !strings.Contains(logged.String(), want) {
 		t.Errorf("the log is %s, want it to say %q: the refusal is reached through a failed open, "+
 			"and the errno is the operator's only clue why", logged.String(), want)
 	}
@@ -458,7 +442,7 @@ func TestOpenAcceptsUnreadableDataDir(t *testing.T) {
 	// This warning is the only evidence the open failed; without it a 0311 that
 	// somehow opened would take the ordinary path and satisfy everything above
 	// while testing nothing.
-	if want := dataDirOpenFailed; !strings.Contains(logged.String(), want) {
+	if want := storage.DataDirOpenFailed; !strings.Contains(logged.String(), want) {
 		t.Errorf("the log is %s, want it to say %q: the fallback runs only behind a failed open, "+
 			"and this line is what says it did", logged.String(), want)
 	}
@@ -535,7 +519,7 @@ func TestOpenAcceptsLinkedDataDir(t *testing.T) {
 		t.Errorf("Users().Household() = %v, want the profile the first migration inserts", err)
 	}
 
-	if want := dataDirOpenFailed; !strings.Contains(logged.String(), want) {
+	if want := storage.DataDirOpenFailed; !strings.Contains(logged.String(), want) {
 		t.Errorf("the log is %s, want it to say %q: the fallback runs only behind a failed open, "+
 			"and this scenario is about what the fallback reads there", logged.String(), want)
 	}

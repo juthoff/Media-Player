@@ -169,6 +169,12 @@
 //     another uid needs os.Chown, so this runs only as root and is skipped
 //     otherwise — on an ordinary runner the owner comparison is reached only on
 //     its this-process side, by scenario 235
+//  244. the index-file owner predicate lets only this process through — checks:
+//     the answer ownedByThisProcess gives for a file owned by this process's
+//     euid, by a third uid, and by root (its own only on a root runner), and that it
+//     fails closed — not owned — for a nil Sys(), a nil *syscall.Stat_t and a
+//     value that is not one. The rows scenario 243 can stage only as root, and
+//     the ones no stat can stage at all (#735)
 //
 // Out of scope:
 //   - The owner check wired into tightenDataDir end to end. Staging a data
@@ -271,18 +277,6 @@ import (
 // takes microseconds when it works at all: what is being separated is "returned"
 // from "never returns", not fast from slow.
 const tightenDeadline = 5 * time.Second
-
-// dataDirOpenFailed is the warning tightenDataDir logs when it cannot open the
-// directory, matched by every scenario that reaches the fallback behind it.
-//
-// It starts at "the data directory" rather than at the phrase after it, and that
-// is the whole reason it is a constant instead of a literal at each site.
-// tightenIndexFile warns that "the index could not be opened to check its
-// permissions" in otherwise identical words, so a matcher beginning at "could
-// not be opened" is satisfied by a line about a different file — and in a
-// scenario whose subject is the directory, that is a matcher which can pass
-// while the directory was never examined at all.
-const dataDirOpenFailed = "the data directory could not be opened"
 
 // tightenLogger returns a logger writing into a buffer the caller reads back.
 //
@@ -1498,6 +1492,78 @@ func TestForeignDataDirOwner(t *testing.T) {
 			}
 			if tc.checkUID && uid != tc.wantUID {
 				t.Errorf("foreignDataDirOwner(%#v) = %d, _, want %d: %s", tc.sys, uid, tc.wantUID, tc.why)
+			}
+		})
+	}
+}
+
+// TestOwnedByThisProcess covers the predicate tightenIndexFile uses to decide
+// whether a loose index file missing from the snapshot is this start's own. See
+// scenario 244 in the file header.
+//
+// A table over Sys() values, for TestForeignDataDirOwner's reason: a file owned
+// by a third uid is what a test process cannot create, and a nil or foreign Sys()
+// is what no stat on either platform hands back.
+func TestOwnedByThisProcess(t *testing.T) {
+	t.Parallel()
+
+	euid := uint32(os.Geteuid())
+	third := otherUID(euid)
+
+	tests := []struct {
+		name string
+		// sys is what fs.FileInfo.Sys() would hand the predicate.
+		sys  any
+		want bool
+		// why says what the row buys, and goes into the failure message.
+		why string
+	}{
+		{
+			name: "a file owned by this process is its own",
+			sys:  &syscall.Stat_t{Uid: euid},
+			want: true,
+			why:  "the file SQLite created moments earlier on a fresh install, which is narrowed at info",
+		},
+		{
+			name: "a file owned by a third uid is not",
+			sys:  &syscall.Stat_t{Uid: third},
+			want: false,
+			why:  "a name planted between existingIndexPaths' lstat and the directory's narrowing; it warns",
+		},
+		{
+			name: "a file owned by root is not, unlike the data directory",
+			sys:  &syscall.Stat_t{Uid: 0},
+			want: euid == 0, // a root runner's own file
+			why: "root is exempt in foreignDataDirOwner because the supervisor creates /data, but " +
+				"nothing but this server creates an index file, so a root-owned one is not this start's",
+		},
+		{
+			name: "a nil Sys value fails closed",
+			sys:  nil,
+			want: false,
+			why:  "an owner that could not be read counts as somebody else, as in foreignDataDirOwner",
+		},
+		{
+			name: "a nil Stat_t pointer fails closed",
+			sys:  (*syscall.Stat_t)(nil),
+			want: false,
+			why:  "the typed nil the assertion succeeds on; reading Uid through it would panic",
+		},
+		{
+			name: "a value that is not a Stat_t fails closed",
+			sys:  "not a stat",
+			want: false,
+			why:  "a platform that hands back something else has said nothing about the owner",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the answer ownedByThisProcess returns.
+			t.Parallel()
+
+			if got := ownedByThisProcess(tc.sys); got != tc.want {
+				t.Errorf("ownedByThisProcess(%#v) = %t, want %t (euid %d): %s", tc.sys, got, tc.want, euid, tc.why)
 			}
 		})
 	}
