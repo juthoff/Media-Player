@@ -44,9 +44,16 @@ tracked_paths() {
 # The types below are a host matrix, not a guess. Removing one blinds the check
 # on that platform: Mach-O covers a macOS developer build, the three ELF forms
 # cover Linux CI and the Pi (Go emits x-executable or x-pie-executable depending
-# on build mode), and dosexec covers a Windows cross-build. The archive and
-# compressed types are here because a binary wrapped in a tarball or a .a is the
-# obvious way around a check that only looks for executables.
+# on build mode) and x-object an unlinked .o, and dosexec covers a Windows
+# cross-build. The archive and compressed types (ar, tar, gzip, zip, xz, bzip2,
+# 7z, zstd, rar) are here because a binary wrapped in a tarball or a .a is the
+# obvious way around a check that only looks for executables; a plain tar holds
+# NUL bytes, so the base64 pass below skips it and only this list catches it.
+#
+# libmagic renamed two of these: a newer file(1) (5.47 on Alpine, measured)
+# reports a PE as vnd.microsoft.portable-executable and a RAR as vnd.rar, where
+# 5.41 (macOS) says x-dosexec and x-rar. Which release between them made the
+# change was not measured, so both spellings stay, or one host goes blind.
 #
 # This reads `git ls-files`, so it sees the index and not history. A payload
 # smuggled inside a text file (a base64 blob in a shell script reports as
@@ -72,7 +79,7 @@ mime=$(tracked_paths | xargs -0 -r file --mime-type --) || mime_failed
 # `export` or `readonly` prefix would turn it into 0 and let a broken grep pass.
 offenders=$(
   printf '%s\n' "$mime" \
-    | grep -E ':[[:space:]]*application/(x-(mach-binary|executable|pie-executable|sharedlib|dosexec|archive)|gzip|zip|wasm)$'
+    | grep -E ':[[:space:]]*application/(x-(mach-binary|executable|pie-executable|sharedlib|object|dosexec|archive|tar|xz|bzip2|7z-compressed|rar)|vnd\.microsoft\.portable-executable|vnd\.rar|gzip|zip|zstd|wasm)$'
 ) || [ "$?" -le 1 ] || mime_failed
 
 status=0

@@ -93,6 +93,28 @@
 //     would be inspected as empty and pass every check.
 //  24. the scenario 2 payload tracked at the top-level path "-": exit status 1,
 //     stderr names "./-", for the same reason, through the base64 pass.
+//  25. a tar archive holding a minimal ELF64 executable header (application/
+//     x-tar): exit status 1, stderr names the archive. Wrapping a binary in an
+//     uncompressed tarball must not get it past the guard (#844).
+//  26. an xz, a bzip2, a 7z and a zstd stream, each one magic number followed
+//     by deterministic padding, one per scenario: exit status 1, stderr names
+//     the file (#844).
+//  27. a RAR archive (magic plus padding) and an ELF64 relocatable object
+//     (e_type 1, application/x-object), one per scenario: exit status 1,
+//     stderr names the file (#844).
+//  28. a minimal 512-byte PE32+ image, which file-5.41 reports as
+//     application/x-dosexec and file-5.47 as
+//     application/vnd.microsoft.portable-executable: exit status 1, stderr
+//     names the file whichever name the host's file(1) gives it (#844).
+//  29. a stub file(1) on a scrubbed PATH that reports a tracked plain-text
+//     file as each binary MIME name in the intended matrix, one subtest per
+//     name (every Mach-O, ELF, PE, archive and compressed form, under both the
+//     older and the newer file(1) spelling where they differ): exit status
+//     exactly 1, stderr names the file. This pins the matrix on every host,
+//     whatever its file(1) version, including types no test here builds (#844).
+//  30. the same stub reporting a near miss (application/x-tarball-notes,
+//     application/vnd.rarity, text/plain): exit status 0, stderr does not name
+//     the file. The match stays anchored to whole MIME names.
 //
 // Every scenario in TestCheckBinariesScript also asserts that stderr does not
 // name the clean file staged beside the fixtures.
@@ -100,18 +122,21 @@
 // Out of scope:
 //   - Git history. The script reads the index by design; a blob removed from
 //     the index but present in an old commit is not its concern.
-//   - Every MIME type in the script's host matrix. Producing a Mach-O, ELF and
-//     PE binary portably from a test is not worth it; one archive type proves
-//     the MIME branch still runs alongside the new heuristics.
+//   - A real Mach-O fixture. Its load commands make a minimal header that
+//     file(1) accepts more than the test is worth; scenario 29's stub covers
+//     application/x-mach-binary. ELF and PE headers are small enough to build,
+//     so scenarios 25, 27 and 28 run them through the real file(1).
 //   - The missing-file(1) branch. Hiding file(1) would also hide git, which
 //     the script needs before it gets that far in a scrubbed PATH.
 //   - Other encodings (hex, base32, base64url). Issue #23 names base64 only.
 package server_test
 
 import (
+	"archive/tar"
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
+	"encoding/binary"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -196,6 +221,66 @@ func checkBinariesGzip(t *testing.T) []byte {
 		t.Fatalf("gzip close: %v", err)
 	}
 	return buf.Bytes()
+}
+
+// checkBinariesELF returns a minimal 64-byte ELF64 little-endian header for
+// x86-64 with the given e_type: 1 (relocatable), which file(1) reports as
+// application/x-object, or 2 (executable), application/x-executable. No
+// program or section headers follow; file(1) needs only the header.
+func checkBinariesELF(etype uint16) []byte {
+	b := make([]byte, 64)
+	copy(b, []byte{0x7f, 'E', 'L', 'F', 2, 1, 1}) // magic, ELFCLASS64, little-endian, EV_CURRENT
+	binary.LittleEndian.PutUint16(b[16:], etype)  // e_type
+	binary.LittleEndian.PutUint16(b[18:], 62)     // e_machine: EM_X86_64
+	binary.LittleEndian.PutUint32(b[20:], 1)      // e_version
+	return b
+}
+
+// checkBinariesPE returns a minimal 512-byte PE32+ console image for x86-64:
+// an MZ stub pointing at a PE header that claims one section (its section
+// header left zero) and a PE32+ optional header, otherwise zero. file-5.41 reports it as application/x-dosexec and
+// file-5.47 as application/vnd.microsoft.portable-executable.
+func checkBinariesPE() []byte {
+	b := make([]byte, 512)
+	copy(b, "MZ")
+	binary.LittleEndian.PutUint32(b[0x3c:], 0x80) // e_lfanew: offset of the PE header
+	copy(b[0x80:], "PE\x00\x00")                  // PE signature
+	// The offsets below follow e_lfanew: the 20-byte COFF header at 0x84, the optional header at 0x98.
+	binary.LittleEndian.PutUint16(b[0x84:], 0x8664) // Machine: AMD64
+	binary.LittleEndian.PutUint16(b[0x86:], 1)      // NumberOfSections
+	binary.LittleEndian.PutUint16(b[0x94:], 0xf0)   // SizeOfOptionalHeader
+	binary.LittleEndian.PutUint16(b[0x96:], 0x22)   // Characteristics: executable, large-address-aware
+	binary.LittleEndian.PutUint16(b[0x98:], 0x20b)  // optional header magic: PE32+
+	binary.LittleEndian.PutUint16(b[0x98+68:], 3)   // Subsystem: Windows console
+	return b
+}
+
+// checkBinariesTar returns an uncompressed tar archive holding one member, a
+// minimal ELF64 executable header, which file(1) reports as application/x-tar.
+func checkBinariesTar(t *testing.T) []byte {
+	t.Helper()
+
+	elf := checkBinariesELF(2)
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if err := tw.WriteHeader(&tar.Header{Name: "tool", Mode: 0o755, Size: int64(len(elf))}); err != nil {
+		t.Fatalf("tar header: %v", err)
+	}
+	if _, err := tw.Write(elf); err != nil {
+		t.Fatalf("tar write: %v", err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("tar close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// checkBinariesMagic returns magic followed by 256 deterministic padding
+// bytes, enough for file(1) to recognise a compressed stream or archive by its
+// magic number without the test carrying a real one.
+func checkBinariesMagic(magic ...byte) []byte {
+	// A fresh slice, so a caller's spread slice with spare capacity is never written through.
+	return append(append([]byte(nil), magic...), checkBinariesBytes(256)...)
 }
 
 // checkBinariesGit runs one git command against the throwaway repository at
@@ -443,6 +528,59 @@ func TestCheckBinariesScript(t *testing.T) {
 			files:     []checkBinariesFixture{{path: "-", body: payload(120), tracked: true}},
 			wantExit:  1,
 			wantNamed: []string{"./-"},
+		},
+		{
+			name:      "a tar archive holding an ELF executable fails naming the archive",
+			files:     []checkBinariesFixture{{path: "assets/tool.tar", body: checkBinariesTar(t), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/tool.tar"},
+		},
+		{
+			// The 6-byte xz magic, then a real stream header: flags 00 04 (CRC64 check) and their CRC32.
+			name:      "an xz stream fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/bundle.xz", body: checkBinariesMagic(0xfd, '7', 'z', 'X', 'Z', 0x00, 0x00, 0x04, 0xe6, 0xd6, 0xb4, 0x46), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/bundle.xz"},
+		},
+		{
+			// "BZh" plus block size '9', then the first block's magic 0x314159265359 (the digits of pi).
+			name:      "a bzip2 stream fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/bundle.bz2", body: checkBinariesMagic([]byte("BZh91AY&SY")...), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/bundle.bz2"},
+		},
+		{
+			// The 6-byte 7z signature, then format version 0.4.
+			name:      "a 7z archive fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/bundle.7z", body: checkBinariesMagic('7', 'z', 0xbc, 0xaf, 0x27, 0x1c, 0x00, 0x04), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/bundle.7z"},
+		},
+		{
+			// The zstd frame magic 0xFD2FB528, stored little-endian.
+			name:      "a zstd stream fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/bundle.zst", body: checkBinariesMagic(0x28, 0xb5, 0x2f, 0xfd), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/bundle.zst"},
+		},
+		{
+			// The RAR 1.5-4.x signature; RAR5 appends 0x01 0x00 instead of the final 0x00.
+			name:      "a RAR archive fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/bundle.rar", body: checkBinariesMagic('R', 'a', 'r', '!', 0x1a, 0x07, 0x00), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/bundle.rar"},
+		},
+		{
+			name:      "an ELF relocatable object fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/tool.o", body: checkBinariesELF(1), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/tool.o"},
+		},
+		{
+			name:      "a PE32+ executable fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/tool.exe", body: checkBinariesPE(), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/tool.exe"},
 		},
 	}
 
@@ -747,6 +885,92 @@ func TestCheckBinariesScriptMIMEFailure(t *testing.T) {
 			code, stdout, stderr := exitCode(t, filepath.Join("tools", "check-binaries.sh"), root, env)
 
 			checkBinariesWantGuardFailure(t, code, stdout, stderr, checkBinariesMIMEReason, tc.why)
+		})
+	}
+}
+
+// TestCheckBinariesScriptMIMENames runs tools/check-binaries.sh with a
+// scrubbed PATH whose file(1) is a stub reporting one tracked plain-text file
+// as a given MIME type, so the script's match is pinned for every name in its
+// matrix whatever file(1) version the host carries. These are scenarios 29 and
+// 30 in the file header.
+func TestCheckBinariesScriptMIMENames(t *testing.T) {
+	t.Parallel()
+	checkBinariesNeedTools(t)
+
+	// checkBinariesBlobFile is the tracked file the stub reports. Its body is
+	// short prose, so the base64 passes, which read it with the real grep,
+	// find nothing and only the stub's MIME line can name it.
+	const checkBinariesBlobFile = "assets/blob"
+
+	tests := []struct {
+		// name is the subtest title, read as a plain-English scenario.
+		name string
+		// mime is the full type the stub prints for checkBinariesBlobFile.
+		mime string
+		// wantFail is true when the script must exit 1 naming the file, and
+		// false when it must exit 0 without naming it.
+		wantFail bool
+	}{
+		{name: "a Mach-O binary fails", mime: "application/x-mach-binary", wantFail: true},
+		{name: "an ELF executable fails", mime: "application/x-executable", wantFail: true},
+		{name: "an ELF position-independent executable fails", mime: "application/x-pie-executable", wantFail: true},
+		{name: "an ELF shared library fails", mime: "application/x-sharedlib", wantFail: true},
+		{name: "an ELF relocatable object fails", mime: "application/x-object", wantFail: true},
+		{name: "a PE executable under the older file(1) name fails", mime: "application/x-dosexec", wantFail: true},
+		{name: "a PE executable under the newer file(1) name fails", mime: "application/vnd.microsoft.portable-executable", wantFail: true},
+		{name: "an ar archive fails", mime: "application/x-archive", wantFail: true},
+		{name: "a tar archive fails", mime: "application/x-tar", wantFail: true},
+		{name: "an xz stream fails", mime: "application/x-xz", wantFail: true},
+		{name: "a bzip2 stream fails", mime: "application/x-bzip2", wantFail: true},
+		{name: "a 7z archive fails", mime: "application/x-7z-compressed", wantFail: true},
+		{name: "a RAR archive under the older file(1) name fails", mime: "application/x-rar", wantFail: true},
+		{name: "a RAR archive under the newer file(1) name fails", mime: "application/vnd.rar", wantFail: true},
+		{name: "a gzip stream fails", mime: "application/gzip", wantFail: true},
+		{name: "a zip archive fails", mime: "application/zip", wantFail: true},
+		{name: "a zstd stream fails", mime: "application/zstd", wantFail: true},
+		{name: "a WebAssembly module fails", mime: "application/wasm", wantFail: true},
+		{name: "a name that only starts like x-tar passes", mime: "application/x-tarball-notes", wantFail: false},
+		{name: "a name that only starts like vnd.rar passes", mime: "application/vnd.rarity", wantFail: false},
+		{name: "plain text passes", mime: "text/plain", wantFail: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: process exit status, and whether stderr names
+			// the stubbed file and the clean file.
+			t.Parallel()
+
+			root := checkBinariesRepo(t)
+			for _, f := range []checkBinariesFixture{
+				{path: checkBinariesCleanFile, body: []byte(checkBinariesCleanBody), tracked: true},
+				{path: checkBinariesBlobFile, body: []byte("short prose\n"), tracked: true},
+			} {
+				checkBinariesWrite(t, root, f)
+				checkBinariesGit(t, root, "add", "--", f.path)
+			}
+
+			bin, env := checkBinariesScrubbedEnv(t, []string{"bash", "sh", "git", "grep", "xargs"})
+			stub := "#!/bin/sh\necho '" + checkBinariesBlobFile + ": " + tc.mime + "'\nexit 0\n"
+			if err := os.WriteFile(filepath.Join(bin, "file"), []byte(stub), 0o755); err != nil {
+				t.Fatalf("write file stub: %v", err)
+			}
+
+			code, stdout, stderr := exitCode(t, filepath.Join("tools", "check-binaries.sh"), root, env)
+
+			wantExit := 0
+			if tc.wantFail {
+				wantExit = 1
+			}
+			if code != wantExit {
+				t.Errorf("exit status = %d, want %d for %s (stdout: %q, stderr: %q)", code, wantExit, tc.mime, stdout, stderr)
+			}
+			if named := strings.Contains(stderr, checkBinariesBlobFile); named != tc.wantFail {
+				t.Errorf("stderr = %q, names %s = %v, want %v for %s", stderr, checkBinariesBlobFile, named, tc.wantFail, tc.mime)
+			}
+			if strings.Contains(stderr, checkBinariesCleanFile) {
+				t.Errorf("stderr = %q, want it not to name %s: that file holds no payload", stderr, checkBinariesCleanFile)
+			}
 		})
 	}
 }

@@ -75,10 +75,14 @@ nothing.
 ## How `check-binaries.sh` works
 
 Pipes `git ls-files -z` through `file --mime-type` and fails on
-`application/x-{mach-binary,executable,pie-executable,sharedlib,dosexec,archive}`, plus `gzip`, `zip`
-and `wasm`. The type list is a host matrix rather than a guess: macOS Mach-O, the two Linux ELF
-forms, Windows PE — and the archive and compression types, because bundling the binary is the
-obvious way around a check that only looks for binaries.
+`application/x-{mach-binary,executable,pie-executable,sharedlib,object,dosexec}`, the archives and
+compressed streams `x-{archive,tar,xz,bzip2,7z-compressed,rar}`, `gzip`, `zip` and `zstd`, plus
+`wasm`. The type list is a host matrix rather than a guess: macOS Mach-O, the Linux ELF forms and
+object files, Windows PE — and the archive and compression types, because bundling the binary is the
+obvious way around a check that only looks for binaries. A plain tarball holds NUL bytes, so the
+base64 pass never reads it; only this list catches it. A newer `file(1)` (5.47, measured on Alpine)
+reports a PE as `vnd.microsoft.portable-executable` and a RAR as `vnd.rar` where 5.41 (macOS) says
+`x-dosexec` and `x-rar`, so both spellings are matched.
 
 It hard-fails if `file(1)` is absent, and if `git`, `xargs` or `file(1)` exits non-zero partway
 through the listing. A guard that cannot run must say so rather than succeed. Only `grep` finding no
