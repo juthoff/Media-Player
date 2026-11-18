@@ -534,17 +534,19 @@ func checkLineBreaks(data []byte) error {
 	return nil
 }
 
-// parseCapEnv parses v, the value of the connection-cap variable name, as a
-// whole number. set is false when v is blank once trimmed: that falls through
-// to the file or the default, on EnvRuntimeMemoryLimitMiB's own reasoning — an
-// operator leaving the field blank on the add-on's options form must not
-// boot-loop the server. Unlike the memory limit, a cap's default is not its
-// zero value, so falling through keeps the shipped cap rather than lifting it.
-// The returned error names the variable and quotes v as given.
+// parseIntEnv parses v, the value of the whole-number variable name, as a
+// whole number: one of the three connection caps, EnvRuntimeChildUID or
+// EnvRuntimeChildGID. set is false when v is blank once trimmed: that falls
+// through to the file or the default, on EnvRuntimeMemoryLimitMiB's own
+// reasoning — an operator leaving the field blank on the add-on's options form
+// must not boot-loop the server. Unlike the memory limit, a cap's default is
+// not its zero value, so falling through keeps the shipped cap rather than
+// lifting it. The returned error names the variable and quotes v as given.
 //
-// One function for all three caps so their parsing cannot drift apart, which
-// is what load_test.go's connectionCaps table would otherwise have to catch.
-func parseCapEnv(name, v string) (n int, set bool, err error) {
+// One function for all five so their parsing cannot drift apart; for the caps
+// that is what load_test.go's connectionCaps table would otherwise have to
+// catch.
+func parseIntEnv(name, v string) (n int, set bool, err error) {
 	trimmed := strings.TrimSpace(v)
 	if trimmed == "" {
 		return 0, false, nil
@@ -577,7 +579,7 @@ const durationExample = `such as "5m" or "1h"`
 // is trimmed before parsing, but the error quotes v as given and wraps the
 // parse error.
 //
-// It is parseCapEnv's counterpart: one function for both durations so their
+// It is parseIntEnv's counterpart: one function for both durations so their
 // parsing cannot drift apart, which load_test.go's streamingDurations table
 // pins.
 func parseDurationEnv(name, v string) (d time.Duration, set bool, err error) {
@@ -655,7 +657,7 @@ func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
 		if !ok {
 			continue
 		}
-		n, set, err := parseCapEnv(c.name, v)
+		n, set, err := parseIntEnv(c.name, v)
 		if err != nil {
 			return err
 		}
