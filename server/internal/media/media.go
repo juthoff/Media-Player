@@ -401,6 +401,22 @@ func copyIdentity(id *Identity) *Identity {
 // record which one a scan will use.
 func (p *Prober) Binary() string { return p.binary }
 
+// notReadableByChild logs msg at WARN for the file at path and returns the
+// refusal Probe answers a file the child identity cannot read with (#785).
+//
+// The record carries path, then attrs, then the child's uid and gid. The error
+// wraps both ErrNotReadableByChild and fs.ErrPermission, in that order: the
+// scanner's classifyProbeFailure tests ErrNotReadableByChild ahead of
+// fs.ErrPermission and depends on the double wrap, which is why every such
+// refusal goes through here rather than spelling it again. Called only with
+// p.runAs set.
+func (p *Prober) notReadableByChild(ctx context.Context, msg, path string, attrs ...any) error {
+	fields := append([]any{"path", path}, attrs...)
+	fields = append(fields, "childUID", p.runAs.UID, "childGID", p.runAs.GID)
+	p.logger.WarnContext(ctx, msg, fields...)
+	return fmt.Errorf("%w: %w", ErrNotReadableByChild, fs.ErrPermission)
+}
+
 // Probe inspects one file and returns what ffprobe read from it, together with
 // a verdict on whether it can be direct-played.
 //
@@ -507,9 +523,8 @@ func (p *Prober) Probe(ctx context.Context, rootPath, relPath string) (Info, err
 	// refusal here would come back as ErrProbeDescriptorUnusable and cost the
 	// whole root rather than this file (#780).
 	if p.runAs != nil && !readableBy(stat, *p.runAs) {
-		p.logger.WarnContext(ctx, "the file is not readable by the identity ffprobe runs as; it is kept and reported",
-			"path", path, "mode", stat.Mode().Perm().String(), "childUID", p.runAs.UID, "childGID", p.runAs.GID)
-		return Info{}, fmt.Errorf("%w: %w", ErrNotReadableByChild, fs.ErrPermission)
+		return Info{}, p.notReadableByChild(ctx, "the file is not readable by the identity ffprobe runs as; it is kept and reported",
+			path, "mode", stat.Mode().Perm().String())
 	}
 
 	output, err := p.output(ctx, file, path)
@@ -520,9 +535,8 @@ func (p *Prober) Probe(ctx context.Context, rootPath, relPath string) (Info, err
 		// that now denies the child is still this file's fault, not the root's.
 		if p.runAs != nil && errors.Is(err, ErrProbeDescriptorUnusable) {
 			if now, statErr := file.Stat(); statErr == nil && !readableBy(now, *p.runAs) {
-				p.logger.WarnContext(ctx, "the file stopped being readable by the identity ffprobe runs as while it was probed; it is kept and reported",
-					"path", path, "mode", now.Mode().Perm().String(), "childUID", p.runAs.UID, "childGID", p.runAs.GID)
-				return Info{}, fmt.Errorf("%w: %w", ErrNotReadableByChild, fs.ErrPermission)
+				return Info{}, p.notReadableByChild(ctx, "the file stopped being readable by the identity ffprobe runs as while it was probed; it is kept and reported",
+					path, "mode", now.Mode().Perm().String())
 			}
 		}
 		// A mode that still reads as allowed does not clear the file: a
