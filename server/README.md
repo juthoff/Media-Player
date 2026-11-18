@@ -79,9 +79,9 @@ regular-file copy would drift silently.
 
 `-count=1` on `test-server` is still load-bearing for the files the root tests read outside the
 module without such a link — `../tools/generate.sh`,
-`../packages/api-client/src/generated/schema.ts`, and the four files `generated_trees_test.go`
+`../packages/api-client/src/generated/schema.ts`, and the six files `generated_trees_test.go`
 compares (`.gitattributes`, `.gitignore`, `.claude/hooks/allow-tracked-source-edits.sh`,
-`docs/architecture.md`). A bare `go test ./...` can report a stale pass after editing any of those.
+`.claude/hooks/format-on-edit.sh`, `.claude/rules/contract.md`, `docs/architecture.md`). A bare `go test ./...` can report a stale pass after editing any of those.
 
 `go test` runs a fuzz target's seeds and nothing more, and no make target fuzzes. The module has two
 fuzz targets, both in `internal/naming`: `FuzzEscapeLookalikePath` holds the lookalike-row escape to
@@ -113,7 +113,7 @@ without the surrounding repository.
 |---|---|
 | `contract_test.go` | The contract describes *this* API: every v1 endpoint present, `operationId`s unique, prose on every node, exactly five unauthenticated operations, list responses resolve to named components. Parses into generic `yaml.Node`s on purpose — typed structs would silently drop the very fields a missing-description check is looking for. |
 | `generated_output_test.go` | Drift. Every `operationId` appears in `ServerInterface` and in `schema.ts`'s `operations`, and the generator versions in both banners match what `go.mod` pins. Fully offline; it never runs a generator. |
-| `generated_trees_test.go` | The list of generated trees. `.gitattributes`' `<dir>/** linguist-generated=true` lines are the registry; `allow-tracked-source-edits.sh`'s case arms, `.gitignore`'s "Deliberately NOT ignored" block and `docs/architecture.md`'s "Generated code" section must each name the same set, compared in both directions. |
+| `generated_trees_test.go` | The list of generated trees. `.gitattributes`' `<dir>/** linguist-generated=true` lines are the registry; `allow-tracked-source-edits.sh`'s case arms, `format-on-edit.sh`'s skip arm, the `paths:` front matter of `.claude/rules/contract.md` (less `contracts/**`, the trees' source), `.gitignore`'s "Deliberately NOT ignored" block and `docs/architecture.md`'s "Generated code" section must each name the same set, compared in both directions. |
 | `generate_script_test.go` | `tools/generate.sh`'s exit contract, by removing each prerequisite in turn from a stubbed `PATH` in a `t.TempDir()` copy. |
 
 The presence checks in `generated_output_test.go` are scoped to a single declaration block and

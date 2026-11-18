@@ -28,6 +28,10 @@ case "$file" in
 esac
 [ -f "$file" ] || exit 0
 
+# .gitattributes (linguist-generated=true) is the registry of generated trees;
+# server/generated_trees_test.go fails when this arm names a different set. Keep
+# it one line of `*/<dir>/*` alternatives ending `) exit 0 ;;`, the shape that
+# test parses.
 case "$file" in
   */server/internal/api/gen/*|*/packages/api-client/src/generated/*) exit 0 ;;
 esac

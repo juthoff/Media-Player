@@ -9,11 +9,16 @@
 //
 // The problem: the list of trees `make generate` rewrites —
 // server/internal/api/gen/** and packages/api-client/src/generated/** today — is
-// spelled out in four files, and nothing made them agree:
+// spelled out in six files, and nothing made them agree:
 //
 //   - .gitattributes marks each one linguist-generated=true;
 //   - .claude/hooks/allow-tracked-source-edits.sh declines to auto-approve an
 //     edit inside one, with a case arm per tree;
+//   - .claude/hooks/format-on-edit.sh leaves a file inside one unformatted, with
+//     one `*/<dir>/*` alternative per tree in a single case arm;
+//   - .claude/rules/contract.md loads for a file inside one, through a
+//     `<dir>/**` entry in its front matter's `paths:` list, next to the
+//     contracts/** tree they are generated from;
 //   - .gitignore's "Deliberately NOT ignored" comment block records that each is
 //     committed on purpose;
 //   - docs/architecture.md's "Generated code" section names each one.
@@ -21,8 +26,8 @@
 // A tree only some of them know about is a tree that gets hand-edited without a
 // prompt, or one that reviewers see expanded in every diff.
 //
-// .gitattributes is the registry: it is the one of the four that git itself
-// reads, and its entries are machine-readable by construction. The other three
+// .gitattributes is the registry: it is the one of the six that git itself
+// reads, and its entries are machine-readable by construction. The other five
 // are compared against it as sets, in both directions — a tree missing from a
 // file and a tree only that file still lists are both drift.
 //
@@ -43,9 +48,20 @@
 //  5. the registry is real — checks: the registry parsed from the committed
 //     .gitattributes is non-empty and each entry is a directory under the
 //     repository root
-//  6. the other three agree with the registry — checks, per file: the trees the
+//  6. the other five agree with the registry — checks, per file: the trees the
 //     registry has that the file lacks, and the trees the file has that the
-//     registry lacks, each named in the failure alongside the file
+//     registry lacks, each named in the failure alongside the file; a tree the
+//     file names because it is what the trees are generated from (contracts/ in
+//     .claude/rules/contract.md) is neither missing nor extra
+//  7. format-hook parsing — checks: the directories returned for each
+//     `*/<dir>/*` alternative of an arm starting its line and ending
+//     `) exit 0 ;;`, as a sorted list; an inline `case … in */node_modules/*)`
+//     line and the extension arms (`*/web/*.ts|…`) excluded
+//  8. rule front-matter parsing — checks: the directories returned for
+//     `<dir>/**` items of the `paths:` list in the leading `---` front matter,
+//     quoted or not, as a sorted list; file items, `/**` items after the closing
+//     `---`, and a file without front matter or with unclosed front matter
+//     excluded; comment lines between items skipped
 //
 // Out of scope:
 //   - Whether the hook actually declines those edits at runtime. The hook suite
@@ -54,6 +70,9 @@
 //   - File entries such as package-lock.json and server/go.sum. They are
 //     tool-maintained rather than contract-generated and their handling differs
 //     per file by design.
+//   - The agent specs under .claude/agents/ and the other prose that names a
+//     generated tree. They mention the trees in running text with no shape a
+//     parser could rely on, so they are kept right by review, not by this file.
 package server_test
 
 import (
@@ -193,6 +212,74 @@ func generatedTreesFromArchitecture(body string) []string {
 		}
 	}
 	return trees
+}
+
+// formatHookTreeArm matches one generated-tree case arm of format-on-edit.sh,
+// `*/<dir>/*|*/<dir>/*) exit 0 ;;`, capturing the run of `*/<dir>/*`
+// alternatives. The arm must start its line, which keeps out the inline
+// `case "$file" in */node_modules/*) exit 0 ;; esac`, and each alternative must
+// end at `/*` followed by `|` or `)`, which keeps out the extension arms
+// (`*/web/*.ts|…`).
+var formatHookTreeArm = regexp.MustCompile(`(?m)^[ \t]*(\*/[^\s|*]+/\*(?:\|\*/[^\s|*]+/\*)*)\)[ \t]*exit 0[ \t]*;;`)
+
+// generatedTreesFromFormatHook returns the directory of every `*/<dir>/*`
+// alternative in a case arm of format-on-edit.sh that ends `exit 0 ;;`. Unlike
+// allow-tracked-source-edits.sh, this hook makes every path absolute before the
+// arm, so each tree is one alternative rather than an absolute/relative pair,
+// and several trees may share one arm.
+func generatedTreesFromFormatHook(body string) []string {
+	var trees []string
+	for _, arm := range formatHookTreeArm.FindAllStringSubmatch(body, -1) {
+		for alt := range strings.SplitSeq(arm[1], "|") {
+			trees = append(trees, strings.TrimSuffix(strings.TrimPrefix(alt, "*/"), "/*"))
+		}
+	}
+	return trees
+}
+
+// frontMatterFence opens and closes the YAML front matter of a
+// .claude/rules/*.md file.
+const frontMatterFence = "---"
+
+// generatedTreesFromRulePaths returns the directory of every `<dir>/**` item of
+// the `paths:` list in a rule file's front matter, which must open on the first
+// line and ends at the next `---`. Quotes around an item are dropped; an item
+// without `/**` is a file, not a tree, and is excluded, as is anything after the
+// front matter closes. Comment lines are skipped. Front matter that never
+// closes is not front matter, so it yields no trees.
+func generatedTreesFromRulePaths(body string) []string {
+	var trees []string
+	first, inPaths := true, false
+	for line := range strings.Lines(body) {
+		trimmed := strings.TrimSpace(line)
+		if first {
+			if trimmed != frontMatterFence {
+				return nil
+			}
+			first = false
+			continue
+		}
+		if trimmed == frontMatterFence {
+			return trees
+		}
+		item, isItem := strings.CutPrefix(trimmed, "- ")
+		switch {
+		case strings.HasPrefix(trimmed, "#"):
+			// A YAML comment neither holds an item nor ends the list.
+		case trimmed == "paths:":
+			// Block-list form only: a flow list (`paths: [...]`) yields no trees,
+			// which TestGeneratedTreesAgree reports as missing rather than passing.
+			inPaths = true
+		case isItem && inPaths:
+			if dir, isTree := strings.CutSuffix(strings.Trim(item, `"'`), "/**"); isTree {
+				trees = append(trees, dir)
+			}
+		case trimmed != "" && !isItem:
+			// Another key ends the paths: list.
+			inPaths = false
+		}
+	}
+	return nil
 }
 
 // sortedTrees returns a sorted copy of trees, with nil and empty both rendered
@@ -503,6 +590,204 @@ func TestGeneratedTreesFromArchitecture(t *testing.T) {
 	}
 }
 
+// formatHookFixtureHead is the part of format-on-edit.sh before the
+// generated-tree arm: reading the path and making it absolute. Its `/*) ;;` arm
+// names no tree, so every format-hook scenario that includes it also checks it
+// is left alone.
+const formatHookFixtureHead = `root="${CLAUDE_PROJECT_DIR:-.}"
+case "$file" in
+  /*) ;;
+  *) file="$root/$file" ;;
+esac
+[ -f "$file" ] || exit 0
+`
+
+// formatHookFixtureTail is a trimmed copy of the part of format-on-edit.sh
+// after the generated-tree arm, keeping each arm's shape but not its flags or
+// comments: the gofmt arm, the prettier extension arms and the inline
+// node_modules guard. None of them names a generated tree — the extension arms
+// carry no `exit 0` and the guard does not start its line — so every
+// format-hook scenario that includes it also checks they are left alone.
+const formatHookFixtureTail = `
+case "$file" in
+  *.go)
+    command -v gofmt >/dev/null 2>&1 && gofmt -w "$file" >/dev/null 2>&1
+    ;;
+  */web/*.ts|*/web/*.tsx|*/web/*.css|*/web/*.json|\
+  */packages/*.ts|*/packages/*.tsx|*/packages/*.css|*/packages/*.json)
+    case "$file" in */node_modules/*) exit 0 ;; esac
+    if [ -x "$root/node_modules/.bin/prettier" ]; then
+      "$root/node_modules/.bin/prettier" --write "$file" >/dev/null 2>&1
+    fi
+    ;;
+esac
+
+exit 0
+`
+
+// TestGeneratedTreesFromFormatHook pins how the generated trees are read out of
+// format-on-edit.sh's skip arm.
+func TestGeneratedTreesFromFormatHook(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the scenario, in plain English.
+		name string
+		// body is the hook script text handed to the parser.
+		body string
+		// want is the directories the parser must return, in any order.
+		want []string
+	}{
+		{
+			name: "both trees in one arm are returned",
+			body: formatHookFixtureHead + `
+case "$file" in
+  */server/internal/api/gen/*|*/packages/api-client/src/generated/*) exit 0 ;;
+esac
+` + formatHookFixtureTail,
+			want: []string{"packages/api-client/src/generated", "server/internal/api/gen"},
+		},
+		{
+			name: "a single-tree arm is returned",
+			body: formatHookFixtureHead + `
+case "$file" in
+  */server/internal/api/gen/*) exit 0 ;;
+esac
+` + formatHookFixtureTail,
+			want: []string{"server/internal/api/gen"},
+		},
+		{
+			name: "an inline case on a line that does not start with the arm is not a tree",
+			body: `case "$file" in
+  *.ts)
+    case "$file" in */node_modules/*) exit 0 ;; esac
+    ;;
+esac
+`,
+			want: []string{},
+		},
+		{
+			name: "the prettier extension arms are not trees",
+			body: `case "$file" in
+  */web/*.ts|*/web/*.tsx|*/web/*.css|*/web/*.json|\
+  */packages/*.ts|*/packages/*.tsx|*/packages/*.css|*/packages/*.json)
+    true
+    ;;
+esac
+`,
+			want: []string{},
+		},
+		{
+			name: "empty input yields no trees",
+			body: "",
+			want: []string{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Attributes checked: the sorted list of directories returned.
+			t.Parallel()
+
+			got := sortedTrees(generatedTreesFromFormatHook(tt.body))
+			if want := sortedTrees(tt.want); !slices.Equal(got, want) {
+				t.Errorf("generatedTreesFromFormatHook() = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// TestGeneratedTreesFromRulePaths pins how the generated trees are read out of
+// the `paths:` front matter of a .claude/rules/ file.
+func TestGeneratedTreesFromRulePaths(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the scenario, in plain English.
+		name string
+		// body is the rule file's Markdown text handed to the parser.
+		body string
+		// want is the directories the parser must return, in any order.
+		want []string
+	}{
+		{
+			name: "quoted and unquoted tree items are returned",
+			body: "---\n" +
+				"paths:\n" +
+				"  - \"contracts/**\"\n" +
+				"  - server/internal/api/gen/**\n" +
+				"  - \"packages/api-client/src/generated/**\"\n" +
+				"---\n" +
+				"\n" +
+				"# The API contract and its generated trees\n",
+			want: []string{"contracts", "packages/api-client/src/generated", "server/internal/api/gen"},
+		},
+		{
+			name: "a tree list item in the body after the closing --- is ignored",
+			body: "---\n" +
+				"paths:\n" +
+				"  - \"server/internal/api/gen/**\"\n" +
+				"---\n" +
+				"\n" +
+				"# Notes\n" +
+				"\n" +
+				"- \"stray/tree/**\"\n",
+			want: []string{"server/internal/api/gen"},
+		},
+		{
+			name: "a file item is not a tree",
+			body: "---\n" +
+				"paths:\n" +
+				"  - \"contracts/openapi.yaml\"\n" +
+				"  - \"server/internal/api/gen/**\"\n" +
+				"---\n",
+			want: []string{"server/internal/api/gen"},
+		},
+		{
+			name: "a file without front matter yields no trees",
+			body: "# Go server\n" +
+				"\n" +
+				"paths:\n" +
+				"  - \"server/**\"\n",
+			want: []string{},
+		},
+		{
+			name: "a comment line between items does not end the list",
+			body: "---\n" +
+				"paths:\n" +
+				"  - \"server/internal/api/gen/**\"\n" +
+				"  # the TypeScript half\n" +
+				"  - \"packages/api-client/src/generated/**\"\n" +
+				"---\n",
+			want: []string{"packages/api-client/src/generated", "server/internal/api/gen"},
+		},
+		{
+			name: "front matter that never closes yields no trees",
+			body: "---\n" +
+				"paths:\n" +
+				"  - \"server/internal/api/gen/**\"\n",
+			want: []string{},
+		},
+		{
+			name: "empty input yields no trees",
+			body: "",
+			want: []string{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Attributes checked: the sorted list of directories returned.
+			t.Parallel()
+
+			got := sortedTrees(generatedTreesFromRulePaths(tt.body))
+			if want := sortedTrees(tt.want); !slices.Equal(got, want) {
+				t.Errorf("generatedTreesFromRulePaths() = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // generatedTreeRegistry parses the committed .gitattributes and fails when it
 // names no tree. An empty registry would make every agreement check below
 // compare nothing against nothing and pass.
@@ -536,8 +821,9 @@ func TestGeneratedTreeRegistry(t *testing.T) {
 	}
 }
 
-// TestGeneratedTreesAgree checks that the hook, .gitignore and
-// docs/architecture.md each name exactly the trees .gitattributes registers.
+// TestGeneratedTreesAgree checks that the two hooks, the contract rule,
+// .gitignore and docs/architecture.md each name exactly the trees
+// .gitattributes registers.
 func TestGeneratedTreesAgree(t *testing.T) {
 	t.Parallel()
 
@@ -546,10 +832,27 @@ func TestGeneratedTreesAgree(t *testing.T) {
 		rel string
 		// parse reads that file's list of generated trees.
 		parse func(body string) ([]string, error)
+		// source is the trees the file may name that the registry does not,
+		// because the file also covers what the trees are generated from; such a
+		// tree is neither missing nor extra.
+		source []string
 	}{
 		{
 			rel:   ".claude/hooks/allow-tracked-source-edits.sh",
 			parse: generatedTreesFromHook,
+		},
+		{
+			rel: ".claude/hooks/format-on-edit.sh",
+			parse: func(body string) ([]string, error) {
+				return generatedTreesFromFormatHook(body), nil
+			},
+		},
+		{
+			rel: ".claude/rules/contract.md",
+			parse: func(body string) ([]string, error) {
+				return generatedTreesFromRulePaths(body), nil
+			},
+			source: []string{"contracts"},
 		},
 		{
 			rel: ".gitignore",
@@ -576,6 +879,9 @@ func TestGeneratedTreesAgree(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", tt.rel, err)
 			}
+			got = slices.DeleteFunc(got, func(tree string) bool {
+				return slices.Contains(tt.source, tree)
+			})
 
 			missing, extra := missingAndExtra(registry, got)
 			for _, tree := range missing {

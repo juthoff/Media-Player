@@ -48,8 +48,9 @@ esac
 # Generated trees are never hand-edited — don't smooth the path to doing so.
 #
 # .gitattributes (linguist-generated=true) is the registry of generated trees;
-# these arms, .gitignore's "Deliberately NOT ignored" block and
-# docs/architecture.md must name exactly the trees it does, and
+# these arms, format-on-edit.sh's skip arm, .claude/rules/contract.md's paths:,
+# .gitignore's "Deliberately NOT ignored" block and docs/architecture.md must
+# name exactly the trees it does, and
 # server/generated_trees_test.go fails when one of them drifts. Keep each arm in
 # the `*/<dir>/*|<dir>/*) exit 0 ;;` shape that test parses.
 case "$file" in

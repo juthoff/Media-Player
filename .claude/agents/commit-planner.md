@@ -88,7 +88,7 @@ Group changes into the smallest number of commits that each tell one coherent st
   `make generate` output it produced belong in **one commit**. Splitting them leaves a tree where
   the committed generated code doesn't match its source — and a generated file committed *without*
   its spec change, or a spec change committed *without* regenerating, is a defect to flag, not a
-  split to make. The generated trees are `server/internal/api/gen/**`, `packages/api-client/**`,
+  split to make. The generated trees are `server/internal/api/gen/**`, `packages/api-client/src/generated/**`,
   and any swift-openapi-generator output.
 
 When you split, the commits should be **independently meaningful in order** — each commit's tree should make sense on its own, and you should be able to describe why someone might want commit N without commit N+1.
@@ -206,7 +206,7 @@ If everything is one logical change, propose one commit and say so explicitly �
   `web/dist/`, `node_modules/`, and anything large and binary in `git status`. If `.gitignore`
   doesn't cover it, say so — the `.gitignore` fix belongs in the plan.
 - **Generated code is never committed apart from its source.** If `server/internal/api/gen/**` or
-  `packages/api-client/**` changed, `contracts/openapi.yaml` must be in the same commit — and vice
+  `packages/api-client/src/generated/**` changed, `contracts/openapi.yaml` must be in the same commit — and vice
   versa. If only one side changed, flag it: either `make generate` wasn't run, or a generated file
   was hand-edited.
 - Each subject line is unique, imperative, and ≤ 50 chars.

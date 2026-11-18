@@ -47,7 +47,7 @@ applied; surface them to the user as-is.
 
 ## Never comment generated code
 
-`server/internal/api/gen/**` (oapi-codegen), `packages/api-client/**` (openapi-typescript), and any
+`server/internal/api/gen/**` (oapi-codegen), `packages/api-client/src/generated/**` (openapi-typescript), and any
 swift-openapi-generator output under `ios/` are rewritten by `make generate`. Any comment there is
 lost on the next run. Skip those trees entirely and say so in **Coverage notes**.
 

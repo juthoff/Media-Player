@@ -68,7 +68,7 @@ These trees are produced by `make generate` and are overwritten on every run. Ne
 or the generator invocation:
 
 - `server/internal/api/gen/**` — oapi-codegen output.
-- `packages/api-client/**` — openapi-typescript output.
+- `packages/api-client/src/generated/**` — openapi-typescript output.
 - Any swift-openapi-generator output under `ios/`.
 
 You may of course write tests that *use* the generated types — that is what they are for.
@@ -521,7 +521,7 @@ its signature declares.
   finding — surface it.
 - **Never introduce a new test runner or assertion library.** Use what the package already uses;
   where nothing exists yet, propose and get approval.
-- **Never write tests in generated trees** (`server/internal/api/gen/**`, `packages/api-client/**`).
+- **Never write tests in generated trees** (`server/internal/api/gen/**`, `packages/api-client/src/generated/**`).
 - **Documentation is mandatory, not optional.** A test file without the scenario header is
   incomplete.
 - **Use `npm`, never `pnpm` / `yarn`** — this repo uses npm workspaces.
