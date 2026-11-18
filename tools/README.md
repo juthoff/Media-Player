@@ -83,29 +83,21 @@ obvious way around a check that only looks for binaries.
 It hard-fails if `file(1)` is absent. A guard that cannot run must say so rather than succeed.
 
 A binary pasted into a text file as base64 reports as `text/*`, so a second pass greps the tracked
-text files (`grep -I`) for the two shapes such a payload takes:
-
-| Shape | Fails when | Catches |
-|---|---|---|
-| Unwrapped | one line holds a run of 120+ characters of `[A-Za-z0-9+/]` | single-line `base64` output (the macOS default) of anything over ~90 bytes |
-| Wrapped | a file has 4+ lines that are nothing but base64, 60+ characters wide | GNU `base64` (76-character wrap) and PEM (64) output of more than ~180 bytes |
-
-The thresholds were measured against the tree, not guessed: the longest base64-alphabet run tracked
-today is the 88-character sha512 `integrity` value in `package-lock.json`, and no tracked line is
-pure base64 of even 40 characters. Wrapped lines are counted per file rather than required to be
-consecutive, which keeps the check to `grep` alone. Every pass reports all its offenders before the
-script exits 1.
+text files (`grep -I`) for the two shapes such a payload takes: one long base64 run on a single line
+(unwrapped), and several lines in one file that are nothing but wide base64 (wrapped, as GNU
+`base64` and PEM print it). Both thresholds were measured against the tree rather than guessed. The
+numbers, the measurement behind them and what the check does not cover live in one place, the
+comment block above the thresholds in `check-binaries.sh`, so a re-measurement edits only that.
+Every pass reports all its offenders before the script exits 1.
 
 `server/check_binaries_script_test.go` runs the script in throwaway git repositories, one per
 scenario, with the base64 fixtures generated at run time so the test file never trips the guard
 itself.
 
-Limits worth knowing: it inspects the index, not history, so it catches the commit being made and
-not one already merged; and it does not see hex or other encodings, base64 wrapped narrower than
-60 characters or split into quoted chunks, or a file that is neither text to `grep` nor on the MIME
-list (one NUL byte, UTF-16, `application/octet-stream`). The script runs under `LC_ALL=C` so the
-character ranges are plain ASCII and an invalid UTF-8 byte never makes `grep` skip a file, whatever
-locale the caller runs in.
+It inspects the index, not history, so it catches the commit being made and not one already merged;
+the script's comment block lists the other encodings and file kinds it does not see. The script runs
+under `LC_ALL=C` so the character ranges are plain ASCII and an invalid UTF-8 byte never makes
+`grep` skip a file, whatever locale the caller runs in.
 
 ## Design
 
