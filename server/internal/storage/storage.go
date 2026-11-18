@@ -327,6 +327,14 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	// start created anything. It warns and never fails the open; see
 	// warnLinkedIndex for why a hard link is not a refusal.
 	warnLinkedIndex(ctx, opts.Logger, path)
+	// After both checks above, so they only ever see what was standing before
+	// this start, and before the writer's ping, which is the first open SQLite
+	// makes. See createIndexOwnerOnly. Not under a context already cancelled: the
+	// ping below notices that before the driver touches the file, and a start
+	// cancelled that early leaves no index behind.
+	if ctx.Err() == nil {
+		createIndexOwnerOnly(path)
+	}
 
 	maxReaders := opts.MaxReaders
 	if maxReaders <= 0 {
@@ -853,6 +861,30 @@ func foreignDataDirOwner(sys any) (uid uint32, foreign bool) {
 	// Root passes here and not in openSigningKey: /data may be provisioned as root
 	// by the add-on supervisor, but the key file is only ever created by this server.
 	return stat.Uid, stat.Uid != 0 && int(stat.Uid) != os.Geteuid()
+}
+
+// createIndexOwnerOnly creates an empty index.db at indexFileMode when nothing
+// stands at path, so SQLite opens a file that was never wider than that.
+//
+// Left to SQLite, a fresh index.db arrives at 0644 less the umask, and its -wal
+// and -shm copy the database file's mode when SQLite creates them. tightenIndex
+// narrows all three, but only after migrating, and dataDirMode leaves group
+// search on the directory: a member of the server's group could open the index
+// in that window and keep the descriptor past the fchmod (#737). An empty file
+// is a valid empty database to SQLite, so creating it first changes nothing
+// else.
+//
+// O_EXCL makes it a no-op on an index that already exists, and with O_CREAT it
+// never follows a link standing at path; O_NOFOLLOW says so as well. Every error
+// is ignored: an existing file is the ordinary case, and any other failure to
+// create here is one the writer's own open meets a moment later and reports
+// through Open's usual path, so reporting it here too would only change which
+// step gets the blame.
+func createIndexOwnerOnly(path string) {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, indexFileMode)
+	if err == nil {
+		file.Close()
+	}
 }
 
 // ownedByThisProcess reports whether the file whose fs.FileInfo.Sys() is sys
@@ -1506,7 +1538,9 @@ func exposureAdvice(perm fs.FileMode) string {
 // group could reach it. That is narrower than "nobody": dataDirMode leaves the
 // group search on the directory, the umask floor leaves group-read on the file
 // until this pass, and a descriptor a group member opens in that window
-// survives the fchmod. A file this process does not own is never treated as
+// survives the fchmod. Since createIndexOwnerOnly (#737) index.db, and with it
+// -wal and -shm, start at indexFileMode, so on a fresh install this branch is
+// reached only when that creation failed. A file this process does not own is never treated as
 // its own, whatever the snapshot says. A failed open or chmod warns either
 // way: those are faults, not exposures.
 //

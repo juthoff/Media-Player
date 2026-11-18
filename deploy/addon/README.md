@@ -24,7 +24,8 @@ Supervisor ([#731](https://github.com/juthoff/Media-Player/issues/731)):
 - On a first start the server reports `/data` at `0755` and `index.db`, `-wal` and `-shm` at `0640`,
   then narrows them. `/data` is how the Supervisor creates it. `0640` is SQLite's `0644` less the
   server's own `0027` umask, not a property of the mount, so it happens everywhere. A restart finds
-  nothing to narrow.
+  nothing to narrow. Since [#737](https://github.com/juthoff/Media-Player/issues/737) the server
+  creates `index.db` at `0600` before SQLite opens it, so a first start reports only `/data`.
 
 On 2026-11-17 it was checked under Ingress on the same Pi
 ([#764](https://github.com/juthoff/Media-Player/issues/764)), with a Synology NAS mounted as network

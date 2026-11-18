@@ -64,11 +64,16 @@
 //     was nothing in the directory to have been exposed
 //  242. a fresh install warns about nothing — checks: that Open on a path under
 //     a new directory returned no error and that no level=WARN record was
-//     written. Under the usual 022 umask SQLite creates index.db and its
-//     companions at 0644, which is exactly the four false warnings issue 734
-//     reports; under a 077 umask they arrive at 0600 and this passes without
-//     having exercised the narrowing, which the test cannot detect without
-//     changing the process umask under every parallel test
+//     written. Before #737, under the usual 022 umask SQLite created index.db
+//     and its companions at 0644, which is exactly the four false warnings issue
+//     734 reports; they now start at 0600 (scenario 245), so this stands as the
+//     guard that a fresh install stays quiet should that creation ever fail
+//  245. a fresh install creates every index file owner-only — checks: that Open
+//     on a path under a new directory returned no error, that index.db, -wal and
+//     -shm are mode 0600 afterwards, and that no record says an index file this
+//     start created was narrowed: a file that needed narrowing was group-readable
+//     between its creation and tightenIndex, the window issue 737 closes. The
+//     same 077-umask caveat as 242 applies
 //
 // Out of scope:
 //   - An index this process can neither stat nor chmod. That failure is a warning
@@ -723,8 +728,8 @@ func TestOpenFirstRunWarnsAboutNothing(t *testing.T) {
 		t.Parallel()
 
 		// The issue as reported: a new data directory, which MkdirAll creates at
-		// 0750 less the umask, and an index SQLite creates at 0644 less the umask
-		// along with its -wal and -shm. Every one of those is this start's own.
+		// 0750 less the umask, and an index with its -wal and -shm. Every one of
+		// those is this start's own.
 		logger, logged := capturingLogger()
 		path := filepath.Join(t.TempDir(), "fresh", "index.db")
 
@@ -737,6 +742,36 @@ func TestOpenFirstRunWarnsAboutNothing(t *testing.T) {
 		if warned := storage.RecordsAt(logged, slog.LevelWarn); len(warned) != 0 {
 			t.Errorf("the log has WARN records %q, want none: every file was created by this start "+
 				"moments earlier, and warning about each is four false alarms on every install", warned)
+		}
+	})
+
+	t.Run("a fresh install creates every index file owner-only", func(t *testing.T) {
+		// Attributes checked: that Open returned no error, the mode of index.db,
+		// index.db-wal and index.db-shm afterwards, and the absence of the record
+		// tightenIndexFile writes when it narrows a file this start created.
+		t.Parallel()
+
+		logger, logged := capturingLogger()
+		path := filepath.Join(t.TempDir(), "fresh", "index.db")
+
+		db, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: logger})
+		if err != nil {
+			t.Fatalf("Open() = %v, want nil", err)
+		}
+		defer db.Close()
+
+		for _, name := range []string{path, path + "-wal", path + "-shm"} {
+			info, err := os.Lstat(name)
+			if err != nil {
+				t.Fatalf("Lstat(%s) = %v, want the file the writer's open created", name, err)
+			}
+			if got := info.Mode().Perm(); got != 0o600 {
+				t.Errorf("%s is mode %#o, want 0600", name, got)
+			}
+		}
+		if narrowed := "narrowing an index file this start created"; strings.Contains(logged.String(), narrowed) {
+			t.Errorf("the log is %s, want no %q record: a file that had to be narrowed was readable "+
+				"by the server's group from its creation until then (#737)", logged.String(), narrowed)
 		}
 	})
 }

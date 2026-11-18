@@ -75,7 +75,10 @@
 // and SQLite creates the database, its write-ahead log, its shared-memory file
 // and, where a mount cannot give WAL that shared memory, its rollback journal
 // itself, at its own 0644 less that same umask, with no DSN option to say
-// otherwise.
+// otherwise. The one exception is index.db on a fresh install: Open creates it
+// empty at 0600 just before SQLite's first open, and the write-ahead log and
+// shared-memory file copy that mode when SQLite makes them (#737). The narrowing
+// below still covers everything else.
 //
 // So Open narrows what it finds instead. The directory is done on every start;
 // the index and the names beside it only after migrating, which is the earliest
