@@ -47,6 +47,28 @@
 //     to ErrProbeDescriptorUnusable and not to fs.ErrPermission, and that the
 //     fake ran exactly once
 //
+// Scenarios (TestProbeConfirmsThroughTheMemoryLimitTrampoline), every Prober
+// built with a MemoryLimit, so its real probe runs through internal/memlimit's
+// trampoline; the confirmation must run the same way, or it answers for a
+// machine the probe never ran on (#788):
+//  5. a trampoline that loses fd 3 before it execs ffprobe, standing in for a
+//     fault only the trampoline path has, under an ffprobe that opens
+//     /dev/fd/3 whenever it is there — checks: that the first run saw no fd 3
+//     (the stand-in really dropped it), that the error unwraps to
+//     ErrProbeDescriptorUnusable and not to fs.ErrPermission, and that the fake
+//     was invoked exactly twice
+//  6. the real trampoline (this test binary, whose TestMain dispatches it)
+//     over scenario 1's recovering fake — checks: that the error unwraps to
+//     fs.ErrPermission and not to ErrProbeDescriptorUnusable, and that the fake
+//     was invoked exactly twice. The falsifying case for scenario 5: routing
+//     the confirmation through the trampoline must not stop it clearing a
+//     machine whose trampoline works
+//  7. a trampoline that passes the probe through and then fails the
+//     confirmation with memlimit's own exit code 71, without ever starting
+//     ffprobe, over scenario 1's recovering fake — checks: that the error
+//     unwraps to ErrProbeDescriptorUnusable and not to fs.ErrPermission, and
+//     that the fake ran exactly once
+//
 // Out of scope:
 //   - What internal/scanner does with these errors: its
 //     descriptorconfirm_test.go drives a whole rescan through both outcomes.
@@ -279,6 +301,202 @@ func TestProbeKeepsAnUnusableDescriptorWhenTheConfirmationNeverStarts(t *testing
 	if errors.Is(err, fs.ErrPermission) {
 		t.Errorf("Probe() = %v, want it not to unwrap to fs.ErrPermission: the file was blamed "+
 			"on a check that never ran", err)
+	}
+}
+
+// trampolineMemoryLimit is the MemoryLimit every Prober in
+// TestProbeConfirmsThroughTheMemoryLimitTrampoline is built with. Any nonzero
+// value routes the probe through the trampoline; 64 MiB is generous enough
+// that the real one never refuses a shell script for it on linux, and darwin
+// does not enforce it at all.
+const trampolineMemoryLimit = 64 << 20
+
+// stageDescriptorSensitiveFake writes a fake ffprobe into dir that answers
+// according to whether fd 3 is open in its own process: with it, it prints
+// confirmedDocument and exits 0, as a working /dev/fd would let it; without
+// it, it prints the descriptor failure and exits 1. It returns the script's
+// path and the log it appends one line to per invocation — "run fd3" or
+// "run no-fd3" — so a scenario can both count the runs and see which one
+// lacked the descriptor.
+func stageDescriptorSensitiveFake(t *testing.T, dir string) (binary, invocations string) {
+	t.Helper()
+
+	binary = filepath.Join(dir, "ffprobe")
+	invocations = filepath.Join(dir, "invocations.log")
+	// The test runs before any redirect, so no file the script itself opens
+	// can land on fd 3 and be mistaken for the descriptor.
+	script := "#!/bin/sh\n" +
+		"if [ -r /dev/fd/3 ]; then\n" +
+		"\tprintf 'run fd3\\n' >> '" + invocations + "'\n" +
+		"\tprintf '%s' '" + confirmedDocument + "'\n" +
+		"\texit 0\n" +
+		"fi\n" +
+		"printf 'run no-fd3\\n' >> '" + invocations + "'\n" +
+		"printf '%s' '" + descriptorFailureJSON + "'\n" +
+		"printf '%s\\n' '" + descriptorFailureStderr + "' >&2\n" +
+		"exit 1\n"
+	fakeexec.WriteScript(t, binary, []byte(script))
+	return binary, invocations
+}
+
+// stageRecoveringFake adapts stageConfirmingFake, with recovers set, to the
+// fake field of TestProbeConfirmsThroughTheMemoryLimitTrampoline's table.
+func stageRecoveringFake(t *testing.T, dir string) (binary, invocations string) {
+	t.Helper()
+
+	return stageConfirmingFake(t, dir, true)
+}
+
+// stageFdDroppingTrampoline writes a stand-in trampoline into dir that drops
+// memlimit.Args' sentinel and limit, closes fd 3 and execs the real binary
+// with its arguments — a trampoline that loses the descriptor the probe was
+// handed, which the direct exec Probe confirmed with before #788 never does.
+// It returns the script's path.
+func stageFdDroppingTrampoline(t *testing.T, dir string) string {
+	t.Helper()
+
+	self := filepath.Join(dir, "trampoline")
+	script := "#!/bin/sh\n" +
+		"shift 2\n" +
+		"exec 3<&-\n" +
+		"exec \"$@\"\n"
+	fakeexec.WriteScript(t, self, []byte(script))
+	return self
+}
+
+// stageOnceOnlyTrampoline writes a stand-in trampoline into dir that passes
+// its first run through to the real binary, fd 3 and all, and fails every
+// later run with exit status 71 — memlimit's own exec-failure code — without
+// starting anything. It returns the script's path. The marker separating the
+// first run from the rest lives in dir.
+func stageOnceOnlyTrampoline(t *testing.T, dir string) string {
+	t.Helper()
+
+	self := filepath.Join(dir, "trampoline")
+	marker := filepath.Join(dir, "passed-once")
+	// Paths are single-quoted, and t.TempDir puts no apostrophe in one.
+	script := "#!/bin/sh\n" +
+		"if [ -e '" + marker + "' ]; then\n" +
+		"\texit 71\n" +
+		"fi\n" +
+		": > '" + marker + "'\n" +
+		"shift 2\n" +
+		"exec \"$@\"\n"
+	fakeexec.WriteScript(t, self, []byte(script))
+	return self
+}
+
+// TestProbeConfirmsThroughTheMemoryLimitTrampoline covers scenarios 5 to 7 in
+// the file header.
+func TestProbeConfirmsThroughTheMemoryLimitTrampoline(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+		// fake stages the fake ffprobe into a directory and returns its path and
+		// its invocation log.
+		fake func(t *testing.T, dir string) (binary, invocations string)
+		// trampoline stages a stand-in for the trampoline executable into a
+		// directory and returns its path; nil keeps the real one New resolved.
+		trampoline func(t *testing.T, dir string) string
+		// wantRuns is how many times the fake must have been invoked.
+		wantRuns int
+		// wantFirstRunWithoutFd3 is whether the fake's first run must have found
+		// fd 3 closed — the evidence that the stand-in trampoline really
+		// dropped it, rather than the scenario passing for some other reason.
+		wantFirstRunWithoutFd3 bool
+		// wantFilesFault is whether Probe must blame the file with
+		// fs.ErrPermission; otherwise it must keep ErrProbeDescriptorUnusable.
+		wantFilesFault bool
+	}{
+		{
+			name:                   "a descriptor failure only the trampoline causes stops the root",
+			fake:                   stageDescriptorSensitiveFake,
+			trampoline:             stageFdDroppingTrampoline,
+			wantRuns:               2,
+			wantFirstRunWithoutFd3: true,
+			wantFilesFault:         false,
+		},
+		{
+			name:           "the real trampoline still clears a machine whose descriptor works",
+			fake:           stageRecoveringFake,
+			trampoline:     nil,
+			wantRuns:       2,
+			wantFilesFault: true,
+		},
+		{
+			name:           "a trampoline failure during the confirmation clears nothing",
+			fake:           stageRecoveringFake,
+			trampoline:     stageOnceOnlyTrampoline,
+			wantRuns:       1,
+			wantFilesFault: false,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the error's sentinels, the fake's invocation
+			// count and, for the fd-dropping trampoline, its first logged run.
+			t.Parallel()
+
+			root, rel := mediaFile(t, "Das Boot.mkv", notMP4)
+			binary, invocations := tc.fake(t, t.TempDir())
+			prober, err := media.New(media.Options{
+				Binary:            binary,
+				Logger:            discardLogger(),
+				MemoryLimit:       trampolineMemoryLimit,
+				SkipArgvSelfCheck: true,
+			})
+			if err != nil {
+				t.Fatalf("New() = %v, want a Prober", err)
+			}
+			if tc.trampoline != nil {
+				prober.SetTrampolineSelfForTest(tc.trampoline(t, t.TempDir()))
+			}
+
+			_, err = prober.Probe(t.Context(), root, rel)
+
+			if tc.wantFirstRunWithoutFd3 {
+				raw, readErr := os.ReadFile(invocations)
+				if readErr != nil {
+					t.Fatalf("reading the fake's invocation log: %v", readErr)
+				}
+				if first, _, _ := strings.Cut(string(raw), "\n"); first != "run no-fd3" {
+					t.Fatalf("the fake's first run logged %q, want %q: the stand-in trampoline must "+
+						"close fd 3 before the probe reaches ffprobe, or this scenario proves nothing",
+						first, "run no-fd3")
+				}
+			}
+			if got := invocationCount(t, invocations); got != tc.wantRuns {
+				t.Errorf("the fake ffprobe ran %d times, want %d: the confirmation must run through "+
+					"the same trampoline as the probe it confirms, and a trampoline that fails on its "+
+					"own account never starts ffprobe (#788)", got, tc.wantRuns)
+			}
+
+			if !tc.wantFilesFault {
+				if !errors.Is(err, media.ErrProbeDescriptorUnusable) {
+					t.Errorf("Probe() = %v, want it to unwrap to ErrProbeDescriptorUnusable: a "+
+						"confirmation run through the trampoline did not open /dev/fd, so nothing "+
+						"cleared the machine the probe ran on (#788)", err)
+				}
+				if errors.Is(err, fs.ErrPermission) {
+					t.Errorf("Probe() = %v, want it not to unwrap to fs.ErrPermission: the file was "+
+						"blamed on a confirmation that skipped, or never got through, the trampoline "+
+						"the probe itself ran through (#788)", err)
+				}
+				return
+			}
+
+			if !errors.Is(err, fs.ErrPermission) {
+				t.Errorf("Probe() = %v, want it to unwrap to fs.ErrPermission: the confirmation "+
+					"opened /dev/fd/3 through the real trampoline, so the failed open was this "+
+					"file's (#784)", err)
+			}
+			if errors.Is(err, media.ErrProbeDescriptorUnusable) {
+				t.Errorf("Probe() = %v, want it not to unwrap to ErrProbeDescriptorUnusable — "+
+					"internal/scanner stops the scan of the whole root for that, over one file", err)
+			}
+		})
 	}
 }
 

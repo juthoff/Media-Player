@@ -16,7 +16,8 @@
 // why all three are worth a process's whole startup rather than a per-file
 // discovery. One of them also runs later: Probe repeats the probe-side
 // descriptor check, as checkProbeDescriptor, to confirm a descriptor failure
-// is the machine's before it stops a root over it (#784).
+// is the machine's before it stops a root over it (#784) — through the
+// memory-limit trampoline when its probes go through it (#788).
 package media
 
 import (
@@ -51,11 +52,12 @@ var errDescriptorCheckNotStaged = errors.New("media: could not stage the descrip
 
 // errDescriptorCheckNotStarted wraps a checkProbeDescriptor run whose child
 // never reached an exit status of its own — exec found no binary, fork or
-// setgroups failed, or a signal killed it — so ffprobe never answered whether
-// it could open anything. verifyProbeDescriptor
-// lets it through, because verifyProbeArgv has already run as the same
-// identity and refuses construction for it; Probe does not, because for Probe
-// a check that never ran clears nothing (#784).
+// setgroups failed, a signal killed it, or, under a memory limit, the
+// trampoline exited with one of memlimit.Failed's codes (#788) — so ffprobe
+// never answered whether it could open anything. verifyProbeDescriptor lets it
+// through, because verifyProbeArgv has already run as the same identity and
+// refuses construction for it; Probe does not, because for Probe a check that
+// never ran clears nothing (#784).
 var errDescriptorCheckNotStarted = errors.New("media: could not start the descriptor self-check")
 
 const (
@@ -425,7 +427,7 @@ func stageDescriptorCheckFile(content []byte, runAs *Identity) (*os.File, error)
 // A child that never reached an exit status returns nil as well, unlogged:
 // verifyProbeArgv has already run as the same identity and refuses that case.
 func verifyProbeDescriptor(ctx context.Context, binary string, logger *slog.Logger, runAs *Identity) error {
-	err := checkProbeDescriptor(ctx, binary, runAs)
+	err := checkProbeDescriptor(ctx, "", binary, 0, runAs)
 	switch {
 	case errors.Is(err, errDescriptorCheckNotStaged):
 		logger.Warn(
@@ -447,8 +449,23 @@ func verifyProbeDescriptor(ctx context.Context, binary string, logger *slog.Logg
 // cannot — a check that never ran has proved nothing, and only nil may clear
 // the machine. Everything verifyProbeDescriptor's comment says about what the
 // check runs and what it rejects describes this function.
-func checkProbeDescriptor(ctx context.Context, binary string, runAs *Identity) error {
-	stdout, _, timedOut, runErr := runDescriptorSelfCheck(ctx, binary, descriptorCheckContent, probeArgs, runAs)
+//
+// self and memoryLimit are Prober.run's own: with memoryLimit nonzero the check
+// execs self with memlimit.Args around probeArgs, exactly as the probe it
+// confirms did, so a fault only the trampoline path has — fd 3 lost across its
+// execve, the #218 class — fails the check too rather than being cleared by a
+// direct run that never crosses it (#788). Under the trampoline, an exit code
+// memlimit.Failed recognises is Dispatch's own failure, not ffprobe's answer,
+// and wraps errDescriptorCheckNotStarted. verifyProbeDescriptor passes "" and
+// 0: New's check stays direct, and the trampoline is verifyProbeMemoryCeiling's
+// to prove.
+func checkProbeDescriptor(ctx context.Context, self, binary string, memoryLimit uint64, runAs *Identity) error {
+	program, buildArgs := binary, probeArgs
+	if memoryLimit > 0 {
+		program = self
+		buildArgs = func(operand string) []string { return memlimit.Args(memoryLimit, binary, probeArgs(operand)) }
+	}
+	stdout, _, timedOut, runErr := runDescriptorSelfCheck(ctx, program, descriptorCheckContent, buildArgs, runAs)
 	if runErr == nil {
 		return nil
 	}
@@ -470,6 +487,13 @@ func checkProbeDescriptor(ctx context.Context, binary string, runAs *Identity) e
 	var exitErr *exec.ExitError
 	if !errors.As(runErr, &exitErr) || exitErr.ExitCode() < 0 {
 		return fmt.Errorf("%w: %w", errDescriptorCheckNotStarted, runErr)
+	}
+	// Nor did one the trampoline failed to hand over: Dispatch exits positive
+	// on purpose, and read as a plain non-zero exit below it would clear the
+	// machine without ffprobe ever having run.
+	if memoryLimit > 0 && memlimit.Failed(exitErr.ExitCode()) {
+		return fmt.Errorf("%w: the memory-limit trampoline could not run %s: %w",
+			errDescriptorCheckNotStarted, binary, runErr)
 	}
 	var out probeOutput
 	if json.Unmarshal(stdout, &out) == nil && out.Error != nil {

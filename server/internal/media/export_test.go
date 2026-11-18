@@ -10,11 +10,12 @@
 // package, where a _test.go file cannot reach it.
 //
 // The three RunAsForTest accessors below read back the child identity each
-// constructor carried (#717).
+// constructor carried (#717), and SetTrampolineSelfForTest swaps the
+// memory-limit trampoline a Prober execs for a stand-in (#788).
 //
-// The _test.go suffix here keeps these constructors, and ProbeArgsForTest
-// below, out of every non-test build, so only this package's own test binary
-// carries them.
+// The _test.go suffix here keeps every helper in this file out of every
+// non-test build — SetTrampolineSelfForTest's unchecked mutation above all —
+// so only this package's own test binary carries them.
 package media
 
 // NewForTest is New with Options.SkipArgvSelfCheck forced true.
@@ -72,6 +73,16 @@ func (t *Thumbnailer) RunAsForTest() *Identity { return t.runAs }
 // RunAsForTest is Prober.RunAsForTest's counterpart for NewSubtitleConverter
 // and SubtitleConverterOptions.RunAs.
 func (c *SubtitleConverter) RunAsForTest() *Identity { return c.runAs }
+
+// SetTrampolineSelfForTest replaces the executable a Prober built with a
+// nonzero Options.MemoryLimit runs as its memory-limit trampoline, after New
+// resolved it to this test binary. descriptorconfirm_test.go puts a #!/bin/sh
+// stand-in there to stage a trampoline that fails in ways the real one cannot
+// be made to on demand — one that drops fd 3 before the exec, one that exits
+// with memlimit's own failure code — and so prove Probe's descriptor
+// confirmation runs through the same trampoline the probe it confirms did
+// (#788). It does not re-run any of New's checks against the replacement.
+func (p *Prober) SetTrampolineSelfForTest(self string) { p.self = self }
 
 // ProbeArgsForTest returns the argv probeArgs builds, unmodified.
 //

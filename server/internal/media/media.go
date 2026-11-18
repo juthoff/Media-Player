@@ -532,8 +532,11 @@ func (p *Prober) Probe(ctx context.Context, rootPath, relPath string) (Info, err
 		// of its own — and only a machine that fails it too stops the root.
 		// One that passes has a working /dev/fd, and the failure was this
 		// file's (#784). The check spends what is left of this probe's deadline,
-		// so one that runs out of it keeps the error that stops the root.
-		if errors.Is(err, ErrProbeDescriptorUnusable) && checkProbeDescriptor(ctx, p.binary, p.runAs) == nil {
+		// so one that runs out of it keeps the error that stops the root. It
+		// execs the way this probe did, through the trampoline under a memory
+		// limit, so a fault only that path has is not cleared by a direct run
+		// (#788).
+		if errors.Is(err, ErrProbeDescriptorUnusable) && checkProbeDescriptor(ctx, p.self, p.binary, p.memoryLimit, p.runAs) == nil {
 			if p.runAs != nil {
 				p.logger.WarnContext(ctx, "the identity ffprobe runs as could not open the file although the descriptor self-check passes; it is kept and reported",
 					"path", path, "childUID", p.runAs.UID, "childGID", p.runAs.GID)
