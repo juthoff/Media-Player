@@ -22,12 +22,49 @@ export LC_ALL=C
 # before any pass runs, so that failure gets git's own message.
 git ls-files >/dev/null
 
+# From here on every path is relative to the top level, where `git ls-files`
+# and `git checkout-index` agree on them however the script was started.
+cd "$(git rev-parse --show-toplevel)"
+
 # Without file(1) this check would pass while inspecting nothing, which is worse
 # than not having it — a guard that cannot run must say so rather than succeed.
 if ! command -v file >/dev/null 2>&1; then
   echo "check-binaries: file(1) not found — cannot verify tracked files." >&2
   exit 1
 fi
+
+# The index is what a commit records, so the content passes read the index and
+# never the working tree: a binary staged with `git add` and then deleted or
+# overwritten with text on disk must still fail, and an unstaged edit must not
+# (#845). file(1) and grep need real files, and one `git cat-file` per path
+# would cost a process each, so checkout-index writes every stage-0 entry into
+# a private snapshot once and the content passes run there. It writes regular
+# files with their index mode and symlinks as symlinks, and skips gitlinks and
+# unmerged (stage 1-3) entries; git refuses a commit while any entry is
+# unmerged, and resolving one stages it at stage 0.
+#
+# --ignore-skip-worktree-bits writes skip-worktree entries too (a sparse
+# checkout, or `git update-index --skip-worktree`), which checkout-index
+# otherwise leaves out though a commit still records them. GIT_ATTR_SOURCE set
+# to the empty tree turns off in-tree .gitattributes for the checkout, so an
+# attribute the same commit adds (working-tree-encoding=UTF-16 putting NUL bytes
+# in front of grep -I, a smudge filter) cannot rewrite what the passes read.
+# $GIT_DIR/info/attributes, core.attributesFile and core.autocrlf still apply;
+# git before 2.40 ignores the variable entirely.
+snapshot_failed() {
+  echo "check-binaries: could not snapshot the index — cannot verify tracked files." >&2
+  exit 1
+}
+# The snapshot is the mktemp directory itself, which exists even when
+# checkout-index writes nothing (an empty index, or one of only gitlinks), so
+# the `cd "$snapshot"` below cannot fail on a missing directory.
+# The scrubbed-PATH tests in server/check_binaries_script_test.go link mktemp
+# and rm for this block; any new program run before the passes must be linked
+# there too.
+snapshot=$(mktemp -d "${TMPDIR:-/tmp}/check-binaries.XXXXXX") || snapshot_failed
+trap 'rm -rf "$snapshot"' EXIT
+empty_tree=$(git hash-object -t tree /dev/null) || snapshot_failed
+GIT_ATTR_SOURCE=$empty_tree git checkout-index -a --ignore-skip-worktree-bits --prefix="$snapshot/" || snapshot_failed
 
 # tracked_paths prints `git ls-files -z`, with a top-level path named "-"
 # written as "./-": file(1) and grep both read stdin for a bare "-" operand,
@@ -66,15 +103,16 @@ tracked_paths() {
 # the first carries any git, xargs or file(1) failure, and the second
 # accepts grep's 1 (no match, the passing case) but nothing higher, so a grep
 # that cannot run (126, 127) stops the guard here, the first pass to use it.
-# A path deleted from the working tree is not a failure: file(1) prints
-# "cannot open" for it and exits 0, and no MIME type in that line matches.
-# -r skips file(1) when nothing is tracked, since a file(1) with no operand
-# is a usage error.
+# file(1) runs inside the snapshot, so it reads each path's index content. A
+# path the snapshot lacks (a gitlink, an unmerged entry) is not a failure:
+# file(1) prints "cannot open" for it and exits 0, and no MIME type in that
+# line matches. -r skips file(1) when nothing is tracked, since a file(1) with
+# no operand is a usage error.
 mime_failed() {
   echo "check-binaries: the MIME scan failed (git, xargs, file(1) or grep exited non-zero) — cannot verify tracked files." >&2
   exit 1
 }
-mime=$(tracked_paths | xargs -0 -r file --mime-type --) || mime_failed
+mime=$(tracked_paths | (cd "$snapshot" && xargs -0 -r file --mime-type --)) || mime_failed
 # "$?" below is the substitution's status, which a bare assignment passes on; an
 # `export` or `readonly` prefix would turn it into 0 and let a broken grep pass.
 offenders=$(
@@ -134,10 +172,12 @@ wrapped_re="^[[:space:]]*[A-Za-z0-9+/]{${wrapped_min_width},}={0,2}[[:space:]]*$
 # 1 to 125 into 123, so a no-match (1) and a read error (2) look alike through
 # it. Two steps keep them apart without giving up xargs' batching:
 #
-#   - tracked_files passes on only the tracked paths that are regular files.
-#     A file deleted from the working tree, a dangling symlink, a symlink to a
-#     directory and a submodule are not text to grep, and leaving them out is
-#     what lets grep run without -s, so its own read errors reach stderr.
+#   - tracked_files passes on only the tracked paths that are regular files in
+#     the snapshot. A dangling symlink, a symlink to a directory, a submodule
+#     and an unmerged entry are not text to grep, and leaving them out is what
+#     lets grep run without -s, so its own read errors reach stderr. A live
+#     symlink is followed inside the snapshot; an absolute or ../-escaping link
+#     reaches a host file outside it, which grep then reads (#850).
 #   - grep_batch runs grep on one xargs batch and turns its 0 and 1 into
 #     success and anything higher (2 for a read error, 126 and 127 for a grep
 #     that cannot run) into failure, which xargs then reports as non-zero.
@@ -145,7 +185,7 @@ tracked_files() {
   tracked_paths | while IFS= read -r -d '' path; do
     # INVARIANT: keep the if-form. `[ -f ] && printf` leaves the loop at status 1 when
     # the last path is not a regular file, and pipefail turns that into a scan failure.
-    if [ -f "$path" ]; then
+    if [ -f "$snapshot/$path" ]; then
       printf '%s\0' "$path"
     fi
   done
@@ -160,14 +200,14 @@ grep_failed() {
 
 unwrapped=$(
   tracked_files \
-    | xargs -0 sh -c "$grep_batch" grep -I -l -E -e "$unwrapped_re" --
+    | (cd "$snapshot" && xargs -0 sh -c "$grep_batch" grep -I -l -E -e "$unwrapped_re" --)
 ) || grep_failed
 
 # -H keeps the path prefix even when xargs hands grep a single file; the count
 # is whatever follows the last colon.
 wrapped=$(
   tracked_files \
-    | xargs -0 sh -c "$grep_batch" grep -I -H -c -E -e "$wrapped_re" -- \
+    | (cd "$snapshot" && xargs -0 sh -c "$grep_batch" grep -I -H -c -E -e "$wrapped_re" --) \
     | while IFS= read -r line; do
         # INVARIANT: keep the if-form, as in tracked_files: a status-1 last iteration
         # would reach `|| grep_failed` through pipefail and fail a clean tree.

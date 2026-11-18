@@ -98,8 +98,19 @@ comment block above the thresholds in `check-binaries.sh`, so a re-measurement e
 A tracked symlink's own link text, which neither pass reads, goes through the same two shapes from
 its index blob (`git cat-file` on the mode-120000 entry), dangling or not.
 Every pass reports all its offenders before the script exits 1. A `grep` that cannot read a tracked
-file, or cannot run, fails the guard the same way a missing `file(1)` does; a tracked file deleted
-from the working tree is skipped, not an error.
+file, or cannot run, fails the guard the same way a missing `file(1)` does.
+
+**Contents come from the index, never the working tree.** The script first writes every stage-0
+index entry into a private temporary directory with `git checkout-index -a`, removed on exit, and
+runs `file(1)` and both `grep` passes there. A binary staged with `git add` and then deleted or
+overwritten with text on disk still fails, and an unstaged edit is never what gets judged (#845).
+A snapshot rather than one `git cat-file` per path, because `file(1)` and `grep` need real files
+and the batch stays one process each. Unmerged entries are not in the snapshot; git refuses
+a commit until they are resolved, which stages them. Skip-worktree entries (a sparse checkout,
+`git update-index --skip-worktree`) are written all the same, and in-tree `.gitattributes` are
+switched off for the checkout (`GIT_ATTR_SOURCE` set to the empty tree, git 2.40 or later), so an
+attribute such as `working-tree-encoding=UTF-16` cannot rewrite a blob into something `grep -I`
+skips.
 
 `server/check_binaries_script_test.go` runs the script in throwaway git repositories, one per
 scenario, with the base64 fixtures generated at run time so the test file never trips the guard

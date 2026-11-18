@@ -13,7 +13,9 @@
 // unbroken run of at least 120 base64 alphabet characters (an unwrapped blob),
 // or when at least four of its lines are pure base64 of at least 60 characters
 // (a wrapped blob). A failing run exits with status exactly 1 and names every
-// offending path on stderr. Only `git ls-files` is inspected.
+// offending path on stderr. Only the index is inspected: every pass reads a
+// tracked file's staged content, never its working-tree copy, so deleting,
+// overwriting or locking a staged file after `git add` changes nothing (#845).
 //
 // The base64 fixtures are encoded at run time from deterministic bytes. A
 // literal blob in this file would make the real guard flag the file itself, so
@@ -45,17 +47,17 @@
 //     closed rather than feed every check an empty list.
 //  11. a tracked plain-text file then deleted from the working tree: exit
 //     status 0, stderr does not name the clean file (a regression guard).
-//  12. a tracked plain-text file made unreadable (mode 000) after staging:
-//     exit status exactly 1, stderr carrying the guard's own "check-binaries:
-//     the base64 scan failed" reason, not only grep's message. A grep that cannot
-//     read a file must fail the guard closed rather than report nothing found
-//     (issue #792). Skipped as root, which reads the file regardless of its mode.
+//  12. a tracked plain-text file made unreadable (mode 000) in the working tree
+//     after staging: exit status 0, stderr does not name the clean file. The
+//     guard reads the staged content, which the working tree's mode cannot hide
+//     (#845). Until #845 this failed closed on grep's read error (#792);
+//     scenario 35 now guards that read-error path instead.
 //  13. the script run with a PATH holding every program it needs except grep:
 //     exit status exactly 1, stderr carrying the guard's own "check-binaries:
 //     the MIME scan failed" reason, since the MIME pass is the first to run
 //     grep (#830). A grep that cannot run must fail the guard closed too (#792).
-//     The PATH is a temp dir of symlinks to the real bash, sh, git, file and
-//     xargs and nothing else, so no grep is reachable through it.
+//     The PATH is a temp dir of symlinks to the real bash, sh, git, file,
+//     xargs, mktemp and rm and nothing else, so no grep is reachable through it.
 //  14. one tree holding the scenario 8 gzip stream, the scenario 2 payload and
 //     the scenario 5 wrapped lines, each in its own file: exit status 1, stderr
 //     names all three files and not the clean file beside them. Every pass
@@ -115,6 +117,39 @@
 //  30. the same stub reporting a near miss (application/x-tarball-notes,
 //     application/vnd.rarity, text/plain): exit status 0, stderr does not name
 //     the file. The match stays anchored to whole MIME names.
+//  31. a staged gzip stream deleted from the working tree before the run: exit
+//     status 1, stderr names the file. The MIME pass reads the index, so
+//     removing the working-tree copy does not hide the staged binary (#845).
+//  32. a staged gzip stream overwritten with plain text in the working tree
+//     (the change left unstaged): exit status 1, stderr names the file (#845).
+//  33. a staged scenario 2 payload deleted from the working tree before the
+//     run: exit status 1, stderr names the file, through the base64 pass (#845).
+//  34. a staged plain-text file overwritten in the working tree with the
+//     scenario 2 payload (the change left unstaged): exit status 0, stderr does
+//     not name the file. Only what would be committed is the guard's concern.
+//  35. the script run with a PATH like scenario 13's whose grep is a stub that
+//     exits 2 with a message whenever it is given -I (the base64 passes' flag)
+//     and otherwise runs the real grep: exit status exactly 1, stderr carrying
+//     the guard's own "check-binaries: the base64 scan failed" reason. A grep
+//     that errors partway through the base64 scan must fail the guard closed
+//     rather than report nothing found (#792), whatever tree the scan reads.
+//  36. a staged gzip stream marked `git update-index --skip-worktree` and then
+//     deleted from the working tree: exit status 1, stderr names the file. A
+//     commit still records a skip-worktree entry, so the snapshot must hold it
+//     too (#845); checkout-index leaves such entries out unless told otherwise.
+//  37. the scenario 2 payload staged together with a .gitattributes giving it
+//     working-tree-encoding=UTF-16: exit status 1, stderr names the file. An
+//     attribute the same commit adds must not rewrite the bytes the passes read:
+//     converted to UTF-16 the file holds NUL bytes, grep -I skips it and file(1)
+//     reports text/plain (#845). Skipped on a git older than 2.40, which ignores
+//     the GIT_ATTR_SOURCE the script relies on.
+//  38. an index with nothing checkout-index writes, one subtest each for an
+//     empty index and an index holding a single gitlink: exit status 0, stderr
+//     empty. The snapshot directory must exist even when it stays empty, or the
+//     passes that run inside it fail a tree with nothing to fail (#845). Only
+//     the empty index pins that: checkout-index makes a gitlink's directory,
+//     which creates the snapshot on the way. The gitlink subtest pins that a
+//     tracked path with no file in the snapshot is not an offender.
 //
 // Every scenario in TestCheckBinariesScript also asserts that stderr does not
 // name the clean file staged beside the fixtures.
@@ -137,6 +172,7 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"encoding/binary"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -306,6 +342,31 @@ func checkBinariesNeedTools(t *testing.T) {
 	}
 }
 
+// checkBinariesNeedGit skips the test unless the host git is at least
+// major.minor. It reads `git version`, whose third field is the dotted release
+// on every build seen (an Apple build appends " (Apple Git-NNN)" after it).
+func checkBinariesNeedGit(t *testing.T, major, minor int) {
+	t.Helper()
+
+	out, err := exec.CommandContext(t.Context(), "git", "version").Output()
+	if err != nil {
+		t.Fatalf("git version: %v", err)
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) < 3 {
+		t.Fatalf("git version printed %q, want \"git version X.Y...\"", out)
+	}
+	// Sscanf stops at the first non-digit after the minor, so a release
+	// candidate such as "2.40-rc0" still yields 2 and 40.
+	var gotMajor, gotMinor int
+	if _, err := fmt.Sscanf(fields[2], "%d.%d", &gotMajor, &gotMinor); err != nil {
+		t.Fatalf("git version printed %q, want a numeric major.minor: %v", out, err)
+	}
+	if gotMajor < major || (gotMajor == major && gotMinor < minor) {
+		t.Skipf("skipping: git %d.%d is older than %d.%d, which this scenario needs", gotMajor, gotMinor, major, minor)
+	}
+}
+
 // checkBinariesCopyScript writes a copy of the real tools/check-binaries.sh
 // into root's tools/ directory, without staging it.
 func checkBinariesCopyScript(t *testing.T, root string) {
@@ -401,9 +462,20 @@ func TestCheckBinariesScript(t *testing.T) {
 		files []checkBinariesFixture
 		// env is the script's environment; nil inherits the test's own.
 		env []string
+		// gitAfterStaging are git commands, one argument list each, run in the
+		// repository once every fixture is staged and before removeAfterStaging
+		// and replaceAfterStaging apply.
+		gitAfterStaging [][]string
+		// minGit is the oldest host git, as {major, minor}, the scenario means
+		// anything on; an older git skips it. The zero value runs everywhere.
+		minGit [2]int
 		// removeAfterStaging are fixture paths deleted from the working tree
 		// once every fixture is staged, leaving only their index entries.
 		removeAfterStaging []string
+		// replaceAfterStaging maps fixture paths to the bytes that overwrite
+		// their working-tree copy once every fixture is staged, the change left
+		// unstaged so the index still holds the original body.
+		replaceAfterStaging map[string][]byte
 		// wantExit is the exact exit status the script must return.
 		wantExit int
 		// wantNamed are the paths stderr must mention.
@@ -582,6 +654,55 @@ func TestCheckBinariesScript(t *testing.T) {
 			wantExit:  1,
 			wantNamed: []string{"assets/tool.exe"},
 		},
+		{
+			name:               "a staged gzip stream deleted from the working tree fails naming it",
+			files:              []checkBinariesFixture{{path: "assets/bundle.gz", body: checkBinariesGzip(t), tracked: true}},
+			removeAfterStaging: []string{"assets/bundle.gz"},
+			wantExit:           1,
+			wantNamed:          []string{"assets/bundle.gz"},
+		},
+		{
+			name:                "a staged gzip stream overwritten with text in the working tree fails naming it",
+			files:               []checkBinariesFixture{{path: "assets/bundle.gz", body: checkBinariesGzip(t), tracked: true}},
+			replaceAfterStaging: map[string][]byte{"assets/bundle.gz": []byte("Only prose here now.\n")},
+			wantExit:            1,
+			wantNamed:           []string{"assets/bundle.gz"},
+		},
+		{
+			name:               "a staged 120-character base64 run deleted from the working tree fails naming it",
+			files:              []checkBinariesFixture{{path: "tools/install.sh", body: payload(120), tracked: true}},
+			removeAfterStaging: []string{"tools/install.sh"},
+			wantExit:           1,
+			wantNamed:          []string{"tools/install.sh"},
+		},
+		{
+			name:                "a staged clean file overwritten with a base64 run in the working tree passes",
+			files:               []checkBinariesFixture{{path: "tools/install.sh", body: []byte("#!/usr/bin/env bash\necho done\n"), tracked: true}},
+			replaceAfterStaging: map[string][]byte{"tools/install.sh": payload(120)},
+			wantExit:            0,
+			wantNotNamed:        []string{"tools/install.sh"},
+		},
+		{
+			name:               "a staged gzip stream marked skip-worktree and deleted from the working tree fails naming it",
+			files:              []checkBinariesFixture{{path: "assets/bundle.gz", body: checkBinariesGzip(t), tracked: true}},
+			gitAfterStaging:    [][]string{{"update-index", "--skip-worktree", "--", "assets/bundle.gz"}},
+			removeAfterStaging: []string{"assets/bundle.gz"},
+			wantExit:           1,
+			wantNamed:          []string{"assets/bundle.gz"},
+		},
+		{
+			// The payload is staged before the attribute exists, so `git add`
+			// stores its UTF-8 bytes; only a checkout that honours the staged
+			// .gitattributes would turn them into UTF-16.
+			name: "a staged base64 run given working-tree-encoding=UTF-16 by a staged .gitattributes fails naming it",
+			files: []checkBinariesFixture{
+				{path: "tools/install.sh", body: payload(120), tracked: true},
+				{path: ".gitattributes", body: []byte("tools/install.sh working-tree-encoding=UTF-16\n"), tracked: true},
+			},
+			minGit:    [2]int{2, 40},
+			wantExit:  1,
+			wantNamed: []string{"tools/install.sh"},
+		},
 	}
 
 	for _, tc := range tests {
@@ -590,6 +711,10 @@ func TestCheckBinariesScript(t *testing.T) {
 			// stderr does and does not name.
 			t.Parallel()
 
+			if tc.minGit != [2]int{} {
+				checkBinariesNeedGit(t, tc.minGit[0], tc.minGit[1])
+			}
+
 			root := checkBinariesRepo(t)
 			for _, f := range append([]checkBinariesFixture{clean}, tc.files...) {
 				checkBinariesWrite(t, root, f)
@@ -597,9 +722,17 @@ func TestCheckBinariesScript(t *testing.T) {
 					checkBinariesGit(t, root, "add", "--", f.path)
 				}
 			}
+			for _, args := range tc.gitAfterStaging {
+				checkBinariesGit(t, root, args...)
+			}
 			for _, p := range tc.removeAfterStaging {
 				if err := os.Remove(filepath.Join(root, filepath.FromSlash(p))); err != nil {
 					t.Fatalf("remove %s: %v", p, err)
+				}
+			}
+			for p, body := range tc.replaceAfterStaging {
+				if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(p)), body, 0o644); err != nil {
+					t.Fatalf("overwrite %s: %v", p, err)
 				}
 			}
 
@@ -617,6 +750,57 @@ func TestCheckBinariesScript(t *testing.T) {
 				if strings.Contains(stderr, unwanted) {
 					t.Errorf("stderr = %q, want it not to name %s: that file holds no payload", stderr, unwanted)
 				}
+			}
+		})
+	}
+}
+
+// TestCheckBinariesScriptNothingCheckedOut runs tools/check-binaries.sh against
+// an index from which checkout-index writes no file, so the script's snapshot
+// directory stays empty. These are scenario 38 in the file header.
+func TestCheckBinariesScriptNothingCheckedOut(t *testing.T) {
+	t.Parallel()
+	checkBinariesNeedTools(t)
+
+	tests := []struct {
+		// name is the subtest title, read as a plain-English scenario.
+		name string
+		// gitAfterUnstaging are git commands, one argument list each, run once
+		// the script itself has left the index.
+		gitAfterUnstaging [][]string
+	}{
+		{
+			name: "an empty index passes",
+		},
+		{
+			// A gitlink needs no object behind it; checkout-index skips it.
+			name: "an index holding only a gitlink passes",
+			gitAfterUnstaging: [][]string{
+				{"update-index", "--add", "--cacheinfo", "160000,1111111111111111111111111111111111111111,vendor/sub"},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: process exit status, and whether stderr is empty.
+			t.Parallel()
+
+			root := checkBinariesRepo(t)
+			// The script stays on disk to run, but leaves the index, so nothing
+			// in it is a file checkout-index would write.
+			checkBinariesGit(t, root, "rm", "-q", "--cached", "--", "tools/check-binaries.sh")
+			for _, args := range tc.gitAfterUnstaging {
+				checkBinariesGit(t, root, args...)
+			}
+
+			code, stdout, stderr := exitCode(t, filepath.Join("tools", "check-binaries.sh"), root, nil)
+
+			if code != 0 {
+				t.Errorf("exit status = %d, want 0: nothing staged holds a binary or a payload (stdout: %q, stderr: %q)", code, stdout, stderr)
+			}
+			if stderr != "" {
+				t.Errorf("stderr = %q, want it empty: a passing run reports nothing", stderr)
 			}
 		})
 	}
@@ -699,12 +883,15 @@ func checkBinariesWantGuardFailure(t *testing.T, code int, stdout, stderr, reaso
 // Symlinks keep each program's own name as argv[0], which a multi-call binary
 // such as busybox dispatches on. The script's own shebang is not used: exitCode
 // starts bash from the test's PATH and hands it the script, so env(1) is not
-// needed in the bin dir.
+// needed in the bin dir. mktemp and rm, which create and remove the script's
+// index snapshot, are always linked: no scenario stubs or hides them, and
+// without them every run would stop at the snapshot before reaching the pass
+// it means to exercise.
 func checkBinariesScrubbedEnv(t *testing.T, tools []string) (bin string, env []string) {
 	t.Helper()
 
 	bin = t.TempDir()
-	for _, tool := range tools {
+	for _, tool := range append([]string{"mktemp", "rm"}, tools...) {
 		target, err := exec.LookPath(tool)
 		if err != nil {
 			t.Skipf("skipping: %s not found on PATH; tools/check-binaries.sh needs it", tool)
@@ -725,7 +912,8 @@ func checkBinariesScrubbedEnv(t *testing.T, tools []string) (bin string, env []s
 
 // TestCheckBinariesScriptUnreadable runs tools/check-binaries.sh against a
 // repository where one tracked plain-text file cannot be read from the working
-// tree after staging. These are scenarios 11 and 12 in the file header.
+// tree after staging. Its staged content is clean, and the guard reads only
+// that, so both pass. These are scenarios 11 and 12 in the file header.
 func TestCheckBinariesScriptUnreadable(t *testing.T) {
 	t.Parallel()
 	checkBinariesNeedTools(t)
@@ -738,12 +926,6 @@ func TestCheckBinariesScriptUnreadable(t *testing.T) {
 		name string
 		// breakFile damages the staged fixture at path in the working tree.
 		breakFile func(t *testing.T, path string)
-		// skipAsRoot skips the scenario under euid 0, where file modes do not
-		// stop a read and the damage would not take effect.
-		skipAsRoot bool
-		// wantPass is true when the script must exit 0 and false when it must
-		// exit non-zero with a reason on stderr.
-		wantPass bool
 	}{
 		{
 			name: "a tracked file deleted from the working tree passes",
@@ -753,10 +935,11 @@ func TestCheckBinariesScriptUnreadable(t *testing.T) {
 					t.Fatalf("remove %s: %v", path, err)
 				}
 			},
-			wantPass: true,
 		},
 		{
-			name: "a tracked file grep cannot read fails closed",
+			// As root the mode stops nothing, and the scenario passes for that
+			// reason too; it runs either way since the outcome is the same.
+			name: "a tracked file unreadable in the working tree passes on its staged content",
 			breakFile: func(t *testing.T, path string) {
 				t.Helper()
 				if err := os.Chmod(path, 0o000); err != nil {
@@ -769,19 +952,14 @@ func TestCheckBinariesScriptUnreadable(t *testing.T) {
 					}
 				})
 			},
-			skipAsRoot: true,
-			wantPass:   false,
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Attributes checked: process exit status, and stderr (empty or not,
-			// and whether it names the clean file).
+			// Attributes checked: process exit status, and whether stderr names
+			// the clean file.
 			t.Parallel()
-			if tc.skipAsRoot && os.Geteuid() == 0 {
-				t.Skip("skipping: root reads a file whatever its mode")
-			}
 
 			root := checkBinariesRepo(t)
 			for _, f := range []checkBinariesFixture{
@@ -795,18 +973,53 @@ func TestCheckBinariesScriptUnreadable(t *testing.T) {
 
 			code, stdout, stderr := exitCode(t, filepath.Join("tools", "check-binaries.sh"), root, nil)
 
-			if tc.wantPass {
-				if code != 0 {
-					t.Errorf("exit status = %d, want 0 (stdout: %q, stderr: %q)", code, stdout, stderr)
-				}
-				if strings.Contains(stderr, checkBinariesCleanFile) {
-					t.Errorf("stderr = %q, want it not to name %s: that file holds no payload", stderr, checkBinariesCleanFile)
-				}
-				return
+			if code != 0 {
+				t.Errorf("exit status = %d, want 0: the staged content is clean (stdout: %q, stderr: %q)", code, stdout, stderr)
 			}
-			checkBinariesWantGuardFailure(t, code, stdout, stderr, checkBinariesBase64Reason, "a file grep cannot read must fail the guard")
+			if strings.Contains(stderr, checkBinariesCleanFile) {
+				t.Errorf("stderr = %q, want it not to name %s: that file holds no payload", stderr, checkBinariesCleanFile)
+			}
 		})
 	}
+}
+
+// TestCheckBinariesScriptGrepReadError runs tools/check-binaries.sh with a
+// scrubbed PATH whose grep is a stub that fails as a read error would (status
+// 2, a message on stderr) whenever the base64 passes call it, and otherwise
+// runs the real grep. This is scenario 35 in the file header.
+func TestCheckBinariesScriptGrepReadError(t *testing.T) {
+	// Attributes checked: process exit status, and whether stderr carries the
+	// guard's own base64-scan reason.
+	t.Parallel()
+	checkBinariesNeedTools(t)
+
+	realGrep, err := exec.LookPath("grep")
+	if err != nil {
+		t.Skipf("skipping: grep not found on PATH; tools/check-binaries.sh needs it: %v", err)
+	}
+
+	root := checkBinariesRepo(t)
+	checkBinariesWrite(t, root, checkBinariesFixture{path: checkBinariesCleanFile, body: []byte(checkBinariesCleanBody)})
+	checkBinariesGit(t, root, "add", "--", checkBinariesCleanFile)
+
+	bin, env := checkBinariesScrubbedEnv(t, []string{"bash", "sh", "git", "file", "xargs"})
+	// Only the base64 passes give grep -I, so the MIME and symlink passes still
+	// run the real grep and the failure can only come from a base64 pass.
+	stub := "#!/bin/sh\n" +
+		"for arg in \"$@\"; do\n" +
+		"  if [ \"$arg\" = -I ]; then\n" +
+		"    echo 'grep: stub: simulated read error' >&2\n" +
+		"    exit 2\n" +
+		"  fi\n" +
+		"done\n" +
+		"exec '" + realGrep + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "grep"), []byte(stub), 0o755); err != nil {
+		t.Fatalf("write grep stub: %v", err)
+	}
+
+	code, stdout, stderr := exitCode(t, filepath.Join("tools", "check-binaries.sh"), root, env)
+
+	checkBinariesWantGuardFailure(t, code, stdout, stderr, checkBinariesBase64Reason, "a grep that errors in the base64 scan must fail the guard")
 }
 
 // TestCheckBinariesScriptNoGrep runs tools/check-binaries.sh with a PATH that
