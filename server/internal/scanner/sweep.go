@@ -144,11 +144,12 @@ func sweepLitter(dir, tempGlob string, foreign func(sys any) (uint32, bool)) int
 		return 0
 	}
 
-	entries, err := readOwnedCacheDir(dir, foreign)
+	root, entries, err := readOwnedCacheDir(dir, foreign)
 	if err != nil {
 		return 0
 	}
-	return removeLitter(dir, entries, tempGlob)
+	defer root.Close()
+	return removeLitter(root, entries, tempGlob)
 }
 
 // foreignCacheDirError is what readOwnedCacheDir refuses a cache directory
@@ -163,14 +164,32 @@ func (e *foreignCacheDirError) Error() string {
 	return fmt.Sprintf("the cache directory is owned by uid %d, neither this server nor root", e.uid)
 }
 
-// readOwnedCacheDir lists dir, sorted by name as os.ReadDir sorts it, unless
-// foreign reports the directory's owner as a third uid, in which case it
-// returns a *foreignCacheDirError and lists nothing (#708). The owner is read
-// from the descriptor the listing then comes from, so the directory checked is
-// the directory listed whatever is renamed into place at dir in between. An
-// error opening dir is returned as is, so fs.ErrNotExist still matches.
-func readOwnedCacheDir(dir string, foreign func(sys any) (uint32, bool)) ([]os.DirEntry, error) {
-	f, err := os.Open(dir)
+// readOwnedCacheDir opens dir as an *os.Root and lists it, sorted by name as
+// os.ReadDir sorts it, unless foreign reports the directory's owner as a third
+// uid, in which case it returns a *foreignCacheDirError and lists nothing
+// (#708). The owner check, the listing and every unlink the caller makes
+// through the returned root act on one directory descriptor, so the directory
+// checked is the directory listed and the one unlinked from, whatever is
+// renamed into place at dir in between (#769). On success the caller closes
+// the root; on any error there is none. An error opening dir is returned as
+// is, so fs.ErrNotExist still matches.
+func readOwnedCacheDir(dir string, foreign func(sys any) (uint32, bool)) (*os.Root, []os.DirEntry, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	entries, err := listOwnedRoot(root, foreign)
+	if err != nil {
+		root.Close()
+		return nil, nil, err
+	}
+	return root, entries, nil
+}
+
+// listOwnedRoot is readOwnedCacheDir's check and listing over a root already
+// open, so that function has one place to close it on failure.
+func listOwnedRoot(root *os.Root, foreign func(sys any) (uint32, bool)) ([]os.DirEntry, error) {
+	f, err := root.Open(".")
 	if err != nil {
 		return nil, err
 	}
@@ -198,8 +217,10 @@ func readOwnedCacheDir(dir string, foreign func(sys any) (uint32, bool)) ([]os.D
 // The pattern is matched against the entry name rather than against a joined
 // path, which is what keeps a cache directory whose own name contains a glob
 // metacharacter — an operator is free to configure one — from silently matching
-// nothing. filepath.Match on a bare name cannot see the directory at all.
-func removeLitter(dir string, entries []os.DirEntry, tempGlob string) int {
+// nothing. filepath.Match on a bare name cannot see the directory at all. The
+// unlinks go through root, the directory readOwnedCacheDir checked, never
+// through a path that could since name another (#769).
+func removeLitter(root *os.Root, entries []os.DirEntry, tempGlob string) int {
 	var removed int
 	for _, entry := range entries {
 		// The same refusal the sweep's own loop makes, and for the same reason:
@@ -215,7 +236,7 @@ func removeLitter(dir string, entries []os.DirEntry, tempGlob string) int {
 		if ok, _ := filepath.Match(tempGlob, entry.Name()); !ok {
 			continue
 		}
-		if os.Remove(filepath.Join(dir, entry.Name())) == nil {
+		if root.Remove(entry.Name()) == nil {
 			removed++
 		}
 	}
@@ -318,7 +339,10 @@ func (s *Scanner) ownerCheck() func(sys any) (uint32, bool) {
 // deletes nothing — and the rules below are the ones sweepThumbnails' own
 // comment states.
 func (s *Scanner) sweepCache(ctx context.Context, shape cacheShape, referenced, produced map[string]struct{}) {
-	entries, err := readOwnedCacheDir(shape.dir, s.ownerCheck())
+	root, entries, err := readOwnedCacheDir(shape.dir, s.ownerCheck())
+	if err == nil {
+		defer root.Close()
+	}
 	var refused *foreignCacheDirError
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -390,7 +414,7 @@ func (s *Scanner) sweepCache(ctx context.Context, shape cacheShape, referenced, 
 			continue
 		}
 
-		if os.Remove(filepath.Join(shape.dir, entry.Name())) != nil {
+		if root.Remove(entry.Name()) != nil {
 			failed++
 			continue
 		}
@@ -400,7 +424,7 @@ func (s *Scanner) sweepCache(ctx context.Context, shape cacheShape, referenced, 
 	// Over the listing already in hand rather than a second one. Litter is named
 	// <id>.<extension>.<random>, so the CutSuffix above rejected it and every
 	// temporary file fell straight through the loop untouched.
-	litter := removeLitter(shape.dir, entries, shape.tempGlob)
+	litter := removeLitter(root, entries, shape.tempGlob)
 
 	if failed > 0 {
 		// Counted and said once. A cache directory that has gone read-only would

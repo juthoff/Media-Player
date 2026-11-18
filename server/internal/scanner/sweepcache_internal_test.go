@@ -42,6 +42,11 @@
 //     the injected uid whose Error() names that uid and not the path, no
 //     entries returned with it, and a non-nil error that is not a
 //     *foreignCacheDirError for a regular file standing at the path
+//  8. an unlink after the listing lands in the directory that was checked, not
+//     in whatever is renamed into place at its path (#769) — checks: that a
+//     half-written entry in the directory a symlink swapped in at the path
+//     points to survives removeLitter, and that the checked directory's copy,
+//     now under another name, is gone
 //
 // A directory owned by a third uid cannot be staged by a test process, so
 // scenarios 4 to 7 stand the owner predicate in — through Scanner.foreignOwner
@@ -419,10 +424,11 @@ func TestReadOwnedCacheDir(t *testing.T) {
 			writeCacheEntry(t, dir, name)
 		}
 
-		entries, err := readOwnedCacheDir(dir, alwaysOwned)
+		root, entries, err := readOwnedCacheDir(dir, alwaysOwned)
 		if err != nil {
 			t.Fatalf("readOwnedCacheDir = %v, want nil for a directory this server owns", err)
 		}
+		defer root.Close()
 		names := make([]string, 0, len(entries))
 		for _, entry := range entries {
 			names = append(names, entry.Name())
@@ -436,7 +442,7 @@ func TestReadOwnedCacheDir(t *testing.T) {
 		// Attributes checked: errors.Is(err, fs.ErrNotExist), and no entries.
 		t.Parallel()
 
-		entries, err := readOwnedCacheDir(filepath.Join(t.TempDir(), "absent"), alwaysOwned)
+		_, entries, err := readOwnedCacheDir(filepath.Join(t.TempDir(), "absent"), alwaysOwned)
 		if !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("readOwnedCacheDir = %v, want an error matching fs.ErrNotExist — sweepCache "+
 				"stays silent on exactly that error, the ordinary state of a cache never filled", err)
@@ -454,7 +460,7 @@ func TestReadOwnedCacheDir(t *testing.T) {
 		dir := t.TempDir()
 		writeCacheEntry(t, dir, orphanFrame)
 
-		entries, err := readOwnedCacheDir(dir, alwaysForeign)
+		_, entries, err := readOwnedCacheDir(dir, alwaysForeign)
 		var refused *foreignCacheDirError
 		if !errors.As(err, &refused) {
 			t.Fatalf("readOwnedCacheDir = %v, want a *foreignCacheDirError", err)
@@ -483,7 +489,7 @@ func TestReadOwnedCacheDir(t *testing.T) {
 			t.Fatalf("staging the file standing where the cache would be: %v", err)
 		}
 
-		_, err := readOwnedCacheDir(notADir, alwaysOwned)
+		_, _, err := readOwnedCacheDir(notADir, alwaysOwned)
 		if err == nil {
 			t.Fatal("readOwnedCacheDir = nil for a regular file, want the listing's error")
 		}
@@ -493,6 +499,51 @@ func TestReadOwnedCacheDir(t *testing.T) {
 				"sweepCache would log an owner fault where the fault is the path's type", err)
 		}
 	})
+}
+
+// TestUnlinkStaysInTheCheckedDirectory covers scenario 8 of the file header.
+// removeLitter stands for both unlink sites: sweepCache unlinks through the
+// same handle readOwnedCacheDir returns, and only removeLitter can be handed a
+// listing with a swap staged between the two.
+func TestUnlinkStaysInTheCheckedDirectory(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	cacheDir := filepath.Join(base, "cache")
+	elsewhere := filepath.Join(base, "elsewhere")
+	for _, dir := range []string{cacheDir, elsewhere} {
+		if err := os.Mkdir(dir, 0o750); err != nil {
+			t.Fatalf("staging %s: %v", dir, err)
+		}
+		writeCacheEntry(t, dir, orphanLitter)
+	}
+
+	root, entries, err := readOwnedCacheDir(cacheDir, alwaysOwned)
+	if err != nil {
+		t.Fatalf("readOwnedCacheDir = %v, want nil for a directory this server owns", err)
+	}
+	defer root.Close()
+
+	// The swap: whoever can write the parent renames the checked directory away
+	// and puts a link to another directory at its path.
+	moved := filepath.Join(base, "moved")
+	if err := os.Rename(cacheDir, moved); err != nil {
+		t.Fatalf("renaming the checked directory away: %v", err)
+	}
+	if err := os.Symlink(elsewhere, cacheDir); err != nil {
+		t.Fatalf("linking the other directory into its place: %v", err)
+	}
+
+	removeLitter(root, entries, thumbnailTempGlob)
+
+	if got := cacheEntries(t, elsewhere); !slices.Equal(got, []string{orphanLitter}) {
+		t.Errorf("the other directory holds %v afterwards, want [%s]: the unlink followed the "+
+			"path to a directory nobody checked", got, orphanLitter)
+	}
+	if got := cacheEntries(t, moved); len(got) != 0 {
+		t.Errorf("the checked directory holds %v afterwards, want nothing: its litter was listed "+
+			"and is what the unlink was for", got)
+	}
 }
 
 // logRecord is one JSON record a slog.JSONHandler wrote: the line as written,
