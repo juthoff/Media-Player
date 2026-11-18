@@ -160,6 +160,40 @@ func warnedBeyondDiagnostics(log string) bool {
 	return false
 }
 
+// stopsTheRootOverOneFile is why a scenario that blames the file must not keep
+// ErrProbeDescriptorUnusable.
+const stopsTheRootOverOneFile = "internal/scanner stops the scan of the whole root for that, over one file"
+
+// checkDescriptorVerdict asserts which way Probe ruled on a descriptor failure:
+// when filesFault is true err must unwrap to fs.ErrPermission, blaming the
+// file, and not to ErrProbeDescriptorUnusable; when false the other way round,
+// keeping the root stopped. why explains the sentinel err must carry and
+// whyNotOther the one it must not, so each scenario keeps its own rationale
+// (#784, #788) in the failure message.
+//
+// A missing fs.ErrPermission is fatal, because a caller that wanted the file
+// blamed may go on to inspect err.Error(), which a nil err would panic on.
+func checkDescriptorVerdict(t *testing.T, err error, filesFault bool, why, whyNotOther string) {
+	t.Helper()
+
+	if !filesFault {
+		if !errors.Is(err, media.ErrProbeDescriptorUnusable) {
+			t.Errorf("Probe() = %v, want it to unwrap to ErrProbeDescriptorUnusable: %s", err, why)
+		}
+		if errors.Is(err, fs.ErrPermission) {
+			t.Errorf("Probe() = %v, want it not to unwrap to fs.ErrPermission: %s", err, whyNotOther)
+		}
+		return
+	}
+
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("Probe() = %v, want it to unwrap to fs.ErrPermission: %s", err, why)
+	}
+	if errors.Is(err, media.ErrProbeDescriptorUnusable) {
+		t.Errorf("Probe() = %v, want it not to unwrap to ErrProbeDescriptorUnusable: %s", err, whyNotOther)
+	}
+}
+
 // TestProbeConfirmsAnUnusableDescriptor covers scenarios 1 and 2 in the file
 // header.
 func TestProbeConfirmsAnUnusableDescriptor(t *testing.T) {
@@ -174,16 +208,27 @@ func TestProbeConfirmsAnUnusableDescriptor(t *testing.T) {
 		// wantFilesFault is whether Probe must blame the file with
 		// fs.ErrPermission; otherwise it must keep ErrProbeDescriptorUnusable.
 		wantFilesFault bool
+		// why is the reason Probe's error must unwrap to the sentinel
+		// wantFilesFault selects; it ends that assertion's failure message.
+		why string
+		// whyNotOther is the reason it must not unwrap to the other sentinel.
+		whyNotOther string
 	}{
 		{
 			name:           "a descriptor failure the self-check does not reproduce is the file's own",
 			recovers:       true,
 			wantFilesFault: true,
+			why: "the self-check opened /dev/fd/3 with the same binary, so the failed open was " +
+				"this file's (#784)",
+			whyNotOther: stopsTheRootOverOneFile,
 		},
 		{
 			name:           "a descriptor failure the self-check reproduces stays an unusable descriptor",
 			recovers:       false,
 			wantFilesFault: false,
+			why:            "the self-check failed the same way, so /dev/fd is broken for every file",
+			whyNotOther: "blaming the file would hide a broken deployment behind one unreadable " +
+				"file per title",
 		},
 	}
 	for _, tc := range tests {
@@ -214,26 +259,13 @@ func TestProbeConfirmsAnUnusableDescriptor(t *testing.T) {
 					"self-check that decides whether /dev/fd or the file is at fault (#784)", got)
 			}
 
+			checkDescriptorVerdict(t, err, tc.wantFilesFault, tc.why, tc.whyNotOther)
+			// Everything below pins the shape of a file-blamed error; a kept
+			// ErrProbeDescriptorUnusable is fully judged by the verdict above.
 			if !tc.wantFilesFault {
-				if !errors.Is(err, media.ErrProbeDescriptorUnusable) {
-					t.Errorf("Probe() = %v, want it to unwrap to ErrProbeDescriptorUnusable: the "+
-						"self-check failed the same way, so /dev/fd is broken for every file", err)
-				}
-				if errors.Is(err, fs.ErrPermission) {
-					t.Errorf("Probe() = %v, want it not to unwrap to fs.ErrPermission: blaming the "+
-						"file would hide a broken deployment behind one unreadable file per title", err)
-				}
 				return
 			}
 
-			if !errors.Is(err, fs.ErrPermission) {
-				t.Fatalf("Probe() = %v, want it to unwrap to fs.ErrPermission: the self-check opened "+
-					"/dev/fd/3 with the same binary, so the failed open was this file's (#784)", err)
-			}
-			if errors.Is(err, media.ErrProbeDescriptorUnusable) {
-				t.Errorf("Probe() = %v, want it not to unwrap to ErrProbeDescriptorUnusable — "+
-					"internal/scanner stops the scan of the whole root for that, over one file", err)
-			}
 			if errors.Is(err, media.ErrNotReadableByChild) {
 				t.Errorf("Probe() = %v, want it not to unwrap to ErrNotReadableByChild: no child "+
 					"identity is configured, so there is no child to name", err)
@@ -294,14 +326,9 @@ func TestProbeKeepsAnUnusableDescriptorWhenTheConfirmationNeverStarts(t *testing
 		t.Errorf("the fake ffprobe ran %d times, want 1: it removed itself, so the confirmation "+
 			"must have failed to start rather than run", got)
 	}
-	if !errors.Is(err, media.ErrProbeDescriptorUnusable) {
-		t.Errorf("Probe() = %v, want it to unwrap to ErrProbeDescriptorUnusable: a confirmation "+
-			"that never started proved nothing about /dev/fd, so the root must stop (#784)", err)
-	}
-	if errors.Is(err, fs.ErrPermission) {
-		t.Errorf("Probe() = %v, want it not to unwrap to fs.ErrPermission: the file was blamed "+
-			"on a check that never ran", err)
-	}
+	checkDescriptorVerdict(t, err, false, // filesFault: the root must stop, not the file be blamed
+		"a confirmation that never started proved nothing about /dev/fd, so the root must stop (#784)",
+		"the file was blamed on a check that never ran")
 }
 
 // trampolineMemoryLimit is the MemoryLimit every Prober in
@@ -310,6 +337,16 @@ func TestProbeKeepsAnUnusableDescriptorWhenTheConfirmationNeverStarts(t *testing
 // that the real one never refuses a shell script for it on linux, and darwin
 // does not enforce it at all.
 const trampolineMemoryLimit = 64 << 20
+
+// keptThroughTheTrampoline is why a TestProbeConfirmsThroughTheMemoryLimitTrampoline
+// scenario whose confirmation fails must keep ErrProbeDescriptorUnusable.
+const keptThroughTheTrampoline = "a confirmation run through the trampoline did not open " +
+	"/dev/fd, so nothing cleared the machine the probe ran on (#788)"
+
+// blamedPastTheTrampoline is why such a scenario must not blame the file with
+// fs.ErrPermission.
+const blamedPastTheTrampoline = "the file was blamed on a confirmation that skipped, or never " +
+	"got through, the trampoline the probe itself ran through (#788)"
 
 // stageDescriptorSensitiveFake writes a fake ffprobe into dir that answers
 // according to whether fd 3 is open in its own process: with it, it prints
@@ -409,6 +446,11 @@ func TestProbeConfirmsThroughTheMemoryLimitTrampoline(t *testing.T) {
 		// wantFilesFault is whether Probe must blame the file with
 		// fs.ErrPermission; otherwise it must keep ErrProbeDescriptorUnusable.
 		wantFilesFault bool
+		// why is the reason Probe's error must unwrap to the sentinel
+		// wantFilesFault selects; it ends that assertion's failure message.
+		why string
+		// whyNotOther is the reason it must not unwrap to the other sentinel.
+		whyNotOther string
 	}{
 		{
 			name:                   "a descriptor failure only the trampoline causes stops the root",
@@ -417,6 +459,8 @@ func TestProbeConfirmsThroughTheMemoryLimitTrampoline(t *testing.T) {
 			wantRuns:               2,
 			wantFirstRunWithoutFd3: true,
 			wantFilesFault:         false,
+			why:                    keptThroughTheTrampoline,
+			whyNotOther:            blamedPastTheTrampoline,
 		},
 		{
 			name:           "the real trampoline still clears a machine whose descriptor works",
@@ -424,6 +468,9 @@ func TestProbeConfirmsThroughTheMemoryLimitTrampoline(t *testing.T) {
 			trampoline:     nil,
 			wantRuns:       2,
 			wantFilesFault: true,
+			why: "the confirmation opened /dev/fd/3 through the real trampoline, so the failed " +
+				"open was this file's (#784)",
+			whyNotOther: stopsTheRootOverOneFile,
 		},
 		{
 			name:           "a trampoline failure during the confirmation clears nothing",
@@ -431,6 +478,8 @@ func TestProbeConfirmsThroughTheMemoryLimitTrampoline(t *testing.T) {
 			trampoline:     stageOnceOnlyTrampoline,
 			wantRuns:       1,
 			wantFilesFault: false,
+			why:            keptThroughTheTrampoline,
+			whyNotOther:    blamedPastTheTrampoline,
 		},
 	}
 	for _, tc := range tests {
@@ -473,29 +522,7 @@ func TestProbeConfirmsThroughTheMemoryLimitTrampoline(t *testing.T) {
 					"own account never starts ffprobe (#788)", got, tc.wantRuns)
 			}
 
-			if !tc.wantFilesFault {
-				if !errors.Is(err, media.ErrProbeDescriptorUnusable) {
-					t.Errorf("Probe() = %v, want it to unwrap to ErrProbeDescriptorUnusable: a "+
-						"confirmation run through the trampoline did not open /dev/fd, so nothing "+
-						"cleared the machine the probe ran on (#788)", err)
-				}
-				if errors.Is(err, fs.ErrPermission) {
-					t.Errorf("Probe() = %v, want it not to unwrap to fs.ErrPermission: the file was "+
-						"blamed on a confirmation that skipped, or never got through, the trampoline "+
-						"the probe itself ran through (#788)", err)
-				}
-				return
-			}
-
-			if !errors.Is(err, fs.ErrPermission) {
-				t.Errorf("Probe() = %v, want it to unwrap to fs.ErrPermission: the confirmation "+
-					"opened /dev/fd/3 through the real trampoline, so the failed open was this "+
-					"file's (#784)", err)
-			}
-			if errors.Is(err, media.ErrProbeDescriptorUnusable) {
-				t.Errorf("Probe() = %v, want it not to unwrap to ErrProbeDescriptorUnusable — "+
-					"internal/scanner stops the scan of the whole root for that, over one file", err)
-			}
+			checkDescriptorVerdict(t, err, tc.wantFilesFault, tc.why, tc.whyNotOther)
 		})
 	}
 }
