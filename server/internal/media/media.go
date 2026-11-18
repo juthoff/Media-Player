@@ -402,7 +402,9 @@ func copyIdentity(id *Identity) *Identity {
 func (p *Prober) Binary() string { return p.binary }
 
 // notReadableByChild logs msg at WARN for the file at path and returns the
-// refusal Probe answers a file the child identity cannot read with (#785).
+// refusal Probe answers a file the child identity cannot read with: the
+// pre-fork mode check, the post-failure re-fstat (#785) and the #784
+// confirmation branch (#789) all go through it.
 //
 // The record carries path, then attrs, then the child's uid and gid. The error
 // wraps both ErrNotReadableByChild and fs.ErrPermission, in that order: the
@@ -552,9 +554,8 @@ func (p *Prober) Probe(ctx context.Context, rootPath, relPath string) (Info, err
 		// (#788).
 		if errors.Is(err, ErrProbeDescriptorUnusable) && checkProbeDescriptor(ctx, p.self, p.binary, p.memoryLimit, p.runAs) == nil {
 			if p.runAs != nil {
-				p.logger.WarnContext(ctx, "the identity ffprobe runs as could not open the file although the descriptor self-check passes; it is kept and reported",
-					"path", path, "childUID", p.runAs.UID, "childGID", p.runAs.GID)
-				return Info{}, fmt.Errorf("%w: %w", ErrNotReadableByChild, fs.ErrPermission)
+				return Info{}, p.notReadableByChild(ctx, "the identity ffprobe runs as could not open the file although the descriptor self-check passes; it is kept and reported",
+					path)
 			}
 			p.logger.WarnContext(ctx, "ffprobe could not open the file although the descriptor self-check passes; it is kept and reported",
 				"path", path)
