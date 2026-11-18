@@ -83,9 +83,9 @@ var (
 	// space this package granted it. ffprobe explains that refusal with a
 	// complete -show_error object ("Cannot allocate memory"), which would
 	// otherwise reach the caller as an explained *ProbeError, a fact about
-	// the file. It is a fact about the ceiling instead (#741): a Matroska
-	// carrying fifty mebibytes of attached fonts needs more than 384 MiB to
-	// open, so a ceiling below that refuses an honest file this way.
+	// the file. It is a fact about the ceiling instead (#741): an honest file
+	// can need more than a ceiling grants, and ProbeMemoryLimit's doc records
+	// which files and how much, so a ceiling below that refuses one this way.
 	//
 	// Whether ffprobe gets to explain the refusal depends on the build: on
 	// arm64 (the add-on's ffmpeg 5.1, and 6.1) it does; on x86_64 6.1 it runs

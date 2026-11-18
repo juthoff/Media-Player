@@ -128,9 +128,9 @@ const (
 	// ReasonProbeMemoryCeiling is a file ffprobe ran out of memory reading
 	// under the RLIMIT_AS ceiling this server puts on every probe
 	// (media.ErrProbeMemoryCeiling). Kept rather than dropped: the refusal is
-	// about the ceiling, not the file — a Matroska carrying fifty mebibytes of
-	// attached fonts needs more than 384 MiB to open — so a title the
-	// household can already watch must not be deleted over it (#741). The
+	// about the ceiling, not the file — media.ProbeMemoryLimit's doc records
+	// the honest files that need more than a lower ceiling would grant — so a
+	// title the household can already watch must not be deleted over it (#741). The
 	// text says what the household can act on, not why ffprobe gave up: the
 	// same refusal also covers a file carrying more streams than the probe
 	// admits, which is about memory too. A build whose ffprobe runs out before
