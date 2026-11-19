@@ -291,6 +291,12 @@ func sortedTrees(trees []string) []string {
 	return out
 }
 
+// infallible adapts a parser that cannot fail to the error-returning shape
+// TestGeneratedTreesAgree's table expects, always reporting a nil error.
+func infallible(parse func(string) []string) func(string) ([]string, error) {
+	return func(body string) ([]string, error) { return parse(body), nil }
+}
+
 // TestGeneratedTreesFromGitattributes pins how the registry is read out of a
 // .gitattributes body.
 func TestGeneratedTreesFromGitattributes(t *testing.T) {
@@ -832,39 +838,31 @@ func TestGeneratedTreesAgree(t *testing.T) {
 		rel string
 		// parse reads that file's list of generated trees.
 		parse func(body string) ([]string, error)
-		// source is the trees the file may name that the registry does not,
+		// sourceTrees is the trees the file may name that the registry does not,
 		// because the file also covers what the trees are generated from; such a
 		// tree is neither missing nor extra.
-		source []string
+		sourceTrees []string
 	}{
 		{
 			rel:   ".claude/hooks/allow-tracked-source-edits.sh",
 			parse: generatedTreesFromHook,
 		},
 		{
-			rel: ".claude/hooks/format-on-edit.sh",
-			parse: func(body string) ([]string, error) {
-				return generatedTreesFromFormatHook(body), nil
-			},
+			rel:   ".claude/hooks/format-on-edit.sh",
+			parse: infallible(generatedTreesFromFormatHook),
 		},
 		{
-			rel: ".claude/rules/contract.md",
-			parse: func(body string) ([]string, error) {
-				return generatedTreesFromRulePaths(body), nil
-			},
-			source: []string{"contracts"},
+			rel:         ".claude/rules/contract.md",
+			parse:       infallible(generatedTreesFromRulePaths),
+			sourceTrees: []string{"contracts"},
 		},
 		{
-			rel: ".gitignore",
-			parse: func(body string) ([]string, error) {
-				return generatedTreesFromGitignore(body), nil
-			},
+			rel:   ".gitignore",
+			parse: infallible(generatedTreesFromGitignore),
 		},
 		{
-			rel: "docs/architecture.md",
-			parse: func(body string) ([]string, error) {
-				return generatedTreesFromArchitecture(body), nil
-			},
+			rel:   "docs/architecture.md",
+			parse: infallible(generatedTreesFromArchitecture),
 		},
 	}
 
@@ -880,7 +878,7 @@ func TestGeneratedTreesAgree(t *testing.T) {
 				t.Fatalf("%s: %v", tt.rel, err)
 			}
 			got = slices.DeleteFunc(got, func(tree string) bool {
-				return slices.Contains(tt.source, tree)
+				return slices.Contains(tt.sourceTrees, tree)
 			})
 
 			missing, extra := missingAndExtra(registry, got)
