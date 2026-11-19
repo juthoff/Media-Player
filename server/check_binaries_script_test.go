@@ -113,15 +113,27 @@
 //     name (every Mach-O, ELF, PE, archive and compressed form, under both the
 //     older and the newer file(1) spelling where they differ, plus lzma,
 //     compress, lz4, lzip, Java class files, Firefox mozlz4 frames
-//     (x-lz4+json), jars (java-archive) and pack200 streams): exit status
-//     exactly 1, stderr names the file. This pins the matrix on every host,
-//     whatever its file(1) version, including types no test here builds (#844,
-//     #848).
+//     (x-lz4+json), jars (java-archive) and pack200 streams, and the zip
+//     containers file(1) names on their own: EPUB (epub+zip), OpenDocument
+//     text and spreadsheet, a Word document and an Excel workbook (OOXML), an
+//     Android package, StarOffice Writer and Calc, a Visio drawing, and a
+//     container subtype carrying a digit
+//     (vnd.oasis.opendocument.text-master-template2)):
+//     exit status exactly 1, stderr names the file. This pins the matrix on
+//     every host, whatever its file(1) version, including types no test here
+//     builds (#844, #848, #852).
 //  30. the same stub reporting a near miss (application/x-tarball-notes,
 //     application/vnd.rarity, application/x-lzmatic,
 //     application/x-java-applet-notes, application/x-lz4+jsonx,
-//     application/java-archived, text/plain): exit status 0, stderr does not
-//     name the file. The match stays anchored to whole MIME names.
+//     application/java-archived, application/epub+zipx,
+//     application/vnd.oasis.opendocument with no subtype,
+//     application/vnd.android.package-archives, application/vnd.sun.xmlx,
+//     application/vnd.sun.xml and
+//     application/vnd.openxmlformats-officedocument with no subtype,
+//     application/x-vnd.sun.xml.writer,
+//     application/vnd.ms-visio.drawing.main+xmlx, text/plain): exit status 0,
+//     stderr does not name the file. The match stays anchored to whole MIME
+//     names, with the container family right after application/.
 //  31. a staged gzip stream deleted from the working tree before the run: exit
 //     status 1, stderr names the file. The MIME pass reads the index, so
 //     removing the working-tree copy does not hide the staged binary (#845).
@@ -167,6 +179,17 @@
 //     (magic CA FE D0 0D, application/x-java-pack200), one per scenario: exit
 //     status 1, stderr names the file. Each holds NUL bytes, so the base64
 //     passes skip it and only its own MIME name catches it (#848).
+//  41. zips built with archive/zip, each followed by a stored member holding a
+//     minimal ELF64 executable header, one per scenario: an EPUB-shaped zip
+//     (first entry mimetype, stored, body application/epub+zip), an
+//     OpenDocument-text-shaped zip (body
+//     application/vnd.oasis.opendocument.text), a StarOffice-Writer-shaped zip
+//     (body application/vnd.sun.xml.writer) and a Word-document-shaped zip
+//     ([Content_Types].xml, _rels/.rels, word/document.xml). file-5.41 reports
+//     them under those container names, not application/zip, so a binary
+//     could hide inside one: exit status 1, stderr names the file (#852). An
+//     APK-shaped zip (AndroidManifest.xml, classes.dex) is not among them:
+//     file-5.41 reports it as application/zip, which is already caught.
 //
 // Every scenario in TestCheckBinariesScript also asserts that stderr does not
 // name the clean file staged beside the fixtures.
@@ -191,6 +214,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
+	"hash/crc32"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -352,6 +376,68 @@ func checkBinariesJar(t *testing.T) []byte {
 		t.Fatalf("zip close: %v", err)
 	}
 	return buf.Bytes()
+}
+
+// checkBinariesStoredZip returns a zip whose entries, each a name and body
+// pair, are stored uncompressed in the order given, with their CRC and sizes in
+// the local header rather than in a trailing data descriptor. That is how
+// office suites and EPUB tools lay out a zip container, and file-5.41 needs it:
+// its OOXML rule skips from one local header to the next by the sizes recorded
+// there, which archive/zip's streaming writer leaves zero.
+func checkBinariesStoredZip(t *testing.T, entries ...[2]string) []byte {
+	t.Helper()
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, e := range entries {
+		name, body := e[0], []byte(e[1])
+		w, err := zw.CreateRaw(&zip.FileHeader{
+			Name:               name,
+			Method:             zip.Store,
+			CRC32:              crc32.ChecksumIEEE(body),
+			CompressedSize64:   uint64(len(body)),
+			UncompressedSize64: uint64(len(body)),
+		})
+		if err != nil {
+			t.Fatalf("zip %s header: %v", name, err)
+		}
+		if _, err := w.Write(body); err != nil {
+			t.Fatalf("zip %s write: %v", name, err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// checkBinariesMimetypeZip returns a zip laid out as an EPUB or an
+// OpenDocument file is: a first entry named mimetype, stored, whose body is
+// mimetype, then a stored member holding a minimal ELF64 executable header.
+// file(1) reports such a zip by the name in that first entry (on file-5.41,
+// application/epub+zip or application/vnd.oasis.opendocument.text) rather than
+// as application/zip, which is how a binary could ride inside one (#852).
+func checkBinariesMimetypeZip(t *testing.T, mimetype string) []byte {
+	t.Helper()
+
+	return checkBinariesStoredZip(t, [2]string{"mimetype", mimetype}, [2]string{"tool", string(checkBinariesELF(2))})
+}
+
+// checkBinariesOOXMLZip returns a zip laid out as a Word document is:
+// [Content_Types].xml first, then _rels/.rels and word/document.xml, then a
+// stored member holding a minimal ELF64 executable header. file-5.41 reports it
+// as application/vnd.openxmlformats-officedocument.wordprocessingml.document,
+// not application/zip; without the _rels/.rels entry it falls back to
+// application/zip (#852).
+func checkBinariesOOXMLZip(t *testing.T) []byte {
+	t.Helper()
+
+	return checkBinariesStoredZip(t,
+		[2]string{"[Content_Types].xml", "<?xml version=\"1.0\"?><Types/>"},
+		[2]string{"_rels/.rels", "<Relationships/>"},
+		[2]string{"word/document.xml", "<w:document/>"},
+		[2]string{"tool", string(checkBinariesELF(2))},
+	)
 }
 
 // checkBinariesMagic returns magic followed by 256 deterministic padding
@@ -760,6 +846,30 @@ func TestCheckBinariesScript(t *testing.T) {
 			files:     []checkBinariesFixture{{path: "assets/tool.pack", body: checkBinariesMagic(0xca, 0xfe, 0xd0, 0x0d), tracked: true}},
 			wantExit:  1,
 			wantNamed: []string{"assets/tool.pack"},
+		},
+		{
+			name:      "an EPUB-shaped zip holding an ELF executable fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/book.epub", body: checkBinariesMimetypeZip(t, "application/epub+zip"), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/book.epub"},
+		},
+		{
+			name:      "an OpenDocument-text-shaped zip holding an ELF executable fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/report.odt", body: checkBinariesMimetypeZip(t, "application/vnd.oasis.opendocument.text"), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/report.odt"},
+		},
+		{
+			name:      "a Word-document-shaped zip holding an ELF executable fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/report.docx", body: checkBinariesOOXMLZip(t), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/report.docx"},
+		},
+		{
+			name:      "a StarOffice-Writer-shaped zip holding an ELF executable fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/report.sxw", body: checkBinariesMimetypeZip(t, "application/vnd.sun.xml.writer"), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/report.sxw"},
 		},
 		{
 			name:               "a staged gzip stream deleted from the working tree fails naming it",
@@ -1258,12 +1368,30 @@ func TestCheckBinariesScriptMIMENames(t *testing.T) {
 		{name: "a Firefox mozlz4 frame fails", mime: "application/x-lz4+json", wantFail: true},
 		{name: "a jar archive fails", mime: "application/java-archive", wantFail: true},
 		{name: "a pack200 stream fails", mime: "application/x-java-pack200", wantFail: true},
+		{name: "an EPUB fails", mime: "application/epub+zip", wantFail: true},
+		{name: "an OpenDocument text file fails", mime: "application/vnd.oasis.opendocument.text", wantFail: true},
+		{name: "an OpenDocument spreadsheet fails", mime: "application/vnd.oasis.opendocument.spreadsheet", wantFail: true},
+		{name: "a Word document fails", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", wantFail: true},
+		{name: "an Android package fails", mime: "application/vnd.android.package-archive", wantFail: true},
+		{name: "a StarOffice Writer file fails", mime: "application/vnd.sun.xml.writer", wantFail: true},
+		{name: "a StarOffice Calc file fails", mime: "application/vnd.sun.xml.calc", wantFail: true},
+		{name: "a Visio drawing fails", mime: "application/vnd.ms-visio.drawing.main+xml", wantFail: true},
+		{name: "an Excel workbook (OOXML) fails", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", wantFail: true},
+		{name: "a container subtype with a digit in it fails", mime: "application/vnd.oasis.opendocument.text-master-template2", wantFail: true},
 		{name: "a name that only starts like x-tar passes", mime: "application/x-tarball-notes", wantFail: false},
 		{name: "a name that only starts like vnd.rar passes", mime: "application/vnd.rarity", wantFail: false},
 		{name: "a name that only starts like x-lzma passes", mime: "application/x-lzmatic", wantFail: false},
 		{name: "a name that only starts like x-java-applet passes", mime: "application/x-java-applet-notes", wantFail: false},
 		{name: "a name that only starts like x-lz4+json passes", mime: "application/x-lz4+jsonx", wantFail: false},
 		{name: "a name that only starts like java-archive passes", mime: "application/java-archived", wantFail: false},
+		{name: "a name that only starts like epub+zip passes", mime: "application/epub+zipx", wantFail: false},
+		{name: "the OpenDocument prefix without a subtype passes", mime: "application/vnd.oasis.opendocument", wantFail: false},
+		{name: "a name that only starts like vnd.android.package-archive passes", mime: "application/vnd.android.package-archives", wantFail: false},
+		{name: "a name that only starts like vnd.sun.xml passes", mime: "application/vnd.sun.xmlx", wantFail: false},
+		{name: "the StarOffice prefix without a subtype passes", mime: "application/vnd.sun.xml", wantFail: false},
+		{name: "the OOXML prefix without a subtype passes", mime: "application/vnd.openxmlformats-officedocument", wantFail: false},
+		{name: "a container family not right after application/ passes", mime: "application/x-vnd.sun.xml.writer", wantFail: false},
+		{name: "a name that only starts like the Visio drawing passes", mime: "application/vnd.ms-visio.drawing.main+xmlx", wantFail: false},
 		{name: "plain text passes", mime: "text/plain", wantFail: false},
 	}
 

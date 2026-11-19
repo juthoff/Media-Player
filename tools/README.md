@@ -86,6 +86,13 @@ and a RAR as `vnd.rar` where 5.41 (macOS) says `x-dosexec` and `x-rar`, so both 
 matched; the lzma, compress, lz4, lzip and Java class names are the same on both. Three wrappers in
 that family carry their own name and are listed too: `x-lz4+json` (a Firefox mozlz4 frame),
 `java-archive` (a zip written by `jar(1)`, which `file(1)` does not call `zip`) and `x-java-pack200`.
+Zip containers that `file(1)` names after their document format are flagged on purpose (#852):
+`epub+zip`, `vnd.oasis.opendocument.*`, StarOffice's `vnd.sun.xml.*`, the Office documents'
+`vnd.openxmlformats-officedocument.*` and Visio's `vnd.ms-visio.drawing.main+xml`, all measured on
+5.41, plus libmagic's APK name `vnd.android.package-archive` (5.41 calls the measured APK plain
+`zip`). A zip can hide a native binary behind a `mimetype` first entry or an Office document's
+layout. This also fails a real `.epub`, `.odt`, `.docx` or `.apk`. None
+is tracked today, and one that has to be would need an exclusion in the script.
 
 It hard-fails if `file(1)` is absent, and if `git`, `xargs` or `file(1)` exits non-zero partway
 through the listing. A guard that cannot run must say so rather than succeed. Only `grep` finding no

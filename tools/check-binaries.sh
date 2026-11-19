@@ -100,6 +100,21 @@ tracked_paths() {
 # not zip, and a pack200 stream (a compressed bundle of class files) is
 # x-java-pack200.
 #
+# Zip containers that file(1) names after the document format they hold are
+# flagged as well, on purpose (#852). A zip whose first stored entry is
+# `mimetype` reports as epub+zip, vnd.oasis.opendocument.<subtype> or (for
+# StarOffice) vnd.sun.xml.<subtype>; a zip laid out as an Office document
+# ([Content_Types].xml, _rels/.rels, then the part) reports as
+# vnd.openxmlformats-officedocument.<subtype> for Word, Excel and PowerPoint and
+# as vnd.ms-visio.drawing.main+xml for Visio. All were measured on 5.41, and any
+# later entry can be a native binary. vnd.android.package-archive is libmagic's
+# APK name, listed although 5.41 called the measured APK plain zip. <subtype>
+# is [a-z0-9.-]+ because every 5.41 name in these families is lowercase with no
+# "+"; a newer name that breaks that (a +xml suffix, mixed case) would pass, so
+# widen the class rather than add a sibling.
+# This also fails a legitimate .epub, .odt, .docx or .apk. None is tracked
+# today, and one that needs to be would need an exclusion added here.
+#
 # This reads `git ls-files`, so it sees the index and not history. A payload
 # smuggled inside a text file (a base64 blob in a shell script reports as
 # text/x-shellscript) is caught by the encoded-payload heuristic further down.
@@ -125,7 +140,7 @@ mime=$(tracked_paths | (cd "$snapshot" && xargs -0 -r file --mime-type --)) || m
 # `export` or `readonly` prefix would turn it into 0 and let a broken grep pass.
 offenders=$(
   printf '%s\n' "$mime" \
-    | grep -E ':[[:space:]]*application/(x-(mach-binary|executable|pie-executable|sharedlib|object|dosexec|archive|tar|xz|bzip2|7z-compressed|rar|lzma|compress|lz4|lz4\+json|lzip|java-applet|java-pack200)|java-archive|vnd\.microsoft\.portable-executable|vnd\.rar|gzip|zip|zstd|wasm)$'
+    | grep -E ':[[:space:]]*application/(x-(mach-binary|executable|pie-executable|sharedlib|object|dosexec|archive|tar|xz|bzip2|7z-compressed|rar|lzma|compress|lz4|lz4\+json|lzip|java-applet|java-pack200)|java-archive|vnd\.microsoft\.portable-executable|vnd\.rar|gzip|zip|zstd|wasm|epub\+zip|vnd\.(oasis\.opendocument|openxmlformats-officedocument|sun\.xml)\.[a-z0-9.-]+|vnd\.android\.package-archive|vnd\.ms-visio\.drawing\.main\+xml)$'
 ) || [ "$?" -le 1 ] || mime_failed
 
 status=0
