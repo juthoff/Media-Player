@@ -106,12 +106,17 @@ tracked_paths() {
 # StarOffice) vnd.sun.xml.<subtype>; a zip laid out as an Office document
 # ([Content_Types].xml, _rels/.rels, then the part) reports as
 # vnd.openxmlformats-officedocument.<subtype> for Word, Excel and PowerPoint and
-# as vnd.ms-visio.drawing.main+xml for Visio. All were measured on 5.41, and any
-# later entry can be a native binary. vnd.android.package-archive is libmagic's
-# APK name, listed although 5.41 called the measured APK plain zip. <subtype>
-# is [a-z0-9.-]+ because every 5.41 name in these families is lowercase with no
-# "+"; a newer name that breaks that (a +xml suffix, mixed case) would pass, so
-# widen the class rather than add a sibling.
+# as vnd.ms-visio.drawing.main+xml for Visio. Any later entry can be a native
+# binary. 5.41 and 5.47 report every one of these shapes alike (#856), the
+# macro-enabled ones included: libmagic names an Office zip by its part
+# directory (word/, xl/, ppt/, visio/), not by the macroEnabled content type in
+# [Content_Types].xml, so a .docm, .dotm, .xlsm, .xltm, .xlsb, .pptm, .potm,
+# .ppsm or .vsdm reports under the same name as its macro-free sibling. An APK
+# (AndroidManifest.xml, classes.dex) is the one that differs: 5.41 says plain
+# zip, 5.47 vnd.android.package-archive, and both are listed. <subtype> is
+# [a-z0-9.-]+ because every measured name in these families is lowercase with
+# no "+"; a newer name that breaks that (a +xml suffix, mixed case such as
+# macroEnabled) would pass, so widen the class rather than add a sibling.
 # This also fails a legitimate .epub, .odt, .docx or .apk. None is tracked
 # today, and one that needs to be would need an exclusion added here.
 #

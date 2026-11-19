@@ -187,9 +187,19 @@
 //     (body application/vnd.sun.xml.writer) and a Word-document-shaped zip
 //     ([Content_Types].xml, _rels/.rels, word/document.xml). file-5.41 reports
 //     them under those container names, not application/zip, so a binary
-//     could hide inside one: exit status 1, stderr names the file (#852). An
-//     APK-shaped zip (AndroidManifest.xml, classes.dex) is not among them:
-//     file-5.41 reports it as application/zip, which is already caught.
+//     could hide inside one: exit status 1, stderr names the file (#852).
+//  42. zips built with archive/zip, each followed by a stored member holding a
+//     minimal ELF64 executable header, one per scenario: a
+//     macro-enabled-Word-document-shaped zip (main part word/document.xml,
+//     content type application/vnd.ms-word.document.macroEnabled.main+xml), a
+//     macro-enabled-Excel-workbook-shaped zip (main part xl/workbook.xml,
+//     content type application/vnd.ms-excel.sheet.macroEnabled.main+xml) and an
+//     APK-shaped zip (AndroidManifest.xml, classes.dex). file-5.41 and
+//     file-5.47 report the first two under the existing wordprocessingml.document
+//     and spreadsheetml.sheet names, keyed on the part directory, and the APK as
+//     application/zip on 5.41 and application/vnd.android.package-archive on
+//     5.47, so these guard names already flagged: exit status 1, stderr names
+//     the file (#856).
 //
 // Every scenario in TestCheckBinariesScript also asserts that stderr does not
 // name the clean file staged beside the fixtures.
@@ -423,19 +433,42 @@ func checkBinariesMimetypeZip(t *testing.T, mimetype string) []byte {
 	return checkBinariesStoredZip(t, [2]string{"mimetype", mimetype}, [2]string{"tool", string(checkBinariesELF(2))})
 }
 
-// checkBinariesOOXMLZip returns a zip laid out as a Word document is:
-// [Content_Types].xml first, then _rels/.rels and word/document.xml, then a
+// checkBinariesOOXMLZip returns a zip laid out as an Office Open XML document
+// is: [Content_Types].xml first, a Types document whose one Override gives the
+// main part its contentType, then _rels/.rels, then the main part itself named
+// part (word/document.xml, xl/workbook.xml), then a stored member holding a
+// minimal ELF64 executable header. file(1) names such a zip by the directory
+// of its main part, not by contentType: on file-5.41 and file-5.47 a word/ zip
+// is application/vnd.openxmlformats-officedocument.wordprocessingml.document
+// and an xl/ zip ...spreadsheetml.sheet, macro-enabled or not, never
+// application/zip; without the _rels/.rels entry it falls back to
+// application/zip (#852, #856).
+func checkBinariesOOXMLZip(t *testing.T, contentType, part string) []byte {
+	t.Helper()
+
+	types := `<?xml version="1.0" encoding="UTF-8"?>` +
+		`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+		`<Override PartName="/` + part + `" ContentType="` + contentType + `"/>` +
+		`</Types>`
+	return checkBinariesStoredZip(t,
+		[2]string{"[Content_Types].xml", types},
+		[2]string{"_rels/.rels", "<Relationships/>"},
+		[2]string{part, "<root/>"},
+		[2]string{"tool", string(checkBinariesELF(2))},
+	)
+}
+
+// checkBinariesAPKZip returns a zip laid out as an Android package is:
+// AndroidManifest.xml, then classes.dex opening with the dex magic, then a
 // stored member holding a minimal ELF64 executable header. file-5.41 reports it
-// as application/vnd.openxmlformats-officedocument.wordprocessingml.document,
-// not application/zip; without the _rels/.rels entry it falls back to
-// application/zip (#852).
-func checkBinariesOOXMLZip(t *testing.T) []byte {
+// as application/zip and file-5.47 as application/vnd.android.package-archive;
+// both are names check-binaries.sh already flags (#856).
+func checkBinariesAPKZip(t *testing.T) []byte {
 	t.Helper()
 
 	return checkBinariesStoredZip(t,
-		[2]string{"[Content_Types].xml", "<?xml version=\"1.0\"?><Types/>"},
-		[2]string{"_rels/.rels", "<Relationships/>"},
-		[2]string{"word/document.xml", "<w:document/>"},
+		[2]string{"AndroidManifest.xml", "x"},
+		[2]string{"classes.dex", "dex\n035\x00"},
 		[2]string{"tool", string(checkBinariesELF(2))},
 	)
 }
@@ -861,9 +894,27 @@ func TestCheckBinariesScript(t *testing.T) {
 		},
 		{
 			name:      "a Word-document-shaped zip holding an ELF executable fails naming the file",
-			files:     []checkBinariesFixture{{path: "assets/report.docx", body: checkBinariesOOXMLZip(t), tracked: true}},
+			files:     []checkBinariesFixture{{path: "assets/report.docx", body: checkBinariesOOXMLZip(t, "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml", "word/document.xml"), tracked: true}},
 			wantExit:  1,
 			wantNamed: []string{"assets/report.docx"},
+		},
+		{
+			name:      "a macro-enabled-Word-document-shaped zip holding an ELF executable fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/report.docm", body: checkBinariesOOXMLZip(t, "application/vnd.ms-word.document.macroEnabled.main+xml", "word/document.xml"), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/report.docm"},
+		},
+		{
+			name:      "a macro-enabled-Excel-workbook-shaped zip holding an ELF executable fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/report.xlsm", body: checkBinariesOOXMLZip(t, "application/vnd.ms-excel.sheet.macroEnabled.main+xml", "xl/workbook.xml"), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/report.xlsm"},
+		},
+		{
+			name:      "an APK-shaped zip holding an ELF executable fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/app.apk", body: checkBinariesAPKZip(t), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/app.apk"},
 		},
 		{
 			name:      "a StarOffice-Writer-shaped zip holding an ELF executable fails naming the file",
