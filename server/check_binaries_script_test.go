@@ -111,12 +111,17 @@
 //  29. a stub file(1) on a scrubbed PATH that reports a tracked plain-text
 //     file as each binary MIME name in the intended matrix, one subtest per
 //     name (every Mach-O, ELF, PE, archive and compressed form, under both the
-//     older and the newer file(1) spelling where they differ): exit status
+//     older and the newer file(1) spelling where they differ, plus lzma,
+//     compress, lz4, lzip, Java class files, Firefox mozlz4 frames
+//     (x-lz4+json), jars (java-archive) and pack200 streams): exit status
 //     exactly 1, stderr names the file. This pins the matrix on every host,
-//     whatever its file(1) version, including types no test here builds (#844).
+//     whatever its file(1) version, including types no test here builds (#844,
+//     #848).
 //  30. the same stub reporting a near miss (application/x-tarball-notes,
-//     application/vnd.rarity, text/plain): exit status 0, stderr does not name
-//     the file. The match stays anchored to whole MIME names.
+//     application/vnd.rarity, application/x-lzmatic,
+//     application/x-java-applet-notes, application/x-lz4+jsonx,
+//     application/java-archived, text/plain): exit status 0, stderr does not
+//     name the file. The match stays anchored to whole MIME names.
 //  31. a staged gzip stream deleted from the working tree before the run: exit
 //     status 1, stderr names the file. The MIME pass reads the index, so
 //     removing the working-tree copy does not hide the staged binary (#845).
@@ -150,6 +155,18 @@
 //     the empty index pins that: checkout-index makes a gitlink's directory,
 //     which creates the snapshot on the way. The gitlink subtest pins that a
 //     tracked path with no file in the snapshot is not an offender.
+//  39. an lzma stream (application/x-lzma), a compress stream (.Z,
+//     application/x-compress), an lz4 frame (application/x-lz4), an lzip
+//     member (application/x-lzip) and a Java class file
+//     (application/x-java-applet), each a magic number plus whatever header
+//     bytes file-5.41 needs to classify it, followed by deterministic padding,
+//     one per scenario: exit status 1, stderr names the file (#848).
+//  40. a Firefox mozlz4 frame (magic and size, application/x-lz4+json), a jar
+//     built with archive/zip whose first entry is META-INF/ with the 0xCAFE
+//     extra field (application/java-archive, not zip) and a pack200 stream
+//     (magic CA FE D0 0D, application/x-java-pack200), one per scenario: exit
+//     status 1, stderr names the file. Each holds NUL bytes, so the base64
+//     passes skip it and only its own MIME name catches it (#848).
 //
 // Every scenario in TestCheckBinariesScript also asserts that stderr does not
 // name the clean file staged beside the fixtures.
@@ -168,6 +185,7 @@ package server_test
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
@@ -307,6 +325,31 @@ func checkBinariesTar(t *testing.T) []byte {
 	}
 	if err := tw.Close(); err != nil {
 		t.Fatalf("tar close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// checkBinariesJar returns a zip laid out as jar(1) writes one: a first entry
+// META-INF/ carrying the 0xCAFE extra field (its 2-byte id, then a zero data
+// length), then a class file. file(1) reports it as application/java-archive
+// rather than application/zip because of that first entry.
+func checkBinariesJar(t *testing.T) []byte {
+	t.Helper()
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	if _, err := zw.CreateHeader(&zip.FileHeader{Name: "META-INF/", Extra: []byte{0xfe, 0xca, 0x00, 0x00}}); err != nil {
+		t.Fatalf("zip META-INF/ header: %v", err)
+	}
+	w, err := zw.CreateHeader(&zip.FileHeader{Name: "Tool.class", Method: zip.Store})
+	if err != nil {
+		t.Fatalf("zip class header: %v", err)
+	}
+	if _, err := w.Write(checkBinariesMagic(0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x34)); err != nil {
+		t.Fatalf("zip class write: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
 	}
 	return buf.Bytes()
 }
@@ -653,6 +696,70 @@ func TestCheckBinariesScript(t *testing.T) {
 			files:     []checkBinariesFixture{{path: "assets/tool.exe", body: checkBinariesPE(), tracked: true}},
 			wantExit:  1,
 			wantNamed: []string{"assets/tool.exe"},
+		},
+		{
+			// Properties byte 0x5d, an 8 MiB dictionary (00 00 80 00 little-endian),
+			// an unknown size (eight 0xff), then 0x00: file(1) wants the short at
+			// offset 12 to read 0x00ff, which the padding would not give it.
+			name:      "an lzma stream fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/bundle.lzma", body: checkBinariesMagic(0x5d, 0x00, 0x00, 0x80, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/bundle.lzma"},
+		},
+		{
+			// The compress(1) magic 1f 9d, then flags 0x90: block mode, 16-bit maximum code size.
+			name:      "a compress stream fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/bundle.Z", body: checkBinariesMagic(0x1f, 0x9d, 0x90), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/bundle.Z"},
+		},
+		{
+			// The lz4 frame magic 0x184D2204, stored little-endian, then a valid
+			// frame descriptor: FLG 0x64 (version 01, independent blocks, content
+			// checksum), BD 0x40 (64 KiB blocks) and its header checksum 0xa7.
+			name:      "an lz4 frame fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/bundle.lz4", body: checkBinariesMagic(0x04, 0x22, 0x4d, 0x18, 0x64, 0x40, 0xa7), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/bundle.lz4"},
+		},
+		{
+			// "LZIP", member version 1, then the coded dictionary size 0x0c (2^12 bytes).
+			name:      "an lzip member fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/bundle.lz", body: checkBinariesMagic('L', 'Z', 'I', 'P', 0x01, 0x0c), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/bundle.lz"},
+		},
+		{
+			// The class-file magic 0xCAFEBABE, minor version 0 and major version
+			// 0x34 (Java 8). A major above 30 is what tells file(1) it is not a
+			// Mach-O universal binary, which shares the magic.
+			name:      "a Java class file fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/Tool.class", body: checkBinariesMagic(0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x34), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/Tool.class"},
+		},
+		{
+			// Firefox's "mozLz40\0" magic, then the uncompressed size as a 32-bit
+			// little-endian value (256, the padding's length), where an lz4 block
+			// would follow.
+			name:      "a Firefox mozlz4 frame fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/session.jsonlz4", body: checkBinariesMagic('m', 'o', 'z', 'L', 'z', '4', '0', 0x00, 0x00, 0x01, 0x00, 0x00), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/session.jsonlz4"},
+		},
+		{
+			name:      "a jar archive fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/tool.jar", body: checkBinariesJar(t), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/tool.jar"},
+		},
+		{
+			// The pack200 magic 0xCAFED00D, which file(1) tells apart from the
+			// class-file and Mach-O universal magic 0xCAFEBABE.
+			name:      "a pack200 stream fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/tool.pack", body: checkBinariesMagic(0xca, 0xfe, 0xd0, 0x0d), tracked: true}},
+			wantExit:  1,
+			wantNamed: []string{"assets/tool.pack"},
 		},
 		{
 			name:               "a staged gzip stream deleted from the working tree fails naming it",
@@ -1143,8 +1250,20 @@ func TestCheckBinariesScriptMIMENames(t *testing.T) {
 		{name: "a zip archive fails", mime: "application/zip", wantFail: true},
 		{name: "a zstd stream fails", mime: "application/zstd", wantFail: true},
 		{name: "a WebAssembly module fails", mime: "application/wasm", wantFail: true},
+		{name: "an lzma stream fails", mime: "application/x-lzma", wantFail: true},
+		{name: "a compress stream fails", mime: "application/x-compress", wantFail: true},
+		{name: "an lz4 frame fails", mime: "application/x-lz4", wantFail: true},
+		{name: "an lzip member fails", mime: "application/x-lzip", wantFail: true},
+		{name: "a Java class file fails", mime: "application/x-java-applet", wantFail: true},
+		{name: "a Firefox mozlz4 frame fails", mime: "application/x-lz4+json", wantFail: true},
+		{name: "a jar archive fails", mime: "application/java-archive", wantFail: true},
+		{name: "a pack200 stream fails", mime: "application/x-java-pack200", wantFail: true},
 		{name: "a name that only starts like x-tar passes", mime: "application/x-tarball-notes", wantFail: false},
 		{name: "a name that only starts like vnd.rar passes", mime: "application/vnd.rarity", wantFail: false},
+		{name: "a name that only starts like x-lzma passes", mime: "application/x-lzmatic", wantFail: false},
+		{name: "a name that only starts like x-java-applet passes", mime: "application/x-java-applet-notes", wantFail: false},
+		{name: "a name that only starts like x-lz4+json passes", mime: "application/x-lz4+jsonx", wantFail: false},
+		{name: "a name that only starts like java-archive passes", mime: "application/java-archived", wantFail: false},
 		{name: "plain text passes", mime: "text/plain", wantFail: false},
 	}
 
