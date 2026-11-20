@@ -182,18 +182,21 @@ report "compiled binaries must not be committed:" "$offenders"
 # `grep -I` skips any file holding a NUL byte. Not covered: a file that is
 # neither text to grep nor on the MIME list above (one NUL byte, UTF-16,
 # application/octet-stream), hex and other encodings, base64 wrapped narrower
-# than wrapped_min_width, and history. A file that legitimately needs a blob would
+# than wrapped_min_width, a payload split into sub-threshold runs across many
+# path names, and history. A file that legitimately needs a blob would
 # need an exclusion added here; none does today.
 unwrapped_min_run=120
 wrapped_min_lines=4
 wrapped_min_width=60
 
 # unwrapped_re matches a line holding an unwrapped run; wrapped_re matches one
-# line of a wrapped payload. Both the text-file and the symlink passes use them.
+# line of a wrapped payload. The text-file and the symlink passes use both; the
+# path-name pass uses unwrapped_re and wide_run_re, a wrapped-width run anywhere.
 # A wrapped line may be indented (a PEM block in YAML, a heredoc body) and end in
 # ={0,2} padding; only the alphabet counts towards the width.
 unwrapped_re="[A-Za-z0-9+/]{${unwrapped_min_run},}"
 wrapped_re="^[[:space:]]*[A-Za-z0-9+/]{${wrapped_min_width},}={0,2}[[:space:]]*$"
+wide_run_re="[A-Za-z0-9+/]{${wrapped_min_width},}"
 
 # A grep that cannot read a tracked file, or cannot run at all, must fail the
 # guard rather than pass as "nothing found". xargs folds every grep status from
@@ -222,7 +225,7 @@ tracked_files() {
 # call the bare `grep` is that shell's $0, not a second command; the flags start after it.
 grep_batch='grep "$@"; [ "$?" -le 1 ]'
 grep_failed() {
-  echo "check-binaries: the base64 scan failed (grep could not read a tracked file or could not run, or git could not read a symlink's link text) — cannot verify tracked files." >&2
+  echo "check-binaries: the base64 scan failed (grep could not read a tracked file or could not run, or git could not read a symlink's link text or list the tracked paths) — cannot verify tracked files." >&2
   exit 1
 }
 
@@ -278,8 +281,62 @@ symlink_offenders() {
 
 symlinks=$(symlink_offenders) || grep_failed
 
+# Path names are tracked content too, and no pass above reads them: a name holds
+# up to 255 bytes per component (#841). path_offenders applies both shapes to
+# every path in the index: a path holding an unwrapped run is an offender, and
+# when the paths hold wrapped_min_lines or more runs of wrapped_min_width or
+# more between them, every path holding one is. A wrapped run counts wherever it
+# sits in the path, not only when the path is nothing but base64, so an
+# extension, a hyphenated directory or a newline in the name cannot hide it, and
+# a name split by newlines into several runs counts each. The whole path is
+# matched, not each component, because "/" is in the base64 alphabet: a run that
+# crosses a directory is still one run, so this is the stricter of the two.
+# Measured against the tree, the longest run in any tracked path is under 50.
+#
+# Bash's own =~ does the matching, so a name holding a newline stays one unit
+# and no program beyond git runs. git feeds a pipeline rather than a process
+# substitution, whose status bash drops, so under pipefail a git that fails ends
+# the function non-zero and the caller's `|| grep_failed` stops the guard. The
+# wrapped list is printed inside the same braces because the loop's variables
+# live in the pipeline's subshell.
+path_offenders() {
+  git ls-files -z | {
+    wrapped_paths=
+    count=0
+    while IFS= read -r -d '' path; do
+      # INVARIANT: keep the if-forms, as in tracked_files.
+      if [[ $path =~ $unwrapped_re ]]; then
+        printf '%s\n' "$path"
+      else
+        # ERE matching is leftmost-longest, so no earlier copy of the match exists
+        # and the character after it is outside the alphabet: cutting through the
+        # match never splits or recounts a run. Each match is non-empty, so rest
+        # shrinks and the loop ends.
+        rest=$path
+        runs=0
+        while [[ $rest =~ $wide_run_re ]]; do
+          runs=$((runs + 1))
+          rest=${rest#*"${BASH_REMATCH[0]}"}
+        done
+        if [ "$runs" -ge 1 ]; then
+          wrapped_paths=$wrapped_paths$path$'\n'
+          count=$((count + runs))
+        fi
+      fi
+    done
+    # INVARIANT: an if-form here too: this is the pipeline's last command, so its
+    # status is the function's, and a false `[ ] &&` would read as a failed scan.
+    if [ "$count" -ge "$wrapped_min_lines" ]; then
+      printf '%s' "$wrapped_paths"
+    fi
+  }
+}
+
+paths=$(path_offenders) || grep_failed
+
 report "text files must not carry an encoded payload (a base64 run of ${unwrapped_min_run}+ characters on one line):" "$unwrapped"
 report "text files must not carry an encoded payload (${wrapped_min_lines}+ lines of pure base64, ${wrapped_min_width}+ characters wide):" "$wrapped"
 report "tracked symlinks must not carry an encoded payload in their link text (either shape above):" "$symlinks"
+report "tracked path names must not carry an encoded payload (a base64 run of ${unwrapped_min_run}+ characters in one path, or ${wrapped_min_lines}+ runs of ${wrapped_min_width}+ across all paths):" "$paths"
 
 exit "$status"

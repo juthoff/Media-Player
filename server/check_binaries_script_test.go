@@ -200,6 +200,42 @@
 //     application/zip on 5.41 and application/vnd.android.package-archive on
 //     5.47, so these guard names already flagged: exit status 1, stderr names
 //     the file (#856).
+//  43. a tracked clean-bodied file whose top-level name is a 120-character
+//     base64-alphabet run followed by .txt: exit status 1, stderr names the
+//     path. A tracked path name is tracked content too, so the unwrapped shape
+//     applies to it (#841). The . is outside the alphabet and ends the run.
+//  44. the same with a 119-character run: exit status 0, stderr does not name
+//     the path (a regression guard for the threshold).
+//  45. a tracked clean-bodied file at <60-character run>/<60-character run>.txt:
+//     exit status 1, stderr names the path. The / is in the base64 alphabet, so
+//     the run crosses the directory boundary and is 121 characters long; the
+//     match is over the whole path, not each component (#841).
+//  46. four tracked clean-bodied top-level files, each named a distinct
+//     76-character base64-alphabet run with no extension: exit status 1, stderr
+//     names all four. Each path holds one base64 run at least 60 wide, and
+//     four such runs across the tracked paths are the wrapped shape (#841).
+//  47. the same with three such files: exit status 0, stderr names none of
+//     them (a regression guard for the threshold).
+//  48. the scenario 43 file staged and then deleted from the working tree:
+//     exit status 1, stderr names the path, so the path-name pass reads the
+//     index rather than the working tree (#841).
+//  49. four tracked clean-bodied top-level files, each named a distinct
+//     76-character base64-alphabet run followed by .txt: exit status 1, stderr
+//     names all four. A wrapped run counts wherever it sits in the path, so an
+//     extension does not hide it (#841).
+//  50. the same with three such files: exit status 0, stderr names none of
+//     them (a regression guard for the threshold).
+//  51. four tracked clean-bodied files at my-dir/<76-character run>: exit
+//     status 1, stderr names all four. The - breaks the whole-path run, leaving
+//     an 80-character run under the unwrapped threshold, so only the wrapped
+//     count catches them (#841).
+//  52. two tracked clean-bodied files, each named <76-character run>, a
+//     newline, <76-character run>.txt: exit status 1, stderr names both. Each
+//     path holds two runs and the count is over runs, not paths, so two paths
+//     reach four (#841). Skipped where the host refuses a newline in a name.
+//  53. one scenario 52 file beside one file named a single 76-character run:
+//     exit status 0, stderr names neither. Three runs between them stay under
+//     the threshold (#841). Skipped where the host refuses a newline in a name.
 //
 // Every scenario in TestCheckBinariesScript also asserts that stderr does not
 // name the clean file staged beside the fixtures.
@@ -279,6 +315,17 @@ func checkBinariesBytes(n int) []byte {
 func checkBinariesRun(n int) string {
 	encoded := base64.StdEncoding.EncodeToString(checkBinariesBytes(n))
 	return encoded[:n]
+}
+
+// checkBinariesNameRun returns a run of exactly n base64-alphabet characters,
+// starting skip characters in, with + and / left out, so it can stand as one
+// path component of a fixture name. It is cut from checkBinariesRun's output,
+// so it is deterministic, and distinct skips give distinct runs.
+func checkBinariesNameRun(n, skip int) string {
+	// + and / are 2 of the 64 symbols, so twice the length leaves ample room.
+	encoded := checkBinariesRun(2 * (n + skip))
+	name := strings.NewReplacer("+", "", "/", "").Replace(encoded)
+	return name[skip : skip+n]
 }
 
 // checkBinariesWrapped returns lines of pure base64 wrapped at 76 characters,
@@ -562,7 +609,8 @@ func checkBinariesRepo(t *testing.T) string {
 
 // checkBinariesWrite writes one fixture under root, creating its parent
 // directories as needed. A fixture with linkTo set becomes a symbolic link
-// to linkTo rather than a file holding body.
+// to linkTo rather than a file holding body. A host that refuses a fixture
+// path holding a newline skips the scenario rather than failing it.
 func checkBinariesWrite(t *testing.T, root string, f checkBinariesFixture) {
 	t.Helper()
 
@@ -580,6 +628,9 @@ func checkBinariesWrite(t *testing.T, root string, f checkBinariesFixture) {
 		return
 	}
 	if err := os.WriteFile(path, f.body, 0o644); err != nil {
+		if strings.Contains(f.path, "\n") {
+			t.Skipf("skipping: the host refuses a file name holding a newline: %v", err)
+		}
 		t.Fatalf("write %s: %v", f.path, err)
 	}
 }
@@ -615,6 +666,54 @@ func TestCheckBinariesScript(t *testing.T) {
 	invalidUTF8 := append(payload(120), 0xFF, '\n')
 	// A UTF-8 locale for the run, as a developer's shell or a CI runner sets it.
 	utf8Env := append(os.Environ(), "LANG=C.UTF-8", "LC_ALL=C.UTF-8")
+	// nameBody is the clean text staged under every encoded path name, so only
+	// the name itself can trip the guard.
+	nameBody := []byte("Plain text.\n")
+	// The . in .txt is outside the base64 alphabet, so it ends the run in the name.
+	name120 := checkBinariesNameRun(120, 0) + ".txt"
+	name119 := checkBinariesNameRun(119, 0) + ".txt"
+	// Two 60-character components joined by /, itself in the alphabet: a
+	// 121-character run over the whole path, though no component reaches 120.
+	nameAcross := checkBinariesNameRun(60, 0) + "/" + checkBinariesNameRun(60, 60) + ".txt"
+	// Four distinct 76-character names, each a pure-base64 line when listed.
+	wrappedNames := []string{
+		checkBinariesNameRun(76, 0),
+		checkBinariesNameRun(76, 76),
+		checkBinariesNameRun(76, 152),
+		checkBinariesNameRun(76, 228),
+	}
+	// The wrapped names behind an extension: the . ends each run, which still
+	// counts towards the wrapped shape wherever it sits in the path.
+	wrappedTxtNames := []string{
+		wrappedNames[0] + ".txt",
+		wrappedNames[1] + ".txt",
+		wrappedNames[2] + ".txt",
+		wrappedNames[3] + ".txt",
+	}
+	// The wrapped names under a hyphenated directory. The - breaks the
+	// whole-path run, so the longest run is dir/ plus 76, 80 characters, and
+	// only the wrapped count can catch these.
+	hyphenDirNames := []string{
+		"my-dir/" + wrappedNames[0],
+		"my-dir/" + wrappedNames[1],
+		"my-dir/" + wrappedNames[2],
+		"my-dir/" + wrappedNames[3],
+	}
+	// Two names each holding two 76-character runs split by a newline, so
+	// four runs between them though only two paths. Each is one 157-byte
+	// component, under the 255-byte limit.
+	newlineNames := []string{
+		wrappedNames[0] + "\n" + wrappedNames[1] + ".txt",
+		wrappedNames[2] + "\n" + wrappedNames[3] + ".txt",
+	}
+	// nameFixtures stages nameBody at each path.
+	nameFixtures := func(paths ...string) []checkBinariesFixture {
+		var out []checkBinariesFixture
+		for _, p := range paths {
+			out = append(out, checkBinariesFixture{path: p, body: nameBody, tracked: true})
+		}
+		return out
+	}
 
 	tests := []struct {
 		// name is the subtest title, read as a plain-English scenario.
@@ -750,6 +849,73 @@ func TestCheckBinariesScript(t *testing.T) {
 			removeAfterStaging: []string{"assets/link"},
 			wantExit:           1,
 			wantNamed:          []string{"assets/link"},
+		},
+		{
+			name:      "a tracked file named with a 120-character base64 run fails naming the path",
+			files:     nameFixtures(name120),
+			wantExit:  1,
+			wantNamed: []string{name120},
+		},
+		{
+			name:         "a tracked file named with a 119-character base64 run passes",
+			files:        nameFixtures(name119),
+			wantExit:     0,
+			wantNotNamed: []string{name119},
+		},
+		{
+			name:      "a tracked path whose base64 run crosses a directory boundary fails naming the path",
+			files:     nameFixtures(nameAcross),
+			wantExit:  1,
+			wantNamed: []string{nameAcross},
+		},
+		{
+			name:      "four tracked files each named a 76-character base64 run fail naming all four",
+			files:     nameFixtures(wrappedNames...),
+			wantExit:  1,
+			wantNamed: wrappedNames,
+		},
+		{
+			name:         "three tracked files each named a 76-character base64 run pass",
+			files:        nameFixtures(wrappedNames[:3]...),
+			wantExit:     0,
+			wantNotNamed: wrappedNames[:3],
+		},
+		{
+			name:               "a staged file named with a 120-character base64 run removed from the working tree fails naming it",
+			files:              nameFixtures(name120),
+			removeAfterStaging: []string{name120},
+			wantExit:           1,
+			wantNamed:          []string{name120},
+		},
+		{
+			name:      "four tracked files each named a 76-character base64 run plus .txt fail naming all four",
+			files:     nameFixtures(wrappedTxtNames...),
+			wantExit:  1,
+			wantNamed: wrappedTxtNames,
+		},
+		{
+			name:         "three tracked files each named a 76-character base64 run plus .txt pass",
+			files:        nameFixtures(wrappedTxtNames[:3]...),
+			wantExit:     0,
+			wantNotNamed: wrappedTxtNames[:3],
+		},
+		{
+			name:      "four tracked files each a 76-character base64 run under a hyphenated directory fail naming all four",
+			files:     nameFixtures(hyphenDirNames...),
+			wantExit:  1,
+			wantNamed: hyphenDirNames,
+		},
+		{
+			name:      "two tracked files each named two newline-separated 76-character base64 runs fail naming both",
+			files:     nameFixtures(newlineNames...),
+			wantExit:  1,
+			wantNamed: newlineNames,
+		},
+		{
+			name:         "one file named two newline-separated 76-character runs beside one named a single run passes",
+			files:        nameFixtures(newlineNames[0], wrappedNames[2]),
+			wantExit:     0,
+			wantNotNamed: []string{newlineNames[0], wrappedNames[2]},
 		},
 		{
 			name:      "a gzip stream tracked at the top-level path - fails naming ./-",

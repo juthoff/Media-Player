@@ -106,7 +106,10 @@ text files (`grep -I`) for the two shapes such a payload takes: one long base64 
 numbers, the measurement behind them and what the check does not cover live in one place, the
 comment block above the thresholds in `check-binaries.sh`, so a re-measurement edits only that.
 A tracked symlink's own link text, which neither pass reads, goes through the same two shapes from
-its index blob (`git cat-file` on the mode-120000 entry), dangling or not.
+its index blob (`git cat-file` on the mode-120000 entry), dangling or not. So does every tracked
+path name (#841), matched over the whole path because `/` is itself in the base64 alphabet. A wide
+run counts towards the wrapped shape wherever it sits in a path, so an extension or a hyphenated
+directory cannot hide it.
 Every pass reports all its offenders before the script exits 1. A `grep` that cannot read a tracked
 file, or cannot run, fails the guard the same way a missing `file(1)` does.
 
