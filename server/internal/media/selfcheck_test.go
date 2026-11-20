@@ -40,9 +40,16 @@
 //     the callers have something to inspect
 //  3. a binary that never answers is reported as a timeout — checks: timedOut,
 //     and that err unwraps to context.DeadlineExceeded
-//  4. verifyProbeDescriptor accepts a binary that exits cleanly — checks: the
+//  4. the builder's program runs with the builder's argv — checks: the number
+//     of times the builder is called (once), the operand it is handed
+//     (probeDescriptorPath), the argv the program the builder named recorded
+//     (["--wrapped", probeDescriptorPath]), and err. The builder returns a fake
+//     of its own standing in for a memory-limit trampoline's program, so a
+//     runner that exec'd anything but the builder's program, or built the
+//     program and the argv from two separate calls, fails it (#837)
+//  5. verifyProbeDescriptor accepts a binary that exits cleanly — checks: the
 //     returned error is nil
-//  5. verifyProbeDescriptor accepts every failure that is not a failed open —
+//  6. verifyProbeDescriptor accepts every failure that is not a failed open —
 //     checks: the returned error is nil for an ordinary -show_error content
 //     refusal, for output that is not JSON at all, for JSON carrying no error
 //     object, and for each of AVERROR(ENOENT) and AVERROR(EACCES)'s code
@@ -50,38 +57,45 @@
 //     pairing itself, including the cross between the two, is errors_test.go's
 //     TestDescriptorOpenFailed's to prove, since this check only ever
 //     delegates to descriptorOpenFailed
-//  6. verifyProbeDescriptor rejects ffprobe's own failed-open shapes — checks:
+//  7. verifyProbeDescriptor rejects ffprobe's own failed-open shapes — checks:
 //     for both AVERROR(ENOENT) and AVERROR(EACCES), that the error unwraps to
 //     ErrProbeDescriptorUnusable, and that its message carries ffprobe's own
 //     -show_error text
-//  7. verifyProbeDescriptor rejects a binary that never answers — checks: the
+//  8. verifyProbeDescriptor rejects a binary that never answers — checks: the
 //     error unwraps to ErrProbeDescriptorUnusable and to context.DeadlineExceeded
-//  8. verifyProbeDescriptor runs probeArgs(probeDescriptorPath) unmodified —
+//  9. verifyProbeDescriptor runs probeArgs(probeDescriptorPath) unmodified —
 //     checks: the argv the child recorded, element by element, against
 //     probeArgs(probeDescriptorPath), and that the operand is its last element.
 //     What this check proves is that the operand resolves, so narrowing the argv
 //     the way verifyProbeArgv narrows probeArgs would silently test a different
 //     command line than the one every real probe runs
-//  9. verifyExtractDescriptor accepts a clean exit and every failure that is not
+//  10. verifyExtractDescriptor accepts a clean exit and every failure that is not
 //     a failed open — checks: the returned error is nil for a clean exit, for an
 //     ordinary refusal, for empty stderr, and for a stderr whose *later* line
 //     carries the failed-open wording — the check reads the first line only, and
 //     that bound is pinned rather than assumed
-//  10. verifyExtractDescriptor rejects ffmpeg's own failed-open line — checks:
+//  11. verifyExtractDescriptor rejects ffmpeg's own failed-open line — checks:
 //     the error unwraps to ErrExtractDescriptorUnusable, for the line a real
 //     ffmpeg prints with the operand glued to the front and for the bare
 //     sentence on its own
-//  11. verifyExtractDescriptor rejects a binary that never answers — checks: the
+//  12. verifyExtractDescriptor rejects a binary that never answers — checks: the
 //     error unwraps to ErrExtractDescriptorUnusable and to context.DeadlineExceeded
-//  12. verifyExtractDescriptor runs thumbnailArgs(0, 0, probeDescriptorPath)
+//  13. verifyExtractDescriptor runs thumbnailArgs(0, 0, probeDescriptorPath)
 //     unmodified — checks: the recorded argv against
 //     thumbnailArgs(0, 0, probeDescriptorPath), and that the operand is the
-//     argument following -i, for the reason scenario 8 gives
-//  13. this machine's real ffprobe and ffmpeg both pass their descriptor
+//     argument following -i, for the reason scenario 9 gives
+//  14. this machine's real ffprobe and ffmpeg both pass their descriptor
 //     self-check — checks: the error returned by each against the binary found
 //     on PATH. This is the scenario that would go red if the check ever became
 //     the boot failure #324 exists to prevent, and it is also the only place a
 //     real decoder is asked what it makes of four zero bytes behind /dev/fd/3
+//  15. checkProbeDescriptor execs through an armed trampoline — checks: err,
+//     and the argv the trampoline's program recorded, element by element,
+//     against memlimit.Args(limit, binary, probeArgs(probeDescriptorPath)). The
+//     program is a fake standing in for tr.self and binary does not exist, so
+//     a check that exec'd binary directly fails to start, and one that wrapped
+//     any argv but probeArgs around the staged operand fails the comparison
+//     (#788, #837)
 //
 // Out of scope:
 //   - runDescriptorSelfCheck's staging failures, and the two callers' handling
@@ -115,6 +129,7 @@ import (
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/fakeexec"
+	"github.com/juthoff/Media-Player/server/internal/memlimit"
 )
 
 // discardLogger is this file's own copy of media_test.go's helper of the same
@@ -209,6 +224,15 @@ func unresponsiveBinary(t *testing.T, name string) string {
 	return binary
 }
 
+// directBuild returns the builder runDescriptorSelfCheck takes for a
+// scenario about the runner itself rather than about any argv: it execs binary
+// directly, as an unarmed trampoline's wrap would, with a fixed argv that
+// ignores the operand it is handed. Shared with descriptorstaging_unix_test.go,
+// which carries no build constraint this file lacks.
+func directBuild(binary string) func(string) (string, []string) {
+	return func(string) (string, []string) { return binary, []string{"-v", "error"} }
+}
+
 // recordedSelfCheckArgv reads back the argv a fake wrote, and fails the test
 // rather than returning nothing when the fake never ran at all — every caller
 // here has already asserted the run happened.
@@ -237,7 +261,7 @@ func requireRealBinary(t *testing.T, name string) string {
 }
 
 // TestRunDescriptorSelfCheckHandsTheFileToTheChild covers the shared runner's
-// own wiring. See scenarios 1 to 3 in the file header.
+// own wiring. See scenarios 1 to 4 in the file header.
 func TestRunDescriptorSelfCheckHandsTheFileToTheChild(t *testing.T) {
 	t.Parallel()
 
@@ -256,7 +280,7 @@ func TestRunDescriptorSelfCheckHandsTheFileToTheChild(t *testing.T) {
 		binary, _ := stageSelfCheckBinary(t, "ffprobe",
 			"wc -c <&3\nprintf '%s' 'a diagnostic line' >&2\nexit 0\n")
 
-		stdout, stderr, timedOut, err := runDescriptorSelfCheck(t.Context(), binary, descriptorCheckContent, func(string) []string { return []string{"-v", "error"} }, nil)
+		stdout, stderr, timedOut, err := runDescriptorSelfCheck(t.Context(), descriptorCheckContent, directBuild(binary), nil)
 
 		if err != nil {
 			t.Fatalf("runDescriptorSelfCheck() err = %v, want nil: the fake exits 0", err)
@@ -283,7 +307,7 @@ func TestRunDescriptorSelfCheckHandsTheFileToTheChild(t *testing.T) {
 
 		binary, _ := exitingBinary(t, "ffprobe", contentRefusalJSON, "refused\n", 1)
 
-		stdout, stderr, timedOut, err := runDescriptorSelfCheck(t.Context(), binary, descriptorCheckContent, func(string) []string { return []string{"-v", "error"} }, nil)
+		stdout, stderr, timedOut, err := runDescriptorSelfCheck(t.Context(), descriptorCheckContent, directBuild(binary), nil)
 
 		if err == nil {
 			t.Fatal("runDescriptorSelfCheck() err = nil, want a failure: the fake exits 1")
@@ -320,7 +344,7 @@ func TestRunDescriptorSelfCheckHandsTheFileToTheChild(t *testing.T) {
 		defer cancel()
 		binary := unresponsiveBinary(t, "ffprobe")
 
-		_, _, timedOut, err := runDescriptorSelfCheck(ctx, binary, descriptorCheckContent, func(string) []string { return []string{"-v", "error"} }, nil)
+		_, _, timedOut, err := runDescriptorSelfCheck(ctx, descriptorCheckContent, directBuild(binary), nil)
 
 		if !timedOut {
 			t.Error("runDescriptorSelfCheck() timedOut = false, want true: the fake outlives its " +
@@ -333,10 +357,50 @@ func TestRunDescriptorSelfCheckHandsTheFileToTheChild(t *testing.T) {
 				"the child", err)
 		}
 	})
+
+	t.Run("the builder's program runs with the builder's argv", func(t *testing.T) {
+		// Attributes checked: how many times the builder is called, the operand
+		// it is handed, the argv the builder's own program recorded, and err.
+		// The program is a fake of the builder's choosing rather than one the
+		// caller passes alongside it, standing in for the memory-limit
+		// trampoline's program: a runner that exec'd any other binary leaves
+		// argvPath unwritten, and one that asked the builder twice — once for
+		// the program, once for the argv — fails the call count.
+		t.Parallel()
+
+		program, argvPath := exitingBinary(t, "trampoline", "", "", 0)
+
+		var calls int
+		var gotOperand string
+		build := func(operand string) (string, []string) {
+			calls++
+			gotOperand = operand
+			return program, []string{"--wrapped", operand}
+		}
+
+		_, _, _, err := runDescriptorSelfCheck(t.Context(), descriptorCheckContent, build, nil)
+
+		if err != nil {
+			t.Fatalf("runDescriptorSelfCheck() err = %v, want nil: the builder's program exits 0", err)
+		}
+		if calls != 1 {
+			t.Errorf("the builder was called %d times, want exactly 1 — a caller wrapping through "+
+				"the trampoline should pay for one tr.wrap per run (#837)", calls)
+		}
+		if gotOperand != probeDescriptorPath {
+			t.Errorf("the builder was handed operand %q, want %q — the one attachDescriptor "+
+				"derives for the single file staged", gotOperand, probeDescriptorPath)
+		}
+		got := recordedSelfCheckArgv(t, argvPath)
+		want := []string{"--wrapped", probeDescriptorPath}
+		if !slices.Equal(got, want) {
+			t.Errorf("the builder's program ran with argv %q, want the builder's own %q", got, want)
+		}
+	})
 }
 
 // TestVerifyProbeDescriptorAcceptsAnythingButAFailedOpen covers the accept half
-// of the probe-side check. See scenarios 4 and 5 in the file header.
+// of the probe-side check. See scenarios 5 and 6 in the file header.
 func TestVerifyProbeDescriptorAcceptsAnythingButAFailedOpen(t *testing.T) {
 	t.Parallel()
 
@@ -425,7 +489,7 @@ func TestVerifyProbeDescriptorAcceptsAnythingButAFailedOpen(t *testing.T) {
 }
 
 // TestVerifyProbeDescriptorRejectsAFailedOpen covers the reject half. See
-// scenarios 6 and 7 in the file header.
+// scenarios 7 and 8 in the file header.
 func TestVerifyProbeDescriptorRejectsAFailedOpen(t *testing.T) {
 	t.Parallel()
 
@@ -499,7 +563,7 @@ func TestVerifyProbeDescriptorRejectsAFailedOpen(t *testing.T) {
 	})
 }
 
-// TestVerifyProbeDescriptorRunsProbeArgsUnmodified covers scenario 8 in the
+// TestVerifyProbeDescriptorRunsProbeArgsUnmodified covers scenario 9 in the
 // file header.
 func TestVerifyProbeDescriptorRunsProbeArgsUnmodified(t *testing.T) {
 	// Attributes checked: the argv the child recorded, element by element,
@@ -531,8 +595,37 @@ func TestVerifyProbeDescriptorRunsProbeArgsUnmodified(t *testing.T) {
 	}
 }
 
+// TestCheckProbeDescriptorExecsThroughAnArmedTrampoline covers scenario 15 in
+// the file header.
+func TestCheckProbeDescriptorExecsThroughAnArmedTrampoline(t *testing.T) {
+	// Attributes checked: err, and the argv the stand-in for tr.self recorded,
+	// element by element, against memlimit.Args(limit, binary,
+	// probeArgs(probeDescriptorPath)). The stand-in exits 0 without exec'ing
+	// anything, so the check passing at all proves it was the program run.
+	t.Parallel()
+
+	self, argvPath := exitingBinary(t, "trampoline", "", "", 0)
+	// Never created: only the trampoline's argv names it.
+	binary := filepath.Join(t.TempDir(), "ffprobe")
+	const limit = 64 << 20
+	tr := trampoline{self: self, limit: limit}
+
+	if err := checkProbeDescriptor(t.Context(), tr, binary, nil); err != nil {
+		t.Fatalf("checkProbeDescriptor() = %v, want nil: the trampoline stand-in exits 0, so a "+
+			"failure means the check exec'd something other than tr.self (#788)", err)
+	}
+
+	got := recordedSelfCheckArgv(t, argvPath)
+	want := memlimit.Args(limit, binary, probeArgs(probeDescriptorPath))
+	if !slices.Equal(got, want) {
+		t.Errorf("the trampoline ran with argv\n\t%q\nwant memlimit.Args(limit, binary, "+
+			"probeArgs(probeDescriptorPath))\n\t%q — the confirmation must exec exactly as the "+
+			"probe it confirms did (#788)", got, want)
+	}
+}
+
 // TestVerifyExtractDescriptorAcceptsAnythingButAFailedOpen covers the accept
-// half of the extract-side check. See scenario 9 in the file header.
+// half of the extract-side check. See scenario 10 in the file header.
 func TestVerifyExtractDescriptorAcceptsAnythingButAFailedOpen(t *testing.T) {
 	t.Parallel()
 
@@ -610,7 +703,7 @@ func TestVerifyExtractDescriptorAcceptsAnythingButAFailedOpen(t *testing.T) {
 	}
 }
 
-// TestVerifyExtractDescriptorRejectsAFailedOpen covers scenarios 10 and 11 in
+// TestVerifyExtractDescriptorRejectsAFailedOpen covers scenarios 11 and 12 in
 // the file header.
 func TestVerifyExtractDescriptorRejectsAFailedOpen(t *testing.T) {
 	t.Parallel()
@@ -669,7 +762,7 @@ func TestVerifyExtractDescriptorRejectsAFailedOpen(t *testing.T) {
 	})
 }
 
-// TestVerifyExtractDescriptorRunsThumbnailArgsUnmodified covers scenario 12 in
+// TestVerifyExtractDescriptorRunsThumbnailArgsUnmodified covers scenario 13 in
 // the file header.
 func TestVerifyExtractDescriptorRunsThumbnailArgsUnmodified(t *testing.T) {
 	// Attributes checked: the recorded argv against
@@ -701,7 +794,7 @@ func TestVerifyExtractDescriptorRunsThumbnailArgsUnmodified(t *testing.T) {
 	}
 }
 
-// TestDescriptorSelfCheckAcceptsRealBinaries covers scenario 13 in the file
+// TestDescriptorSelfCheckAcceptsRealBinaries covers scenario 14 in the file
 // header: both checks against whatever ffprobe and ffmpeg this machine has.
 func TestDescriptorSelfCheckAcceptsRealBinaries(t *testing.T) {
 	t.Parallel()

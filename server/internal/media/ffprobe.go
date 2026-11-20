@@ -115,7 +115,7 @@ const ProbeMemoryLimit = 512 << 20
 // below still rest on now that it is a parameter instead of the
 // probeDescriptorPath constant baked in. Prober.run satisfies it by passing
 // back exactly what attachDescriptor returned for the file it attached, and
-// runDescriptorSelfCheck (probeArgs is itself a valid buildArgs there) the
+// runDescriptorSelfCheck (through checkProbeDescriptor's builder) the
 // same way — so the argv and cmd.ExtraFiles are built from one call rather
 // than agreeing by convention (issue #325); ProbeArgsForTest passes the
 // probeDescriptorPath constant instead, since it builds no ExtraFiles slice

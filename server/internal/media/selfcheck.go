@@ -36,7 +36,7 @@ import (
 )
 
 // errDescriptorCheckNotStaged wraps a runDescriptorSelfCheck failure that
-// happened before binary was ever exec'd — the throwaway file could not be
+// happened before anything was ever exec'd — the throwaway file could not be
 // created, written or rewound. verifyProbeDescriptor (through
 // checkProbeDescriptor) and verifyExtractDescriptor match it with errors.Is to tell "the deployment
 // answered and failed" apart from "the deployment was never asked": the
@@ -252,10 +252,12 @@ const convertCheckContent = "1\n00:00:00,000 --> 00:00:01,000\nself-check\n"
 // answers any argv with exit 0 construct a converter, as it constructs a
 // Thumbnailer.
 func verifyConvertArgv(ctx context.Context, binary string, runAs *Identity) error {
-	buildArgs := func(operand string) []string { return webvttArgs(sidecarDemuxers["subrip"], sidecarMapSpec, operand) }
+	build := func(operand string) (string, []string) {
+		return binary, webvttArgs(sidecarDemuxers["subrip"], sidecarMapSpec, operand)
+	}
 	// The run is the sidecar conversion itself, so a build that cannot convert
 	// is refused on the exit status alone — see the function comment.
-	_, stderr, timedOut, runErr := runDescriptorSelfCheck(ctx, binary, []byte(convertCheckContent), buildArgs, runAs)
+	_, stderr, timedOut, runErr := runDescriptorSelfCheck(ctx, []byte(convertCheckContent), build, runAs)
 	switch {
 	case runErr == nil:
 		return nil
@@ -416,9 +418,9 @@ func stageDescriptorCheckFile(content []byte, runAs *Identity) (*os.File, error)
 // Runs probeArgs unmodified against a throwaway file's content, through
 // runDescriptorSelfCheck: what this proves is whether the *operand* resolves
 // at all, not whether any flag is accepted, so narrowing the argv the way
-// verifyProbeArgv does would test the wrong thing. probeArgs itself is passed
-// as the argv builder, so runDescriptorSelfCheck derives the operand from its
-// own attachDescriptor call and builds the argv around that same value —
+// verifyProbeArgv does would test the wrong thing. probeArgs is called inside
+// the builder, so runDescriptorSelfCheck derives the operand from its own
+// attachDescriptor call and builds the argv around that same value —
 // the two can no longer disagree about which fd the throwaway file landed on
 // (issue #325).
 //
@@ -470,14 +472,8 @@ func verifyProbeDescriptor(ctx context.Context, binary string, logger *slog.Logg
 // the zero trampoline: New's check stays direct, and the trampoline is
 // verifyProbeMemoryCeiling's to prove.
 func checkProbeDescriptor(ctx context.Context, tr trampoline, binary string, runAs *Identity) error {
-	// wrap's program does not depend on the argv, so it is read once here
-	// with none; the builder re-wraps each operand's argv the same way.
-	program, _ := tr.wrap(binary, nil)
-	buildArgs := func(operand string) []string {
-		_, argv := tr.wrap(binary, probeArgs(operand))
-		return argv
-	}
-	stdout, _, timedOut, runErr := runDescriptorSelfCheck(ctx, program, descriptorCheckContent, buildArgs, runAs)
+	build := func(operand string) (string, []string) { return tr.wrap(binary, probeArgs(operand)) }
+	stdout, _, timedOut, runErr := runDescriptorSelfCheck(ctx, descriptorCheckContent, build, runAs)
 	if runErr == nil {
 		return nil
 	}
@@ -529,8 +525,8 @@ func checkProbeDescriptor(ctx context.Context, tr trampoline, binary string, run
 // verifyExtractDescriptor is verifyProbeDescriptor's counterpart for the
 // ffmpeg NewThumbnailer resolves, proving it can open a file handed to it at
 // /dev/fd/3 before any file from the library is ever extracted from it. It
-// runs thumbnailArgs at a zero offset and stream index, wrapped so
-// runDescriptorSelfCheck can pass it the operand its own attachDescriptor
+// runs thumbnailArgs at a zero offset and stream index, built inside a builder
+// so runDescriptorSelfCheck can pass it the operand its own attachDescriptor
 // call derived — neither the offset nor the stream index decides anything
 // here: no frame is ever produced, and what is being proved is the operand
 // rather than the picture.
@@ -559,8 +555,8 @@ func checkProbeDescriptor(ctx context.Context, tr trampoline, binary string, run
 // at all — returns nil and lets NewThumbnailer proceed; a staging failure is
 // logged first, on the same rule verifyProbeDescriptor documents.
 func verifyExtractDescriptor(ctx context.Context, binary string, logger *slog.Logger, runAs *Identity) error {
-	buildArgs := func(operand string) []string { return thumbnailArgs(0, 0, operand) }
-	_, stderr, timedOut, runErr := runDescriptorSelfCheck(ctx, binary, descriptorCheckContent, buildArgs, runAs)
+	build := func(operand string) (string, []string) { return binary, thumbnailArgs(0, 0, operand) }
+	_, stderr, timedOut, runErr := runDescriptorSelfCheck(ctx, descriptorCheckContent, build, runAs)
 	if runErr == nil {
 		return nil
 	}
@@ -601,19 +597,23 @@ func verifyExtractDescriptor(ctx context.Context, binary string, logger *slog.Lo
 	return nil
 }
 
-// runDescriptorSelfCheck execs binary against a throwaway file, with its argv
-// built by buildArgs around whatever operand the file actually landed on —
-// the same wiring Prober.run and Thumbnailer.run use for every real probe and
-// extraction, down to building the ExtraFiles slice through attachDescriptor
-// and deriving the argv from its answer rather than from a constant a caller
-// hopes still matches (issue #325) — and returns what the child printed, so
-// verifyProbeDescriptor, verifyExtractDescriptor and verifyConvertArgv can
-// each read the one shape of failure they are looking for out of it. probeArgs and the closure
-// verifyExtractDescriptor builds around thumbnailArgs are both valid
-// buildArgs values, since attachDescriptor's answer is always
-// probeDescriptorPath's own string for the single entry staged here — but
-// nothing here assumes that; a second entry staged ahead of this one would
-// still get the argv it actually needs.
+// runDescriptorSelfCheck execs a throwaway file's check, with the program and
+// its argv both built by build around whatever operand the file actually
+// landed on — the same wiring Prober.run and Thumbnailer.run use for every
+// real probe and extraction, down to building the ExtraFiles slice through
+// attachDescriptor and deriving the argv from its answer rather than from a
+// constant a caller hopes still matches (issue #325) — and returns what the
+// child printed, so checkProbeDescriptor, verifyExtractDescriptor and
+// verifyConvertArgv can each read the one shape of failure they are looking
+// for out of it.
+//
+// build returns the program as well as the argv so a caller going through
+// the memory-limit trampoline (checkProbeDescriptor) can hand back tr.wrap's
+// answer whole, wrapping once per run (#837); a direct caller returns its own
+// binary unchanged. build is called exactly once. attachDescriptor's answer is
+// always probeDescriptorPath's own string for the single entry staged here,
+// but nothing here assumes that; a second entry staged ahead of this one
+// would still get the argv it actually needs.
 //
 // The file's content is content: for the two descriptor checks
 // descriptorCheckContent, four zero bytes that are not media of any kind, and
@@ -634,11 +634,11 @@ func verifyExtractDescriptor(ctx context.Context, binary string, logger *slog.Lo
 // binary that never answered from one that exited non-zero, which matters
 // because only the first is a rejection on its own. err is non-nil both for a
 // failed run and for a check that could not be staged at all — a throwaway
-// file this process could not create, write or rewind, before binary was ever
-// exec'd — and a caller tells the two apart with errors.Is against
+// file this process could not create, write or rewind, before build's program
+// was ever exec'd — and a caller tells the two apart with errors.Is against
 // errDescriptorCheckNotStaged, since only the latter means the deployment
 // itself was never asked anything.
-func runDescriptorSelfCheck(ctx context.Context, binary string, content []byte, buildArgs func(operand string) []string, runAs *Identity) (stdout, stderr []byte, timedOut bool, err error) {
+func runDescriptorSelfCheck(ctx context.Context, content []byte, build func(operand string) (program string, argv []string), runAs *Identity) (stdout, stderr []byte, timedOut bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, selfCheckTimeout)
 	defer cancel()
 
@@ -649,17 +649,18 @@ func runDescriptorSelfCheck(ctx context.Context, binary string, content []byte, 
 	defer os.Remove(f.Name())
 	// Held open across cmd.Run below: ExtraFiles hands the child this
 	// descriptor at fork, so closing it any earlier leaves nothing at
-	// /dev/fd/3 for binary to open.
+	// /dev/fd/3 for the child to open.
 	defer f.Close()
 
 	// Attached, and the argv built around the operand this returns, before
-	// cmd exists — buildArgs needs that operand as its own argument, so the
+	// cmd exists — build needs that operand as its own argument, so the
 	// order here is not incidental the way it reads in Prober.run and
 	// Thumbnailer.run, where cmd.ExtraFiles is assigned after the fact.
 	var extraFiles []*os.File
 	operand := attachDescriptor(&extraFiles, f)
 
-	cmd := childCmd(ctx, binary, buildArgs(operand), runAs)
+	program, argv := build(operand)
+	cmd := childCmd(ctx, program, argv, runAs)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
