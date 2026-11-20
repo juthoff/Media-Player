@@ -228,6 +228,13 @@ grep_failed() {
   echo "check-binaries: the base64 scan failed (grep could not read a tracked file or could not run, or git could not read a symlink's link text or list the tracked paths) — cannot verify tracked files." >&2
   exit 1
 }
+# count_matches <regex> <text> prints how many lines of text match the ERE
+# regex. grep -c still prints 0 when it exits 1 on no match, so the count is
+# always a number; only a grep status of 2 or higher (a read error, or a grep
+# that cannot run) makes it fail.
+count_matches() {
+  printf '%s\n' "$2" | grep -c -E -e "$1" || [ "$?" -le 1 ]
+}
 
 unwrapped=$(
   tracked_files \
@@ -275,9 +282,8 @@ symlink_offenders() {
       object=${entry#* }
       object=${object%% *}
       text=$(git cat-file blob "$object") || exit 1
-      # grep -c still prints 0 when it exits 1, so runs and lines are always numbers.
-      runs=$(printf '%s\n' "$text" | grep -c -E -e "$unwrapped_re") || [ "$?" -le 1 ] || exit 1
-      lines=$(printf '%s\n' "$text" | grep -c -E -e "$wrapped_re") || [ "$?" -le 1 ] || exit 1
+      runs=$(count_matches "$unwrapped_re" "$text") || exit 1
+      lines=$(count_matches "$wrapped_re" "$text") || exit 1
       if [ "$runs" -ge 1 ] || [ "$lines" -ge "$wrapped_min_lines" ]; then
         printf '%s\n' "${entry#*"$tab"}"
       fi

@@ -248,6 +248,12 @@
 //     pass judges stage-0 entries only, as the checkout-index snapshot skips
 //     unmerged entries; git refuses a commit until they are resolved, which
 //     stages them at stage 0 again (#870).
+//  57. a tracked dangling symlink with short, non-base64 link text, under a
+//     scrubbed PATH whose grep fails as a read error would (status 2, a message
+//     on stderr) on the symlink pass's count of unwrapped runs, and in a second
+//     subtest on its count of wrapped lines: exit status 1, stderr carries the
+//     guard's own base64-scan reason. Each count's grep status above 1 must fail
+//     the guard on its own, not be read as zero matches (#842).
 //
 // Every scenario in TestCheckBinariesScript also asserts that stderr does not
 // name the clean file staged beside the fixtures.
@@ -1538,6 +1544,79 @@ func TestCheckBinariesScriptGrepReadError(t *testing.T) {
 	code, stdout, stderr := exitCode(t, filepath.Join("tools", "check-binaries.sh"), root, env)
 
 	checkBinariesWantGuardFailure(t, code, stdout, stderr, checkBinariesBase64Reason, "a grep that errors in the base64 scan must fail the guard")
+}
+
+// TestCheckBinariesScriptSymlinkGrepError runs tools/check-binaries.sh against
+// a repository tracking a dangling symlink, with a scrubbed PATH whose grep is
+// a stub that fails as a read error would (status 2, a message on stderr) on
+// one of the symlink pass's two counts, and otherwise runs the real grep. This
+// is scenario 57 in the file header.
+func TestCheckBinariesScriptSymlinkGrepError(t *testing.T) {
+	t.Parallel()
+	checkBinariesNeedTools(t)
+
+	realGrep, err := exec.LookPath("grep")
+	if err != nil {
+		t.Skipf("skipping: grep not found on PATH; tools/check-binaries.sh needs it: %v", err)
+	}
+
+	tests := []struct {
+		// name is the subtest title, read as a plain-English scenario.
+		name string
+		// failWrapped selects the count the stub fails, as the stub's own
+		// yes/no flag: "yes" fails the wrapped-lines count, whose pattern starts
+		// with ^, and "no" the unwrapped-runs count, whose pattern does not.
+		failWrapped string
+	}{
+		{name: "a grep that errors counting a symlink's unwrapped runs fails the guard", failWrapped: "no"},
+		{name: "a grep that errors counting a symlink's wrapped lines fails the guard", failWrapped: "yes"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: process exit status, and whether stderr carries
+			// the guard's own base64-scan reason.
+			t.Parallel()
+
+			root := checkBinariesRepo(t)
+			for _, f := range []checkBinariesFixture{
+				{path: checkBinariesCleanFile, body: []byte(checkBinariesCleanBody), tracked: true},
+				{path: "assets/link", linkTo: "missing-target", tracked: true},
+			} {
+				checkBinariesWrite(t, root, f)
+				checkBinariesGit(t, root, "add", "--", f.path)
+			}
+
+			bin, env := checkBinariesScrubbedEnv(t, []string{"bash", "sh", "git", "file", "xargs"})
+			// Only the symlink pass gives grep -c without -H (the wrapped base64
+			// pass gives both), and of its two calls only the wrapped-lines
+			// pattern starts with ^, so the failure comes from the one count the
+			// subtest names.
+			stub := "#!/bin/sh\n" +
+				"count=no\n" +
+				"named=no\n" +
+				"wrapped=no\n" +
+				"for arg in \"$@\"; do\n" +
+				"  case $arg in\n" +
+				"    -c) count=yes ;;\n" +
+				"    -H) named=yes ;;\n" +
+				"    ^*) wrapped=yes ;;\n" +
+				"  esac\n" +
+				"done\n" +
+				"if [ $count = yes ] && [ $named = no ] && [ $wrapped = " + tc.failWrapped + " ]; then\n" +
+				"  echo 'grep: stub: simulated read error' >&2\n" +
+				"  exit 2\n" +
+				"fi\n" +
+				"exec '" + realGrep + "' \"$@\"\n"
+			if err := os.WriteFile(filepath.Join(bin, "grep"), []byte(stub), 0o755); err != nil {
+				t.Fatalf("write grep stub: %v", err)
+			}
+
+			code, stdout, stderr := exitCode(t, filepath.Join("tools", "check-binaries.sh"), root, env)
+
+			checkBinariesWantGuardFailure(t, code, stdout, stderr, checkBinariesBase64Reason, "a grep that errors in the symlink pass must fail the guard")
+		})
+	}
 }
 
 // TestCheckBinariesScriptNoGrep runs tools/check-binaries.sh with a PATH that
