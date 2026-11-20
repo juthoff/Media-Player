@@ -403,11 +403,11 @@ func (p *Prober) run(ctx context.Context, file *os.File) (stdout, stderr *capped
 	operand = attachDescriptor(&extraFiles, file)
 
 	// The trampoline stands in for ffprobe only when a memory limit was
-	// configured; every other caller of New leaves memoryLimit zero and gets
+	// configured; every other caller of New leaves MemoryLimit zero and gets
 	// the direct form unchanged. trampoline.wrap is the one place that swap is
 	// decided, shared with checkProbeDescriptor so the check confirming a
 	// descriptor failure execs exactly as this probe did (#788, #805).
-	binary, args := p.trampoline().wrap(p.binary, probeArgs(operand))
+	binary, args := p.trampoline.wrap(p.binary, probeArgs(operand))
 	// childCmd empties the environment and applies the configured identity:
 	// see its comment for why each.
 	cmd := childCmd(ctx, binary, args, p.runAs)

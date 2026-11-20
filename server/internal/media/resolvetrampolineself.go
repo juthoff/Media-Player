@@ -27,9 +27,9 @@ const (
 // resolveTrampolineSelf resolves the path New, NewThumbnailer and
 // NewSubtitleConverter hand internal/memlimit's trampoline to re-exec — this
 // process's own executable — and returns it together with the ceiling to
-// apply through it. A zero
+// apply through it, as the one trampoline value the constructor stores. A zero
 // limitBytes is a caller that asked for no ceiling at all: nothing is
-// resolved and both returns are zero.
+// resolved and the zero trampoline comes back.
 //
 // It degrades rather than fails: an os.Executable() error here is a fact
 // about the container — a linux host with no /proc mounted, or a platform
@@ -37,7 +37,7 @@ const (
 // trampoline's own path could not be resolved" is no more a reason to refuse
 // a boot than a missing ffprobe or ffmpeg is — which cmd/mediaserver already
 // degrades over rather than exiting on. What comes back instead disables the
-// trampoline for this instance (a zero memoryLimit, exactly as a zero
+// trampoline for this instance (the zero trampoline, exactly as a zero
 // Options, ThumbnailOptions or SubtitleConverterOptions MemoryLimit does), and the
 // logger is told why, and which construction it happened under. A binary
 // replaced under a live process is not one of those errors: os.Executable
@@ -52,13 +52,13 @@ const (
 // kernel re-resolves on every open, immune to the rename-and-replace an
 // upgrade performs. Every other platform, and a linux host with no /proc
 // mounted, falls back to os.Executable().
-func resolveTrampolineSelf(limitBytes uint64, logger *slog.Logger, subsystem string) (self string, memoryLimit uint64) {
+func resolveTrampolineSelf(limitBytes uint64, logger *slog.Logger, subsystem string) trampoline {
 	if limitBytes == 0 {
-		return "", 0
+		return trampoline{}
 	}
 	if runtime.GOOS == "linux" {
 		if _, err := os.Lstat("/proc/self/exe"); err == nil {
-			return "/proc/self/exe", limitBytes
+			return trampoline{self: "/proc/self/exe", limit: limitBytes}
 		}
 	}
 	resolved, err := os.Executable()
@@ -70,9 +70,9 @@ func resolveTrampolineSelf(limitBytes uint64, logger *slog.Logger, subsystem str
 			"resolving this process's own executable for the memory-limit trampoline failed; "+
 				"will run without #212's aggregate memory bound",
 			"subsystem", subsystem, "error", err)
-		// INVARIANT: self and memoryLimit are zeroed together. Prober.run and
-		// Thumbnailer.run gate on memoryLimit alone, and would exec "" otherwise.
-		return "", 0
+		// INVARIANT: self and limit are zeroed together. trampoline.wrap gates
+		// on limit alone, and would exec "" otherwise.
+		return trampoline{}
 	}
-	return resolved, limitBytes
+	return trampoline{self: resolved, limit: limitBytes}
 }

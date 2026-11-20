@@ -285,8 +285,8 @@ func verifyConvertMemoryCeiling(ctx context.Context, self, binary string, memory
 }
 
 // verifyProbeMemoryCeiling proves that the resolved ffprobe can still start
-// under self, binary and memoryLimit — the exact self/binary/memoryLimit
-// triple Prober.run builds into a trampoline exec once memoryLimit is
+// under self, binary and memoryLimit — the exact trampoline.self, binary and
+// trampoline.limit Prober.run hands trampoline.wrap once the limit is
 // nonzero — before any file from the library is ever probed through it.
 //
 // It runs probeArgvSelfCheckArgs' own argv a second time, through
@@ -312,10 +312,10 @@ func verifyExtractMemoryCeiling(ctx context.Context, self, binary string, memory
 
 // runTrampolineSelfCheck is runSelfCheck's counterpart for a check that must
 // go through internal/memlimit's trampoline rather than exec binary
-// directly — self and memoryLimit are exactly the fields Prober.run and
-// Thumbnailer.run build their trampoline from and pass to trampoline.wrap for
-// their own real execs, so this runs args under the identical mechanism a real
-// probe or extraction would.
+// directly — self and memoryLimit are exactly the halves of the trampoline
+// field Prober.run and Thumbnailer.run pass to trampoline.wrap for their own
+// real execs, so this runs args under the identical mechanism a real probe or
+// extraction would.
 //
 // Any failure is reported as rejectedErr, deliberately without first asking
 // memlimit.Failed whether Dispatch's own machinery produced it or the real

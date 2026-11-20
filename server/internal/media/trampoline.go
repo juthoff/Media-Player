@@ -7,9 +7,14 @@ import "github.com/juthoff/Media-Player/server/internal/memlimit"
 // directly or through internal/memlimit's re-exec trampoline, and how a failed
 // exit is read once it was (#805). Every exec site and every check for
 // Dispatch's own failure exit goes through it (Prober.output's ENOMEM ceiling
-// check, which is not about Dispatch, still reads memoryLimit directly), so a self-check that must exec exactly as a real probe did
-// (checkProbeDescriptor confirming Probe, #788) cannot drift from that probe's
-// own exec by a hand-copied condition falling out of step.
+// check, which is not about Dispatch, reads its limit directly), so a
+// self-check that must exec exactly as a real probe did (checkProbeDescriptor
+// confirming Probe, #788) cannot drift from that probe's own exec by a
+// hand-copied condition falling out of step.
+//
+// Prober, Thumbnailer and SubtitleConverter each hold one in their trampoline
+// field, exactly as resolveTrampolineSelf returned it at construction, so self
+// and limit cannot be set apart from each other.
 //
 // The zero value means a direct exec and no trampoline failure codes: a Prober,
 // Thumbnailer or SubtitleConverter built with its MemoryLimit left at zero, or
@@ -41,26 +46,6 @@ func (t trampoline) wrap(binary string, args []string) (program string, argv []s
 		return binary, args
 	}
 	return t.self, memlimit.Args(t.limit, binary, args)
-}
-
-// trampoline returns the trampoline p's runs exec through, built from the
-// self and memoryLimit New resolved together — the zero value when the
-// trampoline is disabled. Prober.run, Prober.output and Probe's descriptor
-// confirmation all read it here, so they cannot disagree about it.
-func (p *Prober) trampoline() trampoline {
-	return trampoline{self: p.self, limit: p.memoryLimit}
-}
-
-// trampoline returns the trampoline t's extractions exec through, built from
-// the self and memoryLimit NewThumbnailer resolved together.
-func (t *Thumbnailer) trampoline() trampoline {
-	return trampoline{self: t.self, limit: t.memoryLimit}
-}
-
-// trampoline returns the trampoline c's conversions exec through, built from
-// the self and memoryLimit NewSubtitleConverter resolved together.
-func (c *SubtitleConverter) trampoline() trampoline {
-	return trampoline{self: c.self, limit: c.memoryLimit}
 }
 
 // failed reports whether exitCode is the trampoline's own failure — the

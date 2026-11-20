@@ -254,17 +254,13 @@ type Prober struct {
 	timeout time.Duration
 	// logger receives the diagnostics that do not become errors.
 	logger *slog.Logger
-	// self is this process's own executable, resolved once by New when
-	// memoryLimit is nonzero — it is the trampoline run builds invoke instead
-	// of binary directly. On linux it is "/proc/self/exe" rather than a path
-	// resolved once, which is what survives an add-on upgrade replacing the
-	// binary mid-run; see resolveTrampolineSelf. Empty when the trampoline is
-	// disabled.
-	self string
-	// memoryLimit is Options.MemoryLimit, carried through unchanged. Zero
-	// disables the trampoline; see that field's comment for why this is not
-	// treated as "select a default".
-	memoryLimit uint64
+	// trampoline is what every probe, and Probe's descriptor confirmation,
+	// execs through: this process's own executable as resolveTrampolineSelf
+	// resolved it once in New, and Options.MemoryLimit carried through
+	// unchanged. The zero value — MemoryLimit left at zero, or a degraded
+	// resolution — execs ffprobe directly; see Options.MemoryLimit for why
+	// zero is not treated as "select a default".
+	trampoline trampoline
 	// runAs is a copy of Options.RunAs, nil for none.
 	runAs *Identity
 }
@@ -357,14 +353,14 @@ func New(opts Options) (*Prober, error) {
 	// write an ERROR line about a withdrawn memory ceiling, and a constructor
 	// about to fail on its argv or descriptor check has no business
 	// announcing a degraded ceiling it will never apply. Outside the
-	// SkipArgvSelfCheck gate, because the Prober below needs self and
-	// memoryLimit whether or not the checks ran.
-	self, memoryLimit := resolveTrampolineSelf(opts.MemoryLimit, opts.Logger, subsystemProbes)
+	// SkipArgvSelfCheck gate, because the Prober below needs its trampoline
+	// whether or not the checks ran.
+	tr := resolveTrampolineSelf(opts.MemoryLimit, opts.Logger, subsystemProbes)
 
-	// memoryLimit, not opts.MemoryLimit: a degraded resolution zeroes both
-	// returns above, and gating on what was asked for would exec an empty self.
-	if !opts.SkipArgvSelfCheck && memoryLimit > 0 {
-		if err := verifyProbeMemoryCeiling(context.Background(), self, binary, memoryLimit, runAs); err != nil {
+	// tr.limit, not opts.MemoryLimit: a degraded resolution zeroes the whole
+	// trampoline, and gating on what was asked for would exec an empty self.
+	if !opts.SkipArgvSelfCheck && tr.limit > 0 {
+		if err := verifyProbeMemoryCeiling(context.Background(), tr.self, binary, tr.limit, runAs); err != nil {
 			return nil, err
 		}
 	}
@@ -375,12 +371,11 @@ func New(opts Options) (*Prober, error) {
 	}
 
 	return &Prober{
-		binary:      binary,
-		timeout:     timeout,
-		logger:      opts.Logger,
-		self:        self,
-		memoryLimit: memoryLimit,
-		runAs:       runAs,
+		binary:     binary,
+		timeout:    timeout,
+		logger:     opts.Logger,
+		trampoline: tr,
+		runAs:      runAs,
 	}, nil
 }
 
@@ -550,7 +545,7 @@ func (p *Prober) Probe(ctx context.Context, rootPath, relPath string) (Info, err
 		// execs the way this probe did, through the trampoline under a memory
 		// limit, so a fault only that path has is not cleared by a direct run
 		// (#788).
-		if errors.Is(err, ErrProbeDescriptorUnusable) && checkProbeDescriptor(ctx, p.trampoline(), p.binary, p.runAs) == nil {
+		if errors.Is(err, ErrProbeDescriptorUnusable) && checkProbeDescriptor(ctx, p.trampoline, p.binary, p.runAs) == nil {
 			if p.runAs != nil {
 				return Info{}, p.notReadableByChild(ctx, "the identity ffprobe runs as could not open the file although the descriptor self-check passes; it is kept and reported",
 					path)
@@ -695,7 +690,7 @@ func (p *Prober) output(ctx context.Context, file *os.File, path string) (probeO
 		// Options.MemoryLimit left at zero — every caller before #212, and
 		// every fake-backed test in this package today — never reaches
 		// ffprobe's own exit codes through this branch at all.
-		if p.trampoline().failed(exitErr.ExitCode()) {
+		if p.trampoline.failed(exitErr.ExitCode()) {
 			return probeOutput{}, ErrProbeMemoryLimitFailed
 		}
 		probeErr := &ProbeError{ExitCode: exitErr.ExitCode()}
@@ -737,9 +732,9 @@ func (p *Prober) output(ctx context.Context, file *os.File, path string) (probeO
 		// about the file, and this one is a fact about the RLIMIT_AS ceiling
 		// this Prober put on ffprobe (#741). Only this Prober knows a ceiling
 		// was set at all, so the decision is made here rather than by a caller.
-		if p.memoryLimit > 0 && probeErr.Code == averrorENOMEM {
+		if p.trampoline.limit > 0 && probeErr.Code == averrorENOMEM {
 			p.logger.WarnContext(ctx, "ffprobe ran out of the memory its ceiling allows; the file is kept",
-				"path", path, "limitMiB", p.memoryLimit>>20, "output", probeErr.Message)
+				"path", path, "limitMiB", p.trampoline.limit>>20, "output", probeErr.Message)
 			return probeOutput{}, fmt.Errorf("%w: %s", ErrProbeMemoryCeiling, probeErr.Message)
 		}
 		return probeOutput{}, probeErr

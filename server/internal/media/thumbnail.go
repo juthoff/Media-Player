@@ -458,11 +458,10 @@ type Thumbnailer struct {
 	timeout time.Duration
 	// logger receives the diagnostics that do not become errors.
 	logger *slog.Logger
-	// self is this process's own executable, resolved once by NewThumbnailer
-	// when memoryLimit is nonzero — see Prober.self.
-	self string
-	// memoryLimit is ThumbnailOptions.MemoryLimit, carried through unchanged.
-	memoryLimit uint64
+	// trampoline is what every extraction execs through, resolved once by
+	// NewThumbnailer from ThumbnailOptions.MemoryLimit — see
+	// Prober.trampoline. The zero value execs ffmpeg directly.
+	trampoline trampoline
 	// runAs is a copy of ThumbnailOptions.RunAs, nil for none.
 	runAs *Identity
 }
@@ -553,14 +552,14 @@ func NewThumbnailer(opts ThumbnailOptions) (*Thumbnailer, error) {
 	// After the two checks above, not before, for the reason New gives at
 	// the same step: a degraded-ceiling ERROR line belongs only to a
 	// constructor that is going to succeed. Outside the SkipArgvSelfCheck
-	// gate for the same reason too — the Thumbnailer below needs self and
-	// memoryLimit either way.
-	self, memoryLimit := resolveTrampolineSelf(opts.MemoryLimit, opts.Logger, subsystemExtractions)
+	// gate for the same reason too — the Thumbnailer below needs its
+	// trampoline either way.
+	tr := resolveTrampolineSelf(opts.MemoryLimit, opts.Logger, subsystemExtractions)
 
-	// memoryLimit, not opts.MemoryLimit, for the reason New gives at the same
-	// step: a degraded resolution zeroes both returns and leaves no self to exec.
-	if !opts.SkipArgvSelfCheck && memoryLimit > 0 {
-		if err := verifyExtractMemoryCeiling(context.Background(), self, binary, memoryLimit, runAs); err != nil {
+	// tr.limit, not opts.MemoryLimit, for the reason New gives at the same
+	// step: a degraded resolution zeroes the trampoline and leaves no self to exec.
+	if !opts.SkipArgvSelfCheck && tr.limit > 0 {
+		if err := verifyExtractMemoryCeiling(context.Background(), tr.self, binary, tr.limit, runAs); err != nil {
 			return nil, err
 		}
 	}
@@ -571,12 +570,11 @@ func NewThumbnailer(opts ThumbnailOptions) (*Thumbnailer, error) {
 	}
 
 	return &Thumbnailer{
-		binary:      binary,
-		timeout:     timeout,
-		logger:      opts.Logger,
-		self:        self,
-		memoryLimit: memoryLimit,
-		runAs:       runAs,
+		binary:     binary,
+		timeout:    timeout,
+		logger:     opts.Logger,
+		trampoline: tr,
+		runAs:      runAs,
 	}, nil
 }
 
@@ -689,7 +687,7 @@ func (t *Thumbnailer) Extract(ctx context.Context, rootPath, relPath string, dur
 	}
 
 	if runErr != nil {
-		return nil, ffmpegExit(runErr, t.trampoline())
+		return nil, ffmpegExit(runErr, t.trampoline)
 	}
 
 	// After the exit status, on the same precedence Probe uses: a file ffmpeg
@@ -942,7 +940,7 @@ func thumbnailArgs(offset time.Duration, streamIndex int, operand string) []stri
 // by verifyExtractDescriptor and never reclassified per file — see
 // ErrExtractDescriptorUnusable for why the two sides differ there.
 func (t *Thumbnailer) run(ctx context.Context, file *os.File, offset time.Duration, streamIndex int) (stdout, stderr *cappedBuffer, err error) {
-	return runFFmpeg(ctx, t.binary, t.trampoline(), t.runAs, file, maxImage,
+	return runFFmpeg(ctx, t.binary, t.trampoline, t.runAs, file, maxImage,
 		func(operand string) []string { return thumbnailArgs(offset, streamIndex, operand) })
 }
 

@@ -25,7 +25,7 @@
 // SkipArgvSelfCheck exempts the ceiling check along with the other two, while
 // the resolution of this process's own executable that the trampoline execs
 // through sits deliberately outside that gate — the Prober and the Thumbnailer
-// need self and memoryLimit whether or not any check ran, and a build that
+// need their trampoline whether or not any check ran, and a build that
 // moved the resolution inside the gate would leave every skipped-check caller
 // with a configured limit it silently never applies. Scenarios 4 and 8 below
 // pin both halves at once, against a fake that fails however it is invoked.
@@ -49,7 +49,8 @@
 //  4. New skips the ceiling check under SkipArgvSelfCheck yet still arms the
 //     trampoline — checks: that construction succeeds against a binary failing
 //     from its first invocation, that the fake's invocation file was never
-//     written, Prober.self, that what it names exists, and Prober.memoryLimit
+//     written, Prober.trampoline.self, that what it names exists, and
+//     Prober.trampoline.limit
 //  5. NewThumbnailer runs the ceiling check when a limit is configured — checks:
 //     the same attributes as scenario 1 against ErrExtractMemoryCeilingUnusable
 //  6. NewThumbnailer skips the ceiling check when no limit is configured —
@@ -58,7 +59,7 @@
 //     checks: the same attributes as scenario 3
 //  8. NewThumbnailer skips the ceiling check under SkipArgvSelfCheck yet still
 //     arms the trampoline — checks: the same attributes as scenario 4, against
-//     Thumbnailer.self and Thumbnailer.memoryLimit
+//     Thumbnailer.trampoline.self and Thumbnailer.trampoline.limit
 //
 // Out of scope:
 //   - Real RLIMIT_AS enforcement, which memorylimit_test.go's linux-gated
@@ -140,28 +141,29 @@ func assertNeverInvoked(t *testing.T, countPath, what string) {
 	}
 }
 
-// assertTrampolineArmed fails the test unless self names an existing file and
-// limit is the configured ceiling.
+// assertTrampolineArmed fails the test unless tr.self names an existing file
+// and tr.limit is the configured ceiling.
 //
-// The two are asserted together because resolveTrampolineSelf zeroes them
-// together: a degraded resolution returns "" and 0, and Prober.run and
-// Thumbnailer.run gate on the limit alone, so a self that survived with a
-// zeroed limit — or a limit that survived with an empty self — is a
-// half-applied bound rather than either of the two states this package has.
-func assertTrampolineArmed(t *testing.T, self string, limit uint64, constructor string) {
+// Both fields are asserted because resolveTrampolineSelf returns them as one
+// trampoline value: a degraded resolution returns the zero trampoline, and
+// Prober.run and Thumbnailer.run gate on its limit alone, so a self that
+// survived with a zeroed limit — or a limit that survived with an empty self
+// — is a half-applied bound rather than either of the two states this package
+// has.
+func assertTrampolineArmed(t *testing.T, tr trampoline, constructor string) {
 	t.Helper()
 
-	if self == "" {
-		t.Errorf("%s left self empty, want this process's own executable: the resolution sits "+
+	if tr.self == "" {
+		t.Errorf("%s left trampoline.self empty, want this process's own executable: the resolution sits "+
 			"outside the SkipArgvSelfCheck gate precisely because the trampoline execs through "+
 			"it whether or not the construction-time checks ran", constructor)
-	} else if _, err := os.Stat(self); err != nil {
-		t.Errorf("%s resolved self to %q, which os.Stat reports as %v — the trampoline execs "+
-			"this path on every run under a limit", constructor, self, err)
+	} else if _, err := os.Stat(tr.self); err != nil {
+		t.Errorf("%s resolved trampoline.self to %q, which os.Stat reports as %v — the trampoline execs "+
+			"this path on every run under a limit", constructor, tr.self, err)
 	}
-	if limit != ceilingLimit {
-		t.Errorf("%s carried a memory limit of %d, want %d: skipping the self-checks must not "+
-			"also withdraw the bound the caller configured", constructor, limit, uint64(ceilingLimit))
+	if tr.limit != ceilingLimit {
+		t.Errorf("%s carried a trampoline.limit of %d, want %d: skipping the self-checks must not "+
+			"also withdraw the bound the caller configured", constructor, tr.limit, uint64(ceilingLimit))
 	}
 }
 
@@ -246,8 +248,8 @@ func TestNewRunsTheMemoryCeilingSelfCheck(t *testing.T) {
 
 	t.Run("skipping the self-checks skips the ceiling check but still arms the trampoline", func(t *testing.T) {
 		// Attributes checked: the error and Prober New returned, that the fake's
-		// invocation file was never written, Prober.self, that what it names
-		// exists, and Prober.memoryLimit.
+		// invocation file was never written, Prober.trampoline.self, that what
+		// it names exists, and Prober.trampoline.limit.
 		//
 		// failFrom 1 rather than 3: this fake fails however it is invoked, so
 		// no check of any kind can have run against it if construction
@@ -271,7 +273,7 @@ func TestNewRunsTheMemoryCeilingSelfCheck(t *testing.T) {
 			t.Fatal("NewForTest() = nil, nil, want a Prober")
 		}
 		assertNeverInvoked(t, countPath, "Options.SkipArgvSelfCheck was set")
-		assertTrampolineArmed(t, prober.self, prober.memoryLimit, "NewForTest()")
+		assertTrampolineArmed(t, prober.trampoline, "NewForTest()")
 	})
 }
 
@@ -345,8 +347,8 @@ func TestNewThumbnailerRunsTheMemoryCeilingSelfCheck(t *testing.T) {
 	t.Run("skipping the self-checks skips the ceiling check but still arms the trampoline", func(t *testing.T) {
 		// Attributes checked: the error and Thumbnailer NewThumbnailer
 		// returned, that the fake's invocation file was never written,
-		// Thumbnailer.self, that what it names exists, and
-		// Thumbnailer.memoryLimit. See the probe-side scenario for why the fake
+		// Thumbnailer.trampoline.self, that what it names exists, and
+		// Thumbnailer.trampoline.limit. See the probe-side scenario for why the fake
 		// fails from its first invocation here.
 		t.Parallel()
 
@@ -365,6 +367,6 @@ func TestNewThumbnailerRunsTheMemoryCeilingSelfCheck(t *testing.T) {
 			t.Fatal("NewThumbnailerForTest() = nil, nil, want a Thumbnailer")
 		}
 		assertNeverInvoked(t, countPath, "ThumbnailOptions.SkipArgvSelfCheck was set")
-		assertTrampolineArmed(t, thumbnailer.self, thumbnailer.memoryLimit, "NewThumbnailerForTest()")
+		assertTrampolineArmed(t, thumbnailer.trampoline, "NewThumbnailerForTest()")
 	})
 }

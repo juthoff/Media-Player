@@ -82,7 +82,7 @@ func (c *SubtitleConverter) RunAsForTest() *Identity { return c.runAs }
 // with memlimit's own failure code — and so prove Probe's descriptor
 // confirmation runs through the same trampoline the probe it confirms did
 // (#788). It does not re-run any of New's checks against the replacement.
-func (p *Prober) SetTrampolineSelfForTest(self string) { p.self = self }
+func (p *Prober) SetTrampolineSelfForTest(self string) { p.trampoline.self = self }
 
 // ProbeArgsForTest returns the argv probeArgs builds, unmodified.
 //

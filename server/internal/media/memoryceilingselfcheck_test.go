@@ -53,6 +53,9 @@
 //  7. this machine's real ffprobe and ffmpeg both pass their memory-ceiling
 //     self-check under a generous limit — checks: the error returned by
 //     each against the binary found on PATH, skipped when either is absent
+//  8. resolveTrampolineSelf returns one trampoline value — checks: the zero
+//     trampoline{} for a zero limit; for a nonzero limit, tr.self non-empty
+//     and existing per os.Stat, and tr.limit equal to the limit passed in
 //
 // Out of scope:
 //   - Real RLIMIT_AS enforcement — memorylimit_test.go's linux-gated
@@ -66,6 +69,7 @@ package media
 import (
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -81,12 +85,58 @@ import (
 func resolveSelfForTest(t *testing.T) string {
 	t.Helper()
 
-	self, limit := resolveTrampolineSelf(64<<20, discardLogger(), "test")
-	if self == "" || limit == 0 {
+	tr := resolveTrampolineSelf(64<<20, discardLogger(), "test")
+	if tr.self == "" || tr.limit == 0 {
 		t.Fatal("resolveTrampolineSelf returned a disabled trampoline — this test binary's own " +
 			"executable could not be resolved, so nothing below can exec through it")
 	}
-	return self
+	return tr.self
+}
+
+func TestResolveTrampolineSelf(t *testing.T) {
+	// Attributes checked: scenario 8. The returned trampoline as a whole for a
+	// zero limit; for a nonzero one, tr.self non-empty and naming a file
+	// os.Stat finds, and tr.limit equal to the limit passed in — the two
+	// fields one value carries, so a limit can never travel without the self
+	// it applies through.
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// limitBytes is the ceiling passed to resolveTrampolineSelf.
+		limitBytes uint64
+		// wantDisabled is whether the zero trampoline must come back.
+		wantDisabled bool
+	}{
+		{name: "a zero limit resolves nothing and returns the zero trampoline", limitBytes: 0, wantDisabled: true},
+		{name: "a nonzero limit arms the trampoline with this executable", limitBytes: 64 << 20},
+		{name: "a one-byte limit is carried through unchanged", limitBytes: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tr := resolveTrampolineSelf(tc.limitBytes, discardLogger(), "test")
+			if tc.wantDisabled {
+				if tr != (trampoline{}) {
+					t.Errorf("resolveTrampolineSelf(%d) = %+v, want the zero trampoline: no ceiling "+
+						"was asked for, so nothing may be resolved", tc.limitBytes, tr)
+				}
+				return
+			}
+			if tr.self == "" {
+				t.Errorf("resolveTrampolineSelf(%d).self is empty, want this test binary's own "+
+					"executable", tc.limitBytes)
+			} else if _, err := os.Stat(tr.self); err != nil {
+				t.Errorf("resolveTrampolineSelf(%d).self = %q, which os.Stat reports as %v — the "+
+					"trampoline execs this path on every run under a limit", tc.limitBytes, tr.self, err)
+			}
+			if tr.limit != tc.limitBytes {
+				t.Errorf("resolveTrampolineSelf(%d).limit = %d, want the limit passed in", tc.limitBytes, tr.limit)
+			}
+		})
+	}
 }
 
 func TestRunTrampolineSelfCheckGoesThroughSelf(t *testing.T) {
