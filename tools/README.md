@@ -109,7 +109,11 @@ A tracked symlink's own link text, which neither pass reads, goes through the sa
 its index blob (`git cat-file` on the mode-120000 entry), dangling or not. So does every tracked
 path name (#841), matched over the whole path because `/` is itself in the base64 alphabet. A wide
 run counts towards the wrapped shape wherever it sits in a path, so an extension or a hyphenated
-directory cannot hide it.
+directory cannot hide it. A payload chopped into runs too short for either shape is caught by what
+real names lack (#869): runs that mix upper case, lower case and digits, as random base64 almost
+always does and no tracked path does today, fail every path holding one once they add up to 240
+characters across the tree. A payload cut on purpose so that no run mixes all three still passes;
+the script's comment block lists it with the rest of what the check does not see.
 Every pass reports all its offenders before the script exits 1. A `grep` that cannot read a tracked
 file, or cannot run, fails the guard the same way a missing `file(1)` does.
 

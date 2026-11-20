@@ -182,12 +182,27 @@ report "compiled binaries must not be committed:" "$offenders"
 # `grep -I` skips any file holding a NUL byte. Not covered: a file that is
 # neither text to grep nor on the MIME list above (one NUL byte, UTF-16,
 # application/octet-stream), hex and other encodings, base64 wrapped narrower
-# than wrapped_min_width, a payload split into sub-threshold runs across many
-# path names, and history. A file that legitimately needs a blob would
-# need an exclusion added here; none does today.
+# than wrapped_min_width, fewer than mixed_min_total characters of path names
+# split into sub-threshold runs, path names of any total cut so that no run
+# holds all three character classes (short runs, or an encoder that ends each
+# run just before the character that would complete the third class, a handful
+# of characters per run and no bound on the payload), and history. A file that
+# legitimately needs a blob would need an exclusion added here; none does today.
 unwrapped_min_run=120
 wrapped_min_lines=4
 wrapped_min_width=60
+
+# mixed_min_total: the characters, summed over every tracked path, in mixed
+# runs — base64-alphabet runs of any length holding an upper-case letter, a
+# lower-case letter and a digit — at which every path holding one fails (#869).
+# Random base64 almost always mixes all three (about 93% of 16-character
+# runs), real names almost never do: measured against the tree, no run in
+# any tracked path mixes even upper case with digits, so the total today is 0.
+# Summing every alphabet character instead would not separate the two, since
+# the tree's own directory runs reach 47. The threshold is the payload the
+# wrapped shape needs (4 x 60), spread over runs of any length; three
+# 76-character names (228) stay under it, as the wrapped shape lets them.
+mixed_min_total=$((wrapped_min_lines * wrapped_min_width))
 
 # unwrapped_re matches a line holding an unwrapped run; wrapped_re matches one
 # line of a wrapped payload. The text-file and the symlink passes use both; the
@@ -197,6 +212,12 @@ wrapped_min_width=60
 unwrapped_re="[A-Za-z0-9+/]{${unwrapped_min_run},}"
 wrapped_re="^[[:space:]]*[A-Za-z0-9+/]{${wrapped_min_width},}={0,2}[[:space:]]*$"
 wide_run_re="[A-Za-z0-9+/]{${wrapped_min_width},}"
+# any_run_re matches a base64-alphabet run of any length; upper_re, lower_re
+# and digit_re say which character classes a mixed run (mixed_offenders) draws on.
+any_run_re="[A-Za-z0-9+/]+"
+upper_re="[A-Z]"
+lower_re="[a-z]"
+digit_re="[0-9]"
 
 # A grep that cannot read a tracked file, or cannot run at all, must fail the
 # guard rather than pass as "nothing found". xargs folds every grep status from
@@ -359,9 +380,51 @@ path_offenders() {
 
 paths=$(path_offenders) || base64_failed
 
+# mixed_offenders prints every tracked path holding a mixed run (see
+# mixed_min_total) when the mixed runs across all paths add up to
+# mixed_min_total characters or more; otherwise it prints nothing. It catches a
+# payload chopped into runs too short for either shape path_offenders applies.
+# Runs are matched over the whole path, as there, and found with the same
+# leftmost-longest cut; an unmerged path is judged once, as there (#870).
+mixed_offenders() {
+  git ls-files -z | {
+    mixed_paths=
+    total=0
+    previous=
+    while IFS= read -r -d '' path; do
+      # INVARIANT: keep the if-forms, as in tracked_files.
+      if [ "$path" = "$previous" ]; then
+        continue
+      fi
+      previous=$path
+      rest=$path
+      chars=0
+      while [[ $rest =~ $any_run_re ]]; do
+        # Copied out first: each class test below overwrites BASH_REMATCH.
+        run=${BASH_REMATCH[0]}
+        rest=${rest#*"$run"}
+        if [[ $run =~ $upper_re ]] && [[ $run =~ $lower_re ]] && [[ $run =~ $digit_re ]]; then
+          chars=$((chars + ${#run}))
+        fi
+      done
+      if [ "$chars" -ge 1 ]; then
+        mixed_paths=$mixed_paths$path$'\n'
+        total=$((total + chars))
+      fi
+    done
+    # INVARIANT: an if-form here too, as in path_offenders.
+    if [ "$total" -ge "$mixed_min_total" ]; then
+      printf '%s' "$mixed_paths"
+    fi
+  }
+}
+
+mixed=$(mixed_offenders) || base64_failed
+
 report "text files must not carry an encoded payload (a base64 run of ${unwrapped_min_run}+ characters on one line):" "$unwrapped"
 report "text files must not carry an encoded payload (${wrapped_min_lines}+ lines of pure base64, ${wrapped_min_width}+ characters wide):" "$wrapped"
 report "tracked symlinks must not carry an encoded payload in their link text (either shape above):" "$symlinks"
 report "tracked path names must not carry an encoded payload (a base64 run of ${unwrapped_min_run}+ characters in one path, or ${wrapped_min_lines}+ runs of ${wrapped_min_width}+ across all paths):" "$paths"
+report "tracked path names must not carry an encoded payload (${mixed_min_total}+ characters across all paths in runs mixing upper case, lower case and digits):" "$mixed"
 
 exit "$status"

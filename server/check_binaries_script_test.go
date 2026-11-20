@@ -254,6 +254,32 @@
 //     subtest on its count of wrapped lines: exit status 1, stderr carries the
 //     guard's own base64-scan reason. Each count's grep status above 1 must fail
 //     the guard on its own, not be read as zero matches (#842).
+//  58. five tracked clean-bodied top-level files, each named a distinct
+//     48-character mixed run (one holding an upper-case letter, a lower-case
+//     letter and a digit) followed by .txt: exit status 1, stderr names all
+//     five. No run reaches 60, so neither earlier path shape applies, but the
+//     mixed runs total 240 characters across the tracked paths, the aggregate
+//     threshold (#869).
+//  59. four such 48-character files and one named a 47-character mixed run:
+//     exit status 0, stderr names none of them. 239 characters stay under the
+//     threshold (#869).
+//  60. two tracked clean-bodied files, each named sixteen distinct
+//     12-character mixed runs joined by - and followed by .txt: exit status 1,
+//     stderr names both. Every run is far under 60 and each component under the
+//     255-byte limit, yet the 32 runs total 384 characters, so splitting a
+//     payload into short pieces does not hide it (#869).
+//  61. ten tracked clean-bodied files, each named a distinct 30-character run of
+//     lower-case letters and digits only: exit status 0, stderr names none of
+//     them. 300 characters, but no run holds an upper-case letter, so none is
+//     mixed: ordinary lower-case names with numbers never count (#869).
+//  62. three tracked clean-bodied files named the first three scenario 58 runs
+//     plus .txt, each left unmerged as in scenario 54: exit status 0, stderr
+//     names none of them. Counted once each they total 144 characters; counted
+//     once per stage they would reach 432 (#869, #870).
+//  63. five tracked clean-bodied files at <24-character mixed run>/<24-character
+//     mixed run>.txt: exit status 1, stderr names all five. The / is in the
+//     alphabet, so each path holds one 49-character run and the five total 245;
+//     the run is measured over the whole path, not each component (#869).
 //
 // Every scenario in TestCheckBinariesScript also asserts that stderr does not
 // name the clean file staged beside the fixtures.
@@ -344,6 +370,81 @@ func checkBinariesNameRun(n, skip int) string {
 	encoded := checkBinariesRun(2 * (n + skip))
 	name := strings.NewReplacer("+", "", "/", "").Replace(encoded)
 	return name[skip : skip+n]
+}
+
+// checkBinariesUpper, checkBinariesLower and checkBinariesDigits are the three
+// character classes a mixed run must each draw on at least once.
+const (
+	// checkBinariesUpper is every upper-case letter of the base64 alphabet.
+	checkBinariesUpper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	// checkBinariesLower is every lower-case letter of the base64 alphabet.
+	checkBinariesLower = "abcdefghijklmnopqrstuvwxyz"
+	// checkBinariesDigits is every digit of the base64 alphabet.
+	checkBinariesDigits = "0123456789"
+)
+
+// checkBinariesMustBeMixed fails the test unless run holds at least one
+// upper-case letter, one lower-case letter and one digit, the classes that
+// make a path-name run mixed (#869). It returns run, so a fixture can be
+// checked where it is built and can never silently lose a class.
+func checkBinariesMustBeMixed(t *testing.T, run string) string {
+	t.Helper()
+
+	if !strings.ContainsAny(run, checkBinariesUpper) || !strings.ContainsAny(run, checkBinariesLower) || !strings.ContainsAny(run, checkBinariesDigits) {
+		t.Fatalf("fixture run %q is not mixed: want an upper-case letter, a lower-case letter and a digit", run)
+	}
+	return run
+}
+
+// checkBinariesMustBeLowerDigit fails the test unless run holds at least one
+// digit and no upper-case letter, so it can never count as mixed whatever its
+// length (#869). It returns run.
+func checkBinariesMustBeLowerDigit(t *testing.T, run string) string {
+	t.Helper()
+
+	if strings.ContainsAny(run, checkBinariesUpper) || !strings.ContainsAny(run, checkBinariesDigits) {
+		t.Fatalf("fixture run %q: want a digit and no upper-case letter", run)
+	}
+	return run
+}
+
+// checkBinariesMixedRuns returns one checkBinariesNameRun of n characters per
+// skip, each checked by checkBinariesMustBeMixed, and fails the test if any two
+// are equal: a repeated run would stage one path where a scenario counts two.
+func checkBinariesMixedRuns(t *testing.T, n int, skips ...int) []string {
+	t.Helper()
+
+	return checkBinariesDistinct(t, checkBinariesNameRunsAt(n, skips, func(run string) string {
+		return checkBinariesMustBeMixed(t, run)
+	}))
+}
+
+// checkBinariesNameRunsAt returns check applied to one checkBinariesNameRun of
+// n characters per skip, in the order of skips.
+func checkBinariesNameRunsAt(n int, skips []int, check func(string) string) []string {
+	out := make([]string, 0, len(skips))
+	for _, skip := range skips {
+		out = append(out, check(checkBinariesNameRun(n, skip)))
+	}
+	return out
+}
+
+// checkBinariesDistinct fails the test if any two of runs are equal ignoring
+// case, and otherwise returns runs unchanged. Case is ignored because a
+// case-insensitive file system (the macOS default) would write two such names
+// to one file.
+func checkBinariesDistinct(t *testing.T, runs []string) []string {
+	t.Helper()
+
+	seen := make(map[string]bool, len(runs))
+	for _, run := range runs {
+		key := strings.ToLower(run)
+		if seen[key] {
+			t.Fatalf("fixture run %q appears twice ignoring case, want distinct runs", run)
+		}
+		seen[key] = true
+	}
+	return runs
 }
 
 // checkBinariesWrapped returns lines of pure base64 wrapped at 76 characters,
@@ -759,6 +860,46 @@ func TestCheckBinariesScript(t *testing.T) {
 		wrappedNames[0] + "\n" + wrappedNames[1] + ".txt",
 		wrappedNames[2] + "\n" + wrappedNames[3] + ".txt",
 	}
+	// withTxt returns each of runs followed by .txt, whose . ends the run.
+	withTxt := func(runs ...string) []string {
+		out := make([]string, 0, len(runs))
+		for _, r := range runs {
+			out = append(out, r+".txt")
+		}
+		return out
+	}
+	// Five distinct 48-character mixed runs: 240 characters between them, the
+	// aggregate threshold, though none comes near 60.
+	mixed48 := checkBinariesMixedRuns(t, 48, 0, 48, 96, 144, 192)
+	mixedNames := withTxt(mixed48...)
+	// The first four of those beside a 47-character mixed run: 239 characters.
+	mixed47Name := checkBinariesMustBeMixed(t, checkBinariesNameRun(47, 240)) + ".txt"
+	// Copied: mixedNames[:4] shares mixedNames' backing array, so appending to
+	// it would overwrite mixedNames[4] and change scenario 58's fixtures.
+	underNames := append(append([]string(nil), mixedNames[:4]...), mixed47Name)
+	// Thirty-two distinct 12-character mixed runs, sixteen per name joined by
+	// the -, which is outside the alphabet: 384 characters in two
+	// 211-byte components, every run far below 60. The skips step by 12 from 0
+	// but leave out 60 and 276, whose runs are not mixed.
+	mixed12 := checkBinariesMixedRuns(t, 12,
+		0, 12, 24, 36, 48, 72, 84, 96, 108, 120, 132, 144, 156, 168, 180, 192,
+		204, 216, 228, 240, 252, 264, 288, 300, 312, 324, 336, 348, 360, 372, 384, 396)
+	splitNames := []string{
+		strings.Join(mixed12[:16], "-") + ".txt",
+		strings.Join(mixed12[16:], "-") + ".txt",
+	}
+	// Ten distinct 30-character runs of lower-case letters and digits only:
+	// 300 characters, none of them mixed.
+	lowerDigitNames := withTxt(checkBinariesDistinct(t, checkBinariesNameRunsAt(30,
+		[]int{0, 30, 60, 90, 120, 150, 180, 210, 240, 270},
+		func(run string) string { return checkBinariesMustBeLowerDigit(t, strings.ToLower(run)) }))...)
+	// Five paths <24-character mixed run>/<24-character mixed run>.txt: the /
+	// is in the alphabet, so each holds one 49-character run, 245 in all.
+	mixed24 := checkBinariesMixedRuns(t, 24, 0, 24, 48, 72, 96, 120, 144, 168, 192, 216)
+	acrossNames := make([]string, 0, 5)
+	for i := 0; i < len(mixed24); i += 2 {
+		acrossNames = append(acrossNames, checkBinariesMustBeMixed(t, mixed24[i]+"/"+mixed24[i+1])+".txt")
+	}
 	// nameFixtures stages nameBody at each path.
 	nameFixtures := func(paths ...string) []checkBinariesFixture {
 		var out []checkBinariesFixture
@@ -998,6 +1139,43 @@ func TestCheckBinariesScript(t *testing.T) {
 			unmergeAfterStaging: []string{"assets/link"},
 			wantExit:            0,
 			wantNotNamed:        []string{"assets/link"},
+		},
+		{
+			name:      "five tracked files named 48-character mixed runs, 240 characters in all, fail naming all five",
+			files:     nameFixtures(mixedNames...),
+			wantExit:  1,
+			wantNamed: mixedNames,
+		},
+		{
+			name:         "four 48-character and one 47-character mixed-run names, 239 characters in all, pass",
+			files:        nameFixtures(underNames...),
+			wantExit:     0,
+			wantNotNamed: underNames,
+		},
+		{
+			name:      "two tracked files each named sixteen hyphen-joined 12-character mixed runs fail naming both",
+			files:     nameFixtures(splitNames...),
+			wantExit:  1,
+			wantNamed: splitNames,
+		},
+		{
+			name:         "ten tracked files named 30-character lower-case-and-digit runs pass, as none is mixed",
+			files:        nameFixtures(lowerDigitNames...),
+			wantExit:     0,
+			wantNotNamed: lowerDigitNames,
+		},
+		{
+			name:                "three unmerged files named 48-character mixed runs pass, each counted once",
+			files:               nameFixtures(mixedNames[:3]...),
+			unmergeAfterStaging: mixedNames[:3],
+			wantExit:            0,
+			wantNotNamed:        mixedNames[:3],
+		},
+		{
+			name:      "five tracked paths each one 49-character mixed run across a / fail naming all five",
+			files:     nameFixtures(acrossNames...),
+			wantExit:  1,
+			wantNamed: acrossNames,
 		},
 		{
 			name:      "a gzip stream tracked at the top-level path - fails naming ./-",
