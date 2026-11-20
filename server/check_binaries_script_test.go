@@ -236,6 +236,18 @@
 //  53. one scenario 52 file beside one file named a single 76-character run:
 //     exit status 0, stderr names neither. Three runs between them stay under
 //     the threshold (#841). Skipped where the host refuses a newline in a name.
+//  54. two tracked clean-bodied files named the first two scenario 46 runs,
+//     each then left unmerged (its stage-0 entry replaced by stages 1, 2 and 3
+//     of the same blob): exit status 0, stderr names neither. git ls-files lists
+//     an unmerged path once per stage, so counting every listed line would turn
+//     two runs into six and reach the wrapped threshold of four (#870).
+//  55. the scenario 43 file left unmerged the same way: exit status 1, stderr
+//     names the path exactly once, not once per stage (#870).
+//  56. a tracked dangling symlink with the scenario 15 link text, left unmerged
+//     the same way: exit status 0, stderr does not name the link. The symlink
+//     pass judges stage-0 entries only, as the checkout-index snapshot skips
+//     unmerged entries; git refuses a commit until they are resolved, which
+//     stages them at stage 0 again (#870).
 //
 // Every scenario in TestCheckBinariesScript also asserts that stderr does not
 // name the clean file staged beside the fixtures.
@@ -539,6 +551,41 @@ func checkBinariesGit(t *testing.T, dir string, args ...string) {
 	}
 }
 
+// checkBinariesUnmerge replaces the stage-0 index entry of path in the
+// throwaway repository at dir with stages 1, 2 and 3 of the same blob and
+// mode, the shape a conflicted merge leaves behind. It reads the entry with
+// `git ls-files -s` and rewrites it through `git update-index --index-info`:
+// a mode-0 line removes the stage-0 entry, then one line per stage adds it
+// back unmerged. Both commands run NUL-terminated, so any path name survives.
+func checkBinariesUnmerge(t *testing.T, dir, path string) {
+	t.Helper()
+
+	out, err := exec.CommandContext(t.Context(), "git", "-C", dir, "ls-files", "-s", "-z", "--", path).Output()
+	if err != nil {
+		t.Fatalf("git ls-files -s %s: %v", path, err)
+	}
+	// One entry: "<mode> <object> 0\t<path>\x00".
+	meta, _, ok := strings.Cut(string(out), "\t")
+	fields := strings.Fields(meta)
+	if !ok || len(fields) != 3 || fields[2] != "0" {
+		t.Fatalf("git ls-files -s %s printed %q, want one stage-0 entry", path, out)
+	}
+	mode, object := fields[0], fields[1]
+
+	var info strings.Builder
+	// The null object id must match the repository's hash length (40 hex
+	// digits for SHA-1, 64 for SHA-256), so it is sized from the real id.
+	fmt.Fprintf(&info, "0 %s\t%s\x00", strings.Repeat("0", len(object)), path)
+	for stage := 1; stage <= 3; stage++ {
+		fmt.Fprintf(&info, "%s %s %d\t%s\x00", mode, object, stage, path)
+	}
+	cmd := exec.CommandContext(t.Context(), "git", "-C", dir, "update-index", "-z", "--index-info")
+	cmd.Stdin = strings.NewReader(info.String())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git update-index --index-info for %s: %v\n%s", path, err, out)
+	}
+}
+
 // checkBinariesNeedTools skips the test unless every program the script runs
 // is on PATH.
 func checkBinariesNeedTools(t *testing.T) {
@@ -737,6 +784,11 @@ func TestCheckBinariesScript(t *testing.T) {
 		// their working-tree copy once every fixture is staged, the change left
 		// unstaged so the index still holds the original body.
 		replaceAfterStaging map[string][]byte
+		// unmergeAfterStaging are fixture paths whose stage-0 index entry is
+		// replaced by stages 1, 2 and 3 of the same blob once every fixture is
+		// staged and gitAfterStaging has run, leaving them unmerged as a
+		// conflicted merge would.
+		unmergeAfterStaging []string
 		// wantExit is the exact exit status the script must return.
 		wantExit int
 		// wantNamed are the paths stderr must mention.
@@ -745,6 +797,9 @@ func TestCheckBinariesScript(t *testing.T) {
 		// every scenario checks: a guard that names every tracked file sends a
 		// developer looking in the wrong place.
 		wantNotNamed []string
+		// wantNamedOnce are paths stderr must mention exactly once: an
+		// offender listed once per index stage would repeat.
+		wantNamedOnce []string
 	}{
 		{
 			name:         "plain text files only pass",
@@ -916,6 +971,27 @@ func TestCheckBinariesScript(t *testing.T) {
 			files:        nameFixtures(newlineNames[0], wrappedNames[2]),
 			wantExit:     0,
 			wantNotNamed: []string{newlineNames[0], wrappedNames[2]},
+		},
+		{
+			name:                "two unmerged files each named a 76-character base64 run pass, each counted once",
+			files:               nameFixtures(wrappedNames[:2]...),
+			unmergeAfterStaging: wrappedNames[:2],
+			wantExit:            0,
+			wantNotNamed:        wrappedNames[:2],
+		},
+		{
+			name:                "an unmerged file named with a 120-character base64 run fails naming it once",
+			files:               nameFixtures(name120),
+			unmergeAfterStaging: []string{name120},
+			wantExit:            1,
+			wantNamedOnce:       []string{name120},
+		},
+		{
+			name:                "an unmerged dangling symlink whose link text is a 120-character base64 run passes",
+			files:               []checkBinariesFixture{{path: "assets/link", linkTo: checkBinariesRun(120), tracked: true}},
+			unmergeAfterStaging: []string{"assets/link"},
+			wantExit:            0,
+			wantNotNamed:        []string{"assets/link"},
 		},
 		{
 			name:      "a gzip stream tracked at the top-level path - fails naming ./-",
@@ -1159,6 +1235,9 @@ func TestCheckBinariesScript(t *testing.T) {
 			for _, args := range tc.gitAfterStaging {
 				checkBinariesGit(t, root, args...)
 			}
+			for _, p := range tc.unmergeAfterStaging {
+				checkBinariesUnmerge(t, root, p)
+			}
 			for _, p := range tc.removeAfterStaging {
 				if err := os.Remove(filepath.Join(root, filepath.FromSlash(p))); err != nil {
 					t.Fatalf("remove %s: %v", p, err)
@@ -1178,6 +1257,11 @@ func TestCheckBinariesScript(t *testing.T) {
 			for _, want := range tc.wantNamed {
 				if !strings.Contains(stderr, want) {
 					t.Errorf("stderr = %q, want it to name %s", stderr, want)
+				}
+			}
+			for _, want := range tc.wantNamedOnce {
+				if n := strings.Count(stderr, want); n != 1 {
+					t.Errorf("stderr = %q, names %s %d times, want exactly once", stderr, want, n)
 				}
 			}
 			for _, unwanted := range append([]string{checkBinariesCleanFile}, tc.wantNotNamed...) {

@@ -119,7 +119,10 @@ runs `file(1)` and both `grep` passes there. A binary staged with `git add` and 
 overwritten with text on disk still fails, and an unstaged edit is never what gets judged (#845).
 A snapshot rather than one `git cat-file` per path, because `file(1)` and `grep` need real files
 and the batch stays one process each. Unmerged entries are not in the snapshot; git refuses
-a commit until they are resolved, which stages them. Skip-worktree entries (a sparse checkout,
+a commit until they are resolved, which stages them. The symlink pass skips them for the same
+reason, and the path-name pass judges an unmerged path once rather than once per conflict stage, so
+a merge in progress cannot count one name three times towards the wrapped shape (#870).
+Skip-worktree entries (a sparse checkout,
 `git update-index --skip-worktree`) are written all the same, and in-tree `.gitattributes` are
 switched off for the checkout (`GIT_ATTR_SOURCE` set to the empty tree, git 2.40 or later), so an
 attribute such as `working-tree-encoding=UTF-16` cannot rewrite a blob into something `grep -I`

@@ -256,13 +256,22 @@ wrapped=$(
 #
 # symlink_offenders prints the path of every tracked symlink whose link text
 # holds an unwrapped run or wrapped_min_lines wrapped lines. Each entry of
-# `git ls-files -s -z` reads "<mode> <object> <stage><TAB><path>". A grep
-# status of 0 or 1 is a result; anything higher, or a cat-file that fails, ends
-# the loop at status 1 so the caller's `|| grep_failed` stops the guard.
+# `git ls-files -s -z` reads "<mode> <object> <stage><TAB><path>". Only
+# stage-0 entries are judged, as in the snapshot: an unmerged symlink is listed
+# once per stage 1-3 and would be reported up to three times, and git refuses a
+# commit until it is resolved, which stages it at stage 0 for this pass (#870).
+# A grep status of 0 or 1 is a result; anything higher, or a cat-file that
+# fails, ends the loop at status 1 so the caller's `|| grep_failed` stops the
+# guard.
 symlink_offenders() {
+  # The tab sits in a variable because bash 3.2 (macOS /bin/bash) does not
+  # expand $'\t' inside a double-quoted ${...%%...} or ${...#...} pattern.
+  tab=$'\t'
   git ls-files -s -z | while IFS= read -r -d '' entry; do
+    # meta is "<mode> <object> <stage>", so its last space-separated field is the stage.
+    meta=${entry%%"$tab"*}
     # INVARIANT: keep the if-forms, as in tracked_files.
-    if [ "${entry%% *}" = 120000 ]; then
+    if [ "${entry%% *}" = 120000 ] && [ "${meta##* }" = 0 ]; then
       object=${entry#* }
       object=${object%% *}
       text=$(git cat-file blob "$object") || exit 1
@@ -270,9 +279,6 @@ symlink_offenders() {
       runs=$(printf '%s\n' "$text" | grep -c -E -e "$unwrapped_re") || [ "$?" -le 1 ] || exit 1
       lines=$(printf '%s\n' "$text" | grep -c -E -e "$wrapped_re") || [ "$?" -le 1 ] || exit 1
       if [ "$runs" -ge 1 ] || [ "$lines" -ge "$wrapped_min_lines" ]; then
-        # The tab sits in a variable because bash 3.2 (macOS /bin/bash) does
-        # not expand $'\t' inside a double-quoted ${...#...} pattern.
-        tab=$'\t'
         printf '%s\n' "${entry#*"$tab"}"
       fi
     fi
@@ -299,12 +305,25 @@ symlinks=$(symlink_offenders) || grep_failed
 # the function non-zero and the caller's `|| grep_failed` stops the guard. The
 # wrapped list is printed inside the same braces because the loop's variables
 # live in the pipeline's subshell.
+#
+# An unmerged path is listed once per stage 1-3. Its name is still what a
+# resolved commit records, so it is judged, but once: counted three times, two
+# conflicted paths of one wide run each would reach wrapped_min_lines (#870).
+# ls-files sorts by path and then by stage, so the copies are adjacent and
+# skipping a repeat of the previous path is enough. `--deduplicate` would do the
+# same but needs git 2.31, and an older git would fail the guard closed.
 path_offenders() {
   git ls-files -z | {
     wrapped_paths=
     count=0
+    previous=
     while IFS= read -r -d '' path; do
-      # INVARIANT: keep the if-forms, as in tracked_files.
+      # INVARIANT: keep the if-forms, as in tracked_files. No path is empty, so
+      # the first never matches the initial previous.
+      if [ "$path" = "$previous" ]; then
+        continue
+      fi
+      previous=$path
       if [[ $path =~ $unwrapped_re ]]; then
         printf '%s\n' "$path"
       else
