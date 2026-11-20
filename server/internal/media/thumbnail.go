@@ -556,10 +556,11 @@ func NewThumbnailer(opts ThumbnailOptions) (*Thumbnailer, error) {
 	// trampoline either way.
 	tr := resolveTrampolineSelf(opts.MemoryLimit, opts.Logger, subsystemExtractions)
 
-	// tr.limit, not opts.MemoryLimit, for the reason New gives at the same
-	// step: a degraded resolution zeroes the trampoline and leaves no self to exec.
-	if !opts.SkipArgvSelfCheck && tr.limit > 0 {
-		if err := verifyExtractMemoryCeiling(context.Background(), tr.self, binary, tr.limit, runAs); err != nil {
+	// tr.armed(), not opts.MemoryLimit, for the reason New gives at the same
+	// step: a degraded resolution zeroes tr, which the ceiling check refuses
+	// rather than skips.
+	if !opts.SkipArgvSelfCheck && tr.armed() {
+		if err := verifyExtractMemoryCeiling(context.Background(), tr, binary, runAs); err != nil {
 			return nil, err
 		}
 	}

@@ -357,10 +357,11 @@ func New(opts Options) (*Prober, error) {
 	// whether or not the checks ran.
 	tr := resolveTrampolineSelf(opts.MemoryLimit, opts.Logger, subsystemProbes)
 
-	// tr.limit, not opts.MemoryLimit: a degraded resolution zeroes the whole
-	// trampoline, and gating on what was asked for would exec an empty self.
-	if !opts.SkipArgvSelfCheck && tr.limit > 0 {
-		if err := verifyProbeMemoryCeiling(context.Background(), tr.self, binary, tr.limit, runAs); err != nil {
+	// tr.armed(), not opts.MemoryLimit: a degraded resolution zeroes tr, which
+	// the ceiling check refuses, so gating on what was asked for would fail
+	// construction instead of degrading.
+	if !opts.SkipArgvSelfCheck && tr.armed() {
+		if err := verifyProbeMemoryCeiling(context.Background(), tr, binary, runAs); err != nil {
 			return nil, err
 		}
 	}
@@ -732,7 +733,7 @@ func (p *Prober) output(ctx context.Context, file *os.File, path string) (probeO
 		// about the file, and this one is a fact about the RLIMIT_AS ceiling
 		// this Prober put on ffprobe (#741). Only this Prober knows a ceiling
 		// was set at all, so the decision is made here rather than by a caller.
-		if p.trampoline.limit > 0 && probeErr.Code == averrorENOMEM {
+		if p.trampoline.armed() && probeErr.Code == averrorENOMEM {
 			p.logger.WarnContext(ctx, "ffprobe ran out of the memory its ceiling allows; the file is kept",
 				"path", path, "limitMiB", p.trampoline.limit>>20, "output", probeErr.Message)
 			return probeOutput{}, fmt.Errorf("%w: %s", ErrProbeMemoryCeiling, probeErr.Message)

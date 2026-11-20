@@ -20,6 +20,10 @@
 //  4. failed with a limit agrees with memlimit.Failed — checks: the returned
 //     bool is true for 70 and 71, false for 0 and 1, and equals
 //     memlimit.Failed of the same code
+//  5. armed reports whether a limit is set, reading only the limit as wrap
+//     does: false for the zero value and for a self with no limit, true for a
+//     one-byte limit, a 512 MiB limit, and a limit with an empty self —
+//     checks: the returned bool
 //
 // Out of scope:
 //   - What Dispatch does with the argv wrap builds: internal/memlimit's own
@@ -135,6 +139,39 @@ func TestTrampolineFailed(t *testing.T) {
 			if tc.tr.limit > 0 && got != memlimit.Failed(tc.exitCode) {
 				t.Errorf("%+v.failed(%d) = %t, but memlimit.Failed(%d) = %t — with a limit the "+
 					"two must agree", tc.tr, tc.exitCode, got, tc.exitCode, memlimit.Failed(tc.exitCode))
+			}
+		})
+	}
+}
+
+// TestTrampolineArmed covers scenario 5 in the file header.
+func TestTrampolineArmed(t *testing.T) {
+	t.Parallel()
+
+	// self stands in for this process's own executable.
+	const self = "/proc/self/exe"
+
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+		// tr is the trampoline under test.
+		tr trampoline
+		// want is what armed must return.
+		want bool
+	}{
+		{name: "the zero value is not armed", tr: trampoline{}, want: false},
+		{name: "a self with no limit is not armed", tr: trampoline{self: self, limit: 0}, want: false},
+		{name: "a one-byte limit is still a limit", tr: trampoline{self: self, limit: 1}, want: true},
+		{name: "a 512 MiB limit is armed", tr: trampoline{self: self, limit: 512 << 20}, want: true},
+		{name: "a limit with an empty self is armed, reading only the limit as wrap does", tr: trampoline{limit: 512 << 20}, want: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the returned bool.
+			t.Parallel()
+
+			if got := tc.tr.armed(); got != tc.want {
+				t.Errorf("%+v.armed() = %t, want %t", tc.tr, got, tc.want)
 			}
 		})
 	}

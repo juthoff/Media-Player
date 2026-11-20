@@ -280,14 +280,14 @@ func verifyConvertArgv(ctx context.Context, binary string, runAs *Identity) erro
 // runs, because what it proves is that this ffmpeg starts under the ceiling
 // at all, not which argv it is given. An error wraps
 // ErrConvertMemoryCeilingUnusable.
-func verifyConvertMemoryCeiling(ctx context.Context, self, binary string, memoryLimit uint64, runAs *Identity) error {
-	return runTrampolineSelfCheck(ctx, self, binary, memoryLimit, extractArgvSelfCheckArgs(), ErrConvertMemoryCeilingUnusable, runAs)
+func verifyConvertMemoryCeiling(ctx context.Context, tr trampoline, binary string, runAs *Identity) error {
+	return runTrampolineSelfCheck(ctx, tr, binary, extractArgvSelfCheckArgs(), ErrConvertMemoryCeilingUnusable, runAs)
 }
 
 // verifyProbeMemoryCeiling proves that the resolved ffprobe can still start
-// under self, binary and memoryLimit — the exact trampoline.self, binary and
-// trampoline.limit Prober.run hands trampoline.wrap once the limit is
-// nonzero — before any file from the library is ever probed through it.
+// under tr — the exact trampoline Prober.run hands its own wrap once it is
+// armed — before any file from the library is ever probed
+// through it.
 //
 // It runs probeArgvSelfCheckArgs' own argv a second time, through
 // runTrampolineSelfCheck this time rather than runSelfCheck: verifyProbeArgv
@@ -296,26 +296,30 @@ func verifyConvertMemoryCeiling(ctx context.Context, self, binary string, memory
 // nothing else, with no need to parse ffprobe's own wording to tell the two
 // apart. An error wraps ErrProbeMemoryCeilingUnusable.
 //
-// Only called when memoryLimit is nonzero — a zero MemoryLimit runs no
-// trampoline for any real probe either, so there is nothing this check would
-// prove.
-func verifyProbeMemoryCeiling(ctx context.Context, self, binary string, memoryLimit uint64, runAs *Identity) error {
-	return runTrampolineSelfCheck(ctx, self, binary, memoryLimit, probeArgvSelfCheckArgs(), ErrProbeMemoryCeilingUnusable, runAs)
+// Only called when tr.armed() — an unarmed tr (no MemoryLimit, or a
+// degraded resolution) runs no trampoline for any real probe either, so there
+// is nothing this check would prove, and runTrampolineSelfCheck rejects one
+// outright.
+func verifyProbeMemoryCeiling(ctx context.Context, tr trampoline, binary string, runAs *Identity) error {
+	return runTrampolineSelfCheck(ctx, tr, binary, probeArgvSelfCheckArgs(), ErrProbeMemoryCeilingUnusable, runAs)
 }
 
 // verifyExtractMemoryCeiling is verifyProbeMemoryCeiling's counterpart for
 // the ffmpeg NewThumbnailer resolves, run when ThumbnailOptions.MemoryLimit
 // is nonzero. An error wraps ErrExtractMemoryCeilingUnusable.
-func verifyExtractMemoryCeiling(ctx context.Context, self, binary string, memoryLimit uint64, runAs *Identity) error {
-	return runTrampolineSelfCheck(ctx, self, binary, memoryLimit, extractArgvSelfCheckArgs(), ErrExtractMemoryCeilingUnusable, runAs)
+func verifyExtractMemoryCeiling(ctx context.Context, tr trampoline, binary string, runAs *Identity) error {
+	return runTrampolineSelfCheck(ctx, tr, binary, extractArgvSelfCheckArgs(), ErrExtractMemoryCeilingUnusable, runAs)
 }
 
 // runTrampolineSelfCheck is runSelfCheck's counterpart for a check that must
 // go through internal/memlimit's trampoline rather than exec binary
-// directly — self and memoryLimit are exactly the halves of the trampoline
-// field Prober.run and Thumbnailer.run pass to trampoline.wrap for their own
-// real execs, so this runs args under the identical mechanism a real probe or
-// extraction would.
+// directly — tr is exactly the trampoline field Prober, Thumbnailer and
+// SubtitleConverter wrap their own real execs with, so this runs args under
+// the identical mechanism a real probe, extraction or conversion would.
+//
+// A tr that is not armed is refused with an error wrapping rejectedErr
+// before anything is exec'd: wrap would run binary directly, so the check
+// would pass without proving anything about the ceiling.
 //
 // Any failure is reported as rejectedErr, deliberately without first asking
 // memlimit.Failed whether Dispatch's own machinery produced it or the real
@@ -323,22 +327,26 @@ func verifyExtractMemoryCeiling(ctx context.Context, self, binary string, memory
 // direct run (that is what verifyProbeArgv/verifyExtractArgv proved before
 // this ever runs), so anything that fails it now — Dispatch unable to apply
 // the ceiling, the real binary killed while starting under it, or the real
-// binary exiting non-zero once it has — is a fact about self/binary/
-// memoryLimit's combination that a caller cannot run against either, and
-// rejectedErr's own doc comment is what tells an operator which of the two
-// this is.
-func runTrampolineSelfCheck(ctx context.Context, self, binary string, memoryLimit uint64, args []string, rejectedErr error, runAs *Identity) error {
+// binary exiting non-zero once it has — is a fact about tr and binary's
+// combination that a caller cannot run against either, and rejectedErr's own
+// doc comment is what tells an operator which of the two this is.
+func runTrampolineSelfCheck(ctx context.Context, tr trampoline, binary string, args []string, rejectedErr error, runAs *Identity) error {
+	// An unarmed tr makes wrap exec binary directly, so the run below would
+	// pass without ever crossing the trampoline and prove nothing about the
+	// ceiling. Refused before anything is exec'd rather than left to the
+	// callers' own tr.armed() gates.
+	if !tr.armed() {
+		return fmt.Errorf("%w (%s): no memory ceiling to check: the trampoline is disabled, so the run would exec the binary directly",
+			rejectedErr, binary)
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, selfCheckTimeout)
 	defer cancel()
 
 	// childCmd, as runSelfCheck: memlimit.Dispatch also hands the real target
 	// an empty environment unconditionally, and the identity applies to the
 	// trampoline, whose execve the real target inherits it through.
-	// INVARIANT: every caller gates on memoryLimit > 0 (New, NewThumbnailer,
-	// NewSubtitleConverter), so wrap always yields the trampoline exec here.
-	// With a zero limit it would exec binary directly, and this ceiling check
-	// would pass without ever crossing the trampoline.
-	program, argv := trampoline{self: self, limit: memoryLimit}.wrap(binary, args)
+	program, argv := tr.wrap(binary, args)
 	cmd := childCmd(ctx, program, argv, runAs)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

@@ -7,7 +7,8 @@ import "github.com/juthoff/Media-Player/server/internal/memlimit"
 // directly or through internal/memlimit's re-exec trampoline, and how a failed
 // exit is read once it was (#805). Every exec site and every check for
 // Dispatch's own failure exit goes through it (Prober.output's ENOMEM ceiling
-// check, which is not about Dispatch, reads its limit directly), so a
+// check, which is not about Dispatch, asks only armed and reads the limit
+// directly for its log line), so a
 // self-check that must exec exactly as a real probe did (checkProbeDescriptor
 // confirming Probe, #788) cannot drift from that probe's own exec by a
 // hand-copied condition falling out of step.
@@ -29,8 +30,22 @@ type trampoline struct {
 	limit uint64
 }
 
+// armed reports whether t routes a child through the trampoline at all: true
+// exactly when t.limit is nonzero, whatever t.self holds. It is the one
+// spelling of that question — wrap and failed ask it, the constructors (New,
+// NewThumbnailer, NewSubtitleConverter) gate their ceiling self-check on it,
+// runTrampolineSelfCheck refuses a t that is not, and Prober.output reads an
+// ENOMEM as the ceiling's only when it is — so what "armed" means can change
+// in one place.
+//
+//	trampoline{}.armed()                                 // false
+//	trampoline{self: "/proc/self/exe", limit: 1}.armed() // true
+func (t trampoline) armed() bool {
+	return t.limit > 0
+}
+
 // wrap returns the program and argv to exec for running binary with args:
-// binary and args unchanged when t.limit is zero, otherwise t.self with
+// binary and args unchanged when t is not armed, otherwise t.self with
 // memlimit.Args wrapping binary's own path and argv, which memlimit.Dispatch
 // unpacks and execs in place once it has applied the ceiling.
 //
@@ -42,7 +57,7 @@ type trampoline struct {
 //	program, argv := trampoline{}.wrap("/usr/bin/ffprobe", []string{"-v", "error"})
 //	// program == "/usr/bin/ffprobe", argv == []string{"-v", "error"}
 func (t trampoline) wrap(binary string, args []string) (program string, argv []string) {
-	if t.limit == 0 {
+	if !t.armed() {
 		return binary, args
 	}
 	return t.self, memlimit.Args(t.limit, binary, args)
@@ -54,8 +69,8 @@ func (t trampoline) wrap(binary string, args []string) (program string, argv []s
 // purpose for both, so read as an ordinary non-zero exit it would blame the
 // file being probed or extracted for a fact about the machine.
 //
-// Always false when t.limit is zero: no trampoline ran, so every exit code is
+// Always false when t is not armed: no trampoline ran, so every exit code is
 // the real binary's own, even one that happens to equal Dispatch's.
 func (t trampoline) failed(exitCode int) bool {
-	return t.limit > 0 && memlimit.Failed(exitCode)
+	return t.armed() && memlimit.Failed(exitCode)
 }
