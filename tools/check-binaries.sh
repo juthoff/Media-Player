@@ -224,7 +224,7 @@ tracked_files() {
 # Single-quoted so $@ and $? expand in the inner sh. In each `sh -c "$grep_batch" grep ...`
 # call the bare `grep` is that shell's $0, not a second command; the flags start after it.
 grep_batch='grep "$@"; [ "$?" -le 1 ]'
-grep_failed() {
+base64_failed() {
   echo "check-binaries: the base64 scan failed (grep could not read a tracked file or could not run, or git could not read a symlink's link text or list the tracked paths) — cannot verify tracked files." >&2
   exit 1
 }
@@ -239,7 +239,7 @@ count_matches() {
 unwrapped=$(
   tracked_files \
     | (cd "$snapshot" && xargs -0 sh -c "$grep_batch" grep -I -l -E -e "$unwrapped_re" --)
-) || grep_failed
+) || base64_failed
 
 # -H keeps the path prefix even when xargs hands grep a single file; the count
 # is whatever follows the last colon.
@@ -248,12 +248,12 @@ wrapped=$(
     | (cd "$snapshot" && xargs -0 sh -c "$grep_batch" grep -I -H -c -E -e "$wrapped_re" --) \
     | while IFS= read -r line; do
         # INVARIANT: keep the if-form, as in tracked_files: a status-1 last iteration
-        # would reach `|| grep_failed` through pipefail and fail a clean tree.
+        # would reach `|| base64_failed` through pipefail and fail a clean tree.
         if [ "${line##*:}" -ge "$wrapped_min_lines" ]; then
           echo "${line%:*}"
         fi
       done
-) || grep_failed
+) || base64_failed
 
 # A symlink's own link text is never read by the passes above: tracked_files
 # follows a live link to its target and drops a dangling one, and file(1)
@@ -268,7 +268,7 @@ wrapped=$(
 # once per stage 1-3 and would be reported up to three times, and git refuses a
 # commit until it is resolved, which stages it at stage 0 for this pass (#870).
 # A grep status of 0 or 1 is a result; anything higher, or a cat-file that
-# fails, ends the loop at status 1 so the caller's `|| grep_failed` stops the
+# fails, ends the loop at status 1 so the caller's `|| base64_failed` stops the
 # guard.
 symlink_offenders() {
   # The tab sits in a variable because bash 3.2 (macOS /bin/bash) does not
@@ -291,7 +291,7 @@ symlink_offenders() {
   done
 }
 
-symlinks=$(symlink_offenders) || grep_failed
+symlinks=$(symlink_offenders) || base64_failed
 
 # Path names are tracked content too, and no pass above reads them: a name holds
 # up to 255 bytes per component (#841). path_offenders applies both shapes to
@@ -308,7 +308,7 @@ symlinks=$(symlink_offenders) || grep_failed
 # Bash's own =~ does the matching, so a name holding a newline stays one unit
 # and no program beyond git runs. git feeds a pipeline rather than a process
 # substitution, whose status bash drops, so under pipefail a git that fails ends
-# the function non-zero and the caller's `|| grep_failed` stops the guard. The
+# the function non-zero and the caller's `|| base64_failed` stops the guard. The
 # wrapped list is printed inside the same braces because the loop's variables
 # live in the pipeline's subshell.
 #
@@ -357,7 +357,7 @@ path_offenders() {
   }
 }
 
-paths=$(path_offenders) || grep_failed
+paths=$(path_offenders) || base64_failed
 
 report "text files must not carry an encoded payload (a base64 run of ${unwrapped_min_run}+ characters on one line):" "$unwrapped"
 report "text files must not carry an encoded payload (${wrapped_min_lines}+ lines of pure base64, ${wrapped_min_width}+ characters wide):" "$wrapped"
