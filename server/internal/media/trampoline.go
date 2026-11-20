@@ -5,13 +5,12 @@ import "github.com/juthoff/Media-Player/server/internal/memlimit"
 // trampoline is the one place this package decides whether a child —
 // an ffprobe or ffmpeg run, or a self-check standing in for one — is exec'd
 // directly or through internal/memlimit's re-exec trampoline, and how a failed
-// exit is read once it was (#805). Every exec site and every check for
-// Dispatch's own failure exit goes through it (Prober.output's ENOMEM ceiling
-// check, which is not about Dispatch, asks only armed and reads the limit
-// directly for its log line), so a
-// self-check that must exec exactly as a real probe did (checkProbeDescriptor
-// confirming Probe, #788) cannot drift from that probe's own exec by a
-// hand-copied condition falling out of step.
+// exit is read once it was (#805). Every exec site, every check for Dispatch's
+// own failure exit and every "is a ceiling in force?" question — Prober.output
+// reading an ffprobe ENOMEM as the ceiling's included (#838) — goes through it,
+// so a self-check that must exec exactly as a real probe did
+// (checkProbeDescriptor confirming Probe, #788) cannot drift from that probe's
+// own exec by a hand-copied condition falling out of step.
 //
 // Prober, Thumbnailer and SubtitleConverter each hold one in their trampoline
 // field, exactly as resolveTrampolineSelf returned it at construction, so self
