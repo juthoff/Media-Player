@@ -3,9 +3,9 @@
 // internal/memlimit's re-exec, and whether an exit status is the trampoline's
 // own failure rather than the real binary's.
 //
-// Package media, not media_test: trampoline and its two methods are
-// unexported. Both methods are pure, so nothing here forks; whether a wrapped
-// argv actually reaches the real binary is memorylimit_test.go's to prove.
+// Package media, not media_test: trampoline and its methods are unexported.
+// Every method is pure, so nothing here forks; whether a wrapped argv actually
+// reaches the real binary is memorylimit_test.go's to prove.
 //
 // Scenarios:
 //  1. wrap on a trampoline with no limit hands back the binary and args
@@ -24,6 +24,16 @@
 //     does: false for the zero value and for a self with no limit, true for a
 //     one-byte limit, a 512 MiB limit, and a limit with an empty self —
 //     checks: the returned bool
+//  6. builder returns a closure that execs exactly as wrap would on the argv
+//     buildArgs makes for the operand: the binary and that argv untouched for
+//     the zero value and for a self with no limit, self with memlimit's own
+//     argv for a 512 MiB and a one-byte limit — checks: the returned program
+//     equals binary or self, and the returned argv equals buildArgs(operand)
+//     or memlimit.Args(limit, binary, buildArgs(operand)) element for element
+//  7. the closure builder returns calls buildArgs with exactly the operand it
+//     was given, once per call and never cached — checks: the operand
+//     buildArgs received, and the number of buildArgs calls after one closure
+//     call (1) and after a second (2)
 //
 // Out of scope:
 //   - What Dispatch does with the argv wrap builds: internal/memlimit's own
@@ -172,6 +182,103 @@ func TestTrampolineArmed(t *testing.T) {
 
 			if got := tc.tr.armed(); got != tc.want {
 				t.Errorf("%+v.armed() = %t, want %t", tc.tr, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestTrampolineBuilder covers scenarios 6 and 7 in the file header.
+func TestTrampolineBuilder(t *testing.T) {
+	t.Parallel()
+
+	const (
+		// self stands in for this process's own executable.
+		self = "/proc/self/exe"
+		// binary stands in for a resolved ffprobe path.
+		binary = "/usr/bin/ffprobe"
+		// operand stands in for the descriptor path a probe reads its file
+		// through.
+		operand = "/dev/fd/3"
+	)
+	// buildArgs is a representative probe argv builder, the operand last. It
+	// is pure, so the expectations below can call it themselves.
+	buildArgs := func(operand string) []string {
+		return []string{"-v", "error", "-show_streams", operand}
+	}
+
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+		// tr is the trampoline under test.
+		tr trampoline
+		// wantProgram is the program the built closure must return.
+		wantProgram string
+		// wantArgv is the argv the built closure must return.
+		wantArgv []string
+	}{
+		{
+			name:        "the zero value execs the binary directly",
+			tr:          trampoline{},
+			wantProgram: binary,
+			wantArgv:    buildArgs(operand),
+		},
+		{
+			name:        "a self with no limit still execs the binary directly",
+			tr:          trampoline{self: self, limit: 0},
+			wantProgram: binary,
+			wantArgv:    buildArgs(operand),
+		},
+		{
+			name:        "a limit execs self with memlimit's trampoline argv",
+			tr:          trampoline{self: self, limit: 512 << 20},
+			wantProgram: self,
+			wantArgv:    memlimit.Args(512<<20, binary, buildArgs(operand)),
+		},
+		{
+			name:        "a one-byte limit is still a limit",
+			tr:          trampoline{self: self, limit: 1},
+			wantProgram: self,
+			wantArgv:    memlimit.Args(1, binary, buildArgs(operand)),
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the returned program and argv, the operand
+			// buildArgs received, and the number of buildArgs calls after one
+			// and after two closure calls.
+			t.Parallel()
+
+			// calls counts how many times the closure invoked buildArgs.
+			calls := 0
+			// gotOperand is the operand buildArgs last received.
+			gotOperand := ""
+			// counting wraps buildArgs, recording each call and its operand.
+			counting := func(operand string) []string {
+				calls++
+				gotOperand = operand
+				return buildArgs(operand)
+			}
+
+			build := tc.tr.builder(binary, counting)
+			program, argv := build(operand)
+
+			if program != tc.wantProgram {
+				t.Errorf("%+v.builder()(%q) program = %q, want %q", tc.tr, operand, program, tc.wantProgram)
+			}
+			if !slices.Equal(argv, tc.wantArgv) {
+				t.Errorf("%+v.builder()(%q) argv = %q, want %q", tc.tr, operand, argv, tc.wantArgv)
+			}
+			if gotOperand != operand {
+				t.Errorf("%+v.builder()(%q) handed buildArgs %q, want %q", tc.tr, operand, gotOperand, operand)
+			}
+			if calls != 1 {
+				t.Errorf("%+v.builder()(%q) called buildArgs %d times, want 1", tc.tr, operand, calls)
+			}
+
+			build(operand)
+			if calls != 2 {
+				t.Errorf("after a second call, buildArgs ran %d times in all, want 2 — "+
+					"the closure must build a fresh argv on every call", calls)
 			}
 		})
 	}

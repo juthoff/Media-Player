@@ -10,7 +10,9 @@ import "github.com/juthoff/Media-Player/server/internal/memlimit"
 // reading an ffprobe ENOMEM as the ceiling's included (#838) — goes through it,
 // so a self-check that must exec exactly as a real probe did
 // (checkProbeDescriptor confirming Probe, #788) cannot drift from that probe's
-// own exec by a hand-copied condition falling out of step.
+// own exec by a hand-copied condition falling out of step. A site that execs
+// directly still goes through it, as the zero value (see builder, #865);
+// runSelfCheck is the one deliberate exception, and its comment says why.
 //
 // Prober, Thumbnailer and SubtitleConverter each hold one in their trampoline
 // field, exactly as resolveTrampolineSelf returned it at construction, so self
@@ -60,6 +62,29 @@ func (t trampoline) wrap(binary string, args []string) (program string, argv []s
 		return binary, args
 	}
 	return t.self, memlimit.Args(t.limit, binary, args)
+}
+
+// builder returns the program-and-argv builder an exec site hands its
+// operand to once attachDescriptor has said which /dev/fd/N the child's file
+// landed on: buildArgs makes binary's own argv around that operand, and t.wrap
+// decides what is actually exec'd. It is the one shape every descriptor-taking
+// exec site in this package builds through — Prober.run for every real probe,
+// runFFmpeg for every real extraction and conversion, and
+// runDescriptorSelfCheck's three callers — so a site that execs directly says
+// so by passing the zero trampoline rather than by skipping wrap (#865).
+//
+// The returned closure calls buildArgs exactly once per call, with the operand
+// it was given, and caches nothing.
+//
+//	build := trampoline{}.builder("/usr/bin/ffmpeg", func(operand string) []string {
+//		return []string{"-i", operand}
+//	})
+//	program, argv := build("/dev/fd/3")
+//	// program == "/usr/bin/ffmpeg", argv == []string{"-i", "/dev/fd/3"}
+func (t trampoline) builder(binary string, buildArgs func(operand string) []string) func(operand string) (program string, argv []string) {
+	return func(operand string) (string, []string) {
+		return t.wrap(binary, buildArgs(operand))
+	}
 }
 
 // failed reports whether exitCode is the trampoline's own failure — the

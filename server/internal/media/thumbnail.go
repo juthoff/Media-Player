@@ -944,9 +944,9 @@ func (t *Thumbnailer) run(ctx context.Context, file *os.File, offset time.Durati
 // Thumbnailer.run for a frame, SubtitleConverter's two methods for WebVTT. It
 // attaches file as the child's descriptor, builds the argv around the operand
 // that attachment yields, substitutes the memory-limit trampoline through
-// tr.wrap (a direct exec for the zero trampoline), caps both output streams and
-// runs the child under ctx with an empty environment, as runAs when that is set
-// (childCmd).
+// tr.builder (a direct exec for the zero trampoline), caps both output streams
+// and runs the child under ctx with an empty environment, as runAs when that is
+// set (childCmd).
 // stdoutLimit is the cap on what the child may print, maxImage for a frame
 // and MaxWebVTTBytes for a subtitle; stderr is always capped at maxStderr.
 //
@@ -967,7 +967,7 @@ func runFFmpeg(ctx context.Context, binary string, tr trampoline, runAs *Identit
 	// limit was configured. cmd/mediaserver's real Thumbnailer and converter set
 	// one (ExtractMemoryLimit); one built with its MemoryLimit left at zero —
 	// every fake-backed test in this package — never takes it.
-	program, args := tr.wrap(binary, buildArgs(operand))
+	program, args := tr.builder(binary, buildArgs)(operand)
 	cmd := childCmd(ctx, program, args, runAs)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr

@@ -252,9 +252,11 @@ const convertCheckContent = "1\n00:00:00,000 --> 00:00:01,000\nself-check\n"
 // answers any argv with exit 0 construct a converter, as it constructs a
 // Thumbnailer.
 func verifyConvertArgv(ctx context.Context, binary string, runAs *Identity) error {
-	build := func(operand string) (string, []string) {
-		return binary, webvttArgs(sidecarDemuxers["subrip"], sidecarMapSpec, operand)
-	}
+	// The zero trampoline: a direct exec, as for the extraction side. The
+	// ceiling is verifyConvertMemoryCeiling's to prove.
+	build := trampoline{}.builder(binary, func(operand string) []string {
+		return webvttArgs(sidecarDemuxers["subrip"], sidecarMapSpec, operand)
+	})
 	// The run is the sidecar conversion itself, so a build that cannot convert
 	// is refused on the exit status alone — see the function comment.
 	_, stderr, timedOut, runErr := runDescriptorSelfCheck(ctx, []byte(convertCheckContent), build, runAs)
@@ -287,8 +289,8 @@ func verifyConvertMemoryCeiling(ctx context.Context, tr trampoline, binary strin
 }
 
 // verifyProbeMemoryCeiling proves that the resolved ffprobe can still start
-// under tr — the exact trampoline Prober.run hands its own wrap once it is
-// armed — before any file from the library is ever probed
+// under tr — the exact trampoline Prober.run builds its own exec through once
+// it is armed — before any file from the library is ever probed
 // through it.
 //
 // It runs probeArgvSelfCheckArgs' own argv a second time, through
@@ -472,7 +474,7 @@ func verifyProbeDescriptor(ctx context.Context, binary string, logger *slog.Logg
 // the zero trampoline: New's check stays direct, and the trampoline is
 // verifyProbeMemoryCeiling's to prove.
 func checkProbeDescriptor(ctx context.Context, tr trampoline, binary string, runAs *Identity) error {
-	build := func(operand string) (string, []string) { return tr.wrap(binary, probeArgs(operand)) }
+	build := tr.builder(binary, probeArgs)
 	stdout, _, timedOut, runErr := runDescriptorSelfCheck(ctx, descriptorCheckContent, build, runAs)
 	if runErr == nil {
 		return nil
@@ -555,7 +557,9 @@ func checkProbeDescriptor(ctx context.Context, tr trampoline, binary string, run
 // at all — returns nil and lets NewThumbnailer proceed; a staging failure is
 // logged first, on the same rule verifyProbeDescriptor documents.
 func verifyExtractDescriptor(ctx context.Context, binary string, logger *slog.Logger, runAs *Identity) error {
-	build := func(operand string) (string, []string) { return binary, thumbnailArgs(0, 0, operand) }
+	// The zero trampoline: a direct exec, as verifyProbeDescriptor's. The
+	// ceiling is verifyExtractMemoryCeiling's to prove.
+	build := trampoline{}.builder(binary, func(operand string) []string { return thumbnailArgs(0, 0, operand) })
 	_, stderr, timedOut, runErr := runDescriptorSelfCheck(ctx, descriptorCheckContent, build, runAs)
 	if runErr == nil {
 		return nil
@@ -609,11 +613,12 @@ func verifyExtractDescriptor(ctx context.Context, binary string, logger *slog.Lo
 //
 // build returns the program as well as the argv so a caller going through
 // the memory-limit trampoline (checkProbeDescriptor) can hand back tr.wrap's
-// answer whole, wrapping once per run (#837); a direct caller returns its own
-// binary unchanged. build is called exactly once. attachDescriptor's answer is
-// always probeDescriptorPath's own string for the single entry staged here,
-// but nothing here assumes that; a second entry staged ahead of this one
-// would still get the argv it actually needs.
+// answer whole, wrapping once per run (#837). Every caller makes it with
+// trampoline.builder, a direct one with the zero trampoline (#865). build is
+// called exactly once. attachDescriptor's answer is always
+// probeDescriptorPath's own string for the single entry staged here, but
+// nothing here assumes that; a second entry staged ahead of this one would
+// still get the argv it actually needs.
 //
 // The file's content is content: for the two descriptor checks
 // descriptorCheckContent, four zero bytes that are not media of any kind, and

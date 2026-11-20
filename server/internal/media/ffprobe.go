@@ -404,10 +404,11 @@ func (p *Prober) run(ctx context.Context, file *os.File) (stdout, stderr *capped
 
 	// The trampoline stands in for ffprobe only when a memory limit was
 	// configured; every other caller of New leaves MemoryLimit zero and gets
-	// the direct form unchanged. trampoline.wrap is the one place that swap is
-	// decided, shared with checkProbeDescriptor so the check confirming a
-	// descriptor failure execs exactly as this probe did (#788, #805).
-	binary, args := p.trampoline.wrap(p.binary, probeArgs(operand))
+	// the direct form unchanged. The trampoline, built through
+	// trampoline.builder, is the one place that swap is decided, shared with
+	// checkProbeDescriptor so the check confirming a descriptor failure execs
+	// exactly as this probe did (#788, #805, #865).
+	binary, args := p.trampoline.builder(p.binary, probeArgs)(operand)
 	// childCmd empties the environment and applies the configured identity:
 	// see its comment for why each.
 	cmd := childCmd(ctx, binary, args, p.runAs)
