@@ -7,9 +7,10 @@ import (
 )
 
 // The names New, NewThumbnailer and NewSubtitleConverter identify themselves
-// by when they call resolveTrampolineSelf, which reports whichever it was
-// given as the "subsystem" attribute of its degradation log line — the one
-// line an operator gets for a memory ceiling that was withdrawn.
+// by when they call armTrampolineSelf, whose resolveTrampolineSelf reports
+// whichever it was given as the "subsystem" attribute of its degradation log
+// line — the one line an operator gets for a memory ceiling that was
+// withdrawn.
 //
 // Constants rather than a literal at each call site, so the spelling an
 // operator greps the journal for is written once and getting it wrong is a
@@ -75,4 +76,26 @@ func resolveTrampolineSelf(limitBytes uint64, logger *slog.Logger, subsystem str
 		return trampoline{}
 	}
 	return trampoline{self: resolved, limit: limitBytes}
+}
+
+// armTrampolineSelf is the one step New, NewThumbnailer and
+// NewSubtitleConverter each take to get the trampoline they store: it resolves
+// it through resolveTrampolineSelf and then, unless skipCheck is set, proves it
+// with verify — the constructor's own verify*MemoryCeiling, bound to its
+// binary and identity. A verify error comes back unchanged with the zero
+// trampoline, for the constructor to return as its own failure.
+//
+// verify runs only on an armed trampoline, gated on tr.armed() rather than on
+// limitBytes: a resolution that degraded zeroes tr, and every
+// verify*MemoryCeiling refuses a zero trampoline outright, so gating on what
+// was asked for would fail construction instead of degrading.
+func armTrampolineSelf(limitBytes uint64, logger *slog.Logger, subsystem string, skipCheck bool, verify func(trampoline) error) (trampoline, error) {
+	tr := resolveTrampolineSelf(limitBytes, logger, subsystem)
+	if skipCheck || !tr.armed() {
+		return tr, nil
+	}
+	if err := verify(tr); err != nil {
+		return trampoline{}, err
+	}
+	return tr, nil
 }

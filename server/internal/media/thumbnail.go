@@ -554,15 +554,10 @@ func NewThumbnailer(opts ThumbnailOptions) (*Thumbnailer, error) {
 	// constructor that is going to succeed. Outside the SkipArgvSelfCheck
 	// gate for the same reason too — the Thumbnailer below needs its
 	// trampoline either way.
-	tr := resolveTrampolineSelf(opts.MemoryLimit, opts.Logger, subsystemExtractions)
-
-	// tr.armed(), not opts.MemoryLimit, for the reason New gives at the same
-	// step: a degraded resolution zeroes tr, which the ceiling check refuses
-	// rather than skips.
-	if !opts.SkipArgvSelfCheck && tr.armed() {
-		if err := verifyExtractMemoryCeiling(context.Background(), tr, binary, runAs); err != nil {
-			return nil, err
-		}
+	tr, err := armTrampolineSelf(opts.MemoryLimit, opts.Logger, subsystemExtractions, opts.SkipArgvSelfCheck,
+		func(tr trampoline) error { return verifyExtractMemoryCeiling(context.Background(), tr, binary, runAs) })
+	if err != nil {
+		return nil, err
 	}
 
 	timeout := opts.Timeout

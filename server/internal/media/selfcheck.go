@@ -335,8 +335,8 @@ func verifyExtractMemoryCeiling(ctx context.Context, tr trampoline, binary strin
 func runTrampolineSelfCheck(ctx context.Context, tr trampoline, binary string, args []string, rejectedErr error, runAs *Identity) error {
 	// An unarmed tr makes wrap exec binary directly, so the run below would
 	// pass without ever crossing the trampoline and prove nothing about the
-	// ceiling. Refused before anything is exec'd rather than left to the
-	// callers' own tr.armed() gates.
+	// ceiling. Refused before anything is exec'd rather than left to
+	// armTrampolineSelf's tr.armed() gate.
 	if !tr.armed() {
 		return fmt.Errorf("%w (%s): no memory ceiling to check: the trampoline is disabled, so the run would exec the binary directly",
 			rejectedErr, binary)
