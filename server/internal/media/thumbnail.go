@@ -524,22 +524,10 @@ type Thumbnailer struct {
 // check nothing to prove, so it does not run either
 // (resolveTrampolineSelf).
 func NewThumbnailer(opts ThumbnailOptions) (*Thumbnailer, error) {
-	if opts.Logger == nil {
-		return nil, errors.New("media: a logger is required")
-	}
-
-	name := opts.Binary
-	if name == "" {
-		name = defaultExtractBinary
-	}
-	binary, err := exec.LookPath(name)
+	binary, runAs, err := resolveBinary(opts.Logger, opts.Binary, defaultExtractBinary, ErrExtractUnavailable, opts.RunAs)
 	if err != nil {
-		// Both causes, for the reason New gives: an operator debugging the
-		// add-on needs to tell a missing package from one installed without an
-		// execute bit.
-		return nil, fmt.Errorf("locating %q: %w: %w", name, ErrExtractUnavailable, err)
+		return nil, err
 	}
-	runAs := copyIdentity(opts.RunAs)
 	if !opts.SkipArgvSelfCheck {
 		if err := verifyExtractArgv(context.Background(), binary, runAs); err != nil {
 			return nil, err
@@ -560,14 +548,9 @@ func NewThumbnailer(opts ThumbnailOptions) (*Thumbnailer, error) {
 		return nil, err
 	}
 
-	timeout := opts.Timeout
-	if timeout <= 0 {
-		timeout = defaultExtractTimeout
-	}
-
 	return &Thumbnailer{
 		binary:     binary,
-		timeout:    timeout,
+		timeout:    timeoutOr(opts.Timeout, defaultExtractTimeout),
 		logger:     opts.Logger,
 		trampoline: tr,
 		runAs:      runAs,

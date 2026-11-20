@@ -325,21 +325,10 @@ type Prober struct {
 // ERROR, which also leaves the third check with no ceiling left to prove, so
 // it does not run; see resolveTrampolineSelf for why it degrades.
 func New(opts Options) (*Prober, error) {
-	if opts.Logger == nil {
-		return nil, errors.New("media: a logger is required")
-	}
-
-	name := opts.Binary
-	if name == "" {
-		name = defaultBinary
-	}
-	binary, err := exec.LookPath(name)
+	binary, runAs, err := resolveBinary(opts.Logger, opts.Binary, defaultBinary, ErrProbeUnavailable, opts.RunAs)
 	if err != nil {
-		// Both causes, because an operator debugging the add-on needs to tell a
-		// missing ffmpeg package from one installed without an execute bit.
-		return nil, fmt.Errorf("locating %q: %w: %w", name, ErrProbeUnavailable, err)
+		return nil, err
 	}
-	runAs := copyIdentity(opts.RunAs)
 	if !opts.SkipArgvSelfCheck {
 		if err := verifyProbeArgv(context.Background(), binary, runAs); err != nil {
 			return nil, err
@@ -361,18 +350,47 @@ func New(opts Options) (*Prober, error) {
 		return nil, err
 	}
 
-	timeout := opts.Timeout
-	if timeout <= 0 {
-		timeout = defaultProbeTimeout
-	}
-
 	return &Prober{
 		binary:     binary,
-		timeout:    timeout,
+		timeout:    timeoutOr(opts.Timeout, defaultProbeTimeout),
 		logger:     opts.Logger,
 		trampoline: tr,
 		runAs:      runAs,
 	}, nil
+}
+
+// resolveBinary is the preamble New, NewThumbnailer and NewSubtitleConverter
+// share, run before any of their self-checks: it refuses a nil logger, resolves
+// name (fallback when name is empty) with exec.LookPath, and copies runAs.
+//
+// A nil logger is a programming error and comes back as a plain error that
+// wraps no sentinel. A failed lookup comes back wrapping unavailable — the
+// calling constructor's own ErrProbeUnavailable or ErrExtractUnavailable — and
+// the lookup's own error, as "locating %q: <unavailable>: <cause>". On any
+// error the path is empty and the identity nil.
+func resolveBinary(logger *slog.Logger, name, fallback string, unavailable error, runAs *Identity) (string, *Identity, error) {
+	if logger == nil {
+		return "", nil, errors.New("media: a logger is required")
+	}
+	if name == "" {
+		name = fallback
+	}
+	binary, err := exec.LookPath(name)
+	if err != nil {
+		// Both causes, because an operator debugging the add-on needs to tell a
+		// missing ffmpeg package from one installed without an execute bit.
+		return "", nil, fmt.Errorf("locating %q: %w: %w", name, unavailable, err)
+	}
+	return binary, copyIdentity(runAs), nil
+}
+
+// timeoutOr returns d, or fallback when d is zero or negative: the defaulting
+// every constructor applies to its Options' Timeout.
+func timeoutOr(d, fallback time.Duration) time.Duration {
+	if d <= 0 {
+		return fallback
+	}
+	return d
 }
 
 // copyIdentity returns a copy of id, or nil for nil, so a caller that changes

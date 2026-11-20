@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -127,19 +126,10 @@ type SubtitleConverter struct {
 // ErrConvertMemoryCeilingUnusable, on the terms NewThumbnailer documents for
 // its own.
 func NewSubtitleConverter(opts SubtitleConverterOptions) (*SubtitleConverter, error) {
-	if opts.Logger == nil {
-		return nil, errors.New("media: a logger is required")
-	}
-
-	name := opts.Binary
-	if name == "" {
-		name = defaultExtractBinary
-	}
-	binary, err := exec.LookPath(name)
+	binary, runAs, err := resolveBinary(opts.Logger, opts.Binary, defaultExtractBinary, ErrExtractUnavailable, opts.RunAs)
 	if err != nil {
-		return nil, fmt.Errorf("locating %q: %w: %w", name, ErrExtractUnavailable, err)
+		return nil, err
 	}
-	runAs := copyIdentity(opts.RunAs)
 	if !opts.SkipArgvSelfCheck {
 		if err := verifyConvertArgv(context.Background(), binary, runAs); err != nil {
 			return nil, err
@@ -154,13 +144,9 @@ func NewSubtitleConverter(opts SubtitleConverterOptions) (*SubtitleConverter, er
 		return nil, err
 	}
 
-	timeout := opts.Timeout
-	if timeout <= 0 {
-		timeout = defaultConvertTimeout
-	}
 	return &SubtitleConverter{
 		binary:     binary,
-		timeout:    timeout,
+		timeout:    timeoutOr(opts.Timeout, defaultConvertTimeout),
 		logger:     opts.Logger,
 		trampoline: tr,
 		runAs:      runAs,
