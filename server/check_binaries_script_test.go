@@ -280,6 +280,13 @@
 //     mixed run>.txt: exit status 1, stderr names all five. The / is in the
 //     alphabet, so each path holds one 49-character run and the five total 245;
 //     the run is measured over the whole path, not each component (#869).
+//  64. a tracked dangling symlink with the scenario 15 link text at
+//     assets/link<TAB>name<SPACE> (a tab inside, a trailing space): exit
+//     status 1, and one line of stderr is exactly that path, tab and trailing
+//     space included. The symlink pass splits each `git ls-files -s` entry with
+//     read but takes the path after the tab itself, because read would strip a
+//     trailing space from its last field (#872). Skipped where the host refuses
+//     the name.
 //
 // Every scenario in TestCheckBinariesScript also asserts that stderr does not
 // name the clean file staged beside the fixtures.
@@ -308,6 +315,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -328,8 +336,16 @@ type checkBinariesFixture struct {
 	// text is linkTo, written in place of body. The target need not exist, so
 	// a scenario can stage a dangling link, which git stores at mode 120000
 	// with the link text as its blob. A host that refuses a linkTo holding a
-	// newline skips the scenario rather than failing it.
+	// newline, or a link path holding a newline or tab or ending in a space,
+	// skips the scenario rather than failing it.
 	linkTo string
+}
+
+// checkBinariesOddName reports whether s holds a newline or a tab or ends in a
+// space: the shapes a host filesystem may refuse in a symlink's path, so a
+// scenario built on one is skipped there rather than failed.
+func checkBinariesOddName(s string) bool {
+	return strings.ContainsAny(s, "\n\t") || strings.HasSuffix(s, " ")
 }
 
 // checkBinariesCleanFile is the path of an ordinary prose file staged beside
@@ -764,7 +780,9 @@ func checkBinariesRepo(t *testing.T) string {
 // checkBinariesWrite writes one fixture under root, creating its parent
 // directories as needed. A fixture with linkTo set becomes a symbolic link
 // to linkTo rather than a file holding body. A host that refuses a fixture
-// path holding a newline skips the scenario rather than failing it.
+// path holding a newline, or a symlink whose link text holds a newline or
+// whose path checkBinariesOddName flags, skips the scenario rather than
+// failing it.
 func checkBinariesWrite(t *testing.T, root string, f checkBinariesFixture) {
 	t.Helper()
 
@@ -776,6 +794,9 @@ func checkBinariesWrite(t *testing.T, root string, f checkBinariesFixture) {
 		if err := os.Symlink(f.linkTo, path); err != nil {
 			if strings.Contains(f.linkTo, "\n") {
 				t.Skipf("skipping: the host refuses a symlink whose link text holds a newline: %v", err)
+			}
+			if checkBinariesOddName(f.path) {
+				t.Skipf("skipping: the host refuses a symlink named %q: %v", f.path, err)
 			}
 			t.Fatalf("symlink %s -> %s: %v", f.path, f.linkTo, err)
 		}
@@ -947,6 +968,10 @@ func TestCheckBinariesScript(t *testing.T) {
 		// wantNamedOnce are paths stderr must mention exactly once: an
 		// offender listed once per index stage would repeat.
 		wantNamedOnce []string
+		// wantLines are paths that must each be one whole line of stderr,
+		// byte for byte: a substring match would still pass a path that lost
+		// a trailing space or gained a prefix.
+		wantLines []string
 	}{
 		{
 			name:         "plain text files only pass",
@@ -1176,6 +1201,12 @@ func TestCheckBinariesScript(t *testing.T) {
 			files:     nameFixtures(acrossNames...),
 			wantExit:  1,
 			wantNamed: acrossNames,
+		},
+		{
+			name:      "a tracked dangling symlink named with a tab inside and a trailing space fails naming its full path",
+			files:     []checkBinariesFixture{{path: "assets/link\tname ", linkTo: checkBinariesRun(120), tracked: true}},
+			wantExit:  1,
+			wantLines: []string{"assets/link\tname "},
 		},
 		{
 			name:      "a gzip stream tracked at the top-level path - fails naming ./-",
@@ -1446,6 +1477,12 @@ func TestCheckBinariesScript(t *testing.T) {
 			for _, want := range tc.wantNamedOnce {
 				if n := strings.Count(stderr, want); n != 1 {
 					t.Errorf("stderr = %q, names %s %d times, want exactly once", stderr, want, n)
+				}
+			}
+			lines := strings.Split(stderr, "\n")
+			for _, want := range tc.wantLines {
+				if !slices.Contains(lines, want) {
+					t.Errorf("stderr = %q, want a line that is exactly %q", stderr, want)
 				}
 			}
 			for _, unwanted := range append([]string{checkBinariesCleanFile}, tc.wantNotNamed...) {

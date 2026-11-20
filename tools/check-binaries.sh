@@ -288,25 +288,28 @@ wrapped=$(
 # stage-0 entries are judged, as in the snapshot: an unmerged symlink is listed
 # once per stage 1-3 and would be reported up to three times, and git refuses a
 # commit until it is resolved, which stages it at stage 0 for this pass (#870).
-# A grep status of 0 or 1 is a result; anything higher, or a cat-file that
-# fails, ends the loop at status 1 so the caller's `|| base64_failed` stops the
-# guard.
+# A grep status of 0 or 1 is a result; anything higher, a cat-file that fails,
+# or a here-string bash cannot create ends the loop at status 1 so the caller's
+# `|| base64_failed` stops the guard.
 symlink_offenders() {
   # The tab sits in a variable because bash 3.2 (macOS /bin/bash) does not
   # expand $'\t' inside a double-quoted ${...%%...} or ${...#...} pattern.
   tab=$'\t'
   git ls-files -s -z | while IFS= read -r -d '' entry; do
-    # meta is "<mode> <object> <stage>", so its last space-separated field is the stage.
-    meta=${entry%%"$tab"*}
+    # Split once: read takes the three fields before the tab, and the path is
+    # everything after it, kept out of read, which strips trailing whitespace
+    # from its last field. Before bash 5.1 the here-string is a temp file; if
+    # bash cannot create it, read never runs and the fields keep the previous
+    # entry's values. errexit is off under the caller's ||, so exit here.
+    IFS=' ' read -r mode object stage <<<"${entry%%"$tab"*}" || exit 1
+    path=${entry#*"$tab"}
     # INVARIANT: keep the if-forms, as in tracked_files.
-    if [ "${entry%% *}" = 120000 ] && [ "${meta##* }" = 0 ]; then
-      object=${entry#* }
-      object=${object%% *}
+    if [ "$mode" = 120000 ] && [ "$stage" = 0 ]; then
       text=$(git cat-file blob "$object") || exit 1
       runs=$(count_matches "$unwrapped_re" "$text") || exit 1
       lines=$(count_matches "$wrapped_re" "$text") || exit 1
       if [ "$runs" -ge 1 ] || [ "$lines" -ge "$wrapped_min_lines" ]; then
-        printf '%s\n' "${entry#*"$tab"}"
+        printf '%s\n' "$path"
       fi
     fi
   done
