@@ -300,6 +300,13 @@
 // application/<type> word to its end: the padding varies with the batch and
 // the type with the libmagic version, so only that shape is pinned.
 //
+// The script promises bash 3.2, the /bin/bash macOS ships, so every scenario
+// of TestCheckBinariesScript runs a second time, with identical assertions,
+// under /bin/bash wherever it reports a 3.x BASH_VERSINFO (macOS), and that
+// second run is skipped elsewhere (#884). The interpreter is passed to
+// exitCodeWith explicitly because exec resolves the program against the test
+// process's PATH and ignores cmd.Env's, so no scrubbed PATH could select it.
+//
 // Out of scope:
 //   - Git history. The script reads the index by design; a blob removed from
 //     the index but present in an old commit is not its concern.
@@ -933,7 +940,8 @@ func TestCheckBinariesScript(t *testing.T) {
 		return out
 	}
 
-	tests := []struct {
+	// testCase is one scenario of the table, run once per interpreter.
+	type testCase struct {
 		// name is the subtest title, read as a plain-English scenario.
 		name string
 		// files are written into the repository beside the staged script and
@@ -978,7 +986,9 @@ func TestCheckBinariesScript(t *testing.T) {
 		// start a stderr line shaped like file(1)'s own output, as
 		// checkBinariesHasMIMELine reads it.
 		wantMIMELines []string
-	}{
+	}
+
+	tests := []testCase{
 		{
 			name:         "plain text files only pass",
 			files:        []checkBinariesFixture{{path: "README.md", body: []byte("# Title\n\nProse.\n"), tracked: true}},
@@ -1438,70 +1448,106 @@ func TestCheckBinariesScript(t *testing.T) {
 		},
 	}
 
+	// run builds tc's repository and runs the script there under the
+	// interpreter bash, a name exec looks up on PATH or an absolute path.
+	run := func(t *testing.T, tc testCase, bash string) {
+		// Attributes checked: process exit status, which whole stderr
+		// lines each offending path fills (bare, or file(1)'s
+		// "<path>: application/<type>" for the MIME pass), how often an
+		// unmerged offender is named, and which fixture paths stderr does
+		// not name.
+		t.Helper()
+
+		if tc.minGit != [2]int{} {
+			checkBinariesNeedGit(t, tc.minGit[0], tc.minGit[1])
+		}
+
+		root := checkBinariesRepo(t)
+		for _, f := range append([]checkBinariesFixture{clean}, tc.files...) {
+			checkBinariesWrite(t, root, f)
+			if f.tracked {
+				checkBinariesGit(t, root, "add", "--", f.path)
+			}
+		}
+		for _, args := range tc.gitAfterStaging {
+			checkBinariesGit(t, root, args...)
+		}
+		for _, p := range tc.unmergeAfterStaging {
+			checkBinariesUnmerge(t, root, p)
+		}
+		for _, p := range tc.removeAfterStaging {
+			if err := os.Remove(filepath.Join(root, filepath.FromSlash(p))); err != nil {
+				t.Fatalf("remove %s: %v", p, err)
+			}
+		}
+		for p, body := range tc.replaceAfterStaging {
+			if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(p)), body, 0o644); err != nil {
+				t.Fatalf("overwrite %s: %v", p, err)
+			}
+		}
+
+		code, stdout, stderr := exitCodeWith(t, bash, filepath.Join("tools", "check-binaries.sh"), root, tc.env)
+
+		if code != tc.wantExit {
+			t.Errorf("exit status = %d, want %d (stdout: %q, stderr: %q)", code, tc.wantExit, stdout, stderr)
+		}
+		for _, want := range tc.wantNamedOnce {
+			if n := strings.Count(stderr, want); n != 1 {
+				t.Errorf("stderr = %q, names %s %d times, want exactly once", stderr, want, n)
+			}
+		}
+		for _, want := range tc.wantLines {
+			if !strings.Contains("\n"+stderr, "\n"+want+"\n") {
+				t.Errorf("stderr = %q, want whole lines that are exactly %q", stderr, want)
+			}
+		}
+		for _, want := range tc.wantMIMELines {
+			if !checkBinariesHasMIMELine(stderr, want) {
+				t.Errorf("stderr = %q, want a line starting %q, then blanks and one application/<type> to its end", stderr, want+":")
+			}
+		}
+		for _, unwanted := range append([]string{checkBinariesCleanFile}, tc.wantNotNamed...) {
+			if strings.Contains(stderr, unwanted) {
+				t.Errorf("stderr = %q, want it not to name %s: that file holds no payload", stderr, unwanted)
+			}
+		}
+	}
+
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Attributes checked: process exit status, which whole stderr
-			// lines each offending path fills (bare, or file(1)'s
-			// "<path>: application/<type>" for the MIME pass), how often an
-			// unmerged offender is named, and which fixture paths stderr does
-			// not name.
 			t.Parallel()
-
-			if tc.minGit != [2]int{} {
-				checkBinariesNeedGit(t, tc.minGit[0], tc.minGit[1])
-			}
-
-			root := checkBinariesRepo(t)
-			for _, f := range append([]checkBinariesFixture{clean}, tc.files...) {
-				checkBinariesWrite(t, root, f)
-				if f.tracked {
-					checkBinariesGit(t, root, "add", "--", f.path)
-				}
-			}
-			for _, args := range tc.gitAfterStaging {
-				checkBinariesGit(t, root, args...)
-			}
-			for _, p := range tc.unmergeAfterStaging {
-				checkBinariesUnmerge(t, root, p)
-			}
-			for _, p := range tc.removeAfterStaging {
-				if err := os.Remove(filepath.Join(root, filepath.FromSlash(p))); err != nil {
-					t.Fatalf("remove %s: %v", p, err)
-				}
-			}
-			for p, body := range tc.replaceAfterStaging {
-				if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(p)), body, 0o644); err != nil {
-					t.Fatalf("overwrite %s: %v", p, err)
-				}
-			}
-
-			code, stdout, stderr := exitCode(t, filepath.Join("tools", "check-binaries.sh"), root, tc.env)
-
-			if code != tc.wantExit {
-				t.Errorf("exit status = %d, want %d (stdout: %q, stderr: %q)", code, tc.wantExit, stdout, stderr)
-			}
-			for _, want := range tc.wantNamedOnce {
-				if n := strings.Count(stderr, want); n != 1 {
-					t.Errorf("stderr = %q, names %s %d times, want exactly once", stderr, want, n)
-				}
-			}
-			for _, want := range tc.wantLines {
-				if !strings.Contains("\n"+stderr, "\n"+want+"\n") {
-					t.Errorf("stderr = %q, want whole lines that are exactly %q", stderr, want)
-				}
-			}
-			for _, want := range tc.wantMIMELines {
-				if !checkBinariesHasMIMELine(stderr, want) {
-					t.Errorf("stderr = %q, want a line starting %q, then blanks and one application/<type> to its end", stderr, want+":")
-				}
-			}
-			for _, unwanted := range append([]string{checkBinariesCleanFile}, tc.wantNotNamed...) {
-				if strings.Contains(stderr, unwanted) {
-					t.Errorf("stderr = %q, want it not to name %s: that file holds no payload", stderr, unwanted)
-				}
-			}
+			run(t, tc, "bash")
 		})
 	}
+
+	t.Run("under /bin/bash 3.2", func(t *testing.T) {
+		// Attributes checked: the same as every scenario above, with the
+		// script run by /bin/bash rather than the bash first on PATH.
+		t.Parallel()
+
+		if !checkBinariesBash32(t) {
+			t.Skip("skipping: /bin/bash is missing or does not report bash 3.x; the 3.2 run needs macOS's /bin/bash")
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				run(t, tc, "/bin/bash")
+			})
+		}
+	})
+}
+
+// checkBinariesBash32 reports whether /bin/bash exists and reports major
+// version 3 in BASH_VERSINFO, as the bash 3.2 macOS ships does. Any failure to
+// run it, a missing /bin/bash included, reports false, so the caller skips.
+func checkBinariesBash32(t *testing.T) bool {
+	t.Helper()
+
+	out, err := exec.CommandContext(t.Context(), "/bin/bash", "-c", `echo "${BASH_VERSINFO[0]}"`).Output()
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(string(out)) == "3"
 }
 
 // checkBinariesHasMIMELine reports whether some line of stderr is the MIME

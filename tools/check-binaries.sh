@@ -294,6 +294,8 @@ wrapped=$(
 symlink_offenders() {
   # The tab sits in a variable because bash 3.2 (macOS /bin/bash) does not
   # expand $'\t' inside a double-quoted ${...%%...} or ${...#...} pattern.
+  # On macOS, TestCheckBinariesScript runs every scenario under /bin/bash 3.2
+  # too, so a construct 3.2 lacks fails there (#884).
   tab=$'\t'
   git ls-files -s -z | while IFS= read -r -d '' entry; do
     # Split once: read takes the three fields before the tab, and the path is

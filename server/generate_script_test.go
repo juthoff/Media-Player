@@ -213,24 +213,35 @@ func tree(t *testing.T, root string) []string {
 	return paths
 }
 
-// exitCode runs the script and reports its exit status, distinguishing a real
-// non-zero exit from a failure to start the process at all.
+// exitCode runs the script under the bash first on the test process's PATH and
+// reports its exit status, as exitCodeWith does with "bash".
+func exitCode(t *testing.T, script, workdir string, env []string) (code int, stdout, stderr string) {
+	t.Helper()
+
+	return exitCodeWith(t, "bash", script, workdir, env)
+}
+
+// exitCodeWith runs the script under the interpreter bash, a name exec looks up
+// or a path, and reports its exit status, distinguishing a real non-zero exit
+// from a failure to start the process at all.
 //
 // A nil env inherits the test process's environment, which is what a caller that
 // does not care about PATH wants. A non-nil env replaces it wholesale, which is
-// how a scenario hides `go` or `npm` from the script: exec resolves "bash"
-// against the test process's own PATH when the command is built, so scrubbing the
-// child's environment cannot make the interpreter itself unfindable.
+// how a scenario hides `go` or `npm` from the script: exec resolves bash against
+// the test process's own PATH when the command is built, not against cmd.Env, so
+// scrubbing the child's environment can neither make the interpreter unfindable
+// nor pick a different one. A caller that needs a particular bash, such as the
+// macOS /bin/bash 3.2, passes its path here instead.
 //
 // The run is bound to the test's context so a script that wedges — a generator
 // prompting for input, an npm call reaching for the network — is killed when the
 // test finishes, rather than hanging until the package-level timeout takes the
 // whole run down with a stack dump instead of a failure.
-func exitCode(t *testing.T, script, workdir string, env []string) (code int, stdout, stderr string) {
+func exitCodeWith(t *testing.T, bash, script, workdir string, env []string) (code int, stdout, stderr string) {
 	t.Helper()
 
 	var outBuf, errBuf bytes.Buffer
-	cmd := exec.CommandContext(t.Context(), "bash", script)
+	cmd := exec.CommandContext(t.Context(), bash, script)
 	cmd.Dir = workdir
 	cmd.Env = env
 	cmd.Stdout = &outBuf
