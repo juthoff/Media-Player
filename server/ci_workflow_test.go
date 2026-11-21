@@ -59,6 +59,16 @@
 //     re-checked, so the pin would hold only on the first run); a step whose
 //     trimmed `run` is `npm ci`;
 //     and a step whose `uses` starts with `actions/setup-go@`
+//  11. The multi-arch dev image (issue #14), in two parts:
+//     11a. Build — checks: some job has a step whose trimmed `run` is exactly
+//     `make image` (so `make addon-image` does not count), building the
+//     linux/arm64 + linux/amd64 image from deploy/image/
+//     11b. Prerequisites — checks: in the job that runs `make image`, at a
+//     lower step index: a `docker/setup-qemu-action@` step held to 10b's
+//     platforms, digest and cache-image rules; a step whose `uses` starts
+//     with `docker/setup-buildx-action@`; steps whose `uses` start with
+//     `actions/setup-go@` and `actions/setup-node@`; and a step whose trimmed
+//     `run` is `npm ci`
 package server_test
 
 import (
@@ -349,6 +359,36 @@ func TestCIWorkflowSetsUpToolchains(t *testing.T) {
 	}
 }
 
+// ciCheckQemuStep reports what is wrong with a docker/setup-qemu-action step
+// in job jobID: with.platforms must list arm64, with.image must be a binfmt
+// image pinned by sha256 digest, and with.cache-image must be false so the
+// pinned image is pulled rather than restored unchecked from cache.
+func ciCheckQemuStep(t *testing.T, jobID string, step ciStep) {
+	t.Helper()
+
+	platforms := fmt.Sprint(step.With["platforms"])
+	listsArm64 := false
+	for _, platform := range strings.Split(platforms, ",") {
+		switch strings.TrimSpace(platform) {
+		case "arm64", "linux/arm64":
+			listsArm64 = true
+		}
+	}
+	if !listsArm64 {
+		t.Errorf("job %s: %s with.platforms = %q, want a comma-separated list naming arm64",
+			jobID, step.label(), platforms)
+	}
+	image, _ := step.With["image"].(string)
+	if !ciPinnedImage.MatchString(image) {
+		t.Errorf("job %s: %s with.image = %q, want a binfmt image ending in @sha256:<64 lowercase hex>",
+			jobID, step.label(), image)
+	}
+	if cache, ok := step.With["cache-image"]; !ok || fmt.Sprint(cache) != "false" {
+		t.Errorf("job %s: %s with.cache-image = %v (set: %t), want false so the pinned image is pulled, never restored from cache",
+			jobID, step.label(), cache, ok)
+	}
+}
+
 // TestCIWorkflowBuildsTheAddonImage pins scenario 10a: the workflow builds
 // the add-on image through the Makefile's own target.
 func TestCIWorkflowBuildsTheAddonImage(t *testing.T) {
@@ -379,29 +419,7 @@ func TestCIWorkflowPreparesTheRunnerBeforeMakeAddonImage(t *testing.T) {
 		{
 			name:    "setup-qemu registers arm64 from a digest-pinned binfmt image",
 			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "docker/setup-qemu-action@") },
-			check: func(t *testing.T, step ciStep) {
-				platforms := fmt.Sprint(step.With["platforms"])
-				listsArm64 := false
-				for _, platform := range strings.Split(platforms, ",") {
-					switch strings.TrimSpace(platform) {
-					case "arm64", "linux/arm64":
-						listsArm64 = true
-					}
-				}
-				if !listsArm64 {
-					t.Errorf("job %s: %s with.platforms = %q, want a comma-separated list naming arm64",
-						jobID, step.label(), platforms)
-				}
-				image, _ := step.With["image"].(string)
-				if !ciPinnedImage.MatchString(image) {
-					t.Errorf("job %s: %s with.image = %q, want a binfmt image ending in @sha256:<64 lowercase hex>",
-						jobID, step.label(), image)
-				}
-				if cache, ok := step.With["cache-image"]; !ok || fmt.Sprint(cache) != "false" {
-					t.Errorf("job %s: %s with.cache-image = %v (set: %t), want false so the pinned image is pulled, never restored from cache",
-						jobID, step.label(), cache, ok)
-				}
-			},
+			check:   func(t *testing.T, step ciStep) { ciCheckQemuStep(t, jobID, step) },
 		},
 		{
 			name:    "npm ci installs the workspace dependencies",
@@ -423,6 +441,71 @@ func TestCIWorkflowPreparesTheRunnerBeforeMakeAddonImage(t *testing.T) {
 				}
 			}
 			t.Errorf("job %s has no such step before `make addon-image` at step %d", jobID, addonImage)
+		})
+	}
+}
+
+// TestCIWorkflowBuildsTheMultiArchImage pins scenario 11a: the workflow
+// builds the multi-arch dev image through the Makefile's own target. The match
+// is on the whole trimmed `run`, so `make addon-image` never stands in for it.
+func TestCIWorkflowBuildsTheMultiArchImage(t *testing.T) {
+	t.Parallel()
+
+	ciRunStep(t, loadCIWorkflow(t), "make image")
+}
+
+// TestCIWorkflowPreparesTheRunnerBeforeMakeImage pins scenario 11b: each
+// prerequisite of the multi-platform buildx build sits earlier in the job
+// that runs `make image`.
+func TestCIWorkflowPreparesTheRunnerBeforeMakeImage(t *testing.T) {
+	t.Parallel()
+
+	wf := loadCIWorkflow(t)
+	jobID, image := ciRunStep(t, wf, "make image")
+	steps := wf.Jobs[jobID].Steps
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// matches reports whether a step is the prerequisite.
+		matches func(step ciStep) bool
+		// check, when non-nil, reports what is wrong with the matched step's
+		// configuration.
+		check func(t *testing.T, step ciStep)
+	}{
+		{
+			name:    "setup-qemu registers arm64 from a digest-pinned binfmt image",
+			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "docker/setup-qemu-action@") },
+			check:   func(t *testing.T, step ciStep) { ciCheckQemuStep(t, jobID, step) },
+		},
+		{
+			name:    "setup-buildx provides a multi-platform builder",
+			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "docker/setup-buildx-action@") },
+		},
+		{
+			name:    "setup-go installs the Go toolchain",
+			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-go@") },
+		},
+		{
+			name:    "setup-node installs the Node toolchain",
+			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-node@") },
+		},
+		{
+			name:    "npm ci installs the workspace dependencies",
+			matches: func(step ciStep) bool { return strings.TrimSpace(step.Run) == "npm ci" },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, step := range steps[:image] {
+				if tt.matches(step) {
+					if tt.check != nil {
+						tt.check(t, step)
+					}
+					return
+				}
+			}
+			t.Errorf("job %s has no such step before `make image` at step %d", jobID, image)
 		})
 	}
 }

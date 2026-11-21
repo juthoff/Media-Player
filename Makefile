@@ -53,7 +53,8 @@ WEBUI_DIST := $(SERVER_DIR)/internal/webui/dist
 .DEFAULT_GOAL := help
 
 # No target here writes a file of its own name; build and test only aggregate.
-.PHONY: help generate build build-server build-web build-linux-arm64 addon-context addon-image addon-push \
+.PHONY: help generate build build-server build-web build-linux-arm64 build-linux-amd64 \
+        addon-context addon-image addon-push image-context image \
         test test-server test-race test-web test-hooks typecheck-web lint-web storybook-web \
         check-binaries fmt fmt-check vet tidy run clean
 
@@ -142,6 +143,14 @@ build-linux-arm64: build-web
 	@mkdir -p $(BIN_DIR)
 	GOOS=linux GOARCH=arm64 $(GO) build -C $(SERVER_DIR) -trimpath -o $(BINARY)-linux-arm64 $(SERVER_PKG)
 
+# The amd64 half of the development image (deploy/image), for a laptop or a
+# server that is not a Pi. Same flags and the same build-web dependency as
+# build-linux-arm64; nothing ships this binary to Home Assistant.
+## build-linux-amd64: cross-compile the server for linux/amd64 (development image)
+build-linux-amd64: build-web
+	@mkdir -p $(BIN_DIR)
+	GOOS=linux GOARCH=amd64 $(GO) build -C $(SERVER_DIR) -trimpath -o $(BINARY)-linux-amd64 $(SERVER_PKG)
+
 # The add-on folder, assembled flat in bin/addon/: the manifest, the Dockerfile,
 # run.sh, the jq program and the binary. It is the Docker build context for
 # both addon-image and the Supervisor (addon-push copies it as it is), so the
@@ -171,6 +180,27 @@ addon-image: addon-context
 addon-push:
 	@if [ -z "$(HOST)" ]; then echo "addon-push: set HOST, e.g. make addon-push HOST=root@homeassistant.local" >&2; exit 2; fi
 	deploy/addon/push.sh $(HOST) $(or $(PORT),22)
+
+# The development image's build context, assembled flat in bin/image/: its
+# Dockerfile and one binary per platform, which the Dockerfile picks by
+# TARGETARCH. Rebuilt from scratch like addon-context. Both binaries depend on
+# build-web; make runs it once per invocation, so they embed the same bundle.
+## image-context: assemble the development image's build context in bin/image
+image-context: build-linux-arm64 build-linux-amd64
+	rm -rf $(BIN_DIR)/image
+	mkdir -p $(BIN_DIR)/image
+	cp deploy/image/Dockerfile $(BINARY)-linux-arm64 $(BINARY)-linux-amd64 $(BIN_DIR)/image/
+
+# The development image for linux/arm64 and linux/amd64; deploy/image/README.md
+# covers what it is for. A two-platform build needs a buildx builder with the
+# docker-container driver (`docker buildx create --use`), and the foreign
+# platform's RUN steps need QEMU binfmt emulation. The result stays in the
+# build cache: buildx cannot --load a multi-platform image into the classic
+# image store, so run a single platform with --load to start a container.
+# CI's image job runs it on every push, beside addon-image.
+## image: build the multi-arch development image (needs Docker buildx)
+image: image-context
+	$(DOCKER) buildx build --platform linux/arm64,linux/amd64 -t mediaplayer:dev $(BIN_DIR)/image
 
 # Everything a change has to pass before it is committed. fmt-check and vet are
 # part of the gate rather than optional extras: a constraint nobody runs is not

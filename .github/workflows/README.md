@@ -12,16 +12,19 @@ GitHub renders a README in `.github/` on the repository's front page instead of 
 
 | Path | |
 |---|---|
-| [`ci.yml`](ci.yml) | The `CI` workflow: a `test` job that prepares a runner and runs `make test`, and beside it an `addon-image` job that runs `make addon-image`. |
+| [`ci.yml`](ci.yml) | The `CI` workflow: a `test` job that prepares a runner and runs `make test`, and beside it an `addon-image` job that runs `make addon-image` and an `image` job that runs `make image`. |
 
 ## How it works
 
 ```
 push / pull_request ─┬─► test:        checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► apt ffmpeg ─► npm ci ─► make test
-                     └─► addon-image: checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► make addon-image
+                     ├─► addon-image: checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► make addon-image
+                     └─► image:       checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► buildx ─► make image
 ```
 
-The two jobs run in parallel, so the image build does not slow the gate down. `addon-image` builds
+The three jobs run in parallel, so the image builds do not slow the gate down. `image` builds the
+development image ([`deploy/image/README.md`](../../deploy/image/README.md)) for `linux/arm64` and
+`linux/amd64` in one buildx invocation; its Dockerfile carries the same `ffmpeg` check. `addon-image` builds
 the Home Assistant add-on image the way a developer does locally: the arm64 cross-build, the web
 bundle it embeds, then `docker build` of the flat add-on folder. The Dockerfile's own `RUN` steps
 include the check that refuses an `ffmpeg` without `cc_dec` or `lavfi`, so that gate runs on every
@@ -38,7 +41,8 @@ skip that would otherwise turn green without checking anything:
 | `setup-node` 22 | `package.json` declares `engines.node >=22`. |
 | `apt-get install ffmpeg` | `server/internal/media/` integration tests skip because `ffprobe` and `ffmpeg` are not on PATH. |
 | `npm ci` | `typecheck-web` and `lint-web` print "node_modules not installed" and skip. In `addon-image`, `build-web` fails because Vite is missing. |
-| `setup-qemu-action` (`addon-image` only) | The Dockerfile's `RUN` steps execute arm64 binaries, which an amd64 runner cannot run without binfmt emulation. |
+| `setup-qemu-action` (`addon-image` and `image`) | The Dockerfile's `RUN` steps execute arm64 binaries, which an amd64 runner cannot run without binfmt emulation. |
+| `setup-buildx-action` (`image` only) | The runner's default `docker` driver cannot build two platforms in one invocation; buildx needs a `docker-container` builder. |
 
 Each job fails if any target in the gate fails, because `make` stops at the first non-zero recipe
 and nothing in the workflow sets `continue-on-error`.
@@ -66,9 +70,11 @@ and nothing in the workflow sets `continue-on-error`.
   pushes it nowhere, so the token still needs nothing beyond `contents: read`. The Supervisor keeps
   building the add-on from its local folder. The QEMU step pins the `tonistiigi/binfmt` image by
   digest too, because the action would otherwise pull `:latest`. Its `cache-image` is off, because
-  a copy restored from the Actions cache is not checked against that digest again. There is no
-  `setup-buildx` step: the runner's `docker build` is already BuildKit, which is all
-  `COPY --chmod` needs.
+  a copy restored from the Actions cache is not checked against that digest again. `addon-image`
+  has no `setup-buildx` step: the runner's `docker build` is already BuildKit, which is all
+  `COPY --chmod` needs. `image` does have one, because only a `docker-container` builder builds two
+  platforms at once. That builder runs the `moby/buildkit` image the action chooses, which is not
+  pinned by digest yet.
 - **Superseded pull request runs are cancelled.** A newer push to a pull request makes the older
   run's result meaningless, so the `concurrency` group cancels it. Push runs are never cancelled,
   so every commit on `main` keeps a pass or fail status instead of "cancelled".
