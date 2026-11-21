@@ -317,6 +317,32 @@ symlink_offenders() {
 
 symlinks=$(symlink_offenders) || base64_failed
 
+# distinct_tracked_paths prints `git ls-files -z` with adjacent repeats of a
+# path removed, for the two path-name passes below. An unmerged path is listed
+# once per stage 1-3. Its name is still what a resolved commit records, so it is
+# judged, but once: counted three times, two conflicted paths of one wide run
+# each would reach wrapped_min_lines (#870), and three copies of one mixed run
+# would triple its share of mixed_min_total. ls-files sorts by path and then by
+# stage, so the copies are adjacent and skipping a repeat of the previous path
+# is enough. `--deduplicate` would do the same but needs git 2.31, and an older
+# git would fail the guard closed. Under pipefail a git that fails ends this
+# pipeline, and so each caller's, non-zero.
+distinct_tracked_paths() {
+  git ls-files -z | {
+    previous=
+    while IFS= read -r -d '' path; do
+      # INVARIANT: keep the if-form and previous=$path last: the body's last
+      # command is the loop's status, so a false `[ ] &&` there would read as a
+      # failed scan. No path is empty, so the first never matches the initial
+      # previous.
+      if [ "$path" != "$previous" ]; then
+        printf '%s\0' "$path"
+      fi
+      previous=$path
+    done
+  }
+}
+
 # Path names are tracked content too, and no pass above reads them: a name holds
 # up to 255 bytes per component (#841). path_offenders applies both shapes to
 # every path in the index: a path holding an unwrapped run is an offender, and
@@ -330,30 +356,18 @@ symlinks=$(symlink_offenders) || base64_failed
 # Measured against the tree, the longest run in any tracked path is under 50.
 #
 # Bash's own =~ does the matching, so a name holding a newline stays one unit
-# and no program beyond git runs. git feeds a pipeline rather than a process
-# substitution, whose status bash drops, so under pipefail a git that fails ends
-# the function non-zero and the caller's `|| base64_failed` stops the guard. The
-# wrapped list is printed inside the same braces because the loop's variables
-# live in the pipeline's subshell.
-#
-# An unmerged path is listed once per stage 1-3. Its name is still what a
-# resolved commit records, so it is judged, but once: counted three times, two
-# conflicted paths of one wide run each would reach wrapped_min_lines (#870).
-# ls-files sorts by path and then by stage, so the copies are adjacent and
-# skipping a repeat of the previous path is enough. `--deduplicate` would do the
-# same but needs git 2.31, and an older git would fail the guard closed.
+# and no program beyond git runs. distinct_tracked_paths feeds a pipeline rather
+# than a process substitution, whose status bash drops, so under pipefail a git
+# that fails ends the function non-zero and the caller's `|| base64_failed`
+# stops the guard. The wrapped list is printed inside the same braces because
+# the loop's variables live in the pipeline's subshell. An unmerged path is
+# judged once (see distinct_tracked_paths).
 path_offenders() {
-  git ls-files -z | {
+  distinct_tracked_paths | {
     wrapped_paths=
     count=0
-    previous=
     while IFS= read -r -d '' path; do
-      # INVARIANT: keep the if-forms, as in tracked_files. No path is empty, so
-      # the first never matches the initial previous.
-      if [ "$path" = "$previous" ]; then
-        continue
-      fi
-      previous=$path
+      # INVARIANT: keep the if-forms, as in tracked_files.
       if [[ $path =~ $unwrapped_re ]]; then
         printf '%s\n' "$path"
       else
@@ -388,18 +402,13 @@ paths=$(path_offenders) || base64_failed
 # mixed_min_total characters or more; otherwise it prints nothing. It catches a
 # payload chopped into runs too short for either shape path_offenders applies.
 # Runs are matched over the whole path, as there, and found with the same
-# leftmost-longest cut; an unmerged path is judged once, as there (#870).
+# leftmost-longest cut; an unmerged path is judged once, read from the same
+# distinct_tracked_paths.
 mixed_offenders() {
-  git ls-files -z | {
+  distinct_tracked_paths | {
     mixed_paths=
     total=0
-    previous=
     while IFS= read -r -d '' path; do
-      # INVARIANT: keep the if-forms, as in tracked_files.
-      if [ "$path" = "$previous" ]; then
-        continue
-      fi
-      previous=$path
       rest=$path
       chars=0
       while [[ $rest =~ $any_run_re ]]; do
@@ -410,6 +419,7 @@ mixed_offenders() {
           chars=$((chars + ${#run}))
         fi
       done
+      # INVARIANT: keep the if-forms, as in tracked_files.
       if [ "$chars" -ge 1 ]; then
         mixed_paths=$mixed_paths$path$'\n'
         total=$((total + chars))

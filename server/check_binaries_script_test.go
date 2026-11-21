@@ -857,14 +857,17 @@ func TestCheckBinariesScript(t *testing.T) {
 		checkBinariesNameRun(76, 152),
 		checkBinariesNameRun(76, 228),
 	}
+	// withTxt returns each of runs followed by .txt, whose . ends the run.
+	withTxt := func(runs ...string) []string {
+		out := make([]string, 0, len(runs))
+		for _, r := range runs {
+			out = append(out, r+".txt")
+		}
+		return out
+	}
 	// The wrapped names behind an extension: the . ends each run, which still
 	// counts towards the wrapped shape wherever it sits in the path.
-	wrappedTxtNames := []string{
-		wrappedNames[0] + ".txt",
-		wrappedNames[1] + ".txt",
-		wrappedNames[2] + ".txt",
-		wrappedNames[3] + ".txt",
-	}
+	wrappedTxtNames := withTxt(wrappedNames...)
 	// The wrapped names under a hyphenated directory. The - breaks the
 	// whole-path run, so the longest run is dir/ plus 76, 80 characters, and
 	// only the wrapped count can catch these.
@@ -880,14 +883,6 @@ func TestCheckBinariesScript(t *testing.T) {
 	newlineNames := []string{
 		wrappedNames[0] + "\n" + wrappedNames[1] + ".txt",
 		wrappedNames[2] + "\n" + wrappedNames[3] + ".txt",
-	}
-	// withTxt returns each of runs followed by .txt, whose . ends the run.
-	withTxt := func(runs ...string) []string {
-		out := make([]string, 0, len(runs))
-		for _, r := range runs {
-			out = append(out, r+".txt")
-		}
-		return out
 	}
 	// Five distinct 48-character mixed runs: 240 characters between them, the
 	// aggregate threshold, though none comes near 60.
