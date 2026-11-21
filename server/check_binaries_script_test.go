@@ -291,6 +291,15 @@
 // Every scenario in TestCheckBinariesScript also asserts that stderr does not
 // name the clean file staged beside the fixtures.
 //
+// Where a scenario of TestCheckBinariesScript says stderr names a path, it
+// asserts the whole stderr line, not a substring (#883). The base64, symlink,
+// path-name and mixed-run passes print the bare path, so that line is exactly
+// the path (./- for a top-level -), and a path holding a newline fills whole
+// consecutive lines. The MIME pass prints file(1)'s own line, so the line
+// starts with the path and a colon and then, after any blanks, holds one
+// application/<type> word to its end: the padding varies with the batch and
+// the type with the libmagic version, so only that shape is pinned.
+//
 // Out of scope:
 //   - Git history. The script reads the index by design; a blob removed from
 //     the index but present in an old commit is not its concern.
@@ -315,7 +324,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -954,8 +962,6 @@ func TestCheckBinariesScript(t *testing.T) {
 		unmergeAfterStaging []string
 		// wantExit is the exact exit status the script must return.
 		wantExit int
-		// wantNamed are the paths stderr must mention.
-		wantNamed []string
 		// wantNotNamed are paths stderr must not mention, beyond the clean file
 		// every scenario checks: a guard that names every tracked file sends a
 		// developer looking in the wrong place.
@@ -963,10 +969,15 @@ func TestCheckBinariesScript(t *testing.T) {
 		// wantNamedOnce are paths stderr must mention exactly once: an
 		// offender listed once per index stage would repeat.
 		wantNamedOnce []string
-		// wantLines are paths that must each be one whole line of stderr,
-		// byte for byte: a substring match would still pass a path that lost
-		// a trailing space or gained a prefix.
+		// wantLines are paths a pass prints bare, each of which must fill
+		// whole consecutive lines of stderr, byte for byte: a path holding a
+		// newline spans several. A substring match would still pass a path
+		// that lost a trailing space or gained a prefix.
 		wantLines []string
+		// wantMIMELines are paths the MIME pass flags, each of which must
+		// start a stderr line shaped like file(1)'s own output, as
+		// checkBinariesHasMIMELine reads it.
+		wantMIMELines []string
 	}{
 		{
 			name:         "plain text files only pass",
@@ -978,7 +989,7 @@ func TestCheckBinariesScript(t *testing.T) {
 			name:      "a 120-character base64 run in a shell line fails naming the script",
 			files:     []checkBinariesFixture{{path: "tools/install.sh", body: payload(120), tracked: true}},
 			wantExit:  1,
-			wantNamed: []string{"tools/install.sh"},
+			wantLines: []string{"tools/install.sh"},
 		},
 		{
 			name:         "a 119-character base64 run passes",
@@ -996,7 +1007,7 @@ func TestCheckBinariesScript(t *testing.T) {
 			name:      "four wrapped 76-character base64 lines fail naming the file",
 			files:     []checkBinariesFixture{{path: "docs/release.txt", body: wrapped(4), tracked: true}},
 			wantExit:  1,
-			wantNamed: []string{"docs/release.txt"},
+			wantLines: []string{"docs/release.txt"},
 		},
 		{
 			name:         "three wrapped 76-character base64 lines pass",
@@ -1011,17 +1022,17 @@ func TestCheckBinariesScript(t *testing.T) {
 			wantNotNamed: []string{"scratch.sh"},
 		},
 		{
-			name:      "a tracked gzip archive fails naming the file",
-			files:     []checkBinariesFixture{{path: "assets/bundle.gz", body: checkBinariesGzip(t), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"assets/bundle.gz"},
+			name:          "a tracked gzip archive fails naming the file",
+			files:         []checkBinariesFixture{{path: "assets/bundle.gz", body: checkBinariesGzip(t), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"assets/bundle.gz"},
 		},
 		{
 			name:      "a base64 run beside an invalid UTF-8 byte fails under a UTF-8 locale",
 			files:     []checkBinariesFixture{{path: "tools/stray.sh", body: invalidUTF8, tracked: true}},
 			env:       utf8Env,
 			wantExit:  1,
-			wantNamed: []string{"tools/stray.sh"},
+			wantLines: []string{"tools/stray.sh"},
 		},
 		{
 			name: "an archive, an unwrapped run and wrapped lines in one tree fail naming all three",
@@ -1030,14 +1041,15 @@ func TestCheckBinariesScript(t *testing.T) {
 				{path: "tools/install.sh", body: payload(120), tracked: true},
 				{path: "docs/release.txt", body: wrapped(4), tracked: true},
 			},
-			wantExit:  1,
-			wantNamed: []string{"assets/bundle.gz", "tools/install.sh", "docs/release.txt"},
+			wantExit:      1,
+			wantLines:     []string{"tools/install.sh", "docs/release.txt"},
+			wantMIMELines: []string{"assets/bundle.gz"},
 		},
 		{
 			name:      "a tracked dangling symlink whose link text is a 120-character base64 run fails naming the link",
 			files:     []checkBinariesFixture{{path: "assets/link", linkTo: checkBinariesRun(120), tracked: true}},
 			wantExit:  1,
-			wantNamed: []string{"assets/link"},
+			wantLines: []string{"assets/link"},
 		},
 		{
 			name:         "a tracked dangling symlink whose link text is a 119-character base64 run passes",
@@ -1057,7 +1069,7 @@ func TestCheckBinariesScript(t *testing.T) {
 			name:      "a tracked dangling symlink whose link text is four wrapped base64 lines fails naming the link",
 			files:     []checkBinariesFixture{{path: "assets/link", linkTo: checkBinariesWrapped(4), tracked: true}},
 			wantExit:  1,
-			wantNamed: []string{"assets/link"},
+			wantLines: []string{"assets/link"},
 		},
 		{
 			name:         "a tracked dangling symlink whose link text is three wrapped base64 lines passes",
@@ -1070,13 +1082,13 @@ func TestCheckBinariesScript(t *testing.T) {
 			files:              []checkBinariesFixture{{path: "assets/link", linkTo: checkBinariesRun(120), tracked: true}},
 			removeAfterStaging: []string{"assets/link"},
 			wantExit:           1,
-			wantNamed:          []string{"assets/link"},
+			wantLines:          []string{"assets/link"},
 		},
 		{
 			name:      "a tracked file named with a 120-character base64 run fails naming the path",
 			files:     nameFixtures(name120),
 			wantExit:  1,
-			wantNamed: []string{name120},
+			wantLines: []string{name120},
 		},
 		{
 			name:         "a tracked file named with a 119-character base64 run passes",
@@ -1088,13 +1100,13 @@ func TestCheckBinariesScript(t *testing.T) {
 			name:      "a tracked path whose base64 run crosses a directory boundary fails naming the path",
 			files:     nameFixtures(nameAcross),
 			wantExit:  1,
-			wantNamed: []string{nameAcross},
+			wantLines: []string{nameAcross},
 		},
 		{
 			name:      "four tracked files each named a 76-character base64 run fail naming all four",
 			files:     nameFixtures(wrappedNames...),
 			wantExit:  1,
-			wantNamed: wrappedNames,
+			wantLines: wrappedNames,
 		},
 		{
 			name:         "three tracked files each named a 76-character base64 run pass",
@@ -1107,13 +1119,13 @@ func TestCheckBinariesScript(t *testing.T) {
 			files:              nameFixtures(name120),
 			removeAfterStaging: []string{name120},
 			wantExit:           1,
-			wantNamed:          []string{name120},
+			wantLines:          []string{name120},
 		},
 		{
 			name:      "four tracked files each named a 76-character base64 run plus .txt fail naming all four",
 			files:     nameFixtures(wrappedTxtNames...),
 			wantExit:  1,
-			wantNamed: wrappedTxtNames,
+			wantLines: wrappedTxtNames,
 		},
 		{
 			name:         "three tracked files each named a 76-character base64 run plus .txt pass",
@@ -1125,13 +1137,13 @@ func TestCheckBinariesScript(t *testing.T) {
 			name:      "four tracked files each a 76-character base64 run under a hyphenated directory fail naming all four",
 			files:     nameFixtures(hyphenDirNames...),
 			wantExit:  1,
-			wantNamed: hyphenDirNames,
+			wantLines: hyphenDirNames,
 		},
 		{
 			name:      "two tracked files each named two newline-separated 76-character base64 runs fail naming both",
 			files:     nameFixtures(newlineNames...),
 			wantExit:  1,
-			wantNamed: newlineNames,
+			wantLines: newlineNames,
 		},
 		{
 			name:         "one file named two newline-separated 76-character runs beside one named a single run passes",
@@ -1152,6 +1164,7 @@ func TestCheckBinariesScript(t *testing.T) {
 			unmergeAfterStaging: []string{name120},
 			wantExit:            1,
 			wantNamedOnce:       []string{name120},
+			wantLines:           []string{name120},
 		},
 		{
 			name:                "an unmerged dangling symlink whose link text is a 120-character base64 run passes",
@@ -1164,7 +1177,7 @@ func TestCheckBinariesScript(t *testing.T) {
 			name:      "five tracked files named 48-character mixed runs, 240 characters in all, fail naming all five",
 			files:     nameFixtures(mixedNames...),
 			wantExit:  1,
-			wantNamed: mixedNames,
+			wantLines: mixedNames,
 		},
 		{
 			name:         "four 48-character and one 47-character mixed-run names, 239 characters in all, pass",
@@ -1176,7 +1189,7 @@ func TestCheckBinariesScript(t *testing.T) {
 			name:      "two tracked files each named sixteen hyphen-joined 12-character mixed runs fail naming both",
 			files:     nameFixtures(splitNames...),
 			wantExit:  1,
-			wantNamed: splitNames,
+			wantLines: splitNames,
 		},
 		{
 			name:         "ten tracked files named 30-character lower-case-and-digit runs pass, as none is mixed",
@@ -1195,7 +1208,7 @@ func TestCheckBinariesScript(t *testing.T) {
 			name:      "five tracked paths each one 49-character mixed run across a / fail naming all five",
 			files:     nameFixtures(acrossNames...),
 			wantExit:  1,
-			wantNamed: acrossNames,
+			wantLines: acrossNames,
 		},
 		{
 			name:      "a tracked dangling symlink named with a tab inside and a trailing space fails naming its full path",
@@ -1204,196 +1217,196 @@ func TestCheckBinariesScript(t *testing.T) {
 			wantLines: []string{"assets/link\tname "},
 		},
 		{
-			name:      "a gzip stream tracked at the top-level path - fails naming ./-",
-			files:     []checkBinariesFixture{{path: "-", body: checkBinariesGzip(t), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"./-"},
+			name:          "a gzip stream tracked at the top-level path - fails naming ./-",
+			files:         []checkBinariesFixture{{path: "-", body: checkBinariesGzip(t), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"./-"},
 		},
 		{
 			name:      "a 120-character base64 run tracked at the top-level path - fails naming ./-",
 			files:     []checkBinariesFixture{{path: "-", body: payload(120), tracked: true}},
 			wantExit:  1,
-			wantNamed: []string{"./-"},
+			wantLines: []string{"./-"},
 		},
 		{
-			name:      "a tar archive holding an ELF executable fails naming the archive",
-			files:     []checkBinariesFixture{{path: "assets/tool.tar", body: checkBinariesTar(t), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"assets/tool.tar"},
+			name:          "a tar archive holding an ELF executable fails naming the archive",
+			files:         []checkBinariesFixture{{path: "assets/tool.tar", body: checkBinariesTar(t), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"assets/tool.tar"},
 		},
 		{
 			// The 6-byte xz magic, then a real stream header: flags 00 04 (CRC64 check) and their CRC32.
-			name:      "an xz stream fails naming the file",
-			files:     []checkBinariesFixture{{path: "assets/bundle.xz", body: checkBinariesMagic(0xfd, '7', 'z', 'X', 'Z', 0x00, 0x00, 0x04, 0xe6, 0xd6, 0xb4, 0x46), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"assets/bundle.xz"},
+			name:          "an xz stream fails naming the file",
+			files:         []checkBinariesFixture{{path: "assets/bundle.xz", body: checkBinariesMagic(0xfd, '7', 'z', 'X', 'Z', 0x00, 0x00, 0x04, 0xe6, 0xd6, 0xb4, 0x46), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"assets/bundle.xz"},
 		},
 		{
 			// "BZh" plus block size '9', then the first block's magic 0x314159265359 (the digits of pi).
-			name:      "a bzip2 stream fails naming the file",
-			files:     []checkBinariesFixture{{path: "assets/bundle.bz2", body: checkBinariesMagic([]byte("BZh91AY&SY")...), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"assets/bundle.bz2"},
+			name:          "a bzip2 stream fails naming the file",
+			files:         []checkBinariesFixture{{path: "assets/bundle.bz2", body: checkBinariesMagic([]byte("BZh91AY&SY")...), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"assets/bundle.bz2"},
 		},
 		{
 			// The 6-byte 7z signature, then format version 0.4.
-			name:      "a 7z archive fails naming the file",
-			files:     []checkBinariesFixture{{path: "assets/bundle.7z", body: checkBinariesMagic('7', 'z', 0xbc, 0xaf, 0x27, 0x1c, 0x00, 0x04), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"assets/bundle.7z"},
+			name:          "a 7z archive fails naming the file",
+			files:         []checkBinariesFixture{{path: "assets/bundle.7z", body: checkBinariesMagic('7', 'z', 0xbc, 0xaf, 0x27, 0x1c, 0x00, 0x04), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"assets/bundle.7z"},
 		},
 		{
 			// The zstd frame magic 0xFD2FB528, stored little-endian.
-			name:      "a zstd stream fails naming the file",
-			files:     []checkBinariesFixture{{path: "assets/bundle.zst", body: checkBinariesMagic(0x28, 0xb5, 0x2f, 0xfd), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"assets/bundle.zst"},
+			name:          "a zstd stream fails naming the file",
+			files:         []checkBinariesFixture{{path: "assets/bundle.zst", body: checkBinariesMagic(0x28, 0xb5, 0x2f, 0xfd), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"assets/bundle.zst"},
 		},
 		{
 			// The RAR 1.5-4.x signature; RAR5 appends 0x01 0x00 instead of the final 0x00.
-			name:      "a RAR archive fails naming the file",
-			files:     []checkBinariesFixture{{path: "assets/bundle.rar", body: checkBinariesMagic('R', 'a', 'r', '!', 0x1a, 0x07, 0x00), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"assets/bundle.rar"},
+			name:          "a RAR archive fails naming the file",
+			files:         []checkBinariesFixture{{path: "assets/bundle.rar", body: checkBinariesMagic('R', 'a', 'r', '!', 0x1a, 0x07, 0x00), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"assets/bundle.rar"},
 		},
 		{
-			name:      "an ELF relocatable object fails naming the file",
-			files:     []checkBinariesFixture{{path: "assets/tool.o", body: checkBinariesELF(1), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"assets/tool.o"},
+			name:          "an ELF relocatable object fails naming the file",
+			files:         []checkBinariesFixture{{path: "assets/tool.o", body: checkBinariesELF(1), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"assets/tool.o"},
 		},
 		{
-			name:      "a PE32+ executable fails naming the file",
-			files:     []checkBinariesFixture{{path: "assets/tool.exe", body: checkBinariesPE(), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"assets/tool.exe"},
+			name:          "a PE32+ executable fails naming the file",
+			files:         []checkBinariesFixture{{path: "assets/tool.exe", body: checkBinariesPE(), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"assets/tool.exe"},
 		},
 		{
 			// Properties byte 0x5d, an 8 MiB dictionary (00 00 80 00 little-endian),
 			// an unknown size (eight 0xff), then 0x00: file(1) wants the short at
 			// offset 12 to read 0x00ff, which the padding would not give it.
-			name:      "an lzma stream fails naming the file",
-			files:     []checkBinariesFixture{{path: "assets/bundle.lzma", body: checkBinariesMagic(0x5d, 0x00, 0x00, 0x80, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"assets/bundle.lzma"},
+			name:          "an lzma stream fails naming the file",
+			files:         []checkBinariesFixture{{path: "assets/bundle.lzma", body: checkBinariesMagic(0x5d, 0x00, 0x00, 0x80, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"assets/bundle.lzma"},
 		},
 		{
 			// The compress(1) magic 1f 9d, then flags 0x90: block mode, 16-bit maximum code size.
-			name:      "a compress stream fails naming the file",
-			files:     []checkBinariesFixture{{path: "assets/bundle.Z", body: checkBinariesMagic(0x1f, 0x9d, 0x90), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"assets/bundle.Z"},
+			name:          "a compress stream fails naming the file",
+			files:         []checkBinariesFixture{{path: "assets/bundle.Z", body: checkBinariesMagic(0x1f, 0x9d, 0x90), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"assets/bundle.Z"},
 		},
 		{
 			// The lz4 frame magic 0x184D2204, stored little-endian, then a valid
 			// frame descriptor: FLG 0x64 (version 01, independent blocks, content
 			// checksum), BD 0x40 (64 KiB blocks) and its header checksum 0xa7.
-			name:      "an lz4 frame fails naming the file",
-			files:     []checkBinariesFixture{{path: "assets/bundle.lz4", body: checkBinariesMagic(0x04, 0x22, 0x4d, 0x18, 0x64, 0x40, 0xa7), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"assets/bundle.lz4"},
+			name:          "an lz4 frame fails naming the file",
+			files:         []checkBinariesFixture{{path: "assets/bundle.lz4", body: checkBinariesMagic(0x04, 0x22, 0x4d, 0x18, 0x64, 0x40, 0xa7), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"assets/bundle.lz4"},
 		},
 		{
 			// "LZIP", member version 1, then the coded dictionary size 0x0c (2^12 bytes).
-			name:      "an lzip member fails naming the file",
-			files:     []checkBinariesFixture{{path: "assets/bundle.lz", body: checkBinariesMagic('L', 'Z', 'I', 'P', 0x01, 0x0c), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"assets/bundle.lz"},
+			name:          "an lzip member fails naming the file",
+			files:         []checkBinariesFixture{{path: "assets/bundle.lz", body: checkBinariesMagic('L', 'Z', 'I', 'P', 0x01, 0x0c), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"assets/bundle.lz"},
 		},
 		{
 			// The class-file magic 0xCAFEBABE, minor version 0 and major version
 			// 0x34 (Java 8). A major above 30 is what tells file(1) it is not a
 			// Mach-O universal binary, which shares the magic.
-			name:      "a Java class file fails naming the file",
-			files:     []checkBinariesFixture{{path: "assets/Tool.class", body: checkBinariesMagic(0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x34), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"assets/Tool.class"},
+			name:          "a Java class file fails naming the file",
+			files:         []checkBinariesFixture{{path: "assets/Tool.class", body: checkBinariesMagic(0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x34), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"assets/Tool.class"},
 		},
 		{
 			// Firefox's "mozLz40\0" magic, then the uncompressed size as a 32-bit
 			// little-endian value (256, the padding's length), where an lz4 block
 			// would follow.
-			name:      "a Firefox mozlz4 frame fails naming the file",
-			files:     []checkBinariesFixture{{path: "assets/session.jsonlz4", body: checkBinariesMagic('m', 'o', 'z', 'L', 'z', '4', '0', 0x00, 0x00, 0x01, 0x00, 0x00), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"assets/session.jsonlz4"},
+			name:          "a Firefox mozlz4 frame fails naming the file",
+			files:         []checkBinariesFixture{{path: "assets/session.jsonlz4", body: checkBinariesMagic('m', 'o', 'z', 'L', 'z', '4', '0', 0x00, 0x00, 0x01, 0x00, 0x00), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"assets/session.jsonlz4"},
 		},
 		{
-			name:      "a jar archive fails naming the file",
-			files:     []checkBinariesFixture{{path: "assets/tool.jar", body: checkBinariesJar(t), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"assets/tool.jar"},
+			name:          "a jar archive fails naming the file",
+			files:         []checkBinariesFixture{{path: "assets/tool.jar", body: checkBinariesJar(t), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"assets/tool.jar"},
 		},
 		{
 			// The pack200 magic 0xCAFED00D, which file(1) tells apart from the
 			// class-file and Mach-O universal magic 0xCAFEBABE.
-			name:      "a pack200 stream fails naming the file",
-			files:     []checkBinariesFixture{{path: "assets/tool.pack", body: checkBinariesMagic(0xca, 0xfe, 0xd0, 0x0d), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"assets/tool.pack"},
+			name:          "a pack200 stream fails naming the file",
+			files:         []checkBinariesFixture{{path: "assets/tool.pack", body: checkBinariesMagic(0xca, 0xfe, 0xd0, 0x0d), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"assets/tool.pack"},
 		},
 		{
-			name:      "an EPUB-shaped zip holding an ELF executable fails naming the file",
-			files:     []checkBinariesFixture{{path: "assets/book.epub", body: checkBinariesMimetypeZip(t, "application/epub+zip"), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"assets/book.epub"},
+			name:          "an EPUB-shaped zip holding an ELF executable fails naming the file",
+			files:         []checkBinariesFixture{{path: "assets/book.epub", body: checkBinariesMimetypeZip(t, "application/epub+zip"), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"assets/book.epub"},
 		},
 		{
-			name:      "an OpenDocument-text-shaped zip holding an ELF executable fails naming the file",
-			files:     []checkBinariesFixture{{path: "assets/report.odt", body: checkBinariesMimetypeZip(t, "application/vnd.oasis.opendocument.text"), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"assets/report.odt"},
+			name:          "an OpenDocument-text-shaped zip holding an ELF executable fails naming the file",
+			files:         []checkBinariesFixture{{path: "assets/report.odt", body: checkBinariesMimetypeZip(t, "application/vnd.oasis.opendocument.text"), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"assets/report.odt"},
 		},
 		{
-			name:      "a Word-document-shaped zip holding an ELF executable fails naming the file",
-			files:     []checkBinariesFixture{{path: "assets/report.docx", body: checkBinariesOOXMLZip(t, "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml", "word/document.xml"), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"assets/report.docx"},
+			name:          "a Word-document-shaped zip holding an ELF executable fails naming the file",
+			files:         []checkBinariesFixture{{path: "assets/report.docx", body: checkBinariesOOXMLZip(t, "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml", "word/document.xml"), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"assets/report.docx"},
 		},
 		{
-			name:      "a macro-enabled-Word-document-shaped zip holding an ELF executable fails naming the file",
-			files:     []checkBinariesFixture{{path: "assets/report.docm", body: checkBinariesOOXMLZip(t, "application/vnd.ms-word.document.macroEnabled.main+xml", "word/document.xml"), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"assets/report.docm"},
+			name:          "a macro-enabled-Word-document-shaped zip holding an ELF executable fails naming the file",
+			files:         []checkBinariesFixture{{path: "assets/report.docm", body: checkBinariesOOXMLZip(t, "application/vnd.ms-word.document.macroEnabled.main+xml", "word/document.xml"), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"assets/report.docm"},
 		},
 		{
-			name:      "a macro-enabled-Excel-workbook-shaped zip holding an ELF executable fails naming the file",
-			files:     []checkBinariesFixture{{path: "assets/report.xlsm", body: checkBinariesOOXMLZip(t, "application/vnd.ms-excel.sheet.macroEnabled.main+xml", "xl/workbook.xml"), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"assets/report.xlsm"},
+			name:          "a macro-enabled-Excel-workbook-shaped zip holding an ELF executable fails naming the file",
+			files:         []checkBinariesFixture{{path: "assets/report.xlsm", body: checkBinariesOOXMLZip(t, "application/vnd.ms-excel.sheet.macroEnabled.main+xml", "xl/workbook.xml"), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"assets/report.xlsm"},
 		},
 		{
-			name:      "an APK-shaped zip holding an ELF executable fails naming the file",
-			files:     []checkBinariesFixture{{path: "assets/app.apk", body: checkBinariesAPKZip(t), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"assets/app.apk"},
+			name:          "an APK-shaped zip holding an ELF executable fails naming the file",
+			files:         []checkBinariesFixture{{path: "assets/app.apk", body: checkBinariesAPKZip(t), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"assets/app.apk"},
 		},
 		{
-			name:      "a StarOffice-Writer-shaped zip holding an ELF executable fails naming the file",
-			files:     []checkBinariesFixture{{path: "assets/report.sxw", body: checkBinariesMimetypeZip(t, "application/vnd.sun.xml.writer"), tracked: true}},
-			wantExit:  1,
-			wantNamed: []string{"assets/report.sxw"},
+			name:          "a StarOffice-Writer-shaped zip holding an ELF executable fails naming the file",
+			files:         []checkBinariesFixture{{path: "assets/report.sxw", body: checkBinariesMimetypeZip(t, "application/vnd.sun.xml.writer"), tracked: true}},
+			wantExit:      1,
+			wantMIMELines: []string{"assets/report.sxw"},
 		},
 		{
 			name:               "a staged gzip stream deleted from the working tree fails naming it",
 			files:              []checkBinariesFixture{{path: "assets/bundle.gz", body: checkBinariesGzip(t), tracked: true}},
 			removeAfterStaging: []string{"assets/bundle.gz"},
 			wantExit:           1,
-			wantNamed:          []string{"assets/bundle.gz"},
+			wantMIMELines:      []string{"assets/bundle.gz"},
 		},
 		{
 			name:                "a staged gzip stream overwritten with text in the working tree fails naming it",
 			files:               []checkBinariesFixture{{path: "assets/bundle.gz", body: checkBinariesGzip(t), tracked: true}},
 			replaceAfterStaging: map[string][]byte{"assets/bundle.gz": []byte("Only prose here now.\n")},
 			wantExit:            1,
-			wantNamed:           []string{"assets/bundle.gz"},
+			wantMIMELines:       []string{"assets/bundle.gz"},
 		},
 		{
 			name:               "a staged 120-character base64 run deleted from the working tree fails naming it",
 			files:              []checkBinariesFixture{{path: "tools/install.sh", body: payload(120), tracked: true}},
 			removeAfterStaging: []string{"tools/install.sh"},
 			wantExit:           1,
-			wantNamed:          []string{"tools/install.sh"},
+			wantLines:          []string{"tools/install.sh"},
 		},
 		{
 			name:                "a staged clean file overwritten with a base64 run in the working tree passes",
@@ -1408,7 +1421,7 @@ func TestCheckBinariesScript(t *testing.T) {
 			gitAfterStaging:    [][]string{{"update-index", "--skip-worktree", "--", "assets/bundle.gz"}},
 			removeAfterStaging: []string{"assets/bundle.gz"},
 			wantExit:           1,
-			wantNamed:          []string{"assets/bundle.gz"},
+			wantMIMELines:      []string{"assets/bundle.gz"},
 		},
 		{
 			// The payload is staged before the attribute exists, so `git add`
@@ -1421,14 +1434,17 @@ func TestCheckBinariesScript(t *testing.T) {
 			},
 			minGit:    [2]int{2, 40},
 			wantExit:  1,
-			wantNamed: []string{"tools/install.sh"},
+			wantLines: []string{"tools/install.sh"},
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Attributes checked: process exit status, and which fixture paths
-			// stderr does and does not name.
+			// Attributes checked: process exit status, which whole stderr
+			// lines each offending path fills (bare, or file(1)'s
+			// "<path>: application/<type>" for the MIME pass), how often an
+			// unmerged offender is named, and which fixture paths stderr does
+			// not name.
 			t.Parallel()
 
 			if tc.minGit != [2]int{} {
@@ -1464,20 +1480,19 @@ func TestCheckBinariesScript(t *testing.T) {
 			if code != tc.wantExit {
 				t.Errorf("exit status = %d, want %d (stdout: %q, stderr: %q)", code, tc.wantExit, stdout, stderr)
 			}
-			for _, want := range tc.wantNamed {
-				if !strings.Contains(stderr, want) {
-					t.Errorf("stderr = %q, want it to name %s", stderr, want)
-				}
-			}
 			for _, want := range tc.wantNamedOnce {
 				if n := strings.Count(stderr, want); n != 1 {
 					t.Errorf("stderr = %q, names %s %d times, want exactly once", stderr, want, n)
 				}
 			}
-			lines := strings.Split(stderr, "\n")
 			for _, want := range tc.wantLines {
-				if !slices.Contains(lines, want) {
-					t.Errorf("stderr = %q, want a line that is exactly %q", stderr, want)
+				if !strings.Contains("\n"+stderr, "\n"+want+"\n") {
+					t.Errorf("stderr = %q, want whole lines that are exactly %q", stderr, want)
+				}
+			}
+			for _, want := range tc.wantMIMELines {
+				if !checkBinariesHasMIMELine(stderr, want) {
+					t.Errorf("stderr = %q, want a line starting %q, then blanks and one application/<type> to its end", stderr, want+":")
 				}
 			}
 			for _, unwanted := range append([]string{checkBinariesCleanFile}, tc.wantNotNamed...) {
@@ -1487,6 +1502,28 @@ func TestCheckBinariesScript(t *testing.T) {
 			}
 		})
 	}
+}
+
+// checkBinariesHasMIMELine reports whether some line of stderr is the MIME
+// pass's report of path: the line starts with path and a colon, and the rest,
+// after any leading spaces and tabs, is application/ followed by a non-empty
+// type holding no space or tab, up to the end of the line. file(1) pads after
+// the colon to align a batch and names some types differently by libmagic
+// version, so the padding and the type are matched by shape alone. The path
+// is compared as plain bytes, so a path holding regexp syntax matches only
+// itself.
+func checkBinariesHasMIMELine(stderr, path string) bool {
+	for _, line := range strings.Split(stderr, "\n") {
+		rest, ok := strings.CutPrefix(line, path+":")
+		if !ok {
+			continue
+		}
+		mimeType, ok := strings.CutPrefix(strings.TrimLeft(rest, " \t"), "application/")
+		if ok && mimeType != "" && !strings.ContainsAny(mimeType, " \t") {
+			return true
+		}
+	}
+	return false
 }
 
 // TestCheckBinariesScriptNothingCheckedOut runs tools/check-binaries.sh against
