@@ -1,0 +1,46 @@
+# golangci-lint configuration for the Go server (issue #17).
+#
+# `make lint-go` runs golangci-lint from server/, pinned by
+# server/golangci-lint.mod, and golangci-lint finds this file by searching
+# upward from there. It is part of the `make test` gate, so CI runs it on every
+# push. server/go_lint_test.go pins the properties below.
+
+# The v2 configuration schema. A v1 binary refuses the file instead of
+# silently reading it with different defaults.
+version: "2"
+
+run:
+  # Resolve the paths below, and the paths in reports, against this file's
+  # directory rather than the one golangci-lint runs in (server/). It is v2's
+  # default, written out so the exclusion's server/ prefix cannot silently stop
+  # matching when a release changes it.
+  relative-path-mode: cfg
+
+linters:
+  # The standard set: errcheck, govet, ineffassign, staticcheck and unused.
+  # Written out rather than left implicit, so a release that changes its
+  # default set does not change what this gate checks. Further linters are
+  # added one at a time, each with its own issue.
+  default: standard
+
+  exclusions:
+    presets:
+      # errcheck stays quiet about a discarded Close, Flush, os.Remove or print
+      # call, as golangci-lint v1 was by default. In this tree those are
+      # best-effort cleanups on paths that already return an error, or deferred
+      # closes of read-only handles; every other discarded error is still
+      # reported.
+      - std-error-handling
+    paths:
+      # Generated from contracts/openapi.yaml by `make generate` and never
+      # hand-edited, so a finding there has no fix to make in this tree. Paths
+      # are matched relative to this file (v2's default run.relative-path-mode,
+      # cfg), hence the server/ prefix.
+      - server/internal/api/gen
+
+issues:
+  # Report every finding. The defaults cap the output at 50 per linter and 3
+  # of the same text, so a run would show part of the work and the next run
+  # some more of it.
+  max-issues-per-linter: 0
+  max-same-issues: 0

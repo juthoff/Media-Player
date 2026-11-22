@@ -252,18 +252,14 @@ func exitCodeWith(t *testing.T, bash, script, workdir string, env []string) (cod
 	// WaitDelay bounds it. Generous, because it must never fire on a healthy run.
 	cmd.WaitDelay = 30 * time.Second
 
-	err := cmd.Run()
-	switch {
-	case err == nil:
-		code = 0
-	default:
+	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) {
 			t.Fatalf("running %s: %v (stderr: %s)", script, err, errBuf.String())
 		}
-		code = exitErr.ExitCode()
+		return exitErr.ExitCode(), outBuf.String(), errBuf.String()
 	}
-	return code, outBuf.String(), errBuf.String()
+	return 0, outBuf.String(), errBuf.String()
 }
 
 // TestGenerateScript exercises tools/generate.sh against a staged copy of the

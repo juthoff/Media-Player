@@ -1577,7 +1577,7 @@ func BenchmarkEscapedControlAndBidiWidth(b *testing.B) {
 		{name: "ascii-typical", p: "Filme/Das Boot (1981)/Das Boot (1981).mkv"},
 		{name: "cyrillic", p: "Кино/Дом у дороги (1989)/Дом у дороги (1989).mp4"},
 		{name: "control-byte", p: "Filme/Das Boot\x1f(1981)/Das Boot (1981).mkv"},
-		{name: "bidi-override", p: "Filme/Das Boot ‮(1981)/Das Boot (1981).mkv"},
+		{name: "bidi-override", p: "Filme/Das Boot \u202e(1981)/Das Boot (1981).mkv"},
 	}
 
 	for _, bc := range paths {

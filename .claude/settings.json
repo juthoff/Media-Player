@@ -35,7 +35,7 @@
       "Bash(go env:*)",
       "Bash(go version)",
       "Bash(gofmt:*)",
-      "Bash(golangci-lint run:*)",
+      "Bash(go -C server tool -modfile=golangci-lint.mod golangci-lint run:*)",
       "Bash(govulncheck:*)",
       "Bash(make:*)",
       "Bash(npm test:*)",

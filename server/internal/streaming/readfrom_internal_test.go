@@ -87,14 +87,14 @@ import (
 	"time"
 )
 
-// clientHungUp is what a copy answers with once the player has closed the tab.
+// errClientHungUp is what a copy answers with once the player has closed the tab.
 //
 // One value shared by both refusing fakes and matched with errors.Is rather than
 // by message, so scenarios 6 and 8 assert that the refusal the writer gave is the
 // one ReadFrom handed back up — not merely that something failed. deadline_test.go
-// declares its own clientGone for the same condition; the two carry different
+// declares its own errClientGone for the same condition; the two carry different
 // text so a failure names which fake produced it.
-var clientHungUp = errors.New("the client stopped reading mid-chunk")
+var errClientHungUp = errors.New("the client stopped reading mid-chunk")
 
 // sendfileCall is what one copy was handed, recorded before it consumed it.
 //
@@ -163,7 +163,7 @@ func (w *sendfileWriter) WriteHeader(int) {}
 // The recording happens before a byte is read, because draining an
 // *io.LimitedReader takes its N to zero: what a scenario inspects afterwards is
 // the recorded call, never the reader. When this is the copy failAt names, it
-// takes failAfter bytes and then answers clientHungUp, which is how a client
+// takes failAfter bytes and then answers errClientHungUp, which is how a client
 // closing the tab part-way through a chunk is staged.
 func (w *sendfileWriter) ReadFrom(src io.Reader) (int64, error) {
 	call := sendfileCall{srcType: fmt.Sprintf("%T", src)}
@@ -182,7 +182,7 @@ func (w *sendfileWriter) ReadFrom(src io.Reader) (int64, error) {
 			panic(fmt.Sprintf("sendfileWriter: failAfter %d exceeds what the source could supply: %v",
 				w.failAfter, err))
 		}
-		return n, clientHungUp
+		return n, errClientHungUp
 	}
 	return io.Copy(io.Discard, src)
 }
@@ -265,12 +265,12 @@ func (w *haltingWriter) Header() http.Header {
 	return w.header
 }
 
-// Write takes the first buffer and answers clientHungUp for every one after it,
+// Write takes the first buffer and answers errClientHungUp for every one after it,
 // reporting no bytes written so that io.Copy stops rather than retrying.
 func (w *haltingWriter) Write(b []byte) (int, error) {
 	w.writes++
 	if w.writes > 1 {
-		return 0, clientHungUp
+		return 0, errClientHungUp
 	}
 	w.accepted += len(b)
 	return len(b), nil
@@ -494,7 +494,7 @@ func TestDeadlineWriterReadFrom(t *testing.T) {
 		dw := newDeadlineWriter(w, time.Minute)
 
 		total, err := dw.ReadFrom(&io.LimitedReader{R: source, N: 2*chunkBytes + chunkBytes/2})
-		if !errors.Is(err, clientHungUp) {
+		if !errors.Is(err, errClientHungUp) {
 			t.Fatalf("ReadFrom() = %v, want the refusal the connection answered with", err)
 		}
 		if want := int64(chunkBytes + partial); total != want {
@@ -583,7 +583,7 @@ func TestDeadlineWriterFallbackCopy(t *testing.T) {
 		dw := newDeadlineWriter(conn, time.Minute)
 
 		total, err := dw.ReadFrom(src)
-		if !errors.Is(err, clientHungUp) {
+		if !errors.Is(err, errClientHungUp) {
 			t.Fatalf("ReadFrom() = %v, want the refusal the writer answered with", err)
 		}
 		if conn.accepted == 0 {

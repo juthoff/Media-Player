@@ -50,6 +50,9 @@ names in Unicode canonical form; the standard library's copy is vendored and can
 every package in it is pure Go: that is the point of choosing it over the cgo driver, and
 `make build-linux-arm64` is what proves it still holds. Everything else in `go.mod` is indirect,
 pulled in by the `tool` directive for oapi-codegen; module graph pruning keeps it out of the binary.
+golangci-lint is pinned in a modfile of its own, `golangci-lint.mod`, and run with
+`go tool -modfile=golangci-lint.mod`, so its much larger graph never enters `go.mod`'s build list at
+all (#17).
 
 ## How it works
 
@@ -62,6 +65,7 @@ make build-linux-arm64  # GOOS=linux GOARCH=arm64, into bin/mediaserver-linux-ar
 make test-server        # go test -C server -count=1 ./...
 make test-race          # the same suite under -race — host-only, the one target that needs cgo
 make vet fmt fmt-check  # go vet, gofmt -w, gofmt -l
+make lint-go            # golangci-lint, pinned by golangci-lint.mod, configured by ../.golangci.yml
 make tidy               # go mod tidy — not part of `make test`; it reaches the network and edits go.mod
 ```
 

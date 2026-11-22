@@ -573,7 +573,7 @@ func TestProbeTags(t *testing.T) {
 			// The fallback runs on what would be stored, so a synopsis made of
 			// nothing but whitespace and controls does not shadow a real one.
 			name:     "a synopsis that is blank once cleaned falls through",
-			document: taggedMP4JSON(`{"synopsis":" ‮\n ","description":"short"}`),
+			document: taggedMP4JSON(`{"synopsis":" \u202e\n ","description":"short"}`),
 			want:     media.Info{TagDescription: ptr("short")},
 		},
 		{
@@ -584,7 +584,7 @@ func TestProbeTags(t *testing.T) {
 		},
 		{
 			name:     "a title with newlines, controls and a bidi override is one clean line",
-			document: taggedMP4JSON(`{"title":" Der Schuh\n\u0007des ‮Manitu "}`),
+			document: taggedMP4JSON(`{"title":" Der Schuh\n\u0007des \u202eManitu "}`),
 			want:     media.Info{TagTitle: ptr("Der Schuh des Manitu")},
 		},
 		{
@@ -1209,7 +1209,7 @@ func TestProbeTracks(t *testing.T) {
 		{
 			name: "a title with newlines, controls and a bidi override is one clean line",
 			document: probeJSON(mp4Format, h264Stream,
-				taggedAACStream(`"tags":{"title":" Director's\n\u0007Cut ‮"},`)),
+				taggedAACStream(`"tags":{"title":" Director's\n\u0007Cut \u202e"},`)),
 			want: media.Info{
 				AudioCodec: ptr("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{{
@@ -1219,7 +1219,7 @@ func TestProbeTracks(t *testing.T) {
 		},
 		{
 			name:     "a title that is blank once cleaned is absent",
-			document: probeJSON(mp4Format, h264Stream, taggedAACStream(`"tags":{"title":" \n‮ "},`)),
+			document: probeJSON(mp4Format, h264Stream, taggedAACStream(`"tags":{"title":" \n\u202e "},`)),
 			want: media.Info{
 				AudioCodec: ptr("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},

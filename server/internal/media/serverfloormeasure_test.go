@@ -241,13 +241,17 @@ func serveUnder(t *testing.T, binary string, fixture measureFixture, limit uint6
 		exited <- cmd.Wait()
 	}()
 
+	// The exit status is discarded on purpose: SIGTERM and Kill both make Wait
+	// report a non-nil error, so it says nothing about the measurement. The
+	// receive cannot be written `_ = <-exited` either, which staticcheck's S1005
+	// rewrites back to the bare form.
 	stop := func() {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 		select {
-		case <-exited:
+		case <-exited: //nolint:errcheck // see above
 		case <-time.After(10 * time.Second):
 			_ = cmd.Process.Kill()
-			<-exited
+			<-exited //nolint:errcheck // see above
 		}
 	}
 

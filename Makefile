@@ -56,7 +56,7 @@ WEBUI_DIST := $(SERVER_DIR)/internal/webui/dist
 .PHONY: help generate build build-server build-web build-linux-arm64 build-linux-amd64 \
         addon-context addon-image addon-push image-context image \
         test test-server test-race test-web test-hooks typecheck-web lint-web storybook-web \
-        check-binaries fmt fmt-check vet tidy run clean
+        check-binaries fmt fmt-check vet lint-go tidy run clean
 
 # Prints one line per target, read from the `## name: summary` comments below.
 # Adding a target without such a comment hides it from this list.
@@ -205,8 +205,8 @@ image: image-context
 # Everything a change has to pass before it is committed. fmt-check and vet are
 # part of the gate rather than optional extras: a constraint nobody runs is not
 # a constraint.
-## test: check formatting, vet, type-check, lint and run the Go and web suites, reject tracked binaries
-test: fmt-check vet test-server typecheck-web lint-web test-web check-binaries
+## test: check formatting, vet, lint and type-check, run the Go and web suites, reject tracked binaries
+test: fmt-check vet lint-go test-server typecheck-web lint-web test-web check-binaries
 
 # Covers the whole module, including the repo-level checks that live at the
 # module root because this is the only Go module in the tree.
@@ -352,6 +352,17 @@ fmt-check:
 ## vet: run the Go static checks
 vet:
 	$(GO) vet -C $(SERVER_DIR) ./...
+
+# golangci-lint with the checked-in .golangci.yml, which it finds by searching
+# upward from server/. It runs as a Go tool from server/golangci-lint.mod rather
+# than from PATH, so every machine and CI lint with the same pinned release
+# and nobody installs anything; the first run downloads and builds it. The pin
+# lives in its own modfile, not go.mod, so the linter's ~200 modules never
+# enter the server's build list. Never skips, unlike lint-web: the Go
+# toolchain it needs is the one vet already requires. Part of the `test` gate.
+## lint-go: run golangci-lint over the Go server
+lint-go:
+	$(GO) -C $(SERVER_DIR) tool -modfile=golangci-lint.mod golangci-lint run ./...
 
 # Edits go.mod and go.sum and may reach the network to do it, which is why it
 # is not part of `test`.

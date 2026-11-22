@@ -157,8 +157,8 @@ func TestCleanTagLine(t *testing.T) {
 		{name: "a newline becomes a space", raw: "Der Schuh\ndes Manitu", want: "Der Schuh des Manitu"},
 		{name: "a run of whitespace becomes one space", raw: "Der \t\n Schuh", want: "Der Schuh"},
 		{name: "a carriage return is dropped with the other controls", raw: "Der\r Schuh", want: "Der Schuh"},
-		{name: "a bidi override is dropped", raw: "Der ‮Schuh", want: "Der Schuh"},
-		{name: "text that is blank once cleaned is empty", raw: " ‮\n\t ", want: ""},
+		{name: "a bidi override is dropped", raw: "Der \u202eSchuh", want: "Der Schuh"},
+		{name: "text that is blank once cleaned is empty", raw: " \u202e\n\t ", want: ""},
 		// A line is capped far below a description: nothing a household calls a
 		// title or a show runs to kilobytes, and a scan holds a root's rows at once.
 		{

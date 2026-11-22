@@ -1076,14 +1076,6 @@ const (
 	budgetDeepPathMax = 1_000
 )
 
-// deepName pads prefix out to budgetDeepNameLen bytes with "x". See
-// deepNameWith.
-func deepName(t *testing.T, prefix string) string {
-	t.Helper()
-
-	return deepNameWith(t, prefix, "x")
-}
-
 // deepNameWith pads prefix with as many whole copies of pad as fit inside
 // budgetDeepNameLen bytes — exactly budgetDeepNameLen for a one-byte pad, and
 // the largest multiple of pad's width that fits for a wider one, so a pad of

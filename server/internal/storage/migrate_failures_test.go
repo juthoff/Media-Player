@@ -174,7 +174,9 @@ func (f unreadableFS) Open(name string) (fs.File, error) {
 // ReadDir advertises exactly one migration, correctly named so that the name
 // pattern is not what stops the run.
 func (f unreadableFS) ReadDir(string) ([]fs.DirEntry, error) {
-	return []fs.DirEntry{listedEntry{name: f.name}}, nil
+	// A conversion, as staticcheck's S1016 asks: the two types hold the same
+	// single name field, so a field added to either one stops this compiling.
+	return []fs.DirEntry{listedEntry(f)}, nil
 }
 
 // TestMigrateFailures covers the migration runner's unreachable-from-outside

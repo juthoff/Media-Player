@@ -93,16 +93,16 @@ const wireChunk = 4 << 20
 // asking for a chunk beyond the end.
 const streamFileSize = wireChunk + wireChunk/2
 
-// deadlineRefused is what a connection that cannot take a deadline for some
+// errDeadlineRefused is what a connection that cannot take a deadline for some
 // reason other than not supporting them answers with.
 //
 // Not http.ErrNotSupported, which is the one failure deadline.go absorbs: this
 // is the other one, a wrapper somewhere below with no Unwrap method, which would
 // silently take the bound off every stream on the server.
-var deadlineRefused = errors.New("the connection would not take a deadline")
+var errDeadlineRefused = errors.New("the connection would not take a deadline")
 
-// clientGone is what a write answers with once the player has closed the tab.
-var clientGone = errors.New("the client stopped reading")
+// errClientGone is what a write answers with once the player has closed the tab.
+var errClientGone = errors.New("the client stopped reading")
 
 // wireWriter stands in for the connection a real stream is written to.
 //
@@ -310,7 +310,7 @@ func TestStreamDeadline(t *testing.T) {
 		w := newWire()
 		w.hook = func(chunk int) error {
 			if chunk == 2 {
-				return clientGone
+				return errClientGone
 			}
 			return nil
 		}
@@ -348,7 +348,7 @@ func TestStreamDeadline(t *testing.T) {
 		})
 
 		w := newWire()
-		w.deadlineErr = deadlineRefused
+		w.deadlineErr = errDeadlineRefused
 		if err := serveToWire(t, stream, w, mintToken(t, library.ItemMovie, p.movie.ID), nil); err != nil {
 			t.Fatalf("Serve() = %v, want the film: a deadline that cannot be set costs the bound, "+
 				"not the stream", err)
@@ -361,7 +361,7 @@ func TestStreamDeadline(t *testing.T) {
 		for _, want := range []string{
 			`"level":"WARN"`,
 			"could not set a write deadline on a stream",
-			deadlineRefused.Error(),
+			errDeadlineRefused.Error(),
 		} {
 			if !strings.Contains(record, want) {
 				t.Errorf("the log record does not carry %q: %s", want, record)

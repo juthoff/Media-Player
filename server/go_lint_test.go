@@ -1,0 +1,246 @@
+// Tests for the repository-level wiring of the Go lint tooling (issue #17):
+// golangci-lint is pinned in its own tool modfile beside the server module, a
+// checked-in .golangci.yml configures it, and `make test` runs the Makefile's
+// `lint-go` target so CI cannot go green on code the linters reject.
+//
+// Placement note, same as makefile_cgo_test.go's: this sits at the server
+// module's root rather than in an internal package because its subject is not
+// server behaviour, it is a set of repository-level build files, and the
+// server module is the only Go module `make test` runs. It reaches outside the
+// module through makefileRoot (declared in makefile_cgo_test.go) and skips
+// loudly if the module was extracted without the surrounding repository.
+//
+// server/golangci-lint.mod is read with generated_output_test.go's hand-rolled
+// go.mod helpers, toolDirectives and moduleVersion, for the reason goModLines
+// gives: golang.org/x/mod is only an indirect requirement here.
+//
+// What the linters themselves report is not pinned here: running
+// golangci-lint is `make lint-go`'s job, and this file only pins that the
+// tool, its version and its config are reachable from `make test`.
+//
+// Scenarios:
+//  1. the Makefile's `test:` rule — checks: `lint-go` is among its
+//     prerequisites
+//  2. the Makefile's `lint-go:` rule — checks: one of its recipe lines runs
+//     `tool -modfile=golangci-lint.mod golangci-lint run`, the pinned tool and
+//     never a golangci-lint found on PATH
+//  3. server/golangci-lint.mod — checks: a `tool` directive for
+//     github.com/golangci/golangci-lint/v2/cmd/golangci-lint, and a require of
+//     github.com/golangci/golangci-lint/v2 at an exact vX.Y.Z (no
+//     pseudo-version, no prerelease suffix)
+//  4. the root .golangci.yml — checks: it parses as YAML, `version` is the
+//     string "2", `linters.default` is non-empty, and
+//     `linters.exclusions.paths` holds server/internal/api/gen
+package server_test
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+// golangciLintModule is the module path the tool modfile must require.
+const golangciLintModule = "github.com/golangci/golangci-lint/v2"
+
+// golangciLintTool is the package path the tool modfile's `tool` directive
+// must name, the golangci-lint command inside golangciLintModule.
+const golangciLintTool = golangciLintModule + "/cmd/golangci-lint"
+
+// lintGoInvocation is the fragment a `lint-go` recipe line must contain: the
+// go command's tool runner, pointed at the pinned modfile.
+const lintGoInvocation = "tool -modfile=golangci-lint.mod golangci-lint run"
+
+// exactGoVersion matches a Go module version that names one tagged release:
+// vX.Y.Z and nothing more, so a pseudo-version (v0.0.0-2024…-abcdef) or a
+// prerelease (v2.1.0-rc.1) or a +incompatible build suffix is rejected.
+var exactGoVersion = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
+
+// golangciConfig is the subset of .golangci.yml these tests read.
+type golangciConfig struct {
+	// Version is kept as a node so its YAML tag can be checked: golangci-lint
+	// v2 wants the string "2", and an unquoted 2 decodes as an integer.
+	Version yaml.Node `yaml:"version"`
+	// Linters is the `linters` section.
+	Linters struct {
+		// Default names the base linter set (standard, all, none, fast).
+		Default string `yaml:"default"`
+		// Exclusions is the `linters.exclusions` section.
+		Exclusions struct {
+			// Paths lists the path patterns whose issues are dropped.
+			Paths []string `yaml:"paths"`
+		} `yaml:"exclusions"`
+	} `yaml:"linters"`
+}
+
+// readLintFile reads rel, a slash-separated path relative to the repository
+// root, failing the calling test fatally when it cannot be read and skipping
+// it when the module has no surrounding repository (see makefileRoot). It is
+// not generated_output_test.go's readRepoFile, whose failure message points at
+// `make generate`, which produces none of the files read here.
+func readLintFile(t *testing.T, rel string) string {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Join(makefileRoot(t), filepath.FromSlash(rel)))
+	if err != nil {
+		t.Fatalf("read %s: %v", rel, err)
+	}
+	return string(data)
+}
+
+// TestGoLintRunsUnderMakeTest pins that `make test` depends on `lint-go`.
+// See scenario 1 in the file header.
+func TestGoLintRunsUnderMakeTest(t *testing.T) {
+	t.Parallel()
+
+	// INVARIANT: only the `test:` line itself is read; prerequisites wrapped onto
+	// a backslash-continued line would be missed and fail this test falsely.
+	for _, line := range strings.Split(readLintFile(t, "Makefile"), "\n") {
+		prereqs, ok := strings.CutPrefix(line, "test:")
+		if !ok {
+			continue
+		}
+		if fields := strings.Fields(prereqs); !slices.Contains(fields, "lint-go") {
+			t.Errorf("Makefile `test:` prerequisites = %v, want them to include lint-go — "+
+				"without it `make test` (and so CI) passes on code golangci-lint rejects", fields)
+		}
+		return
+	}
+	t.Fatal("Makefile has no line starting with `test:`")
+}
+
+// TestGoLintTargetRunsPinnedTool pins that `make lint-go` runs golangci-lint
+// through the go command's tool runner and the pinned modfile. See scenario 2
+// in the file header.
+func TestGoLintTargetRunsPinnedTool(t *testing.T) {
+	t.Parallel()
+
+	lines := strings.Split(readLintFile(t, "Makefile"), "\n")
+	start := slices.IndexFunc(lines, func(line string) bool {
+		return strings.HasPrefix(line, "lint-go:")
+	})
+	if start < 0 {
+		t.Fatal("Makefile has no line starting with `lint-go:`")
+	}
+	// The recipe is the run of tab-indented lines after the rule line, ending at
+	// the first blank or non-tab line.
+	var recipe []string
+	for _, line := range lines[start+1:] {
+		if !strings.HasPrefix(line, "\t") {
+			break
+		}
+		recipe = append(recipe, line)
+	}
+	// Attributes checked: some recipe line contains lintGoInvocation
+	if !slices.ContainsFunc(recipe, func(line string) bool {
+		return strings.Contains(line, lintGoInvocation)
+	}) {
+		t.Errorf("Makefile `lint-go:` recipe = %q, want a line containing %q — "+
+			"otherwise the target runs whatever golangci-lint is on PATH, not the pinned one",
+			recipe, lintGoInvocation)
+	}
+}
+
+// TestGoLintToolPinned pins that server/golangci-lint.mod declares the
+// golangci-lint tool and requires its module at one tagged release. See
+// scenario 3 in the file header.
+func TestGoLintToolPinned(t *testing.T) {
+	t.Parallel()
+
+	src := readLintFile(t, "server/golangci-lint.mod")
+	tests := []struct {
+		name  string
+		check func(t *testing.T)
+	}{
+		{
+			name: "tool directive",
+			check: func(t *testing.T) {
+				// Attributes checked: a `tool` directive names golangciLintTool
+				if !slices.Contains(toolDirectives(src), golangciLintTool) {
+					t.Errorf("server/golangci-lint.mod has no `tool %s` directive", golangciLintTool)
+				}
+			},
+		},
+		{
+			name: "exact require",
+			check: func(t *testing.T) {
+				// Attributes checked: a require of golangciLintModule whose version
+				// matches exactGoVersion
+				version := moduleVersion(src, golangciLintModule)
+				if version == "" {
+					t.Fatalf("server/golangci-lint.mod does not require %s", golangciLintModule)
+				}
+				if !exactGoVersion.MatchString(version) {
+					t.Errorf("server/golangci-lint.mod requires %s %s, want an exact vX.Y.Z "+
+						"release, not a pseudo-version or prerelease", golangciLintModule, version)
+				}
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.check(t)
+		})
+	}
+}
+
+// TestGoLintConfig pins the shape of the root .golangci.yml that
+// golangci-lint v2 needs and the exclusion of the generated API tree. See
+// scenario 4 in the file header.
+func TestGoLintConfig(t *testing.T) {
+	t.Parallel()
+
+	var cfg golangciConfig
+	if err := yaml.Unmarshal([]byte(readLintFile(t, ".golangci.yml")), &cfg); err != nil {
+		t.Fatalf("decode .golangci.yml: %v", err)
+	}
+	tests := []struct {
+		name  string
+		check func(t *testing.T)
+	}{
+		{
+			name: "version",
+			check: func(t *testing.T) {
+				// Attributes checked: version is a scalar tagged !!str with value "2"
+				v := cfg.Version
+				if v.Kind != yaml.ScalarNode || v.Tag != "!!str" || v.Value != "2" {
+					t.Errorf(".golangci.yml version = %q (tag %q), want the string \"2\" — "+
+						"golangci-lint v2 refuses a config without it", v.Value, v.Tag)
+				}
+			},
+		},
+		{
+			name: "linters.default",
+			check: func(t *testing.T) {
+				// Attributes checked: linters.default is non-empty
+				if strings.TrimSpace(cfg.Linters.Default) == "" {
+					t.Error(".golangci.yml linters.default is missing or empty")
+				}
+			},
+		},
+		{
+			name: "generated tree excluded",
+			check: func(t *testing.T) {
+				// Attributes checked: linters.exclusions.paths holds exactly
+				// server/internal/api/gen. Paths resolve against the config file at the
+				// repository root, so an entry without the server/ prefix matches nothing.
+				paths := cfg.Linters.Exclusions.Paths
+				if !slices.Contains(paths, "server/internal/api/gen") {
+					t.Errorf(".golangci.yml linters.exclusions.paths = %q, want server/internal/api/gen — "+
+						"the generated tree is never hand-edited, so its issues cannot be fixed", paths)
+				}
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.check(t)
+		})
+	}
+}

@@ -1080,7 +1080,7 @@ func TestMiddleware(t *testing.T) {
 		}{
 			{
 				name:       "a handler that writes a body without a status",
-				write:      func(w http.ResponseWriter) { w.Write([]byte(`{"status":"ok"}`)) },
+				write:      func(w http.ResponseWriter) { _, _ = w.Write([]byte(`{"status":"ok"}`)) },
 				wantStatus: http.StatusOK,
 				wantBytes:  15,
 				wantBody:   `{"status":"ok"}`,
@@ -1089,7 +1089,7 @@ func TestMiddleware(t *testing.T) {
 				name: "a handler that sets a status first",
 				write: func(w http.ResponseWriter) {
 					w.WriteHeader(http.StatusNotImplemented)
-					w.Write([]byte(`{"code":"not_implemented"}`))
+					_, _ = w.Write([]byte(`{"code":"not_implemented"}`))
 				},
 				wantStatus: http.StatusNotImplemented,
 				wantBytes:  26,
@@ -1105,8 +1105,8 @@ func TestMiddleware(t *testing.T) {
 				name: "a handler writing in several pieces, as a stream does",
 				write: func(w http.ResponseWriter) {
 					w.WriteHeader(http.StatusPartialContent)
-					w.Write([]byte("first"))
-					w.Write([]byte("second"))
+					_, _ = w.Write([]byte("first"))
+					_, _ = w.Write([]byte("second"))
 				},
 				wantStatus: http.StatusPartialContent,
 				wantBytes:  11,

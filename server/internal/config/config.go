@@ -923,13 +923,18 @@ func validHostName(host string) bool {
 			return false
 		}
 		for i := 0; i < len(label); i++ {
-			b := label[i]
-			if !('a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || '0' <= b && b <= '9' || b == '-' || b == '_') {
+			if !hostNameByte(label[i]) {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+// hostNameByte reports whether b may appear in a label validHostName accepts:
+// an ASCII letter or digit, '-', or '_'.
+func hostNameByte(b byte) bool {
+	return 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || '0' <= b && b <= '9' || b == '-' || b == '_'
 }
 
 // asciiLower lowercases the ASCII letters of s and nothing else. Not
@@ -968,16 +973,13 @@ func (c Config) validateLibraries() []error {
 	seenPaths := make(map[string]int, len(c.Libraries))
 
 	for i, lib := range c.Libraries {
-		switch {
-		case lib.Name == "":
+		if lib.Name == "" {
 			problems = append(problems, fmt.Errorf("libraries[%d].name: must not be empty", i))
-		default:
-			if first, dup := seenNames[lib.Name]; dup {
-				problems = append(problems, fmt.Errorf(
-					"libraries[%d].name: %q is already used by libraries[%d]", i, lib.Name, first))
-			} else {
-				seenNames[lib.Name] = i
-			}
+		} else if first, dup := seenNames[lib.Name]; dup {
+			problems = append(problems, fmt.Errorf(
+				"libraries[%d].name: %q is already used by libraries[%d]", i, lib.Name, first))
+		} else {
+			seenNames[lib.Name] = i
 		}
 
 		if !lib.Type.Valid() {

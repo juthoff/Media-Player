@@ -192,9 +192,9 @@ func TestReadSidecar(t *testing.T) {
 		},
 		{
 			name: "control characters are dropped but newlines and tabs stay",
-			// The invisible character after "Glocke" is U+200E LEFT-TO-RIGHT MARK,
-			// a format character, and is meant to be there.
-			content: "<movie><plot>Erster Absatz.\n\nZweiter\tAbsatz\u0007 mit Glocke‎.</plot></movie>",
+			// The \u200e after "Glocke" is U+200E LEFT-TO-RIGHT MARK, a format character,
+			// and is meant to be there; escaped because staticcheck's ST1018 refuses it raw.
+			content: "<movie><plot>Erster Absatz.\n\nZweiter\tAbsatz\u0007 mit Glocke\u200e.</plot></movie>",
 			want:    "Erster Absatz.\n\nZweiter\tAbsatz mit Glocke.",
 		},
 		{
