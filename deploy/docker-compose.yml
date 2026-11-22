@@ -1,0 +1,50 @@
+# Local development only (#890): the development image from ./image, started against one folder
+# on this machine. It is not the deployment; the Home Assistant add-on in ./addon is, and nothing
+# about the add-on is exercised here (README.md, "Compose is for a laptop, not for the Pi").
+#
+# The build context is the flat folder `make image-context` assembles in bin/image/, so run that
+# first. Compose then builds only this machine's platform; BuildKit picks the binary.
+#
+#   make image-context
+#   export MEDIAPLAYER_LIBRARY=/path/to/movies
+#   export MEDIAPLAYER_ADMIN_TOKEN=$(openssl rand -base64 32)
+#   docker compose -f deploy/docker-compose.yml up --build
+#
+# The server runs as root so it can switch every ffprobe and ffmpeg child to uid 2001, the image's
+# mediachild account (ADR 0033). The library folder must therefore be readable by uid 2001, as the
+# NAS share is on the Pi; do not add a `user:` here.
+
+# Named, so the project, its network and its volume are not called after the folder this file
+# happens to sit in.
+name: mediaplayer
+
+services:
+  mediaserver:
+    # The same tag `make image` gives the multi-arch build; `up --build` replaces the local one with
+    # a build for this machine's platform only.
+    image: mediaplayer:dev
+    build:
+      context: ../bin/image
+    ports:
+      # Loopback only: a bare 8080:8080 publishes on every interface of the laptop, past its host
+      # firewall, onto whatever network it is on. Drop the 127.0.0.1: to test from a phone on a LAN
+      # you trust. The container side is the image's MEDIAPLAYER_HTTP_ADDR (deploy/image/Dockerfile).
+      - "127.0.0.1:8080:8080"
+    environment:
+      # The library roots can only come from a file; this one is mounted below.
+      - MEDIAPLAYER_CONFIG=/config/mediaserver.yaml
+      # Passed through from the shell that runs compose, never written here. Unset means nothing
+      # new can pair, which is the server's own fail-closed default.
+      - MEDIAPLAYER_ADMIN_TOKEN
+    volumes:
+      # The folder to index, read-only like the NAS mount. Required: compose refuses to start
+      # without it rather than mounting an empty directory.
+      - ${MEDIAPLAYER_LIBRARY:?set MEDIAPLAYER_LIBRARY to the folder to index}:/media/library:ro
+      - ./mediaserver.compose.yaml:/config/mediaserver.yaml:ro
+      # The index, the thumbnails and the generated signing key, kept across containers. /data is
+      # the image's MEDIAPLAYER_DATA_DIR (deploy/image/Dockerfile); the two move together.
+      # `docker compose -f deploy/docker-compose.yml down -v` wipes it.
+      - mediaplayer-data:/data
+
+volumes:
+  mediaplayer-data:

@@ -9,7 +9,8 @@ local-development convenience that is not how the thing actually runs.
 |---|---|
 | [`addon/`](addon/README.md) | The Home Assistant add-on: `config.yaml` and a Dockerfile. This is the real deployment. Image and manifest built (`make addon-image`); reaches a Supervisor as a local add-on over scp (`make addon-push`), built from the flat folder `make addon-context` assembles; no registry image. |
 | [`image/`](image/README.md) | The development image: the same server and ffmpeg for `linux/arm64` and `linux/amd64`, built with `make image`, so it runs on a laptop. Not a deployment. |
-| `docker-compose.yml` | Local development only. **Not written yet.** |
+| `docker-compose.yml` | Local development only: the development image started against one folder on this machine. See [Local development with compose](#local-development-with-compose). |
+| `mediaserver.compose.yaml` | The configuration compose mounts at `/config/mediaserver.yaml`: the library root, which only a file can name. |
 
 ## How it works
 
@@ -28,6 +29,46 @@ The binary is static because `CGO_ENABLED=0` is forced for every Go invocation a
 through `modernc.org/sqlite`
 ([ADR 0003](../docs/decisions/0003-write-the-server-in-go.md)). That is what makes the image a
 single `COPY` rather than a cross-toolchain build.
+
+### Local development with compose
+
+`docker-compose.yml` runs the [development image](image/README.md) against a folder on this
+machine. Compose builds only this machine's platform, from the build context `make image-context`
+assembles, so run that first and again whenever the server changes:
+
+```
+make image-context
+export MEDIAPLAYER_LIBRARY=/path/to/movies     # required; compose refuses to start without it
+export MEDIAPLAYER_ADMIN_TOKEN=$(openssl rand -base64 32)   # passed through; generated, so not in shell history
+docker compose -f deploy/docker-compose.yml up --build
+```
+
+| Mount | Container path | |
+|---|---|---|
+| `$MEDIAPLAYER_LIBRARY` | `/media/library` | Read-only, as the NAS share is on the Pi. |
+| `mediaserver.compose.yaml` | `/config/mediaserver.yaml` | Read-only; `MEDIAPLAYER_CONFIG` points at it. It declares one `movie` root at `/media/library`. Another root is a line there and a volume in `docker-compose.yml`, added together. |
+| named volume `mediaplayer-data` | `/data` | The index, the thumbnails and the generated signing key. `docker compose -f deploy/docker-compose.yml down -v` deletes it. |
+
+The server is published on `127.0.0.1:8080` only, because a bare `8080:8080` publishes on every
+interface of the laptop, past its host firewall. To reach it from a phone on a LAN you trust, drop
+the `127.0.0.1:` from the `ports` entry. It does not scan at startup: start one with the admin
+token, then poll the status:
+
+```
+curl -X POST -H "Authorization: Bearer $MEDIAPLAYER_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" -d '{}' http://localhost:8080/api/v1/admin/scan
+curl -H "Authorization: Bearer $MEDIAPLAYER_ADMIN_TOKEN" http://localhost:8080/api/v1/admin/scan/status
+```
+
+**The library must be readable by uid 2001.** The server runs as root so that it can run every
+`ffprobe` and `ffmpeg` child as the image's `mediachild` account, uid 2001
+([ADR 0033](../docs/decisions/0033-run-media-children-as-an-unprivileged-uid.md)). A folder only
+your own account can read is walked but cannot be probed. `chmod -R o+rX` on the folder is enough
+on a laptop. Do not add a `user:` to the service to work around it: a server that is not root cannot
+switch its children's uid at all.
+
+`server/compose_test.go` pins the compose file and checks that the configuration it mounts loads
+and names only paths under the library mount.
 
 ## Design
 

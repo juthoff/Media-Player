@@ -1,0 +1,6 @@
+# The configuration docker-compose.yml mounts at /config/mediaserver.yaml (#890). It names the
+# library roots, which only a file can do; every other setting has a working default or comes from
+# a MEDIAPLAYER_* variable. Each root is a container path under a mount in docker-compose.yml: add
+# a root here and its volume there together.
+libraries:
+  - { name: Library, type: movie, path: /media/library }
