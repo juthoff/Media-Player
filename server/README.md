@@ -52,7 +52,7 @@ every package in it is pure Go: that is the point of choosing it over the cgo dr
 pulled in by the `tool` directive for oapi-codegen; module graph pruning keeps it out of the binary.
 golangci-lint is pinned in a modfile of its own, `golangci-lint.mod`, and run with
 `go tool -modfile=golangci-lint.mod`, so its much larger graph never enters `go.mod`'s build list at
-all (#17).
+all (#17). govulncheck is pinned the same way, in `govulncheck.mod`, for `make audit` (#18).
 
 ## How it works
 
@@ -66,6 +66,7 @@ make test-server        # go test -C server -count=1 ./...
 make test-race          # the same suite under -race — host-only, the one target that needs cgo
 make vet fmt fmt-check  # go vet, gofmt -w, gofmt -l
 make lint-go            # golangci-lint, pinned by golangci-lint.mod, configured by ../.golangci.yml
+make audit              # npm audit + govulncheck (pinned by govulncheck.mod) — opt-in, needs the network
 make tidy               # go mod tidy — not part of `make test`; it reaches the network and edits go.mod
 ```
 

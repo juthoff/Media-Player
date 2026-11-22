@@ -56,7 +56,7 @@ WEBUI_DIST := $(SERVER_DIR)/internal/webui/dist
 .PHONY: help generate build build-server build-web build-linux-arm64 build-linux-amd64 \
         addon-context addon-image addon-push image-context image \
         test test-server test-race test-web test-hooks typecheck-web lint-web storybook-web \
-        check-binaries fmt fmt-check vet lint-go tidy run clean
+        check-binaries fmt fmt-check vet lint-go audit tidy run clean
 
 # Prints one line per target, read from the `## name: summary` comments below.
 # Adding a target without such a comment hides it from this list.
@@ -363,6 +363,34 @@ vet:
 ## lint-go: run golangci-lint over the Go server
 lint-go:
 	$(GO) -C $(SERVER_DIR) tool -modfile=golangci-lint.mod golangci-lint run ./...
+
+# Checks every dependency against the public advisory databases: npm audit over
+# the root lockfile (which covers every workspace, so no --workspaces), failing
+# on high or critical advisories, then govulncheck over the server module,
+# which only reports vulnerable code the server actually calls. govulncheck
+# runs as a Go tool pinned in server/govulncheck.mod, for lint-go's reasons.
+# The root .npmrc's audit=false only quiets the summary `npm install` prints;
+# it does not touch the `npm audit` command.
+#
+# Deliberately not part of `test`. Both checks query a database over the
+# network, so `make test` would stop working offline, and both can turn red
+# overnight when an advisory is published against code nobody changed — a gate
+# that fails every unrelated branch at once. Instead CI runs this target on a
+# weekly schedule and on demand (.github/workflows/audit.yml), where a new
+# advisory is reported without blocking merges. Unlike the npm-guarded test
+# targets it never skips: it is only ever run on purpose, and a skip would
+# read as a clean audit.
+#
+# Both checks share one recipe line so a failing npm audit does not stop make
+# before govulncheck reports too: each records its failure and the line exits
+# non-zero if either one failed. Separate lines would hide every Go advisory
+# for as long as an npm one stays open.
+## audit: check npm and Go dependencies for known vulnerabilities (needs network)
+audit:
+	@failed=0; \
+	$(NPM) audit --audit-level=high || failed=1; \
+	$(GO) -C $(SERVER_DIR) tool -modfile=govulncheck.mod govulncheck ./... || failed=1; \
+	exit $$failed
 
 # Edits go.mod and go.sum and may reach the network to do it, which is why it
 # is not part of `test`.

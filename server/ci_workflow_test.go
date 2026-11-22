@@ -74,6 +74,15 @@
 //     pinned by digest, never a movable tag); steps whose `uses` start with
 //     `actions/setup-go@` and `actions/setup-node@`; and a step whose trimmed
 //     `run` is `npm ci`
+//  12. Job-level permissions, in two parts:
+//     12a. The workflow — checks: every job's `permissions` key is absent or
+//     exactly {contents: read}, so no job widens the token scenario 8's
+//     top-level block narrows (a job-level block replaces the top-level one
+//     for that job, it does not intersect with it)
+//     12b. The rule itself — checks: ciJobPermissionsOK on literal job YAML
+//     accepts an absent key and {contents: read}, and rejects write-all,
+//     read-all, {contents: write}, {contents: read} plus a second scope, and
+//     an empty map
 package server_test
 
 import (
@@ -128,6 +137,9 @@ type ciJob struct {
 	// RunsOn is the job's `runs-on`, untyped because GitHub accepts a label
 	// string, a list of labels, or a group/labels map.
 	RunsOn any `yaml:"runs-on"`
+	// Permissions is the job's `permissions` block, untyped for the same
+	// reason as ciWorkflow.Permissions; nil when the key is absent.
+	Permissions any `yaml:"permissions"`
 	// Container is the job's `container` key as a raw node; a non-zero Kind
 	// means the key is present, even with a null value.
 	Container yaml.Node `yaml:"container"`
@@ -170,25 +182,36 @@ func (s ciStep) label() string {
 	}
 }
 
-// loadCIWorkflow reads and parses the workflow under test, failing the test
-// if the file is missing or is not a YAML document with at least one job.
-func loadCIWorkflow(t *testing.T) ciWorkflow {
+// loadWorkflow reads and parses the workflow at rel, a slash-separated path
+// relative to the repository root makefileRoot finds, failing the test if the
+// file is missing or is not a YAML document with at least one job. missing is
+// appended to the failure message when the file cannot be read, naming what
+// the workflow is for.
+func loadWorkflow(t *testing.T, rel, missing string) ciWorkflow {
 	t.Helper()
 
-	path := filepath.Join(makefileRoot(t), filepath.FromSlash(ciWorkflowPath))
+	path := filepath.Join(makefileRoot(t), filepath.FromSlash(rel))
 	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("read %s: %v — issue #16 needs a workflow there that runs `make test` "+
-			"on every push and pull request", ciWorkflowPath, err)
+		t.Fatalf("read %s: %v — %s", rel, err, missing)
 	}
 	var wf ciWorkflow
 	if err := yaml.Unmarshal(data, &wf); err != nil {
-		t.Fatalf("parse %s: %v", ciWorkflowPath, err)
+		t.Fatalf("parse %s: %v", rel, err)
 	}
 	if len(wf.Jobs) == 0 {
-		t.Fatalf("%s defines no jobs", ciWorkflowPath)
+		t.Fatalf("%s defines no jobs", rel)
 	}
 	return wf
+}
+
+// loadCIWorkflow reads and parses the workflow under test through
+// loadWorkflow, keeping issue #16's explanation for a missing file.
+func loadCIWorkflow(t *testing.T) ciWorkflow {
+	t.Helper()
+
+	return loadWorkflow(t, ciWorkflowPath,
+		"issue #16 needs a workflow there that runs `make test` on every push and pull request")
 }
 
 // sortedJobIDs returns the workflow's job ids in a stable order, so failure
@@ -220,15 +243,15 @@ func ciTriggers(t *testing.T, on any) map[string]any {
 			triggers[event] = config
 		}
 	default:
-		t.Fatalf("%s: `on` is %T (%v), want an event name, a list or a map", ciWorkflowPath, on, on)
+		t.Fatalf("workflow `on` is %T (%v), want an event name, a list or a map", on, on)
 	}
 	return triggers
 }
 
-// ciRunStep finds the first step, in sorted job order, whose trimmed `run` is
-// exactly cmd, failing the test if no job has one, and returns its job id and
-// step index.
-func ciRunStep(t *testing.T, wf ciWorkflow, cmd string) (string, int) {
+// ciRunStep finds the first step, in sorted job order, of wf (the workflow at
+// rel, named in the failure message) whose trimmed `run` is exactly cmd,
+// failing the test if no job has one, and returns its job id and step index.
+func ciRunStep(t *testing.T, wf ciWorkflow, rel, cmd string) (string, int) {
 	t.Helper()
 
 	for _, id := range sortedJobIDs(wf) {
@@ -238,16 +261,43 @@ func ciRunStep(t *testing.T, wf ciWorkflow, cmd string) (string, int) {
 			}
 		}
 	}
-	t.Fatalf("%s: no step has `run: %s`", ciWorkflowPath, cmd)
+	t.Fatalf("%s: no step has `run: %s`", rel, cmd)
 	return "", 0
 }
 
-// ciMakeTestStep finds the step whose trimmed `run` is exactly `make test`,
-// failing the test if no job has one, and returns its job id and step index.
+// ciMakeTestStep finds the step of the CI workflow whose trimmed `run` is
+// exactly `make test`, failing the test if no job has one, and returns its job
+// id and step index.
 func ciMakeTestStep(t *testing.T, wf ciWorkflow) (string, int) {
 	t.Helper()
 
-	return ciRunStep(t, wf, "make test")
+	return ciRunStep(t, wf, ciWorkflowPath, "make test")
+}
+
+// ciJobPermissionsOK reports whether perms, a job's decoded `permissions`
+// value, leaves the token no wider than read-only contents: either the key is
+// absent (nil, so the top-level block applies) or it is exactly
+// {contents: read}.
+func ciJobPermissionsOK(perms any) bool {
+	if perms == nil {
+		return true
+	}
+	m, ok := perms.(map[string]any)
+	return ok && len(m) == 1 && m["contents"] == "read"
+}
+
+// ciCheckJobPermissions fails the test once for every job of wf, the workflow
+// at rel, whose `permissions` block ciJobPermissionsOK rejects.
+func ciCheckJobPermissions(t *testing.T, wf ciWorkflow, rel string) {
+	t.Helper()
+
+	for _, id := range sortedJobIDs(wf) {
+		if perms := wf.Jobs[id].Permissions; !ciJobPermissionsOK(perms) {
+			t.Errorf("%s job %s permissions = %v (%T), want the key absent or exactly {contents: read} — "+
+				"a job-level block replaces the top-level one, so anything else widens that job's token",
+				rel, id, perms, perms)
+		}
+	}
 }
 
 // TestCIWorkflowTriggersOnEveryPushAndPullRequest pins scenario 1: both
@@ -444,7 +494,7 @@ func ciCheckBuildxStep(t *testing.T, jobID string, step ciStep) {
 func TestCIWorkflowBuildsTheAddonImage(t *testing.T) {
 	t.Parallel()
 
-	ciRunStep(t, loadCIWorkflow(t), "make addon-image")
+	ciRunStep(t, loadCIWorkflow(t), ciWorkflowPath, "make addon-image")
 }
 
 // TestCIWorkflowPreparesTheRunnerBeforeMakeAddonImage pins scenario 10b: each
@@ -454,7 +504,7 @@ func TestCIWorkflowPreparesTheRunnerBeforeMakeAddonImage(t *testing.T) {
 	t.Parallel()
 
 	wf := loadCIWorkflow(t)
-	jobID, addonImage := ciRunStep(t, wf, "make addon-image")
+	jobID, addonImage := ciRunStep(t, wf, ciWorkflowPath, "make addon-image")
 	steps := wf.Jobs[jobID].Steps
 
 	tests := []struct {
@@ -501,7 +551,7 @@ func TestCIWorkflowPreparesTheRunnerBeforeMakeAddonImage(t *testing.T) {
 func TestCIWorkflowBuildsTheMultiArchImage(t *testing.T) {
 	t.Parallel()
 
-	ciRunStep(t, loadCIWorkflow(t), "make image")
+	ciRunStep(t, loadCIWorkflow(t), ciWorkflowPath, "make image")
 }
 
 // TestCIWorkflowPreparesTheRunnerBeforeMakeImage pins scenario 11b: each
@@ -511,7 +561,7 @@ func TestCIWorkflowPreparesTheRunnerBeforeMakeImage(t *testing.T) {
 	t.Parallel()
 
 	wf := loadCIWorkflow(t)
-	jobID, image := ciRunStep(t, wf, "make image")
+	jobID, image := ciRunStep(t, wf, ciWorkflowPath, "make image")
 	steps := wf.Jobs[jobID].Steps
 
 	tests := []struct {
@@ -593,6 +643,53 @@ func TestCIWorkflowGrantsReadOnlyContents(t *testing.T) {
 	}
 	if len(perms) != 1 || perms["contents"] != "read" {
 		t.Errorf("top-level permissions = %v, want exactly map[contents:read]", perms)
+	}
+}
+
+// TestCIWorkflowJobsKeepReadOnlyContents pins scenario 12a: no job of the CI
+// workflow widens the token the top-level permissions block narrows.
+func TestCIWorkflowJobsKeepReadOnlyContents(t *testing.T) {
+	t.Parallel()
+
+	// Attributes checked: each job's Permissions, through ciJobPermissionsOK
+	ciCheckJobPermissions(t, loadCIWorkflow(t), ciWorkflowPath)
+}
+
+// TestCIJobPermissionsRule pins scenario 12b: the rule scenario 12a applies,
+// checked on literal job YAML so a job-level grant it should reject is shown
+// to fail it.
+func TestCIJobPermissionsRule(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// job is one job's YAML, decoded into a ciJob.
+		job string
+		// want is ciJobPermissionsOK's verdict on the decoded Permissions.
+		want bool
+	}{
+		{name: "key absent", job: "runs-on: ubuntu-24.04\n", want: true},
+		{name: "contents read", job: "permissions:\n  contents: read\n", want: true},
+		{name: "write-all shorthand", job: "permissions: write-all\n", want: false},
+		{name: "read-all shorthand", job: "permissions: read-all\n", want: false},
+		{name: "contents write", job: "permissions:\n  contents: write\n", want: false},
+		{name: "contents read plus a second scope", job: "permissions:\n  contents: read\n  id-token: write\n", want: false},
+		{name: "empty map", job: "permissions: {}\n", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var job ciJob
+			if err := yaml.Unmarshal([]byte(tt.job), &job); err != nil {
+				t.Fatalf("decode %q: %v", tt.job, err)
+			}
+			// Attributes checked: ciJobPermissionsOK(job.Permissions)
+			if got := ciJobPermissionsOK(job.Permissions); got != tt.want {
+				t.Errorf("ciJobPermissionsOK(%v) for job %q = %t, want %t", job.Permissions, tt.job, got, tt.want)
+			}
+		})
 	}
 }
 

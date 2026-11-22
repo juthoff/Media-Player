@@ -1,0 +1,54 @@
+# Runs `make audit` (npm audit and the pinned govulncheck) once a week and on
+# demand, never on push or pull request.
+#
+# The audit is kept out of the `make test` gate on purpose: it queries advisory
+# databases over the network, and a newly published advisory turns it red with
+# no change to the code, which would block every unrelated pull request at once.
+# A failed scheduled run is reported by GitHub to the workflow's owner instead.
+# The Makefile defines what the audit checks; see .github/workflows/README.md.
+# server/audit_test.go pins the properties below.
+name: Audit
+
+on:
+  # Mondays 06:17 UTC; an off-the-hour minute avoids the top-of-hour queue.
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+# The audit only reads the tree, so the token gets nothing else.
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # govulncheck checks the code against the standard library of the Go
+      # it runs with, so this resolves go.mod's `go` line exactly as ci.yml
+      # does: the audit covers the standard library the shipped binaries use.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: server/go.mod
+          # The tool pin's sums too, so bumping govulncheck refreshes the cache.
+          cache-dependency-path: |
+            server/go.sum
+            server/govulncheck.sum
+
+      # package.json declares node >=22 in engines.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      # npm audit reads the lockfile, but installing first means it audits the
+      # tree exactly as a local checkout has it. No install scripts run (.npmrc).
+      - name: Install npm workspaces
+        run: npm ci
+
+      - name: make audit
+        run: make audit

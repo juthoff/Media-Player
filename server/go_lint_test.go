@@ -119,21 +119,10 @@ func TestGoLintRunsUnderMakeTest(t *testing.T) {
 func TestGoLintTargetRunsPinnedTool(t *testing.T) {
 	t.Parallel()
 
-	lines := strings.Split(readLintFile(t, "Makefile"), "\n")
-	start := slices.IndexFunc(lines, func(line string) bool {
-		return strings.HasPrefix(line, "lint-go:")
-	})
-	if start < 0 {
+	// makefileRecipe is declared in audit_test.go.
+	recipe, ok := makefileRecipe(readLintFile(t, "Makefile"), "lint-go")
+	if !ok {
 		t.Fatal("Makefile has no line starting with `lint-go:`")
-	}
-	// The recipe is the run of tab-indented lines after the rule line, ending at
-	// the first blank or non-tab line.
-	var recipe []string
-	for _, line := range lines[start+1:] {
-		if !strings.HasPrefix(line, "\t") {
-			break
-		}
-		recipe = append(recipe, line)
 	}
 	// Attributes checked: some recipe line contains lintGoInvocation
 	if !slices.ContainsFunc(recipe, func(line string) bool {

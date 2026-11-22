@@ -1,8 +1,9 @@
 # GitHub Actions workflows
 
-Continuous integration for the repository. GitHub runs the workflows here on every push and on
-every pull request, and their result is the status check a pull request must pass before
-`guard-pr-merge.sh` will let it merge.
+Continuous integration for the repository. GitHub runs `ci.yml` on every push and on every pull
+request, and its result is the status check a pull request must pass before `guard-pr-merge.sh`
+will let it merge. `audit.yml` runs on a weekly schedule and on demand instead, so it never gates a
+merge.
 
 This README also covers its parent, `.github/`. There is deliberately no `.github/README.md`:
 GitHub renders a README in `.github/` on the repository's front page instead of the root
@@ -13,6 +14,7 @@ GitHub renders a README in `.github/` on the repository's front page instead of 
 | Path | |
 |---|---|
 | [`ci.yml`](ci.yml) | The `CI` workflow: a `test` job that prepares a runner and runs `make test`, and beside it an `addon-image` job that runs `make addon-image` and an `image` job that runs `make image`. |
+| [`audit.yml`](audit.yml) | The `Audit` workflow: one `audit` job that runs `make audit` (npm audit and the pinned govulncheck) every Monday and on manual dispatch. |
 
 ## How it works
 
@@ -20,6 +22,8 @@ GitHub renders a README in `.github/` on the repository's front page instead of 
 push / pull_request ─┬─► test:        checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► apt ffmpeg ─► npm ci ─► make test
                      ├─► addon-image: checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► make addon-image
                      └─► image:       checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► buildx ─► make image
+
+schedule (Mon) / workflow_dispatch ─► audit: checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► make audit
 ```
 
 The three jobs run in parallel, so the image builds do not slow the gate down. `image` builds the
@@ -76,12 +80,18 @@ and nothing in the workflow sets `continue-on-error`.
   platforms at once. That builder's `moby/buildkit` image is pinned by digest through
   `driver-opts`, with the release tag in a comment, because the action would otherwise pull a
   movable tag.
+- **The dependency audit is scheduled, not gating.** `make audit` asks advisory databases over the
+  network, so a newly published advisory turns it red with no change to the code. Inside `make test`
+  or on every push, that would block every unrelated pull request at once. `audit.yml` runs it
+  weekly and on demand instead, and GitHub reports a failed scheduled run to the workflow's owner.
+  It follows the same permission, pinning and runner rules as `ci.yml` (#18).
 - **Superseded pull request runs are cancelled.** A newer push to a pull request makes the older
   run's result meaningless, so the `concurrency` group cancels it. Push runs are never cancelled,
   so every commit on `main` keeps a pass or fail status instead of "cancelled".
 
 `server/ci_workflow_test.go` pins every property in this list, so a change to `ci.yml` that
-breaks one fails `make test` locally before it reaches GitHub.
+breaks one fails `make test` locally before it reaches GitHub. `server/audit_test.go` does the same
+for `audit.yml`.
 
 ## Not covered here
 
