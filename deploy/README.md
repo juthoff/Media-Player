@@ -51,14 +51,8 @@ docker compose -f deploy/docker-compose.yml up --build
 
 The server is published on `127.0.0.1:8080` only, because a bare `8080:8080` publishes on every
 interface of the laptop, past its host firewall. To reach it from a phone on a LAN you trust, drop
-the `127.0.0.1:` from the `ports` entry. It does not scan at startup: start one with the admin
-token, then poll the status:
-
-```
-curl -X POST -H "Authorization: Bearer $MEDIAPLAYER_ADMIN_TOKEN" \
-  -H "Content-Type: application/json" -d '{}' http://localhost:8080/api/v1/admin/scan
-curl -H "Authorization: Bearer $MEDIAPLAYER_ADMIN_TOKEN" http://localhost:8080/api/v1/admin/scan/status
-```
+the `127.0.0.1:` from the `ports` entry. It does not scan at startup; the
+[walkthrough below](#playing-a-title-from-a-browser) starts one.
 
 **The library must be readable by uid 2001.** The server runs as root so that it can run every
 `ffprobe` and `ffmpeg` child as the image's `mediachild` account, uid 2001
@@ -69,6 +63,73 @@ switch its children's uid at all.
 
 `server/compose_test.go` pins the compose file and checks that the configuration it mounts loads
 and names only paths under the library mount.
+
+### Playing a title from a browser
+
+From a mounted file to a picture in a browser, against the container compose started (#891). The
+web client has no pairing screen or library page yet, so two steps happen by hand: the device token
+goes into the browser's storage from the developer console, and the title is opened by its id.
+
+1. **Put a playable file in the library.** The client only direct-plays, so use H.264 with AAC in
+   an MP4 (or anything else the browser plays natively); a file it cannot play is refused when its
+   stream URL is asked for, never transcoded. Make the folder readable by uid 2001 (see above), then
+   `docker compose -f deploy/docker-compose.yml up --build`.
+2. **Scan, and poll until `state` is `completed`.** `filesAdded` counts the file; a file named in
+   `report.unmatched` was walked but not recognised as a title.
+
+   ```
+   curl -X POST -H "Authorization: Bearer $MEDIAPLAYER_ADMIN_TOKEN" \
+     -H "Content-Type: application/json" -d '{}' http://localhost:8080/api/v1/admin/scan
+   curl -H "Authorization: Bearer $MEDIAPLAYER_ADMIN_TOKEN" http://localhost:8080/api/v1/admin/scan/status
+   ```
+3. **Pair the browser.** Issue an already-approved pairing with the admin token, then claim its
+   `deviceCode` within its `expiresAt` (minutes). The claim answers with `token` exactly once; a
+   second claim, an expired code or a mistyped one all answer `404`.
+
+   ```
+   curl -X POST -H "Authorization: Bearer $MEDIAPLAYER_ADMIN_TOKEN" \
+     -H "Content-Type: application/json" -d '{"deviceName": "Laptop browser"}' \
+     http://localhost:8080/api/v1/admin/pairing
+   read -rs DEVICE_CODE
+   printf '{"deviceCode": "%s"}' "$DEVICE_CODE" | curl -X POST \
+     -H "Content-Type: application/json" -d @- http://localhost:8080/api/v1/pairing/claim
+   read -rs DEVICE_TOKEN
+   ```
+
+   Each `read` waits for a paste: the first takes the `deviceCode` from the issue answer, the
+   second the `token` the claim answered with. Nothing is echoed. There are no trailing comments
+   on those lines because an interactive zsh, macOS's default, does not treat `#` as a comment
+   and would run them as arguments.
+
+   The `deviceCode` is a bearer credential until it is claimed, and the token after it; neither
+   belongs in a URL, a log or shell history, which is why both are pasted into `read -s` rather
+   than typed into a command.
+4. **Find the title's id**, and optionally check that the server will stream it: a `200` from
+   `stream-url` means it is direct-playable, a `409` carries the reason it is not.
+
+   ```
+   curl -H "Authorization: Bearer $DEVICE_TOKEN" http://localhost:8080/api/v1/movies
+   curl -H "Authorization: Bearer $DEVICE_TOKEN" http://localhost:8080/api/v1/items/movie/<id>/stream-url
+   ```
+5. **Play it.** Open `http://localhost:8080/`, store the token from the developer console, then
+   open `http://localhost:8080/#/play/movie/<id>`:
+
+   ```
+   localStorage.setItem("media-player.device-token", prompt("Device token"))
+   ```
+
+   The token is pasted into the prompt, not into the line itself, so it stays out of the
+   console's saved history.
+
+   The page asks for a stream URL with that token and hands it to a `<video>` element, which
+   range-requests the file from `/stream/…`. A `401` on the page means the token was not stored
+   under that key; revoking the device (`DELETE /api/v1/admin/devices/<id>`) or `down -v` ends it.
+
+`server/deploy_walkthrough_test.go` checks this walkthrough against its sources: every call is an
+operation in the contract, in the order above, the storage key is the web client's
+`DEVICE_TOKEN_KEY`, and the play URL is a route the client parses. It reads the fenced curl lines,
+so keep `-X METHOD` as two words, URLs on `http://localhost:8080`, ids as `<id>`, and no heading
+above `####` inside this section.
 
 ## Design
 

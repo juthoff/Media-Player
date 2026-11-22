@@ -52,7 +52,7 @@ libraries:
 ```
 
 ```
-docker run --rm -p 8080:8080 \
+docker run --rm -p 127.0.0.1:8080:8080 \
   -v mediaplayer-data:/data \
   -v /path/to/movies:/media/movies:ro \
   -v ./mediaserver.yaml:/config/mediaserver.yaml:ro \
@@ -60,6 +60,11 @@ docker run --rm -p 8080:8080 \
   -e MEDIAPLAYER_ADMIN_TOKEN \
   mediaplayer:dev
 ```
+
+The port is published on `127.0.0.1` only, as compose publishes it; a bare `-p 8080:8080` would
+expose the admin and pairing routes on every interface. From there, scanning, pairing a browser
+and playing a title are the steps in [`../README.md`](../README.md#playing-a-title-from-a-browser),
+which compose runs the same way.
 
 ## Design
 
