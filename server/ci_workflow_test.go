@@ -66,7 +66,12 @@
 //     11b. Prerequisites — checks: in the job that runs `make image`, at a
 //     lower step index: a `docker/setup-qemu-action@` step held to 10b's
 //     platforms, digest and cache-image rules; a step whose `uses` starts
-//     with `docker/setup-buildx-action@`; steps whose `uses` start with
+//     with `docker/setup-buildx-action@` and whose `with.driver-opts` (a
+//     string; newline-separated entries, each trimmed, blanks dropped) has
+//     exactly one `image=` entry, naming `moby/buildkit@…` or
+//     `docker.io/moby/buildkit@…` and ending in `@sha256:` plus 64 lowercase
+//     hex digits (the BuildKit image the docker-container builder pulls,
+//     pinned by digest, never a movable tag); steps whose `uses` start with
 //     `actions/setup-go@` and `actions/setup-node@`; and a step whose trimmed
 //     `run` is `npm ci`
 package server_test
@@ -96,6 +101,12 @@ var ciPinnedUses = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/[A-Za-z
 // digest — `@sha256:` and exactly 64 lowercase hex digits — so the image
 // cannot move under the workflow the way a tag such as :latest can.
 var ciPinnedImage = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
+
+// ciPinnedBuildkit matches the whole value of a setup-buildx `image=` driver
+// option: moby/buildkit, bare or under docker.io, pinned by sha256 digest.
+// It is anchored at both ends, so a comma-separated second option smuggled
+// into the same line — buildx parses each driver option as CSV — never passes.
+var ciPinnedBuildkit = regexp.MustCompile(`^(docker\.io/)?moby/buildkit@sha256:[0-9a-f]{64}$`)
 
 // ciWorkflow is the subset of a GitHub Actions workflow document these tests
 // read.
@@ -389,6 +400,45 @@ func ciCheckQemuStep(t *testing.T, jobID string, step ciStep) {
 	}
 }
 
+// ciCheckBuildxStep reports what is wrong with a docker/setup-buildx-action
+// step in job jobID: with.driver-opts must be a string whose newline-separated
+// entries (trimmed, blanks dropped) hold exactly one `image=` entry, and that
+// entry must name moby/buildkit, bare or under docker.io, pinned by sha256
+// digest, so the docker-container builder never pulls BuildKit by a movable
+// tag.
+func ciCheckBuildxStep(t *testing.T, jobID string, step ciStep) {
+	t.Helper()
+
+	raw, ok := step.With["driver-opts"]
+	opts, isString := raw.(string)
+	if !ok || !isString {
+		t.Errorf("job %s: %s with.driver-opts = %v (set: %t), want a string with an "+
+			"image=docker.io/moby/buildkit@sha256:<64 lowercase hex> entry",
+			jobID, step.label(), raw, ok)
+		return
+	}
+	var images []string
+	for _, entry := range strings.Split(opts, "\n") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if value, found := strings.CutPrefix(entry, "image="); found {
+			images = append(images, value)
+		}
+	}
+	if len(images) != 1 {
+		t.Errorf("job %s: %s with.driver-opts = %q has %d image= entries %q, want exactly one",
+			jobID, step.label(), opts, len(images), images)
+		return
+	}
+	if image := images[0]; !ciPinnedBuildkit.MatchString(image) {
+		t.Errorf("job %s: %s with.driver-opts image = %q, want exactly [docker.io/]moby/buildkit"+
+			"@sha256:<64 lowercase hex> and nothing else",
+			jobID, step.label(), image)
+	}
+}
+
 // TestCIWorkflowBuildsTheAddonImage pins scenario 10a: the workflow builds
 // the add-on image through the Makefile's own target.
 func TestCIWorkflowBuildsTheAddonImage(t *testing.T) {
@@ -479,8 +529,9 @@ func TestCIWorkflowPreparesTheRunnerBeforeMakeImage(t *testing.T) {
 			check:   func(t *testing.T, step ciStep) { ciCheckQemuStep(t, jobID, step) },
 		},
 		{
-			name:    "setup-buildx provides a multi-platform builder",
+			name:    "setup-buildx provides a multi-platform builder from a digest-pinned moby/buildkit image",
 			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "docker/setup-buildx-action@") },
+			check:   func(t *testing.T, step ciStep) { ciCheckBuildxStep(t, jobID, step) },
 		},
 		{
 			name:    "setup-go installs the Go toolchain",

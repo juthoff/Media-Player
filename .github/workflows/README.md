@@ -73,8 +73,9 @@ and nothing in the workflow sets `continue-on-error`.
   a copy restored from the Actions cache is not checked against that digest again. `addon-image`
   has no `setup-buildx` step: the runner's `docker build` is already BuildKit, which is all
   `COPY --chmod` needs. `image` does have one, because only a `docker-container` builder builds two
-  platforms at once. That builder runs the `moby/buildkit` image the action chooses, which is not
-  pinned by digest yet.
+  platforms at once. That builder's `moby/buildkit` image is pinned by digest through
+  `driver-opts`, with the release tag in a comment, because the action would otherwise pull a
+  movable tag.
 - **Superseded pull request runs are cancelled.** A newer push to a pull request makes the older
   run's result meaningless, so the `concurrency` group cancels it. Push runs are never cancelled,
   so every commit on `main` keeps a pass or fail status instead of "cancelled".
