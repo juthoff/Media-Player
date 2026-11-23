@@ -49,6 +49,33 @@ BINARY     := $(BIN_DIR)/mediaserver
 # to be inside the embedding package: go:embed cannot reach web/dist.
 WEBUI_DIST := $(SERVER_DIR)/internal/webui/dist
 
+# The repository root, taken from this Makefile's own path rather than from
+# CURDIR, so the version below is computed the same way when another Makefile
+# `include`s this one from elsewhere (server/makefile_version_test.go does).
+# Captured before any include, while MAKEFILE_LIST ends with this file.
+REPO_ROOT  := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
+
+# The version every build target links into main.version, which --version
+# prints and getServerInfo reports (#91): the add-on manifest's `version:`,
+# because that is the number Home Assistant shows, then `+` and the short
+# commit, so two builds of the same add-on release can still be told apart,
+# then `-dirty` when tracked files differ from that commit. Untracked files do
+# not count: the build-web copy under internal/webui is ignored, and a stray
+# scratch file changes nothing that is compiled. Outside a git checkout it is
+# the manifest version alone. `make VERSION=1.2.3 build` replaces all of it.
+# Simple-expanded, so git runs once per make invocation rather than once per
+# reference. `go run` (the run target) and a bare `go build` stay unstamped
+# and report a development build.
+ADDON_VERSION := $(shell sed -n -e 's/^version: *"\{0,1\}\([^" ]*\)"\{0,1\} *$$/\1/p' $(REPO_ROOT)/deploy/addon/config.yaml)
+GIT_COMMIT    := $(shell git -C $(REPO_ROOT) rev-parse --short HEAD 2>/dev/null)
+GIT_DIRTY     := $(if $(GIT_COMMIT),$(shell git -C $(REPO_ROOT) diff --quiet HEAD -- 2>/dev/null || echo -dirty))
+# A plain assignment rather than ?=, so only the command line replaces it: an
+# exported VERSION in a shell or CI environment is a generic name that means
+# something else there, and make's own precedence (a makefile assignment beats
+# the environment, unless `make -e`) keeps it out of the binary.
+VERSION       := $(ADDON_VERSION)$(if $(GIT_COMMIT),+$(GIT_COMMIT)$(GIT_DIRTY))
+GO_LDFLAGS    := -X main.version=$(VERSION)
+
 # A bare `make` lists the targets rather than building anything.
 .DEFAULT_GOAL := help
 
@@ -103,7 +130,7 @@ build: build-web build-server
 ## build-server: compile the server for this machine into bin/mediaserver
 build-server:
 	@mkdir -p $(BIN_DIR)
-	$(GO) build -C $(SERVER_DIR) -trimpath -o $(BINARY) $(SERVER_PKG)
+	$(GO) build -C $(SERVER_DIR) -trimpath -ldflags '$(GO_LDFLAGS)' -o $(BINARY) $(SERVER_PKG)
 
 # Builds every workspace that defines a build script. Silently does nothing
 # while web/ is still a stub, and skips the npm build, with a message, where npm
@@ -151,7 +178,7 @@ build-web:
 ## build-linux-arm64: cross-compile the add-on binary for the Raspberry Pi
 build-linux-arm64: build-web
 	@mkdir -p $(BIN_DIR)
-	GOOS=linux GOARCH=arm64 $(GO) build -C $(SERVER_DIR) -trimpath -o $(BINARY)-linux-arm64 $(SERVER_PKG)
+	GOOS=linux GOARCH=arm64 $(GO) build -C $(SERVER_DIR) -trimpath -ldflags '$(GO_LDFLAGS)' -o $(BINARY)-linux-arm64 $(SERVER_PKG)
 
 # The amd64 half of the development image (deploy/image), for a laptop or a
 # server that is not a Pi. Same flags and the same build-web dependency as
@@ -159,7 +186,7 @@ build-linux-arm64: build-web
 ## build-linux-amd64: cross-compile the server for linux/amd64 (development image)
 build-linux-amd64: build-web
 	@mkdir -p $(BIN_DIR)
-	GOOS=linux GOARCH=amd64 $(GO) build -C $(SERVER_DIR) -trimpath -o $(BINARY)-linux-amd64 $(SERVER_PKG)
+	GOOS=linux GOARCH=amd64 $(GO) build -C $(SERVER_DIR) -trimpath -ldflags '$(GO_LDFLAGS)' -o $(BINARY)-linux-amd64 $(SERVER_PKG)
 
 # The add-on folder, assembled flat in bin/addon/: the manifest, the Dockerfile,
 # run.sh, the jq program and the binary. It is the Docker build context for

@@ -122,6 +122,12 @@ Update, and it kept every saved option
 reads the manifest afresh, but it deletes `/data`, and with it the index, the cached frames, the
 signing key and every paired device.
 
+The same `version` is what the server says it is. The Makefile reads it when it links the binary and
+stamps `<version>+<short commit>` (with `-dirty` for uncommitted tracked changes) into it, so
+`mediaserver --version` and `getServerInfo` name the add-on release and the exact commit
+([#91](https://github.com/juthoff/Media-Player/issues/91)). A bump in `config.yaml` therefore shows up
+in both after the next build.
+
 The folder on the host is flat: `config.yaml`, `Dockerfile`, `run.sh`, `options-to-config.jq` and
 `mediaserver-linux-arm64`. An earlier push left `bin/` and `deploy/` subdirectories there, under the
 old repository-root layout; `push.sh` removes them. `push.sh` uses scp's legacy protocol

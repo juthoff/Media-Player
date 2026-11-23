@@ -55,8 +55,10 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/webui"
 )
 
-// version is the build's version, stamped at link time by a release build and
-// empty otherwise. getServerInfo omits the field when it is empty, which is what
+// version is the build's version, stamped at link time by the Makefile's build
+// targets (`-X main.version=$(VERSION)`: the add-on version, `+`, the short
+// commit; see the Makefile's VERSION) and empty for a `go run` or a bare
+// `go build`. getServerInfo omits the field when it is empty, which is what
 // the contract specifies for a build with no version to report; the health probe
 // does not carry it at all, because that operation answers to anyone who can
 // reach the port.
@@ -772,7 +774,7 @@ func warnAboutChildIdentity(ctx context.Context, logger *slog.Logger, rt config.
 // versionString renders the build's version for --version.
 func versionString() string {
 	if version == "" {
-		// A build made outside the release pipeline has no version to report,
+		// A build made without make (go run, a bare go build) has no version to report,
 		// and saying so is more useful than printing an empty line.
 		return "mediaserver (development build)"
 	}
