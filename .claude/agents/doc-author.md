@@ -264,8 +264,10 @@ documentation surface:
   backfill or ordering constraint. Note that migrations are append-only; an applied migration is
   never edited.
 - **`Makefile`** — a comment above every target saying what it produces and what it depends on.
-  `generate` in particular must state that it rewrites all three generated clients and that its
-  output is committed.
+  `generate` in particular must state that it rewrites the two committed generated trees
+  (`server/internal/api/gen/` and `packages/api-client/src/generated/`), that this output is
+  committed together with the contract change, and that the Swift client has no committed tree —
+  swift-openapi-generator generates at compile time into `.build/`.
 - **HA add-on `config.yaml`, `docker-compose.yml`, library config** — a comment on every key: what
   it controls, its default, and the consequence of changing it. The `libraries` roots block is the
   user-facing configuration surface (each root declares its own `type`, so the scanner never infers
