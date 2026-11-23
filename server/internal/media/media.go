@@ -363,6 +363,9 @@ func New(opts Options) (*Prober, error) {
 // share, run before any of their self-checks: it refuses a nil logger, resolves
 // name (fallback when name is empty) with exec.LookPath, and copies runAs.
 //
+// The lookup trusts this process's PATH, which is why the add-on's run.sh sets
+// PATH to root-owned directories itself instead of inheriting it (#345).
+//
 // A nil logger is a programming error and comes back as a plain error that
 // wraps no sentinel. A failed lookup comes back wrapping unavailable — the
 // calling constructor's own ErrProbeUnavailable or ErrExtractUnavailable — and

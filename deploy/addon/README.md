@@ -61,7 +61,7 @@ builds ([ADR 0032](../../docs/decisions/0032-resolve-client-urls-against-the-pag
 |---|---|
 | `config.yaml` | The add-on manifest. It declares the name, version, `aarch64` only, port 8080, `/media` and `/share` mounted read-only, the `/healthz` watchdog, and the options schema. |
 | `Dockerfile` | Builds the image. It starts from the HA Debian base, pinned by digest, adds Debian's unversioned `ffmpeg` and `jq`, refuses an `ffmpeg` that lacks `cc_dec` or `lavfi`, creates the `mediachild` account (uid and gid 2001) the media children run as, then copies in the server binary, `run.sh` and the jq program. Its build context is the flat add-on folder `make addon-context` assembles in `bin/addon/`, never the repository root. |
-| `run.sh` | The container's command. It translates `/data/options.json` into a 0600 config file and execs the server with `MEDIAPLAYER_CONFIG` pointing at it. |
+| `run.sh` | The container's command. It sets `PATH` to `/usr/bin:/bin`, translates `/data/options.json` into a 0600 config file and execs the server with `MEDIAPLAYER_CONFIG` pointing at it. |
 | `options-to-config.jq` | The translation itself: add-on options in, the server's config document out. The output is JSON, which the YAML loader reads as it is. jq leaves U+0085, U+2028 and U+2029 raw, and YAML would fold them as line breaks, so the loader refuses any option holding one and the start fails instead (#718). |
 | `push.sh` | A developer helper, not part of the image. It runs `make addon-context` and copies the assembled folder to a Home Assistant host's `/addons/mediaplayer` over scp (`make addon-push HOST=…`). |
 | `options.json` | **Never committed.** The Supervisor writes it at install time, and it holds the admin token. |
@@ -292,6 +292,20 @@ checks that open against the file's own mode. A Supervisor CIFS mount defaults t
 and passes. A file that is not readable stops the scan of its root with an unusable-descriptor
 error rather than dropping titles; widen the mount's `file_mode` (or the NFS export's modes) to fix
 it.
+
+**`ffprobe` and `ffmpeg` are found on a `PATH` the add-on sets.** The server passes no binary path
+of its own. `internal/media` finds `ffprobe` and `ffmpeg` with `exec.LookPath`, so whatever
+`PATH` the server inherits decides which program it runs as root, and which one it then drops to
+`mediachild`. The base image and s6 hand down a `PATH` this repository doesn't control, so `run.sh`
+replaces it with `/usr/bin:/bin` before running anything
+([#345](https://github.com/juthoff/Media-Player/issues/345)). Both directories are root-owned in
+the image, so nothing running as `mediachild` can place a binary the lookup would find first.
+Debian's `ffmpeg`, `ffprobe` and `jq` all install to `/usr/bin`. The lookup happens once, at
+startup. After that every child, the memlimit trampoline included, is started by its absolute
+path with an empty environment. A base bump has to keep `ffprobe` and `ffmpeg` in `/usr/bin` or
+`/bin`. Otherwise the server still starts, but it logs a warning that the binary was not found, and
+scans then fail or make no thumbnails. `server/addon_test.go` pins the exact line and its place
+before the first command.
 
 **The admin token never reaches argv or the environment.** `run.sh` writes it into the generated
 config file under `umask 077` and passes only the file's path. The server's ffprobe and ffmpeg

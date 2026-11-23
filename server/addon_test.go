@@ -102,7 +102,14 @@
 //     never keeps a wider mode than the umask gives; its last command line is
 //     an `exec` of mediaserver; it never mentions MEDIAPLAYER_ADMIN_TOKEN,
 //     since the token travels in the configuration file rather than the
-//     environment
+//     environment; it sets its own PATH rather than trusting one inherited
+//     from the base image or s6 (#345): an `export PATH=<value>` line exists
+//     and its value is exactly /usr/bin:/bin, that line comes before the
+//     `rm -f` line and the jq line, the first commands resolved through PATH,
+//     every `:`-separated entry of the value is non-empty (an empty entry
+//     means the current directory) and starts with `/`, and it is the only
+//     non-comment line that assigns PATH (`export PATH=`, a bare `PATH=` or a
+//     `PATH=… cmd` prefix), so no later line re-widens it
 //  6. make addon-context, skipped without make — checks: the recipe `make -n`
 //     prints has a cp into bin/addon/, and the base names it copies include
 //     every Dockerfile COPY/ADD source, the binary included, plus config.yaml
@@ -1345,6 +1352,22 @@ var addonJqLine = regexp.MustCompile(`^\s*jq\s+-f\s+(\S+)\s+\S+\s*>\s*(\S+)\s*$`
 // addonRemoveLine matches an `rm -f <path>` line, capturing the path.
 var addonRemoveLine = regexp.MustCompile(`^\s*rm\s+-f\s+(\S+)\s*$`)
 
+// addonPathExport matches an `export PATH=<value>` line, capturing the value,
+// so run.sh's own PATH is what the server's exec.LookPath of ffprobe and
+// ffmpeg, and the script's jq and rm, resolve through (#345).
+var addonPathExport = regexp.MustCompile(`^\s*export\s+PATH=(\S+)\s*$`)
+
+// addonWantPath is the exact PATH run.sh exports: the two directories the
+// Debian base installs ffprobe, ffmpeg, jq and rm into, and nothing an
+// inherited environment could add (#345).
+const addonWantPath = "/usr/bin:/bin"
+
+// addonPathAssignment matches any line that assigns PATH at its start: an
+// `export PATH=`, a bare `PATH=`, or a `PATH=<value> <command>` prefix. A
+// comment line starts with `#` and so never matches. Counting its matches
+// catches a later line re-widening the PATH run.sh fixed (#345).
+var addonPathAssignment = regexp.MustCompile(`^\s*(?:export\s+)?PATH=`)
+
 // TestAddonRunScriptExecsTheServer pins scenario 5: run.sh fails fast,
 // writes the translated configuration privately, points the server at it,
 // and hands its process over to the server.
@@ -1414,6 +1437,68 @@ func TestAddonRunScriptExecsTheServer(t *testing.T) {
 			}
 		}
 		t.Errorf("no `rm -f %s` line before the jq line; a leftover file keeps its old mode through >", jqTarget)
+	})
+
+	// #345: the server finds ffprobe and ffmpeg with exec.LookPath, so the
+	// PATH run.sh hands it decides which binaries run; it must be the
+	// script's own, not whatever the base image or s6 left in the environment.
+	pathIndex, pathValue := -1, ""
+	removeIndex := -1
+	for i, line := range lines {
+		if match := addonPathExport.FindStringSubmatch(line); match != nil && pathIndex < 0 {
+			pathIndex, pathValue = i, match[1]
+		}
+		if addonRemoveLine.MatchString(line) && removeIndex < 0 {
+			removeIndex = i
+		}
+	}
+
+	t.Run("exports a fixed PATH", func(t *testing.T) {
+		if pathIndex < 0 {
+			t.Fatalf("run.sh has no `export PATH=<dirs>` line; the server would resolve ffprobe and ffmpeg " +
+				"through a PATH inherited from the base image or s6 (#345)")
+		}
+		if pathValue != addonWantPath {
+			t.Errorf("run.sh exports PATH=%s, want PATH=%s (#345)", pathValue, addonWantPath)
+		}
+	})
+
+	t.Run("sets PATH before the first command", func(t *testing.T) {
+		if pathIndex < 0 {
+			t.Fatalf("run.sh has no `export PATH=<dirs>` line (#345)")
+		}
+		if removeIndex < 0 || jqIndex < 0 {
+			t.Fatalf("run.sh lacks the `rm -f` line (index %d) or the jq line (index %d)", removeIndex, jqIndex)
+		}
+		if pathIndex > removeIndex || pathIndex > jqIndex {
+			t.Errorf("export PATH is on line %d, after the rm -f line %d or the jq line %d; those would "+
+				"resolve through the inherited PATH (#345)", pathIndex+1, removeIndex+1, jqIndex+1)
+		}
+	})
+
+	t.Run("every PATH entry is absolute", func(t *testing.T) {
+		if pathIndex < 0 {
+			t.Fatalf("run.sh has no `export PATH=<dirs>` line (#345)")
+		}
+		for i, entry := range strings.Split(pathValue, ":") {
+			if !strings.HasPrefix(entry, "/") {
+				t.Errorf("PATH entry %d of %q is %q, want an absolute directory; an empty or relative "+
+					"entry resolves against the current directory (#345)", i, pathValue, entry)
+			}
+		}
+	})
+
+	t.Run("assigns PATH exactly once", func(t *testing.T) {
+		var assigned []int
+		for i, line := range lines {
+			if addonPathAssignment.MatchString(line) {
+				assigned = append(assigned, i+1)
+			}
+		}
+		if len(assigned) != 1 {
+			t.Errorf("run.sh assigns PATH on lines %v, want exactly one assignment; a second one could "+
+				"re-widen the fixed PATH for the server or a command (#345)", assigned)
+		}
 	})
 
 	t.Run("ends by exec-ing mediaserver", func(t *testing.T) {
