@@ -63,9 +63,10 @@
 // The variable names are derived mechanically from the YAML paths they mirror,
 // so translating one into the other needs no lookup table. That matters because
 // the Home Assistant add-on's options schema is a second declaration of this
-// same shape, in a different language, and nothing checks that the two agree:
-// the more mechanical the correspondence, the less room there is for them to
-// drift. Adding a setting here means adding it there.
+// same shape, in a different language, and no test compares the two: the more
+// mechanical the correspondence, the less room there is for them to drift.
+// Adding a setting here means working through the parity checklist in
+// deploy/addon/README.md, which lists every key and its add-on option (#44).
 //
 // Nine settings have no flag, for two different reasons. Neither credential
 // has one because a flag is visible in the process list to every user on the

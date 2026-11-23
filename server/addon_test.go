@@ -32,9 +32,18 @@
 //     path, whose type is `list(movie|series)`; `schema.admin_token` is
 //     `password`; `schema.allowed_hosts`, `schema.trusted_proxies` and
 //     `schema.trusted_hops` are `[str]` or `[str?]`; `schema.log_level` is
-//     `list(debug|info|warn|error)?`; the `options` defaults are an empty
+//     `list(debug|info|warn|error)?`; every other setting config accepts and
+//     the add-on does not fix is offered (#44): `schema.log_format` is
+//     `list(text|json)?`, `schema.max_connections`,
+//     `schema.max_connections_per_address`,
+//     `schema.max_connections_per_address_group` and `schema.memory_limit_mib`
+//     are `int(0,)?`, `schema.stream_lifetime` and `schema.stream_idle_timeout`
+//     are `str?`, `schema.signing_key` is `password?` and
+//     `schema.libraries[0].bare_season_folders` is `bool?`; the `options`
+//     defaults are an empty
 //     libraries list, an empty admin_token, an empty allowed_hosts list, a
-//     log_level that is absent or a valid level, a trusted_proxies list of
+//     log_level that is absent or a valid level, none of the nine #44 keys
+//     (absent is the server's default), a trusted_proxies list of
 //     exactly the Ingress proxy, 172.30.32.2, and a trusted_hops list of exactly
 //     the bridge gateway, 172.30.32.1 (#765), with no entry in either a CIDR
 //     prefix, so the default never trusts the whole hassio network (#762)
@@ -48,7 +57,17 @@
 //     non-empty trusted_proxies list appears in the jq output as
 //     http.trustedProxies (#762), and a non-empty trusted_hops list as
 //     http.trustedHops (#765); an empty optional option, trusted_hops
-//     included, is omitted from the output so its default applies; and for
+//     included, is omitted from the output so its default applies; the #44
+//     options reach Log.Format, HTTP.MaxConnections,
+//     HTTP.MaxConnectionsPerAddress, HTTP.MaxConnectionsPerAddressGroup,
+//     Streaming.Lifetime, Streaming.IdleTimeout, Runtime.MemoryLimitMiB,
+//     Streaming.SigningKey and Libraries[i].BareSeasonFolders; a cap or memory
+//     limit of 0 is written (it means "no cap"), while an empty or null string
+//     option and a null number are omitted, and libraries[i].bareSeasonFolders
+//     is written only when true; a section with only some options set
+//     (log_format without log_level, stream_idle_timeout alone, beside a set
+//     admin_token) carries just those, and a section with none set (admin,
+//     log, streaming) is left out whole; and for
 //     every case Runtime.ChildUID and Runtime.ChildGID are 2001, the
 //     mediachild account's ids, whatever the options say (#717)
 //  4. Dockerfile — checks: the only FROM is the aarch64 Debian bookworm Home
@@ -91,6 +110,7 @@
 package server_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -104,6 +124,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -118,6 +139,21 @@ const addonDir = "deploy/addon"
 // addonLogLevels are the level names the options form offers, in the order
 // schema.log_level lists them.
 var addonLogLevels = []string{"debug", "info", "warn", "error"}
+
+// addonDefaultedOptions are the top-level options issue #44 adds, each of
+// which the `options` block leaves out so the server's own default applies.
+var addonDefaultedOptions = []string{
+	"log_format",
+	"max_connections",
+	"max_connections_per_address",
+	"max_connections_per_address_group",
+	"stream_lifetime",
+	"stream_idle_timeout",
+	"memory_limit_mib",
+	"signing_key",
+	// bare_season_folders is per library, so it has no top-level default to
+	// leave out; the empty libraries default covers it.
+}
 
 // addonFilePath returns the absolute path of name inside the add-on directory.
 func addonFilePath(t *testing.T, name string) string {
@@ -340,22 +376,31 @@ func TestAddonSchemaMatchesOptions(t *testing.T) {
 		}
 	})
 
+	t.Run("libraries offer an optional bare_season_folders", func(t *testing.T) {
+		list, _ := schema["libraries"].([]any)
+		if len(list) != 1 {
+			t.Fatalf("schema.libraries = %v, want a one-element list", schema["libraries"])
+		}
+		entry, _ := list[0].(map[string]any)
+		if got := entry["bare_season_folders"]; got != "bool?" {
+			t.Errorf("schema.libraries[0].bare_season_folders = %v (%T), want bool?; config.Library's "+
+				"bareSeasonFolders is a per-root setting the form must offer (#44)", got, got)
+		}
+	})
+
 	tests := []struct {
 		// name is the subtest name.
 		name string
 		// key is the schema key under test.
 		key string
-		// accepts reports whether the schema value is acceptable.
-		accepts func(value any) bool
-		// want describes the acceptable values for the failure message.
+		// want is the exact schema value, or, when accepts is set, a
+		// description of the acceptable values for the failure message.
 		want string
+		// accepts reports whether the schema value is acceptable; nil means
+		// it must equal want exactly.
+		accepts func(value any) bool
 	}{
-		{
-			name:    "admin_token is a password",
-			key:     "admin_token",
-			accepts: func(value any) bool { return value == "password" },
-			want:    "password",
-		},
+		{name: "admin_token is a password", key: "admin_token", want: "password"},
 		{
 			name: "allowed_hosts is a list of strings",
 			key:  "allowed_hosts",
@@ -383,16 +428,35 @@ func TestAddonSchemaMatchesOptions(t *testing.T) {
 			},
 			want: "[str] or [str?]",
 		},
+		{name: "log_level is an optional level", key: "log_level", want: "list(debug|info|warn|error)?"},
+		// #44: every remaining setting config accepts and the add-on does not
+		// fix. Each is optional, so an operator who leaves it empty gets the
+		// server's default; numbers start at 0, which the caps read as "no cap".
+		{name: "log_format is an optional format", key: "log_format", want: "list(text|json)?"},
+		{name: "max_connections is an optional non-negative int", key: "max_connections", want: "int(0,)?"},
 		{
-			name:    "log_level is an optional level",
-			key:     "log_level",
-			accepts: func(value any) bool { return value == "list(debug|info|warn|error)?" },
-			want:    "list(debug|info|warn|error)?",
+			name: "max_connections_per_address is an optional non-negative int",
+			key:  "max_connections_per_address",
+			want: "int(0,)?",
 		},
+		{
+			name: "max_connections_per_address_group is an optional non-negative int",
+			key:  "max_connections_per_address_group",
+			want: "int(0,)?",
+		},
+		{name: "stream_lifetime is an optional string", key: "stream_lifetime", want: "str?"},
+		{name: "stream_idle_timeout is an optional string", key: "stream_idle_timeout", want: "str?"},
+		{name: "memory_limit_mib is an optional non-negative int", key: "memory_limit_mib", want: "int(0,)?"},
+		{name: "signing_key is an optional password", key: "signing_key", want: "password?"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if value := schema[tt.key]; !tt.accepts(value) {
+			value := schema[tt.key]
+			ok := value == tt.want
+			if tt.accepts != nil {
+				ok = tt.accepts(value)
+			}
+			if !ok {
 				t.Errorf("schema.%s = %v (%T), want %s", tt.key, value, value, tt.want)
 			}
 		})
@@ -410,6 +474,13 @@ func TestAddonSchemaMatchesOptions(t *testing.T) {
 		}
 		if value, ok := options["log_level"]; ok && !slices.Contains(addonLogLevels, fmt.Sprint(value)) {
 			t.Errorf("options.log_level = %v, want it absent or one of %v", value, addonLogLevels)
+		}
+		// #44: absent is how the form says "the server's default"; a value here
+		// would pin today's default into every install and outlive a change to it.
+		for _, key := range addonDefaultedOptions {
+			if value, ok := options[key]; ok {
+				t.Errorf("options.%s = %v, want it absent so the server's default applies", key, value)
+			}
 		}
 	})
 
@@ -544,6 +615,36 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 		wantHops []string
 		// wantLevel is the loaded log level.
 		wantLevel slog.Level
+		// wantFormat is the loaded log format; empty means the server's
+		// default, config.FormatText (#44).
+		wantFormat config.Format
+		// wantMaxConnections is the loaded HTTP.MaxConnections; nil means the
+		// server's default, so a pointer to 0 can say "no cap" (#44).
+		wantMaxConnections *int
+		// wantMaxPerAddress is the loaded HTTP.MaxConnectionsPerAddress; nil
+		// means the server's default (#44).
+		wantMaxPerAddress *int
+		// wantMaxPerAddressGroup is the loaded
+		// HTTP.MaxConnectionsPerAddressGroup; nil means the server's default
+		// (#44).
+		wantMaxPerAddressGroup *int
+		// wantLifetime is the loaded Streaming.Lifetime; zero means the
+		// server's default (#44).
+		wantLifetime time.Duration
+		// wantIdleTimeout is the loaded Streaming.IdleTimeout; zero means the
+		// server's default (#44).
+		wantIdleTimeout time.Duration
+		// wantMemoryLimitMiB is the loaded Runtime.MemoryLimitMiB; zero means
+		// the server's default, which is also 0, so a written 0 is proved
+		// through carries (#44).
+		wantMemoryLimitMiB int
+		// wantSigningKey is the loaded Streaming.SigningKey, revealed; empty
+		// means none is configured and the server generates one (#44).
+		wantSigningKey string
+		// carries are dotted paths the translated document must hold: a
+		// value the loaded Config cannot tell apart from an omitted one, or
+		// the one key a partly set section must still write.
+		carries []string
 		// omits are dotted paths the translated document must not carry, so
 		// the server's default for each applies.
 		omits []string
@@ -553,23 +654,105 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 			options: `{
 				"libraries": [
 					{"name": "Filme", "type": "movie", "path": "/media/Filme"},
-					{"name": "Serien", "type": "series", "path": "/share/Serien"}
+					{"name": "Serien", "type": "series", "path": "/share/Serien", "bare_season_folders": true}
 				],
 				"admin_token": "correct-horse-battery-staple",
 				"allowed_hosts": ["mediaplayer.lan", "pi.lan"],
 				"trusted_proxies": ["172.30.32.2"],
 				"trusted_hops": ["172.30.32.1"],
-				"log_level": "debug"
+				"log_level": "debug",
+				"log_format": "json",
+				"max_connections": 100,
+				"max_connections_per_address": 8,
+				"max_connections_per_address_group": 64,
+				"stream_lifetime": "10m",
+				"stream_idle_timeout": "5m",
+				"memory_limit_mib": 900,
+				"signing_key": "a-signing-key-of-at-least-thirty-two-bytes"
 			}`,
 			wantLibraries: []config.Library{
 				{Name: "Filme", Type: library.TypeMovie, Path: "/media/Filme"},
+				{Name: "Serien", Type: library.TypeSeries, Path: "/share/Serien", BareSeasonFolders: true},
+			},
+			wantToken:              "correct-horse-battery-staple",
+			wantHosts:              []string{"mediaplayer.lan", "pi.lan"},
+			wantProxies:            []string{"172.30.32.2"},
+			wantHops:               []string{"172.30.32.1"},
+			wantLevel:              slog.LevelDebug,
+			wantFormat:             config.FormatJSON,
+			wantMaxConnections:     new(100),
+			wantMaxPerAddress:      new(8),
+			wantMaxPerAddressGroup: new(64),
+			wantLifetime:           10 * time.Minute,
+			wantIdleTimeout:        5 * time.Minute,
+			wantMemoryLimitMiB:     900,
+			wantSigningKey:         "a-signing-key-of-at-least-thirty-two-bytes",
+		},
+		{
+			// #44: 0 is a value, not an empty option — the caps read it as "no
+			// cap" and the memory limit as "none" — so it must reach the server.
+			name: "zero caps and memory limit reach the server",
+			options: `{
+				"libraries": [{"name": "Filme", "type": "movie", "path": "/media/Filme"}],
+				"admin_token": "",
+				"allowed_hosts": [],
+				"trusted_proxies": [],
+				"max_connections": 0,
+				"max_connections_per_address": 0,
+				"max_connections_per_address_group": 0,
+				"memory_limit_mib": 0
+			}`,
+			wantLibraries: []config.Library{
+				{Name: "Filme", Type: library.TypeMovie, Path: "/media/Filme"},
+			},
+			wantLevel:              slog.LevelInfo,
+			wantMaxConnections:     new(0),
+			wantMaxPerAddress:      new(0),
+			wantMaxPerAddressGroup: new(0),
+			carries: []string{"http.maxConnections", "http.maxConnectionsPerAddress",
+				"http.maxConnectionsPerAddressGroup", "runtime.memoryLimitMiB"},
+		},
+		{
+			name: "empty newer options are the defaults",
+			options: `{
+				"libraries": [{"name": "Serien", "type": "series", "path": "/share/Serien", "bare_season_folders": false}],
+				"admin_token": "",
+				"allowed_hosts": [],
+				"trusted_proxies": [],
+				"log_format": "",
+				"stream_lifetime": "",
+				"stream_idle_timeout": "",
+				"signing_key": ""
+			}`,
+			wantLibraries: []config.Library{
 				{Name: "Serien", Type: library.TypeSeries, Path: "/share/Serien"},
 			},
-			wantToken:   "correct-horse-battery-staple",
-			wantHosts:   []string{"mediaplayer.lan", "pi.lan"},
-			wantProxies: []string{"172.30.32.2"},
-			wantHops:    []string{"172.30.32.1"},
-			wantLevel:   slog.LevelDebug,
+			wantLevel: slog.LevelInfo,
+			omits:     []string{"log.format", "streaming.lifetime", "streaming.idleTimeout", "streaming.signingKey"},
+		},
+		{
+			name: "null newer options are the defaults",
+			options: `{
+				"libraries": [{"name": "Serien", "type": "series", "path": "/share/Serien", "bare_season_folders": null}],
+				"admin_token": "",
+				"allowed_hosts": [],
+				"trusted_proxies": [],
+				"log_format": null,
+				"max_connections": null,
+				"max_connections_per_address": null,
+				"max_connections_per_address_group": null,
+				"stream_lifetime": null,
+				"stream_idle_timeout": null,
+				"memory_limit_mib": null,
+				"signing_key": null
+			}`,
+			wantLibraries: []config.Library{
+				{Name: "Serien", Type: library.TypeSeries, Path: "/share/Serien"},
+			},
+			wantLevel: slog.LevelInfo,
+			omits: []string{"log.format", "http.maxConnections", "http.maxConnectionsPerAddress",
+				"http.maxConnectionsPerAddressGroup", "streaming.lifetime", "streaming.idleTimeout",
+				"runtime.memoryLimitMiB", "streaming.signingKey"},
 		},
 		{
 			name: "minimal options leave the defaults",
@@ -584,8 +767,37 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 				{Name: "Filme", Type: library.TypeMovie, Path: "/media/Filme"},
 			},
 			wantLevel: slog.LevelInfo,
-			omits: []string{"admin.token", "http.allowedHosts", "http.trustedProxies", "http.trustedHops",
-				"log.level"},
+			// An empty section is left out whole, not written as {}.
+			omits: []string{"admin", "log", "streaming", "http.allowedHosts", "http.trustedProxies",
+				"http.trustedHops",
+				"log.level", "log.format", "http.maxConnections", "http.maxConnectionsPerAddress",
+				"http.maxConnectionsPerAddressGroup", "streaming.lifetime", "streaming.idleTimeout",
+				"runtime.memoryLimitMiB", "streaming.signingKey"},
+		},
+		{
+			// #44: each section is built from whichever of its options are set,
+			// so one option alone fills its section and the unset ones beside it
+			// stay out — log_format without log_level, one streaming duration
+			// without the other or a signing key — and a set admin_token does
+			// not depend on either section.
+			name: "a section holds only the options that are set",
+			options: `{
+				"libraries": [{"name": "Filme", "type": "movie", "path": "/media/Filme"}],
+				"admin_token": "correct-horse-battery-staple",
+				"allowed_hosts": [],
+				"trusted_proxies": [],
+				"log_format": "json",
+				"stream_idle_timeout": "2m"
+			}`,
+			wantLibraries: []config.Library{
+				{Name: "Filme", Type: library.TypeMovie, Path: "/media/Filme"},
+			},
+			wantToken:       "correct-horse-battery-staple",
+			wantLevel:       slog.LevelInfo,
+			wantFormat:      config.FormatJSON,
+			wantIdleTimeout: 2 * time.Minute,
+			carries:         []string{"log.format", "streaming.idleTimeout"},
+			omits:           []string{"log.level", "streaming.lifetime", "streaming.signingKey"},
 		},
 		{
 			name: "empty log_level is the default",
@@ -651,6 +863,23 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 						"server's default applies\n%s", omitted, raw)
 				}
 			}
+			for _, carried := range tt.carries {
+				if !addonHasPath(doc, carried) {
+					t.Errorf("translated config has no %s; a set option, 0 included, must reach the "+
+						"server\n%s", carried, raw)
+				}
+			}
+			// #44: bareSeasonFolders is written only when true, so a false or
+			// null on the form leaves the server's default (false) to apply.
+			libraries, _ := doc["libraries"].([]any)
+			for i, entry := range libraries {
+				fields, _ := entry.(map[string]any)
+				_, written := fields["bareSeasonFolders"]
+				if want := i < len(tt.wantLibraries) && tt.wantLibraries[i].BareSeasonFolders; written != want {
+					t.Errorf("translated libraries[%d] carries bareSeasonFolders: %v, want %v\n%s",
+						i, written, want, raw)
+				}
+			}
 			if len(tt.wantProxies) > 0 && !addonHasPath(doc, "http.trustedProxies") {
 				t.Errorf("translated config has no http.trustedProxies for trusted_proxies %q\n%s",
 					tt.wantProxies, raw)
@@ -680,6 +909,10 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 					t.Errorf("Libraries[%d] = {%s %s %s}, want {%s %s %s}",
 						i, got.Name, got.Type, got.Path, want.Name, want.Type, want.Path)
 				}
+				if got.BareSeasonFolders != want.BareSeasonFolders {
+					t.Errorf("Libraries[%d].BareSeasonFolders = %v, want %v", i, got.BareSeasonFolders,
+						want.BareSeasonFolders)
+				}
 			}
 			if cfg.Data.Dir != "/data" {
 				t.Errorf("Data.Dir = %q, want /data, the directory the Supervisor persists", cfg.Data.Dir)
@@ -701,6 +934,59 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 			}
 			if cfg.Log.Level != tt.wantLevel {
 				t.Errorf("Log.Level = %s, want %s", cfg.Log.Level, tt.wantLevel)
+			}
+
+			// #44: a want left at its zero (or nil) stands for the server's
+			// default, read from config.Defaults rather than repeated here.
+			defaults := config.Defaults()
+			wantFormat := cmp.Or(tt.wantFormat, defaults.Log.Format)
+			if cfg.Log.Format != wantFormat {
+				t.Errorf("Log.Format = %q, want %q\n%s", cfg.Log.Format, wantFormat, raw)
+			}
+			caps := []struct {
+				// field names the loaded field in the failure message.
+				field string
+				// got is the loaded value.
+				got int
+				// want is the expected value, nil for the server's default.
+				want *int
+				// fallback is the server's default.
+				fallback int
+			}{
+				{"HTTP.MaxConnections", cfg.HTTP.MaxConnections, tt.wantMaxConnections,
+					defaults.HTTP.MaxConnections},
+				{"HTTP.MaxConnectionsPerAddress", cfg.HTTP.MaxConnectionsPerAddress, tt.wantMaxPerAddress,
+					defaults.HTTP.MaxConnectionsPerAddress},
+				{"HTTP.MaxConnectionsPerAddressGroup", cfg.HTTP.MaxConnectionsPerAddressGroup,
+					tt.wantMaxPerAddressGroup, defaults.HTTP.MaxConnectionsPerAddressGroup},
+			}
+			for _, c := range caps {
+				want := c.fallback
+				if c.want != nil {
+					want = *c.want
+				}
+				if c.got != want {
+					t.Errorf("%s = %d, want %d\n%s", c.field, c.got, want, raw)
+				}
+			}
+			wantLifetime := cmp.Or(tt.wantLifetime, defaults.Streaming.Lifetime)
+			if cfg.Streaming.Lifetime != wantLifetime {
+				t.Errorf("Streaming.Lifetime = %s, want %s\n%s", cfg.Streaming.Lifetime, wantLifetime, raw)
+			}
+			wantIdleTimeout := cmp.Or(tt.wantIdleTimeout, defaults.Streaming.IdleTimeout)
+			if cfg.Streaming.IdleTimeout != wantIdleTimeout {
+				t.Errorf("Streaming.IdleTimeout = %s, want %s\n%s", cfg.Streaming.IdleTimeout, wantIdleTimeout, raw)
+			}
+			wantMemoryLimitMiB := cmp.Or(tt.wantMemoryLimitMiB, defaults.Runtime.MemoryLimitMiB)
+			if cfg.Runtime.MemoryLimitMiB != wantMemoryLimitMiB {
+				t.Errorf("Runtime.MemoryLimitMiB = %d, want %d\n%s", cfg.Runtime.MemoryLimitMiB,
+					wantMemoryLimitMiB, raw)
+			}
+			// The key itself is never printed: the failure says only whether it
+			// arrived, the way a log line about a credential would.
+			if got := cfg.Streaming.SigningKey.Reveal(); got != tt.wantSigningKey {
+				t.Errorf("Streaming.SigningKey: got %d bytes, want the %d-byte signing_key option",
+					len(got), len(tt.wantSigningKey))
 			}
 			// #717: whatever the options say, the add-on's children run as the
 			// mediachild account the Dockerfile creates. Not an option: an

@@ -87,9 +87,9 @@ The add-on fixes three settings instead of offering them: the data directory is 
 directory the Supervisor persists; the listen address is `:8080`; and the child identity,
 `runtime.childUid`/`childGid`, is `2001`, the `mediachild` account. An optional option left empty
 is omitted from the generated file, so the server's own default applies. A blank `log.level`, for
-example, would stop the server from starting. The options cover libraries, the admin token, allowed
-hosts and the log level. Mirroring everything `internal/config` accepts is
-[#44](https://github.com/juthoff/Media-Player/issues/44).
+example, would stop the server from starting. Every other server setting is an option, except two
+that are deliberately not offered. The parity table under "Design" lists each one
+([#44](https://github.com/juthoff/Media-Player/issues/44)).
 
 The image is a `COPY` rather than a build, because `make build-linux-arm64` has already produced a
 static `arm64` binary with no cgo and with the PWA embedded. `ffmpeg` is the only runtime dependency
@@ -291,12 +291,51 @@ it.
 config file under `umask 077` and passes only the file's path. The server's ffprobe and ffmpeg
 children get an empty environment anyway, but a process listing still shows argv.
 
-**The options schema must mirror `server/internal/config`.** It is a second declaration of the same
-shape, in a different language, that nothing checks. When a config field is added on the Go side, it
-has to be added here too or the Supervisor will never offer it. Treat the two as a pair. An
-`allowed_hosts` option has to be declared as a list of strings and joined with
-commas into `MEDIAPLAYER_HTTP_ALLOWED_HOSTS`; a household reaching the add-on by a router-assigned
-name needs it ([ADR 0017](../../docs/decisions/0017-answer-only-to-host-names-public-dns-cannot-produce.md)).
+**The options schema mirrors `server/internal/config`, by checklist.** The schema is a second
+declaration of the server's configuration shape, in a different language. No test compares the two
+([#44](https://github.com/juthoff/Media-Player/issues/44) chose a documented checklist over a
+reflection test or a generator), so this table is the contract. Every key the server's YAML loader
+accepts has a row:
+
+| Server key | Add-on option | |
+|---|---|---|
+| `http.addr` | fixed | `:8080`, the port `config.yaml` maps and Ingress reaches |
+| `http.maxConnections` | `max_connections` | `int(0,)?`; 0 is written through and means no cap |
+| `http.maxConnectionsPerAddress` | `max_connections_per_address` | as above |
+| `http.maxConnectionsPerAddressGroup` | `max_connections_per_address_group` | as above |
+| `http.allowedHosts` | `allowed_hosts` | list of strings |
+| `http.trustedProxies` | `trusted_proxies` | list of strings, defaults to the Supervisor |
+| `http.trustedHops` | `trusted_hops` | list of strings, defaults to Core |
+| `data.dir` | fixed | `/data`, the directory the Supervisor persists |
+| `log.level` | `log_level` | `list(debug\|info\|warn\|error)?` |
+| `log.format` | `log_format` | `list(text\|json)?` |
+| `scan.extensions` | **not offered** | only `.mp4` and `.m4v` pass validation, so the form would have nothing to choose |
+| `streaming.signingKey` | `signing_key` | `password?`; unset, the server generates one into `/data` |
+| `streaming.lifetime` | `stream_lifetime` | `str?`, a Go duration such as `5m`, at most `1h` |
+| `streaming.idleTimeout` | `stream_idle_timeout` | as above |
+| `admin.token` | `admin_token` | `password`, required |
+| `runtime.memoryLimitMiB` | `memory_limit_mib` | `int(0,)?`; the Go runtime's soft heap ceiling (`debug.SetMemoryLimit`, see `Runtime.MemoryLimitMiB`), not the address-space limit below; 0 is the same as unset |
+| `runtime.childUid`, `runtime.childGid` | fixed | `2001`, the `mediachild` account, never something an operator can clear |
+| `libraries[].name`, `.type`, `.path` | `libraries[]` | one entry per root |
+| `libraries[].bareSeasonFolders` | `libraries[].bare_season_folders` | `bool?`; written only when true |
+| `libraries[].numberingOverrides` | **not offered** | three levels deep (root → series → season), deeper than the Supervisor's form nests; a household that needs one runs the server outside the add-on until a flat form is designed |
+
+An optional option left unset, or empty, is omitted from the generated file, so the server's own
+default applies. A whole-number option is the exception to "empty": the Supervisor writes no value
+for it at all, and a 0 it does write is a real setting.
+
+Adding a setting to `internal/config` means working through this list in one change:
+
+1. The schema entry in `config.yaml`, optional (`?`) unless the server cannot start without it, and
+   with no `options:` default unless the add-on needs one other than the server's.
+2. The line in `options-to-config.jq` that writes it, omitted when unset.
+3. A row in `TestAddonSchemaMatchesOptions` and a value in `TestAddonOptionsTranslateToServerConfig`
+   (`server/addon_test.go`).
+4. A higher `version` in `config.yaml`, or an installed add-on never shows the new option (#764).
+5. A row in this table. A setting that stays off the form gets one too, with the reason.
+
+An `allowed_hosts` entry is what a household reaching the add-on by a router-assigned name needs
+([ADR 0017](../../docs/decisions/0017-answer-only-to-host-names-public-dns-cannot-produce.md)).
 
 **Behind Ingress, trust the Supervisor as a proxy and Core only as a hop.** Every Ingress request
 reaches the server from the Supervisor's proxy. The `trusted_proxies` and `trusted_hops` options

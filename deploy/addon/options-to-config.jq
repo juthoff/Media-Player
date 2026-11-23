@@ -13,19 +13,48 @@
 # Fixed by the add-on rather than offered as options: the data directory is /data, the directory the
 # Supervisor persists and backs up; the listen address is :8080, the port config.yaml maps; and
 # the ffprobe/ffmpeg children run as mediachild, uid and gid 2001, the account the Dockerfile
-# creates, so a decoder exploit cannot read /data (#717).
+# creates, so a decoder exploit cannot read /data (#717). Every other server setting is an option,
+# except the two README.md's parity table names as not offered (#44).
+#
+# The whole-number options are tested against null, not with `//`: a connection cap of 0 means no
+# cap, which differs from the shipped default, so the server must see it; only an absent option
+# means the default.
+
+# setstr(key; value): {key: value} unless value is null, false or "", otherwise {}. Meant for the
+# string options; the schema keeps any other type out.
+def setstr(key; value): if (value // "") != "" then {(key): value} else {} end;
+# setint(key; value): {key: value} when value is not null, 0 included, otherwise {}.
+def setint(key; value): if value != null then {(key): value} else {} end;
+# setlist(key; value): {key: value} when value has a length above zero (a non-empty list, for the
+# list options the schema declares), otherwise {}.
+def setlist(key; value): if ((value // []) | length) > 0 then {(key): value} else {} end;
+# section(key): {key: .} when the input object has any key, otherwise {}.
+def section(key): if length > 0 then {(key): .} else {} end;
+
 {
-  runtime: {childUid: 2001, childGid: 2001},
+  runtime: ({childUid: 2001, childGid: 2001} + setint("memoryLimitMiB"; .memory_limit_mib)),
   http: (
     {addr: ":8080"}
-    + (if ((.allowed_hosts // []) | length) > 0 then {allowedHosts: .allowed_hosts} else {} end)
-    + (if ((.trusted_proxies // []) | length) > 0 then {trustedProxies: .trusted_proxies} else {} end)
-    + (if ((.trusted_hops // []) | length) > 0 then {trustedHops: .trusted_hops} else {} end)
+    + setint("maxConnections"; .max_connections)
+    + setint("maxConnectionsPerAddress"; .max_connections_per_address)
+    + setint("maxConnectionsPerAddressGroup"; .max_connections_per_address_group)
+    + setlist("allowedHosts"; .allowed_hosts)
+    + setlist("trustedProxies"; .trusted_proxies)
+    + setlist("trustedHops"; .trusted_hops)
   ),
   data: {dir: "/data"},
-  # Projected to the three keys config.Library declares, so a key the form adds later is dropped
-  # here instead of tripping the loader's unknown-key refusal.
-  libraries: [(.libraries // [])[] | {name, type, path}]
+  # Projected to the keys config.Library declares, so a key the form adds later is dropped here
+  # instead of tripping the loader's unknown-key refusal. bareSeasonFolders is written only when
+  # true: false is the server's default, and the loader refuses it on a movie root only when true.
+  libraries: [(.libraries // [])[]
+    | {name, type, path}
+      + (if .bare_season_folders == true then {bareSeasonFolders: true} else {} end)]
 }
-+ (if (.admin_token // "") != "" then {admin: {token: .admin_token}} else {} end)
-+ (if (.log_level // "") != "" then {log: {level: .log_level}} else {} end)
+# jq's object + is shallow: a section appended here replaces a same-named one above, so a new key
+# under runtime, http, data or libraries goes inside that object, not out here.
++ (setstr("token"; .admin_token) | section("admin"))
++ ((setstr("level"; .log_level) + setstr("format"; .log_format)) | section("log"))
++ ((setstr("signingKey"; .signing_key)
+    + setstr("lifetime"; .stream_lifetime)
+    + setstr("idleTimeout"; .stream_idle_timeout))
+    | section("streaming"))
