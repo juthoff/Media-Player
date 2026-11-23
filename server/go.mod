@@ -2,6 +2,8 @@ module github.com/juthoff/Media-Player/server
 
 go 1.26
 
+toolchain go1.26.11
+
 require (
 	github.com/oapi-codegen/runtime v1.6.0
 	golang.org/x/text v0.40.0
