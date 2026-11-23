@@ -120,6 +120,7 @@ without the surrounding repository.
 | `generated_output_test.go` | Drift. Every `operationId` appears in `ServerInterface` and in `schema.ts`'s `operations`, and the generator versions in both banners match what `go.mod` pins. Fully offline; it never runs a generator. |
 | `generated_trees_test.go` | The list of generated trees. `.gitattributes`' `<dir>/** linguist-generated=true` lines are the registry; `allow-tracked-source-edits.sh`'s case arms, `format-on-edit.sh`'s skip arm, the `paths:` front matter of `.claude/rules/contract.md` (less `contracts/**`, the trees' source), `.gitignore`'s "Deliberately NOT ignored" block and `docs/architecture.md`'s "Generated code" section must each name the same set, compared in both directions. |
 | `generate_script_test.go` | `tools/generate.sh`'s exit contract, by removing each prerequisite in turn from a stubbed `PATH` in a `t.TempDir()` copy. |
+| `check_generated_script_test.go` | `tools/check-generated.sh`'s exit contract, run in a throwaway git repository beside a stub `generate.sh`: identical output passes, a changed, added or deleted file in either generated tree fails and is named, a change outside the trees passes, and a failing generator or a missing repository fails closed. |
 
 The presence checks in `generated_output_test.go` are scoped to a single declaration block and
 compared as sets **in both directions**. Scoped, because openapi-typescript copies contract prose
@@ -127,8 +128,9 @@ into `@description` JSDoc, so a whole-file grep finds `createStreamUrl` inside u
 documentation. Both directions, because a *removed* operation leaves a stale method behind that a
 one-way check passes.
 
-The explicit non-goal is byte-for-byte reproducibility. That needs a regenerate-and-diff job, and
-there is no CI.
+Byte-for-byte reproducibility is deliberately not checked here, because it means running both
+generators. `make check-generated` does that in CI (#36), and `check_generated_script_test.go` pins
+its script's contract.
 
 ## Design
 

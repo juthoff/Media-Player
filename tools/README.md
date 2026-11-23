@@ -11,6 +11,21 @@ runs `generate.sh` against a temporary tree with stubbed prerequisites.
 | `generate.sh` | `make generate` | Rewrites both generated client trees from `contracts/openapi.yaml`. |
 | `oapi-codegen.yaml` | `generate.sh` | Configuration for the Go generator. Hand-maintained, which is why it is here and not inside the tree it produces. |
 | `check-binaries.sh` | `make test`, `make check-binaries` | Fails if a compiled artifact, or a base64 payload inside a text file, has been committed. |
+| `check-generated.sh` | `make check-generated` (CI's `test` job) | Runs `generate.sh`, then fails if `git status` shows any change, addition or deletion under either generated tree. |
+
+## How `check-generated.sh` works
+
+It is the byte-for-byte half of the drift check; `server/generated_output_test.go` is the offline
+half. It fails at once if `contracts/openapi.yaml` is missing, because `generate.sh` would treat
+that as nothing to do. It empties both trees first, because each generator overwrites only the
+file it names and never prunes: without that, a stale or hand-added file committed inside a tree
+would survive. Then it regenerates both trees in place, and asks `git status --porcelain --untracked-files=all`
+about those two paths only. It uses `git status` rather than `git diff --exit-code` because a diff
+of the working tree misses a file the generator newly writes, which starts out untracked. Exit `0`
+means the trees match what is committed. Exit `1` means they differ, and the changed paths and the
+diff go to stderr. Any other non-zero exit is a failing generator or a failing `git`. Because it
+rewrites tracked files, it is not part of `make test`. `server/check_generated_script_test.go`
+runs it in a throwaway repository beside a stub `generate.sh`.
 
 ## How `generate.sh` works
 

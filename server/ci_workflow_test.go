@@ -83,6 +83,13 @@
 //     accepts an absent key and {contents: read}, and rejects write-all,
 //     read-all, {contents: write}, {contents: read} plus a second scope, and
 //     an empty map
+//  13. Generated trees (issue #36) — checks: some job has a step whose
+//     trimmed `run` is exactly `make check-generated`, and in that job, at a
+//     lower step index, steps whose `uses` start with `actions/setup-go@` and
+//     `actions/setup-node@` and a step whose trimmed `run` is `npm ci` (the
+//     regeneration needs both toolchains and the workspace's
+//     openapi-typescript), so a contract change committed without its
+//     regenerated trees fails the run
 package server_test
 
 import (
@@ -90,6 +97,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -607,6 +615,46 @@ func TestCIWorkflowPreparesTheRunnerBeforeMakeImage(t *testing.T) {
 				}
 			}
 			t.Errorf("job %s has no such step before `make image` at step %d", jobID, image)
+		})
+	}
+}
+
+// TestCIWorkflowChecksGeneratedTrees pins scenario 13: the workflow runs
+// `make check-generated`, and each prerequisite of a regeneration sits earlier
+// in the job that runs it.
+func TestCIWorkflowChecksGeneratedTrees(t *testing.T) {
+	t.Parallel()
+
+	wf := loadCIWorkflow(t)
+	jobID, check := ciRunStep(t, wf, ciWorkflowPath, "make check-generated")
+	steps := wf.Jobs[jobID].Steps
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// matches reports whether a step is the prerequisite.
+		matches func(step ciStep) bool
+	}{
+		{
+			name:    "setup-go installs the Go toolchain",
+			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-go@") },
+		},
+		{
+			name:    "setup-node installs the Node toolchain",
+			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-node@") },
+		},
+		{
+			name:    "npm ci installs the workspace dependencies",
+			matches: func(step ciStep) bool { return strings.TrimSpace(step.Run) == "npm ci" },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Attributes checked: whether a step before `make check-generated`
+			// in its job matches the prerequisite.
+			if !slices.ContainsFunc(steps[:check], tt.matches) {
+				t.Errorf("job %s has no such step before `make check-generated` at step %d", jobID, check)
+			}
 		})
 	}
 }

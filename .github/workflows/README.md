@@ -13,13 +13,13 @@ GitHub renders a README in `.github/` on the repository's front page instead of 
 
 | Path | |
 |---|---|
-| [`ci.yml`](ci.yml) | The `CI` workflow: a `test` job that prepares a runner and runs `make test`, and beside it an `addon-image` job that runs `make addon-image` and an `image` job that runs `make image`. |
+| [`ci.yml`](ci.yml) | The `CI` workflow: a `test` job that prepares a runner and runs `make test` and then `make check-generated`, and beside it an `addon-image` job that runs `make addon-image` and an `image` job that runs `make image`. |
 | [`audit.yml`](audit.yml) | The `Audit` workflow: one `audit` job that runs `make audit` (npm audit and the pinned govulncheck) every Monday and on manual dispatch. |
 
 ## How it works
 
 ```
-push / pull_request ─┬─► test:        checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► apt ffmpeg ─► npm ci ─► make test
+push / pull_request ─┬─► test:        checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► apt ffmpeg ─► npm ci ─► make test ─► make check-generated
                      ├─► addon-image: checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► make addon-image
                      └─► image:       checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► buildx ─► make image
 
@@ -44,7 +44,7 @@ skip that would otherwise turn green without checking anything:
 | `setup-go` reading `server/go.mod` | The runner's preinstalled Go might be older than the `go` directive. |
 | `setup-node` 22 | `package.json` declares `engines.node >=22`. |
 | `apt-get install ffmpeg` | `server/internal/media/` integration tests skip because `ffprobe` and `ffmpeg` are not on PATH. |
-| `npm ci` | `typecheck-web` and `lint-web` print "node_modules not installed" and skip, and `lint-contract` prints "@redocly/cli not installed" and skips. In `addon-image`, `build-web` fails because Vite is missing. |
+| `npm ci` | `typecheck-web` and `lint-web` print "node_modules not installed" and skip, and `lint-contract` prints "@redocly/cli not installed" and skips. `check-generated` fails, because `tools/generate.sh` refuses to run without openapi-typescript. In `addon-image`, `build-web` fails because Vite is missing. |
 | `setup-qemu-action` (`addon-image` and `image`) | The Dockerfile's `RUN` steps execute arm64 binaries, which an amd64 runner cannot run without binfmt emulation. |
 | `setup-buildx-action` (`image` only) | The runner's default `docker` driver cannot build two platforms in one invocation; buildx needs a `docker-container` builder. |
 
@@ -56,6 +56,12 @@ and nothing in the workflow sets `continue-on-error`.
 - **The Makefile is the single definition of the gate.** The workflow calls `make test` rather
   than listing `gofmt`, `go vet`, `go test` and the npm scripts itself. A second list would drift
   from the first, and a contributor's local `make test` would stop meaning what CI means.
+- **The generated trees are regenerated and diffed after the gate.** `make check-generated` runs
+  `make generate` and fails if git then sees any change under `server/internal/api/gen/` or
+  `packages/api-client/src/generated/`, so a contract change committed without its regenerated
+  output, or a hand edit to a generated file, turns the run red (#36). It is a separate step after
+  `make test`, not part of the gate: it rewrites the trees in place, and every gate target only
+  reads. It runs in the `test` job because that job already has Go and `node_modules`.
 - **A GitHub-hosted runner, never a container.** Hosted runners run as the non-root `runner`
   user. Several media and scanner tests skip under `os.Geteuid() == 0`, because root can read a
   file whose permission bits forbid it. A container job running as root would report green with
@@ -96,6 +102,5 @@ for `audit.yml`.
 ## Not covered here
 
 What the gate checks, and why each check is in it, is the [`Makefile`](../../Makefile)'s job.
-`make test-race`, `make test-hooks` and a regenerate-and-diff check of the generated trees are not
-run in CI yet. What goes into the add-on image, and why, is in
-[`deploy/addon/README.md`](../../deploy/addon/README.md).
+`make test-race` and `make test-hooks` are not run in CI yet. What goes into the add-on image, and
+why, is in [`deploy/addon/README.md`](../../deploy/addon/README.md).

@@ -53,7 +53,7 @@ WEBUI_DIST := $(SERVER_DIR)/internal/webui/dist
 .DEFAULT_GOAL := help
 
 # No target here writes a file of its own name; build and test only aggregate.
-.PHONY: help generate build build-server build-web build-linux-arm64 build-linux-amd64 \
+.PHONY: help generate check-generated build build-server build-web build-linux-arm64 build-linux-amd64 \
         addon-context addon-image addon-push image-context image \
         test test-server test-race test-web test-hooks typecheck-web lint-web lint-contract storybook-web \
         check-binaries fmt fmt-check vet lint-go audit tidy run clean
@@ -80,6 +80,16 @@ help:
 ## generate: regenerate the Go and TypeScript clients from the contract
 generate:
 	@bash tools/generate.sh
+
+# Regenerates both trees and fails if the result differs from what is committed,
+# so a contract change committed without its regenerated output, or a hand edit
+# to a generated file, turns CI red (#36). Same prerequisites as `generate`.
+# Kept out of `test`: it rewrites the trees in place (identically, when they
+# match), and every target in the gate only reads. CI's test job runs it after
+# `make test`.
+## check-generated: regenerate the clients and fail if they differ from what is committed
+check-generated:
+	@bash tools/check-generated.sh
 
 # Produces everything the add-on image needs: the PWA bundle the server embeds,
 # then the host-platform binary in bin/. The order is load-bearing, which is

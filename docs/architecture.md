@@ -127,9 +127,10 @@ prevents breaking either one:
   what a contract change did to each client. `server/generated_output_test.go`
   catches the cheap half of the drift problem offline: every `operationId` in the
   contract has to appear in both generated trees, and the version stamped in the
-  Go output has to match the one `server/go.mod` pins. Proving the output is
-  byte-for-byte what the contract produces still needs a CI step that regenerates
-  and diffs; there is not one yet.
+  Go output has to match the one `server/go.mod` pins. The byte-for-byte half is
+  `make check-generated` (`tools/check-generated.sh`), which CI runs on every
+  push and pull request: it regenerates both trees and fails if git sees any
+  difference from what is committed.
 
 An API change starts in the YAML. After regenerating, the Go and TypeScript
 compilers point at every call site that needs updating. The reasoning behind
