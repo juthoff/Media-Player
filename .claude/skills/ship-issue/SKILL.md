@@ -116,6 +116,7 @@ Skip this step if you selected an issue in phase 1 that is already assigned to y
 - **Use the `commit-planner` agent** to inspect the final working tree and propose the commit split and message(s). Run it **last**, after every file-writing step above has settled — it only plans, it does not `git add` or `git commit`. Hand it the issue number; its Follow-ups section (sub-issue of #<number> / standalone) feeds step 11.
 - Stage only the files relevant to this issue, by literal path. Never stage build output or a compiled binary (`web/dist/`, a built `mediaserver`) — one was committed by accident once already. A spec change and its `make generate` output go in the same commit.
 - Write a conventional-commit message scoped to the change, e.g. `fix(streaming): ...` / `docs(contract): ...`, with a prose body, and reference the issue with `Closes #<number>` — or `Part of #<number>` when an open or proposed sub-issue still covers remaining scope.
+- **GitHub's closing keywords ignore negation.** `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves` and `resolved` followed by `#<n>` close that issue on merge whatever precedes them — "this does not close: #222" closed #222 once. In a commit message, PR body or merge description, mention an issue that must stay open with no closing verb next to its number: `Follow-ups filed: #<n>, #<m>` or `Related: #<n>`.
 - **Match the message convention in `git log`, including the trailer.** There is no conventions section in `README.md`, so the existing history is the specification — don't invent a policy in either direction. Keep AI narration out of the subject and body regardless.
 - Commit with the message from a quoted heredoc:
 
@@ -187,6 +188,7 @@ Skip this step if you selected an issue in phase 1 that is already assigned to y
   EOF
   .claude/bin/gh issue close <number>
   ```
+- Then check that the merge closed **only** that issue. For every other issue number the commit messages, PR body or merge description mention, run `.claude/bin/gh issue view <m> --json state,stateReason`; one that was open before and is now `CLOSED` was closed by accident (see the negation note in step 7). Reopen it with `.claude/bin/gh issue reopen <m>`, then `.claude/bin/gh issue comment <m> --body-file - <<'EOF'` naming the merge and the phrase that closed it, and report it.
 - Report the merge commit SHA.
 
 ## 11. File follow-ups as new issues
