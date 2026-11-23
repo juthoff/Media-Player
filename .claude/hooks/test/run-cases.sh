@@ -5,6 +5,10 @@
 #   expect: block               → the hook must emit {"decision":"block"} (Stop hooks)
 #   expect: pass                → the hook must emit nothing
 # An optional "env" object on a case is exported to the hook (e.g. to stub a command).
+# An optional "pad" object, {"word":"<w>","count":N}, appends <w> repeated N times to
+# .tool_input.command (after the token replacement below) and is dropped before the line reaches
+# the hook, so a case can feed a command long enough to make a hook slow without spelling it out.
+# A FAIL prints the unpadded tool_input.
 #
 # Cases stay portable across clones and users through five tokens, replaced in the whole line
 # before it reaches the hook (lib/allow-list.sh derives the same values for the hooks themselves):
@@ -48,8 +52,10 @@ while IFS= read -r line; do
   expect=$(printf '%s' "$line" | jq -r '.expect')
   # One KEY=VALUE word per entry; values in cases contain no spaces, so word splitting is intended.
   case_env=$(printf '%s' "$line" | jq -r '(.env // {}) | to_entries[] | "\(.key)=\(.value)"')
+  # FAIL prints $line, not $input: a padded command runs to megabytes (header: "pad").
+  input=$(printf '%s' "$line" | jq -c 'if .pad then .tool_input.command += (.pad.word * .pad.count) | del(.pad) else . end')
   # shellcheck disable=SC2086
-  out=$(printf '%s' "$line" | env CLAUDE_PROJECT_DIR="$project_dir" $case_env "$here/../$hook.sh" 2>&1)
+  out=$(printf '%s' "$input" | env CLAUDE_PROJECT_DIR="$project_dir" $case_env "$here/../$hook.sh" 2>&1)
   got=$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // .decision // empty' 2>/dev/null)
   [ -z "$got" ] && got=pass
   if [ "$got" != "$expect" ]; then

@@ -17,6 +17,8 @@
 #
 set -euo pipefail
 set -f
+# Deadline for lib/deadline.pl, below the 10 s timeout in settings.json (#923).
+hook_deadline=8
 # shellcheck source=lib/fail-closed.sh
 . "$(dirname "$0")/lib/fail-closed.sh"
 

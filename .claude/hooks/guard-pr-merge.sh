@@ -21,6 +21,9 @@
 #
 set -euo pipefail
 set -f
+# Deadline for lib/deadline.pl, below the 30 s timeout in settings.json: a hanging `gh pr checks`
+# ends in a deny, never in a merge the timeout let through (#923).
+hook_deadline=25
 # shellcheck source=lib/fail-closed.sh
 . "$(dirname "$0")/lib/fail-closed.sh"
 

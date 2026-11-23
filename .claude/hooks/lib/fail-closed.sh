@@ -13,6 +13,21 @@
 # EXIT trap fires on every non-zero end of the hook's own shell and is not carried into command
 # substitutions. The hook must run under `set -e` (and pipefail) for a failing step to end it.
 #
+# A trap cannot help when Claude Code kills the hook at its settings.json timeout: that is a
+# non-blocking error too, and SIGKILL runs no trap (#923), so a hanging `gh pr checks` or a command
+# padded to slow the per-token loops would pass silently. So, once the trap is set, the hook runs
+# itself again as a child of lib/deadline.pl, which kills it at a deadline below the timeout
+# and denies. The deadline is `hook_deadline` if the hook sets it before sourcing this file (it
+# must stay below the hook's timeout in settings.json), else 4 s for the usual 5 s timeout.
+# HOOK_DEADLINE_SECONDS overrides both; it exists for the hook tests. The wrapper runs as a child,
+# not through `exec`, so that this shell keeps its trap: a missing perl or a wrapper that does not
+# compile exits non-zero and is denied here. Its own answer is forwarded as is, then this shell
+# exits 0. In the wrapped copy HOOK_DEADLINE_CHILD equals $PPID (the wrapper's pid) and the hook
+# runs on; a value inherited from elsewhere never matches.
+#
+# INVARIANT: source this before the hook reads stdin. The wrapped copy reads the hook input from
+# the same stdin, and everything above the source line runs twice.
+#
 
 # fail_closed is the EXIT trap. With exit status 0 it does nothing, so a hook's own decision or
 # silent pass stands; otherwise it prints a PreToolUse deny naming the hook and the status, and
@@ -28,3 +43,8 @@ fail_closed() {
 }
 
 trap fail_closed EXIT
+
+if [ "${HOOK_DEADLINE_CHILD:-}" != "$PPID" ]; then
+  "$(dirname "${BASH_SOURCE[0]}")/deadline.pl" "${HOOK_DEADLINE_SECONDS:-${hook_deadline:-4}}" "$0" || exit
+  exit 0
+fi

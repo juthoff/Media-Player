@@ -398,3 +398,22 @@
 {"expect":"deny","hook":"deny-brace-quote","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures:/usr/bin:/bin"},"tool_input":{"command":"ls server"}}
 {"expect":"deny","hook":"require-gh-shim","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures:/usr/bin:/bin"},"tool_input":{"command":"ls server"}}
 {"expect":"deny","hook":"ensure-gh-account","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures:/usr/bin:/bin"},"tool_input":{"command":"git push"}}
+{"expect":"deny","hook":"guard-pr-merge","tool_name":"Bash","env":{"GUARD_PR_MERGE_CHECKS_CMD":"PROJECT_DIR/.claude/hooks/test/fixtures/checks-hang.sh","HOOK_DEADLINE_SECONDS":"1"},"tool_input":{"command":"gh pr merge 12 --merge"}}
+{"expect":"deny","hook":"block-sensitive-paths","tool_name":"Bash","env":{"HOOK_DEADLINE_SECONDS":"1"},"pad":{"word":" /a/b","count":60000},"tool_input":{"command":"ls server"}}
+{"expect":"deny","hook":"block-scripts-data-reads","tool_name":"Bash","env":{"HOOK_DEADLINE_SECONDS":"1"},"pad":{"word":" /a/b","count":400000},"tool_input":{"command":"ls server"}}
+{"expect":"deny","hook":"tmp-dir-guard","tool_name":"Bash","env":{"HOOK_DEADLINE_SECONDS":"1"},"pad":{"word":" /a/b","count":8000},"tool_input":{"command":"ls server"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","env":{"HOOK_DEADLINE_SECONDS":"1"},"tool_input":{"command":"ls server"}}
+{"expect":"pass","hook":"block-scripts-data-reads","tool_name":"Bash","env":{"HOOK_DEADLINE_SECONDS":"1"},"tool_input":{"command":"ls server"}}
+{"expect":"pass","hook":"tmp-dir-guard","tool_name":"Bash","env":{"HOOK_DEADLINE_SECONDS":"1"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","hook":"guard-pr-merge","tool_name":"Bash","env":{"HOOK_DEADLINE_CHILD":"1","GUARD_PR_MERGE_CHECKS_CMD":"PROJECT_DIR/.claude/hooks/test/fixtures/checks-hang.sh","HOOK_DEADLINE_SECONDS":"1"},"tool_input":{"command":"gh pr merge 12 --merge"}}
+{"expect":"deny","hook":"block-cd","tool_name":"Bash","env":{"HOOK_DEADLINE_SECONDS":"abc"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","hook":"block-cd","tool_name":"Bash","env":{"HOOK_DEADLINE_SECONDS":"0"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","hook":"block-cd","tool_name":"Bash","env":{"HOOK_DEADLINE_SECONDS":"-1"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","hook":"block-cd","tool_name":"Bash","env":{"HOOK_DEADLINE_SECONDS":"1e3"},"tool_input":{"command":"ls server"}}
+{"expect":"pass","hook":"block-cd","tool_name":"Bash","env":{"HOOK_DEADLINE_SECONDS":"0.5"},"tool_input":{"command":"ls server"}}
+{"expect":"pass","hook":"block-cd","tool_name":"Bash","env":{"HOOK_DEADLINE_SECONDS":""},"tool_input":{"command":"ls server"}}
+{"expect":"deny","hook":"ensure-gh-account","tool_name":"Bash","env":{"ENSURE_GH_ACCOUNT_TOKEN_CMD":"PROJECT_DIR/.claude/hooks/test/fixtures/token-hang.sh","HOOK_DEADLINE_SECONDS":"1"},"tool_input":{"command":"gh issue list"}}
+{"expect":"deny","hook":"ensure-gh-account","tool_name":"Bash","env":{"ENSURE_GH_ACCOUNT_TOKEN_CMD":"PROJECT_DIR/.claude/hooks/test/fixtures/kill-hook-group.sh"},"tool_input":{"command":"gh issue list"}}
+{"expect":"ask","hook":"guard-pr-merge","tool_name":"Bash","env":{"GUARD_PR_MERGE_CHECKS_CMD":"true","HOOK_DEADLINE_SECONDS":"1"},"tool_input":{"command":"gh pr merge 12 --merge"}}
+{"expect":"deny","hook":"guard-pr-merge","tool_name":"Bash","env":{"GUARD_PR_MERGE_CHECKS_CMD":"false","HOOK_DEADLINE_SECONDS":"1"},"tool_input":{"command":"gh pr merge 12 --merge"}}
+{"expect":"deny","hook":"block-cd","tool_name":"Bash","env":{"HOOK_DEADLINE_SECONDS":"1"},"tool_input":{"command":"cd server"}}

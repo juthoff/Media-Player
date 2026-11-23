@@ -45,7 +45,20 @@ with `printf`. It is an `EXIT` trap rather than `ERR` because `ERR` is not inher
 `deny`/`decide` functions and misses a `set -u` abort. Each such hook has a case that puts the
 `hooks/test/fixtures/jq` stub first on `PATH` and expects the deny. The allow-only hooks
 (`allow-scratch-ts.sh`, `allow-tracked-source-edits.sh`) and the PostToolUse `format-on-edit.sh` need
-no trap: when they fail, the normal flow is all that is left. The user-level
+no trap: when they fail, the normal flow is all that is left.
+
+A trap cannot cover a hook that Claude Code kills at its `settings.json` timeout: that is a
+non-blocking error as well, and `SIGKILL` runs no trap. A hanging `gh pr checks` in
+`guard-pr-merge.sh`, or a command padded with tens of thousands of tokens for the per-token loops,
+would end in a silent pass. So `fail-closed.sh`, once its trap is set, runs the hook again as a child
+of `hooks/lib/deadline.pl` (not through `exec`, so a wrapper that cannot run is still denied by the
+trap). The wrapper kills the hook's whole process group at a deadline below the
+timeout and denies; it also denies when the hook exits non-zero or dies by a signal. The default
+deadline is 4 s for the usual 5 s timeout. A hook with a longer timeout sets `hook_deadline` before
+sourcing (`guard-pr-merge.sh` 25 s, `ensure-gh-account.sh` 8 s), and a hook's deadline must stay
+below its timeout; nothing checks this yet, so a timeout changed in `settings.json` means checking
+that hook's `hook_deadline` (or the 4 s default if it sets none). The cases override it with `HOOK_DEADLINE_SECONDS` and build oversized
+commands with a case's `pad` field. The user-level
 `~/.claude/hooks/deny-outside-paths.sh` is not part of this repository.
 
 ### `PreToolUse(Bash)`, in registration order
