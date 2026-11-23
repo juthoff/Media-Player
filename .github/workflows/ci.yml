@@ -52,7 +52,8 @@ jobs:
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
 
-      # Without node_modules, typecheck-web and lint-web skip instead of running.
+      # Without node_modules, typecheck-web, lint-web and lint-contract skip
+      # instead of running.
       - name: Install npm workspaces
         run: npm ci
 

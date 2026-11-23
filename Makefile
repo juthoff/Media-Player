@@ -55,7 +55,7 @@ WEBUI_DIST := $(SERVER_DIR)/internal/webui/dist
 # No target here writes a file of its own name; build and test only aggregate.
 .PHONY: help generate build build-server build-web build-linux-arm64 build-linux-amd64 \
         addon-context addon-image addon-push image-context image \
-        test test-server test-race test-web test-hooks typecheck-web lint-web storybook-web \
+        test test-server test-race test-web test-hooks typecheck-web lint-web lint-contract storybook-web \
         check-binaries fmt fmt-check vet lint-go audit tidy run clean
 
 # Prints one line per target, read from the `## name: summary` comments below.
@@ -205,8 +205,8 @@ image: image-context
 # Everything a change has to pass before it is committed. fmt-check and vet are
 # part of the gate rather than optional extras: a constraint nobody runs is not
 # a constraint.
-## test: check formatting, vet, lint and type-check, run the Go and web suites, reject tracked binaries
-test: fmt-check vet lint-go test-server typecheck-web lint-web test-web check-binaries
+## test: check formatting, vet, lint and type-check, lint the contract, run the Go and web suites, reject tracked binaries
+test: fmt-check vet lint-go test-server typecheck-web lint-web lint-contract test-web check-binaries
 
 # Covers the whole module, including the repo-level checks that live at the
 # module root because this is the only Go module in the tree.
@@ -291,6 +291,35 @@ lint-web:
 	  $(NPM) run lint --workspaces --if-present; \
 	else \
 	  echo "node_modules not installed — skipping web lint (run 'npm ci')"; \
+	fi
+
+# Structural validation of contracts/openapi.yaml: Redocly's `recommended`
+# ruleset checks that the document is valid OpenAPI and that its references
+# resolve. server/contract_test.go covers what a linter cannot — the
+# repository's own per-operation conventions — and leaves structure to this
+# target. --extends is spelled out rather than left to Redocly's default so a
+# CLI release that changes the default cannot quietly change the gate; the CLI
+# itself is pinned in the root package.json. Warnings print but do not fail;
+# only errors do.
+#
+# By default the CLI reports usage telemetry and checks the registry for a
+# newer release on every run. REDOCLY_TELEMETRY=off and
+# REDOCLY_SUPPRESS_UPDATE_NOTICE=true turn both off, so the gate sends nothing
+# anywhere and works offline like the rest of `make test` — for as long as the
+# contract has no remote $ref, which the linter would fetch.
+#
+# Guarded on node_modules for typecheck-web's reason: @redocly/cli is a root
+# devDependency, so without `npm ci` there is nothing to run, and the target
+# says it skipped rather than reading as a clean lint. The guard and message
+# name the CLI rather than node_modules: a node_modules installed before the
+# CLI joined package.json takes this branch too, until `npm ci` runs again.
+## lint-contract: lint contracts/openapi.yaml with Redocly
+lint-contract:
+	@if [ -x node_modules/.bin/redocly ]; then \
+	  REDOCLY_TELEMETRY=off REDOCLY_SUPPRESS_UPDATE_NOTICE=true \
+	    node_modules/.bin/redocly lint --extends=recommended contracts/openapi.yaml; \
+	else \
+	  echo "@redocly/cli not installed — skipping contract lint (run 'npm ci')"; \
 	fi
 
 # Runs every workspace that defines a test script; see build-web for why the

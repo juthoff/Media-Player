@@ -12,9 +12,10 @@
 // rather than a t.TempDir() copy. The committed document *is* the subject: a
 // copy would only prove that the copy is well-formed.
 //
-// What this adds over `redocly lint`, which the contract already passes: a
-// linter checks that the document is a valid OpenAPI document, and the three
-// generators check that it is expressible in their target language. Neither
+// What this adds over `redocly lint`, which `make lint-contract` runs as part
+// of `make test` (#32): a linter checks that the document is a valid OpenAPI
+// document, and the three generators check that it is expressible in their
+// target language. Neither
 // checks that it describes *this* API, that its prose is complete, or that its
 // list responses are shaped so the generators emit usable types. Those three
 // rules are the ones that bite silently, so they are asserted here.
@@ -111,7 +112,7 @@
 //     exist
 //
 // Out of scope:
-//   - Structural validity of the document (`redocly lint` in CI owns that) and
+//   - Structural validity of the document (`make lint-contract` owns that) and
 //     anything a JSON Schema of the OpenAPI meta-schema would already reject.
 //   - Whether `make generate` reproduces the committed generated trees byte for
 //     byte: that needs the generators, which land in issue #3, and a test that

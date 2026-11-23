@@ -26,8 +26,16 @@ Changing the API is always the same three steps, in one commit:
 ```sh
 $EDITOR contracts/openapi.yaml
 make generate                  # rewrites both trees
-make test                      # the contract tests run against this file directly
+make test                      # lints this file, and the contract tests run against it directly
 ```
+
+`make test` also lints the document, through `make lint-contract`. That target runs
+`@redocly/cli`, pinned in the root `package.json`, with its `recommended` ruleset. The lint checks
+structure: the document is valid OpenAPI and every `$ref` resolves. It fails on errors and only
+prints warnings, and it skips with a message where `npm ci` has not run. CI always runs `npm ci`, so
+the lint runs on every push and pull request
+([#32](https://github.com/juthoff/Media-Player/issues/32)). The rules below are the repository's
+own and sit on top of the lint.
 
 Both generated trees are committed, so a clone builds without running any generator and a diff shows
 exactly what a contract change did to each client. Regenerating both from one command is what stops

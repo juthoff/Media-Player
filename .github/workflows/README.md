@@ -44,7 +44,7 @@ skip that would otherwise turn green without checking anything:
 | `setup-go` reading `server/go.mod` | The runner's preinstalled Go might be older than the `go` directive. |
 | `setup-node` 22 | `package.json` declares `engines.node >=22`. |
 | `apt-get install ffmpeg` | `server/internal/media/` integration tests skip because `ffprobe` and `ffmpeg` are not on PATH. |
-| `npm ci` | `typecheck-web` and `lint-web` print "node_modules not installed" and skip. In `addon-image`, `build-web` fails because Vite is missing. |
+| `npm ci` | `typecheck-web` and `lint-web` print "node_modules not installed" and skip, and `lint-contract` prints "@redocly/cli not installed" and skips. In `addon-image`, `build-web` fails because Vite is missing. |
 | `setup-qemu-action` (`addon-image` and `image`) | The Dockerfile's `RUN` steps execute arm64 binaries, which an amd64 runner cannot run without binfmt emulation. |
 | `setup-buildx-action` (`image` only) | The runner's default `docker` driver cannot build two platforms in one invocation; buildx needs a `docker-container` builder. |
 
