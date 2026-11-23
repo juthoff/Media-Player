@@ -25,6 +25,8 @@
 # denies, never allows.
 #
 set -euo pipefail
+# shellcheck source=lib/fail-closed.sh
+. "$(dirname "$0")/lib/fail-closed.sh"
 
 cmd=$(jq -r '.tool_input.command // empty')
 [ -z "$cmd" ] && exit 0
@@ -35,7 +37,9 @@ text=$(printf '%s\n' "$cmd" | perl -0pe '
   s/(?<!<)<<(-?)\s*(["\x27]?)(\w+)\2([^\n]*\n).*?^\t*\3$/<<$1$3$4/gms;
 ')
 
-if printf '%s\n' "$text" | grep -q "[\"']"; then
+# A here-string, not `printf | grep -q`: under pipefail the printf that GNU grep -q stops reading
+# at its first match dies of SIGPIPE, turning the match into a miss.
+if grep -q "[\"']" <<< "$text"; then
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}' \
     "Do not use quotes in Bash commands. Pass literal unquoted arguments, put text with spaces or newlines in a quoted-delimiter heredoc (<<'EOF'), or use the Read/Grep/Glob/Edit/Write tools."
   exit 0

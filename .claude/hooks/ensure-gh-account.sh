@@ -15,8 +15,10 @@
 # ENSURE_GH_ACCOUNT_TOKEN_CMD overrides `gh auth token` (the hook tests stub it with `true`/`false`).
 # Deny only; never allows.
 #
-set -uo pipefail
+set -euo pipefail
 set -f
+# shellcheck source=lib/fail-closed.sh
+. "$(dirname "$0")/lib/fail-closed.sh"
 
 cmd=$(jq -r '.tool_input.command // empty')
 [ -z "$cmd" ] && exit 0

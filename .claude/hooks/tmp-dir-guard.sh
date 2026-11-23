@@ -25,6 +25,8 @@
 #
 set -euo pipefail
 set -f
+# shellcheck source=lib/fail-closed.sh
+. "$(dirname "$0")/lib/fail-closed.sh"
 
 input=$(cat)
 tool=$(printf '%s' "$input" | jq -r '.tool_name // empty')
@@ -111,12 +113,14 @@ is_scratch_ts_command "$cmd" && exit 0
 # Heredoc bodies go (they are data), quoted strings keep their content (they may be paths).
 text=$(printf '%s\n' "$cmd" | "$hooks_dir/lib/strip-shell-text.pl" --keep-double)
 
-if printf '%s\n' "$text" | grep -Eq '(^|[^A-Za-z0-9_.-])mktemp([^A-Za-z0-9_.-]|$)'; then
+# A here-string, not `printf | grep -q`: under pipefail the printf that GNU grep -q stops reading
+# at its first match dies of SIGPIPE, turning the match into a miss.
+if grep -Eq '(^|[^A-Za-z0-9_.-])mktemp([^A-Za-z0-9_.-]|$)' <<< "$text"; then
   decide deny "Refusing mktemp: its random name only works through a variable. Use a fixed subdirectory of $prefix that is named in the plan and listed in .claude/tmp-subdirs.allow, and write its path literally."
 fi
 
 writes=0
-if printf '%s\n' "$text" | grep -Eq '(^|[;&|(`[:space:]])(mkdir|tee|cp|mv|touch|rm|rmdir|ln|install|rsync|unzip|tar|dd|truncate)([[:space:]]|$)' \
+if grep -Eq '(^|[;&|(`[:space:]])(mkdir|tee|cp|mv|touch|rm|rmdir|ln|install|rsync|unzip|tar|dd|truncate)([[:space:]]|$)' <<< "$text" \
   || printf '%s\n' "$text" | perl -0ne 'exit(m{>>?\s*(?!&|/dev/null)\S} ? 0 : 1)'; then
   writes=1
 fi

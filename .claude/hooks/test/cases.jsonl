@@ -380,3 +380,21 @@
 {"expect":"pass","hook":"deny-brace-quote","tool_name":"Bash","tool_input":{"command":"jq . < TMP_PREFIX/s/in.json"}}
 {"expect":"pass","hook":"deny-brace-quote","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\nfix: brace { and quote \" apart\nEOF"}}
 {"expect":"pass","hook":"deny-brace-quote","tool_name":"Bash","tool_input":{"command":"git log --format=%H -n 1"}}
+{"expect":"deny","hook":"block-cd","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures:/usr/bin:/bin"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","hook":"no-shell-variables","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures:/usr/bin:/bin"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","hook":"block-prompt-shapes","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures:/usr/bin:/bin"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","hook":"block-sensitive-paths","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures:/usr/bin:/bin"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","hook":"block-scripts-data-reads","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures:/usr/bin:/bin"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","hook":"block-scripts-data-reads","tool_name":"Read","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures:/usr/bin:/bin"},"tool_input":{"file_path":"server/main.go"}}
+{"expect":"deny","hook":"tmp-dir-guard","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures:/usr/bin:/bin"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","hook":"tmp-dir-guard","tool_name":"Read","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures:/usr/bin:/bin"},"tool_input":{"file_path":"server/main.go"}}
+{"expect":"deny","hook":"guard-local-only-staging","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures:/usr/bin:/bin"},"tool_input":{"command":"git add server/main.go"}}
+{"expect":"deny","hook":"scratch-script-guard","tool_name":"Write","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures:/usr/bin:/bin"},"tool_input":{"file_path":"TMP_PREFIX/630713f3-5753-4e0b-bd30-6f5027f4b9b4/scratchpad/hook-fixtures/a.sh","content":"echo hi"}}
+{"expect":"deny","hook":"guard-pr-merge","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures:/usr/bin:/bin"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","hook":"deny-quotes","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures:/usr/bin:/bin"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","hook":"deny-globs","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures:/usr/bin:/bin"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","hook":"deny-escaped-whitespace","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures:/usr/bin:/bin"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","hook":"deny-sed-awk","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures:/usr/bin:/bin"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","hook":"deny-brace-quote","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures:/usr/bin:/bin"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","hook":"require-gh-shim","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures:/usr/bin:/bin"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","hook":"ensure-gh-account","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures:/usr/bin:/bin"},"tool_input":{"command":"git push"}}

@@ -24,6 +24,8 @@
 # denies, never allows.
 #
 set -euo pipefail
+# shellcheck source=lib/fail-closed.sh
+. "$(dirname "$0")/lib/fail-closed.sh"
 
 cmd=$(jq -r '.tool_input.command // empty')
 [ -z "$cmd" ] && exit 0

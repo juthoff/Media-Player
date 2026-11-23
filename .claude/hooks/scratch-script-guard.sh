@@ -17,6 +17,8 @@
 #
 set -euo pipefail
 set -f
+# shellcheck source=lib/fail-closed.sh
+. "$(dirname "$0")/lib/fail-closed.sh"
 
 input=$(cat)
 file=$(printf '%s' "$input" | jq -r '.tool_input.file_path // empty')

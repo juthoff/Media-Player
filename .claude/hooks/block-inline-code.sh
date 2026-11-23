@@ -9,15 +9,14 @@
 # its literal path. Here awk and sed are only refused for their exec/write features; that they
 # prompt at all is block-prompt-shapes.sh's business. The rules live in lib/inline-code-check.pl.
 #
-# Fails closed: if jq or perl cannot run, the ERR trap denies instead of exiting non-zero, which
-# Claude Code would treat as a non-blocking error and let the call through to a prompt.
+# Fails closed through lib/fail-closed.sh: if jq or perl cannot run, it denies.
 #
 # Deny only; never allows. Project hooks also fire for subagent tool calls.
 #
 set -euo pipefail
 set -f
-
-trap 'printf %s "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"block-inline-code.sh could not check this command (jq or perl failed), so it is refused rather than let through to a prompt.\"}}"; exit 0' ERR
+# shellcheck source=lib/fail-closed.sh
+. "$(dirname "$0")/lib/fail-closed.sh"
 
 cmd=$(jq -r '.tool_input.command // empty')
 [ -z "$cmd" ] && exit 0

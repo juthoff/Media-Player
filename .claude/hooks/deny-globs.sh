@@ -24,6 +24,8 @@
 # denies, never allows.
 #
 set -euo pipefail
+# shellcheck source=lib/fail-closed.sh
+. "$(dirname "$0")/lib/fail-closed.sh"
 
 cmd=$(jq -r '.tool_input.command // empty')
 [ -z "$cmd" ] && exit 0
@@ -35,7 +37,9 @@ text=$(printf '%s\n' "$cmd" | perl -0pe '
   s/\$[?*#]//g;
 ')
 
-if printf '%s\n' "$text" | grep -q '[*?[]'; then
+# A here-string, not `printf | grep -q`: under pipefail the printf that GNU grep -q stops reading
+# at its first match dies of SIGPIPE, turning the match into a miss.
+if grep -q '[*?[]' <<< "$text"; then
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}' \
     "Do not use glob characters (* ? [) in Bash: the shell may expand them before the command runs, so the read block cannot check it. Name files literally, search a directory with grep -r and no --include, use . or repeated -e in regexes, pass gh api parameters as -X GET -f key=value, and read --json output without --jq."
   exit 0

@@ -31,6 +31,8 @@ set -euo pipefail
 # No pathname expansion: tokens such as `*.ts` must stay literal.
 set -f
 shopt -s nocasematch
+# shellcheck source=lib/fail-closed.sh
+. "$(dirname "$0")/lib/fail-closed.sh"
 
 input=$(cat)
 tool=$(jq -r '.tool_name // empty' <<< "$input")

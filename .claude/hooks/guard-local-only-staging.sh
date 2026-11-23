@@ -21,6 +21,8 @@
 # denies, never allows.
 #
 set -euo pipefail
+# shellcheck source=lib/fail-closed.sh
+. "$(dirname "$0")/lib/fail-closed.sh"
 
 cmd=$(jq -r '.tool_input.command // empty')
 [ -z "$cmd" ] && exit 0
@@ -31,23 +33,25 @@ deny() {
 }
 
 # Only consider commands that invoke git at all.
-printf '%s' "$cmd" | grep -Eq '\bgit\b' || exit 0
+# Here-strings, not `printf | grep -q`: GNU grep -q exits at the first match, and under pipefail the
+# printf it leaves writing to a closed pipe dies of SIGPIPE, which turns a match into a miss.
+grep -Eq '\bgit\b' <<< "$cmd" || exit 0
 
 # Does this command stage, commit, or remove anything? If not, nothing to guard.
-printf '%s' "$cmd" | grep -Eq 'git\b[^|;&]*\b(add|stage|commit|rm)\b' || exit 0
+grep -Eq 'git\b[^|;&]*\b(add|stage|commit|rm)\b' <<< "$cmd" || exit 0
 
 # Per-machine Claude Code state — tracked siblings are fine, these are not.
-if printf '%s' "$cmd" | grep -Eq 'git\b[^|;&]*\b(add|stage|commit|rm)\b[^|;&]*(settings\.local\.json|scheduled_tasks\.lock)'; then
+if grep -Eq 'git\b[^|;&]*\b(add|stage|commit|rm)\b[^|;&]*(settings\.local\.json|scheduled_tasks\.lock)' <<< "$cmd"; then
   deny "settings.local.json and scheduled_tasks.lock are per-machine state and stay out of git. Stage the shared config (.claude/agents, .claude/commands, .claude/hooks, .claude/settings.json) instead."
 fi
 
 # Credential-shaped paths, mirroring the Read deny list in settings.json.
-if printf '%s' "$cmd" | grep -Eq 'git\b[^|;&]*\b(add|stage|commit|rm)\b[^|;&]*(\.env([^[:alnum:]]|$)|\.env\.|\.key([^[:alnum:]]|$)|\.pem([^[:alnum:]]|$)|\.pfx([^[:alnum:]]|$)|id_rsa|\.smbcredentials|addon/[^[:space:]]*options\.json)'; then
+if grep -Eq 'git\b[^|;&]*\b(add|stage|commit|rm)\b[^|;&]*(\.env([^[:alnum:]]|$)|\.env\.|\.key([^[:alnum:]]|$)|\.pem([^[:alnum:]]|$)|\.pfx([^[:alnum:]]|$)|id_rsa|\.smbcredentials|addon/[^[:space:]]*options\.json)' <<< "$cmd"; then
   deny "That path looks like a credential or secret (.env, key/cert, SMB credentials, add-on options). Do not commit it."
 fi
 
 # Broad add (git add . / -A / --all) that would sweep in whatever is dirty.
-if printf '%s' "$cmd" | grep -Eq 'git\b[^|;&]*\badd\b[^|;&]*([[:space:]](-A|--all)([[:space:]]|$)|[[:space:]]\.([[:space:]]|$))'; then
+if grep -Eq 'git\b[^|;&]*\badd\b[^|;&]*([[:space:]](-A|--all)([[:space:]]|$)|[[:space:]]\.([[:space:]]|$))' <<< "$cmd"; then
   deny "Broad 'git add' sweeps in unrelated and local-only files. Stage explicit paths instead."
 fi
 

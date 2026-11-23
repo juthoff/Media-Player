@@ -28,6 +28,8 @@
 set -euo pipefail
 # No pathname expansion: the tokens below contain `*.pem`-style patterns that must stay literal.
 set -f
+# shellcheck source=lib/fail-closed.sh
+. "$(dirname "$0")/lib/fail-closed.sh"
 
 cmd=$(jq -r '.tool_input.command // empty')
 [ -z "$cmd" ] && exit 0
@@ -73,7 +75,9 @@ while IFS= read -r seg; do
   first="${first##*/}"
   case "$first" in
     rg|grep|ugrep|ug|ugrep+|ug+)
-      if printf '%s' "$seg" | grep -Eq -- '(^|[[:space:]])(--no-ignore[a-z-]*|--ignore-files=[^[:space:]]*|-u+)([[:space:]]|$)'; then
+      # A here-string, not `printf | grep -q`: under pipefail the printf that GNU grep -q stops
+      # reading at its first match dies of SIGPIPE, turning the match into a miss.
+      if grep -Eq -- '(^|[[:space:]])(--no-ignore[a-z-]*|--ignore-files=[^[:space:]]*|-u+)([[:space:]]|$)' <<< "$seg"; then
         deny "Refusing '$first' with an ignore-file bypass flag: the search would read the secret files listed in .rgignore."
       fi
       ;;

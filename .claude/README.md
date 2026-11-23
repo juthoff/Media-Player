@@ -38,9 +38,15 @@ Every hook reads the tool call as JSON on stdin (with `jq`), decides, and answer
 the first decision wins; the deny-only hooks are independent of one another.
 
 A hook that exits non-zero is a non-blocking error to Claude Code: the call goes on to the normal
-permission flow as if the hook had not run. `block-inline-code.sh` and `deny-bare-parens.sh` therefore
-fail closed, with an `ERR` trap that denies when `jq` or `perl` fails; the
-`hooks/test/fixtures/jq` stub, put first on `PATH`, is how their cases prove it.
+permission flow as if the hook had not run. Every hook that can deny or ask therefore runs under
+`set -euo pipefail` and sources `hooks/lib/fail-closed.sh` right after it: an `EXIT` trap that turns
+any non-zero exit — a missing or crashing `jq` or `perl`, an unset variable — into a deny, printed
+with `printf`. It is an `EXIT` trap rather than `ERR` because `ERR` is not inherited by the hooks'
+`deny`/`decide` functions and misses a `set -u` abort. Each such hook has a case that puts the
+`hooks/test/fixtures/jq` stub first on `PATH` and expects the deny. The allow-only hooks
+(`allow-scratch-ts.sh`, `allow-tracked-source-edits.sh`) and the PostToolUse `format-on-edit.sh` need
+no trap: when they fail, the normal flow is all that is left. The user-level
+`~/.claude/hooks/deny-outside-paths.sh` is not part of this repository.
 
 ### `PreToolUse(Bash)`, in registration order
 
