@@ -14,6 +14,9 @@
 #
 # Usage: deadline.pl <seconds> <hook path>   (seconds may be fractional)
 #
+# HOOK_DEADLINE_SECONDS, for the hook tests, replaces <seconds> only when it is not larger; a larger
+# or malformed value is denied (#927). test/lint-deadlines.pl keeps <seconds> below the timeout.
+#
 # The hook runs with HOOK_DEADLINE_CHILD set to this wrapper's pid, which lib/fail-closed.sh compares
 # with its $PPID so it does not wrap the hook a second time; a value merely inherited from the
 # environment never matches, so it cannot switch the deadline off. The hook inherits stdin (the
@@ -44,10 +47,29 @@ sub deny {
   exit 0;
 }
 
+# True when the value is a decimal number of seconds, at least 1 ms. 0 is refused: alarm(0) cancels
+# the alarm, so a zero deadline would mean no deadline at all. So is anything under a microsecond,
+# which Time::HiRes truncates to 0 (0.0000001 cancels the alarm too); the floor is 1 ms for margin.
+#
+#   valid_seconds('0.5')   # → true;  valid_seconds('1e3'), valid_seconds('0'), valid_seconds('0.0000001')   # → false
+sub valid_seconds {
+  my ($value) = @_;
+  # test/lint-deadlines.pl mirrors this pattern and floor ($SECONDS, 0.001); change both.
+  return defined $value && $value =~ /\A[0-9]+(?:\.[0-9]+)?\z/ && $value >= 0.001;
+}
+
 eval {
   defined $hook or die "no hook given\n";
-  # Refuse 0: alarm(0) cancels the alarm, so a zero deadline would mean no deadline at all.
-  $seconds =~ /\A[0-9]+(?:\.[0-9]+)?\z/ && $seconds > 0 or die "bad deadline '$seconds'\n";
+  valid_seconds($seconds) or die "bad deadline '$seconds'\n";
+  # The tests' override may only lower the deadline: raising it could push it to the settings.json
+  # timeout, where a kill passes the call (#927). A raise is denied rather than clamped, so a stray
+  # export is noticed at once.
+  my $override = $ENV{HOOK_DEADLINE_SECONDS} // '';
+  if (length $override) {
+    valid_seconds($override) or die "bad HOOK_DEADLINE_SECONDS '$override'\n";
+    $override <= $seconds or die "HOOK_DEADLINE_SECONDS $override would raise its ${seconds} s deadline\n";
+    $seconds = $override;
+  }
 
   pipe(my $reader, my $writer) or die "pipe: $!\n";
   my $pid = fork;

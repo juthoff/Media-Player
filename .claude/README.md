@@ -54,11 +54,14 @@ would end in a silent pass. So `fail-closed.sh`, once its trap is set, runs the 
 of `hooks/lib/deadline.pl` (not through `exec`, so a wrapper that cannot run is still denied by the
 trap). The wrapper kills the hook's whole process group at a deadline below the
 timeout and denies; it also denies when the hook exits non-zero or dies by a signal. The default
-deadline is 4 s for the usual 5 s timeout. A hook with a longer timeout sets `hook_deadline` before
-sourcing (`guard-pr-merge.sh` 25 s, `ensure-gh-account.sh` 8 s), and a hook's deadline must stay
-below its timeout; nothing checks this yet, so a timeout changed in `settings.json` means checking
-that hook's `hook_deadline` (or the 4 s default if it sets none). The cases override it with `HOOK_DEADLINE_SECONDS` and build oversized
-commands with a case's `pad` field. The user-level
+deadline is 4 s for the usual 5 s timeout. A hook with a longer timeout passes its deadline as the
+argument of the source line (`. …/lib/fail-closed.sh 25` in `guard-pr-merge.sh`, `8` in
+`ensure-gh-account.sh`): an argument rather than a variable, so nothing in Claude Code's environment
+can raise it. `make test-hooks` runs `hooks/test/lint-deadlines.pl`, which fails when a fail-closed
+hook in `settings.json` has no timeout or a deadline at or above it, so a changed timeout cannot
+silently overtake its deadline (#927). The cases lower the deadline with `HOOK_DEADLINE_SECONDS`,
+which `deadline.pl` honours only when it is not larger than the hook's own deadline and denies
+otherwise, and build oversized commands with a case's `pad` field. The user-level
 `~/.claude/hooks/deny-outside-paths.sh` is not part of this repository.
 
 ### `PreToolUse(Bash)`, in registration order

@@ -4,6 +4,9 @@
 #   expect: deny | ask | allow  → the hook must emit that permissionDecision
 #   expect: block               → the hook must emit {"decision":"block"} (Stop hooks)
 #   expect: pass                → the hook must emit nothing
+# An optional "reason" string must also appear in the hook's permissionDecisionReason (or Stop
+# reason), so a case can tell two denies apart, e.g. a deadline refused as malformed from one
+# accepted and then run out.
 # An optional "env" object on a case is exported to the hook (e.g. to stub a command).
 # An optional "pad" object, {"word":"<w>","count":N}, appends <w> repeated N times to
 # .tool_input.command (after the token replacement below) and is dropped before the line reaches
@@ -18,6 +21,15 @@
 # The name CLAUDE_PROJECT_DIR is left intact, so a case's "env" can override it.
 # The absolute entries in .claude/tmp-subdirs.allow that the allow-scratch-ts cases rely on are
 # written for uid 501; on another machine, edit them to that machine's uid.
+#
+# After the cases, two lints run as counted cases: no hook source may recommend an unquoted
+# heredoc, and lint-deadlines.pl must accept .claude/settings.json (every fail-closed PreToolUse
+# hook's deadline below its timeout), ignore fixtures/lint-ignored-without-fail-closed.json (a hook
+# that does not source fail-closed.sh), and reject each settings-*.json fixture under fixtures/
+# with exit 1 and the offender line paired with it below: a deadline at its timeout (default 4 s
+# and explicit 25 s), no timeout, a non-numeric timeout, a deadline under the 0.001 s floor, and a
+# source line not in the canonical form. The fixtures/lint-*.sh scripts are text for the lint only;
+# each exits 1 before its source line if run.
 #
 # Usage: .claude/hooks/test/run-cases.sh   (or `make test-hooks`)
 # Repo tooling, not a scratch script, so the no-loop rule for Claude's scratch scripts does not apply.
@@ -58,10 +70,16 @@ while IFS= read -r line; do
   out=$(printf '%s' "$input" | env CLAUDE_PROJECT_DIR="$project_dir" $case_env "$here/../$hook.sh" 2>&1)
   got=$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // .decision // empty' 2>/dev/null)
   [ -z "$got" ] && got=pass
+  reason=$(printf '%s' "$line" | jq -r '.reason // empty')
+  got_reason=$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecisionReason // .reason // empty' 2>/dev/null)
   if [ "$got" != "$expect" ]; then
     fail=$((fail + 1))
     printf 'FAIL [%s] expected %s, got %s\n  case: %s\n  out:  %s\n' "$hook" "$expect" "$got" \
       "$(printf '%s' "$line" | jq -c '.tool_input')" "$out"
+  elif [ -n "$reason" ] && [[ "$got_reason" != *"$reason"* ]]; then
+    fail=$((fail + 1))
+    printf 'FAIL [%s] expected %s with a reason containing %s\n  case: %s\n  out:  %s\n' "$hook" "$expect" \
+      "$reason" "$(printf '%s' "$line" | jq -c '.tool_input')" "$out"
   fi
 done < "$here/cases.jsonl"
 
@@ -76,6 +94,55 @@ if [ -n "$bad" ]; then
   fail=$((fail + 1))
   printf 'FAIL [lint] a hook recommends an unquoted heredoc:\n%s\n' "$bad"
 fi
+
+# Eight more: a fail-closed hook's deadline must sit below its settings.json timeout, or Claude Code
+# kills it first and the call goes through unchecked (#927). lint-deadlines.pl must accept the real
+# settings.json, ignore a hook that does not source fail-closed.sh, and reject each settings-*.json
+# fixture, one per way of getting it wrong.
+total=$((total + 1))
+if ! lint_out=$("$here/lint-deadlines.pl" "$project_dir/.claude/settings.json" 2>&1); then
+  fail=$((fail + 1))
+  printf 'FAIL [lint-deadlines] settings.json has a hook whose deadline is not below its timeout:\n%s\n' "$lint_out"
+fi
+# A hook without fail-closed.sh is not the lint's business, even with no timeout at all.
+# The fixture borrows fixtures/checks-hang.sh as that hook, so it must never name fail-closed.sh.
+total=$((total + 1))
+lint_out=$("$here/lint-deadlines.pl" "$here/fixtures/lint-ignored-without-fail-closed.json" 2>&1)
+lint_status=$?
+if [ "$lint_status" -ne 0 ] || [ -n "$lint_out" ]; then
+  fail=$((fail + 1))
+  printf 'FAIL [lint-deadlines] fixtures/lint-ignored-without-fail-closed.json: expected exit 0 and no output, got exit %s:\n%s\n' \
+    "$lint_status" "$lint_out"
+fi
+
+# Runs lint-deadlines.pl on one fixture and requires exit 1 and the expected offender line. Exactly
+# 1, not just non-zero: a missing or uncompilable lint also exits non-zero (127, 255). The message,
+# not just any output: a fixture that fails for another reason must not pass as this one.
+#
+#   expect_lint_offender settings-no-timeout.json 'block-cd.sh: no timeout in settings'
+expect_lint_offender() {
+  local fixture="$1" want="$2" lint_out lint_status
+  total=$((total + 1))
+  lint_out=$("$here/lint-deadlines.pl" "$here/fixtures/$fixture" 2>&1)
+  lint_status=$?
+  if [ "$lint_status" -ne 1 ] || [[ "$lint_out" != *"$want"* ]]; then
+    fail=$((fail + 1))
+    printf 'FAIL [lint-deadlines] fixtures/%s: expected exit 1 with %s, got exit %s:\n%s\n' \
+      "$fixture" "$want" "$lint_status" "$lint_out"
+  fi
+}
+expect_lint_offender settings-default-deadline-timeout-4.json \
+  'block-cd.sh: deadline 4 s is not below its 4 s timeout'
+expect_lint_offender settings-explicit-deadline-at-timeout.json \
+  'guard-pr-merge.sh: deadline 25 s is not below its 25 s timeout'
+expect_lint_offender settings-no-timeout.json \
+  'block-cd.sh: no timeout in settings'
+expect_lint_offender settings-timeout-not-number.json \
+  "block-cd.sh: timeout '5s' in settings is not a number"
+expect_lint_offender settings-deadline-sub-millisecond.json \
+  "lint-deadline-sub-millisecond.sh: deadline '0.0000001' on its fail-closed.sh source line is not a number of at least 0.001 s"
+expect_lint_offender settings-source-trailing-comment.json \
+  "lint-source-trailing-comment.sh: deadline '. \"\$(dirname \"\$0\")/lib/fail-closed.sh\" 2 # a trailing comment"
 
 printf '%d/%d passed\n' "$((total - fail))" "$total"
 [ "$fail" -eq 0 ]

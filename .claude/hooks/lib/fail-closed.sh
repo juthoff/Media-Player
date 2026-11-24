@@ -16,12 +16,14 @@
 # A trap cannot help when Claude Code kills the hook at its settings.json timeout: that is a
 # non-blocking error too, and SIGKILL runs no trap (#923), so a hanging `gh pr checks` or a command
 # padded to slow the per-token loops would pass silently. So, once the trap is set, the hook runs
-# itself again as a child of lib/deadline.pl, which kills it at a deadline below the timeout
-# and denies. The deadline is `hook_deadline` if the hook sets it before sourcing this file (it
-# must stay below the hook's timeout in settings.json), else 4 s for the usual 5 s timeout.
-# HOOK_DEADLINE_SECONDS overrides both; it exists for the hook tests. The wrapper runs as a child,
-# not through `exec`, so that this shell keeps its trap: a missing perl or a wrapper that does not
-# compile exits non-zero and is denied here. Its own answer is forwarded as is, then this shell
+# itself again as a child of lib/deadline.pl, which kills it at a deadline below the timeout and
+# denies. The deadline is the argument the hook sources this file with (`. …/lib/fail-closed.sh 25`),
+# else 4 s for the usual 5 s timeout. It is an argument, not a variable, so nothing in the
+# environment can raise it (#927); Claude Code runs hooks with no arguments, so without one `$1` is
+# empty. test/lint-deadlines.pl keeps it below the hook's settings.json timeout, and lib/deadline.pl
+# lets the tests' HOOK_DEADLINE_SECONDS only lower it. The wrapper runs as a child, not through
+# `exec`, so that this shell keeps its trap: a missing perl or a wrapper that does not compile exits
+# non-zero and is denied here. Its own answer is forwarded as is, then this shell
 # exits 0. In the wrapped copy HOOK_DEADLINE_CHILD equals $PPID (the wrapper's pid) and the hook
 # runs on; a value inherited from elsewhere never matches.
 #
@@ -33,7 +35,7 @@
 # silent pass stands; otherwise it prints a PreToolUse deny naming the hook and the status, and
 # exits 0 so Claude Code reads the deny.
 #
-#   . "$(dirname "$0")/lib/fail-closed.sh"   # → jq exits 1 → {"hookSpecificOutput":{…"deny"…}}
+#   . "$(dirname "$0")/lib/fail-closed.sh"      # 4 s deadline; → jq exits 1 → {"hookSpecificOutput":{…"deny"…}}
 fail_closed() {
   local status=$?
   [ "$status" -eq 0 ] && return 0
@@ -45,6 +47,7 @@ fail_closed() {
 trap fail_closed EXIT
 
 if [ "${HOOK_DEADLINE_CHILD:-}" != "$PPID" ]; then
-  "$(dirname "${BASH_SOURCE[0]}")/deadline.pl" "${HOOK_DEADLINE_SECONDS:-${hook_deadline:-4}}" "$0" || exit
+  # INVARIANT: the 4 s default is mirrored as $DEFAULT_DEADLINE in test/lint-deadlines.pl; change both.
+  "$(dirname "${BASH_SOURCE[0]}")/deadline.pl" "${1:-4}" "$0" || exit
   exit 0
 fi
