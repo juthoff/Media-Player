@@ -52,8 +52,12 @@ non-blocking error as well, and `SIGKILL` runs no trap. A hanging `gh pr checks`
 `guard-pr-merge.sh`, or a command padded with tens of thousands of tokens for the per-token loops,
 would end in a silent pass. So `fail-closed.sh`, once its trap is set, runs the hook again as a child
 of `hooks/lib/deadline.pl` (not through `exec`, so a wrapper that cannot run is still denied by the
-trap). The wrapper kills the hook's whole process group at a deadline below the
-timeout and denies; it also denies when the hook exits non-zero or dies by a signal. The default
+trap). The wrapped copy runs on only when `HOOK_DEADLINE_WRAPPER_PID` names its parent *and* `ps`
+shows that parent running `deadline.pl`, so a launcher that exports its own pid cannot switch the
+wrapper off (#929); a copy that fails that check under a real wrapper is denied rather than wrapped again.
+This guards against a stray variable, not against whoever controls the whole environment (`PATH`,
+`BASH_ENV` and `PERL5OPT` already run code inside every hook). The wrapper kills the hook's whole
+process group at a deadline below the timeout and denies; it also denies when the hook exits non-zero or dies by a signal. The default
 deadline is 4 s for the usual 5 s timeout. A hook with a longer timeout passes its deadline as the
 argument of the source line (`. …/lib/fail-closed.sh 25` in `guard-pr-merge.sh`, `8` in
 `ensure-gh-account.sh`): an argument rather than a variable, so nothing in Claude Code's environment
@@ -61,7 +65,8 @@ can raise it. `make test-hooks` runs `hooks/test/lint-deadlines.pl`, which fails
 hook in `settings.json` has no timeout or a deadline at or above it, so a changed timeout cannot
 silently overtake its deadline (#927). The cases lower the deadline with `HOOK_DEADLINE_SECONDS`,
 which `deadline.pl` honours only when it is not larger than the hook's own deadline and denies
-otherwise, and build oversized commands with a case's `pad` field. The user-level
+otherwise, build oversized commands with a case's `pad` field, and start a hook through a command
+such as `fixtures/parent-pid-launcher.sh` with its `launch` field. The user-level
 `~/.claude/hooks/deny-outside-paths.sh` is not part of this repository.
 
 ### `PreToolUse(Bash)`, in registration order

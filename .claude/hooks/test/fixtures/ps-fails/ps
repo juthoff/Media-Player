@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+#
+# Stand-in for a failing `ps` in the parent-check cases (#929): put first on PATH, it fails every
+# call. Proves that when lib/fail-closed.sh cannot read its parent's command line, the hook is
+# denied by its EXIT trap ("could not check this call") rather than treated as unwrapped and
+# wrapped again, which could nest lib/deadline.pl without end. It lives in its own directory, not
+# beside fixtures/jq, so the broken-jq cases (fixtures/ on PATH) still reach jq instead of failing
+# at ps first; and that directory holds nothing else, so it shadows no perl, jq or bash.
+#
+exit 1

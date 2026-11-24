@@ -17,11 +17,14 @@
 # HOOK_DEADLINE_SECONDS, for the hook tests, replaces <seconds> only when it is not larger; a larger
 # or malformed value is denied (#927). test/lint-deadlines.pl keeps <seconds> below the timeout.
 #
-# The hook runs with HOOK_DEADLINE_CHILD set to this wrapper's pid, which lib/fail-closed.sh compares
-# with its $PPID so it does not wrap the hook a second time; a value merely inherited from the
-# environment never matches, so it cannot switch the deadline off. The hook inherits stdin (the
-# hook input) and stderr; its stdout is buffered until it exits, so a hook cut off mid-write cannot
-# leave half a decision behind.
+# The hook runs with HOOK_DEADLINE_WRAPPER_PID set to this wrapper's pid, which lib/fail-closed.sh
+# compares with its $PPID and, since the variable alone is not trusted (#929), with the parent's
+# command line, so it does not wrap the hook a second time. It also sets HOOK_DEADLINE_WRAPPED, and refuses
+# to run when that is already set, so a wrapped copy that fails the parent check is denied instead
+# of wrapped again. Everything a hook starts inherits it too, so a hook that ran another
+# fail-closed hook would see that one denied; none does. The hook inherits stdin (the hook input)
+# and stderr; its stdout is buffered until it exits, so a hook cut off mid-write cannot leave half
+# a decision behind.
 #
 use strict;
 use warnings;
@@ -60,6 +63,11 @@ sub valid_seconds {
 
 eval {
   defined $hook or die "no hook given\n";
+  # A wrapped copy whose parent check in lib/fail-closed.sh fails (ps showing the wrapper's argv in
+  # some unexpected form) would start this wrapper again, and again: each level's deadline kills only
+  # its own group, so the copies below it would nest on without end. Deny instead (#929).
+  $ENV{HOOK_DEADLINE_WRAPPED}
+    and die "is already running under lib/deadline.pl (HOOK_DEADLINE_WRAPPED is set), so it is not wrapped twice\n";
   valid_seconds($seconds) or die "bad deadline '$seconds'\n";
   # The tests' override may only lower the deadline: raising it could push it to the settings.json
   # timeout, where a kill passes the call (#927). A raise is denied rather than clamped, so a stray
@@ -80,7 +88,8 @@ eval {
     close $reader;
     # _exit, never die: the child is still inside the enclosing eval, which would run the deny path here.
     open(STDOUT, '>&', $writer) or POSIX::_exit(127);
-    $ENV{HOOK_DEADLINE_CHILD} = getppid();
+    $ENV{HOOK_DEADLINE_WRAPPER_PID} = getppid();
+    $ENV{HOOK_DEADLINE_WRAPPED} = 1;
     exec {$hook} $hook or POSIX::_exit(127);
   }
   # Set the group from this side too: the alarm may fire before the child has run setpgid.

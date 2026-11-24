@@ -24,8 +24,12 @@
 # lets the tests' HOOK_DEADLINE_SECONDS only lower it. The wrapper runs as a child, not through
 # `exec`, so that this shell keeps its trap: a missing perl or a wrapper that does not compile exits
 # non-zero and is denied here. Its own answer is forwarded as is, then this shell
-# exits 0. In the wrapped copy HOOK_DEADLINE_CHILD equals $PPID (the wrapper's pid) and the hook
-# runs on; a value inherited from elsewhere never matches.
+# exits 0. The wrapped copy runs on only when HOOK_DEADLINE_WRAPPER_PID equals $PPID (the
+# wrapper's pid) and `ps` shows that parent running this lib/deadline.pl; a launcher that exports
+# its own pid and starts the hook as its child fails the second check, so the hook is still wrapped
+# (#929). This stops a stray or naively inherited HOOK_DEADLINE_WRAPPER_PID, not someone who
+# controls the whole environment: PATH, BASH_ENV or PERL5OPT already run their code inside every
+# hook.
 #
 # INVARIANT: source this before the hook reads stdin. The wrapped copy reads the hook input from
 # the same stdin, and everything above the source line runs twice.
@@ -46,8 +50,23 @@ fail_closed() {
 
 trap fail_closed EXIT
 
-if [ "${HOOK_DEADLINE_CHILD:-}" != "$PPID" ]; then
+# The same string the outer copy runs the wrapper by, so the wrapped copy can recognise it in its
+# parent's command line: deadline.pl execs the hook by the same "$0", so dirname yields the same path.
+_fail_closed_wrapper="$(dirname "${BASH_SOURCE[0]}")/deadline.pl"
+_fail_closed_wrapped=
+if [ "${HOOK_DEADLINE_WRAPPER_PID:-}" = "$PPID" ]; then
+  # The parent must also be this deadline.pl (#929), whose argv (through the env shebang) is
+  # `perl <wrapper> <seconds> <hook>`. -ww: BSD ps would otherwise cut args at the terminal width.
+  # A failing ps ends the hook here (a deny by the trap), never reads as "not wrapped": wrapping
+  # again on every failure could recurse without end.
+  _fail_closed_parent=$(ps -ww -o args= -p "$PPID") || exit
+  # Drop argv[0] (perl, under whatever name or path), then require the wrapper path as a whole word.
+  case "${_fail_closed_parent#* }" in
+    "$_fail_closed_wrapper "*) _fail_closed_wrapped=1 ;;
+  esac
+fi
+if [ -z "$_fail_closed_wrapped" ]; then
   # INVARIANT: the 4 s default is mirrored as $DEFAULT_DEADLINE in test/lint-deadlines.pl; change both.
-  "$(dirname "${BASH_SOURCE[0]}")/deadline.pl" "${1:-4}" "$0" || exit
+  "$_fail_closed_wrapper" "${1:-4}" "$0" || exit
   exit 0
 fi
