@@ -1430,6 +1430,8 @@ func TestStatus(t *testing.T) {
 		// and Episode rows of the neighbouring folder, and every one of those
 		// again after an untouched rescan.
 		t.Parallel()
+		// One cap-sized fixture at a time (#620); see serializeHeavyFixture.
+		scanner.SerializeHeavyFixture(t)
 
 		// The shape #51 was opened for: one series folder holding far more files
 		// than a single call into internal/naming will take. Handing the whole of
@@ -1640,6 +1642,8 @@ func TestStatus(t *testing.T) {
 		// entry at the raw lookalikeSeriesFolder, and the Reason of the rows of
 		// the first file below the capped twin and of the plain folder's one file.
 		t.Parallel()
+		// One cap-sized fixture at a time (#620); see serializeHeavyFixture.
+		scanner.SerializeHeavyFixture(t)
 
 		// #444 end to end. The twin is "Dark" plus a combining grapheme joiner,
 		// which the ordinary escape leaves as written: a decomposed spelling
@@ -2067,6 +2071,8 @@ func TestStatus(t *testing.T) {
 		// year ago is reaped by the same run, and the base names ffprobe was
 		// asked about.
 		t.Parallel()
+		// One cap-sized fixture at a time (#620); see serializeHeavyFixture.
+		scanner.SerializeHeavyFixture(t)
 
 		// The bound is written out as a literal for the same reason scenario 7's
 		// is: scanner.maxWalkedFiles is unexported, and restating it here is what
@@ -3676,6 +3682,8 @@ func TestStatus(t *testing.T) {
 		// do with this scenario — Counts.Unmatched, unaffected by that cap,
 		// is where the true total belongs, and it is checked below instead.
 		t.Parallel()
+		// One cap-sized fixture at a time (#620); see serializeHeavyFixture.
+		scanner.SerializeHeavyFixture(t)
 
 		root := t.TempDir()
 		writeMedia(t, root, "Casablanca (1942).mp4", defaultFiller)
@@ -3820,6 +3828,8 @@ func TestStatus(t *testing.T) {
 		// that the removal pass did not run — never that either directory
 		// was recognised as a rename.
 		t.Parallel()
+		// One cap-sized fixture at a time (#620); see serializeHeavyFixture.
+		scanner.SerializeHeavyFixture(t)
 
 		root := t.TempDir()
 		writeMedia(t, root, "Alien (1979)/Movie.mp4", defaultFiller)
@@ -3944,6 +3954,8 @@ func TestStatus(t *testing.T) {
 		// nor scenario 16 covers, since neither one's fixture ever spends this
 		// sub-budget rather than the whole-root one.
 		t.Parallel()
+		// One cap-sized fixture at a time (#620); see serializeHeavyFixture.
+		scanner.SerializeHeavyFixture(t)
 
 		root := t.TempDir()
 		// Nowhere near the flood, deliberately: which of the flood's own

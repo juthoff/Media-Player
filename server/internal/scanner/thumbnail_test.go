@@ -3023,6 +3023,8 @@ func TestThumbnails(t *testing.T) {
 		// Attributes checked: Status.State, Report.Truncated, the survivor's
 		// media_file row, and the presence of its cached frame after the scan.
 		t.Parallel()
+		// One cap-sized fixture at a time (#620); see serializeHeavyFixture.
+		scanner.SerializeHeavyFixture(t)
 
 		// protectSurvivors's own doc calls this "the case that needs it most":
 		// removeVanished does not run at all on a truncated walk (reconcile.go's

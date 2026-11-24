@@ -1328,6 +1328,8 @@ func TestTombstonedSlotHolderYieldsItsSlot(t *testing.T) {
 			// Counts.FilesRemoved for the claiming scan, and the holder's
 			// MediaFile.DeletedAt.
 			t.Parallel()
+			// One cap-sized fixture at a time (#620); see serializeHeavyFixture.
+			scanner.SerializeHeavyFixture(t)
 
 			// The scenario above with one change: the claiming scan also floods
 			// the root past its pruned-byte budget, which skips the removal pass.

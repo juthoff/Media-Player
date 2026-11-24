@@ -161,14 +161,14 @@ const hangDeadline = 60 * time.Second
 // local disk, so anything approaching this is a scanner that has stopped
 // rather than one that is slow.
 //
-// Twice hangDeadline even without -race. The fixtures built to reach a
-// production cap — five thousand files forking the fake ffprobe each — take
-// some eight seconds alone, but run in parallel with one another, and under
-// make test with every other package's tests too; measured there, several came
-// within a few seconds of one minute, and a change that added nothing to their
-// own path was enough to push two past it. raceDeadlineScale stretches it
-// further under -race, at the detector's slowdown.
-const scanDeadline = raceDeadlineScale * 2 * hangDeadline
+// The fixtures built to reach a production cap — 200,000-entry walks, five
+// thousand files forking the fake ffprobe each — once needed twice this: run
+// in parallel they contended for one disk until two crossed a minute. Since
+// #620 they take serializeHeavyFixture's slot one at a time and each costs
+// what it costs alone (eight to twenty-five seconds on a dev Mac), so the
+// un-instrumented bound is hangDeadline again. raceDeadlineScale stretches it
+// under -race, at the detector's slowdown.
+const scanDeadline = raceDeadlineScale * hangDeadline
 
 // ptr returns a pointer to v. The domain types use pointers for everything a
 // probe or a filename may say nothing about, so building an expected value
