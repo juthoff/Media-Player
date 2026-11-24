@@ -92,6 +92,26 @@ var (
 	// fail at all — it would hang.
 	ErrIndexNotRegular = errors.New("storage: the index path is not a regular file")
 
+	// ErrIndexForeignOwner reports that the index, or one of the names SQLite
+	// uses beside it, is an ordinary file owned by a uid that is neither this
+	// process nor root. Open refuses to hand it to SQLite and returns this rather
+	// than a handle; see refusePlantedIndex (#706).
+	//
+	// A mode cannot answer it, which is why it is a refusal and not one more
+	// warning from tightenIndexFile: that function's fchmod fails on a file this
+	// process does not own, and even where it succeeds it never takes the owner's
+	// own bits away. The owner can widen the file again and rewrite its pages
+	// whenever it likes, so what the index says stops being this server's to
+	// vouch for — the same reasoning that refuses a foreign-owned data directory
+	// with ErrDataDirWritable and a foreign-owned signing key in cmd/mediaserver.
+	//
+	// Like ErrIndexSymlink it belongs to startup and never to a request, so it
+	// never reaches a client, and the message that wraps it names a filesystem
+	// path, two uids and a shell command the contract forbids in a response body.
+	// Exported for ErrIndexSymlink's reason: the refusal is this package's own
+	// guarantee and has to be assertable without matching message text.
+	ErrIndexForeignOwner = errors.New("storage: an index file is owned by somebody else")
+
 	// ErrDataDirWritable reports that the directory the index lives in is one
 	// somebody other than its owner can create a name in, and that Open could
 	// not narrow it — or that its owner is neither this process nor root, which
@@ -150,7 +170,7 @@ var (
 	// refusePlantedIndex and the seal; see sealedConnector for why a later one is
 	// refused rather than opened.
 	//
-	// Unlike the three startup sentinels above it can reach a request: the one
+	// Unlike the four startup sentinels above it can reach a request: the one
 	// that first finds a pool short of a connection gets it — after which the
 	// pool's ceiling drops to what it holds and later requests wait instead — and
 	// so does every request to a pool that has lost all of its connections.

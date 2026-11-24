@@ -837,6 +837,9 @@ func plantableDataDir(mode fs.FileMode) bool {
 // foreignDataDirOwner reports the uid owning the data directory and whether
 // that owner is somebody other than this process and root.
 //
+// refusePlantedIndex asks the same question of each index file (#706), with
+// the same answer for root, so the rule is one function rather than two.
+//
 // The half of the refusal mode bits cannot answer. plantableDataDir asks
 // whether anyone *besides the owner* can create a name here, and narrowing the
 // group and other bits never touches the owner's own — so when the owner is a
@@ -866,8 +869,9 @@ func foreignDataDirOwner(sys any) (uid uint32, foreign bool) {
 	if !ok || stat == nil {
 		return 0, true
 	}
-	// Root passes here and not in openSigningKey: /data may be provisioned as root
-	// by the add-on supervisor, but the key file is only ever created by this server.
+	// Root passes here and not in openSigningKey: root may provision /data, and a
+	// root-owned index file grants root nothing it lacks (#706) — root can write it
+	// whoever owns it — while a root-owned key is still not this server's.
 	return stat.Uid, stat.Uid != 0 && int(stat.Uid) != os.Geteuid()
 }
 
@@ -1002,10 +1006,10 @@ func refuseWritableDataDir(dir string, mode fs.FileMode) error {
 // every byte literally and the only character that needs handling is the single
 // quote itself, closed and reopened around an escaped one in the usual way.
 //
-// It exists for one caller and one string — the remediation command in
-// refuseWritableDataDir, which is the only text this package writes to be pasted
-// into a terminal. Nothing else here should grow a shell command without asking
-// whether it belongs in a message at all.
+// It exists for the remediation commands in refuseWritableDataDir,
+// refuseForeignDataDir and refuseForeignIndexFile, the only text this package
+// writes to be pasted into a terminal. Nothing else here should grow a shell
+// command without asking whether it belongs in a message at all.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
@@ -1277,17 +1281,22 @@ func indexPaths(path string) []string {
 // need an answer for where to stop walking, and a mount point, a container
 // boundary and a home directory each give a different one.
 //
-// Two other things it does not tell apart: a hard link, and a regular file
-// another user planted and owns. Neither differs from the index by file type,
-// which is all this reads. The hard link is reported rather than refused, by
-// warnLinkedIndex, which Open calls right after this; the planted file is not
-// reported at all. No owner check is made here the way
-// cmd/mediaserver makes one for the signing key — an index restored under the
-// wrong uid is a plausible ordinary state, where a key under the wrong uid is
-// not. That is a weaker argument than it sounds, and worth saying so rather
-// than leaving a reader to assume the gap was measured: everything above this
-// package trusts what the index says, including which filesystem root a library
-// lives at, so a planted index is not merely a stale one.
+// A hard link is the one thing it does not tell apart: it does not differ from
+// the index by file type or by owner, so it is reported rather than refused,
+// by warnLinkedIndex, which Open calls right after this.
+//
+// # Whose file it is
+//
+// A regular file owned by somebody other than this process and root is refused
+// as well, with ErrIndexForeignOwner (#706), by foreignDataDirOwner's rule and
+// after the two type checks. Its owner can widen it and rewrite its pages
+// whatever tightenIndexFile sets its mode to, and everything above this package
+// trusts what the index says, including which filesystem root a library lives
+// at — so it is refused the way cmd/mediaserver refuses a signing key under the
+// wrong uid. The cost is a boot where an index was restored under the wrong
+// uid, which is an ordinary mistake rather than an attack; the message names
+// the chown that mends it. A root-owned file passes, because root can write it
+// whoever owns it, and reaches tightenIndexFile's warning instead.
 //
 // It rules on snap, statIndexPaths' answer, rather than resolving the names
 // itself, so that warnLinkedIndex can read the very same answer; Open says
@@ -1349,8 +1358,36 @@ func refusePlantedIndex(snap []indexPathStat) error {
 				"it aside and one will be created, or point the index at a path that is free",
 				ErrIndexNotRegular, p, info.Mode())
 		}
+		// INVARIANT: after both type checks, so that a link or a pipe somebody
+		// else owns is still told about as what it is — the type decides the
+		// repair, and a chown advised for a link would be followed to its target.
+		// foreignDataDirOwner's rule and not ownedByThisProcess', so root is
+		// exempt as it is for the directory; Whose file it is, above, says why.
+		if uid, foreign := foreignDataDirOwner(info.Sys()); foreign {
+			return refuseForeignIndexFile(p, uid)
+		}
 	}
 	return nil
+}
+
+// refuseForeignIndexFile builds the error that stops the boot over an index
+// file owned by somebody other than this server and root (#706).
+//
+// path is the entry's own name, for the reason refusePlantedIndex gives its
+// other two refusals: for a companion it is the file that needs the chown. The
+// remedy is a chown, never a chmod, because no mode takes the owner's bits
+// away; quoted for a shell as refuseForeignDataDir quotes its own.
+//
+// uid is 0 and meaningless when foreignDataDirOwner could not read an owner at
+// all, which cannot happen on the two platforms this builds for.
+func refuseForeignIndexFile(path string, uid uint32) error {
+	euid := os.Geteuid()
+	return fmt.Errorf("%w: %s — owned by uid %d, which is neither root nor the user this server "+
+		"runs as (uid %d). Its owner can widen it and rewrite its pages whatever this server sets "+
+		"its mode to, so what the index says about the household, its devices and where its library "+
+		"lives stops being this server's to vouch for. Run `chown %d %s` as root if the file is "+
+		"this server's own index restored under the wrong uid, or delete it and one will be created",
+		ErrIndexForeignOwner, path, uid, euid, euid, shellQuote(path))
 }
 
 // warnLinkedIndex logs a warning for each of the index and the names SQLite
@@ -1594,6 +1631,10 @@ func exposureAdvice(perm fs.FileMode) string {
 // reached only when that creation failed. A file this process does not own is never treated as
 // its own, whatever the snapshot says. A failed open or chmod warns either
 // way: those are faults, not exposures.
+//
+// A file owned by a third uid has already failed the boot in refusePlantedIndex
+// (#706), so what reaches the not-owned branch here is a root-owned file, or one
+// planted after that check — inside the window it documents.
 //
 // The context is the log records', not the syscalls'. O_NONBLOCK above is what
 // bounds this call; see tightenDataDir.

@@ -159,6 +159,12 @@
 // empty log to explain it. Refusing before the open is what turns the second
 // into the first.
 //
+// An ordinary file at one of those names owned by a uid that is neither this
+// process nor root returns ErrIndexForeignOwner (#706): its owner can widen it
+// and rewrite it whatever mode this server sets, which is the reason a data
+// directory with such an owner is refused above. The usual cause is an index
+// restored under the wrong uid, and the message names the chown that mends it.
+//
 // A hard link at one of those names is the exception. It is an ordinary file
 // by type, and an index with a second link is also what a link-based backup
 // snapshot such as cp -al leaves behind. So Open logs a warning naming the
@@ -223,13 +229,14 @@
 //
 // Where the line falls is not severity but whether carrying on would mean acting
 // on something this process cannot vouch for. It is narrower than that sentence
-// sounds, and the bound belongs with it: what departs is the file *type* at
-// those four names and the directory's write bits, and nothing else. Everything
-// else still warns and continues, confined to its own half — a mode on the index
-// itself that this process cannot repair, a library root it cannot read, a
-// missing admin token, a signing key below the floor. An index left readable by
-// somebody else is a leak that has already happened; a directory left writable
-// by them is a standing ability to replace what this server reads next.
+// sounds, and the bound belongs with it: what departs is the file *type* and
+// the owner at those four names, and the directory's write bits and owner, and
+// nothing else. Everything else still warns and continues, confined to its own
+// half — a mode on the index itself that this process cannot repair, a library
+// root it cannot read, a missing admin token, a signing key below the floor.
+// An index left readable by somebody else is a leak that has already happened;
+// a directory left writable by them is a standing ability to replace what this
+// server reads next.
 //
 // Recorded as [ADR 0009], which holds the alternatives that were rejected and
 // the consequences accepted. The argument is made here because this is where a
@@ -277,18 +284,21 @@
 // because the refusals they name are this package's own guarantee and have to
 // be assertable as such from outside. Two rather than one because a link and a
 // pipe are not the same thing to be told about — see A planted index, which
-// argues the difference at length.
+// argues the difference at length. ErrIndexForeignOwner is the fifth sentinel,
+// and a third refusal at those four names: an ordinary file whose owner is
+// neither this process nor root, told apart because its repair is a chown
+// rather than a removal.
 //
-// ErrDataDirWritable is the fifth, and belongs to startup for the same reason.
+// ErrDataDirWritable is the sixth, and belongs to startup for the same reason.
 // It reports the directory rather than anything at these four names: the mode
 // that lets somebody plant one of them, still standing after Open tried to clear
-// it. It is the earliest of the three refusals, so a host where that mode could
+// it. It is the earliest of the four refusals, so a host where that mode could
 // not be cleared is told about the directory — the cause rather than the
 // symptom. Where it is cleared, which is the ordinary case even for a directory
 // that arrived wide open, there is nothing to refuse and a plant is reported as
 // itself.
 //
-// ErrIndexReopenRefused is the sixth, and the one of these four that is not
+// ErrIndexReopenRefused is the seventh, and the one of these five that is not
 // confined to startup: it is what a sealed pool answers a request for a
 // connection it no longer has. Nothing above this package matches on it — a
 // handler meets it as an ordinary fault and answers 500 — and its text names no
@@ -305,12 +315,12 @@
 // own fixed message; it does not pass ErrConflict's through.
 //
 // Anything else that leaves this package may carry the same kind of driver
-// text. Open's errors, the three refusal sentinels' among them, can carry the
-// index path and the file mode found at it as well, and ErrDataDirWritable's
-// carries a shell command on top. The contract forbids an error body from
-// disclosing a filesystem path or a database identifier, so an unrecognised
-// error belongs in a log and a fixed message belongs in the response. Do not
-// pass one through.
+// text. Open's errors, the four startup refusal sentinels' among them, can
+// carry the index path and the file mode or owner uid found at it as well, and
+// ErrDataDirWritable's and ErrIndexForeignOwner's carry a shell command on
+// top. The contract forbids an error body from disclosing a filesystem path or
+// a database identifier, so an unrecognised error belongs in a log and a fixed
+// message belongs in the response. Do not pass one through.
 //
 // # Time
 //

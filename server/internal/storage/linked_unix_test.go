@@ -91,11 +91,9 @@
 //     leaves the live index with a second link as an ordinary matter, and a
 //     server that would not start after every snapshot is the worse failure. A link count above 2 is the
 //     same branch with a different number and is not staged separately.
-//   - A regular file another user planted and owns. It is not distinguishable
-//     from the index by file type, which is all the refusal reads. Unlike
-//     cmd/mediaserver's signing key no owner check is made here, because an index
-//     restored under the wrong uid is a plausible ordinary state rather than a
-//     forgery.
+//   - A regular file another user planted and owns. It is refused by owner
+//     rather than by type, with ErrIndexForeignOwner (#706), and that refusal is
+//     owner_unix_test.go's to pin.
 //   - A symbolic link in a parent component, which is followed on purpose: a
 //     /data pointing at whichever volume the household has is an ordinary
 //     deployment. See tightenDataDir.

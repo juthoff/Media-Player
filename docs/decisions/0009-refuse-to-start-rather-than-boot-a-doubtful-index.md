@@ -161,3 +161,15 @@ re-measured it with that `Close` suppressed.
 
 Left standing deliberately: everything in **Decision**, **Consequences** and the remaining rejected
 alternatives. What changed is the account of the behaviour that motivated the rule, not the rule.
+
+Corrected 2026-11-24 for [#706](https://github.com/juthoff/Media-Player/issues/706). The decision
+stands; the gate now reads one more thing than **Consequences** says it does.
+
+- **"File type is all the path gate reads."** No longer true. The gate also refuses an ordinary file
+  at any of the four names whose owner is neither the server's uid nor root, with
+  `ErrIndexForeignOwner`. That owner can widen the file and rewrite its pages whatever mode the
+  server sets — the same reason [#138](https://github.com/juthoff/Media-Player/issues/138) refuses a
+  data directory with such an owner. It falls on this side of the line for the reason **Decision**
+  gives: carrying on would mean acting on an index this process cannot vouch for. The cost is the
+  one already accepted here, a restart loop, now also for an index restored under the wrong uid; its
+  message names the `chown` that ends it. Content is still not checked.
