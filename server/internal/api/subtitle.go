@@ -9,7 +9,7 @@ import (
 )
 
 // subtitleExtension is the suffix the scanner's WebVTT cache writes every
-// converted track under — see scanner.subtitlePath, which this package does
+// converted track under — see scanner.subtitleName, which this package does
 // not import for the reason thumbnailExtension gives.
 const subtitleExtension = ".vtt"
 

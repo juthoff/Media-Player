@@ -29,14 +29,16 @@
 // stands behind it there is the assertion below having been run on a developer
 // machine.
 //
-// Package scanner, not scanner_test: tightenThumbnailDir is unexported and
-// reports nothing to its caller, so the whole of what a scenario can observe is
-// the log line and the mode afterwards.
+// Package scanner, not scanner_test: tightenThumbnailDir is unexported, so
+// what a scenario can observe is the root it hands back, the log line and the
+// mode afterwards.
 //
 // Scenarios:
-//  1. a cache directory that cannot be narrowed is reported and left as it is —
-//     checks: the warning that the tightening failed, that the earlier warning
-//     naming the directory as exposed was written too, and the directory's own
+//  1. a cache directory that cannot be narrowed is reported, left as it is and
+//     still handed back as a root — checks: the warning that the tightening
+//     failed, that the earlier warning naming the directory as exposed was
+//     written too, that tightenThumbnailDir returns a non-nil *os.Root (a
+//     refused chmod is a warning, not a refusal, #709), and the directory's own
 //     permission bits afterwards
 //
 // Out of scope:
@@ -108,8 +110,8 @@ func (h *capturingHandler) wrote(prefix string) bool {
 }
 
 func TestTightenThumbnailDirReportsAChmodItCannotMake(t *testing.T) {
-	// Attributes checked: the two warnings written, and the directory's
-	// permission bits afterwards.
+	// Attributes checked: the two warnings written, whether a root came back,
+	// and the directory's permission bits afterwards.
 	t.Parallel()
 
 	// Wide open, which is what makes the function try to narrow it at all, and
@@ -138,7 +140,14 @@ func TestTightenThumbnailDirReportsAChmodItCannotMake(t *testing.T) {
 	t.Cleanup(func() { _ = syscall.Chflags(dir, 0) })
 
 	handler := &capturingHandler{}
-	tightenThumbnailDir(t.Context(), slog.New(handler), dir)
+	root := tightenThumbnailDir(t.Context(), slog.New(handler), dir)
+	if root == nil {
+		t.Errorf("tightenThumbnailDir() = nil, want a root: a chmod that was refused is warned " +
+			"about and the cache still used, as before #709 — only a foreign owner or a directory " +
+			"that cannot be opened withholds the root")
+	} else {
+		t.Cleanup(func() { _ = root.Close() })
+	}
 
 	if !handler.wrote("the thumbnail cache directory is open to the rest of this machine") {
 		t.Errorf("the exposure warning was never written; without it a household is never warned "+

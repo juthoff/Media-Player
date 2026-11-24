@@ -2,8 +2,9 @@
 
 // Tests for the owner check on the two cache directories (#705): the predicate
 // that decides whether a cache directory belongs to somebody this server cannot
-// trust, and the verdict tightenCacheDir and tightenThumbnailDir hand back
-// on whether the cache they were given is usable at all.
+// trust, and the root tightenCacheDir and tightenThumbnailDir hand back — or
+// withhold — for the cache they were given (#709: the root is the checked
+// descriptor every later stat and write goes through).
 //
 // A separate file from thumbnailcache_internal_test.go, and build-tagged,
 // because the predicate's input is a *syscall.Stat_t, which only unix has. A
@@ -25,34 +26,34 @@
 //     anybody else, failing closed on anything that is not a *syscall.Stat_t —
 //     checks: the foreign flag foreignCacheDirOwner returns for each row, and
 //     the uid it returns on the row with a third owner
-//  2. a cache directory this process owns is usable, whether it was already
-//     clean or had to be narrowed — checks: the bool tightenCacheDir returns
-//     for a directory at 0750 and at 0777, for both caches' words, the bool
-//     tightenThumbnailDir returns for the same two thumbnail rows (the wrapper
-//     hands the verdict back), and the directory's permission bits afterwards
-//     (0750 in every case: left alone, or narrowed)
-//  3. a cache path that cannot be opened is still reported usable — checks: the
-//     bool tightenCacheDir returns for a path that is not there, and for a
+//  2. a cache directory this process owns is handed back as a root, whether it
+//     was already clean or had to be narrowed — checks: that tightenCacheDir
+//     returns a non-nil *os.Root for a directory at 0750 and at 0777, for both
+//     caches' words, that tightenThumbnailDir returns one for the same two
+//     thumbnail rows (the wrapper hands the root back), that the root's "."
+//     is the staged directory itself (os.SameFile against a stat of the path),
+//     and the directory's permission bits afterwards (0750 in every case: left
+//     alone, or narrowed)
+//  3. a cache path that cannot be opened yields no root (#709) — checks: that
+//     tightenCacheDir returns nil for a path that is not there, and for a
 //     directory this process owns at 0333 (write and search, no read), whose
-//     open fails so the owner is asked by a stat of the path instead; that
-//     fallback finds this process, so the answer is true and the permission
-//     bits are still 0333 afterwards. The 0333 row skips under root, whose open
-//     ignores the read bit. The owner check is the only reason to answer false;
-//     a path the open refused is otherwise thumbnailAll's own MkdirAll's
-//     problem, as it was before #705
+//     open fails; the permission bits of the 0333 directory are still 0333
+//     afterwards. The 0333 row skips under root, whose open ignores the read
+//     bit. Before #709 both were reported usable and the write went by path;
+//     with every write going through the checked descriptor there is nothing
+//     to write through when the open fails, so the cache is skipped
 //
 // Out of scope:
-//   - Both branches of tightenCacheDir that return false: the owner check on
-//     the opened descriptor's stat, and the fallback stat by path after a
-//     failed open (a foreign owner at 0333 keeps create and rename while the
-//     open fails), along with the warnForeignCacheDir record each logs.
-//     Staging a cache directory owned by somebody else needs a second uid,
-//     which a test process cannot arrange and a root runner would ignore — the
-//     same wall internal/storage's tighten_unix_test.go records for
-//     tightenDataDir. So scenario 1 pins the predicate as a function, over the
-//     *syscall.Stat_t a stat of such a directory would have returned, and the
-//     other direction — that a directory this server owns is still usable on
-//     both branches — is the false-refusal guard scenarios 2 and 3 hold.
+//   - Both foreign-owner branches of tightenCacheDir: the owner check on the
+//     opened descriptor's stat, and the fallback stat by path after a failed
+//     open, along with the warnForeignCacheDir record each logs. Staging a
+//     cache directory owned by somebody else needs a second uid, which a test
+//     process cannot arrange and a root runner would ignore — the same wall
+//     internal/storage's tighten_unix_test.go records for tightenDataDir. So
+//     scenario 1 pins the predicate as a function, over the *syscall.Stat_t a
+//     stat of such a directory would have returned, and the other direction —
+//     that a directory this server owns is still handed back — is the
+//     false-refusal guard scenario 2 holds.
 package scanner
 
 import (
@@ -82,7 +83,7 @@ func otherCacheUID() uint32 {
 	return 1
 }
 
-// TestForeignCacheDirOwner covers the predicate tightenCacheDir refuses a cache
+// TestForeignCacheDirOwner covers the predicate tightenCacheDir withholds a cache
 // directory on when it belongs to somebody else. See scenario 1 in the file
 // header.
 //
@@ -188,12 +189,13 @@ func TestForeignCacheDirOwner(t *testing.T) {
 	}
 }
 
-// TestTightenCacheDirReportsAnOwnedDirectoryUsable pins that a cache directory
-// this process owns is reported usable, whether it was clean or had to be
-// narrowed, that tightenThumbnailDir hands that verdict back, and that a path
-// the open refuses — missing, or owned without its read bit — is reported
-// usable too. See scenarios 2 and 3 in the file header.
-func TestTightenCacheDirReportsAnOwnedDirectoryUsable(t *testing.T) {
+// TestTightenCacheDirHandsBackARootOnlyForAnOpenableOwnedDirectory pins that a
+// cache directory this process owns is handed back as a root on that very
+// directory, whether it was clean or had to be narrowed, that
+// tightenThumbnailDir hands that root back, and that a path the open refuses —
+// missing, or owned without its read bit — yields no root at all (#709). See
+// scenarios 2 and 3 in the file header.
+func TestTightenCacheDirHandsBackARootOnlyForAnOpenableOwnedDirectory(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -203,7 +205,7 @@ func TestTightenCacheDirReportsAnOwnedDirectoryUsable(t *testing.T) {
 		// thumbnailWords on a row that sets viaThumbnailWrapper.
 		words cacheWords
 		// viaThumbnailWrapper calls tightenThumbnailDir instead of
-		// tightenCacheDir, pinning that the wrapper hands the verdict back
+		// tightenCacheDir, pinning that the wrapper hands the root back
 		// rather than dropping it.
 		viaThumbnailWrapper bool
 		// skipAsRoot skips the row under euid 0, where a missing read bit
@@ -212,6 +214,8 @@ func TestTightenCacheDirReportsAnOwnedDirectoryUsable(t *testing.T) {
 		// perm is the mode the directory is staged at; zero stages no directory
 		// at all, so the open fails.
 		perm os.FileMode
+		// wantRoot says whether the call must hand back a root.
+		wantRoot bool
 		// wantPerm is the directory's permission bits afterwards; unchecked when
 		// perm is zero.
 		wantPerm os.FileMode
@@ -219,73 +223,82 @@ func TestTightenCacheDirReportsAnOwnedDirectoryUsable(t *testing.T) {
 		why string
 	}{
 		{
-			name:     "a clean thumbnail cache this process owns is usable and left at 0750",
+			name:     "a clean thumbnail cache this process owns is handed back and left at 0750",
 			words:    thumbnailWords,
 			perm:     0o750,
+			wantRoot: true,
 			wantPerm: 0o750,
 			why:      "the ordinary install: nothing to narrow and nobody else's directory",
 		},
 		{
-			name:     "a loose thumbnail cache this process owns is usable once narrowed to 0750",
+			name:     "a loose thumbnail cache this process owns is handed back once narrowed to 0750",
 			words:    thumbnailWords,
 			perm:     0o777,
+			wantRoot: true,
 			wantPerm: 0o750,
 			why: "a loose mode is warned about and narrowed, never refused — only a foreign owner " +
-				"makes the cache unusable",
+				"or a directory that cannot be opened makes the cache unusable",
 		},
 		{
-			name:     "a clean subtitle cache this process owns is usable and left at 0750",
+			name:     "a clean subtitle cache this process owns is handed back and left at 0750",
 			words:    subtitleWords,
 			perm:     0o750,
+			wantRoot: true,
 			wantPerm: 0o750,
 			why:      "the subtitle cache is held to the thumbnail cache's floor and the same verdict",
 		},
 		{
-			name:     "a loose subtitle cache this process owns is usable once narrowed to 0750",
+			name:     "a loose subtitle cache this process owns is handed back once narrowed to 0750",
 			words:    subtitleWords,
 			perm:     0o777,
+			wantRoot: true,
 			wantPerm: 0o750,
 			why:      "the subtitle cache's loose mode is narrowed and kept, as the thumbnail cache's is",
 		},
 		{
-			name:                "the thumbnail wrapper reports a clean cache this process owns usable",
+			name:                "the thumbnail wrapper hands back a root on a clean cache this process owns",
 			words:               thumbnailWords,
 			viaThumbnailWrapper: true,
 			perm:                0o750,
+			wantRoot:            true,
 			wantPerm:            0o750,
-			why: "tightenThumbnailDir must hand back tightenCacheDir's verdict; dropping it would " +
-				"leave thumbnailAll deciding on a zero value",
+			why: "tightenThumbnailDir must hand back tightenCacheDir's root; dropping it would " +
+				"leave thumbnailAll with nothing to write through",
 		},
 		{
-			name:                "the thumbnail wrapper reports a loose cache this process owns usable",
+			name:                "the thumbnail wrapper hands back a root on a loose cache this process owns",
 			words:               thumbnailWords,
 			viaThumbnailWrapper: true,
 			perm:                0o777,
+			wantRoot:            true,
 			wantPerm:            0o750,
-			why:                 "the wrapper's verdict on the narrowing path is tightenCacheDir's too",
+			why:                 "the wrapper's root on the narrowing path is tightenCacheDir's too",
 		},
 		{
-			name:       "an owned cache without its read bit fails the open and is still reported usable",
+			name:       "an owned cache without its read bit fails the open and yields no root",
 			words:      thumbnailWords,
 			perm:       0o333,
+			wantRoot:   false,
 			wantPerm:   0o333,
 			skipAsRoot: true,
-			why: "the open fails, so the owner is asked by a stat of the path; this process owns the " +
-				"directory, so the fallback finds nobody foreign, and an open-failed branch leaves the " +
-				"mode as it was",
+			why: "every write goes through the descriptor the check was made on (#709), and a " +
+				"directory that cannot be opened has none — writing by path instead is the re-resolution " +
+				"a swapped symlink escapes the check through. The open-failed branch leaves the mode as it was",
 		},
 		{
-			name:  "a cache path that cannot be opened is still reported usable",
-			words: thumbnailWords,
-			why: "the owner check is the only reason to answer false; a path the open refuses was " +
-				"logged and left before #705 and is thumbnailAll's MkdirAll's problem, not a refusal",
+			name:     "a cache path that is not there yields no root",
+			words:    thumbnailWords,
+			wantRoot: false,
+			why: "nothing was opened, so nothing was checked and there is nothing to write through; " +
+				"before #709 this was reported usable and the write went by path",
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Attributes checked: the bool tightenCacheDir (or
-			// tightenThumbnailDir) returns and, for a staged directory, its
+			// Attributes checked: whether tightenCacheDir (or
+			// tightenThumbnailDir) returns a root, that a returned root's "."
+			// is the staged directory, and, for a staged directory, its
 			// permission bits afterwards.
 			t.Parallel()
 
@@ -311,17 +324,39 @@ func TestTightenCacheDirReportsAnOwnedDirectoryUsable(t *testing.T) {
 				}
 			}
 
-			var usable bool
+			var root *os.Root
 			call := "tightenCacheDir"
 			if tc.viaThumbnailWrapper {
 				call = "tightenThumbnailDir"
-				usable = tightenThumbnailDir(t.Context(), discardingLogger(), dir)
+				root = tightenThumbnailDir(t.Context(), discardingLogger(), dir)
 			} else {
-				usable = tightenCacheDir(t.Context(), discardingLogger(), dir, tc.words)
+				root = tightenCacheDir(t.Context(), discardingLogger(), dir, tc.words)
+			}
+			if root != nil {
+				t.Cleanup(func() { _ = root.Close() })
 			}
 
-			if !usable {
-				t.Errorf("%s(%s, %s words) = false, want true: %s", call, dir, tc.words.noun, tc.why)
+			switch {
+			case tc.wantRoot && root == nil:
+				t.Errorf("%s(%s, %s words) = nil, want a root on the directory: %s",
+					call, dir, tc.words.noun, tc.why)
+			case !tc.wantRoot && root != nil:
+				t.Errorf("%s(%s, %s words) = a root, want nil: %s", call, dir, tc.words.noun, tc.why)
+			case root != nil:
+				// The root must be the directory that was checked, not merely some
+				// open directory: every later stat and write resolves under it.
+				inRoot, err := root.Stat(".")
+				if err != nil {
+					t.Fatalf("stat of the root's own directory: %v", err)
+				}
+				atPath, err := os.Stat(dir)
+				if err != nil {
+					t.Fatalf("stat of the cache directory by path: %v", err)
+				}
+				if !os.SameFile(inRoot, atPath) {
+					t.Errorf("%s(%s) returned a root on some other directory, want the cache "+
+						"directory itself: %s", call, dir, tc.why)
+				}
 			}
 			if tc.perm == 0 {
 				return

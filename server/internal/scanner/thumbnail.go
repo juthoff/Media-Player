@@ -8,9 +8,10 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"math/rand/v2"
 	"os"
-	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -36,7 +37,7 @@ const defaultThumbnailConcurrency = 1
 
 // thumbnailExtension is what a cached frame's name ends in.
 //
-// A constant because two passes take it apart from opposite ends: thumbnailPath
+// A constant because two passes take it apart from opposite ends: thumbnailName
 // builds a name out of an identifier and this, and the sweep recognises one by
 // stripping it off again.
 const thumbnailExtension = ".jpg"
@@ -180,10 +181,14 @@ func (s *Scanner) thumbnailAll(
 	// from a snapshot, or created by an earlier build under a looser umask, keeps
 	// whatever mode it carries — tightenThumbnailDir is what checks for that
 	// rather than trusting the mode just asked for.
-	if !tightenThumbnailDir(ctx, s.logger, s.thumbnailDir) {
+	cache := tightenThumbnailDir(ctx, s.logger, s.thumbnailDir)
+	if cache == nil {
 		// Warned about inside; one line for the whole root, as above.
 		return images, nil
 	}
+	// Closed after wg.Wait below has returned: deferred calls run after the
+	// function body, and every worker writing through cache is waited on there.
+	defer cache.Close()
 
 	var (
 		mu    sync.Mutex
@@ -286,7 +291,7 @@ func (s *Scanner) thumbnailAll(
 			keyErr = err
 			break
 		}
-		path := s.thumbnailPath(id)
+		name := thumbnailName(id)
 
 		// The cache hit, and the reason a rescan is nearly free. Checked before
 		// a slot is taken, so a library that is entirely cached never blocks on
@@ -296,7 +301,10 @@ func (s *Scanner) thumbnailAll(
 		// worker started for an earlier file may still be recording its result,
 		// and two goroutines writing one map is a fatal error rather than a
 		// stale read.
-		if _, err := os.Stat(path); err == nil {
+		//
+		// Through cache, the directory tightenThumbnailDir checked, never by
+		// path: a frame planted in whatever now sits at the path is no hit (#709).
+		if _, err := cache.Stat(name); err == nil {
 			mu.Lock()
 			images[file.ID] = id
 			mu.Unlock()
@@ -341,7 +349,7 @@ func (s *Scanner) thumbnailAll(
 				}
 				return
 			}
-			if err := writeAtomically(path, image); err != nil {
+			if err := writeAtomically(cache, name, image); err != nil {
 				// withoutPath, not the raw error: writeAtomically's failures are
 				// os.PathError-shaped and render the temp file's name, which
 				// is id-derived — since ADR 0010 the id is getImage's whole
@@ -420,21 +428,22 @@ const thumbnailDirTightenMask fs.FileMode = 0o027
 // the same reason tightenDataDir clears rather than forces: a directory an
 // operator deliberately left narrower than 0750 is not a finding.
 //
-// It reports whether the cache may be written to, and the answer is false for
-// one reason only: a directory owned by neither this process nor root (#705),
-// whose owner keeps write through any chmod. thumbnailAll answers that the way
-// it answers a cache it could not create — a scan that produces no images
-// rather than one that fails outright. A directory this process cannot open or
-// cannot chmod is logged, left as it is and still reported usable, as it was
-// before the owner check: what stops a write there is the write itself. An
-// open that fails still has the owner asked by path, since a foreign owner can
-// withhold read on the directory and keep it writable.
+// It hands back the directory as an *os.Root to write through, or nil when the
+// cache must not be written to: a directory owned by neither this process nor
+// root (#705), whose owner keeps write through any chmod, or one that cannot
+// be opened at all, which leaves no descriptor to write through (#709).
+// thumbnailAll answers nil the way it answers a cache it could not create — a
+// scan that produces no images rather than one that fails outright. A
+// directory this process cannot chmod is logged, left as it is and still
+// handed back: what stops a write there is the write itself. An open that
+// fails still has the owner asked by path, since a foreign owner can withhold
+// read on the directory, and that refusal is the line logged.
 //
 // Refusing to write is only a third of the answer to a foreign owner (#708):
 // sweepCache will not list or unlink in such a directory either, and
 // internal/api's openCachedFile will not serve from it, each asking its own
 // copy of foreignCacheDirOwner.
-func tightenThumbnailDir(ctx context.Context, logger *slog.Logger, dir string) bool {
+func tightenThumbnailDir(ctx context.Context, logger *slog.Logger, dir string) *os.Root {
 	return tightenCacheDir(ctx, logger, dir, thumbnailWords)
 }
 
@@ -465,36 +474,70 @@ var (
 // exactly that reason), and a writer could replace a cached file under its
 // name — so the two are held to the one floor and the one response.
 //
-// It returns false when the directory's owner is foreign (see
-// foreignCacheDirOwner), and true on every other path; tightenThumbnailDir
-// says why the open and chmod failures stay on the true side.
-func tightenCacheDir(ctx context.Context, logger *slog.Logger, dir string, words cacheWords) bool {
-	noun := words.noun
-	// O_DIRECTORY and not O_NOFOLLOW, matching tightenDataDir: a cache
-	// directory that is itself a symlink to another volume is an ordinary
-	// deployment and the MkdirAll above has already followed it, so refusing
-	// the link here would leave the real directory loose forever to defend a
-	// path this process trusts anyway.
-	file, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY, 0)
+// It returns the directory as an *os.Root, opened once and checked through that
+// same descriptor, and every cache-hit stat and write of the pass goes through
+// it (#709). A path re-resolved per write would follow whatever is renamed
+// into place at dir after the check — a cache path that is a symlink into a
+// parent another user can write is enough to swap the checked directory for
+// theirs — where a descriptor stays on the directory that was checked. The
+// sweep's readOwnedCacheDir and internal/api's openCachedFile hold the same
+// line for listing, unlinking and serving.
+//
+// It returns nil, and the pass caches nothing, when the directory's owner is
+// foreign (see foreignCacheDirOwner) or when it cannot be opened at all. The
+// latter used to be reported usable, but there is no descriptor to write
+// through, and a directory os.OpenRoot cannot open is one the sweep cannot
+// list and getImage cannot serve from either. A failed chmod stays on the
+// usable side; tightenThumbnailDir says why. The caller closes the root.
+func tightenCacheDir(ctx context.Context, logger *slog.Logger, dir string, words cacheWords) *os.Root {
+	// os.OpenRoot follows a dir that is itself a symlink, matching
+	// tightenDataDir: a cache directory linked to another volume is an
+	// ordinary deployment and the MkdirAll above has already followed it, so
+	// refusing the link here would leave the real directory unusable to defend
+	// a path this process trusts anyway. What the link resolves to is fixed
+	// from here on — that is the point of holding the descriptor.
+	root, err := os.OpenRoot(dir)
 	if err != nil {
-		logger.WarnContext(ctx, "the "+noun+" cache directory could not be opened to check its "+
-			"permissions; its mode has been left as it is", "path", dir, "error", err)
-		// A foreign owner can withhold read (0333) so the open fails while
-		// create-and-rename still succeeds; stat needs no read bit on dir itself.
+		// A foreign owner can withhold read (0333) so the open fails; stat
+		// needs no read bit on dir itself, and the foreign warning is the more
+		// useful of the two lines.
 		if info, statErr := os.Stat(dir); statErr == nil {
 			if uid, foreign := foreignCacheDirOwner(info.Sys()); foreign {
 				warnForeignCacheDir(ctx, logger, dir, words, uid)
-				return false
+				return nil
 			}
 		}
-		return true
+		logger.WarnContext(ctx, "the "+words.noun+" cache directory could not be opened; nothing is "+
+			"cached there this scan", "path", dir, "error", err)
+		return nil
+	}
+	if !tightenCacheRoot(ctx, logger, root, dir, words) {
+		root.Close()
+		return nil
+	}
+	return root
+}
+
+// tightenCacheRoot is tightenCacheDir's owner check and warn-then-chmod over a
+// root already open, so that function has one place to close it on refusal.
+// It reports whether the root may be written through.
+func tightenCacheRoot(ctx context.Context, logger *slog.Logger, root *os.Root, dir string, words cacheWords) bool {
+	noun := words.noun
+	file, err := root.Open(".")
+	if err != nil {
+		// Unreachable short of a descriptor limit: OpenRoot has just opened the
+		// same directory. Nothing was checked, so nothing is written.
+		logger.WarnContext(ctx, "the "+noun+" cache directory could not be opened; nothing is "+
+			"cached there this scan", "path", dir, "error", err)
+		return false
 	}
 	defer file.Close()
 
 	found, err := file.Stat()
 	if err != nil {
 		// Silent, as tightenDataDir is on the same branch: a stat that fails on a
-		// descriptor already opened says nothing actionable.
+		// descriptor already opened says nothing actionable. Not a refusal,
+		// on the reasoning that kept this branch usable before #709.
 		return true
 	}
 	// Ahead of the clean-mode return and the chmod, as in tightenDataDir: a
@@ -652,7 +695,8 @@ func thumbnailID(key []byte, file library.MediaFile) (string, error) {
 		file.SizeBytes, file.ModTime.UnixNano())
 }
 
-// thumbnailPath returns where the image with this identifier is cached.
+// thumbnailName returns the name, within the thumbnail cache, the image with
+// this identifier is cached under.
 //
 // A flat directory rather than a sharded one. The identifier is the whole
 // filename, so a household's few thousand titles are a few thousand entries —
@@ -669,16 +713,19 @@ func thumbnailID(key []byte, file library.MediaFile) (string, error) {
 // coupling runs — or holds the key that mints the ids. That record also names
 // the second derived name as the change to make if the coupling ever breaks.
 //
-// The join is safe by construction rather than by checking, but only for this
-// caller: every id reaching this function was minted by thumbnailID, so it is
-// already a prefix, an underscore and base32, and can contain neither a
-// separator nor a traversal segment. api.imageIDPattern enforces exactly the
-// shape thumbnailID mints on the serving side of getImage, against an id that
-// arrives from a URL rather than from thumbnailID — a caller there must not
-// read this comment as license to join an externally-supplied id the way this
-// function joins one it minted itself.
-func (s *Scanner) thumbnailPath(id string) string {
-	return filepath.Join(s.thumbnailDir, id+thumbnailExtension)
+// A name rather than a joined path: the cache is reached through the *os.Root
+// tightenThumbnailDir hands back, never by path (#709). The name is safe by
+// construction rather than by checking, but only for this caller: every id
+// reaching this function was minted by thumbnailID, so it is already a prefix,
+// an underscore and base32, and can contain neither a separator nor a
+// traversal segment — and os.Root would refuse an escape anyway.
+// api.imageIDPattern enforces exactly the shape thumbnailID mints on the
+// serving side of getImage, against an id that arrives from a URL rather than
+// from thumbnailID — a caller there must not read this comment as license to
+// use an externally-supplied id the way this function uses one it minted
+// itself.
+func thumbnailName(id string) string {
+	return id + thumbnailExtension
 }
 
 // withoutPath returns a filesystem error without the path or paths it
@@ -694,9 +741,9 @@ func (s *Scanner) thumbnailPath(id string) string {
 // is already bare.
 //
 // Both shapes writeAtomically can produce are handled: *fs.PathError, which
-// os.CreateTemp, Write, Chmod, Sync and Close all return and which renders one
-// path, and *os.LinkError, which os.Rename returns and which renders two —
-// the temporary name and path itself, both id-derived. Missing the second
+// createTemp, Write, Chmod, Sync and Close all return and which renders one
+// path, and *os.LinkError, which os.Root's Rename returns and which renders two
+// — the temporary name and the entry's own name, both id-derived. Missing the second
 // would leave this function's whole reason for existing half done.
 func withoutPath(err error) error {
 	if pathErr, ok := err.(*fs.PathError); ok {
@@ -709,7 +756,11 @@ func withoutPath(err error) error {
 }
 
 // writeAtomically puts a cache entry — a frame, or a converted subtitle — at
-// path, atomically.
+// name within root, atomically.
+//
+// Every step goes through root, the directory tightenCacheDir checked, so the
+// entry lands there whatever has been renamed into place at the cache's path
+// since (#709).
 //
 // Written to a temporary name in the same directory, flushed, and renamed into
 // place, so that a crash or a full disk leaves either no file or a complete one.
@@ -725,26 +776,22 @@ func withoutPath(err error) error {
 // Same directory rather than the system temporary one, because a rename is only
 // atomic within a filesystem and the data directory is routinely a mount of its
 // own.
-func writeAtomically(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	// The name this produces is the other half of thumbnailTempGlob and
-	// subtitleTempGlob, which is what collects it when a process dies before
-	// the rename below. Changing the pattern here without changing those
-	// strands litter nothing sweeps.
-	temp, err := os.CreateTemp(dir, filepath.Base(path)+".*")
+func writeAtomically(root *os.Root, name string, data []byte) error {
+	temp, tempName, err := createTemp(root, name)
 	if err != nil {
 		return err
 	}
 	// Removed on every path that does not reach the rename, so a failure leaves
 	// no litter behind for a later scan to find. Harmless once the rename has
-	// succeeded: the name no longer exists.
-	defer os.Remove(temp.Name())
+	// succeeded: the name no longer exists, and the error that reports so is
+	// the one discarded here.
+	defer func() { _ = root.Remove(tempName) }()
 
 	if _, err := temp.Write(data); err != nil {
 		temp.Close()
 		return err
 	}
-	// CreateTemp makes the file 0600, which is narrower than this cache is meant
+	// createTemp makes the file 0600, which is narrower than this cache is meant
 	// to be; the mode is set explicitly rather than left to the umask, which
 	// would only ever remove bits.
 	if err := temp.Chmod(thumbnailFileMode); err != nil {
@@ -776,7 +823,39 @@ func writeAtomically(path string, data []byte) error {
 	// the rename to a power cut costs a cache entry, and a missing cache entry
 	// is exactly the case the stat in thumbnailAll regenerates — where a
 	// half-written file at the final name is the case it cannot.
-	return os.Rename(temp.Name(), path)
+	return root.Rename(tempName, name)
+}
+
+// createTempAttempts bounds createTemp's retries on a name already taken,
+// matching the bound os.CreateTemp uses for the same loop.
+const createTempAttempts = 10000
+
+// createTemp is os.CreateTemp(dir, name+".*") over a root: a new file, opened
+// for writing at 0600, under name, a dot and random digits, created with
+// O_EXCL so a name already there is retried rather than reused. It returns the
+// file and the name it has in root.
+//
+// The shape is os.CreateTemp's on purpose. It is the other half of
+// thumbnailTempGlob and subtitleTempGlob, which is what collects the file when
+// a process dies before writeAtomically's rename; changing it here without
+// changing those strands litter nothing sweeps. os.Root has no CreateTemp of
+// its own, which is the only reason this exists.
+//
+// Every error is an *fs.PathError, as os.CreateTemp's are, so withoutPath
+// still strips the id-derived name.
+func createTemp(root *os.Root, name string) (*os.File, string, error) {
+	for range createTempAttempts {
+		candidate := name + "." + strconv.FormatUint(uint64(rand.Uint32()), 10)
+		file, err := root.OpenFile(candidate, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		return file, candidate, nil
+	}
+	return nil, "", &fs.PathError{Op: "createtemp", Path: name + ".*", Err: fs.ErrExist}
 }
 
 // carryImage decides what image identifier a title row should hold.

@@ -252,7 +252,7 @@
 //     sweepable's own table covers the rule it is judged by.
 //   - A thumbnail served over HTTP. getImage reads these files back off disk
 //     (#196), but what it needs from this package is only the name a frame was
-//     written under, which thumbnailPath fixes and internal/api restates; the
+//     written under, which thumbnailName fixes and internal/api restates; the
 //     serving half is internal/api's subject.
 //   - Whether a file resurrected through walkResult.retained (#98's
 //     retained/present asymmetry, see reconcile.go's toResurrect pass and
@@ -2111,7 +2111,7 @@ func TestThumbnails(t *testing.T) {
 			t.Fatalf("stat on the cached frame: %v", err)
 		}
 		if got := info.Mode().Perm(); got != 0o640 {
-			t.Errorf("the cached frame is mode %o, want 640 — os.CreateTemp makes it 600, which "+
+			t.Errorf("the cached frame is mode %o, want 640 — createTemp makes it 600, which "+
 				"is narrower than the group internal/storage deliberately admits to the data "+
 				"directory, and ADR 0012 accepts the frame's name being a listable image id only "+
 				"because that group can read the frame as well", got)

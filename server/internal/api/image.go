@@ -18,7 +18,7 @@ import (
 )
 
 // thumbnailExtension is the suffix the scanner's own cache writes every
-// thumbnail under — see scanner.thumbnailPath, which this package
+// thumbnail under — see scanner.thumbnailName, which this package
 // deliberately does not import for the reason imageIDPattern's comment
 // gives: that function's path-safety argument holds only for an id the
 // scanner minted itself, not for one arriving from a URL.
@@ -480,8 +480,8 @@ func (s *Server) serveCachedFile(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 
-	// Restates the scanner's layout (scanner.thumbnailPath,
-	// scanner.subtitlePath): a flat directory, the id as the whole basename
+	// Restates the scanner's layout (scanner.thumbnailName,
+	// scanner.subtitleName): a flat directory, the id as the whole basename
 	// plus the extension. Re-laying either cache out is half a change without
 	// this line — and that layout is a recorded decision rather than a
 	// convention, since for thumbnails the basename is the capability itself:

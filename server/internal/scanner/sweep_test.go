@@ -33,7 +33,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 )
 
-// litterName is a temporary of the shape writeAtomically's os.CreateTemp leaves:
+// litterName is a temporary of the shape writeAtomically's createTemp leaves:
 // a finished frame's name with a dot and a run of digits after it.
 const litterName = "im_aaaaaaaaaaaaaaaaaaaaaaaaaa.jpg.123456789"
 

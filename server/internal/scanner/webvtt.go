@@ -5,7 +5,6 @@ import (
 	"errors"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -16,12 +15,12 @@ import (
 )
 
 // subtitleExtension is what a cached WebVTT file's name ends in, on
-// thumbnailExtension's terms: subtitlePath builds a name out of an identifier
+// thumbnailExtension's terms: subtitleName builds a name out of an identifier
 // and this, and the sweep recognises one by stripping it off again.
 const subtitleExtension = ".vtt"
 
 // subtitleTempGlob matches the half-written subtitles writeAtomically leaves
-// behind when a process dies between its os.CreateTemp and its rename —
+// behind when a process dies between its createTemp and its rename —
 // thumbnailTempGlob for the subtitle cache, composed the same way and for the
 // same reason.
 const subtitleTempGlob = library.PrefixSubtitle + "_*" + subtitleExtension + ".*"
@@ -209,10 +208,15 @@ func (s *Scanner) convertSubtitles(
 		s.logger.WarnContext(ctx, "could not create the subtitle cache directory", "error", err)
 		return nil
 	}
-	if !tightenCacheDir(ctx, s.logger, s.subtitleDir, subtitleWords) {
-		// A foreign owner, warned about inside; nothing is converted into it.
+	cache := tightenCacheDir(ctx, s.logger, s.subtitleDir, subtitleWords)
+	if cache == nil {
+		// A foreign owner or a directory that would not open, warned about
+		// inside; nothing is converted into it.
 		return nil
 	}
+	// Closed after wg.Wait below, on thumbnailAll's reasoning: every worker
+	// writing through cache is waited on before the function returns.
+	defer cache.Close()
 
 	var (
 		mu    sync.Mutex
@@ -244,7 +248,8 @@ func (s *Scanner) convertSubtitles(
 		// a file and the file is there. Under the mutex for thumbnailAll's
 		// reason — a worker may be recording its result.
 		if job.name != nil {
-			if _, err := os.Stat(s.subtitlePath(*job.name)); err == nil {
+			// Through cache, never by path, for thumbnailAll's reason (#709).
+			if _, err := cache.Stat(subtitleName(*job.name)); err == nil {
 				mu.Lock()
 				produced[*job.name] = struct{}{}
 				mu.Unlock()
@@ -297,7 +302,7 @@ func (s *Scanner) convertSubtitles(
 			// Two workers minting one name — two identical sidecars — race
 			// harmlessly here: each writes a temporary file and renames it over
 			// the other's, and the bytes are the same bytes.
-			if err := writeAtomically(s.subtitlePath(name), out); err != nil {
+			if err := writeAtomically(cache, subtitleName(name), out); err != nil {
 				s.logger.WarnContext(ctx, "could not write a subtitle to the cache",
 					append(job.attrs(lib), "error", withoutPath(err))...)
 				return
@@ -329,11 +334,13 @@ func (s *Scanner) convertSubtitles(
 	return s.db.SidecarSubtitles().RecordConversions(writeCtx, sidecarResults)
 }
 
-// subtitlePath returns where the WebVTT file with this name is cached, on
-// thumbnailPath's terms: a flat directory, and a join that is safe only
-// because every name reaching it was minted by library.SubtitleID.
-func (s *Scanner) subtitlePath(name string) string {
-	return filepath.Join(s.subtitleDir, name+subtitleExtension)
+// subtitleName returns the name, within the subtitle cache, the WebVTT file
+// with this identifier is cached under, on thumbnailName's terms: a flat
+// directory reached through the root tightenCacheDir hands back, and a name
+// that is safe only because every identifier reaching it was minted by
+// library.SubtitleID.
+func subtitleName(id string) string {
+	return id + subtitleExtension
 }
 
 // sweepSubtitles deletes every cached subtitle no row names any more, and

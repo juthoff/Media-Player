@@ -14,7 +14,7 @@ import (
 )
 
 // thumbnailTempGlob matches the half-written frames writeAtomically leaves behind
-// when a process dies between its os.CreateTemp and its rename.
+// when a process dies between its createTemp and its rename.
 //
 // That call asks for the finished name plus ".*", so the residue is a complete
 // frame name with a dot and a random run of digits after it — and the trailing
@@ -23,8 +23,8 @@ import (
 //
 // Composed from the two pieces it is made of rather than written out, so that a
 // change to the prefix or to the extension carries the sweep with it. What it
-// cannot follow on its own is a change to the "*" in writeAtomically; that call
-// site carries a note pointing back here.
+// cannot follow on its own is a change to the "." and random digits in
+// createTemp; that function carries a note pointing back here.
 const thumbnailTempGlob = library.PrefixImage + "_*" + thumbnailExtension + ".*"
 
 // sweepable reports whether a finished run may sweep the thumbnail and
