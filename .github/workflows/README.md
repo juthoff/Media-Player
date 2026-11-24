@@ -34,7 +34,11 @@ the Home Assistant add-on image the way a developer does locally: the arm64 cros
 bundle it embeds, then `docker build` of the flat add-on folder. The Dockerfile's own `RUN` steps
 include the check that refuses an `ffmpeg` without `cc_dec` or `lavfi`, so that gate runs on every
 push too ([#715](https://github.com/juthoff/Media-Player/issues/715),
-[`deploy/addon/README.md`](../../deploy/addon/README.md)).
+[`deploy/addon/README.md`](../../deploy/addon/README.md)). Because `make addon-image` reaches
+`build-linux-arm64` through `addon-context`, this job is also CI's proof that the static, cgo-free
+arm64 cross-build still works, and no separate step runs that target
+([#700](https://github.com/juthoff/Media-Player/issues/700)). `server/ci_workflow_test.go` pins
+that chain, so dropping the prerequisite fails `make test` rather than silently ending the proof.
 
 Every step before `make test` exists to make the gate actually run each part on this machine,
 rather than reach a skip. `make test` decides what passes; each step that comes before it closes a

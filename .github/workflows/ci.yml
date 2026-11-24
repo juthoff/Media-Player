@@ -110,6 +110,9 @@ jobs:
   # Builds the Home Assistant add-on image exactly as `make addon-image` does
   # locally, so the Dockerfile's cc_dec/lavfi gate, the digest-pinned base and
   # COPY --chmod are checked on every push (#715). Nothing is pushed anywhere.
+  # `make addon-image` reaches build-linux-arm64 through addon-context, so this
+  # job is also the proof that the static, cgo-free arm64 cross-build still
+  # works (#700); no separate step runs that target.
   addon-image:
     runs-on: ubuntu-24.04
     timeout-minutes: 45

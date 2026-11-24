@@ -106,6 +106,15 @@
 //     14d. Separation — checks: the job that runs `make test-race` is not the
 //     job that runs `make test`, so the race run sits in a parallel job and
 //     leaves the gate's wall-clock time unchanged
+//  15. The static arm64 cross-build (issue #700), in two parts:
+//     15a. Job — checks: some job has a step whose trimmed `run` is exactly
+//     `make addon-image`, which builds the add-on from the linux/arm64
+//     cross-build (the `image` job reaches it too, through image-context)
+//     15b. Chain — checks: `make -n DOCKER=docker addon-image` prints a line
+//     whose fields contain `build`, `GOOS=linux` and `GOARCH=arm64` and whose
+//     `-o` operand ends in `/mediaserver-linux-arm64`, so addon-image still
+//     reaches build-linux-arm64 through addon-context and the CI job keeps
+//     proving the static arm64 cross-build the add-on ships
 package server_test
 
 import (
@@ -795,6 +804,26 @@ func TestCIWorkflowRunsTheRaceSuiteBesideTheGate(t *testing.T) {
 	if raceJob == testJob {
 		t.Errorf("job %s runs both `make test` and `make test-race`; the race run belongs in a "+
 			"separate job so the gate's wall-clock time is unchanged", raceJob)
+	}
+}
+
+// TestCIWorkflowCrossBuildsLinuxArm64 pins scenario 15: CI runs `make
+// addon-image`, and that target still cross-compiles the static linux/arm64
+// binary on its way to the image, so dropping a link of the
+// addon-image → addon-context → build-linux-arm64 chain fails here.
+func TestCIWorkflowCrossBuildsLinuxArm64(t *testing.T) {
+	t.Parallel()
+
+	// Attributes checked: some step's trimmed Run equals `make addon-image`
+	ciRunStep(t, loadCIWorkflow(t), ciWorkflowPath, "make addon-image")
+
+	// Attributes checked: a line of the dry run's output is a go build with
+	// GOOS=linux GOARCH=arm64 -o …/mediaserver-linux-arm64
+	out := makeDryRun(t, "DOCKER=docker", "addon-image")
+	if !printsLinuxCrossBuild(out, "arm64") {
+		t.Errorf("make -n addon-image printed no go build with GOOS=linux GOARCH=arm64 "+
+			"-o …/mediaserver-linux-arm64; CI's addon-image job proves the static arm64 cross-build "+
+			"the add-on ships (#700), so addon-image must reach build-linux-arm64:\n%s", out)
 	}
 }
 

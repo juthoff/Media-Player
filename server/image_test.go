@@ -391,22 +391,33 @@ func TestImageContextCopiesEveryCopySource(t *testing.T) {
 	}
 }
 
+// printsLinuxCrossBuild reports whether out, the output of a `make -n`, has a
+// line whose fields contain `build`, `GOOS=linux` and `GOARCH=` plus arch, and
+// whose `-o` operand ends in `/mediaserver-linux-` plus arch: the Makefile's
+// static cross-compile of the server for that architecture.
+func printsLinuxCrossBuild(out, arch string) bool {
+	for line := range strings.Lines(out) {
+		fields := strings.Fields(line)
+		if !slices.Contains(fields, "build") || !slices.Contains(fields, "GOOS=linux") ||
+			!slices.Contains(fields, "GOARCH="+arch) {
+			continue
+		}
+		if i := slices.Index(fields, "-o"); i >= 0 && i+1 < len(fields) &&
+			strings.HasSuffix(fields[i+1], "/mediaserver-linux-"+arch) {
+			return true
+		}
+	}
+	return false
+}
+
 // TestImageBuildLinuxAmd64CrossCompiles pins scenario 3: the amd64 binary the
 // image context needs is cross-compiled the way the arm64 one is.
 func TestImageBuildLinuxAmd64CrossCompiles(t *testing.T) {
 	t.Parallel()
 
 	out := makeDryRun(t, "build-linux-amd64")
-	for line := range strings.Lines(out) {
-		fields := strings.Fields(line)
-		if !slices.Contains(fields, "build") || !slices.Contains(fields, "GOOS=linux") ||
-			!slices.Contains(fields, "GOARCH=amd64") {
-			continue
-		}
-		if i := slices.Index(fields, "-o"); i >= 0 && i+1 < len(fields) &&
-			strings.HasSuffix(fields[i+1], "/mediaserver-linux-amd64") {
-			return
-		}
+	if printsLinuxCrossBuild(out, "amd64") {
+		return
 	}
 	t.Errorf("make -n build-linux-amd64 printed no go build with GOOS=linux GOARCH=amd64 "+
 		"-o …/mediaserver-linux-amd64:\n%s", out)
