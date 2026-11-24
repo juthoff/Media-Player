@@ -144,8 +144,8 @@ reviewers race a skill's agent sequence. The whole configuration is described in
 ## Status
 
 The library is indexed, served, playable and behind a credential, and CI
-(`.github/workflows/ci.yml`) runs `make test` on every push and pull request. On top of the build tooling, the
-contract, the two generated trees and the docs, `server/` reads its configuration, migrates a
+(`.github/workflows/ci.yml`) runs `make test` and, in a job beside it, `make test-race` on every
+push and pull request. On top of the build tooling, the contract, the two generated trees and the docs, `server/` reads its configuration, migrates a
 SQLite index and answers the contract's metadata operations; `config/`, `library/`, `storage/`,
 `api/`, `scanner/`, `streaming/` and `auth/` are real, `media/` probes a file with `ffprobe` and
 rules on whether it can be direct-played and grabs the frame a scan caches as that title's

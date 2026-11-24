@@ -1,6 +1,7 @@
 # Runs the commit gate, `make test`, on every push and every pull request,
 # followed by `make check-generated` (the generated trees match the contract),
-# and beside it builds the add-on image with `make addon-image` and the multi-arch
+# and beside it runs `make test-race` (the Go suite under the race detector),
+# builds the add-on image with `make addon-image` and the multi-arch
 # development image with `make image`.
 #
 # The workflow only prepares a runner on which every part of the gate actually
@@ -67,6 +68,44 @@ jobs:
       # toolchain `go tool` builds the pinned oapi-codegen with.
       - name: make check-generated
         run: make check-generated
+
+  # Runs the Go suite under the race detector (#699). `make test` forces
+  # CGO_ENABLED=0, so -race can never run there; `make test-race` opts cgo back
+  # in on its own recipe line, which is why nothing here sets CGO_ENABLED. The
+  # runner image ships gcc, the C toolchain cgo needs. A job of its own, beside
+  # the gate, because the race run takes several times longer than `make test`.
+  race:
+    runs-on: ubuntu-24.04
+    # The target's `go test -timeout 30m` plus room for the setup and the race
+    # compile that timeout does not count, so a hung test ends in go test's own
+    # panic and goroutine dump rather than a silent job kill.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      # The same preparation as the test job, so the race run executes the
+      # same suite instead of skipping the media and node_modules-dependent
+      # tests.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Install npm workspaces
+        run: npm ci
+
+      - name: make test-race
+        run: make test-race
 
   # Builds the Home Assistant add-on image exactly as `make addon-image` does
   # locally, so the Dockerfile's cc_dec/lavfi gate, the digest-pinned base and

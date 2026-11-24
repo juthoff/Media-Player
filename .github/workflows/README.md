@@ -13,21 +13,22 @@ GitHub renders a README in `.github/` on the repository's front page instead of 
 
 | Path | |
 |---|---|
-| [`ci.yml`](ci.yml) | The `CI` workflow: a `test` job that prepares a runner and runs `make test` and then `make check-generated`, and beside it an `addon-image` job that runs `make addon-image` and an `image` job that runs `make image`. |
+| [`ci.yml`](ci.yml) | The `CI` workflow: a `test` job that prepares a runner and runs `make test` and then `make check-generated`, and beside it a `race` job that runs `make test-race`, an `addon-image` job that runs `make addon-image` and an `image` job that runs `make image`. |
 | [`audit.yml`](audit.yml) | The `Audit` workflow: one `audit` job that runs `make audit` (npm audit and the pinned govulncheck) every Monday and on manual dispatch. |
 
 ## How it works
 
 ```
 push / pull_request ─┬─► test:        checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► apt ffmpeg ─► npm ci ─► make test ─► make check-generated
+                     ├─► race:        checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► apt ffmpeg ─► npm ci ─► make test-race
                      ├─► addon-image: checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► make addon-image
                      └─► image:       checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► buildx ─► make image
 
 schedule (Mon) / workflow_dispatch ─► audit: checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► make audit
 ```
 
-The three jobs run in parallel, so the image builds do not slow the gate down. `image` builds the
-development image ([`deploy/image/README.md`](../../deploy/image/README.md)) for `linux/arm64` and
+The four jobs run in parallel, so neither the race run nor the image builds slow the gate down.
+`image` builds the development image ([`deploy/image/README.md`](../../deploy/image/README.md)) for `linux/arm64` and
 `linux/amd64` in one buildx invocation; its Dockerfile carries the same `ffmpeg` check. `addon-image` builds
 the Home Assistant add-on image the way a developer does locally: the arm64 cross-build, the web
 bundle it embeds, then `docker build` of the flat add-on folder. The Dockerfile's own `RUN` steps
@@ -62,6 +63,14 @@ and nothing in the workflow sets `continue-on-error`.
   output, or a hand edit to a generated file, turns the run red (#36). It is a separate step after
   `make test`, not part of the gate: it rewrites the trees in place, and every gate target only
   reads. It runs in the `test` job because that job already has Go and `node_modules`.
+- **The race detector runs in a job of its own.** `make test` forces `CGO_ENABLED=0`, and `-race`
+  needs cgo, so the detector can never run inside the gate. The `race` job runs `make test-race`,
+  which opts cgo back in on its own recipe line; the workflow still sets no `CGO_ENABLED`, and the
+  runner image already ships the `gcc` cgo needs (#699). It prepares the runner exactly as `test`
+  does, so the race run covers the same suite instead of skipping the media and `node_modules`
+  tests. It sits beside the gate rather than after it because it takes several times longer. Its
+  `timeout-minutes: 45` stays above the target's `go test -timeout 30m`, so a hung test ends in
+  go test's own panic and goroutine dump instead of a bare job cancellation.
 - **A GitHub-hosted runner, never a container.** Hosted runners run as the non-root `runner`
   user. Several media and scanner tests skip under `os.Geteuid() == 0`, because root can read a
   file whose permission bits forbid it. A container job running as root would report green with
@@ -102,5 +111,5 @@ for `audit.yml`.
 ## Not covered here
 
 What the gate checks, and why each check is in it, is the [`Makefile`](../../Makefile)'s job.
-`make test-race` and `make test-hooks` are not run in CI yet. What goes into the add-on image, and
+`make test-hooks` is not run in CI yet. What goes into the add-on image, and
 why, is in [`deploy/addon/README.md`](../../deploy/addon/README.md).

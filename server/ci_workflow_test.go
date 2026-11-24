@@ -90,6 +90,22 @@
 //     regeneration needs both toolchains and the workspace's
 //     openapi-typescript), so a contract change committed without its
 //     regenerated trees fails the run
+//  14. The race detector on Linux (issue #699), in four parts:
+//     14a. Run — checks: some job has a step whose trimmed `run` is exactly
+//     `make test-race` (so `make test` does not count)
+//     14b. Prerequisites — checks: in the job that runs `make test-race`, at a
+//     lower step index: steps whose `uses` start with `actions/setup-go@` and
+//     `actions/setup-node@`, a step whose trimmed `run` contains both
+//     `apt-get install` and `ffmpeg`, and a step whose trimmed `run` is
+//     `npm ci`, so the race run executes the same Go suite as `make test`
+//     instead of skipping the media and node_modules-dependent tests
+//     14c. Timeout — checks: that job's `timeout-minutes` decodes as an integer
+//     of at least 40: the Makefile's `go test -timeout 30m` plus 10 minutes for
+//     the setup and compile that timeout does not count, so go test's own
+//     timeout panic and its goroutine dump fire before GitHub kills the job
+//     14d. Separation — checks: the job that runs `make test-race` is not the
+//     job that runs `make test`, so the race run sits in a parallel job and
+//     leaves the gate's wall-clock time unchanged
 package server_test
 
 import (
@@ -148,6 +164,10 @@ type ciJob struct {
 	// Permissions is the job's `permissions` block, untyped for the same
 	// reason as ciWorkflow.Permissions; nil when the key is absent.
 	Permissions any `yaml:"permissions"`
+	// TimeoutMinutes is the job's `timeout-minutes`, untyped because GitHub
+	// also accepts an expression string; nil when the key is absent, an int
+	// when it is a plain integer.
+	TimeoutMinutes any `yaml:"timeout-minutes"`
 	// Container is the job's `container` key as a raw node; a non-zero Kind
 	// means the key is present, even with a null value.
 	Container yaml.Node `yaml:"container"`
@@ -656,6 +676,125 @@ func TestCIWorkflowChecksGeneratedTrees(t *testing.T) {
 				t.Errorf("job %s has no such step before `make check-generated` at step %d", jobID, check)
 			}
 		})
+	}
+}
+
+// ciMakeTestRaceStep finds the step of the CI workflow whose trimmed `run` is
+// exactly `make test-race`, failing the test if no job has one, and returns its
+// job id and step index.
+func ciMakeTestRaceStep(t *testing.T, wf ciWorkflow) (string, int) {
+	t.Helper()
+
+	return ciRunStep(t, wf, ciWorkflowPath, "make test-race")
+}
+
+// ciRaceGoTestTimeoutMinutes is the `go test -timeout 30m` of the Makefile's
+// test-race recipe, in minutes: the job running `make test-race` must outlast
+// it, so go test's own timeout panic, with its goroutine dump, is what ends a
+// hung run.
+const ciRaceGoTestTimeoutMinutes = 30
+
+// ciRaceSetupHeadroomMinutes is the time the race job needs on top of
+// ciRaceGoTestTimeoutMinutes before any test binary starts: checkout, the two
+// toolchains, apt, npm ci and the race-instrumented compile, none of which go
+// test's timeout counts. A job limit of 31 would let GitHub cancel the job
+// before go test's panic could fire.
+const ciRaceSetupHeadroomMinutes = 10
+
+// TestCIWorkflowRunsMakeTestRace pins scenario 14a: the workflow runs the
+// Makefile's race target, the one cgo-enabled Go invocation, on Linux.
+func TestCIWorkflowRunsMakeTestRace(t *testing.T) {
+	t.Parallel()
+
+	// Attributes checked: some step's trimmed Run equals `make test-race`
+	ciMakeTestRaceStep(t, loadCIWorkflow(t))
+}
+
+// TestCIWorkflowPreparesTheRunnerBeforeMakeTestRace pins scenario 14b: each
+// prerequisite of the full Go suite sits earlier in the job that runs
+// `make test-race`.
+func TestCIWorkflowPreparesTheRunnerBeforeMakeTestRace(t *testing.T) {
+	t.Parallel()
+
+	wf := loadCIWorkflow(t)
+	jobID, race := ciMakeTestRaceStep(t, wf)
+	steps := wf.Jobs[jobID].Steps
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// matches reports whether a step is the prerequisite.
+		matches func(step ciStep) bool
+	}{
+		{
+			name:    "setup-go installs the Go toolchain",
+			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-go@") },
+		},
+		{
+			name:    "setup-node installs the Node toolchain",
+			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-node@") },
+		},
+		{
+			name: "apt-get installs ffmpeg",
+			matches: func(step ciStep) bool {
+				run := strings.TrimSpace(step.Run)
+				return strings.Contains(run, "apt-get install") && strings.Contains(run, "ffmpeg")
+			},
+		},
+		{
+			name:    "npm ci installs the workspace dependencies",
+			matches: func(step ciStep) bool { return strings.TrimSpace(step.Run) == "npm ci" },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Attributes checked: whether a step before `make test-race` in its
+			// job matches the prerequisite.
+			if !slices.ContainsFunc(steps[:race], tt.matches) {
+				t.Errorf("job %s has no such step before `make test-race` at step %d", jobID, race)
+			}
+		})
+	}
+}
+
+// TestCIWorkflowRaceJobOutlastsGoTestTimeout pins scenario 14c: the job that
+// runs `make test-race` gives go test's 30-minute timeout room to fire first,
+// after the setup and compile time that timeout does not count.
+func TestCIWorkflowRaceJobOutlastsGoTestTimeout(t *testing.T) {
+	t.Parallel()
+
+	wf := loadCIWorkflow(t)
+	jobID, _ := ciMakeTestRaceStep(t, wf)
+	raw := wf.Jobs[jobID].TimeoutMinutes
+
+	// Attributes checked: the job's TimeoutMinutes decodes as an int of at
+	// least 30 plus the setup headroom
+	want := ciRaceGoTestTimeoutMinutes + ciRaceSetupHeadroomMinutes
+	minutes, ok := raw.(int)
+	if !ok {
+		t.Fatalf("job %s timeout-minutes = %v (%T), want an integer of at least %d",
+			jobID, raw, raw, want)
+	}
+	if minutes < want {
+		t.Errorf("job %s timeout-minutes = %d, want at least %d (go test's %d plus %d of setup and "+
+			"compile) so go test's own timeout panic and goroutine dump fire before GitHub kills the job",
+			jobID, minutes, want, ciRaceGoTestTimeoutMinutes, ciRaceSetupHeadroomMinutes)
+	}
+}
+
+// TestCIWorkflowRunsTheRaceSuiteBesideTheGate pins scenario 14d: `make
+// test-race` runs in its own job, parallel to the one that runs `make test`.
+func TestCIWorkflowRunsTheRaceSuiteBesideTheGate(t *testing.T) {
+	t.Parallel()
+
+	wf := loadCIWorkflow(t)
+	raceJob, _ := ciMakeTestRaceStep(t, wf)
+	testJob, _ := ciMakeTestStep(t, wf)
+
+	// Attributes checked: the job ids of the two steps differ
+	if raceJob == testJob {
+		t.Errorf("job %s runs both `make test` and `make test-race`; the race run belongs in a "+
+			"separate job so the gate's wall-clock time is unchanged", raceJob)
 	}
 }
 
