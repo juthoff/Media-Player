@@ -1,0 +1,34 @@
+# Keeps the repository's pinned dependencies from going stale (#701).
+#
+# Every `uses:` in the workflows is pinned to a commit SHA with its release tag
+# in a `# vX.Y.Z` comment, and the add-on's base image is pinned by digest.
+# Nothing else moves those pins, so Dependabot proposes the bumps once a week.
+# The digests in workflow `with:` inputs (tonistiigi/binfmt, moby/buildkit)
+# are invisible to Dependabot and are bumped by hand; see
+# .github/workflows/README.md. server/dependabot_test.go pins this file.
+version: 2
+
+updates:
+  # Rewrites both the SHA and its version comment. Every action bump of a run
+  # is grouped into one pull request, so a week's bumps pass CI and get
+  # reviewed together instead of as one PR per action.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns:
+          - "*"
+
+  # The add-on's base image, on its own and never grouped: the memory limits in
+  # deploy/addon/README.md were measured against this exact digest, so a bump
+  # means measuring again. server/addon_test.go holds the exact FROM line, so
+  # this pull request stays red until a person updates that test after
+  # re-measuring; it can never be merged unattended.
+  - package-ecosystem: docker
+    directory: /deploy/addon
+    schedule:
+      interval: weekly
+      day: monday

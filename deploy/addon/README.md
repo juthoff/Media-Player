@@ -195,7 +195,10 @@ measured against is the image every build starts from; `server/addon_test.go` ho
 archive and drops the superseded one at each security update or point release, so an exact
 `ffmpeg=<version>` would stop the image from building until someone re-pinned it. Floating keeps the
 security fixes and stays on 5.1, the major version bookworm ships for its whole life; the build-time
-`cc_dec` and `lavfi` check below still refuses a build the server cannot use. To bump the base, run
+`cc_dec` and `lavfi` check below still refuses a build the server cannot use. Dependabot proposes a
+new digest in a pull request of its own each week a new one exists
+([`.github/dependabot.yml`](../../.github/dependabot.yml), #701); that pull request fails `make test`
+until the test below is updated, and the steps here still apply to it. To bump the base by hand, run
 `docker buildx imagetools inspect ghcr.io/home-assistant/aarch64-base-debian:bookworm` and copy the
 top-level `Digest:` (the index), not the `linux/arm64` entry under `Manifests:`. Put it in the
 `Dockerfile` and the test, and measure again.

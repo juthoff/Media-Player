@@ -5,7 +5,9 @@ request, and its result is the status check a pull request must pass before `gua
 will let it merge. `audit.yml` runs on a weekly schedule and on demand instead, so it never gates a
 merge.
 
-This README also covers its parent, `.github/`. There is deliberately no `.github/README.md`:
+This README also covers its parent, `.github/`, and the one file that lives there,
+[`dependabot.yml`](../dependabot.yml), which proposes the weekly bumps of the pinned actions and the
+add-on's base image (see "Pins are bumped by Dependabot" below). There is deliberately no `.github/README.md`:
 GitHub renders a README in `.github/` on the repository's front page instead of the root
 [`README.md`](../../README.md), so documenting the parent there would hide the project README.
 
@@ -85,6 +87,19 @@ and nothing in the workflow sets `continue-on-error`.
 - **Least privilege, pinned actions.** The token gets `contents: read` and nothing more, and
   checkout does not keep it in the clone. Every `uses:` is pinned to a full commit SHA with the
   release tag in a comment, because a tag can be moved and a SHA cannot.
+- **Pins are bumped by Dependabot, except the ones it cannot see.** A pin nothing moves goes stale
+  silently, so [`dependabot.yml`](../dependabot.yml) checks every Monday (#701). The
+  `github-actions` entry rewrites both the SHA and its `# vX.Y.Z` comment, which is why every
+  `uses:` keeps that comment; all action bumps of a run arrive grouped in one pull request. The
+  `docker` entry for `/deploy/addon` bumps the add-on's `FROM` digest in a pull request of its own,
+  never grouped: the memory limits were measured against that exact image, so the bump is
+  reviewed by hand and measured again ([`deploy/addon/README.md`](../../deploy/addon/README.md)).
+  `server/addon_test.go` holds the exact `FROM` line, so that pull request stays red until a
+  person updates the test. The config enables no auto-merge and `guard-pr-merge.sh` refuses `--auto`
+  from a Claude Code session, so every bump waits for a person to merge it. Dependabot does not
+  read action inputs, so the `tonistiigi/binfmt` digest (in both `setup-qemu-action` steps) and the
+  `moby/buildkit` digest (in `driver-opts`, with its tag comment) are bumped by hand: run `docker buildx imagetools inspect <image>:<tag>`, copy the
+  top-level `Digest:` (the index, not a per-platform manifest), and replace every occurrence.
 - **`npm ci` runs no dependency install scripts.** The step is a bare `npm ci` because the root
   `.npmrc` sets `ignore-scripts=true`, so CI installs exactly as a local checkout does. The
   reasoning, and the test that makes a new installer fail `make test`, are in
@@ -110,7 +125,8 @@ and nothing in the workflow sets `continue-on-error`.
 
 `server/ci_workflow_test.go` pins every property in this list, so a change to `ci.yml` that
 breaks one fails `make test` locally before it reaches GitHub. `server/audit_test.go` does the same
-for `audit.yml`.
+for `audit.yml`, and `server/dependabot_test.go` for `dependabot.yml` and the version comments it
+relies on.
 
 ## Not covered here
 
