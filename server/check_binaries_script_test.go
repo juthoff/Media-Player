@@ -262,11 +262,11 @@
 //     48-character mixed run (one holding an upper-case letter, a lower-case
 //     letter and a digit) followed by .txt: exit status 1, stderr names all
 //     five. No run reaches 60, so neither earlier path shape applies, but the
-//     mixed runs total 240 characters across the tracked paths, the aggregate
-//     threshold (#869).
-//  59. four such 48-character files and one named a 47-character mixed run:
-//     exit status 0, stderr names none of them. 239 characters stay under the
-//     threshold (#869).
+//     paths' alphabet characters, txt included, total 255 across the tracked
+//     paths, past the 240 aggregate threshold (#869, #880).
+//  59. four such 48-character files and one named a 32-character mixed run:
+//     exit status 0, stderr names none of them. 4×51 + 35 = 239 characters
+//     stay under the threshold (#869, #880).
 //  60. two tracked clean-bodied files, each named sixteen distinct
 //     12-character mixed runs joined by - and followed by .txt: exit status 1,
 //     stderr names both. Every run is far under 60 and each component under the
@@ -274,16 +274,16 @@
 //     payload into short pieces does not hide it (#869).
 //  61. ten tracked clean-bodied files, each named a distinct 30-character run of
 //     lower-case letters and digits only: exit status 0, stderr names none of
-//     them. 300 characters, but no run holds an upper-case letter, so none is
-//     mixed: ordinary lower-case names with numbers never count (#869).
+//     them. 300 characters, but no path holds an upper-case letter, so none
+//     counts: ordinary lower-case names with numbers never do (#869, #880).
 //  62. three tracked clean-bodied files named the first three scenario 58 runs
 //     plus .txt, each left unmerged as in scenario 54: exit status 0, stderr
-//     names none of them. Counted once each they total 144 characters; counted
-//     once per stage they would reach 432 (#869, #870).
+//     names none of them. Counted once each they total 153 characters; counted
+//     once per stage they would reach 459 (#869, #870).
 //  63. five tracked clean-bodied files at <24-character mixed run>/<24-character
-//     mixed run>.txt: exit status 1, stderr names all five. The / is in the
-//     alphabet, so each path holds one 49-character run and the five total 245;
-//     the run is measured over the whole path, not each component (#869).
+//     mixed run>.txt: exit status 1, stderr names all five. Each path holds one
+//     49-character run across the / and a txt, 52 characters, and the five
+//     total 260 (#869).
 //  64. a tracked dangling symlink with the scenario 15 link text at
 //     assets/link<TAB>name<SPACE> (a tab inside, a trailing space): exit
 //     status 1, and one line of stderr is exactly that path, tab and trailing
@@ -364,8 +364,11 @@
 // Scenarios 78 to 88 cover base64url (RFC 4648 §5, the alphabet
 // [A-Za-z0-9_-]), a second alphabet beside the standard one (#868). Each
 // base64url fixture carries a - or a _ every eleventh character, so no
-// standard-alphabet run in it reaches 60 and no standard shape sees it, and its
-// standard runs are never mixed, so the mixed-run pass never counts them.
+// standard-alphabet run in it reaches 60 and no standard shape sees it. Its
+// standard runs are never mixed, but the path holds an upper-case letter and a
+// digit, so the mixed pass counts its alphabet characters since #880; the
+// path-name fixtures here stay under 240 except in scenarios 83 and 85, which
+// fail anyway.
 //  78. a 120-character base64url run inside a shell assignment: exit status 1,
 //     stderr names the script.
 //  79. a 119-character base64url run: exit status 0, stderr does not name the
@@ -395,6 +398,37 @@
 //     standard loop counts each 70-character run once; the 81-character
 //     base64url run around it holds that 60+ standard run and must not be
 //     counted again, which would reach four.
+//
+// Scenarios 89 to 92 cover the whole-path rule of #880: a path holding an
+// upper-case letter and a digit anywhere counts every [A-Za-z0-9+/] character
+// it holds towards the 240 threshold, so cutting a payload with - _ . into runs
+// that each miss a class no longer hides it.
+//  89. five tracked clean-bodied files, each named a distinct 52-character
+//     checkBinariesURLRun plus .txt: exit status 1, stderr names all five. No
+//     standard run in any of them is mixed (the test checks), but each path
+//     holds an upper-case letter and a digit and 51 alphabet characters, txt
+//     included: 255 in all.
+//  90. four such names of 48 characters and one of 52: exit status 0, stderr
+//     names none of them. 4×47 + 51 = 239, one under the threshold; the test
+//     checks the exact total. A boundary guard, which also passes before #880.
+//  91. ten tracked clean-bodied files, each named a distinct 30-character run
+//     of upper- and lower-case letters with no digit, plus .txt: exit status
+//     0, stderr names none of them. 330 characters, but a path with no digit
+//     never counts, so CamelCase names stay clear. A boundary guard, which also
+//     passes before #880.
+//  92. five tracked clean-bodied files, each named a distinct 48-character run
+//     of upper-case letters and digits only, plus .txt: exit status 1, stderr
+//     names all five. No run holds a lower-case letter, so none is mixed under
+//     #869, but each path holds an upper-case letter and a digit: 255
+//     characters in all. No run reaches 60, so neither path_offenders shape
+//     applies.
+//  93. the first four names of scenario 58 (four 48-character mixed runs plus
+//     .txt, 51 characters each) beside one tracked clean-bodied file at
+//     <16-character run>/<16-character run>.txt: exit status 1, stderr names
+//     all five. The / is in the alphabet, so the fifth path counts 16 + 1 + 16
+//     + 3 = 36 and the total is exactly 240, the threshold; the test checks
+//     that total and that the fixtures hold one / in all, so a count that left
+//     the / out would reach 239 and pass.
 //
 // Every scenario in TestCheckBinariesScript also asserts that stderr does not
 // name the clean file staged beside the fixtures.
@@ -615,9 +649,10 @@ const checkBinariesURLSegment = 11
 // standard alphabet [A-Za-z0-9+/] inside it reaches 11, far below the 60 the
 // standard shapes need: only a check over the base64url alphabet can see it.
 // The ten alphanumerics between separators are folded to lower case and to
-// upper case in turn, so no standard-alphabet run inside it is mixed and the
-// mixed-run pass (#869) never counts it, while the whole run still mixes upper
-// case, lower case and digits, which the test checks.
+// upper case in turn, so no standard-alphabet run inside it is mixed, while the
+// whole run still mixes upper case, lower case and digits, which the test
+// checks. That is the shape that slipped past the per-run mixed pass of #869
+// and that the per-path rule of #880 counts.
 func checkBinariesURLRun(t *testing.T, n, skip int) string {
 	t.Helper()
 
@@ -656,6 +691,71 @@ func checkBinariesURLWrapped(t *testing.T, lines int) string {
 		out.WriteString("\n")
 	}
 	return out.String()
+}
+
+// checkBinariesStdAlphabet is the standard base64 alphabet [A-Za-z0-9+/].
+const checkBinariesStdAlphabet = checkBinariesUpper + checkBinariesLower + checkBinariesDigits + "+/"
+
+// checkBinariesAlphabetChars returns how many characters of path lie in
+// checkBinariesStdAlphabet: the length of all its standard runs added
+// together, which is what a path counts towards the aggregate path-name
+// threshold once it holds an upper-case letter and a digit (#880).
+func checkBinariesAlphabetChars(path string) int {
+	n := 0
+	for _, c := range path {
+		if strings.ContainsRune(checkBinariesStdAlphabet, c) {
+			n++
+		}
+	}
+	return n
+}
+
+// checkBinariesAlphabetTotal fails the test unless the sum of
+// checkBinariesAlphabetChars over paths equals want when exact is set, or is at
+// least want otherwise, so a fixture can never drift off the boundary it is
+// built to sit on (#880).
+func checkBinariesAlphabetTotal(t *testing.T, paths []string, want int, exact bool) {
+	t.Helper()
+
+	total := 0
+	for _, p := range paths {
+		total += checkBinariesAlphabetChars(p)
+	}
+	if exact && total != want {
+		t.Fatalf("fixture paths %q hold %d standard-alphabet characters, want exactly %d", paths, total, want)
+	}
+	if !exact && total < want {
+		t.Fatalf("fixture paths %q hold %d standard-alphabet characters, want at least %d", paths, total, want)
+	}
+}
+
+// checkBinariesMustHaveNoMixedRun fails the test if any standard-alphabet run
+// of path holds an upper-case letter, a lower-case letter and a digit, so the
+// per-run rule of #869 can never count it and only a whole-path rule (#880)
+// can. It returns path.
+func checkBinariesMustHaveNoMixedRun(t *testing.T, path string) string {
+	t.Helper()
+
+	runs := strings.FieldsFunc(path, func(c rune) bool { return !strings.ContainsRune(checkBinariesStdAlphabet, c) })
+	for _, run := range runs {
+		if strings.ContainsAny(run, checkBinariesUpper) && strings.ContainsAny(run, checkBinariesLower) && strings.ContainsAny(run, checkBinariesDigits) {
+			t.Fatalf("fixture path %q holds the mixed run %q, want no mixed standard-alphabet run", path, run)
+		}
+	}
+	return path
+}
+
+// checkBinariesMustHaveUpperDigit fails the test unless path holds at least
+// one upper-case letter and one digit anywhere, the classes that make a whole
+// path count towards the aggregate path-name threshold (#880). It returns
+// path.
+func checkBinariesMustHaveUpperDigit(t *testing.T, path string) string {
+	t.Helper()
+
+	if !strings.ContainsAny(path, checkBinariesUpper) || !strings.ContainsAny(path, checkBinariesDigits) {
+		t.Fatalf("fixture path %q: want an upper-case letter and a digit", path)
+	}
+	return path
 }
 
 // checkBinariesLongScript returns a #!/bin/sh line followed by at least n
@@ -1098,15 +1198,17 @@ func TestCheckBinariesScript(t *testing.T) {
 		wrappedNames[0] + "\n" + wrappedNames[1] + ".txt",
 		wrappedNames[2] + "\n" + wrappedNames[3] + ".txt",
 	}
-	// Five distinct 48-character mixed runs: 240 characters between them, the
-	// aggregate threshold, though none comes near 60.
+	// Five distinct 48-character mixed runs: 255 characters between them with
+	// each txt (#880), past the aggregate threshold, though none comes near 60.
 	mixed48 := checkBinariesMixedRuns(t, 48, 0, 48, 96, 144, 192)
 	mixedNames := withTxt(mixed48...)
-	// The first four of those beside a 47-character mixed run: 239 characters.
-	mixed47Name := checkBinariesMustBeMixed(t, checkBinariesNameRun(47, 240)) + ".txt"
+	checkBinariesAlphabetTotal(t, mixedNames, 240, false)
+	// The first four of those beside a 32-character mixed run: 4*51 + 35 = 239.
+	mixed32Name := checkBinariesMustBeMixed(t, checkBinariesNameRun(32, 240)) + ".txt"
 	// Copied: mixedNames[:4] shares mixedNames' backing array, so appending to
 	// it would overwrite mixedNames[4] and change scenario 58's fixtures.
-	underNames := append(append([]string(nil), mixedNames[:4]...), mixed47Name)
+	underNames := append(append([]string(nil), mixedNames[:4]...), mixed32Name)
+	checkBinariesAlphabetTotal(t, underNames, 239, true)
 	// Thirty-two distinct 12-character mixed runs, sixteen per name joined by
 	// the -, which is outside the alphabet: 384 characters in two
 	// 211-byte components, every run far below 60. The skips step by 12 from 0
@@ -1165,6 +1267,69 @@ func TestCheckBinariesScript(t *testing.T) {
 	stdInURLNames := []string{
 		mixed70[0] + "-" + mixed10[0],
 		mixed70[1] + "-" + mixed10[1],
+	}
+	// The whole-path fixtures (#880). wholePathName names one
+	// checkBinariesURLRun plus .txt, checked to hold an upper-case letter and a
+	// digit but no mixed standard run: the - and _ cut it into 10-character
+	// runs, each all lower or all upper case. A 52-character run keeps 48
+	// alphanumerics and a 48-character one 44, so with txt they count 51 and 47.
+	wholePathName := func(n, skip int) string {
+		return checkBinariesMustHaveNoMixedRun(t, checkBinariesMustHaveUpperDigit(t, checkBinariesURLRun(t, n, skip)+".txt"))
+	}
+	// Five 52-character names: 255 characters, past the 240 threshold.
+	splitURLNames := checkBinariesDistinct(t, []string{
+		wholePathName(52, 0),
+		wholePathName(52, 52),
+		wholePathName(52, 104),
+		wholePathName(52, 156),
+		wholePathName(52, 208),
+	})
+	checkBinariesAlphabetTotal(t, splitURLNames, 240, false)
+	// Four 48-character names and one 52-character one: 4*47 + 51 = 239.
+	splitURLUnderNames := checkBinariesDistinct(t, []string{
+		wholePathName(48, 300),
+		wholePathName(48, 348),
+		wholePathName(48, 396),
+		wholePathName(48, 444),
+		wholePathName(52, 492),
+	})
+	checkBinariesAlphabetTotal(t, splitURLUnderNames, 239, true)
+	// Ten 30-character CamelCase-shaped runs of upper- and lower-case letters
+	// only: 330 characters with txt, none of them a digit.
+	letterNames := withTxt(checkBinariesDistinct(t, checkBinariesNameRunsAt(60,
+		[]int{0, 60, 120, 180, 240, 300, 360, 420, 480, 540},
+		func(run string) string {
+			letters := strings.Map(func(c rune) rune {
+				if strings.ContainsRune(checkBinariesDigits, c) {
+					return -1
+				}
+				return c
+			}, run)
+			if len(letters) < 30 || !strings.ContainsAny(letters[:30], checkBinariesUpper) || !strings.ContainsAny(letters[:30], checkBinariesLower) {
+				t.Fatalf("fixture run %q: want 30 letters of both cases once digits are dropped", run)
+			}
+			return letters[:30]
+		}))...)
+	checkBinariesAlphabetTotal(t, letterNames, 240, false)
+	// Five 48-character runs of upper-case letters and digits only: 255
+	// characters with txt, no run mixed, as none holds a lower-case letter.
+	upperDigitNames := withTxt(checkBinariesDistinct(t, checkBinariesNameRunsAt(48,
+		[]int{0, 48, 96, 144, 192},
+		func(run string) string { return strings.ToUpper(run) }))...)
+	for _, p := range upperDigitNames {
+		checkBinariesMustHaveNoMixedRun(t, checkBinariesMustHaveUpperDigit(t, p))
+	}
+	checkBinariesAlphabetTotal(t, upperDigitNames, 240, false)
+	// The first four scenario 58 names beside <16-character run>/<16-character
+	// run>.txt, which counts 36 with its / and txt: 4*51 + 36 = 240 exactly,
+	// and the one / in all is what lifts it from 239 to the threshold. Copied,
+	// as underNames is, so mixedNames[4] is left alone.
+	slashName := checkBinariesMustHaveUpperDigit(t,
+		checkBinariesNameRun(16, 240)+"/"+checkBinariesNameRun(16, 256)+".txt")
+	slashNames := checkBinariesDistinct(t, append(append([]string(nil), mixedNames[:4]...), slashName))
+	checkBinariesAlphabetTotal(t, slashNames, 240, true)
+	if got := strings.Count(strings.Join(slashNames, ""), "/"); got != 1 {
+		t.Fatalf("fixture paths %q hold %d slashes, want exactly 1", slashNames, got)
 	}
 	// nameFixtures stages nameBody at each path.
 	nameFixtures := func(paths ...string) []checkBinariesFixture {
@@ -1449,13 +1614,13 @@ func TestCheckBinariesScript(t *testing.T) {
 			wantNotNamed:        []string{"assets/link"},
 		},
 		{
-			name:      "five tracked files named 48-character mixed runs, 240 characters in all, fail naming all five",
+			name:      "five tracked files named 48-character mixed runs, 255 characters in all, fail naming all five",
 			files:     nameFixtures(mixedNames...),
 			wantExit:  1,
 			wantLines: mixedNames,
 		},
 		{
-			name:         "four 48-character and one 47-character mixed-run names, 239 characters in all, pass",
+			name:         "four 48-character and one 32-character mixed-run names, 239 characters in all, pass",
 			files:        nameFixtures(underNames...),
 			wantExit:     0,
 			wantNotNamed: underNames,
@@ -1550,6 +1715,36 @@ func TestCheckBinariesScript(t *testing.T) {
 			files:        nameFixtures(stdInURLNames...),
 			wantExit:     0,
 			wantNotNamed: stdInURLNames,
+		},
+		{
+			name:      "five tracked files named 52-character runs cut by - and _ into unmixed pieces, 255 characters in all, fail naming all five",
+			files:     nameFixtures(splitURLNames...),
+			wantExit:  1,
+			wantLines: splitURLNames,
+		},
+		{
+			name:         "four 48-character and one 52-character names cut by - and _, 239 characters in all, pass",
+			files:        nameFixtures(splitURLUnderNames...),
+			wantExit:     0,
+			wantNotNamed: splitURLUnderNames,
+		},
+		{
+			name:         "ten tracked files named 30-character runs of letters with no digit pass, as CamelCase names never count",
+			files:        nameFixtures(letterNames...),
+			wantExit:     0,
+			wantNotNamed: letterNames,
+		},
+		{
+			name:      "five tracked files named 48-character upper-case-and-digit runs fail naming all five",
+			files:     nameFixtures(upperDigitNames...),
+			wantExit:  1,
+			wantLines: upperDigitNames,
+		},
+		{
+			name:      "four 48-character mixed names and one of two 16-character runs joined by a slash, 240 characters only with the slash counted, fail naming all five",
+			files:     nameFixtures(slashNames...),
+			wantExit:  1,
+			wantLines: slashNames,
 		},
 		{
 			name:      "a tracked dangling symlink named with a tab inside and a trailing space fails naming its full path",

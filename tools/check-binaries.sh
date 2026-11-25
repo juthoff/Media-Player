@@ -232,25 +232,29 @@ report "compiled binaries must not be committed:" "$offenders"
 # standard and the base64url alphabet (a + and a _ in one run, which neither
 # alphabet matches whole), base64 wrapped narrower than wrapped_min_width,
 # fewer than mixed_min_total characters of path names split into
-# sub-threshold runs, path names of any total cut so that no run holds all
-# three character classes (short runs, or an encoder that ends each run just
-# before the character that would complete the third class, a handful of
-# characters per run and no bound on the payload), and history. A file that
+# sub-threshold runs, path names of any total spread so that no single path
+# holds both an upper-case letter and a digit (upper and lower case in some
+# paths, lower case and digits in others, or an alphabet lacking either class
+# throughout, such as lower-case hex), and history. A file that
 # legitimately needs a blob would need an exclusion added here; none does today.
 unwrapped_min_run=120
 wrapped_min_lines=4
 wrapped_min_width=60
 
-# mixed_min_total: the characters, summed over every tracked path, in mixed
-# runs — base64-alphabet runs of any length holding an upper-case letter, a
-# lower-case letter and a digit — at which every path holding one fails (#869).
-# Random base64 almost always mixes all three (about 93% of 16-character
-# runs), real names almost never do: measured against the tree, no run in
-# any tracked path mixes even upper case with digits, so the total today is 0.
-# Summing every alphabet character instead would not separate the two, since
-# the tree's own directory runs reach 47. The threshold is the payload the
-# wrapped shape needs (4 x 60), spread over runs of any length; three
-# 76-character names (228) stay under it, as the wrapped shape lets them.
+# mixed_min_total: the base64-alphabet characters, summed over every tracked
+# path that holds an upper-case letter and a digit anywhere, at which every
+# such path fails (#869). Random base64 almost always holds both (about 93% of
+# random 16-character runs hold an upper-case letter and a digit), real names almost never do:
+# measured against the tree, no tracked path holds both, so the total today is
+# 0. Summing every alphabet character of every path instead would not separate
+# the two, since the tree's own directory runs reach 47. The classes are judged
+# over the whole path, not each run (#880): judged per run, an encoder that
+# puts a - _ or . just before the character completing the third class keeps
+# every run unmixed and the payload unbounded. Upper case with a digit, lower
+# case not required, also catches an upper-case base32-like alphabet. The
+# threshold is the payload the wrapped shape needs (4 x 60), spread over paths
+# of any length; three 76-character names (228) stay under it, as the wrapped
+# shape lets them.
 mixed_min_total=$((wrapped_min_lines * wrapped_min_width))
 
 # unwrapped_re matches a line holding an unwrapped run; wrapped_re matches one
@@ -277,8 +281,10 @@ unwrapped_re="[A-Za-z0-9+/]{${unwrapped_min_run},}|[A-Za-z0-9_-]{${unwrapped_min
 wide_run_re="[A-Za-z0-9+/]{${wrapped_min_width},}"
 wide_url_run_re="[A-Za-z0-9_-]{${wrapped_min_width},}"
 wrapped_re="^[[:space:]]*(${wide_run_re}|${wide_url_run_re})={0,2}[[:space:]]*$"
-# any_run_re matches a base64-alphabet run of any length; upper_re, lower_re
-# and digit_re say which character classes a mixed run (mixed_offenders) draws on.
+# any_run_re matches a base64-alphabet run of any length, which mixed_offenders
+# sums. upper_re, lower_re and digit_re match one character of each class.
+# mixed_offenders judges a path by upper_re and digit_re; path_offenders judges
+# a wide base64url run by all three.
 any_run_re="[A-Za-z0-9+/]+"
 upper_re="[A-Z]"
 lower_re="[a-z]"
@@ -417,7 +423,7 @@ symlinks=$(symlink_offenders) || base64_failed
 # path removed, for the two path-name passes below. An unmerged path is listed
 # once per stage 1-3. Its name is still what a resolved commit records, so it is
 # judged, but once: counted three times, two conflicted paths of one wide run
-# each would reach wrapped_min_lines (#870), and three copies of one mixed run
+# each would reach wrapped_min_lines (#870), and three copies of one counted path
 # would triple its share of mixed_min_total. ls-files sorts by path and then by
 # stage, so the copies are adjacent and skipping a repeat of the previous path
 # is enough. `--deduplicate` would do the same but needs git 2.31, and an older
@@ -512,32 +518,29 @@ path_offenders() {
 
 paths=$(path_offenders) || base64_failed
 
-# mixed_offenders prints every tracked path holding a mixed run (see
-# mixed_min_total) when the mixed runs across all paths add up to
-# mixed_min_total characters or more; otherwise it prints nothing. It catches a
-# payload chopped into runs too short for either shape path_offenders applies.
-# Runs are matched over the whole path, as there, and found with the same
-# leftmost-longest cut; an unmerged path is judged once, read from the same
-# distinct_tracked_paths.
+# mixed_offenders prints every tracked path holding an upper-case letter and a
+# digit (see mixed_min_total) when the base64-alphabet characters of those
+# paths add up to mixed_min_total or more; otherwise it prints nothing. It
+# catches a payload chopped into runs too short for either shape path_offenders
+# applies. A counted path's characters are its runs' lengths added together,
+# cut as path_offenders cuts them. Not ${path//[!A-Za-z0-9+\/]/}: bash 3.2
+# runs that in time quadratic in the path's length, about 0.6s for one
+# 4096-byte name, where this loop takes 0.02s. An unmerged path is judged
+# once, read from the same distinct_tracked_paths.
 mixed_offenders() {
   distinct_tracked_paths | {
     mixed_paths=
     total=0
     while IFS= read -r -d '' path; do
-      rest=$path
-      chars=0
-      while [[ $rest =~ $any_run_re ]]; do
-        # Copied out first: each class test below overwrites BASH_REMATCH.
-        run=${BASH_REMATCH[0]}
-        rest=${rest#*"$run"}
-        if [[ $run =~ $upper_re ]] && [[ $run =~ $lower_re ]] && [[ $run =~ $digit_re ]]; then
-          chars=$((chars + ${#run}))
-        fi
-      done
-      # INVARIANT: keep the if-forms, as in tracked_files.
-      if [ "$chars" -ge 1 ]; then
+      # INVARIANT: keep the if-form, as in tracked_files: it is the loop body's
+      # last command, so a false `[[ ]] &&` would read as a failed scan.
+      if [[ $path =~ $upper_re ]] && [[ $path =~ $digit_re ]]; then
+        rest=$path
+        while [[ $rest =~ $any_run_re ]]; do
+          total=$((total + ${#BASH_REMATCH[0]}))
+          rest=${rest#*"${BASH_REMATCH[0]}"}
+        done
         mixed_paths=$mixed_paths$path$'\n'
-        total=$((total + chars))
       fi
     done
     # INVARIANT: an if-form here too, as in path_offenders.
@@ -554,6 +557,6 @@ report "text files must not carry an encoded payload (${wrapped_min_lines}+ line
 report "files holding a NUL byte (UTF-16 text, a payload appended to a script, an unnamed zip) must not be committed:" "$grep_binary"
 report "tracked symlinks must not carry an encoded payload in their link text (either shape above):" "$symlinks"
 report "tracked path names must not carry an encoded payload (a base64 or base64url run of ${unwrapped_min_run}+ characters in one path, or ${wrapped_min_lines}+ runs of ${wrapped_min_width}+ across all paths, a base64url one counted only when it mixes upper case, lower case and digits):" "$paths"
-report "tracked path names must not carry an encoded payload (${mixed_min_total}+ characters across all paths in runs mixing upper case, lower case and digits):" "$mixed"
+report "tracked path names must not carry an encoded payload (${mixed_min_total}+ base64-alphabet characters across all paths holding an upper-case letter and a digit):" "$mixed"
 
 exit "$status"
