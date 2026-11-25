@@ -12,7 +12,11 @@
 // when file(1) reports a binary MIME type, when one of its lines holds an
 // unbroken run of at least 120 base64 alphabet characters (an unwrapped blob),
 // or when at least four of its lines are pure base64 of at least 60 characters
-// (a wrapped blob). A failing run exits with status exactly 1 and names every
+// (a wrapped blob). Since #791 a non-empty tracked regular file that `grep -I`
+// treats as binary (one NUL byte, UTF-16, an unlisted application/octet-stream)
+// fails too, with no allowlist: such a file is neither on the MIME list nor
+// readable as text, so no other pass can see inside it. An empty file is text.
+// A failing run exits with status exactly 1 and names every
 // offending path on stderr. Only the index is inspected: every pass reads a
 // tracked file's staged content, never its working-tree copy, so deleting,
 // overwriting or locking a staged file after `git add` changes nothing (#845).
@@ -287,13 +291,49 @@
 //     read but takes the path after the tab itself, because read would strip a
 //     trailing space from its last field (#872). Skipped where the host refuses
 //     the name.
+//  65. the scenario 2 payload followed by one NUL byte: exit status 1, and one
+//     line of stderr is exactly the path. grep -I skips the file, so the
+//     payload is invisible to the base64 passes, and file(1) does not report a
+//     listed MIME type for it, so only the binary-to-grep pass can name it (#791).
+//  66. the scenario 2 payload encoded as UTF-16LE behind an FF FE byte-order
+//     mark, encoded at run time: exit status 1, and one line of stderr is
+//     exactly the path. Every ASCII character carries a NUL byte, so grep -I
+//     skips it (#791).
+//  67. a #!/bin/sh script whose short text header is followed by a stored zip
+//     holding a minimal ELF64 executable header, the shape of a self-extracting
+//     installer: exit status 1, and one line of stderr is exactly the path. The
+//     zip is not at offset 0, so file(1) does not name it as a zip (#791).
+//  68. a zip whose first stored entry is mimetype with the body
+//     application/vnd.oasis.opendocument.zzz, a subtype libmagic does not know,
+//     followed by a stored ELF64 executable header: exit status 1, and one line
+//     of stderr is exactly the path (#791).
+//  69. a tracked empty file (web/dist/.gitkeep): exit status 0, stderr does not
+//     name it. grep -I reads an empty file as text, and the new pass must not
+//     flag a placeholder the repository itself tracks (a regression guard, #791).
+//  70. four tracked files under interleave/ that sort text, binary, text,
+//     binary: a.txt, b.bin (text with one NUL byte), c.txt, d.bin (UTF-16LE
+//     text): exit status 1, b.bin and d.bin each fill one whole stderr line,
+//     and stderr names neither a.txt nor c.txt. The pass walks the text list
+//     as a subsequence of every non-empty tracked file, so a binary between
+//     two text files must not shift which names it reports (#791).
+//  71. a tracked file holding one NUL byte whose name holds a newline
+//     (assets/nul<LF>name.bin): exit status 1, the path fills whole
+//     consecutive stderr lines. --null keeps such a name one entry of the text
+//     list. Skipped where the host refuses a newline in a name (#791).
+//  72. an index holding a single file with one NUL byte and nothing else (the
+//     script itself unstaged), run under bash and, on macOS, /bin/bash 3.2:
+//     exit status exactly 1, the path fills one whole stderr line, and stderr
+//     does not carry the guard's base64-scan reason. grep lists no text file
+//     at all, so the walk must not read the empty text array under set -u
+//     (#791). TestCheckBinariesScriptOnlyBinaryTracked runs it, since every
+//     TestCheckBinariesScript row tracks two text files.
 //
 // Every scenario in TestCheckBinariesScript also asserts that stderr does not
 // name the clean file staged beside the fixtures.
 //
 // Where a scenario of TestCheckBinariesScript says stderr names a path, it
 // asserts the whole stderr line, not a substring (#883). The base64, symlink,
-// path-name and mixed-run passes print the bare path, so that line is exactly
+// path-name, mixed-run and binary-to-grep passes print the bare path, so that line is exactly
 // the path (./- for a top-level -), and a path holding a newline fills whole
 // consecutive lines. The MIME pass prints file(1)'s own line, so the line
 // starts with the path and a colon and then, after any blanks, holds one
@@ -333,6 +373,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf16"
 )
 
 // checkBinariesFixture is one file a scenario writes into its throwaway
@@ -668,6 +709,18 @@ func checkBinariesAPKZip(t *testing.T) []byte {
 		[2]string{"classes.dex", "dex\n035\x00"},
 		[2]string{"tool", string(checkBinariesELF(2))},
 	)
+}
+
+// checkBinariesUTF16LE returns text encoded as UTF-16LE behind the FF FE
+// byte-order mark, as a Windows editor saves "Unicode" text. Every ASCII
+// character becomes itself and a NUL byte, which is what makes grep -I skip
+// the file (#791).
+func checkBinariesUTF16LE(text []byte) []byte {
+	out := []byte{0xff, 0xfe}
+	for _, unit := range utf16.Encode([]rune(string(text))) {
+		out = binary.LittleEndian.AppendUint16(out, unit)
+	}
+	return out
 }
 
 // checkBinariesMagic returns magic followed by 256 deterministic padding
@@ -1446,6 +1499,58 @@ func TestCheckBinariesScript(t *testing.T) {
 			wantExit:  1,
 			wantLines: []string{"tools/install.sh"},
 		},
+		{
+			name:      "a base64 run followed by one NUL byte fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/nul-payload.sh", body: append(payload(120), 0x00), tracked: true}},
+			wantExit:  1,
+			wantLines: []string{"assets/nul-payload.sh"},
+		},
+		{
+			name:      "a base64 run encoded as UTF-16LE with a byte-order mark fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/utf16-payload.sh", body: checkBinariesUTF16LE(payload(120)), tracked: true}},
+			wantExit:  1,
+			wantLines: []string{"assets/utf16-payload.sh"},
+		},
+		{
+			name: "a shell script with a zip holding an ELF executable appended fails naming the script",
+			files: []checkBinariesFixture{{
+				path:    "tools/self-extract.sh",
+				body:    append([]byte("#!/bin/sh\necho unpacking\nexit 0\n"), checkBinariesStoredZip(t, [2]string{"tool", string(checkBinariesELF(2))})...),
+				tracked: true,
+			}},
+			wantExit:  1,
+			wantLines: []string{"tools/self-extract.sh"},
+		},
+		{
+			name:      "a zip whose mimetype entry names an unknown OpenDocument subtype fails naming the file",
+			files:     []checkBinariesFixture{{path: "assets/report.odz", body: checkBinariesMimetypeZip(t, "application/vnd.oasis.opendocument.zzz"), tracked: true}},
+			wantExit:  1,
+			wantLines: []string{"assets/report.odz"},
+		},
+		{
+			name:         "a tracked empty file passes",
+			files:        []checkBinariesFixture{{path: "web/dist/.gitkeep", body: []byte{}, tracked: true}},
+			wantExit:     0,
+			wantNotNamed: []string{"web/dist/.gitkeep"},
+		},
+		{
+			name: "binary files sorted between text files fail naming only the binaries",
+			files: []checkBinariesFixture{
+				{path: "interleave/a.txt", body: []byte("First text file.\n"), tracked: true},
+				{path: "interleave/b.bin", body: []byte("One NUL byte \x00 inside.\n"), tracked: true},
+				{path: "interleave/c.txt", body: []byte("Second text file.\n"), tracked: true},
+				{path: "interleave/d.bin", body: checkBinariesUTF16LE([]byte("UTF-16 text.\n")), tracked: true},
+			},
+			wantExit:     1,
+			wantLines:    []string{"interleave/b.bin", "interleave/d.bin"},
+			wantNotNamed: []string{"interleave/a.txt", "interleave/c.txt"},
+		},
+		{
+			name:      "a file with one NUL byte whose name holds a newline fails naming its full path",
+			files:     []checkBinariesFixture{{path: "assets/nul\nname.bin", body: []byte("One NUL byte \x00 inside.\n"), tracked: true}},
+			wantExit:  1,
+			wantLines: []string{"assets/nul\nname.bin"},
+		},
 	}
 
 	// run builds tc's repository and runs the script there under the
@@ -1618,6 +1723,62 @@ func TestCheckBinariesScriptNothingCheckedOut(t *testing.T) {
 			}
 			if stderr != "" {
 				t.Errorf("stderr = %q, want it empty: a passing run reports nothing", stderr)
+			}
+		})
+	}
+}
+
+// TestCheckBinariesScriptOnlyBinaryTracked runs tools/check-binaries.sh against
+// an index whose only entry is a file holding one NUL byte, so the
+// binary-to-grep pass gets an empty list of text files. It runs under the bash
+// first on PATH and, where it reports bash 3.x, under /bin/bash. This is
+// scenario 72 in the file header.
+func TestCheckBinariesScriptOnlyBinaryTracked(t *testing.T) {
+	t.Parallel()
+	checkBinariesNeedTools(t)
+
+	// onlyBinary is the one tracked path; its body is text but for the NUL.
+	const onlyBinary = "assets/only.bin"
+
+	tests := []struct {
+		// name is the subtest title, read as a plain-English scenario.
+		name string
+		// bash is the interpreter exitCodeWith runs the script under.
+		bash string
+		// needBash32 skips the subtest unless /bin/bash reports bash 3.x.
+		needBash32 bool
+	}{
+		{name: "a lone file with a NUL byte fails naming it", bash: "bash"},
+		{name: "a lone file with a NUL byte fails naming it under /bin/bash 3.2", bash: "/bin/bash", needBash32: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: process exit status, whether one whole stderr
+			// line is the path, and whether stderr carries the base64-scan reason.
+			t.Parallel()
+
+			if tc.needBash32 && !checkBinariesBash32(t) {
+				t.Skip("skipping: /bin/bash is missing or does not report bash 3.x; the 3.2 run needs macOS's /bin/bash")
+			}
+
+			root := checkBinariesRepo(t)
+			// The script stays on disk to run, but leaves the index, so no tracked
+			// file is text and grep lists none.
+			checkBinariesGit(t, root, "rm", "-q", "--cached", "--", "tools/check-binaries.sh")
+			checkBinariesWrite(t, root, checkBinariesFixture{path: onlyBinary, body: []byte("One NUL byte \x00 inside.\n")})
+			checkBinariesGit(t, root, "add", "--", onlyBinary)
+
+			code, stdout, stderr := exitCodeWith(t, tc.bash, filepath.Join("tools", "check-binaries.sh"), root, nil)
+
+			if code != 1 {
+				t.Errorf("exit status = %d, want 1: the only tracked file holds a NUL byte (stdout: %q, stderr: %q)", code, stdout, stderr)
+			}
+			if !strings.Contains("\n"+stderr, "\n"+onlyBinary+"\n") {
+				t.Errorf("stderr = %q, want a whole line that is exactly %q", stderr, onlyBinary)
+			}
+			if strings.Contains(stderr, checkBinariesBase64Reason) {
+				t.Errorf("stderr = %q, want no %q: an empty text list is a result, not a scan failure", stderr, checkBinariesBase64Reason)
 			}
 		})
 	}

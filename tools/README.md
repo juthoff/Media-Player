@@ -95,8 +95,8 @@ archives and compressed streams `x-{archive,tar,xz,bzip2,7z-compressed,rar,lzma,
 `gzip`, `zip` and `zstd`, plus `wasm`. The type list is a host matrix rather than a guess: macOS
 Mach-O, the Linux ELF forms and object files, Windows PE, compiled Java classes — and the archive and
 compression types, because bundling the binary is the obvious way around a check that only looks for
-binaries. A plain tarball holds NUL bytes, so the base64 pass never reads it; only this list catches
-it. A newer `file(1)` (5.47, measured on Alpine) reports a PE as `vnd.microsoft.portable-executable`
+binaries. A plain tarball holds NUL bytes, so the base64 pass never reads it; this list names it
+for what it is. A newer `file(1)` (5.47, measured on Alpine) reports a PE as `vnd.microsoft.portable-executable`
 and a RAR as `vnd.rar` where 5.41 (macOS) says `x-dosexec` and `x-rar`, so both spellings are
 matched; the lzma, compress, lz4, lzip and Java class names are the same on both. Three wrappers in
 that family carry their own name and are listed too: `x-lz4+json` (a Firefox mozlz4 frame),
@@ -129,6 +129,13 @@ real names lack (#869): runs that mix upper case, lower case and digits, as rand
 always does and no tracked path does today, fail every path holding one once they add up to 240
 characters across the tree. A payload cut on purpose so that no run mixes all three still passes;
 the script's comment block lists it with the rest of what the check does not see.
+`grep -I` skips any file holding a NUL byte, so the text passes cannot read it, and `file(1)` names
+many such files with a type the MIME list leaves out: a text file with one NUL
+(`application/octet-stream`), a UTF-16 copy (`text/plain`), a script with a zip or an executable
+appended (`text/x-shellscript`), a zip whose `mimetype` entry names an unknown subtype. A last pass
+therefore fails every non-empty tracked file `grep` reads as binary, whatever `file(1)` calls it
+(#791). There is no allowlist: no such file is tracked today, and an image or font that has to be
+would need an exclusion in the script. A binary the MIME pass flags is named by this pass as well.
 Every pass reports all its offenders before the script exits 1. A `grep` that cannot read a tracked
 file, or cannot run, fails the guard the same way a missing `file(1)` does.
 

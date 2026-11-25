@@ -87,7 +87,7 @@ tracked_paths() {
 # zstd, rar, lzma, compress for .Z, lz4, lzip) are here because a binary wrapped
 # in a tarball or a .a is the obvious way around a check that only looks for
 # executables; a plain tar or a .class holds NUL bytes, so the base64 pass below
-# skips it and only this list catches it.
+# skips it and this list names it for what it is.
 #
 # libmagic renamed two of these: a newer file(1) (5.47 on Alpine, measured)
 # reports a PE as vnd.microsoft.portable-executable and a RAR as vnd.rar, where
@@ -179,14 +179,18 @@ report "compiled binaries must not be committed:" "$offenders"
 # The lines are counted per file, not required to be consecutive, which keeps
 # the check to grep alone.
 #
-# `grep -I` skips any file holding a NUL byte. Not covered: a file that is
-# neither text to grep nor on the MIME list above (one NUL byte, UTF-16,
-# application/octet-stream), hex and other encodings, base64 wrapped narrower
-# than wrapped_min_width, fewer than mixed_min_total characters of path names
-# split into sub-threshold runs, path names of any total cut so that no run
-# holds all three character classes (short runs, or an encoder that ends each
-# run just before the character that would complete the third class, a handful
-# of characters per run and no bound on the payload), and history. A file that
+# `grep -I` skips any file holding a NUL byte; the grep_binary pass below fails
+# every such file instead (#791). Not covered: a NUL byte past the point where
+# the host grep stops looking for one (it then reads the file as text, and only
+# its text is judged, so a script padded past that point with a binary
+# appended passes), a binary holding no NUL byte at all (XOR'd or otherwise
+# re-encoded, application/octet-stream), hex and other encodings, base64
+# wrapped narrower than wrapped_min_width, fewer than mixed_min_total
+# characters of path names split into sub-threshold runs, path names of any
+# total cut so that no run holds all three character classes (short runs, or an
+# encoder that ends each run just before the character that would complete the
+# third class, a handful of characters per run and no bound on the payload), and
+# history. A file that
 # legitimately needs a blob would need an exclusion added here; none does today.
 unwrapped_min_run=120
 wrapped_min_lines=4
@@ -274,6 +278,63 @@ wrapped=$(
           echo "${line%:*}"
         fi
       done
+) || base64_failed
+
+# Files grep cannot read as text. `grep -I` skips a file holding a NUL byte, so
+# the two passes above never see it, and file(1) names many such files with a
+# type the MIME list leaves out: a text file with one NUL (octet-stream), a
+# UTF-16 copy of a text file (text/plain), a script with a zip or an executable
+# appended (text/x-shellscript), a zip whose mimetype entry names an unknown
+# subtype (octet-stream). Every non-empty tracked regular file that grep reads
+# as binary therefore fails, whatever file(1) calls it (#791). There is no
+# allowlist: no such file is tracked today, and an image or font that has to be
+# would need an exclusion added here. A binary the MIME pass already flagged is
+# named here as well.
+#
+# Only the files grep does read can be listed portably. macOS BSD grep 2.6.0
+# leaves a binary file out of -c and -L output alike, where GNU grep prints it,
+# so `-l -e ''` lists the text files, and the pass reports every non-empty
+# tracked file missing from that list. An empty file holds no line to match;
+# it is text, and tracked_nonempty_files leaves it out of both lists.
+#
+# tracked_nonempty_files prints the paths of tracked_files whose snapshot copy is
+# not empty, NUL-terminated and in the same order.
+tracked_nonempty_files() {
+  tracked_files | while IFS= read -r -d '' path; do
+    # INVARIANT: keep the if-form, as in tracked_files.
+    if [ -s "$snapshot/$path" ]; then
+      printf '%s\0' "$path"
+    fi
+  done
+}
+# grep prints the files it lists in the order xargs passes them, which is
+# tracked_nonempty_files' order, so the text list is a subsequence of the full
+# one and a single forward walk finds what is missing. --null ends each listed
+# name with a NUL, so a name holding a newline stays one entry. The text list is
+# read into an array first: the walk runs a second listing, and bash cannot read
+# two pipes in one loop without a numbered descriptor.
+# INVARIANT: no xargs -P here. Batches finishing out of order would break the
+# subsequence, and the walk would report text files as binary.
+grep_binary=$(
+  tracked_nonempty_files \
+    | (cd "$snapshot" && xargs -0 -r sh -c "$grep_batch" grep -I -l --null -e '' --) \
+    | {
+        count=0
+        while IFS= read -r -d '' path; do
+          text[count]=$path
+          count=$((count + 1))
+        done
+        next=0
+        tracked_nonempty_files | while IFS= read -r -d '' path; do
+          # INVARIANT: keep the if-form, as in tracked_files. The count test comes
+          # first so an empty text array is never read under set -u.
+          if [ "$next" -lt "$count" ] && [ "${text[next]}" = "$path" ]; then
+            next=$((next + 1))
+          else
+            printf '%s\n' "$path"
+          fi
+        done
+      }
 ) || base64_failed
 
 # A symlink's own link text is never read by the passes above: tracked_files
@@ -438,6 +499,7 @@ mixed=$(mixed_offenders) || base64_failed
 
 report "text files must not carry an encoded payload (a base64 run of ${unwrapped_min_run}+ characters on one line):" "$unwrapped"
 report "text files must not carry an encoded payload (${wrapped_min_lines}+ lines of pure base64, ${wrapped_min_width}+ characters wide):" "$wrapped"
+report "files grep reads as binary (a NUL byte: UTF-16 text, a payload appended to a script, an unnamed zip) must not be committed:" "$grep_binary"
 report "tracked symlinks must not carry an encoded payload in their link text (either shape above):" "$symlinks"
 report "tracked path names must not carry an encoded payload (a base64 run of ${unwrapped_min_run}+ characters in one path, or ${wrapped_min_lines}+ runs of ${wrapped_min_width}+ across all paths):" "$paths"
 report "tracked path names must not carry an encoded payload (${mixed_min_total}+ characters across all paths in runs mixing upper case, lower case and digits):" "$mixed"
