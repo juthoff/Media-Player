@@ -308,25 +308,34 @@
 //     followed by a stored ELF64 executable header: exit status 1, and one line
 //     of stderr is exactly the path (#791).
 //  69. a tracked empty file (web/dist/.gitkeep): exit status 0, stderr does not
-//     name it. grep -I reads an empty file as text, and the new pass must not
-//     flag a placeholder the repository itself tracks (a regression guard, #791).
+//     name it. An empty file holds no NUL byte, and the NUL pass must not flag
+//     a placeholder the repository itself tracks (a regression guard, #791).
 //  70. four tracked files under interleave/ that sort text, binary, text,
 //     binary: a.txt, b.bin (text with one NUL byte), c.txt, d.bin (UTF-16LE
 //     text): exit status 1, b.bin and d.bin each fill one whole stderr line,
-//     and stderr names neither a.txt nor c.txt. The pass walks the text list
-//     as a subsequence of every non-empty tracked file, so a binary between
-//     two text files must not shift which names it reports (#791).
+//     and stderr names neither a.txt nor c.txt. A binary between two text
+//     files must not shift which names the NUL pass reports (#791, #967).
 //  71. a tracked file holding one NUL byte whose name holds a newline
 //     (assets/nul<LF>name.bin): exit status 1, the path fills whole
-//     consecutive stderr lines. --null keeps such a name one entry of the text
-//     list. Skipped where the host refuses a newline in a name (#791).
+//     consecutive stderr lines. Skipped where the host refuses a newline in a
+//     name (#791).
 //  72. an index holding a single file with one NUL byte and nothing else (the
 //     script itself unstaged), run under bash and, on macOS, /bin/bash 3.2:
 //     exit status exactly 1, the path fills one whole stderr line, and stderr
-//     does not carry the guard's base64-scan reason. grep lists no text file
-//     at all, so the walk must not read the empty text array under set -u
-//     (#791). TestCheckBinariesScriptOnlyBinaryTracked runs it, since every
+//     does not carry the guard's base64-scan reason: an index with no text
+//     file at all must not read as a failed scan (#791).
+//     TestCheckBinariesScriptOnlyBinaryTracked runs it, since every
 //     TestCheckBinariesScript row tracks two text files.
+//  73. a tracked scripts/installer.sh: a #!/bin/sh line, then at least 1 MiB
+//     of short numbered echo lines with no base64 run in them, then the
+//     scenario 67 stored zip holding an ELF64 executable header: exit status
+//     1, and one line of stderr is exactly the path. grep -I looks for a NUL
+//     byte only in its first read buffer and -l stops at the first match, so
+//     a NUL byte past the first megabyte must still fail the file (#967).
+//  74. a tracked docs/latin1.txt holding Latin-1 and other high bytes
+//     ("caf\xe9 na\xefve \x80\x81\xff") but no NUL byte: exit status 0, stderr
+//     does not name it. A byte above 0x7F is not a NUL, so the NUL pass must
+//     not flag such a file (a regression guard, #967).
 //
 // Every scenario in TestCheckBinariesScript also asserts that stderr does not
 // name the clean file staged beside the fixtures.
@@ -531,6 +540,20 @@ func checkBinariesWrapped(lines int) string {
 		out.WriteString("\n")
 	}
 	return out.String()
+}
+
+// checkBinariesLongScript returns a #!/bin/sh line followed by at least n
+// bytes of short, numbered echo lines. Every line is under 60 characters and
+// breaks its words with spaces, a colon and punctuation, so no base64 pass
+// sees a run in it; the length pushes whatever follows past the first buffer
+// grep -I reads for a NUL byte (#967).
+func checkBinariesLongScript(n int) []byte {
+	var out bytes.Buffer
+	out.WriteString("#!/bin/sh\n")
+	for i := 0; out.Len() < n+len("#!/bin/sh\n"); i++ {
+		fmt.Fprintf(&out, "echo step %d: unpack, verify; done.\n", i)
+	}
+	return out.Bytes()
 }
 
 // checkBinariesGzip returns a gzip stream compressing a short text, which
@@ -1551,6 +1574,22 @@ func TestCheckBinariesScript(t *testing.T) {
 			wantExit:  1,
 			wantLines: []string{"assets/nul\nname.bin"},
 		},
+		{
+			name: "a shell script with a zip holding an ELF executable appended after 1 MiB of text fails naming the script",
+			files: []checkBinariesFixture{{
+				path:    "scripts/installer.sh",
+				body:    append(checkBinariesLongScript(1<<20), checkBinariesStoredZip(t, [2]string{"tool", string(checkBinariesELF(2))})...),
+				tracked: true,
+			}},
+			wantExit:  1,
+			wantLines: []string{"scripts/installer.sh"},
+		},
+		{
+			name:         "a text file with high bytes and no NUL byte passes",
+			files:        []checkBinariesFixture{{path: "docs/latin1.txt", body: []byte("caf\xe9 na\xefve \x80\x81\xff\n"), tracked: true}},
+			wantExit:     0,
+			wantNotNamed: []string{"docs/latin1.txt"},
+		},
 	}
 
 	// run builds tc's repository and runs the script there under the
@@ -1778,7 +1817,7 @@ func TestCheckBinariesScriptOnlyBinaryTracked(t *testing.T) {
 				t.Errorf("stderr = %q, want a whole line that is exactly %q", stderr, onlyBinary)
 			}
 			if strings.Contains(stderr, checkBinariesBase64Reason) {
-				t.Errorf("stderr = %q, want no %q: an empty text list is a result, not a scan failure", stderr, checkBinariesBase64Reason)
+				t.Errorf("stderr = %q, want no %q: an index with no text file is a result, not a scan failure", stderr, checkBinariesBase64Reason)
 			}
 		})
 	}

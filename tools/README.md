@@ -133,8 +133,10 @@ the script's comment block lists it with the rest of what the check does not see
 many such files with a type the MIME list leaves out: a text file with one NUL
 (`application/octet-stream`), a UTF-16 copy (`text/plain`), a script with a zip or an executable
 appended (`text/x-shellscript`), a zip whose `mimetype` entry names an unknown subtype. A last pass
-therefore fails every non-empty tracked file `grep` reads as binary, whatever `file(1)` calls it
-(#791). There is no allowlist: no such file is tracked today, and an image or font that has to be
+therefore fails every tracked file holding a NUL byte, whatever `file(1)` calls it (#791). It
+matches the NUL itself with `grep -a` rather than trusting `grep -I`, which looks for one only in its
+first read buffer, so a payload appended after any amount of text is still caught (#967). There is
+no allowlist: no such file is tracked today, and an image or font that has to be
 would need an exclusion in the script. A binary the MIME pass flags is named by this pass as well.
 Every pass reports all its offenders before the script exits 1. A `grep` that cannot read a tracked
 file, or cannot run, fails the guard the same way a missing `file(1)` does.
