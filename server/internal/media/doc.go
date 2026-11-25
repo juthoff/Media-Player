@@ -398,6 +398,13 @@
 // as itself rather than as the machine fault ErrProbeDescriptorUnusable
 // describes (#780).
 //
+// Each child also leads a process group of its own, and the whole group is
+// killed when the run is cancelled and again once it ends (runChild), so a
+// process an exploited child forked under that uid cannot outlive the run and
+// reach the next child (#779). A descendant that leaves the group with setsid
+// or setpgid still escapes; closing that needs a PID namespace, a cgroup or a uid per
+// child, and is left open.
+//
 // The two binaries are given deliberately different input policies, and the
 // difference is a duty rather than an oversight. Both are held to
 // -protocol_whitelist file, so neither can be steered onto the network. Only the

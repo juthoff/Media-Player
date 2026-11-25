@@ -211,7 +211,7 @@ func runSelfCheck(ctx context.Context, binary string, args []string, rejectedErr
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
+	if err := runChild(cmd); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return fmt.Errorf("%w: %s did not answer a self-test run within %s: %w",
 				rejectedErr, binary, selfCheckTimeout, ctxErr)
@@ -355,7 +355,7 @@ func runTrampolineSelfCheck(ctx context.Context, tr trampoline, binary string, a
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
+	if err := runChild(cmd); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return fmt.Errorf("%w: %s did not answer a memory-ceiling self-test run within %s: %w",
 				rejectedErr, binary, selfCheckTimeout, ctxErr)
@@ -652,7 +652,7 @@ func runDescriptorSelfCheck(ctx context.Context, content []byte, build func(oper
 		return nil, nil, false, err
 	}
 	defer os.Remove(f.Name())
-	// Held open across cmd.Run below: ExtraFiles hands the child this
+	// Held open across runChild below: ExtraFiles hands the child this
 	// descriptor at fork, so closing it any earlier leaves nothing at
 	// /dev/fd/3 for the child to open.
 	defer f.Close()
@@ -672,7 +672,7 @@ func runDescriptorSelfCheck(ctx context.Context, content []byte, build func(oper
 	cmd.WaitDelay = waitDelay
 	cmd.ExtraFiles = extraFiles
 
-	if runErr := cmd.Run(); runErr != nil {
+	if runErr := runChild(cmd); runErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return outBuf.Bytes(), errBuf.Bytes(), true, ctxErr
 		}

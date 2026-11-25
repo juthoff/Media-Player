@@ -69,3 +69,9 @@ with no supplementary groups.
 - `/data`, the #707 owner rule, the signing key and `run.sh` are unchanged.
 - The children still read every library file and can still write to their
   standard output. What they lose is everything else root can reach.
+- Every child shares uid 2001, so a process one exploited child forks could
+  outlive it and ptrace or `pidfd_getfd` the next one. Each child therefore
+  leads its own process group, and the server kills that whole group on
+  cancellation and after a normal exit (#779). A descendant that calls `setsid` or
+  `setpgid` leaves the group and still survives. Closing that gap needs a PID namespace,
+  a cgroup or a uid per concurrent child, and is tracked as a follow-up.

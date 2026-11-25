@@ -960,7 +960,7 @@ func runFFmpeg(ctx context.Context, binary string, tr trampoline, runAs *Identit
 	// would leave cmd holding a shorter slice than operand names in args.
 	cmd.ExtraFiles = extraFiles
 
-	err = cmd.Run()
+	err = runChild(cmd)
 	// A cancelled or expired context surfaces as a signal in err, which says
 	// nothing about which of the two it was; see the function comment for why
 	// only the failing path asks.

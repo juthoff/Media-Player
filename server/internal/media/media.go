@@ -51,23 +51,79 @@ type Identity struct {
 // setgroups(len(Groups)) for any Credential without NoSetGroups, so even nil
 // would leave the child with none of the supplementary groups it would
 // otherwise inherit from this process; the empty slice states that rather
-// than relying on it. A nil runAs leaves SysProcAttr nil rather
-// than asking for 0/0, because setting any Credential calls setgroups, which
-// a non-root server may not.
+// than relying on it. A nil runAs leaves the Credential nil rather than asking
+// for 0/0, because setting any Credential calls setgroups, which a non-root
+// server may not.
+//
+// Every child also leads a process group of its own (Setpgid), and its Cancel
+// kills that whole group as well as the one pid exec.CommandContext would, so
+// a descendant an exploited child forked dies with it (#779). Only a run
+// started through runChild also kills the group after a normal exit. A
+// descendant that leaves the group with setsid or setpgid still escapes; the
+// complete fix is a PID namespace, a cgroup or a uid per child, which this does
+// not attempt.
 func childCmd(ctx context.Context, binary string, args []string, runAs *Identity) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Env = []string{}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if runAs != nil {
-		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{
+		cmd.SysProcAttr.Credential = &syscall.Credential{
 			Uid: runAs.UID,
 			Gid: runAs.GID,
 			// readableBy compares Identity.GID alone because of this empty
 			// list; granting supplementary groups here would make Probe refuse
 			// files the child could in fact read (#780).
 			Groups: []uint32{},
-		}}
+		}
+	}
+	cmd.Cancel = func() error {
+		// The leader as well as the group, always: a leader that left its
+		// group with setsid or setpgid is not reached by the group kill, and
+		// would otherwise run on past its deadline until WaitDelay, or forever
+		// where none is set, as exec.CommandContext's own Cancel never let it.
+		groupErr := killGroup(cmd.Process.Pid)
+		leaderErr := cmd.Process.Kill()
+		// exec.Cmd reads any error but os.ErrProcessDone as a failed Wait: a
+		// group kill that landed is success, otherwise the leader's own Kill
+		// answers for Cancel.
+		if groupErr == nil {
+			return nil
+		}
+		return leaderErr
 	}
 	return cmd
+}
+
+// runChild runs cmd, which childCmd built, and then kills whatever is left of
+// its process group, so a descendant the child forked does not outlive a run
+// that ended normally either (#779). Every exec in this package goes through
+// it in place of cmd.Run. The error is cmd.Run's.
+//
+// By then the leader is reaped, but its pid cannot be handed out again while
+// any member of its group is alive, so -pid still names this child's group
+// whenever there is anything left to kill. When nothing is left the kill finds
+// no group, and its error is ignored: there is nothing it could have done.
+// Only a pid that wrapped all the way round between the reap and the kill
+// could name someone else's group, which is the residual race this accepts.
+func runChild(cmd *exec.Cmd) error {
+	err := cmd.Run()
+	// Process is nil only when Start failed (a refused Credential, say): nothing
+	// was forked, so there is no group to kill.
+	if cmd.Process != nil {
+		_ = killGroup(cmd.Process.Pid)
+	}
+	return err
+}
+
+// killGroup sends SIGKILL to the process group pid leads. A group that no
+// longer exists is reported as os.ErrProcessDone, the error exec.Cmd's Cancel
+// contract treats as "already exited".
+func killGroup(pid int) error {
+	err := syscall.Kill(-pid, syscall.SIGKILL)
+	if errors.Is(err, syscall.ESRCH) {
+		return os.ErrProcessDone
+	}
+	return err
 }
 
 const (
