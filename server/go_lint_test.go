@@ -40,6 +40,13 @@
 //     rule whose `linters` is exactly [errorlint], whose `path` is `_test\.go`
 //     and whose `text` is `comparing with`, so tests may compare errors by
 //     identity while every production comparison stays checked
+//  7. the root .golangci.yml's revive wiring (issue #981) — checks:
+//     `linters.enable` holds revive,
+//     `linters.settings.revive.enable-default-rules` is true, so a configured
+//     rule list adds to revive's defaults instead of replacing them, and
+//     `linters.settings.revive.rules` holds a `context-as-argument` rule whose
+//     `arguments` hold a map with `allow-types-before` set to `*testing.T`, so
+//     a Go test helper may take t before ctx
 package server_test
 
 import (
@@ -100,6 +107,16 @@ type golangciConfig struct {
 				// does not name the linter it suppresses.
 				RequireSpecific bool `yaml:"require-specific"`
 			} `yaml:"nolintlint"`
+			// Revive holds the options of the revive linter, a configurable
+			// successor to golint.
+			Revive struct {
+				// EnableDefaultRules makes revive run its default rule set in
+				// addition to Rules; without it a configured rule list replaces the
+				// defaults.
+				EnableDefaultRules bool `yaml:"enable-default-rules"`
+				// Rules lists the revive rules configured explicitly.
+				Rules []golangciReviveRule `yaml:"rules"`
+			} `yaml:"revive"`
 		} `yaml:"settings"`
 	} `yaml:"linters"`
 }
@@ -115,6 +132,16 @@ type golangciExclusionRule struct {
 	// Text is the regular expression an issue's message must match for the
 	// rule to apply.
 	Text string `yaml:"text"`
+}
+
+// golangciReviveRule is one entry of .golangci.yml's
+// `linters.settings.revive.rules`, the subset of its fields these tests read.
+type golangciReviveRule struct {
+	// Name is the revive rule the entry configures.
+	Name string `yaml:"name"`
+	// Arguments holds the rule's options as YAML decodes them: each element is
+	// a scalar, a list or a map[string]any, depending on the rule.
+	Arguments []any `yaml:"arguments"`
 }
 
 // readLintFile reads rel, a slash-separated path relative to the repository
@@ -220,7 +247,7 @@ func TestGoLintToolPinned(t *testing.T) {
 
 // TestGoLintConfig pins the shape of the root .golangci.yml that
 // golangci-lint v2 needs, the exclusion of the generated API tree, and the
-// linters enabled beyond the standard set. See scenarios 4 to 6 in the file
+// linters enabled beyond the standard set. See scenarios 4 to 7 in the file
 // header.
 func TestGoLintConfig(t *testing.T) {
 	t.Parallel()
@@ -329,6 +356,45 @@ func TestGoLintConfig(t *testing.T) {
 					t.Errorf(".golangci.yml linters.exclusions.rules = %+v, want a rule with linters "+
 						"[errorlint], path %q and text %q — tests compare errors by identity on purpose, "+
 						"while a production comparison must stay checked", rules, `_test\.go`, "comparing with")
+				}
+			},
+		},
+		{
+			name: "revive enabled",
+			check: func(t *testing.T) {
+				// Attributes checked: linters.enable holds revive
+				if enable := cfg.Linters.Enable; !slices.Contains(enable, "revive") {
+					t.Errorf(".golangci.yml linters.enable = %q, want it to include revive — "+
+						"the standard set checks no naming, doc-comment or context-argument style", enable)
+				}
+			},
+		},
+		{
+			name: "revive keeps its default rules",
+			check: func(t *testing.T) {
+				// Attributes checked: linters.settings.revive.enable-default-rules is true
+				if !cfg.Linters.Settings.Revive.EnableDefaultRules {
+					t.Error(".golangci.yml linters.settings.revive.enable-default-rules is not true — " +
+						"a configured rule list would replace revive's defaults instead of adding to them")
+				}
+			},
+		},
+		{
+			name: "revive context-as-argument allows *testing.T first",
+			check: func(t *testing.T) {
+				// Attributes checked: some linters.settings.revive.rules entry is named
+				// context-as-argument and one of its arguments is a map whose
+				// allow-types-before value is the string *testing.T
+				rules := cfg.Linters.Settings.Revive.Rules
+				if !slices.ContainsFunc(rules, func(r golangciReviveRule) bool {
+					return r.Name == "context-as-argument" && slices.ContainsFunc(r.Arguments, func(arg any) bool {
+						m, ok := arg.(map[string]any)
+						return ok && m["allow-types-before"] == "*testing.T"
+					})
+				}) {
+					t.Errorf(".golangci.yml linters.settings.revive.rules = %+v, want a context-as-argument "+
+						"rule with argument allow-types-before: %q — a Go test helper takes t first, then ctx",
+						rules, "*testing.T")
 				}
 			},
 		},

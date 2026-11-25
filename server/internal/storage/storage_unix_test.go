@@ -857,7 +857,7 @@ func TestOpenPriorStateIsNotFirstRun(t *testing.T) {
 		},
 		{
 			name: "prior-state paths that do not exist leave the start a first run",
-			stage: func(t *testing.T, dir string) []string {
+			stage: func(_ *testing.T, dir string) []string {
 				return []string{
 					filepath.Join(dir, "stream-signing.key"),
 					filepath.Join(dir, "thumbnails"),

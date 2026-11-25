@@ -2182,7 +2182,7 @@ libraries:
 		}{
 			{
 				name: "from the environment",
-				load: func(t *testing.T, dur streamingDuration, v string) (config.Config, error) {
+				load: func(_ *testing.T, dur streamingDuration, v string) (config.Config, error) {
 					return config.Load(nil, envOf(map[string]string{dur.env: v}), io.Discard)
 				},
 			},

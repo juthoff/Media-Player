@@ -829,20 +829,20 @@ func TestContract(t *testing.T) {
 		// routes sharing one when a duplicate exists.
 		t.Parallel()
 
-		routesById := make(map[string][]string)
+		routesByID := make(map[string][]string)
 		var order []string
 		for _, op := range operations(root) {
 			if op.id == "" {
 				continue // absence is the previous scenario's finding, not this one's
 			}
-			if _, seen := routesById[op.id]; !seen {
+			if _, seen := routesByID[op.id]; !seen {
 				order = append(order, op.id)
 			}
-			routesById[op.id] = append(routesById[op.id], op.route())
+			routesByID[op.id] = append(routesByID[op.id], op.route())
 		}
 
 		for _, id := range order {
-			if routes := routesById[id]; len(routes) > 1 {
+			if routes := routesByID[id]; len(routes) > 1 {
 				t.Errorf("operationId %q is used by %d operations (%s); "+
 					"generators derive method names from it and would collide",
 					id, len(routes), strings.Join(routes, ", "))
@@ -961,9 +961,9 @@ func TestContract(t *testing.T) {
 				scheme, deviceTok)
 		}
 
-		byId := make(map[string]operation, len(want))
+		byID := make(map[string]operation, len(want))
 		for _, op := range operations(root) {
-			byId[op.id] = op
+			byID[op.id] = op
 
 			// deviceTok is what an operation without an override inherits, which
 			// the check above has just established is what the global block says.
@@ -1004,7 +1004,7 @@ func TestContract(t *testing.T) {
 
 		// Sorted so a stale allowlist reports in the same order every run.
 		for _, id := range slices.Sorted(maps.Keys(want)) {
-			if _, ok := byId[id]; !ok {
+			if _, ok := byID[id]; !ok {
 				t.Errorf("the allowlist names %q, which no longer exists; prune it rather than "+
 					"leaving it to bless a future operation of that name", id)
 			}
@@ -1128,12 +1128,12 @@ func TestContract(t *testing.T) {
 			prefix = "#/components/schemas/"
 		)
 
-		byId := make(map[string]operation)
+		byID := make(map[string]operation)
 		for _, op := range operations(root) {
-			byId[op.id] = op
+			byID[op.id] = op
 		}
 
-		op, ok := byId[id]
+		op, ok := byID[id]
 		if !ok {
 			t.Fatalf("no operation with operationId %q in the contract", id)
 		}
@@ -1193,9 +1193,9 @@ func TestContract(t *testing.T) {
 		// or a state type in any of the three languages.
 		listOperations := []string{"listMovies", "listSeries", "listContinueWatching", "listDevices"}
 
-		byId := make(map[string]operation)
+		byID := make(map[string]operation)
 		for _, op := range operations(root) {
-			byId[op.id] = op
+			byID[op.id] = op
 		}
 		schemas := field(field(root, "components"), "schemas")
 
@@ -1205,7 +1205,7 @@ func TestContract(t *testing.T) {
 				// and the existence of the component it names.
 				t.Parallel()
 
-				op, ok := byId[id]
+				op, ok := byID[id]
 				if !ok {
 					t.Fatalf("no operation with operationId %q in the contract", id)
 				}
@@ -1251,9 +1251,9 @@ func TestContract(t *testing.T) {
 		// genuinely needs one has to delete this expectation deliberately.
 		codeCarrying := []string{"startPairing", "claimPairing", "approvePairing", "issuePairing"}
 
-		byId := make(map[string]operation)
+		byID := make(map[string]operation)
 		for _, op := range operations(root) {
-			byId[op.id] = op
+			byID[op.id] = op
 		}
 		paths := field(root, "paths")
 
@@ -1263,7 +1263,7 @@ func TestContract(t *testing.T) {
 				// hoisted onto its path item, and its path template.
 				t.Parallel()
 
-				op, ok := byId[id]
+				op, ok := byID[id]
 				if !ok {
 					t.Fatalf("no operation with operationId %q in the contract", id)
 				}
@@ -1340,9 +1340,9 @@ func TestContract(t *testing.T) {
 			},
 		}
 
-		byId := make(map[string]operation)
+		byID := make(map[string]operation)
 		for _, op := range operations(root) {
-			byId[op.id] = op
+			byID[op.id] = op
 		}
 		defined := field(field(root, "components"), "responses")
 
@@ -1353,7 +1353,7 @@ func TestContract(t *testing.T) {
 				// existence of the response component it references.
 				t.Parallel()
 
-				op, ok := byId[id]
+				op, ok := byID[id]
 				if !ok {
 					t.Fatalf("no operation with operationId %q in the contract", id)
 				}
@@ -1400,13 +1400,13 @@ func TestContract(t *testing.T) {
 				t.Fatal("the document declares no operations, so this scenario would pass vacuously")
 			}
 
-			limitedIds := make(map[string]bool, len(rateLimited))
+			limitedIDs := make(map[string]bool, len(rateLimited))
 			for _, limit := range rateLimited {
-				limitedIds[limit.id] = true
+				limitedIDs[limit.id] = true
 			}
 
 			for _, op := range ops {
-				if limitedIds[op.id] {
+				if limitedIDs[op.id] {
 					continue
 				}
 				// A 429 on any other operation tells all three generated clients
@@ -1773,9 +1773,9 @@ func TestContract(t *testing.T) {
 			{id: "getSubtitle", want: []string{"If-None-Match"}},
 		}
 
-		byId := make(map[string]operation)
+		byID := make(map[string]operation)
 		for _, op := range operations(root) {
-			byId[op.id] = op
+			byID[op.id] = op
 		}
 
 		for _, tc := range tests {
@@ -1786,7 +1786,7 @@ func TestContract(t *testing.T) {
 				// reference names.
 				t.Parallel()
 
-				op, ok := byId[tc.id]
+				op, ok := byID[tc.id]
 				if !ok {
 					t.Fatalf("no operation with operationId %q in the contract", tc.id)
 				}
@@ -1886,12 +1886,12 @@ func TestContract(t *testing.T) {
 			prefix = "#/components/schemas/"
 		)
 
-		byId := make(map[string]operation)
+		byID := make(map[string]operation)
 		for _, op := range operations(root) {
-			byId[op.id] = op
+			byID[op.id] = op
 		}
 
-		op, ok := byId[id]
+		op, ok := byID[id]
 		if !ok {
 			t.Fatalf("no operation with operationId %q in the contract", id)
 		}
@@ -1973,11 +1973,11 @@ func TestContract(t *testing.T) {
 			wantCacheRef = "#/components/headers/SubtitleCacheControl"
 		)
 
-		byId := make(map[string]operation)
+		byID := make(map[string]operation)
 		for _, op := range operations(root) {
-			byId[op.id] = op
+			byID[op.id] = op
 		}
-		op, ok := byId[id]
+		op, ok := byID[id]
 		if !ok {
 			t.Fatalf("no operation with operationId %q in the contract", id)
 		}

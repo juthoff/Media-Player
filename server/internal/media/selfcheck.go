@@ -18,6 +18,7 @@
 // descriptor check, as checkProbeDescriptor, to confirm a descriptor failure
 // is the machine's before it stops a root over it (#784) — through the
 // memory-limit trampoline when its probes go through it (#788).
+
 package media
 
 import (

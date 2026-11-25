@@ -51,14 +51,14 @@ const (
 	userCodeMaxLength = 32
 )
 
-// withinBounds reports whether a caller-supplied string is between min and max
-// characters long.
+// withinBounds reports whether a caller-supplied string is between minLen and
+// maxLen characters long.
 //
 // Characters rather than bytes, matching JSON Schema's minLength and maxLength —
 // the same distinction deviceNameMaxLength documents, and the same reason.
-func withinBounds(value string, min, max int) bool {
+func withinBounds(value string, minLen, maxLen int) bool {
 	n := utf8.RuneCountInString(value)
-	return n >= min && n <= max
+	return n >= minLen && n <= maxLen
 }
 
 // StartPairing begins a pairing attempt for a device that has no token.

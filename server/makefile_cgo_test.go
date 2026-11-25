@@ -78,9 +78,9 @@ func makefileRoot(t *testing.T) string {
 func cgoSeenByRecipe(t *testing.T, args ...string) string {
 	t.Helper()
 
-	real := filepath.Join(makefileRoot(t), "Makefile")
+	realMakefile := filepath.Join(makefileRoot(t), "Makefile")
 	dir := t.TempDir()
-	body := "include " + real + "\n\nprint-cgo:\n\t@echo CGO_ENABLED=$$CGO_ENABLED\n"
+	body := "include " + realMakefile + "\n\nprint-cgo:\n\t@echo CGO_ENABLED=$$CGO_ENABLED\n"
 	if err := os.WriteFile(filepath.Join(dir, "Makefile"), []byte(body), 0o644); err != nil {
 		t.Fatalf("write temp Makefile: %v", err)
 	}

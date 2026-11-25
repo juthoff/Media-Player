@@ -397,12 +397,12 @@ func TestReadSidecar(t *testing.T) {
 // file exactly size bytes — a legal document of a chosen length, so the cap
 // scenarios test the cap and not a parse failure.
 func padded(content string, size int) string {
-	const open, close = "<!--", "-->"
-	fill := size - len(content) - len(open) - len(close)
+	const openMark, closeMark = "<!--", "-->"
+	fill := size - len(content) - len(openMark) - len(closeMark)
 	if fill < 0 {
 		panic("padded: content already past the size")
 	}
-	return content + open + strings.Repeat("x", fill) + close
+	return content + openMark + strings.Repeat("x", fill) + closeMark
 }
 
 // TestReadSidecarRefusesEscapes is scenario 7. See the file header.

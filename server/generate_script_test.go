@@ -167,13 +167,13 @@ func stubNodeModules(t *testing.T, root string) {
 func stubPATH(t *testing.T, tools ...string) string {
 	t.Helper()
 
-	real, err := exec.LookPath("dirname")
+	realDirname, err := exec.LookPath("dirname")
 	if err != nil {
 		t.Skip("skipping: dirname not found on PATH; tools/generate.sh needs it to locate its own root")
 	}
 
 	dir := t.TempDir()
-	if err := os.Symlink(real, filepath.Join(dir, "dirname")); err != nil {
+	if err := os.Symlink(realDirname, filepath.Join(dir, "dirname")); err != nil {
 		t.Fatalf("symlink dirname: %v", err)
 	}
 	for _, tool := range tools {
@@ -193,7 +193,7 @@ func tree(t *testing.T, root string) []string {
 	t.Helper()
 
 	var paths []string
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(root, func(path string, _ fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}

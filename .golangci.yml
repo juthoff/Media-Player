@@ -40,6 +40,11 @@ linters:
     # //nolint:errorlint saying why; tests are exempt from the comparison check
     # below.
     - errorlint
+    # Naming, doc-comment, context-argument and unused-parameter style
+    # (issue #981), with revive's default rules (settings below). The one name
+    # the tree cannot change, CreateStreamUrl, is dictated by the generated
+    # gen.ServerInterface and carries a //nolint:revive saying so.
+    - revive
 
   # Evaluated and rejected (issue #894):
   # - bodyclose: every finding was a false positive. The tree's only HTTP
@@ -48,9 +53,8 @@ linters:
   #   cannot follow a body across a call. Enabling it would mean a //nolint at
   #   every call site of a helper that is already correct.
   #
-  # Still to evaluate, each in its own sub-issue of #894: revive (#981) and
-  # gosec (#982). Each reports findings that need a per-site
-  # decision rather than a mechanical fix.
+  # Still to evaluate, in its own sub-issue of #894: gosec (#982). It reports
+  # findings that need a per-site decision rather than a mechanical fix.
 
   settings:
     misspell:
@@ -63,6 +67,17 @@ linters:
       require-explanation: true
       # A bare //nolint, which silences every linter on the line, is refused.
       require-specific: true
+    revive:
+      # Keep revive's default rules, which the pinned golangci-lint.mod fixes,
+      # and treat the rules listed below as additions and tunings; without
+      # this, a rules list replaces the defaults outright.
+      enable-default-rules: true
+      rules:
+        # A test helper takes t first, then ctx, as Go's testing idiom has
+        # it; ctx must still come first everywhere else.
+        - name: context-as-argument
+          arguments:
+            - allow-types-before: "*testing.T"
 
   exclusions:
     presets:

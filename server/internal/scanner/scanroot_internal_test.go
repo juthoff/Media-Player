@@ -179,8 +179,8 @@ func registeredRoot(t *testing.T, db *storage.DB, name string, kind library.Type
 // A struct literal rather than New, so ctx is the scenario's own cancellable
 // one — New mints a context and a cancel of its own that nothing here could
 // reach without going through Shutdown, which is a different subject.
-func scanningScanner(t *testing.T, db *storage.DB, prober *media.Prober,
-	logger *slog.Logger, ctx context.Context) *Scanner {
+func scanningScanner(t *testing.T, ctx context.Context, db *storage.DB,
+	prober *media.Prober, logger *slog.Logger) *Scanner {
 	t.Helper()
 
 	return &Scanner{
@@ -212,8 +212,8 @@ func TestScanRootAbandonsARootWhoseProbesCannotBeParsed(t *testing.T) {
 	db := liveIndex(t)
 	lib := registeredRoot(t, db, "Filme", library.TypeMovie,
 		mediaTree(t, "Casablanca (1942).mp4", "Metropolis (1927).mp4"))
-	s := scanningScanner(t, db, proberPrinting(t, "not the document ffprobe prints\n"),
-		discardingLogger(), t.Context())
+	s := scanningScanner(t, t.Context(), db, proberPrinting(t, "not the document ffprobe prints\n"),
+		discardingLogger())
 
 	_, unmatched, _, err := s.scanRoot(t.Context(), lib, scanMode{}, map[string]struct{}{})
 	if !errors.Is(err, media.ErrMalformedOutput) {
@@ -260,7 +260,7 @@ func TestScanRootFailsWhenTheScanIsCancelledBeforeTheTitles(t *testing.T) {
 	// cancellation reaches the title write and nothing before it.
 	handler := &cancelOnLine{prefix: "the thumbnail cache directory is open", fire: cancel}
 
-	s := scanningScanner(t, db, proberPrinting(t, cannedProbeDocument), slog.New(handler), ctx)
+	s := scanningScanner(t, ctx, db, proberPrinting(t, cannedProbeDocument), slog.New(handler))
 	s.thumbnailer, _ = idleThumbnailer(t)
 	// Created here, at a mode the scan itself would never choose, so the check
 	// inside thumbnailAll has something to say. MkdirAll leaves an existing
@@ -299,7 +299,7 @@ func TestScanAllRecordsACancelledRootAsAnInterruption(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	handler := &cancelOnLine{prefix: "the thumbnail cache directory is open", fire: cancel}
 
-	s := scanningScanner(t, db, proberPrinting(t, cannedProbeDocument), slog.New(handler), ctx)
+	s := scanningScanner(t, ctx, db, proberPrinting(t, cannedProbeDocument), slog.New(handler))
 	s.thumbnailer, _ = idleThumbnailer(t)
 	s.thumbnailDir = filepath.Join(t.TempDir(), "thumbnails")
 	if err := os.MkdirAll(s.thumbnailDir, 0o777); err != nil {
@@ -381,7 +381,7 @@ func TestScanRootFailsWhenTheScanIsCancelledBeforeTheReportIsStored(t *testing.T
 	// write in the pass — the last thing that happens before scanRoot stores
 	// the report's unmatched entries.
 	handler := &cancelOnLine{prefix: "removed empty seasons and series", fire: cancel}
-	s := scanningScanner(t, db, proberPrinting(t, cannedProbeDocument), slog.New(handler), ctx)
+	s := scanningScanner(t, ctx, db, proberPrinting(t, cannedProbeDocument), slog.New(handler))
 
 	_, _, _, err = s.scanRoot(ctx, lib, scanMode{}, map[string]struct{}{})
 	if !handler.hasFired() {
@@ -571,7 +571,7 @@ func TestScanRootTagsEveryLookalikeClaimant(t *testing.T) {
 
 			db := liveIndex(t)
 			lib := registeredRoot(t, db, "Bibliothek", tc.kind, root)
-			s := scanningScanner(t, db, proberPrinting(t, cannedProbeDocument), discardingLogger(), t.Context())
+			s := scanningScanner(t, t.Context(), db, proberPrinting(t, cannedProbeDocument), discardingLogger())
 
 			_, unmatched, collisions, err := s.scanRoot(t.Context(), lib, scanMode{}, map[string]struct{}{})
 			if err != nil {
@@ -659,7 +659,7 @@ func TestScanRootWritesAMovieRootsRowsInTheOrdinaryForm(t *testing.T) {
 
 	db := liveIndex(t)
 	lib := registeredRoot(t, db, "Filme", library.TypeMovie, root)
-	s := scanningScanner(t, db, proberPrinting(t, cannedProbeDocument), discardingLogger(), t.Context())
+	s := scanningScanner(t, t.Context(), db, proberPrinting(t, cannedProbeDocument), discardingLogger())
 
 	_, unmatched, _, err := s.scanRoot(t.Context(), lib, scanMode{}, map[string]struct{}{})
 	if err != nil {

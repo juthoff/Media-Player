@@ -56,9 +56,9 @@ var subtitleIDPattern = regexp.MustCompile(`^` + regexp.QuoteMeta(library.Prefix
 // of every root — so a track a rescan dropped stays servable to a paired
 // device until then.
 //
-// params is unread for GetImage's reason: ServeContent reads If-None-Match off
-// the request itself.
-func (s *Server) GetSubtitle(w http.ResponseWriter, r *http.Request, id gen.SubtitleId, params gen.GetSubtitleParams) {
+// The bound gen.GetSubtitleParams is unread, and so unnamed, for GetImage's
+// reason: ServeContent reads If-None-Match off the request itself.
+func (s *Server) GetSubtitle(w http.ResponseWriter, r *http.Request, id gen.SubtitleId, _ gen.GetSubtitleParams) {
 	s.serveCachedFile(w, r, string(id), subtitleCache(s.subtitleDir, s.db.WebVTTs().OwningLibraries))
 }
 

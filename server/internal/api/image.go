@@ -316,11 +316,12 @@ func refuseLinkedCachedFile(root *os.Root, name string, opened fs.FileInfo) erro
 // The operation's remaining status, the 400 above, is answered before this
 // handler is reached and is never one of these.
 //
-// params is bound by the generated wrapper and deliberately unread. The only
-// field on it is the contract's If-None-Match, and ServeContent reads that
-// header off the request itself — passing the bound copy anywhere would be a
-// second spelling of the same value with nothing to keep the two in step. It
-// stays in the signature because the generated ServerInterface puts it there.
+// The gen.GetImageParams the generated wrapper binds is deliberately unread,
+// hence its blank name. The only field on it is the contract's If-None-Match,
+// and ServeContent reads that header off the request itself — passing the
+// bound copy anywhere would be a second spelling of the same value with
+// nothing to keep the two in step. It stays in the signature because the
+// generated ServerInterface puts it there.
 //
 // Content-Type is set rather than left to ServeContent, which sniffs the first
 // bytes of the file whenever it cannot infer a type from the name it was given
@@ -331,7 +332,7 @@ func refuseLinkedCachedFile(root *os.Root, name string, opened fs.FileInfo) erro
 // It goes out with nosniff, which is what makes the declared type binding on
 // a browser rather than advisory — this is the one route in the API that
 // hands a browser-rendered body to a request carrying no credential at all.
-func (s *Server) GetImage(w http.ResponseWriter, r *http.Request, id gen.ImageId, params gen.GetImageParams) {
+func (s *Server) GetImage(w http.ResponseWriter, r *http.Request, id gen.ImageId, _ gen.GetImageParams) {
 	s.serveCachedFile(w, r, string(id), thumbnailCache(s.thumbnailDir, s.db.Images().OwningLibraries))
 }
 

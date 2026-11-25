@@ -302,7 +302,7 @@ func TestServiceIndexFailures(t *testing.T) {
 			},
 			{
 				name: "Revoke, which would otherwise report a device as already gone",
-				call: func(t *testing.T, ctx context.Context, s *auth.Service) error {
+				call: func(_ *testing.T, ctx context.Context, s *auth.Service) error {
 					return s.Revoke(ctx, "dv_whatever")
 				},
 				refusals: []error{auth.ErrUnknownDevice},

@@ -315,8 +315,8 @@ func TestScanRootDoesNotReadAnUnsearchableDirectoryAsRenamed(t *testing.T) {
 		t.Fatalf("seeding the row the rename check would protect: %v", err)
 	}
 
-	s := scanningScanner(t, db, proberPrinting(t, cannedProbeDocument),
-		discardingLogger(), t.Context())
+	s := scanningScanner(t, t.Context(), db, proberPrinting(t, cannedProbeDocument),
+		discardingLogger())
 
 	_, unmatched, _, err := s.scanRoot(t.Context(), lib, scanMode{}, map[string]struct{}{})
 	if err != nil {
@@ -392,8 +392,8 @@ func TestScanRootResurrectsATombstonedRowWhoseWalkedPathIsOnlyRetained(t *testin
 		t.Fatalf("tombstoning the seeded row: %v", err)
 	}
 
-	s := scanningScanner(t, db, proberPrinting(t, cannedProbeDocument),
-		discardingLogger(), t.Context())
+	s := scanningScanner(t, t.Context(), db, proberPrinting(t, cannedProbeDocument),
+		discardingLogger())
 
 	if _, _, _, err := s.scanRoot(t.Context(), lib, scanMode{}, map[string]struct{}{}); err != nil {
 		t.Fatalf("scanRoot() = %v, want nil", err)

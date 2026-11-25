@@ -820,7 +820,7 @@ func TestCredentialRoutePatterns(t *testing.T) {
 			mux := http.NewServeMux()
 			gen.HandlerWithOptions(server, gen.StdHTTPServerOptions{
 				BaseRouter: mux,
-				ErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, _ error) {
+				ErrorHandlerFunc: func(_ http.ResponseWriter, r *http.Request, _ error) {
 					seen = &r.Pattern
 				},
 			})

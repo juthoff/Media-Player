@@ -21,7 +21,7 @@ import (
 // Whether the file is playable, and whether it is still on the mount, are both
 // settled here rather than at play time — the contract puts them here so that a
 // client never hands a dead URL to a video element.
-func (s *Server) CreateStreamUrl(w http.ResponseWriter, r *http.Request, pType gen.ItemTypePath, id gen.ItemId) {
+func (s *Server) CreateStreamUrl(w http.ResponseWriter, r *http.Request, pType gen.ItemTypePath, id gen.ItemId) { //nolint:revive // var-naming: gen.ServerInterface fixes this name, generated from the createStreamUrl operationId
 	itemType := library.ItemType(pType)
 	if !itemType.Valid() {
 		// A 404 rather than the 400 upsertProgress answers for the same
@@ -83,11 +83,12 @@ func (s *Server) CreateStreamUrl(w http.ResponseWriter, r *http.Request, pType g
 // The token is never logged and never echoed. internalError records the
 // operation and a path the request log has already redacted, and the errors
 // internal/streaming returns are constant sentences by construction.
-func (s *Server) StreamMedia(w http.ResponseWriter, r *http.Request, token gen.StreamToken, params gen.StreamMediaParams) {
-	// params is bound by the generated wrapper and deliberately unused. The Range
-	// header is judged in internal/streaming, which reads r.Header directly
-	// because it needs If-Range as well — and because http.ServeContent parses
-	// the raw header again regardless of what was bound here.
+func (s *Server) StreamMedia(w http.ResponseWriter, r *http.Request, token gen.StreamToken, _ gen.StreamMediaParams) {
+	// The gen.StreamMediaParams the generated wrapper binds is deliberately
+	// unused, hence its blank name. The Range header is judged in
+	// internal/streaming, which reads r.Header directly because it needs
+	// If-Range as well — and because http.ServeContent parses the raw header
+	// again regardless of what was bound here.
 	err := s.stream.Serve(w, r, token)
 
 	var badRange *streaming.RangeError
