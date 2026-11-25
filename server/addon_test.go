@@ -91,8 +91,12 @@
 //     `make addon-context` adds, is a file in deploy/addon/; no
 //     Dockerfile.dockerignore remains in deploy/addon/, since a root-context
 //     allowlist would exclude everything from the flat one; no chmod (RUN chmod or
-//     COPY --chmod) sets a setuid, setgid or sticky bit; the last CMD runs
-//     /run.sh
+//     COPY --chmod) sets a setuid, setgid or sticky bit; the last RUN strips
+//     every setuid and setgid bit image-wide (`find / -xdev -type f -perm
+//     /6000 -exec chmod a-s {} +`) and fails the build if any file with mode
+//     /6000 remains (`find / -xdev -type f -perm /6000 -print -exec false
+//     {} +`, which also fails on a find error), so no
+//     later RUN can bring one back (#778); the last CMD runs /run.sh
 //  5. run.sh — checks: the first line is `#!/bin/sh`; the script contains
 //     `set -eu`, `umask 077` and `set -C` (noclobber, so the config file is
 //     created exclusively rather than written through whatever reappears at
@@ -1281,6 +1285,30 @@ func TestAddonDockerfileBuildsTheRuntimeImage(t *testing.T) {
 					t.Errorf("%q sets a setuid, setgid or sticky bit with mode %s", instruction, mode)
 				}
 			}
+		}
+	})
+
+	t.Run("the last RUN strips every setuid and setgid bit", func(t *testing.T) {
+		// #778: ffprobe and ffmpeg run as uid 2001 without no_new_privs, so a
+		// setuid-root binary left in the base image is a path back to root.
+		// The strip must be the last RUN: a later apt-get install or useradd
+		// could install a fresh setuid or setgid file after it.
+		// The check is `-exec false`, not `! find … | grep .`: under the base
+		// image's pipefail, a find error after printing a match would turn
+		// that pipeline's status into 1 and the `!` into a pass. `-exec false
+		// {} +` fails find on any match and on any error alike.
+		terms := []string{
+			"find / -xdev -type f -perm /6000 -exec chmod a-s {} +",
+			"find / -xdev -type f -perm /6000 -print -exec false {} +",
+		}
+		if len(runs) == 0 {
+			t.Fatalf("Dockerfile has no RUN instruction")
+		}
+		if last := runs[len(runs)-1]; !containsAll(last, terms) {
+			t.Errorf("last RUN = %q, want it to contain all of %q: children run as uid %s with no "+
+				"no_new_privs, so a setuid-root binary is a path back to root, and the strip must be the "+
+				"last RUN because a later apt-get install or useradd could add a setuid or setgid file "+
+				"again (#778)", last, terms, addonChildID)
 		}
 	})
 

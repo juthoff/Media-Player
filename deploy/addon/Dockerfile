@@ -27,6 +27,15 @@ RUN ffmpeg -hide_banner -decoders | grep -w cc_dec > /dev/null \
 RUN groupadd --system --gid 2001 mediachild \
     && useradd --system --uid 2001 --gid 2001 --no-create-home --shell /usr/sbin/nologin mediachild
 
+# No file in the image keeps a setuid or setgid bit. Nothing sets no_new_privs on the mediachild
+# children (Go's SysProcAttr has no field for it), so an exploited ffprobe could exec the base's
+# setuid-root su, mount or passwd, and a bug in any of them would be a path back to root (#778). The
+# server runs as root and needs none of them. The second find prints any file that kept a bit and
+# fails the build through `-exec false`, which also fails on a find error, where `! find | grep .`
+# under pipefail would pass. This stays the last RUN so no later install brings a bit back.
+RUN find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
+    && find / -xdev -type f -perm /6000 -print -exec false {} +
+
 # Mode 0755 and nothing more: the memlimit trampoline execs whatever path it is given, so the binary
 # must never carry a setuid or setgid bit (#219).
 COPY --chmod=0755 mediaserver-linux-arm64 /usr/bin/mediaserver

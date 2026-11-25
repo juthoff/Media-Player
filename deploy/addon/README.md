@@ -62,7 +62,7 @@ builds ([ADR 0032](../../docs/decisions/0032-resolve-client-urls-against-the-pag
 | Path | |
 |---|---|
 | `config.yaml` | The add-on manifest. It declares the name, version, the published `image:`, `aarch64` only, port 8080, `/media` and `/share` mounted read-only, the `/healthz` watchdog, and the options schema. |
-| `Dockerfile` | Builds the image. It starts from the HA Debian base, pinned by digest, adds Debian's unversioned `ffmpeg` and `jq`, refuses an `ffmpeg` that lacks `cc_dec` or `lavfi`, creates the `mediachild` account (uid and gid 2001) the media children run as, then copies in the server binary, `run.sh` and the jq program. Its build context is the flat add-on folder `make addon-context` assembles in `bin/addon/`, never the repository root. |
+| `Dockerfile` | Builds the image. It starts from the HA Debian base, pinned by digest, adds Debian's unversioned `ffmpeg` and `jq`, refuses an `ffmpeg` that lacks `cc_dec` or `lavfi`, creates the `mediachild` account (uid and gid 2001) the media children run as, strips every setuid and setgid bit, then copies in the server binary, `run.sh` and the jq program. Its build context is the flat add-on folder `make addon-context` assembles in `bin/addon/`, never the repository root. |
 | `run.sh` | The container's command. It sets `PATH` to `/usr/bin:/bin`, translates `/data/options.json` into a 0600 config file and execs the server with `MEDIAPLAYER_CONFIG` pointing at it. |
 | `options-to-config.jq` | The translation itself: add-on options in, the server's config document out. The output is JSON, which the YAML loader reads as it is. jq leaves U+0085, U+2028 and U+2029 raw, and YAML would fold them as line breaks, so the loader refuses any option holding one and the start fails instead (#718). |
 | `push.sh` | A developer helper, not part of the image. It runs `make addon-context` and copies the assembled folder to a Home Assistant host's `/addons/mediaplayer` over scp (`make addon-push HOST=…`). With `--measure` (`make addon-push-measure HOST=…`) it copies the media package's test binary to `/addons/mediaplayer-measure` instead, for the memory-ceiling harness (see "The ffmpeg build"). |
@@ -355,6 +355,16 @@ given, so a privileged bit would make it a primitive for anyone who can run it. 
 copies it with mode `0755`, `server/addon_test.go` refuses any special bit, and no wrapper may pass
 an unprivileged caller's arguments through
 ([#219](https://github.com/juthoff/Media-Player/issues/219)).
+
+**No file in the image is setuid or setgid.** Nothing sets `no_new_privs` on the `mediachild`
+children, because Go's `SysProcAttr` has no field for it. The pinned base ships `su`, `mount`,
+`umount`, `passwd`, `chsh`, `chfn`, `gpasswd`, `newgrp` and s6's `s6-overlay-suexec` setuid-root.
+An exploited `ffprobe` could exec any of them, so a bug in one would be a way back to root. The
+last `RUN` clears every such bit image-wide, then fails the build if any file still has mode
+`/6000`. The server already runs as root and needs none of these bits. s6's `suexec` needs its bit
+only when a container starts as non-root, and the Supervisor starts this one as root. The step
+stays the last `RUN`, so a later package install cannot bring a bit back, and
+`server/addon_test.go` pins both of those properties ([#778](https://github.com/juthoff/Media-Player/issues/778)).
 
 **`ffprobe` and `ffmpeg` run as `mediachild`, the server as root.** They are the only processes that
 parse files nobody in this repository wrote, so they run as uid and gid `2001`, with no
