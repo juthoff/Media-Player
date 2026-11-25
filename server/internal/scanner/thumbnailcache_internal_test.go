@@ -453,8 +453,8 @@ func TestWriteAtomicallyFailsWithoutLitterOrPath(t *testing.T) {
 			}
 			var pathErr *fs.PathError
 			var linkErr *os.LinkError
-			_, isPath := err.(*fs.PathError)
-			_, isLink := err.(*os.LinkError)
+			_, isPath := err.(*fs.PathError) //nolint:errorlint // pins a bare error, as withoutPath needs
+			_, isLink := err.(*os.LinkError) //nolint:errorlint // pins a bare error, as withoutPath needs
 			if !isPath && !isLink {
 				t.Errorf("writeAtomically returned %T (%v), want a bare %T or %T — withoutPath strips "+
 					"only those, by type assertion: %s", err, err, pathErr, linkErr, tc.why)

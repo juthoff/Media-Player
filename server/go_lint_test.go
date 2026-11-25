@@ -35,6 +35,11 @@
 //     checks: `linters.enable` holds misspell and nolintlint, and
 //     `linters.settings.nolintlint.require-explanation` and `.require-specific`
 //     are both true
+//  6. the root .golangci.yml's errorlint wiring (issue #980) — checks:
+//     `linters.enable` holds errorlint, and `linters.exclusions.rules` holds a
+//     rule whose `linters` is exactly [errorlint], whose `path` is `_test\.go`
+//     and whose `text` is `comparing with`, so tests may compare errors by
+//     identity while every production comparison stays checked
 package server_test
 
 import (
@@ -77,6 +82,9 @@ type golangciConfig struct {
 		Exclusions struct {
 			// Paths lists the path patterns whose issues are dropped.
 			Paths []string `yaml:"paths"`
+			// Rules lists the per-issue exclusion rules: each drops the issues
+			// that match every one of its non-empty fields.
+			Rules []golangciExclusionRule `yaml:"rules"`
 		} `yaml:"exclusions"`
 		// Enable lists the linters turned on in addition to the Default set.
 		Enable []string `yaml:"enable"`
@@ -94,6 +102,19 @@ type golangciConfig struct {
 			} `yaml:"nolintlint"`
 		} `yaml:"settings"`
 	} `yaml:"linters"`
+}
+
+// golangciExclusionRule is one entry of .golangci.yml's
+// `linters.exclusions.rules`, the subset of its fields these tests read.
+type golangciExclusionRule struct {
+	// Linters names the linters whose issues the rule drops.
+	Linters []string `yaml:"linters"`
+	// Path is the regular expression a file's path must match for the rule to
+	// apply.
+	Path string `yaml:"path"`
+	// Text is the regular expression an issue's message must match for the
+	// rule to apply.
+	Text string `yaml:"text"`
 }
 
 // readLintFile reads rel, a slash-separated path relative to the repository
@@ -199,7 +220,7 @@ func TestGoLintToolPinned(t *testing.T) {
 
 // TestGoLintConfig pins the shape of the root .golangci.yml that
 // golangci-lint v2 needs, the exclusion of the generated API tree, and the
-// linters enabled beyond the standard set. See scenarios 4 and 5 in the file
+// linters enabled beyond the standard set. See scenarios 4 to 6 in the file
 // header.
 func TestGoLintConfig(t *testing.T) {
 	t.Parallel()
@@ -282,6 +303,32 @@ func TestGoLintConfig(t *testing.T) {
 				if !cfg.Linters.Settings.Nolintlint.RequireSpecific {
 					t.Error(".golangci.yml linters.settings.nolintlint.require-specific is not true — " +
 						"a bare //nolint silences every linter on the line, not just the one meant")
+				}
+			},
+		},
+		{
+			name: "errorlint enabled",
+			check: func(t *testing.T) {
+				// Attributes checked: linters.enable holds errorlint
+				if enable := cfg.Linters.Enable; !slices.Contains(enable, "errorlint") {
+					t.Errorf(".golangci.yml linters.enable = %q, want it to include errorlint — "+
+						"the standard set lets == on an error and %%v on a wrapped cause through", enable)
+				}
+			},
+		},
+		{
+			name: "errorlint comparisons allowed in tests only",
+			check: func(t *testing.T) {
+				// Attributes checked: some linters.exclusions.rules entry has linters
+				// exactly [errorlint], path `_test\.go` and text `comparing with`
+				rules := cfg.Linters.Exclusions.Rules
+				if !slices.ContainsFunc(rules, func(r golangciExclusionRule) bool {
+					return slices.Equal(r.Linters, []string{"errorlint"}) &&
+						r.Path == `_test\.go` && r.Text == "comparing with"
+				}) {
+					t.Errorf(".golangci.yml linters.exclusions.rules = %+v, want a rule with linters "+
+						"[errorlint], path %q and text %q — tests compare errors by identity on purpose, "+
+						"while a production comparison must stay checked", rules, `_test\.go`, "comparing with")
 				}
 			},
 		},

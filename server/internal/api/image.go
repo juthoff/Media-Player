@@ -615,7 +615,7 @@ func foreignCacheDirOwner(sys any) (uid uint32, foreign bool) {
 // call site does that today, but the assertion is what keeps the guarantee
 // from silently depending on that staying true.
 func withoutPath(err error) error {
-	if pathErr, ok := err.(*fs.PathError); ok {
+	if pathErr, ok := err.(*fs.PathError); ok { //nolint:errorlint // bare only, see above
 		return pathErr.Err
 	}
 	return err

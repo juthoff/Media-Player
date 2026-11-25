@@ -665,10 +665,10 @@ func writeSigningKey(path string, key []byte) error {
 // original error before either of the log sites is reached, so nothing it
 // matches on is affected.
 func withoutPath(err error) error {
-	if pathErr, ok := err.(*fs.PathError); ok {
+	if pathErr, ok := err.(*fs.PathError); ok { //nolint:errorlint // bare only, see above
 		return pathErr.Err
 	}
-	if linkErr, ok := err.(*os.LinkError); ok {
+	if linkErr, ok := err.(*os.LinkError); ok { //nolint:errorlint // bare only, see above
 		return linkErr.Err
 	}
 	return err

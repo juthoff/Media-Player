@@ -358,7 +358,7 @@ func mux(t *testing.T, name string, args ...string) (root, rel string, err error
 	var diagnostics bytes.Buffer
 	cmd.Stderr = &diagnostics
 	if err := cmd.Run(); err != nil {
-		return "", "", fmt.Errorf("this ffmpeg could not produce %s (%v): %s", name, err, diagnostics.String())
+		return "", "", fmt.Errorf("this ffmpeg could not produce %s (%w): %s", name, err, diagnostics.String())
 	}
 
 	stat, err := os.Stat(path)

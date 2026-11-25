@@ -191,7 +191,7 @@ func (s *Server) runtimeOf(ctx context.Context, itemType library.ItemType, id st
 		// corruption GetEpisode answers 500 for.
 		series, err := s.db.Series().Get(ctx, episode.SeriesID)
 		if err != nil {
-			return 0, false, fmt.Errorf("api: reading the series of episode %s: %v", id, err)
+			return 0, false, fmt.Errorf("api: reading the series of episode %s: %v", id, err) //nolint:errorlint // flattened on purpose, see above
 		}
 		if !s.configured(series.LibraryID) {
 			return 0, false, storage.ErrNotFound

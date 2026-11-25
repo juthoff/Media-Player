@@ -31,18 +31,26 @@
 //  3. a binary that never answers is reported as a timeout — checks: that the
 //     error unwraps to both the sentinel and context.DeadlineExceeded, and that
 //     its text says the binary did not answer rather than naming a status
+//  4. a silent failure keeps the child's own error in the chain, for each of
+//     the three checks that report one — runSelfCheck, verifyConvertArgv and
+//     runTrampolineSelfCheck (issue #980) — checks: that the error unwraps to
+//     the check's sentinel, that errors.As finds an *exec.ExitError in it, and
+//     that the ExitError's ExitCode is the fake's own status. Formatting the
+//     cause with %v rather than %w flattens it into text and fails this
 //
 // Out of scope:
 //   - Which flags each check runs, which memoryceilingselfcheck_test.go's
 //     scenario 6 and the two construction-time argv scenarios pin.
 //   - runTrampolineSelfCheck and runDescriptorSelfCheck, the other two runners
 //     in this file, which memoryceilingselfcheck_test.go and selfcheck_test.go
-//     own.
+//     own — beyond scenario 4, which holds the three silent-failure paths to
+//     one rule in one place.
 package media
 
 import (
 	"context"
 	"errors"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -140,5 +148,78 @@ func TestRunSelfCheckReportsATimeout(t *testing.T) {
 	if !strings.Contains(err.Error(), "did not answer a self-test run within") {
 		t.Errorf("runSelfCheck() = %v, want the message to say the binary never answered rather "+
 			"than naming an exit status it never produced", err)
+	}
+}
+
+// silentFailureExit is the status scenario 4's fake exits with: neither 1, the
+// status a shell reports for many of its own failures, nor one of
+// memlimit.Failed's, so an ExitCode that matches it can only be the fake's.
+const silentFailureExit = 3
+
+// TestSelfCheckSilentFailureKeepsTheExitError covers scenario 4 in the file
+// header.
+func TestSelfCheckSilentFailureKeepsTheExitError(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// sentinel is the error the check under test wraps every failure in.
+		sentinel error
+		// check runs the check under test against binary.
+		check func(t *testing.T, binary string) error
+	}{
+		{
+			name:     "runSelfCheck",
+			sentinel: ErrProbeArgvRejected,
+			check: func(t *testing.T, binary string) error {
+				return runSelfCheck(t.Context(), binary, probeArgvSelfCheckArgs(), ErrProbeArgvRejected, nil)
+			},
+		},
+		{
+			name:     "verifyConvertArgv",
+			sentinel: ErrConvertArgvRejected,
+			check: func(t *testing.T, binary string) error {
+				return verifyConvertArgv(t.Context(), binary, nil)
+			},
+		},
+		{
+			name:     "runTrampolineSelfCheck",
+			sentinel: ErrProbeMemoryCeilingUnusable,
+			check: func(t *testing.T, binary string) error {
+				// Armed through this test binary, so the run crosses
+				// memlimit.Dispatch, whose execve hands the fake's own status back.
+				tr := resolveTrampolineForTest(t, testCeiling)
+				return runTrampolineSelfCheck(t.Context(), tr, binary, probeArgvSelfCheckArgs(),
+					ErrProbeMemoryCeilingUnusable, nil)
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: errors.Is against the sentinel, errors.As to an
+			// *exec.ExitError, and that ExitError's ExitCode. Nothing goes to
+			// stderr, so the run's own error is the only reason there is to report.
+			t.Parallel()
+
+			binary, _ := exitingBinary(t, "ffmpeg", "", "", silentFailureExit)
+
+			err := tc.check(t, binary)
+
+			if !errors.Is(err, tc.sentinel) {
+				t.Fatalf("%s() = %v, want it to unwrap to %v", tc.name, err, tc.sentinel)
+			}
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) {
+				t.Fatalf("%s() = %v, want errors.As to find the child's *exec.ExitError in it — "+
+					"a cause formatted with %%v survives only as text, and a caller can no longer "+
+					"ask it for the exit status", tc.name, err)
+			}
+			if got := exitErr.ExitCode(); got != silentFailureExit {
+				t.Errorf("%s() wraps an ExitError with ExitCode %d, want the fake's own %d",
+					tc.name, got, silentFailureExit)
+			}
+		})
 	}
 }

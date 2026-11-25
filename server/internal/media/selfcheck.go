@@ -219,7 +219,7 @@ func runSelfCheck(ctx context.Context, binary string, args []string, rejectedErr
 		if diagnostic := firstLine(stderr.String()); diagnostic != "" {
 			return fmt.Errorf("%w (%s): %s", rejectedErr, binary, diagnostic)
 		}
-		return fmt.Errorf("%w (%s): %v", rejectedErr, binary, err)
+		return fmt.Errorf("%w (%s): %w", rejectedErr, binary, err)
 	}
 	return nil
 }
@@ -275,7 +275,7 @@ func verifyConvertArgv(ctx context.Context, binary string, runAs *Identity) erro
 	if diagnostic := firstLine(string(stderr)); diagnostic != "" {
 		return fmt.Errorf("%w (%s): %s", ErrConvertArgvRejected, binary, diagnostic)
 	}
-	return fmt.Errorf("%w (%s): %v", ErrConvertArgvRejected, binary, runErr)
+	return fmt.Errorf("%w (%s): %w", ErrConvertArgvRejected, binary, runErr)
 }
 
 // verifyConvertMemoryCeiling is verifyExtractMemoryCeiling's counterpart for
@@ -363,7 +363,7 @@ func runTrampolineSelfCheck(ctx context.Context, tr trampoline, binary string, a
 		if diagnostic := firstLine(stderr.String()); diagnostic != "" {
 			return fmt.Errorf("%w (%s): %s", rejectedErr, binary, diagnostic)
 		}
-		return fmt.Errorf("%w (%s): %v", rejectedErr, binary, err)
+		return fmt.Errorf("%w (%s): %w", rejectedErr, binary, err)
 	}
 	return nil
 }

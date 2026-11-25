@@ -33,6 +33,13 @@ linters:
     # silences and say why (settings below), so a suppression is never broader
     # or less explained than the finding it hides.
     - nolintlint
+    # Errors matched by == or a type assertion where errors.Is or errors.As is
+    # meant, and fmt.Errorf formatting an error with %v where %w is meant
+    # (issue #980). The sites that do either on purpose (withoutPath's bare
+    # assertion, the %v that keeps storage.ErrNotFound out of a 500) carry a
+    # //nolint:errorlint saying why; tests are exempt from the comparison check
+    # below.
+    - errorlint
 
   # Evaluated and rejected (issue #894):
   # - bodyclose: every finding was a false positive. The tree's only HTTP
@@ -41,8 +48,8 @@ linters:
   #   cannot follow a body across a call. Enabling it would mean a //nolint at
   #   every call site of a helper that is already correct.
   #
-  # Still to evaluate, each in its own sub-issue of #894: errorlint (#980),
-  # revive (#981) and gosec (#982). Each reports findings that need a per-site
+  # Still to evaluate, each in its own sub-issue of #894: revive (#981) and
+  # gosec (#982). Each reports findings that need a per-site
   # decision rather than a mechanical fix.
 
   settings:
@@ -71,6 +78,15 @@ linters:
       # are matched relative to this file (v2's default run.relative-path-mode,
       # cfg), hence the server/ prefix.
       - server/internal/api/gen
+    rules:
+      # A test comparing errors with == or != pins identity on purpose: that a
+      # function returns this very sentinel, bare, not merely something that
+      # wraps it. errors.Is would accept both and so test less. Production code
+      # gets no such exemption.
+      - linters:
+          - errorlint
+        path: _test\.go
+        text: comparing with
 
 issues:
   # Report every finding. The defaults cap the output at 50 per linter and 3

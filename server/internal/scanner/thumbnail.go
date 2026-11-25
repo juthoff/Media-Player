@@ -746,10 +746,10 @@ func thumbnailName(id string) string {
 // — the temporary name and the entry's own name, both id-derived. Missing the second
 // would leave this function's whole reason for existing half done.
 func withoutPath(err error) error {
-	if pathErr, ok := err.(*fs.PathError); ok {
+	if pathErr, ok := err.(*fs.PathError); ok { //nolint:errorlint // bare only, see above
 		return pathErr.Err
 	}
-	if linkErr, ok := err.(*os.LinkError); ok {
+	if linkErr, ok := err.(*os.LinkError); ok { //nolint:errorlint // bare only, see above
 		return linkErr.Err
 	}
 	return err

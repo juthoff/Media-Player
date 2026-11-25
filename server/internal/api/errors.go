@@ -348,7 +348,7 @@ func loggableBindError(r *http.Request, err error) string {
 	// these over bare, and an outer wrapper would bring its own text, which
 	// cannot be shown not to quote the value.
 	var name string
-	switch bindErr := err.(type) {
+	switch bindErr := err.(type) { //nolint:errorlint // asserted bare, see above
 	case *gen.TooManyValuesForParamError:
 		// A name and a count, never a value — and the one bind error a request
 		// can actually produce today.

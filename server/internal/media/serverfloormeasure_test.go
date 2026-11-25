@@ -259,7 +259,7 @@ func serveUnder(t *testing.T, binary string, fixture measureFixture, limit uint6
 	select {
 	case addr = <-addrs:
 	case err := <-exited:
-		return "n/a", fmt.Errorf("exited before listening (%v): %s", err, log.last())
+		return "n/a", fmt.Errorf("exited before listening (%w): %s", err, log.last())
 	case <-ctx.Done():
 		stop()
 		return "n/a", fmt.Errorf("never listened: %s", log.last())

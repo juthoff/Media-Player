@@ -494,12 +494,12 @@ func (s *Streamer) locate(ctx context.Context, itemType library.ItemType, itemID
 	// corruption as a 404 — an empty shelf rather than the fault it is.
 	file, err := s.db.MediaFiles().Get(ctx, fileID)
 	if err != nil {
-		return library.MediaFile{}, library.Library{}, fmt.Errorf("streaming: reading the file a title references: %v", err)
+		return library.MediaFile{}, library.Library{}, fmt.Errorf("streaming: reading the file a title references: %v", err) //nolint:errorlint // flattened on purpose, see above
 	}
 
 	root, err := s.db.Libraries().Get(ctx, file.LibraryID)
 	if err != nil {
-		return library.MediaFile{}, library.Library{}, fmt.Errorf("streaming: reading the root a file lives under: %v", err)
+		return library.MediaFile{}, library.Library{}, fmt.Errorf("streaming: reading the root a file lives under: %v", err) //nolint:errorlint // flattened on purpose, see above
 	}
 
 	// LibraryRepo.Sync never deletes a row, so a library a previous boot

@@ -275,7 +275,7 @@ func translate(err error) error {
 // given up is the Op — "open", "chmod" — and every message that logs one of
 // these already says what was being attempted.
 func withoutPath(err error) error {
-	if pathErr, ok := err.(*fs.PathError); ok {
+	if pathErr, ok := err.(*fs.PathError); ok { //nolint:errorlint // bare only, see above
 		return pathErr.Err
 	}
 	return err
