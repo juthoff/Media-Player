@@ -143,11 +143,53 @@ mime_failed() {
   exit 1
 }
 mime=$(tracked_paths | (cd "$snapshot" && xargs -0 -r file -h --mime-type --)) || mime_failed
+# binary_mime_types holds the names described above, one ERE fragment per line
+# for what follows `application/` (#855), so a diff shows which name changed and
+# each can carry its own comment. Escape every "." and "+" that is literal. The
+# grep below joins them with "|" inside one group, between the
+# `application/` prefix and the end-of-line anchor, so the order of the entries
+# does not matter.
+binary_mime_types=(
+  'x-mach-binary'         # Mach-O (macOS)
+  'x-executable'          # ELF executable
+  'x-pie-executable'      # ELF position-independent executable
+  'x-sharedlib'           # ELF shared library
+  'x-object'              # ELF relocatable object (.o)
+  'x-dosexec'             # PE, file-5.41 name
+  'vnd\.microsoft\.portable-executable' # PE, file-5.47 name
+  'x-archive'             # ar (.a)
+  'x-tar'
+  'x-xz'
+  'x-bzip2'
+  'x-7z-compressed'
+  'x-rar'                 # RAR, file-5.41 name
+  'vnd\.rar'              # RAR, file-5.47 name
+  'x-lzma'
+  'x-compress'            # .Z
+  'x-lz4'
+  'x-lz4\+json'           # Firefox mozlz4
+  'x-lzip'
+  'x-java-applet'         # JVM class file
+  'x-java-pack200'
+  'java-archive'          # jar: zip led by META-INF/ with the 0xCAFE extra field
+  'gzip'
+  'zip'
+  'zstd'
+  'wasm'
+  'epub\+zip'
+  'vnd\.oasis\.opendocument\.[a-z0-9.-]+'
+  'vnd\.openxmlformats-officedocument\.[a-z0-9.-]+'
+  'vnd\.sun\.xml\.[a-z0-9.-]+' # StarOffice
+  'vnd\.android\.package-archive' # APK, file-5.47 name (5.41 says zip)
+  'vnd\.ms-visio\.drawing\.main\+xml'
+)
+# The subshell keeps the IFS change from reaching the rest of the script.
+binary_mime_pattern=$(IFS='|'; printf '%s' "${binary_mime_types[*]}")
 # "$?" below is the substitution's status, which a bare assignment passes on; an
 # `export` or `readonly` prefix would turn it into 0 and let a broken grep pass.
 offenders=$(
   printf '%s\n' "$mime" \
-    | grep -E ':[[:space:]]*application/(x-(mach-binary|executable|pie-executable|sharedlib|object|dosexec|archive|tar|xz|bzip2|7z-compressed|rar|lzma|compress|lz4|lz4\+json|lzip|java-applet|java-pack200)|java-archive|vnd\.microsoft\.portable-executable|vnd\.rar|gzip|zip|zstd|wasm|epub\+zip|vnd\.(oasis\.opendocument|openxmlformats-officedocument|sun\.xml)\.[a-z0-9.-]+|vnd\.android\.package-archive|vnd\.ms-visio\.drawing\.main\+xml)$'
+    | grep -E ":[[:space:]]*application/(${binary_mime_pattern})\$"
 ) || [ "$?" -le 1 ] || mime_failed
 
 status=0

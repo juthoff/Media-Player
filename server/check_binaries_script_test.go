@@ -347,6 +347,19 @@
 //     does not name the link. A target that is itself tracked is scanned under
 //     its own path, and the link's short text does not trip the symlink pass
 //     (#850).
+//  77. the text of tools/check-binaries.sh itself: a binary_mime_types=( line
+//     closed later by a line that is just ), every line between them blank, a
+//     pure # comment, or exactly one non-empty single-quoted entry holding no |
+//     and followed only by blanks and an optional # comment; no entry holds a
+//     ( or ) not preceded by a backslash, and an error names the line of one
+//     that does, since a bare paren would split the one grep group the entries
+//     are joined into and quietly narrow the guard; at least one entry, and no
+//     entry twice. One MIME name per line keeps a diff that adds or drops a
+//     type to one line (#855). It does not assert that a literal . or + is
+//     escaped; TestCheckBinariesScriptMIMENames covers that behaviourally.
+//     TestCheckBinariesScriptMIMEListOneNamePerLine runs it, and
+//     TestCheckBinariesScriptMIMEUnescapedParen proves the paren check on
+//     accepted and refused entries without editing the script.
 //
 // Every scenario in TestCheckBinariesScript also asserts that stderr does not
 // name the clean file staged beside the fixtures.
@@ -2350,6 +2363,138 @@ func TestCheckBinariesScriptMIMENames(t *testing.T) {
 			}
 			if strings.Contains(stderr, checkBinariesCleanFile) {
 				t.Errorf("stderr = %q, want it not to name %s: that file holds no payload", stderr, checkBinariesCleanFile)
+			}
+		})
+	}
+}
+
+// TestCheckBinariesScriptMIMEListOneNamePerLine reads tools/check-binaries.sh
+// as text and pins the shape of its binary_mime_types array: one
+// single-quoted ERE fragment per line, so adding or dropping a MIME type is a
+// one-line diff, with no unescaped ( or ) that would split the grep group the
+// entries are joined into. It is scenario 77 in the file header; the MIME
+// matching itself, including whether a literal . or + is escaped, is
+// TestCheckBinariesScriptMIMENames's concern.
+func TestCheckBinariesScriptMIMEListOneNamePerLine(t *testing.T) {
+	// Attributes checked: presence of the opening and closing lines, and for
+	// every line between them its entry count, entry text (including any
+	// unescaped paren) and trailer, plus
+	// the number and uniqueness of the entries.
+	t.Parallel()
+
+	// checkBinariesMIMEOpen is the line, trimmed, that opens the array.
+	const checkBinariesMIMEOpen = "binary_mime_types=("
+
+	path := filepath.Join(repoRoot(t), "tools", "check-binaries.sh")
+	source, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	lines := strings.Split(string(source), "\n")
+
+	open := -1
+	for i, line := range lines {
+		if strings.TrimSpace(line) == checkBinariesMIMEOpen {
+			open = i
+			break
+		}
+	}
+	if open < 0 {
+		t.Fatalf("%s has no line %q: the MIME names must live in a bash array, one per line (#855)", path, checkBinariesMIMEOpen)
+	}
+
+	closing := -1
+	for i := open + 1; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) == ")" {
+			closing = i
+			break
+		}
+	}
+	if closing < 0 {
+		t.Fatalf("%s line %d opens %q but no later line is just ) to close it", path, open+1, checkBinariesMIMEOpen)
+	}
+
+	// seen maps each entry to the 1-based line that first held it.
+	seen := map[string]int{}
+	for i := open + 1; i < closing; i++ {
+		lineNo := i + 1
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		rest, ok := strings.CutPrefix(trimmed, "'")
+		if !ok {
+			t.Errorf("line %d = %q, want it to start with a single-quoted entry", lineNo, lines[i])
+			continue
+		}
+		entry, trailer, ok := strings.Cut(rest, "'")
+		if !ok {
+			t.Errorf("line %d = %q, want its single-quoted entry closed on the same line", lineNo, lines[i])
+			continue
+		}
+		if entry == "" {
+			t.Errorf("line %d = %q, want a non-empty entry", lineNo, lines[i])
+		}
+		if strings.Contains(entry, "|") {
+			t.Errorf("line %d = %q, entry %q holds |, want one name per line joined in bash", lineNo, lines[i], entry)
+		}
+		if at := firstUnescapedParen(entry); at >= 0 {
+			t.Errorf("line %d = %q, entry %q holds an unescaped %q at byte %d, want \\( or \\): a bare paren splits the one grep group the entries are joined into", lineNo, lines[i], entry, entry[at], at)
+		}
+		if trailer = strings.TrimSpace(trailer); trailer != "" && !strings.HasPrefix(trailer, "#") {
+			t.Errorf("line %d = %q, trailer %q after the entry, want only blanks and an optional # comment", lineNo, lines[i], trailer)
+		}
+		if first, dup := seen[entry]; dup {
+			t.Errorf("line %d = %q, entry %q already on line %d, want each entry once", lineNo, lines[i], entry, first)
+			continue
+		}
+		seen[entry] = lineNo
+	}
+	if len(seen) == 0 {
+		t.Errorf("%s lines %d to %d hold no entry, want at least one MIME name", path, open+1, closing+1)
+	}
+}
+
+// firstUnescapedParen returns the byte index of the first ( or ) in entry
+// that is not immediately preceded by a backslash, or -1 when there is none.
+// TestCheckBinariesScriptMIMEListOneNamePerLine uses it to refuse an entry
+// that would open or close a group inside the single ERE group the entries
+// are joined into.
+func firstUnescapedParen(entry string) int {
+	for i := 0; i < len(entry); i++ {
+		if (entry[i] == '(' || entry[i] == ')') && (i == 0 || entry[i-1] != '\\') {
+			return i
+		}
+	}
+	return -1
+}
+
+// TestCheckBinariesScriptMIMEUnescapedParen feeds firstUnescapedParen the
+// entries scenario 77 must accept and refuse, so the paren check in
+// TestCheckBinariesScriptMIMEListOneNamePerLine is proven to fire without
+// mutating tools/check-binaries.sh.
+func TestCheckBinariesScriptMIMEUnescapedParen(t *testing.T) {
+	// Attributes checked: the index firstUnescapedParen returns.
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		entry string
+		want  int
+	}{
+		{name: "plain name has none", entry: `application/x-executable`, want: -1},
+		{name: "escaped dot and plus are not parens", entry: `application/x-mach-binary\.x\+y`, want: -1},
+		{name: "escaped pair is accepted", entry: `application/x-\(foo\)`, want: -1},
+		{name: "bare open paren is refused", entry: `application/(x-foo`, want: 12},
+		{name: "bare close paren is refused", entry: `application/x-foo)`, want: 17},
+		{name: "paren at the start is refused", entry: `(application/x-foo`, want: 0},
+		{name: "first bare paren after an escaped one", entry: `a\(b)`, want: 4},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := firstUnescapedParen(tc.entry); got != tc.want {
+				t.Errorf("firstUnescapedParen(%q) = %d, want %d", tc.entry, got, tc.want)
 			}
 		})
 	}
