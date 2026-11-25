@@ -25,6 +25,17 @@
 // nothing about os/exec's own cancellation or output plumbing changes on the
 // caller's side of the fork.
 //
+// The re-exec has a cost, and it is accepted. The trampoline inherits the
+// server's own RLIMIT_AS and has to boot a whole Go runtime under it before
+// it can lower the limit, so a server limit has to leave room for that second
+// boot (deploy/addon/README.md, "Sizing an address-space limit"). Replacing
+// the trampoline with util-linux prlimit, a shell's ulimit, or a small C
+// helper was considered and rejected in
+// docs/decisions/0035-keep-the-memlimit-trampoline-in-go.md: the first two
+// break Failed's exit-code contract, and the third adds a second toolchain.
+// Saving that boot is only worth it for a server limit below 1 GiB, and such
+// a limit saves no resident memory.
+//
 // # What was verified before this shipped
 //
 // RLIMIT_AS is not settable on darwin — syscall.Setrlimit(RLIMIT_AS, ...)

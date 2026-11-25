@@ -285,7 +285,9 @@ image on four cores, under Docker Desktop's arm64 kernel, on 2026-11-16:
   itself, re-executed. It inherits the server's limit and must boot the Go runtime and every
   package's init under it before it can lower the limit for its child. Close to the edge that
   boot fails some of the time. The server then refuses to start, reporting that `ffprobe` could
-  not run under its ceiling. At 768 MiB the second run saw exactly that.
+  not run under its ceiling. At 768 MiB the second run saw exactly that. The trampoline stays in
+  Go on purpose. [ADR 0035](../../docs/decisions/0035-keep-the-memlimit-trampoline-in-go.md)
+  explains why a non-Go one isn't worth what it would save.
 - **Near the floor, a boot fails in no fixed way.** Within about 64 MiB above the boot floor, a few
   boots in a hundred die ([#755](https://github.com/juthoff/Media-Player/issues/755)). Some die
   with the runtime's honest `fatal error: out of memory`. Others fault on an instruction of the

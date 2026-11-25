@@ -53,6 +53,7 @@ kind: it gathers a decision first recorded in a code comment and the contract.
 | [0032](0032-resolve-client-urls-against-the-page-directory.md) | Resolve the client's URLs against the directory it was served from |
 | [0033](0033-run-media-children-as-an-unprivileged-uid.md) | Run the ffprobe and ffmpeg children as an unprivileged uid; the server stays root |
 | [0034](0034-pin-the-go-toolchain.md) | Pin the Go toolchain to an exact patch release in `go.mod` |
+| [0035](0035-keep-the-memlimit-trampoline-in-go.md) | Keep the memlimit trampoline in Go |
 
 ## Writing a new one
 
