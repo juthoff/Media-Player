@@ -74,6 +74,30 @@
 //     start created was narrowed: a file that needed narrowing was group-readable
 //     between its creation and tightenIndex, the window issue 737 closes. The
 //     same 077-umask caveat as 242 applies
+//  263. a signing key left in an open data directory whose index is gone makes
+//     the start not a first run (#736) — checks: that Open, handed the key's
+//     path in Options.PriorState, returned no error, a level=WARN record saying
+//     the directory is open to the rest of this machine, a level=WARN record
+//     carrying its path and mode=0777, and that no level=INFO record says the
+//     directory is being set up for the first time
+//  264. a thumbnail cache directory left the same way does the same (#736) —
+//     checks: as 263, with a directory rather than a file at a PriorState path
+//  265. a dangling symbolic link at a PriorState path does the same (#736) —
+//     checks: as 263. The link's target does not exist, so os.Stat would call
+//     the path absent; this is the guard that the check is os.Lstat
+//  266. PriorState paths none of which exist leave the start a first run (#736)
+//     — checks: that Open returned no error, that no level=WARN record was
+//     written at all, and a level=INFO record carrying the directory's path and
+//     mode=0777: the false-positive guard for 263 to 265
+//  267. anyPresent, called directly, answers for the cases Open's scenarios do
+//     not reach (#736) — checks: its return value for a nil and an empty list
+//     (false), a present file listed after two absent paths (true, so the loop
+//     does not stop at the first absent one), only absent paths (false), and a
+//     path whose parent component is a regular file (true). That last path makes
+//     os.Lstat fail with ENOTDIR rather than fs.ErrNotExist, which the subtest
+//     asserts before calling anyPresent; it is the guard that an unanswered
+//     question falls to the side that still warns. Build-tagged with the rest of
+//     this file because ENOTDIR is that case's whole point and is a unix error
 //
 // Out of scope:
 //   - An index this process can neither stat nor chmod. That failure is a warning
@@ -774,4 +798,207 @@ func TestOpenFirstRunWarnsAboutNothing(t *testing.T) {
 				"by the server's group from its creation until then (#737)", logged.String(), narrowed)
 		}
 	})
+}
+
+// TestOpenPriorStateIsNotFirstRun covers a data directory whose index is gone
+// but whose other state is not. See scenarios 263 to 266 in the file header.
+func TestOpenPriorStateIsNotFirstRun(t *testing.T) {
+	t.Parallel()
+
+	// firstRunText is the part of tightenDataDir's info record that says the
+	// directory held nothing of the server's own, which is exactly the claim a
+	// surviving signing key or cache makes false.
+	const firstRunText = "for the first time"
+
+	tests := []struct {
+		// name is the subtest's title.
+		name string
+		// stage puts something at, or nothing at, the PriorState paths inside dir
+		// and returns the PriorState list Open is handed.
+		stage func(t *testing.T, dir string) []string
+		// warns is whether the directory's exposure must be a level=WARN record
+		// rather than the first run's level=INFO one.
+		warns bool
+	}{
+		{
+			name: "a signing key left beside a deleted index makes the start not a first run",
+			stage: func(t *testing.T, dir string) []string {
+				key := filepath.Join(dir, "stream-signing.key")
+				if err := os.WriteFile(key, []byte("key"), 0o600); err != nil {
+					t.Fatalf("staging the signing key: %v", err)
+				}
+				return []string{key, filepath.Join(dir, "thumbnails"), filepath.Join(dir, "subtitles")}
+			},
+			warns: true,
+		},
+		{
+			name: "a thumbnail cache left beside a deleted index makes the start not a first run",
+			stage: func(t *testing.T, dir string) []string {
+				thumbs := filepath.Join(dir, "thumbnails")
+				if err := os.Mkdir(thumbs, 0o700); err != nil {
+					t.Fatalf("staging the thumbnail cache: %v", err)
+				}
+				return []string{filepath.Join(dir, "stream-signing.key"), thumbs, filepath.Join(dir, "subtitles")}
+			},
+			warns: true,
+		},
+		{
+			// A dangling link is what os.Stat reports as not existing and os.Lstat
+			// does not: only Lstat sees that something was put there.
+			name: "a dangling symbolic link at a prior-state path makes the start not a first run",
+			stage: func(t *testing.T, dir string) []string {
+				key := filepath.Join(dir, "stream-signing.key")
+				if err := os.Symlink(filepath.Join(dir, "nowhere"), key); err != nil {
+					t.Fatalf("staging the dangling link: %v", err)
+				}
+				return []string{key, filepath.Join(dir, "thumbnails"), filepath.Join(dir, "subtitles")}
+			},
+			warns: true,
+		},
+		{
+			name: "prior-state paths that do not exist leave the start a first run",
+			stage: func(t *testing.T, dir string) []string {
+				return []string{
+					filepath.Join(dir, "stream-signing.key"),
+					filepath.Join(dir, "thumbnails"),
+					filepath.Join(dir, "subtitles"),
+				}
+			},
+			warns: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Attributes checked: that Open returned no error; when warns, a
+			// level=WARN record saying the directory is open to the rest of this
+			// machine and carrying its path and mode=0777, and no level=INFO record
+			// with the first-run text; otherwise no level=WARN record at all and a
+			// level=INFO record carrying the path and mode=0777.
+			t.Parallel()
+
+			// Scenario 241's 0777 directory with no index name in it, and the
+			// explicit Chmod for the umask reason scenario 9 records.
+			logger, logged := capturingLogger()
+			dir := filepath.Join(t.TempDir(), "data")
+			if err := os.MkdirAll(dir, 0o777); err != nil {
+				t.Fatalf("staging the data directory: %v", err)
+			}
+			if err := os.Chmod(dir, 0o777); err != nil {
+				t.Fatalf("setting the data directory to 0777: %v", err)
+			}
+			prior := tt.stage(t, dir)
+
+			db, err := storage.Open(t.Context(), storage.Options{
+				Path:       filepath.Join(dir, "index.db"),
+				Logger:     logger,
+				PriorState: prior,
+			})
+			if err != nil {
+				t.Fatalf("Open() = %v, want nil: a directory this process can narrow is narrowed", err)
+			}
+			defer db.Close()
+
+			attrs := "path=" + dir + " mode=0777"
+			warned := storage.RecordsAt(logged, slog.LevelWarn)
+			if !tt.warns {
+				if len(warned) != 0 {
+					t.Errorf("the log has WARN records %q, want none: none of %q existed, so this is a "+
+						"first run with nothing in the directory to have been exposed", warned, prior)
+				}
+				if !storage.RecordCarrying(storage.RecordsAt(logged, slog.LevelInfo), attrs) {
+					t.Errorf("the log is %s, want a level=INFO record carrying %q", logged.String(), attrs)
+				}
+				return
+			}
+
+			if !storage.RecordCarrying(warned, "open to the rest of this machine") {
+				t.Errorf("the log is %s, want a level=WARN record saying the directory is open to the "+
+					"rest of this machine: the server's own state was in it before this start", logged.String())
+			}
+			if !storage.RecordCarrying(warned, attrs) {
+				t.Errorf("the log is %s, want a level=WARN record carrying %q", logged.String(), attrs)
+			}
+			if storage.RecordCarrying(storage.RecordsAt(logged, slog.LevelInfo), firstRunText) {
+				t.Errorf("the log is %s, want no level=INFO record saying %q: something at %q was "+
+					"already there", logged.String(), firstRunText, prior)
+			}
+		})
+	}
+}
+
+// TestAnyPresent covers the prior-state check on its own, for the inputs
+// TestOpenPriorStateIsNotFirstRun does not stage. See scenario 267 in the file
+// header.
+func TestAnyPresent(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's title.
+		name string
+		// stage creates whatever the case needs inside dir and returns the paths
+		// anyPresent is handed.
+		stage func(t *testing.T, dir string) []string
+		// want is what anyPresent must return for those paths.
+		want bool
+	}{
+		{
+			name:  "a nil list has nothing present",
+			stage: func(*testing.T, string) []string { return nil },
+			want:  false,
+		},
+		{
+			name:  "an empty list has nothing present",
+			stage: func(*testing.T, string) []string { return []string{} },
+			want:  false,
+		},
+		{
+			name: "only absent paths have nothing present",
+			stage: func(_ *testing.T, dir string) []string {
+				return []string{filepath.Join(dir, "stream-signing.key"), filepath.Join(dir, "thumbnails")}
+			},
+			want: false,
+		},
+		{
+			name: "a present file listed after absent paths is still found",
+			stage: func(t *testing.T, dir string) []string {
+				key := filepath.Join(dir, "stream-signing.key")
+				if err := os.WriteFile(key, []byte("key"), 0o600); err != nil {
+					t.Fatalf("staging the signing key: %v", err)
+				}
+				return []string{filepath.Join(dir, "thumbnails"), filepath.Join(dir, "subtitles"), key}
+			},
+			want: true,
+		},
+		{
+			// A regular file where a directory is expected makes os.Lstat fail with
+			// ENOTDIR, not fs.ErrNotExist: the question went unanswered, and an
+			// unanswered question must count as present.
+			name: "a path os.Lstat cannot answer for counts as present",
+			stage: func(t *testing.T, dir string) []string {
+				file := filepath.Join(dir, "thumbnails")
+				if err := os.WriteFile(file, []byte("not a directory"), 0o600); err != nil {
+					t.Fatalf("staging the regular file: %v", err)
+				}
+				under := filepath.Join(file, "frame.jpg")
+				_, err := os.Lstat(under)
+				if err == nil || errors.Is(err, fs.ErrNotExist) {
+					t.Fatalf("os.Lstat(%s) = %v, want an error other than fs.ErrNotExist: "+
+						"otherwise this case does not reach the branch it is named for", under, err)
+				}
+				return []string{under}
+			},
+			want: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Attributes checked: anyPresent's return value.
+			t.Parallel()
+
+			paths := tt.stage(t, t.TempDir())
+			if got := storage.AnyPresent(paths); got != tt.want {
+				t.Errorf("anyPresent(%q) = %v, want %v", paths, got, tt.want)
+			}
+		})
+	}
 }

@@ -764,6 +764,19 @@ func (c Config) SubtitleDir() string {
 	return filepath.Join(c.Data.Dir, subtitleDirName)
 }
 
+// PriorStatePaths returns the paths of the server's own state beside the index
+// — the signing key, the thumbnail cache and the subtitle cache — for
+// storage.Options.PriorState (#736). Anything standing at one of them means an
+// earlier run used this data directory, even if the index itself is gone, so
+// storage.Open does not treat a loose directory as a first run's.
+//
+// The signing key is named even when Streaming.SigningKey is configured: what
+// matters is whether something of an earlier run is there, not whether this run
+// reads it.
+func (c Config) PriorStatePaths() []string {
+	return []string{c.SigningKeyPath(), c.ThumbnailDir(), c.SubtitleDir()}
+}
+
 // Validate reports every problem with the configuration at once, joined into a
 // single error.
 //

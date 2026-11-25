@@ -60,6 +60,10 @@
 //     checks, per list: the count and String() of every returned prefix, in
 //     order, for a bare address beside a network, a masked network, an
 //     IPv4-mapped address and nil, with TrustedProxies set to something else
+//  15. PriorStatePaths names the server's own state beside the index (#736) —
+//     checks, for the default data directory and for a configured one: that it
+//     returns exactly SigningKeyPath, ThumbnailDir and SubtitleDir in that
+//     order, and that IndexPath is not among them
 //
 // Scenario 7 carries the trusted-proxy rows (#85): the four accepted shapes
 // and the IPv4-mapped ones down to /96, and per bad entry — not an address, a
@@ -92,6 +96,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -383,6 +388,45 @@ func TestConfig(t *testing.T) {
 			if cfg.SubtitleDir() == other {
 				t.Errorf("SubtitleDir() = %q, which collides with %s", cfg.SubtitleDir(), name)
 			}
+		}
+	})
+
+	t.Run("PriorStatePaths names the server's own state beside the index", func(t *testing.T) {
+		// Attributes checked: the slice PriorStatePaths returns, element by element
+		// and in order, for the default data directory and for a configured one,
+		// and that IndexPath is not among them.
+		t.Parallel()
+
+		// storage.Open reads these to decide whether a start is the first one
+		// (#736): an index deleted beside a surviving signing key or cache is a
+		// data directory that has been in use, and its exposure is a warning. The
+		// index itself is left out because Open already looks at every index name.
+		tests := []struct {
+			name string
+			cfg  func() config.Config
+		}{
+			{name: "the default data directory", cfg: config.Defaults},
+			{name: "a configured data directory", cfg: func() config.Config {
+				cfg := config.Defaults()
+				cfg.Data.Dir = filepath.Join("/var", "lib", "mediaplayer")
+				return cfg
+			}},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+
+				cfg := tt.cfg()
+				got := cfg.PriorStatePaths()
+				want := []string{cfg.SigningKeyPath(), cfg.ThumbnailDir(), cfg.SubtitleDir()}
+				if !slices.Equal(got, want) {
+					t.Errorf("PriorStatePaths() = %q, want %q", got, want)
+				}
+				if slices.Contains(got, cfg.IndexPath()) {
+					t.Errorf("PriorStatePaths() = %q, want it without the index at %q: Open already "+
+						"looks at every index name", got, cfg.IndexPath())
+				}
+			})
 		}
 	})
 

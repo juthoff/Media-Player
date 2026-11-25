@@ -192,6 +192,13 @@ type Options struct {
 	// MaxReaders bounds the reader pool. Zero or negative selects
 	// defaultMaxReaders.
 	MaxReaders int
+	// PriorState names the server's own state beside the index — the signing
+	// key and the caches cmd/mediaserver keeps in the data directory. If any of
+	// them is standing before Open, the start is not a first run even with every
+	// index name absent, so a loose data directory is reported as exposed rather
+	// than as new (#736): an index can be deleted while what sat beside it
+	// survives. Optional; nil judges a first run by the index names alone.
+	PriorState []string
 }
 
 // DB is an open index: two connection pools over one SQLite file, already
@@ -244,8 +251,9 @@ type DB struct {
 // are narrowed to owner-only. Both are reported rather than repaired in silence:
 // at warn level for what was already there before this Open, and at info level
 // for what this start created itself or, for the directory, on a first run with
-// no index in it yet — see existingIndexPaths. The file tightening runs after
-// migration, so an Open that fails leaves the files exactly as it found them.
+// no index in it yet and nothing at Options.PriorState — see existingIndexPaths
+// and anyPresent. The file tightening runs after migration, so an Open that
+// fails leaves the files exactly as it found them.
 // See the package documentation, under Permissions.
 //
 // The two are not symmetrical about what they may cost. A mode on the index that
@@ -292,8 +300,10 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	// any later, every name looks pre-existing and a fresh install warns again.
 	// Its own snapshot rather than the one the checks below read, which has to
 	// be taken after tightenDataDir: no single moment meets both invariants.
+	// PriorState is read at the same moment and for the same reason: before
+	// anything this start creates could make it look present.
 	existed := existingIndexPaths(statIndexPaths(path))
-	firstRun := len(existed) == 0
+	firstRun := len(existed) == 0 && !anyPresent(opts.PriorState)
 	// A fresh checkout has no data directory, and `make run` has to work in
 	// one. On the add-on the directory already exists and this is a no-op.
 	if err := os.MkdirAll(filepath.Dir(path), dataDirMode); err != nil {
@@ -520,10 +530,12 @@ func materialiseReaders(ctx context.Context, reader *sql.DB, n int) error {
 // signing key there too. Whoever sees this line is the only one who can judge
 // whether that key needs replacing.
 //
-// firstRun is true when none of the index names existed before Open, and then
-// that report is made at info rather than warn: nothing of this server's was in
-// the directory yet — cmd/mediaserver creates the signing key only after Open
-// returns — and the add-on supervisor creates /data at 0755, so the
+// firstRun is true when none of the index names, and nothing at
+// Options.PriorState, existed before Open, and then that report is made at info
+// rather than warn: nothing of this server's was in the directory yet —
+// cmd/mediaserver creates the signing key only after Open returns, and names it
+// in PriorState so that a key surviving a deleted index still counts (#736) —
+// and the add-on supervisor creates /data at 0755, so the
 // warning would otherwise greet every install. It changes what is said and
 // nothing else — the narrowing, the read-back and every refusal are the same.
 //
@@ -713,14 +725,12 @@ func tightenDataDir(ctx context.Context, logger *slog.Logger, dir string, firstR
 	if perm&dataDirTightenMask == 0 {
 		return nil
 	}
-	// The level turns on firstRun; see the doc comment. What the first-run test
-	// cannot see is what an index somebody deleted left behind: the signing key
-	// and the thumbnail cache. The key's own mode and owner are still checked by
-	// cmd/mediaserver, so a read bit on the directory let others see its name and
-	// no more. A write bit is more than that — it is also how somebody else could
-	// have deleted the index and made this look like a first run, and could have
-	// unlinked or renamed the key — and this line does not say so. The refusal
-	// below still stops a write bit that survives.
+	// The level turns on firstRun; see the doc comment. A key or a cache left
+	// behind by a deleted index makes this a warning (Options.PriorState). What
+	// the first-run test still cannot see is a directory emptied of all of it: a
+	// write bit is how somebody else could have removed every name and made this
+	// look like a first run, and this line does not say so. The refusal below
+	// still stops a write bit that survives.
 	if firstRun {
 		logger.InfoContext(ctx, "narrowing the data directory, which this server is setting up for "+
 			"the first time; nothing of its own was in it yet",
@@ -1492,6 +1502,26 @@ func existingIndexPaths(snap []indexPathStat) map[string]bool {
 		}
 	}
 	return existed
+}
+
+// anyPresent reports whether anything stands at any of paths, which Open reads
+// from Options.PriorState so that a key or a cache surviving a deleted index
+// keeps the start from passing as a first run (#736).
+//
+// The same rule as existingIndexPaths, for the same reasons: Lstat, so a
+// symbolic link counts as standing there even when its target does not, and an
+// error other than "not there" counts as present, so a question left unanswered
+// falls to the side that still warns.
+//
+// Example: anyPresent([]string{"/data/stream-signing.key"}) is true when a key
+// survived the index, and false on a clean install or for a nil slice.
+func anyPresent(paths []string) bool {
+	for _, p := range paths {
+		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+	}
+	return false
 }
 
 // indexPathStat is what one os.Lstat said about one of indexPaths' names.

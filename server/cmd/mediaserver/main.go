@@ -312,8 +312,9 @@ func run(
 	warnAboutConfiguration(ctx, logger, cfg)
 
 	db, err := storage.Open(ctx, storage.Options{
-		Path:   cfg.IndexPath(),
-		Logger: logger,
+		Path:       cfg.IndexPath(),
+		Logger:     logger,
+		PriorState: cfg.PriorStatePaths(),
 	})
 	if err != nil {
 		return err

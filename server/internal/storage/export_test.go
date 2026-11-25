@@ -45,6 +45,13 @@ var RecordsAt = recordsAt
 // RecordCarrying exposes recordCarrying to the external storage_test package.
 var RecordCarrying = recordCarrying
 
+// AnyPresent exposes anyPresent to the external storage_test package, so
+// scenario 267 in storage_unix_test.go can reach the cases Open's own scenarios
+// 263 to 266 cannot stage through a data directory: a path os.Lstat fails on
+// for a reason other than its absence, an empty list, and a present path
+// listed after absent ones (#736).
+var AnyPresent = anyPresent
+
 // recordsAt returns the lines in a text-handler log written at level.
 //
 // The level is the whole of issue 734: the same repair is right on a fresh
