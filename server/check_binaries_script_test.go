@@ -635,6 +635,13 @@ func checkBinariesTar(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
+// checkBinariesClassHeader is the first eight bytes of a Java class file: the
+// magic 0xCAFEBABE, minor version 0 and major version 0x34 (Java 8). A major
+// above 30 is what tells file(1) it is not a Mach-O universal binary, which
+// shares the magic. Pass it through checkBinariesMagic, which copies it, so
+// the shared slice is never written through.
+var checkBinariesClassHeader = []byte{0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x34}
+
 // checkBinariesJar returns a zip laid out as jar(1) writes one: a first entry
 // META-INF/ carrying the 0xCAFE extra field (its 2-byte id, then a zero data
 // length), then a class file. file(1) reports it as application/java-archive
@@ -651,7 +658,7 @@ func checkBinariesJar(t *testing.T) []byte {
 	if err != nil {
 		t.Fatalf("zip class header: %v", err)
 	}
-	if _, err := w.Write(checkBinariesMagic(0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x34)); err != nil {
+	if _, err := w.Write(checkBinariesMagic(checkBinariesClassHeader...)); err != nil {
 		t.Fatalf("zip class write: %v", err)
 	}
 	if err := zw.Close(); err != nil {
@@ -1441,11 +1448,10 @@ func TestCheckBinariesScript(t *testing.T) {
 			wantMIMELines: []string{"assets/bundle.lz"},
 		},
 		{
-			// The class-file magic 0xCAFEBABE, minor version 0 and major version
-			// 0x34 (Java 8). A major above 30 is what tells file(1) it is not a
-			// Mach-O universal binary, which shares the magic.
+			// checkBinariesClassHeader explains why file(1) reads this as a class
+			// file rather than a Mach-O universal binary.
 			name:          "a Java class file fails naming the file",
-			files:         []checkBinariesFixture{{path: "assets/Tool.class", body: checkBinariesMagic(0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x34), tracked: true}},
+			files:         []checkBinariesFixture{{path: "assets/Tool.class", body: checkBinariesMagic(checkBinariesClassHeader...), tracked: true}},
 			wantExit:      1,
 			wantMIMELines: []string{"assets/Tool.class"},
 		},
