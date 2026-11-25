@@ -162,10 +162,19 @@
 //     nil; that Probe of the same fixture at 0600 unwraps to
 //     ErrNotReadableByChild and fs.ErrPermission and not to
 //     ErrProbeDescriptorUnusable, refused from the inode's mode before
-//     ffprobe is forked (#780); and that NewThumbnailer and NewSubtitleConverter under the
-//     same identity pass their own self-checks. MemoryLimit stays zero: the
-//     trampoline under another uid is the add-on's to prove, since a go test
-//     binary sits in a root-only build directory nobody cannot exec
+//     ffprobe is forked (#780); that NewThumbnailer and NewSubtitleConverter
+//     under the same identity pass their own self-checks; and the identity
+//     record (#786): through a /bin/sh wrapper that appends the output of
+//     `id -u`, `id -g` and `id -G` to a log before exec'ing the real ffprobe,
+//     that New's self-check children wrote at least one line, that Probe of a
+//     root-owned 0644 fixture returns nil and wrote exactly one more, and that
+//     every line is exactly "65534 65534 65534" — uid, gid and the
+//     supplementary groups. Since #780 the 0600 case proves only the mode
+//     check and the 0644 case passes under root as well, so the record is the
+//     one check that fails when the child keeps root: it would log 0.
+//     MemoryLimit stays zero: the trampoline under another uid is the
+//     add-on's to prove, since a go test binary sits in a root-only build
+//     directory nobody cannot exec
 //
 // Out of scope:
 //   - Encrypted media. `-encryption_scheme` exists on the mp4 muxer, but what
@@ -2453,22 +2462,88 @@ func TestIntegrationSelfCheckRejectsABrokenBinary(t *testing.T) {
 
 // nobody is the identity scenario 23 drops its children to: 65534 is the
 // overflow uid and gid every linux distribution reserves for "no one", so it
-// owns nothing a root-created fixture could be readable to by accident.
+// owns nothing a root-created fixture could be readable to by accident, and
+// its ids can never be mistaken for root's 0 in the identity record.
 var nobody = media.Identity{UID: 65534, GID: 65534}
 
+// nobodyIdentityLine is the line wrapRecordingIdentity's wrapper must log for
+// a child running as nobody with no supplementary groups: `id -u`, `id -g`
+// and `id -G`, where the last prints only the effective gid once setgroups
+// has emptied the list.
+const nobodyIdentityLine = "65534 65534 65534"
+
 // requireRootOnLinux skips the calling test unless it runs as root on linux:
-// only root can hand a child another uid, and only linux re-checks a
-// re-opened /dev/fd entry against the inode's own mode, which is the
-// behaviour scenario 23 exists to observe.
+// only root can hand a child another uid, and scenario 23 is written against
+// linux — a child's /dev/fd/3 there re-opens the inode under the child's own
+// uid, which is why Probe refuses a file that identity cannot read from its
+// mode before forking (#780), and a child under another uid can reach the
+// identity-recording wrapper under the test's temporary directory, which it
+// cannot under darwin's per-user one.
 func requireRootOnLinux(t *testing.T) {
 	t.Helper()
 
 	if runtime.GOOS != "linux" {
-		t.Skipf("skipping: /dev/fd re-opens the inode only on linux, this is %s", runtime.GOOS)
+		t.Skipf("skipping: scenario 23 drops the child's uid on linux only, this is %s", runtime.GOOS)
 	}
 	if os.Geteuid() != 0 {
 		t.Skip("skipping: only root can start a child under another uid")
 	}
+}
+
+// wrapRecordingIdentity writes a /bin/sh wrapper around realBinary that
+// appends one line, `$(id -u) $(id -g) $(id -G)`, to logPath beside itself
+// and then execs realBinary with its own arguments unchanged, so every child
+// a Prober starts through it leaves a record of the identity the kernel ran
+// it as. Modelled on wrapAlwaysRejectingOneFlag, but the real binary's
+// behaviour is untouched: the self-checks and Probe see a real ffprobe.
+//
+// The wrapper's directory is opened to every uid and made writable, since
+// the wrapper runs as the child identity and creates the log itself. id is
+// resolved here and written into the script by absolute path, because the
+// child starts with an empty environment and so no PATH.
+func wrapRecordingIdentity(t *testing.T, realBinary string) (wrapperPath, logPath string) {
+	t.Helper()
+
+	id, err := exec.LookPath("id")
+	if err != nil {
+		t.Fatalf("no id binary to record the child's identity with, and skipping would hide the one check that fails when the child keeps root: %v", err)
+	}
+
+	dir := t.TempDir()
+	openToTheChild(t, dir)
+	// Writable as well as traversable: the wrapper, running as the child,
+	// creates and appends to its identity log here.
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatalf("chmod 0777 on the wrapper's directory: %v", err)
+	}
+
+	wrapperPath = filepath.Join(dir, filepath.Base(realBinary))
+	logPath = filepath.Join(dir, "identity.log")
+	// %[1]s is id three times over; every path is single-quoted for sh, which
+	// assumes none of them contains a ' of its own.
+	script := fmt.Sprintf("#!/bin/sh\necho \"$('%[1]s' -u) $('%[1]s' -g) $('%[1]s' -G)\" >> '%[2]s'\nexec '%[3]s' \"$@\"\n",
+		id, logPath, realBinary)
+	fakeexec.WriteScript(t, wrapperPath, []byte(script))
+	return wrapperPath, logPath
+}
+
+// identityLines returns the lines wrapRecordingIdentity's wrapper has logged
+// so far, none when it has not yet created the log.
+func identityLines(t *testing.T, logPath string) []string {
+	t.Helper()
+
+	data, err := os.ReadFile(logPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("reading the identity log: %v", err)
+	}
+	trimmed := strings.TrimRight(string(data), "\n")
+	if trimmed == "" {
+		return nil
+	}
+	return strings.Split(trimmed, "\n")
 }
 
 // TestIntegrationProbeRunsAsTheChildIdentity covers scenario 23 in the file
@@ -2558,6 +2633,59 @@ func TestIntegrationProbeRunsAsTheChildIdentity(t *testing.T) {
 		}
 		if _, err := media.NewSubtitleConverter(media.SubtitleConverterOptions{Logger: discardLogger(), RunAs: &nobody}); err != nil {
 			t.Errorf("NewSubtitleConverter(RunAs: nobody) = %v, want nil", err)
+		}
+	})
+
+	t.Run("the probe's child reports the identity it runs as", func(t *testing.T) {
+		// Attributes checked: New's error (nil); the identity log's lines
+		// after New (at least one, each exactly nobodyIdentityLine); Probe's
+		// error on a root-owned 0644 fixture (nil); and the log's lines after
+		// Probe (exactly one more, also nobodyIdentityLine). The one check in
+		// scenario 23 that fails when the child keeps root (#786).
+		t.Parallel()
+
+		ffprobe, err := exec.LookPath("ffprobe")
+		if err != nil {
+			t.Fatalf("requireTools just confirmed ffprobe is on PATH: %v", err)
+		}
+		wrapper, identityLog := wrapRecordingIdentity(t, ffprobe)
+
+		// No SkipArgvSelfCheck: construction's own children go through the
+		// wrapper too, so they are recorded as well.
+		recording, err := media.New(media.Options{Binary: wrapper, Logger: discardLogger(), RunAs: &nobody})
+		if err != nil {
+			t.Fatalf("New(Binary: identity-recording wrapper, RunAs: nobody) = %v, want a Prober", err)
+		}
+
+		afterNew := identityLines(t, identityLog)
+		if len(afterNew) == 0 {
+			t.Fatalf("the identity log is empty after New, want a line per self-check child: the " +
+				"wrapper never ran, or could not write beside itself")
+		}
+		for i, line := range afterNew {
+			if line != nobodyIdentityLine {
+				t.Errorf("identity log line %d after New = %q, want %q (uid gid groups): a "+
+					"self-check child that kept root would log 0", i+1, line, nobodyIdentityLine)
+			}
+		}
+
+		root, rel := encode(t, "Das Boot.mp4", append(append([]string{}, videoSource...), "-c:v", "mpeg4")...)
+		if err := os.Chmod(filepath.Join(root, rel), 0o644); err != nil {
+			t.Fatalf("chmod 0644 on the fixture: %v", err)
+		}
+
+		if _, err := recording.Probe(t.Context(), root, rel); err != nil {
+			t.Errorf("Probe() = %v, want nil: a world-readable file is readable to nobody", err)
+		}
+
+		afterProbe := identityLines(t, identityLog)
+		if got := len(afterProbe) - len(afterNew); got != 1 {
+			t.Fatalf("Probe added %d lines to the identity log, want exactly 1: one ffprobe "+
+				"child per successful Probe", got)
+		}
+		if line := afterProbe[len(afterProbe)-1]; line != nobodyIdentityLine {
+			t.Errorf("identity log line for Probe's child = %q, want %q (uid gid groups): a "+
+				"child that kept root would log 0", line, nobodyIdentityLine)
 		}
 	})
 }
