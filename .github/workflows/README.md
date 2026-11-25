@@ -3,7 +3,7 @@
 Continuous integration for the repository. GitHub runs `ci.yml` on every push and on every pull
 request, and its result is the status check a pull request must pass before `guard-pr-merge.sh`
 will let it merge. `audit.yml` runs on a weekly schedule and on demand instead, so it never gates a
-merge.
+merge. `publish-addon.yml` runs only when a version tag is pushed, and publishes the add-on image.
 
 This README also covers its parent, `.github/`, and the one file that lives there,
 [`dependabot.yml`](../dependabot.yml), which proposes the weekly bumps of the pinned actions and the
@@ -17,6 +17,7 @@ GitHub renders a README in `.github/` on the repository's front page instead of 
 |---|---|
 | [`ci.yml`](ci.yml) | The `CI` workflow: a `test` job that prepares a runner and runs `make test` and then `make check-generated`, and beside it a `race` job that runs `make test-race`, an `addon-image` job that runs `make addon-image` and an `image` job that runs `make image`. |
 | [`audit.yml`](audit.yml) | The `Audit` workflow: one `audit` job that runs `make audit` (npm audit and the pinned govulncheck) every Monday and on manual dispatch. |
+| [`publish-addon.yml`](publish-addon.yml) | The `Publish add-on` workflow: one `publish` job that logs in to ghcr.io and runs `make addon-publish` when a `v*` tag is pushed (#776). |
 
 ## How it works
 
@@ -27,9 +28,11 @@ push / pull_request ─┬─► test:        checkout ─► setup-go (server/g
                      └─► image:       checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► buildx ─► make image
 
 schedule (Mon) / workflow_dispatch ─► audit: checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► make audit
+
+push of tag v* ─► publish: checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► docker login ghcr.io ─► make addon-publish TAG=<tag>
 ```
 
-The four jobs run in parallel, so neither the race run nor the image builds slow the gate down.
+The four `ci.yml` jobs run in parallel, so neither the race run nor the image builds slow the gate down.
 `image` builds the development image ([`deploy/image/README.md`](../../deploy/image/README.md)) for `linux/arm64` and
 `linux/amd64` in one buildx invocation; its Dockerfile carries the same `ffmpeg` check. `addon-image` builds
 the Home Assistant add-on image the way a developer does locally: the arm64 cross-build, the web
@@ -104,10 +107,15 @@ and nothing in the workflow sets `continue-on-error`.
   `.npmrc` sets `ignore-scripts=true`, so CI installs exactly as a local checkout does. The
   reasoning, and the test that makes a new installer fail `make test`, are in
   [0030](../../docs/decisions/0030-ignore-install-scripts.md).
-- **The image is built, never published.** `addon-image` only checks that the image builds; it
-  pushes it nowhere, so the token still needs nothing beyond `contents: read`. The Supervisor keeps
-  building the add-on from its local folder. The QEMU step pins the `tonistiigi/binfmt` image by
-  digest too, because the action would otherwise pull `:latest`. Its `cache-image` is off, because
+- **CI builds the image; only a version tag publishes it.** `addon-image` only checks that the image
+  builds and pushes it nowhere, so every `ci.yml` token stays at `contents: read`. Publishing is
+  `publish-addon.yml`, a separate workflow, so the one token that may write packages exists only on a
+  `v*` tag push, and only in its `publish` job (#776). That job widens to `packages: write`, restating
+  `contents: read`, because a job-level block replaces the top-level one. The token reaches
+  `docker login` on stdin, and the tag reaches `make` through `env`, never as `${{ … }}` inside a
+  script, so a crafted tag name cannot inject shell. `make addon-publish` refuses a tag that is not
+  `v` plus the manifest's `version` before it builds anything. The QEMU step pins the
+  `tonistiigi/binfmt` image by digest too, because the action would otherwise pull `:latest`. Its `cache-image` is off, because
   a copy restored from the Actions cache is not checked against that digest again. `addon-image`
   has no `setup-buildx` step: the runner's `docker build` is already BuildKit, which is all
   `COPY --chmod` needs. `image` does have one, because only a `docker-container` builder builds two
@@ -125,7 +133,8 @@ and nothing in the workflow sets `continue-on-error`.
 
 `server/ci_workflow_test.go` pins every property in this list, so a change to `ci.yml` that
 breaks one fails `make test` locally before it reaches GitHub. `server/audit_test.go` does the same
-for `audit.yml`, and `server/dependabot_test.go` for `dependabot.yml` and the version comments it
+for `audit.yml`, `server/publish_workflow_test.go` for `publish-addon.yml` and `make addon-publish`,
+and `server/dependabot_test.go` for `dependabot.yml` and the version comments it
 relies on.
 
 ## Not covered here

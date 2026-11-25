@@ -26,7 +26,9 @@
 //     starts with `http://[HOST]:`, so the Supervisor puts the container's IP
 //     literal there, which ADR 0017's Host check accepts without configuration
 //     (a hostname could draw 421 and a restart loop, #591); `slug`, `name`,
-//     `version` and `description` are non-empty strings
+//     `version` and `description` are non-empty strings; `image` is exactly
+//     `ghcr.io/juthoff/{arch}-addon-mediaplayer`, the package the publish
+//     workflow pushes, so the Supervisor pulls instead of building (#776)
 //  2. Options schema — checks: every `options` key is declared in `schema`;
 //     `schema.libraries` is a one-element list of a map with name, type and
 //     path, whose type is `list(movie|series)`; `schema.admin_token` is
@@ -112,8 +114,18 @@
 //     `PATH=… cmd` prefix), so no later line re-widens it
 //  6. make addon-context, skipped without make — checks: the recipe `make -n`
 //     prints has a cp into bin/addon/, and the base names it copies include
-//     every Dockerfile COPY/ADD source, the binary included, plus config.yaml
-//     and Dockerfile, which the Supervisor reads from the same folder (#773)
+//     every Dockerfile COPY/ADD source, the binary included, plus Dockerfile,
+//     which the Supervisor reads from the same folder (#773); config.yaml is
+//     not among them but is placed by a printed sub-make of the
+//     `addon-manifest` target (a line with an `addon-manifest` field), so the
+//     local folder never carries the manifest's `image` key (#776)
+//  7. make addon-manifest, skipped without make — checks: `make
+//     BIN_DIR=<temp dir> addon-manifest` succeeds; the deployed manifest has
+//     at least one line starting with `image:`; <temp dir>/addon/config.yaml
+//     equals deploy/addon/config.yaml line for line with every line starting
+//     with `image:` removed, still holds the `version:` line and holds no line
+//     starting with `image:`, so a locally pushed add-on is built on the host
+//     rather than pulled from ghcr.io (#776)
 package server_test
 
 import (
@@ -333,6 +345,15 @@ func TestAddonManifestDeclaresThePiDeployment(t *testing.T) {
 				"container's IP literal; ADR 0017's Host check accepts an IP literal without configuration "+
 				"but may answer a hostname with 421, which the Supervisor reads as unhealthy and restarts the "+
 				"add-on in a loop", manifest["watchdog"])
+		}
+	})
+
+	t.Run("image names the ghcr.io package", func(t *testing.T) {
+		// Attributes checked: manifest["image"]
+		const want = "ghcr.io/juthoff/{arch}-addon-mediaplayer"
+		if got := manifest["image"]; got != want {
+			t.Errorf("image = %v (%T), want exactly %q, the package the publish workflow pushes (#776)",
+				got, got, want)
 		}
 	})
 
@@ -1306,8 +1327,12 @@ func TestAddonContextCopiesEveryCopySource(t *testing.T) {
 	}
 
 	copied := map[string]bool{}
+	manifestTarget := false
 	for line := range strings.Lines(string(out)) {
 		fields := strings.Fields(line)
+		if slices.Contains(fields, "addon-manifest") {
+			manifestTarget = true
+		}
 		if len(fields) < 3 || fields[0] != "cp" || !strings.HasSuffix(fields[len(fields)-1], "/addon/") {
 			continue
 		}
@@ -1319,15 +1344,95 @@ func TestAddonContextCopiesEveryCopySource(t *testing.T) {
 		t.Fatalf("make -n addon-context printed no cp into bin/addon/:\n%s", out)
 	}
 
-	want := []string{"config.yaml", "Dockerfile"}
+	want := []string{"Dockerfile"}
 	for _, instruction := range addonInstructions(string(readAddonFile(t, "Dockerfile"))) {
 		want = append(want, addonCopySources(instruction)...)
 	}
 	for _, name := range want {
-		if !copied[name] {
-			t.Errorf("make addon-context does not copy %q into the build context; the image build "+
-				"would fail on it (#773)", name)
+		t.Run("copies "+name, func(t *testing.T) {
+			// Attributes checked: the base names of the cp into bin/addon/
+			if !copied[name] {
+				t.Errorf("make addon-context does not copy %q into the build context; the image build "+
+					"would fail on it (#773)", name)
+			}
+		})
+	}
+
+	t.Run("config.yaml comes from addon-manifest", func(t *testing.T) {
+		// Attributes checked: a printed line with an addon-manifest field, and
+		// config.yaml's absence from the cp
+		if !manifestTarget {
+			t.Errorf("make -n addon-context printed no sub-make of addon-manifest; config.yaml must reach "+
+				"the build context through it, without its image key (#776):\n%s", out)
 		}
+		if copied["config.yaml"] {
+			t.Errorf("make addon-context copies deploy/addon/config.yaml as it is; its image key would make " +
+				"the Supervisor pull from ghcr.io instead of building the local folder (#776)")
+		}
+	})
+}
+
+// TestAddonManifestTargetDropsTheImageKey pins scenario 7: the manifest the
+// local add-on folder carries is the deployed one minus its `image` key, so a
+// host the folder is pushed to builds it instead of pulling a published image.
+func TestAddonManifestTargetDropsTheImageKey(t *testing.T) {
+	t.Parallel()
+
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip("skipping: make is not on PATH")
+	}
+	binDir := t.TempDir()
+	cmd := exec.Command("make", "BIN_DIR="+binDir, "addon-manifest")
+	cmd.Dir = makefileRoot(t)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("make BIN_DIR=%s addon-manifest: %v\noutput:\n%s", binDir, err, out)
+	}
+	built, err := os.ReadFile(filepath.Join(binDir, "addon", "config.yaml"))
+	if err != nil {
+		t.Fatalf("read the manifest addon-manifest wrote: %v", err)
+	}
+
+	isImage := func(line string) bool { return strings.HasPrefix(line, "image:") }
+	deployed := strings.Split(string(readAddonFile(t, "config.yaml")), "\n")
+	got := strings.Split(string(built), "\n")
+	want := slices.DeleteFunc(slices.Clone(deployed), isImage)
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// ok reports whether the expectation holds.
+		ok bool
+		// why is the failure message.
+		why string
+	}{
+		{
+			name: "the deployed manifest has an image line",
+			ok:   slices.ContainsFunc(deployed, isImage),
+			why:  "deploy/addon/config.yaml has no line starting with image:, so there is nothing to drop",
+		},
+		{
+			name: "every other line is kept as it is",
+			ok:   slices.Equal(got, want),
+			why:  "the written manifest is not deploy/addon/config.yaml minus its image: lines",
+		},
+		{
+			name: "the version line is kept",
+			ok:   slices.ContainsFunc(got, func(line string) bool { return strings.HasPrefix(line, "version:") }),
+			why:  "the written manifest has no version: line",
+		},
+		{
+			name: "no image line is left",
+			ok:   !slices.ContainsFunc(got, isImage),
+			why:  "the written manifest still has a line starting with image:",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Attributes checked: the lines of the deployed and the written manifest
+			if !tt.ok {
+				t.Errorf("%s (#776)\nwritten:\n%s", tt.why, built)
+			}
+		})
 	}
 }
 

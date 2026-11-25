@@ -1,0 +1,73 @@
+# Publishes the Home Assistant add-on image to ghcr.io when a version tag is
+# pushed (#776), so deploy/addon/config.yaml's `image:` names something a
+# Supervisor can pull instead of building on the Pi.
+#
+# A workflow of its own rather than a job in ci.yml: ci.yml runs on every push
+# with a read-only token, and this is the one place the token may write
+# packages. The tag must be exactly `v` plus the manifest's `version`, which is
+# also the image tag the Supervisor pulls; `make addon-publish` refuses any
+# other before it builds anything. What is built is defined in the Makefile, as
+# for ci.yml; see .github/workflows/README.md. server/publish_workflow_test.go
+# pins the properties below.
+name: Publish add-on
+
+on:
+  push:
+    tags:
+      - "v*"
+
+# Nothing outside the publish job gets more than a read of the tree.
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    # The one widening: pushing the image to this repository's ghcr.io
+    # namespace. A job-level block replaces the top-level one, so contents:
+    # read is restated.
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # build-linux-arm64 cross-compiles the server binary the image copies in.
+      # No Actions cache in this job, Go's or npm's: a cache another workflow
+      # wrote would flow into the released, public image, in the one job whose
+      # token can push packages.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache: false
+
+      # build-web bundles the PWA the binary embeds; it needs node_modules.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Install npm workspaces
+        run: npm ci
+
+      # Pinned and uncached for the reason ci.yml's addon-image job gives.
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+          image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          cache-image: false
+
+      # The token reaches docker on stdin, never on the command line, and every
+      # value comes through env rather than being expanded into the script.
+      - name: Log in to ghcr.io
+        env:
+          ACTOR: ${{ github.actor }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf %s "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+
+      - name: make addon-publish
+        env:
+          TAG: ${{ github.ref_name }}
+        run: make addon-publish TAG="$TAG"

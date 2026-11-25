@@ -33,4 +33,7 @@ COPY --chmod=0755 mediaserver-linux-arm64 /usr/bin/mediaserver
 COPY --chmod=0755 run.sh /run.sh
 COPY --chmod=0644 options-to-config.jq /usr/share/mediaserver/options-to-config.jq
 
+# Links the package ghcr.io creates on the first publish to this repository (#776).
+LABEL org.opencontainers.image.source="https://github.com/juthoff/Media-Player"
+
 CMD ["/run.sh"]

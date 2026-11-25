@@ -48,10 +48,12 @@ storage and 89 films indexed:
 
 The add-on reaches a Supervisor as a local add-on: `make addon-context` assembles the add-on folder,
 and `push.sh` copies it over (see "Install on the Pi"). The Supervisor builds the image from that
-folder ([#714](https://github.com/juthoff/Media-Player/issues/714)). No registry image is published,
-so `config.yaml` has no `image:` key. The add-on is reached on host port 8080, and from the Home
-Assistant sidebar through Ingress on the same port
-([#762](https://github.com/juthoff/Media-Player/issues/762)). The Ingress proxy strips its
+folder ([#714](https://github.com/juthoff/Media-Player/issues/714)). A release is published too: a
+`v<version>` tag pushes the image to ghcr.io, and `config.yaml`'s `image:` names it, so a host
+given the manifest alone pulls the image instead of building it
+([#776](https://github.com/juthoff/Media-Player/issues/776); see "Publishing a release"). The
+add-on is reached on host port 8080, and from the Home Assistant sidebar through Ingress on the same
+port ([#762](https://github.com/juthoff/Media-Player/issues/762)). The Ingress proxy strips its
 `/api/hassio_ingress/<token>` prefix, and the web client puts it back in front of every URL it
 builds ([ADR 0032](../../docs/decisions/0032-resolve-client-urls-against-the-page-directory.md)).
 
@@ -59,7 +61,7 @@ builds ([ADR 0032](../../docs/decisions/0032-resolve-client-urls-against-the-pag
 
 | Path | |
 |---|---|
-| `config.yaml` | The add-on manifest. It declares the name, version, `aarch64` only, port 8080, `/media` and `/share` mounted read-only, the `/healthz` watchdog, and the options schema. |
+| `config.yaml` | The add-on manifest. It declares the name, version, the published `image:`, `aarch64` only, port 8080, `/media` and `/share` mounted read-only, the `/healthz` watchdog, and the options schema. |
 | `Dockerfile` | Builds the image. It starts from the HA Debian base, pinned by digest, adds Debian's unversioned `ffmpeg` and `jq`, refuses an `ffmpeg` that lacks `cc_dec` or `lavfi`, creates the `mediachild` account (uid and gid 2001) the media children run as, then copies in the server binary, `run.sh` and the jq program. Its build context is the flat add-on folder `make addon-context` assembles in `bin/addon/`, never the repository root. |
 | `run.sh` | The container's command. It sets `PATH` to `/usr/bin:/bin`, translates `/data/options.json` into a 0600 config file and execs the server with `MEDIAPLAYER_CONFIG` pointing at it. |
 | `options-to-config.jq` | The translation itself: add-on options in, the server's config document out. The output is JSON, which the YAML loader reads as it is. jq leaves U+0085, U+2028 and U+2029 raw, and YAML would fold them as line breaks, so the loader refuses any option holding one and the start fails instead (#718). |
@@ -99,14 +101,21 @@ the streaming path; the server never transcodes
 
 ## Install on the Pi
 
-Until there is a registry image, the Supervisor builds the add-on itself from a local add-on folder.
+There are two ways in. **A development install** (below) has the Supervisor build the add-on from a
+local folder, from whatever is checked out. **A release install** pulls the published image. Copy
+`deploy/addon/config.yaml` alone, `image:` line included, to `/addons/mediaplayer` (for example
+`scp -O deploy/addon/config.yaml root@homeassistant.local:/addons/mediaplayer/`), then **Check for
+updates** and install or **Update**. The Supervisor then pulls
+`ghcr.io/juthoff/aarch64-addon-mediaplayer:<version>` instead of building. That needs the
+`version` in that manifest to have been published (see "Publishing a release").
 
 1. In Home Assistant, install the **Advanced SSH & Web Terminal** add-on. Set `username: root` (only
    root can write to `/addons`), set a password or `authorized_keys`, keep port 22 under Network,
    and start it.
 2. From the repository root: `make addon-push HOST=root@homeassistant.local` (add `PORT=…` for a
    different SSH port). This assembles `bin/addon/` and copies its five files to
-   `/addons/mediaplayer`. The password is asked for once.
+   `/addons/mediaplayer`. The password is asked for once. The copied `config.yaml` has no `image:`
+   line, so the Supervisor builds it (see "Design").
 3. Add-on Store → ⋮ → **Check for updates**, then install **Media Player** under Local add-ons. The
    Pi runs the Docker build, `apt` and the `cc_dec`/`lavfi` check included, so it takes a few
    minutes.
@@ -157,14 +166,28 @@ allows (see "`ffprobe` and `ffmpeg` run as `mediachild`" below).
 
 **The build context is the add-on folder.** A Supervisor builds a local add-on with its own folder
 as the Docker context, so the Dockerfile `COPY`s only bare names that sit in that folder. `make
-addon-context` assembles the folder in `bin/addon/`: the four files from this directory plus the
-`arm64` binary. `make addon-image` builds from that same folder and `push.sh` copies it as it is,
-so the local image comes from exactly what the Pi builds. The binary never lands in this source
+addon-context` assembles the folder in `bin/addon/`: three files from this directory, `config.yaml`
+less its `image:` line, and the `arm64` binary. `make addon-image` builds from that same folder and
+`push.sh` copies it as it is, so the local image comes from exactly what the Pi builds. The binary never lands in this source
 directory, and no `.dockerignore` is needed, because the context holds nothing else.
 `server/addon_test.go` refuses a `COPY` source with a `/` and a non-binary source missing from this
-directory. The other way, a registry image named by `image:`, was set aside because it needs a
-published image. CI builds the image from this same folder on every push, through the `addon-image`
-job, but publishes nothing ([#715](https://github.com/juthoff/Media-Player/issues/715)).
+directory. CI builds the image from this same folder on every push, through the `addon-image` job
+([#715](https://github.com/juthoff/Media-Player/issues/715)). The manifest loses its `image:` line
+there (`make addon-manifest`) because with `image:` set the Supervisor pulls and never builds, so a
+pushed folder would run the last release instead of the binary beside it.
+
+**Publishing a release.** Bump `version` in `config.yaml`, merge, then tag that commit `v<version>`
+and push the tag. [`publish-addon.yml`](../../.github/workflows/publish-addon.yml) runs
+`make addon-publish TAG=v<version>`, which builds the same image `make addon-image` does and pushes it
+as `ghcr.io/juthoff/aarch64-addon-mediaplayer:<version>`
+([#776](https://github.com/juthoff/Media-Player/issues/776)). The Supervisor fills `{arch}` in
+`image:` and pulls the tag `version`, so the git tag, the image tag and the manifest must agree, and
+the target refuses a tag that is not exactly `v` plus the manifest's `version` before it builds
+anything. The Dockerfile's `org.opencontainers.image.source` label links the package to this
+repository. The repository is private, so ghcr.io creates the package private. Make it **public
+once** after the first publish (the package's settings on GitHub, Change visibility) so the Pi pulls
+it without credentials. Later pushes keep that visibility. The image holds nothing secret: the
+admin token, the signing key and the options all live under `/data`, never in the image.
 
 **The build needs BuildKit.** `COPY --chmod` exists only under BuildKit. The Supervisor's build on
 the Pi accepted it ([#731](https://github.com/juthoff/Media-Player/issues/731)), and Docker Desktop

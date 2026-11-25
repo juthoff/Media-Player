@@ -67,6 +67,9 @@ REPO_ROOT  := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 # reference. `go run` (the run target) and a bare `go build` stay unstamped
 # and report a development build.
 ADDON_VERSION := $(shell sed -n -e 's/^version: *"\{0,1\}\([^" ]*\)"\{0,1\} *$$/\1/p' $(REPO_ROOT)/deploy/addon/config.yaml)
+# The registry image the manifest's `image:` names (#776), with the {arch}
+# placeholder the Supervisor fills in resolved to the one arch the add-on ships.
+ADDON_IMAGE   := $(subst {arch},aarch64,$(shell sed -n -e 's/^image: *"\{0,1\}\([^" ]*\)"\{0,1\} *$$/\1/p' $(REPO_ROOT)/deploy/addon/config.yaml))
 GIT_COMMIT    := $(shell git -C $(REPO_ROOT) rev-parse --short HEAD 2>/dev/null)
 GIT_DIRTY     := $(if $(GIT_COMMIT),$(shell git -C $(REPO_ROOT) diff --quiet HEAD -- 2>/dev/null || echo -dirty))
 # A plain assignment rather than ?=, so only the command line replaces it: an
@@ -81,7 +84,7 @@ GO_LDFLAGS    := -X main.version=$(VERSION)
 
 # No target here writes a file of its own name; build and test only aggregate.
 .PHONY: help generate check-generated build build-server build-web build-linux-arm64 build-linux-amd64 \
-        addon-context addon-image addon-push addon-push-measure image-context image \
+        addon-context addon-manifest addon-image addon-publish addon-push addon-push-measure image-context image \
         test test-server test-race test-web test-hooks typecheck-web lint-web lint-contract storybook-web \
         check-binaries fmt fmt-check vet lint-go audit tidy run clean
 
@@ -193,11 +196,23 @@ build-linux-amd64: build-web
 # both addon-image and the Supervisor (addon-push copies it as it is), so the
 # image is built locally from exactly what a Home Assistant host gets. Rebuilt
 # from scratch each time, so a file dropped from the add-on never lingers.
+# The manifest comes last, as a sub-make of addon-manifest rather than a
+# prerequisite: a prerequisite would run before the rm -rf and be wiped.
 ## addon-context: assemble the add-on folder (build context) in bin/addon
 addon-context: build-linux-arm64
 	rm -rf $(BIN_DIR)/addon
 	mkdir -p $(BIN_DIR)/addon
-	cp deploy/addon/config.yaml deploy/addon/Dockerfile deploy/addon/run.sh deploy/addon/options-to-config.jq $(BINARY)-linux-arm64 $(BIN_DIR)/addon/
+	cp deploy/addon/Dockerfile deploy/addon/run.sh deploy/addon/options-to-config.jq $(BINARY)-linux-arm64 $(BIN_DIR)/addon/
+	$(MAKE) --no-print-directory BIN_DIR=$(BIN_DIR) addon-manifest
+
+# The add-on folder's manifest: deploy/addon/config.yaml without its `image:`
+# line (#776). With `image:` set the Supervisor pulls the published image and
+# never builds, so a pushed folder would run the last release rather than the
+# binary beside it. No prerequisite, so it can run without a build.
+## addon-manifest: write the local add-on manifest (config.yaml without image:) to bin/addon
+addon-manifest:
+	mkdir -p $(BIN_DIR)/addon
+	grep -v -e '^image:' deploy/addon/config.yaml > $(BIN_DIR)/addon/config.yaml
 
 # The add-on image, built locally for checking it starts and serves, from the
 # folder addon-context assembles; deploy/addon/README.md covers what goes into
@@ -208,6 +223,24 @@ addon-context: build-linux-arm64
 ## addon-image: build the Home Assistant add-on image (needs Docker)
 addon-image: addon-context
 	$(DOCKER) build --platform linux/arm64 -t mediaplayer-addon:dev $(BIN_DIR)/addon
+
+# Builds the add-on image and pushes it as the manifest's `image:` at its
+# `version` (#776). TAG is the git tag being released and must be exactly
+# v<version>, so a tag never publishes an image the manifest does not name. make
+# compares the two itself, never a shell, because a git tag name may hold `"`,
+# `$` or `;`, and reads it with $(value) so make never expands one either; the
+# `_` brackets make an empty TAG unequal, and git refuses a space in a tag name.
+# make expands every recipe line before it runs the first, so either guard
+# failing builds nothing. Needs a prior `docker login ghcr.io`.
+# .github/workflows/publish-addon.yml runs it on a version tag;
+# deploy/addon/README.md, "Publishing a release", covers the rest.
+## addon-publish: build and push the add-on image to ghcr.io (TAG=v<manifest version>)
+addon-publish:
+	$(if $(and $(ADDON_VERSION),$(ADDON_IMAGE)),,$(error addon-publish: no version or image: found in deploy/addon/config.yaml))
+	$(if $(filter-out _v$(ADDON_VERSION)_,_$(value TAG)_),$(error addon-publish: TAG=$(value TAG) does not match the manifest version, want TAG=v$(ADDON_VERSION)))
+	$(MAKE) --no-print-directory addon-image
+	$(DOCKER) tag mediaplayer-addon:dev $(ADDON_IMAGE):$(ADDON_VERSION)
+	$(DOCKER) push $(ADDON_IMAGE):$(ADDON_VERSION)
 
 # Copies the add-on onto a Home Assistant host as a local add-on, for the
 # Supervisor to build there. The script assembles the add-on folder itself
