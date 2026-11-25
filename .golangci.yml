@@ -23,6 +23,40 @@ linters:
   # added one at a time, each with its own issue.
   default: standard
 
+  # Linters beyond the standard set, each evaluated against the tree on its own
+  # (issue #894) and enabled only once it reported nothing left to fix.
+  enable:
+    # Misspelled English in comments, strings and identifiers. Cheap, and the
+    # tree's prose is long enough that typos slip through review.
+    - misspell
+    # Polices the //nolint directives themselves: each must name the linter it
+    # silences and say why (settings below), so a suppression is never broader
+    # or less explained than the finding it hides.
+    - nolintlint
+
+  # Evaluated and rejected (issue #894):
+  # - bodyclose: every finding was a false positive. The tree's only HTTP
+  #   clients are tests, whose helpers (request and rawConn.healthz in
+  #   cmd/mediaserver/main_test.go) close the body themselves, and bodyclose
+  #   cannot follow a body across a call. Enabling it would mean a //nolint at
+  #   every call site of a helper that is already correct.
+  #
+  # Still to evaluate, each in its own sub-issue of #894: errorlint (#980),
+  # revive (#981) and gosec (#982). Each reports findings that need a per-site
+  # decision rather than a mechanical fix.
+
+  settings:
+    misspell:
+      ignore-rules:
+        # German, not a misspelling of "production": it is part of a German
+        # episode path in internal/naming's escape tests.
+        - produktion
+    nolintlint:
+      # A //nolint directive must carry a `// reason` after it.
+      require-explanation: true
+      # A bare //nolint, which silences every linter on the line, is refused.
+      require-specific: true
+
   exclusions:
     presets:
       # errcheck stays quiet about a discarded Close, Flush, os.Remove or print

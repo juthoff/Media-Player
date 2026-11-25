@@ -31,6 +31,10 @@
 //  4. the root .golangci.yml — checks: it parses as YAML, `version` is the
 //     string "2", `linters.default` is non-empty, and
 //     `linters.exclusions.paths` holds server/internal/api/gen
+//  5. the root .golangci.yml's linters beyond the standard set (issue #894) —
+//     checks: `linters.enable` holds misspell and nolintlint, and
+//     `linters.settings.nolintlint.require-explanation` and `.require-specific`
+//     are both true
 package server_test
 
 import (
@@ -74,6 +78,21 @@ type golangciConfig struct {
 			// Paths lists the path patterns whose issues are dropped.
 			Paths []string `yaml:"paths"`
 		} `yaml:"exclusions"`
+		// Enable lists the linters turned on in addition to the Default set.
+		Enable []string `yaml:"enable"`
+		// Settings is the `linters.settings` section, per-linter options.
+		Settings struct {
+			// Nolintlint holds the options of the nolintlint linter, which polices
+			// `//nolint` directives themselves.
+			Nolintlint struct {
+				// RequireExplanation makes nolintlint reject a `//nolint` directive
+				// that does not say why the finding is suppressed.
+				RequireExplanation bool `yaml:"require-explanation"`
+				// RequireSpecific makes nolintlint reject a `//nolint` directive that
+				// does not name the linter it suppresses.
+				RequireSpecific bool `yaml:"require-specific"`
+			} `yaml:"nolintlint"`
+		} `yaml:"settings"`
 	} `yaml:"linters"`
 }
 
@@ -179,8 +198,9 @@ func TestGoLintToolPinned(t *testing.T) {
 }
 
 // TestGoLintConfig pins the shape of the root .golangci.yml that
-// golangci-lint v2 needs and the exclusion of the generated API tree. See
-// scenario 4 in the file header.
+// golangci-lint v2 needs, the exclusion of the generated API tree, and the
+// linters enabled beyond the standard set. See scenarios 4 and 5 in the file
+// header.
 func TestGoLintConfig(t *testing.T) {
 	t.Parallel()
 
@@ -222,6 +242,46 @@ func TestGoLintConfig(t *testing.T) {
 				if !slices.Contains(paths, "server/internal/api/gen") {
 					t.Errorf(".golangci.yml linters.exclusions.paths = %q, want server/internal/api/gen — "+
 						"the generated tree is never hand-edited, so its issues cannot be fixed", paths)
+				}
+			},
+		},
+		{
+			name: "misspell enabled",
+			check: func(t *testing.T) {
+				// Attributes checked: linters.enable holds misspell
+				if enable := cfg.Linters.Enable; !slices.Contains(enable, "misspell") {
+					t.Errorf(".golangci.yml linters.enable = %q, want it to include misspell — "+
+						"the standard set does not catch misspelled words in comments and strings", enable)
+				}
+			},
+		},
+		{
+			name: "nolintlint enabled",
+			check: func(t *testing.T) {
+				// Attributes checked: linters.enable holds nolintlint
+				if enable := cfg.Linters.Enable; !slices.Contains(enable, "nolintlint") {
+					t.Errorf(".golangci.yml linters.enable = %q, want it to include nolintlint — "+
+						"without it a //nolint directive suppresses findings unchecked", enable)
+				}
+			},
+		},
+		{
+			name: "nolintlint requires explanation",
+			check: func(t *testing.T) {
+				// Attributes checked: linters.settings.nolintlint.require-explanation is true
+				if !cfg.Linters.Settings.Nolintlint.RequireExplanation {
+					t.Error(".golangci.yml linters.settings.nolintlint.require-explanation is not true — " +
+						"a //nolint directive must say why the finding is suppressed")
+				}
+			},
+		},
+		{
+			name: "nolintlint requires specific linter",
+			check: func(t *testing.T) {
+				// Attributes checked: linters.settings.nolintlint.require-specific is true
+				if !cfg.Linters.Settings.Nolintlint.RequireSpecific {
+					t.Error(".golangci.yml linters.settings.nolintlint.require-specific is not true — " +
+						"a bare //nolint silences every linter on the line, not just the one meant")
 				}
 			},
 		},
