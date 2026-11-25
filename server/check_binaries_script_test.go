@@ -336,6 +336,17 @@
 //     ("caf\xe9 na\xefve \x80\x81\xff") but no NUL byte: exit status 0, stderr
 //     does not name it. A byte above 0x7F is not a NUL, so the NUL pass must
 //     not flag such a file (a regression guard, #967).
+//  75. a tracked symlink assets/host-link whose link text is the absolute path
+//     of a file outside the repository holding the scenario 2 payload: exit
+//     status 0, stderr does not name the link. The symlink pass judges only
+//     the short link text, and the content passes must not follow a link into
+//     a host file the repository does not track (#850).
+//  76. a tracked tools/install.sh holding the scenario 2 payload and a tracked
+//     live symlink tools/install-link.sh whose link text is install.sh: exit
+//     status 1, one line of stderr is exactly tools/install.sh, and stderr
+//     does not name the link. A target that is itself tracked is scanned under
+//     its own path, and the link's short text does not trip the symlink pass
+//     (#850).
 //
 // Every scenario in TestCheckBinariesScript also asserts that stderr does not
 // name the clean file staged beside the fixtures.
@@ -1015,6 +1026,13 @@ func TestCheckBinariesScript(t *testing.T) {
 		}
 		return out
 	}
+	// hostPayload is an absolute path outside every fixture repository, holding
+	// a 120-character base64 run: the target of a tracked symlink the content
+	// passes must not follow.
+	hostPayload := filepath.Join(t.TempDir(), "host-payload.sh")
+	if err := os.WriteFile(hostPayload, payload(120), 0o644); err != nil {
+		t.Fatalf("write host payload: %v", err)
+	}
 
 	// testCase is one scenario of the table, run once per interpreter.
 	type testCase struct {
@@ -1150,6 +1168,29 @@ func TestCheckBinariesScript(t *testing.T) {
 			files:        []checkBinariesFixture{{path: "docs/notes-link.md", linkTo: "notes.md", tracked: true}},
 			wantExit:     0,
 			wantNotNamed: []string{"docs/notes-link.md"},
+		},
+		{
+			name: "a tracked symlink to a tracked file holding a 120-character base64 run fails naming only the target",
+			// linkTo is relative to tools/, so the link is live and resolves to
+			// tools/install.sh. The content passes skip the link but scan the
+			// tracked target under its own path; the short link text does not
+			// trip the symlink pass (#850).
+			files: []checkBinariesFixture{
+				{path: "tools/install.sh", body: payload(120), tracked: true},
+				{path: "tools/install-link.sh", linkTo: "install.sh", tracked: true},
+			},
+			wantExit:     1,
+			wantLines:    []string{"tools/install.sh"},
+			wantNotNamed: []string{"tools/install-link.sh"},
+		},
+		{
+			name: "a tracked symlink to an absolute host file holding a 120-character base64 run passes",
+			// The symlink pass judges a link by its link text, which here is a
+			// short path; the content passes must not follow the link and read a
+			// host file the repository does not track (#850).
+			files:        []checkBinariesFixture{{path: "assets/host-link", linkTo: hostPayload, tracked: true}},
+			wantExit:     0,
+			wantNotNamed: []string{"assets/host-link"},
 		},
 		{
 			name:      "a tracked dangling symlink whose link text is four wrapped base64 lines fails naming the link",

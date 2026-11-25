@@ -121,8 +121,11 @@ text files (`grep -I`) for the two shapes such a payload takes: one long base64 
 numbers, the measurement behind them and what the check does not cover live in one place, the
 comment block above the thresholds in `check-binaries.sh`, so a re-measurement edits only that.
 A tracked symlink's own link text, which neither pass reads, goes through the same two shapes from
-its index blob (`git cat-file` on the mode-120000 entry), dangling or not. So does every tracked
-path name (#841), matched over the whole path because `/` is itself in the base64 alphabet. A wide
+its index blob (`git cat-file` on the mode-120000 entry), dangling or not. The content passes never
+follow a symlink, so one pointing at an absolute path or out of the repo with `../` cannot make
+them read a host file the repo does not track (#850); a target that is tracked is scanned under its
+own path. Every tracked path name goes through the same two shapes as well
+(#841), matched over the whole path because `/` is itself in the base64 alphabet. A wide
 run counts towards the wrapped shape wherever it sits in a path, so an extension or a hyphenated
 directory cannot hide it. A payload chopped into runs too short for either shape is caught by what
 real names lack (#869): runs that mix upper case, lower case and digits, as random base64 almost

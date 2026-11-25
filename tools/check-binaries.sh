@@ -135,12 +135,14 @@ tracked_paths() {
 # path the snapshot lacks (a gitlink, an unmerged entry) is not a failure:
 # file(1) prints "cannot open" for it and exits 0, and no MIME type in that
 # line matches. -r skips file(1) when nothing is tracked, since a file(1) with
-# no operand is a usage error.
+# no operand is a usage error. -h keeps file(1) from following a tracked
+# symlink, which it otherwise does when POSIXLY_CORRECT is set, out of the
+# snapshot to a host file (#850).
 mime_failed() {
   echo "check-binaries: the MIME scan failed (git, xargs, file(1) or grep exited non-zero) — cannot verify tracked files." >&2
   exit 1
 }
-mime=$(tracked_paths | (cd "$snapshot" && xargs -0 -r file --mime-type --)) || mime_failed
+mime=$(tracked_paths | (cd "$snapshot" && xargs -0 -r file -h --mime-type --)) || mime_failed
 # "$?" below is the substitution's status, which a bare assignment passes on; an
 # `export` or `readonly` prefix would turn it into 0 and let a broken grep pass.
 offenders=$(
@@ -232,11 +234,13 @@ nul_re=$'[^\001-\377]'
 # it. Two steps keep them apart without giving up xargs' batching:
 #
 #   - tracked_files passes on only the tracked paths that are regular files in
-#     the snapshot. A dangling symlink, a symlink to a directory, a submodule
-#     and an unmerged entry are not text to grep, and leaving them out is what
-#     lets grep run without -s, so its own read errors reach stderr. A live
-#     symlink is followed inside the snapshot; an absolute or ../-escaping link
-#     reaches a host file outside it, which grep then reads (#850).
+#     the snapshot. A symlink, a submodule and an unmerged entry are not text to
+#     grep, and leaving them out is what lets grep run without -s, so its own
+#     read errors reach stderr. Every symlink is dropped, live or dangling: its
+#     link text is judged by the symlink pass below, and a target that is itself
+#     tracked is scanned under its own path. Following a link instead would let
+#     an absolute or ../-escaping one hand grep a host file outside the
+#     snapshot (#850).
 #   - grep_batch runs grep on one xargs batch and turns its 0 and 1 into
 #     success and anything higher (2 for a read error, 126 and 127 for a grep
 #     that cannot run) into failure, which xargs then reports as non-zero.
@@ -244,7 +248,7 @@ tracked_files() {
   tracked_paths | while IFS= read -r -d '' path; do
     # INVARIANT: keep the if-form. `[ -f ] && printf` leaves the loop at status 1 when
     # the last path is not a regular file, and pipefail turns that into a scan failure.
-    if [ -f "$snapshot/$path" ]; then
+    if [ -f "$snapshot/$path" ] && [ ! -L "$snapshot/$path" ]; then
       printf '%s\0' "$path"
     fi
   done
@@ -306,10 +310,9 @@ grep_binary=$(
 ) || base64_failed
 
 # A symlink's own link text is never read by the passes above: tracked_files
-# follows a live link to its target and drops a dangling one, and file(1)
-# reports inode/symlink. Git stores that text as the blob of a mode-120000 index
-# entry, so this reads it from there — whatever the working tree holds — and
-# applies both shapes to it.
+# drops every symlink, and file(1) reports inode/symlink. Git stores that text
+# as the blob of a mode-120000 index entry, so this reads it from there —
+# whatever the working tree holds — and applies both shapes to it.
 #
 # symlink_offenders prints the path of every tracked symlink whose link text
 # holds an unwrapped run or wrapped_min_lines wrapped lines. Each entry of
