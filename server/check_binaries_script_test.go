@@ -361,6 +361,41 @@
 //     TestCheckBinariesScriptMIMEUnescapedParen proves the paren check on
 //     accepted and refused entries without editing the script.
 //
+// Scenarios 78 to 88 cover base64url (RFC 4648 §5, the alphabet
+// [A-Za-z0-9_-]), a second alphabet beside the standard one (#868). Each
+// base64url fixture carries a - or a _ every eleventh character, so no
+// standard-alphabet run in it reaches 60 and no standard shape sees it, and its
+// standard runs are never mixed, so the mixed-run pass never counts them.
+//  78. a 120-character base64url run inside a shell assignment: exit status 1,
+//     stderr names the script.
+//  79. a 119-character base64url run: exit status 0, stderr does not name the
+//     script.
+//  80. four wrapped 76-character base64url lines, unpadded: exit status 1,
+//     stderr names the file.
+//  81. three such lines: exit status 0, stderr does not name the file.
+//  82. a tracked dangling symlink whose link text is a 120-character base64url
+//     run: exit status 1, stderr names the link.
+//  83. a tracked clean-bodied file named a 120-character base64url run plus
+//     .txt: exit status 1, stderr names the path.
+//  84. the same with a 119-character run: exit status 0, stderr does not name
+//     the path.
+//  85. four tracked clean-bodied files, each named a distinct 76-character
+//     base64url run mixing upper case, lower case and digits: exit status 1,
+//     stderr names all four. A mixed base64url run of 60 or more counts
+//     towards the wrapped path shape as a standard one does.
+//  86. the same with three such files: exit status 0, stderr names none of
+//     them.
+//  87. four tracked files under docs/decisions/, each named a 72-character
+//     run of lower-case letters and digits joined by - (shaped like an ADR
+//     file name) plus .md: exit status 0, stderr names none of them. A wide
+//     base64url run that is not mixed does not count, or ordinary kebab-case
+//     names would fail the tree.
+//  88. two tracked files, each named a 70-character mixed standard run, a -,
+//     and a 10-character mixed tail: exit status 0, stderr names neither. The
+//     standard loop counts each 70-character run once; the 81-character
+//     base64url run around it holds that 60+ standard run and must not be
+//     counted again, which would reach four.
+//
 // Every scenario in TestCheckBinariesScript also asserts that stderr does not
 // name the clean file staged beside the fixtures.
 //
@@ -389,7 +424,10 @@
 //     so scenarios 25, 27 and 28 run them through the real file(1).
 //   - The missing-file(1) branch. Hiding file(1) would also hide git, which
 //     the script needs before it gets that far in a scrubbed PATH.
-//   - Other encodings (hex, base32, base64url). Issue #23 names base64 only.
+//   - Other encodings (hex, base32). Issue #23 names base64 only, and #868
+//     adds base64url (scenarios 78 to 88).
+//   - A run mixing the two alphabets (a + and a _ in one run). Each alphabet
+//     is matched on its own, as #868 specifies.
 package server_test
 
 import (
@@ -561,6 +599,60 @@ func checkBinariesWrapped(lines int) string {
 	var out strings.Builder
 	for i := 0; i < len(encoded); i += 76 {
 		out.WriteString(encoded[i:min(i+76, len(encoded))])
+		out.WriteString("\n")
+	}
+	return out.String()
+}
+
+// checkBinariesURLSegment is how many characters of a checkBinariesURLRun lie
+// between two separators: ten alphanumerics, then a - or a _.
+const checkBinariesURLSegment = 11
+
+// checkBinariesURLRun returns a run of exactly n base64url-alphabet characters
+// ([A-Za-z0-9_-], RFC 4648 §5), starting skip characters into
+// checkBinariesNameRun's output, so distinct skips give distinct runs (#868).
+// Every eleventh character is a separator, - and _ in turn, so no run of the
+// standard alphabet [A-Za-z0-9+/] inside it reaches 11, far below the 60 the
+// standard shapes need: only a check over the base64url alphabet can see it.
+// The ten alphanumerics between separators are folded to lower case and to
+// upper case in turn, so no standard-alphabet run inside it is mixed and the
+// mixed-run pass (#869) never counts it, while the whole run still mixes upper
+// case, lower case and digits, which the test checks.
+func checkBinariesURLRun(t *testing.T, n, skip int) string {
+	t.Helper()
+
+	source := checkBinariesNameRun(n, skip)
+	var out strings.Builder
+	for i, c := range source {
+		separator := i%checkBinariesURLSegment == checkBinariesURLSegment-1
+		even := (i/checkBinariesURLSegment)%2 == 0
+		switch {
+		case separator && even:
+			out.WriteByte('-')
+		case separator:
+			out.WriteByte('_')
+		case even:
+			out.WriteString(strings.ToLower(string(c)))
+		default:
+			out.WriteString(strings.ToUpper(string(c)))
+		}
+	}
+	run := out.String()
+	if !strings.Contains(run, "-") || !strings.Contains(run, "_") {
+		t.Fatalf("fixture run %q: want both - and _ in a base64url run", run)
+	}
+	return checkBinariesMustBeMixed(t, run)
+}
+
+// checkBinariesURLWrapped returns lines distinct 76-character
+// checkBinariesURLRun lines, each followed by a newline and none padded: the
+// wrapped shape over the base64url alphabet (#868).
+func checkBinariesURLWrapped(t *testing.T, lines int) string {
+	t.Helper()
+
+	var out strings.Builder
+	for i := range lines {
+		out.WriteString(checkBinariesURLRun(t, 76, i*76))
 		out.WriteString("\n")
 	}
 	return out.String()
@@ -1038,6 +1130,42 @@ func TestCheckBinariesScript(t *testing.T) {
 	for i := 0; i < len(mixed24); i += 2 {
 		acrossNames = append(acrossNames, checkBinariesMustBeMixed(t, mixed24[i]+"/"+mixed24[i+1])+".txt")
 	}
+	// The base64url fixtures (#868): every run is a checkBinariesURLRun, whose
+	// standard-alphabet runs stay under 11 characters and are never mixed, so
+	// only a check over the base64url alphabet can catch it.
+	urlPayload := func(n int) []byte {
+		return []byte("#!/usr/bin/env bash\nTOKEN=\"" + checkBinariesURLRun(t, n, 0) + "\"\necho done\n")
+	}
+	urlWrapped := func(lines int) []byte {
+		return []byte("Release notes follow.\n\n" + checkBinariesURLWrapped(t, lines) + "\nEnd of notes.\n")
+	}
+	urlName120 := checkBinariesURLRun(t, 120, 0) + ".txt"
+	urlName119 := checkBinariesURLRun(t, 119, 0) + ".txt"
+	// Four distinct 76-character base64url names, each a mixed wide run.
+	urlWrappedNames := checkBinariesDistinct(t, []string{
+		checkBinariesURLRun(t, 76, 0),
+		checkBinariesURLRun(t, 76, 76),
+		checkBinariesURLRun(t, 76, 152),
+		checkBinariesURLRun(t, 76, 228),
+	})
+	// Four 72-character kebab names shaped like an ADR file name: lower-case
+	// letters and digits joined by -, a wide base64url run that is not mixed.
+	kebabNames := []string{
+		"docs/decisions/0019-select-tracks-in-the-player-and-convert-subtitles-once-at-scan-time.md",
+		"docs/decisions/0020-select-tracks-in-the-player-and-convert-subtitles-once-at-scan-time.md",
+		"docs/decisions/0021-select-tracks-in-the-player-and-convert-subtitles-once-at-scan-time.md",
+		"docs/decisions/0022-select-tracks-in-the-player-and-convert-subtitles-once-at-scan-time.md",
+	}
+	// Two names, each a 70-character mixed standard run, a -, and a
+	// 10-character mixed tail: the standard loop counts one wide run per name,
+	// and the 81-character base64url run around it holds that 60+ standard
+	// run, so counting it as well would reach four. Their mixed runs total 160.
+	mixed70 := checkBinariesMixedRuns(t, 70, 0, 80)
+	mixed10 := checkBinariesMixedRuns(t, 10, 70, 150)
+	stdInURLNames := []string{
+		mixed70[0] + "-" + mixed10[0],
+		mixed70[1] + "-" + mixed10[1],
+	}
 	// nameFixtures stages nameBody at each path.
 	nameFixtures := func(paths ...string) []checkBinariesFixture {
 		var out []checkBinariesFixture
@@ -1356,6 +1484,72 @@ func TestCheckBinariesScript(t *testing.T) {
 			files:     nameFixtures(acrossNames...),
 			wantExit:  1,
 			wantLines: acrossNames,
+		},
+		{
+			name:      "a 120-character base64url run in a shell line fails naming the script",
+			files:     []checkBinariesFixture{{path: "tools/token.sh", body: urlPayload(120), tracked: true}},
+			wantExit:  1,
+			wantLines: []string{"tools/token.sh"},
+		},
+		{
+			name:         "a 119-character base64url run passes",
+			files:        []checkBinariesFixture{{path: "tools/token.sh", body: urlPayload(119), tracked: true}},
+			wantExit:     0,
+			wantNotNamed: []string{"tools/token.sh"},
+		},
+		{
+			name:      "four wrapped 76-character base64url lines fail naming the file",
+			files:     []checkBinariesFixture{{path: "docs/release.txt", body: urlWrapped(4), tracked: true}},
+			wantExit:  1,
+			wantLines: []string{"docs/release.txt"},
+		},
+		{
+			name:         "three wrapped 76-character base64url lines pass",
+			files:        []checkBinariesFixture{{path: "docs/release.txt", body: urlWrapped(3), tracked: true}},
+			wantExit:     0,
+			wantNotNamed: []string{"docs/release.txt"},
+		},
+		{
+			name:      "a tracked dangling symlink whose link text is a 120-character base64url run fails naming the link",
+			files:     []checkBinariesFixture{{path: "assets/link", linkTo: checkBinariesURLRun(t, 120, 0), tracked: true}},
+			wantExit:  1,
+			wantLines: []string{"assets/link"},
+		},
+		{
+			name:      "a tracked file named with a 120-character base64url run fails naming the path",
+			files:     nameFixtures(urlName120),
+			wantExit:  1,
+			wantLines: []string{urlName120},
+		},
+		{
+			name:         "a tracked file named with a 119-character base64url run passes",
+			files:        nameFixtures(urlName119),
+			wantExit:     0,
+			wantNotNamed: []string{urlName119},
+		},
+		{
+			name:      "four tracked files each named a 76-character mixed base64url run fail naming all four",
+			files:     nameFixtures(urlWrappedNames...),
+			wantExit:  1,
+			wantLines: urlWrappedNames,
+		},
+		{
+			name:         "three tracked files each named a 76-character mixed base64url run pass",
+			files:        nameFixtures(urlWrappedNames[:3]...),
+			wantExit:     0,
+			wantNotNamed: urlWrappedNames[:3],
+		},
+		{
+			name:         "four tracked files each named a 72-character lower-case-and-digit kebab run pass, as none is mixed",
+			files:        nameFixtures(kebabNames...),
+			wantExit:     0,
+			wantNotNamed: kebabNames,
+		},
+		{
+			name:         "two tracked files each named a 70-character mixed run, a - and a mixed tail pass, each wide run counted once",
+			files:        nameFixtures(stdInURLNames...),
+			wantExit:     0,
+			wantNotNamed: stdInURLNames,
 		},
 		{
 			name:      "a tracked dangling symlink named with a tab inside and a trailing space fails naming its full path",

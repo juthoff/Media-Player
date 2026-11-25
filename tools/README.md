@@ -117,8 +117,9 @@ because both read stdin for a bare `-` operand even after `--`.
 A binary pasted into a text file as base64 reports as `text/*`, so a second pass greps the tracked
 text files (`grep -I`) for the two shapes such a payload takes: one long base64 run on a single line
 (unwrapped), and several lines in one file that are nothing but wide base64 (wrapped, as GNU
-`base64` and PEM print it). Both thresholds were measured against the tree rather than guessed. The
-numbers, the measurement behind them and what the check does not cover live in one place, the
+`base64` and PEM print it), in the standard alphabet or in base64url (`-` and `_` for `+` and `/`),
+each matched on its own (#868). Both thresholds were measured against the tree rather than guessed.
+The numbers, the measurement behind them and what the check does not cover live in one place, the
 comment block above the thresholds in `check-binaries.sh`, so a re-measurement edits only that.
 A tracked symlink's own link text, which neither pass reads, goes through the same two shapes from
 its index blob (`git cat-file` on the mode-120000 entry), dangling or not. The content passes never
@@ -127,11 +128,14 @@ them read a host file the repo does not track (#850); a target that is tracked i
 own path. Every tracked path name goes through the same two shapes as well
 (#841), matched over the whole path because `/` is itself in the base64 alphabet. A wide
 run counts towards the wrapped shape wherever it sits in a path, so an extension or a hyphenated
-directory cannot hide it. A payload chopped into runs too short for either shape is caught by what
-real names lack (#869): runs that mix upper case, lower case and digits, as random base64 almost
-always does and no tracked path does today, fail every path holding one once they add up to 240
-characters across the tree. A payload cut on purpose so that no run mixes all three still passes;
-the script's comment block lists it with the rest of what the check does not see.
+directory cannot hide it. A base64url run stops at `/`, so it measures one component, and counts
+towards the wrapped shape only when it mixes upper case, lower case and digits: the long kebab-case
+ADR names in `docs/decisions` (four are 60 characters or more) would otherwise fail the tree on
+their own. A payload chopped into runs too short for either shape is caught by what real names lack
+(#869): runs that mix upper case, lower case and digits, as random base64 almost always does and no
+tracked path does today, fail every path holding one once they add up to 240 characters across the
+tree. A payload cut on purpose so that no run mixes all three still passes; the script's comment
+block lists it with the rest of what the check does not see.
 `grep -I` skips any file holding a NUL byte, so the text passes cannot read it, and `file(1)` names
 many such files with a type the MIME list leaves out: a text file with one NUL
 (`application/octet-stream`), a UTF-16 copy (`text/plain`), a script with a zip or an executable

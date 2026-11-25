@@ -10,10 +10,11 @@
 #
 set -euo pipefail
 
-# The C locale makes the [A-Za-z0-9+/] ranges below mean exactly those ASCII
-# bytes whatever locale the caller runs in, and leaves grep -I treating only a
-# NUL byte as the mark of a binary file. (GNU grep 3.11 under C.UTF-8 already
-# keeps a file with an invalid UTF-8 byte; this pins it for every grep.)
+# The C locale makes the [A-Za-z0-9+/] and [A-Za-z0-9_-] ranges below mean
+# exactly those ASCII bytes whatever locale the caller runs in, and leaves
+# grep -I treating only a NUL byte as the mark of a binary file. (GNU grep 3.11
+# under C.UTF-8 already keeps a file with an invalid UTF-8 byte; this pins it
+# for every grep.)
 export LC_ALL=C
 
 # Every pass below reads `git ls-files` inside a pipeline or a command
@@ -225,13 +226,16 @@ report "compiled binaries must not be committed:" "$offenders"
 #
 # `grep -I` skips a file it reads as binary (a NUL byte in the first buffer it
 # reads); the grep_binary pass below fails every file holding a NUL byte
-# instead, wherever in it the NUL sits (#791, #967). Not covered: a binary holding no NUL byte at all (XOR'd or otherwise re-encoded,
-# application/octet-stream), hex and other encodings, base64 wrapped narrower
-# than wrapped_min_width, fewer than mixed_min_total characters of path names
-# split into sub-threshold runs, path names of any total cut so that no run
-# holds all three character classes (short runs, or an encoder that ends each
-# run just before the character that would complete the third class, a handful
-# of characters per run and no bound on the payload), and history. A file that
+# instead, wherever in it the NUL sits (#791, #967). Not covered: a binary
+# holding no NUL byte at all (XOR'd or otherwise re-encoded,
+# application/octet-stream), hex and other encodings, a run alternating the
+# standard and the base64url alphabet (a + and a _ in one run, which neither
+# alphabet matches whole), base64 wrapped narrower than wrapped_min_width,
+# fewer than mixed_min_total characters of path names split into
+# sub-threshold runs, path names of any total cut so that no run holds all
+# three character classes (short runs, or an encoder that ends each run just
+# before the character that would complete the third class, a handful of
+# characters per run and no bound on the payload), and history. A file that
 # legitimately needs a blob would need an exclusion added here; none does today.
 unwrapped_min_run=120
 wrapped_min_lines=4
@@ -254,9 +258,25 @@ mixed_min_total=$((wrapped_min_lines * wrapped_min_width))
 # path-name pass uses unwrapped_re and wide_run_re, a wrapped-width run anywhere.
 # A wrapped line may be indented (a PEM block in YAML, a heredoc body) and end in
 # ={0,2} padding; only the alphabet counts towards the width.
-unwrapped_re="[A-Za-z0-9+/]{${unwrapped_min_run},}"
-wrapped_re="^[[:space:]]*[A-Za-z0-9+/]{${wrapped_min_width},}={0,2}[[:space:]]*$"
+#
+# Each shape takes base64url (RFC 4648 section 5, - and _ in place of + and /)
+# too, as a second alphabet beside the standard one rather than one merged
+# class (#868). A payload is written in one alphabet or the other, and a merged
+# class would join the hyphenated paths and URLs in prose into runs of 120 and
+# make every tracked path one run from its first directory to its extension.
+# Measured against the tree, the longest base64url run in any tracked file is a
+# package-lock.json integrity value with its sha512- prefix (about 93), and no
+# tracked line is pure base64url of even 40 characters, so the thresholds stand.
+# In path names a base64url run stops at "/" and so measures one component, and
+# the long ADR file names in docs/decisions are kebab runs of up to 72; four
+# reach wrapped_min_width today, wrapped_min_lines on their own. wide_url_run_re
+# therefore counts towards the wrapped path shape only when the run mixes upper
+# case, lower case and digits, as random base64url of that width almost always
+# does and no kebab or snake name does (see path_offenders).
+unwrapped_re="[A-Za-z0-9+/]{${unwrapped_min_run},}|[A-Za-z0-9_-]{${unwrapped_min_run},}"
 wide_run_re="[A-Za-z0-9+/]{${wrapped_min_width},}"
+wide_url_run_re="[A-Za-z0-9_-]{${wrapped_min_width},}"
+wrapped_re="^[[:space:]]*(${wide_run_re}|${wide_url_run_re})={0,2}[[:space:]]*$"
 # any_run_re matches a base64-alphabet run of any length; upper_re, lower_re
 # and digit_re say which character classes a mixed run (mixed_offenders) draws on.
 any_run_re="[A-Za-z0-9+/]+"
@@ -430,6 +450,8 @@ distinct_tracked_paths() {
 # matched, not each component, because "/" is in the base64 alphabet: a run that
 # crosses a directory is still one run, so this is the stricter of the two.
 # Measured against the tree, the longest run in any tracked path is under 50.
+# A base64url run has no "/" and so stays inside one component; it counts
+# towards the wrapped shape only when mixed (see wide_url_run_re).
 #
 # Bash's own =~ does the matching, so a name holding a newline stays one unit
 # and no program beyond git runs. distinct_tracked_paths feeds a pipeline rather
@@ -456,6 +478,23 @@ path_offenders() {
         while [[ $rest =~ $wide_run_re ]]; do
           runs=$((runs + 1))
           rest=${rest#*"${BASH_REMATCH[0]}"}
+        done
+        # The base64url runs, cut the same way. A run counts only when it is
+        # mixed (see wide_url_run_re) and holds no standard wide run, which the
+        # loop above has already counted: a 70-character alphanumeric name with
+        # a -suffix is one run in each alphabet and must count once. A standard
+        # run that crosses a / can still share characters with a base64url run
+        # in the next component and both count; that errs towards failing, never
+        # towards letting a payload through.
+        rest=$path
+        while [[ $rest =~ $wide_url_run_re ]]; do
+          # Copied out first: each test below overwrites BASH_REMATCH.
+          run=${BASH_REMATCH[0]}
+          rest=${rest#*"$run"}
+          if [[ $run =~ $upper_re ]] && [[ $run =~ $lower_re ]] && [[ $run =~ $digit_re ]] \
+            && ! [[ $run =~ $wide_run_re ]]; then
+            runs=$((runs + 1))
+          fi
         done
         if [ "$runs" -ge 1 ]; then
           wrapped_paths=$wrapped_paths$path$'\n'
@@ -510,11 +549,11 @@ mixed_offenders() {
 
 mixed=$(mixed_offenders) || base64_failed
 
-report "text files must not carry an encoded payload (a base64 run of ${unwrapped_min_run}+ characters on one line):" "$unwrapped"
-report "text files must not carry an encoded payload (${wrapped_min_lines}+ lines of pure base64, ${wrapped_min_width}+ characters wide):" "$wrapped"
+report "text files must not carry an encoded payload (a base64 or base64url run of ${unwrapped_min_run}+ characters on one line):" "$unwrapped"
+report "text files must not carry an encoded payload (${wrapped_min_lines}+ lines of pure base64 or base64url, ${wrapped_min_width}+ characters wide):" "$wrapped"
 report "files holding a NUL byte (UTF-16 text, a payload appended to a script, an unnamed zip) must not be committed:" "$grep_binary"
 report "tracked symlinks must not carry an encoded payload in their link text (either shape above):" "$symlinks"
-report "tracked path names must not carry an encoded payload (a base64 run of ${unwrapped_min_run}+ characters in one path, or ${wrapped_min_lines}+ runs of ${wrapped_min_width}+ across all paths):" "$paths"
+report "tracked path names must not carry an encoded payload (a base64 or base64url run of ${unwrapped_min_run}+ characters in one path, or ${wrapped_min_lines}+ runs of ${wrapped_min_width}+ across all paths, a base64url one counted only when it mixes upper case, lower case and digits):" "$paths"
 report "tracked path names must not carry an encoded payload (${mixed_min_total}+ characters across all paths in runs mixing upper case, lower case and digits):" "$mixed"
 
 exit "$status"
