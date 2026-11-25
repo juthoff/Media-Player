@@ -82,6 +82,12 @@
 //     leader the group kill missed would hold it for the fake's full five
 //     minutes), that the fake reported ready first, and that its error is an
 //     *exec.ExitError whose wait status is a SIGKILL
+//  12. startupDeadline bounds the wait for a fake to start by the test
+//     binary's own deadline, not grandchildDeadline (#968) — a far deadline,
+//     one closer than startupMargin plus grandchildDeadline, one already
+//     past, and no deadline at all. checks: the returned time, equal to the
+//     deadline less startupMargin, now plus grandchildDeadline (never less
+//     than the old bound), or now plus startupFallback
 //
 // Out of scope:
 //   - That the kernel honours the credential: needs root, see
@@ -537,7 +543,8 @@ func execSites(root string) []execSite {
 // grandchildDeadline is how long a scenario waits for a grandchild to be gone
 // after the call that should have killed it returns. A SIGKILL lands in
 // microseconds; the margin is for a loaded CI host, and a grandchild that
-// survives today sleeps for minutes, so the wait cannot pass by accident.
+// survives today sleeps for minutes, so the wait cannot pass by accident. It
+// bounds kills only: a wait for a fake to start runs to startupDeadline.
 const grandchildDeadline = 5 * time.Second
 
 // forkingBinary stages a fake named name that starts a grandchild sleeping for
@@ -650,14 +657,15 @@ func requireGrandchildrenGone(t *testing.T, pidPath string) {
 
 // cancelOncePIDRecorded calls cancel as soon as pidPath holds a whole line —
 // not merely exists, since the shell creates the file before echo writes into
-// it — or after grandchildDeadline if it never does, so the goroutine running
-// it always ends, and as soon as ctx, which cancel belongs to, is done by any
-// other route. It touches no *testing.T, which a goroutine outliving its test
-// may not.
-func cancelOncePIDRecorded(ctx context.Context, cancel context.CancelFunc, pidPath string) {
+// it — or at deadline if it never does, so the goroutine running it always
+// ends, and as soon as ctx, which cancel belongs to, is done by any other
+// route. Callers pass testStartupDeadline: the wait is for a fake to start, so
+// a fixed bound cancels before the fork under load (#968). It takes the
+// deadline rather than a *testing.T, which a goroutine outliving its test may
+// not touch.
+func cancelOncePIDRecorded(ctx context.Context, cancel context.CancelFunc, pidPath string, deadline time.Time) {
 	defer cancel()
 
-	deadline := time.Now().Add(grandchildDeadline)
 	for time.Now().Before(deadline) {
 		if raw, err := os.ReadFile(pidPath); err == nil && bytes.HasSuffix(raw, []byte("\n")) {
 			return
@@ -732,7 +740,7 @@ func TestRunChildKillsGrandchildren(t *testing.T) {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithCancel(ctx)
 				defer cancel()
-				go cancelOncePIDRecorded(ctx, cancel, pidPath)
+				go cancelOncePIDRecorded(ctx, cancel, pidPath, testStartupDeadline(t))
 			}
 			cmd := childCmd(ctx, binary, nil, nil)
 			if tc.captureStdout {
@@ -859,20 +867,121 @@ func groupLeavingLeader(t *testing.T, pidPath, readyPath string) string {
 	return binary
 }
 
-// waitForReady waits up to grandchildDeadline for readyPath to hold a whole
-// line, and fails the test when it never does: the fake died or never reached
-// the state the scenario needs.
+// startupMargin is how long before the test binary's own deadline a wait for a
+// fake to start gives up, so the scenario still reports which fake never
+// started — and its cleanups still kill what did — before go test panics on
+// its -timeout.
+const startupMargin = 30 * time.Second
+
+// startupFallback bounds a wait for a fake to start when the test binary has no
+// deadline (-timeout 0), so a fake that never starts fails the test instead of
+// hanging it.
+const startupFallback = 2 * time.Minute
+
+// startupDeadline returns when a wait for a freshly staged fake to start —
+// exec, fork, write its pid or ready file — gives up, given the test binary's
+// deadline as testing.T.Deadline reports it.
+//
+// Unlike a kill, which lands in microseconds and is bounded by
+// grandchildDeadline, a start is scheduling: under a loaded make test a fake's
+// first exec can take longer than any fixed bound (#968). So the wait runs to
+// startupMargin before the binary's deadline, never less than
+// grandchildDeadline from now, and startupFallback from now when there is no
+// deadline.
+func startupDeadline(now, testDeadline time.Time, hasDeadline bool) time.Time {
+	if !hasDeadline {
+		return now.Add(startupFallback)
+	}
+	floor := now.Add(grandchildDeadline)
+	if bound := testDeadline.Add(-startupMargin); bound.After(floor) {
+		return bound
+	}
+	return floor
+}
+
+// testStartupDeadline is startupDeadline for t's test binary, measured from
+// now.
+func testStartupDeadline(t *testing.T) time.Time {
+	t.Helper()
+
+	testDeadline, ok := t.Deadline()
+	return startupDeadline(time.Now(), testDeadline, ok)
+}
+
+// waitForReady waits, until the testStartupDeadline taken when it is called,
+// for readyPath to hold a whole line, and fails the test when it never does:
+// the fake died or never reached the state the scenario needs.
 func waitForReady(t *testing.T, readyPath string) {
 	t.Helper()
 
-	deadline := time.Now().Add(grandchildDeadline)
+	start := time.Now()
+	deadline := testStartupDeadline(t)
 	for time.Now().Before(deadline) {
 		if raw, err := os.ReadFile(readyPath); err == nil && bytes.HasSuffix(raw, []byte("\n")) {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("the fake did not report ready within %v", grandchildDeadline)
+	t.Fatalf("the fake did not report ready within %v", deadline.Sub(start).Round(time.Millisecond))
+}
+
+// TestStartupDeadline covers scenario 12 in the file header.
+func TestStartupDeadline(t *testing.T) {
+	t.Parallel()
+
+	// now is the fixed instant every case measures from.
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+		// testDeadline is the deadline handed to startupDeadline.
+		testDeadline time.Time
+		// hasDeadline is whether the test binary reports a deadline at all.
+		hasDeadline bool
+		// want is the time startupDeadline must return.
+		want time.Time
+	}{
+		{
+			// Attributes checked: the returned time is testDeadline less startupMargin.
+			name:         "a far deadline leaves startupMargin before it",
+			testDeadline: now.Add(10 * time.Minute),
+			hasDeadline:  true,
+			want:         now.Add(10 * time.Minute).Add(-startupMargin),
+		},
+		{
+			// Attributes checked: the returned time is now plus grandchildDeadline.
+			name:         "a deadline closer than startupMargin plus grandchildDeadline keeps the old bound",
+			testDeadline: now.Add(20 * time.Second),
+			hasDeadline:  true,
+			want:         now.Add(grandchildDeadline),
+		},
+		{
+			// Attributes checked: the returned time is now plus grandchildDeadline.
+			name:         "a deadline already past keeps the old bound",
+			testDeadline: now.Add(-time.Minute),
+			hasDeadline:  true,
+			want:         now.Add(grandchildDeadline),
+		},
+		{
+			// Attributes checked: the returned time is now plus startupFallback.
+			name:         "no deadline falls back to startupFallback",
+			testDeadline: time.Time{},
+			hasDeadline:  false,
+			want:         now.Add(startupFallback),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := startupDeadline(now, tt.testDeadline, tt.hasDeadline)
+			if !got.Equal(tt.want) {
+				t.Errorf("startupDeadline(%v, %v, %v) = %v, want %v",
+					now, tt.testDeadline, tt.hasDeadline, got, tt.want)
+			}
+		})
+	}
 }
 
 // requireKilledBySIGKILL fails the test unless err is an *exec.ExitError whose
@@ -1033,7 +1142,8 @@ func TestRunChildCancelledReportsTheKill(t *testing.T) {
 
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			go cancelOncePIDRecorded(ctx, cancel, readyPath)
+			startup := testStartupDeadline(t)
+			go cancelOncePIDRecorded(ctx, cancel, readyPath, startup)
 			// No WaitDelay: only Cancel can end this run before the sleep does.
 			cmd := childCmd(ctx, binary, nil, nil)
 
@@ -1047,11 +1157,11 @@ func TestRunChildCancelledReportsTheKill(t *testing.T) {
 						"reached the state this case cancels", err, statErr)
 				}
 				requireKilledBySIGKILL(t, "runChild after cancellation", err)
-			case <-time.After(2 * grandchildDeadline):
-				// Two deadlines: one for the fake to report ready, one for the
-				// kill to land.
-				t.Errorf("runChild had not returned %v after the run started, want the cancelled "+
-					"leader killed even outside the group it leads", 2*grandchildDeadline)
+			case <-time.After(time.Until(startup) + grandchildDeadline):
+				// Two bounds: the startup deadline for the fake to report
+				// ready, then grandchildDeadline for the kill to land.
+				t.Errorf("runChild had not returned %v after the startup deadline, want the cancelled "+
+					"leader killed even outside the group it leads", grandchildDeadline)
 			}
 		})
 	}
