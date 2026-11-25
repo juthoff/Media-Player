@@ -21,9 +21,10 @@
 //     the shared-library loading cost, before any file is read
 //  2. per fixture, the smallest ceiling under which Probe and Extract succeed,
 //     and how each behaves at a fixed ladder of ceilings
-//  3. per fixture, ffprobe's peak resident set unbounded, the figure #212
-//     reported (~1.4 GB for its 64-track file), so the two kinds of number can
-//     be set beside each other
+//  3. per fixture, the peak resident set unbounded of ffprobe — the figure
+//     #212 reported (~1.4 GB for its 64-track file) — and of the ffmpeg
+//     extraction Extract runs (#742), so the address-space ceilings have a
+//     resident-size figure beside them against the Pi's one gigabyte
 //
 // The fixtures: a realistic film (1080p H.264, eight AAC tracks, eight
 // mov_text subtitles); #212's aggregate attack three ways — one 4K stream
@@ -37,10 +38,12 @@ package media_test
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -129,8 +132,10 @@ func TestMeasureMemoryCeiling(t *testing.T) {
 func measureFixtureCeilings(t *testing.T, fixture measureFixture) {
 	t.Helper()
 
-	t.Logf("%s: ffprobe unbounded peak RSS %s; Probe unbounded: %s; Extract unbounded: %s",
-		fixture.name, peakProbeRSS(t, fixture),
+	t.Logf("%s: unbounded peak RSS ffprobe %s, ffmpeg extraction %s; Probe unbounded: %s; Extract unbounded: %s",
+		fixture.name,
+		peakChildRSS(t, "ffprobe", media.ProbeArgsForTest(), fixture),
+		peakChildRSS(t, "ffmpeg", media.ThumbnailArgsForTest(500*time.Millisecond, defaultStreamIndex), fixture),
 		outcome(probeUnder(t, fixture, 0)), outcome(extractUnder(t, fixture, 0)))
 
 	probeNeeds := searchCeiling(func(limit uint64) bool { return probeUnder(t, fixture, limit) == nil })
@@ -196,21 +201,38 @@ func extractUnder(t *testing.T, fixture measureFixture, limit uint64) error {
 	return err
 }
 
-// peakProbeRSS runs ffprobe over the fixture unbounded, with probeArgs' own
-// argv pointed at the path instead of the descriptor, and returns the peak
-// resident set the kernel reports for it. Resident, not virtual: it is the
-// figure #212 measured, and what the Pi's physical memory pays.
-func peakProbeRSS(t *testing.T, fixture measureFixture) string {
+// measureDescriptorOperand is the input operand ProbeArgsForTest and
+// ThumbnailArgsForTest name, which withOperand swaps for a fixture's path.
+const measureDescriptorOperand = "/dev/fd/3"
+
+// withOperand returns a copy of argv with its one measureDescriptorOperand
+// replaced by path, leaving argv itself untouched. It refuses an argv naming
+// the descriptor zero times or more than once: either means the argv builders
+// changed shape, and running it anyway would report the peak of a run that
+// failed to open its input rather than of the real one.
+func withOperand(argv []string, path string) ([]string, error) {
+	if n := countOf(argv, measureDescriptorOperand); n != 1 {
+		return nil, fmt.Errorf("argv names %s %d times, want exactly once: %q", measureDescriptorOperand, n, argv)
+	}
+	out := slices.Clone(argv)
+	out[slices.Index(out, measureDescriptorOperand)] = path
+	return out, nil
+}
+
+// peakChildRSS runs binary with argv unbounded, its descriptor operand pointed at
+// the fixture's path, and returns the peak resident set the kernel reports
+// for it. Resident, not virtual: it is the figure #212 measured, and what the
+// Pi's physical memory pays. Standard output is discarded — the extraction
+// argv writes its frame there.
+func peakChildRSS(t *testing.T, binary string, argv []string, fixture measureFixture) string {
 	t.Helper()
 
-	path := filepath.Join(fixture.root, fixture.rel)
-	argv := media.ProbeArgsForTest()
-	for i, arg := range argv {
-		if arg == "/dev/fd/3" {
-			argv[i] = path
-		}
+	argv, err := withOperand(argv, filepath.Join(fixture.root, fixture.rel))
+	if err != nil {
+		return fmt.Sprintf("n/a (%v)", err)
 	}
-	cmd := exec.CommandContext(t.Context(), "ffprobe", argv...)
+	cmd := exec.CommandContext(t.Context(), binary, argv...)
+	cmd.Stdout = io.Discard
 	if err := cmd.Run(); err != nil {
 		return fmt.Sprintf("n/a (%v)", err)
 	}
@@ -425,4 +447,91 @@ func TestMeasureCeilingSearch(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestMeasureOperandSubstitution pins withOperand, which points the argv Probe
+// and Extract really run at a file's path instead of the descriptor, so that
+// the harness's unbounded runs measure the same command, without needing
+// linux or ffmpeg. Scenarios and the attributes each checks:
+//  1. probeArgs' argv: the result's length, the path occurring exactly once,
+//     "/dev/fd/3" occurring nowhere, every other element unchanged, no error
+//  2. thumbnailArgs' argv: the same
+//  3. every row: the input slice is element for element what it was before
+//     the call, so the descriptor argv is not edited in place
+//  4. an argv without "/dev/fd/3": a non-nil error and a nil slice
+//  5. an argv with "/dev/fd/3" twice: a non-nil error and a nil slice
+func TestMeasureOperandSubstitution(t *testing.T) {
+	t.Parallel()
+
+	const descriptor = "/dev/fd/3"
+	const path = "/media/Filme/Der Würger (1964)/Der Würger.mp4"
+
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+		// argv is the argument list handed to withOperand.
+		argv []string
+		// wantErr says whether withOperand must refuse argv.
+		wantErr bool
+	}{
+		{name: "probe argv gets the path in place of the descriptor", argv: media.ProbeArgsForTest()},
+		{
+			name: "thumbnail argv gets the path in place of the descriptor",
+			argv: media.ThumbnailArgsForTest(500*time.Millisecond, 0),
+		},
+		{name: "argv without the descriptor is refused", argv: []string{"-v", "error", "-i", "pipe:0"}, wantErr: true},
+		{name: "argv with the descriptor twice is refused", argv: []string{"-i", descriptor, "-i", descriptor}, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			before := slices.Clone(tt.argv)
+			got, err := withOperand(tt.argv, path)
+
+			if !slices.Equal(tt.argv, before) {
+				t.Errorf("withOperand modified its input: now %q, was %q", tt.argv, before)
+			}
+			if tt.wantErr {
+				if err == nil {
+					t.Errorf("withOperand(%q) error = nil, want an error", before)
+				}
+				if got != nil {
+					t.Errorf("withOperand(%q) = %q, want a nil slice", before, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("withOperand(%q) error = %v, want nil", before, err)
+			}
+			if n := slices.Index(before, descriptor); n < 0 {
+				t.Fatalf("test argv %q carries no %s to substitute", before, descriptor)
+			}
+			if len(got) != len(before) {
+				t.Errorf("len(withOperand) = %d, want %d", len(got), len(before))
+			}
+			if n := countOf(got, path); n != 1 {
+				t.Errorf("withOperand result holds the path %d times, want 1: %q", n, got)
+			}
+			if n := countOf(got, descriptor); n != 0 {
+				t.Errorf("withOperand result still holds %s %d times: %q", descriptor, n, got)
+			}
+			want := slices.Clone(before)
+			want[slices.Index(want, descriptor)] = path
+			if !slices.Equal(got, want) {
+				t.Errorf("withOperand = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// countOf returns how many elements of argv equal arg.
+func countOf(argv []string, arg string) int {
+	n := 0
+	for _, a := range argv {
+		if a == arg {
+			n++
+		}
+	}
+	return n
 }

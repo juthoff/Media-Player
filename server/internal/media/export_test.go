@@ -18,6 +18,8 @@
 // so only this package's own test binary carries them.
 package media
 
+import "time"
+
 // NewForTest is New with Options.SkipArgvSelfCheck forced true.
 //
 // This package's own fake-ffprobe harness (media_test.go's newFake, and
@@ -96,4 +98,16 @@ func (p *Prober) SetTrampolineSelfForTest(self string) { p.trampoline.self = sel
 // (#214).
 func ProbeArgsForTest() []string {
 	return probeArgs(probeDescriptorPath)
+}
+
+// ThumbnailArgsForTest returns the argv thumbnailArgs builds for offset and
+// streamIndex, reading from the same descriptor path Extract hands it.
+//
+// memoryceilingmeasure_test.go is package media_test and so cannot call the
+// unexported thumbnailArgs; this lets it run ffmpeg unbounded with exactly
+// the flags Extract runs, its operand pointed at the fixture's path, and so
+// report the extraction child's peak resident set beside ffprobe's (#742),
+// for the reason ProbeArgsForTest exists: a hand-copied argv would drift.
+func ThumbnailArgsForTest(offset time.Duration, streamIndex int) []string {
+	return thumbnailArgs(offset, streamIndex, probeDescriptorPath)
 }

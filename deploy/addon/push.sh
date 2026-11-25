@@ -9,10 +9,20 @@
 # All ssh and scp calls share one multiplexed connection, so a password is asked for once (or not
 # at all with a key). scp runs with -O, the legacy protocol, because the SSH add-on may not offer
 # the SFTP subsystem that macOS scp otherwise needs.
+#
+# With --measure first (`make addon-push-measure HOST=…`) it copies the media package's test binary
+# instead, for the memory-ceiling harness to run on the Pi itself (#742). It goes to a sibling
+# folder with no config.yaml, which the Supervisor does not take for an add-on, and the add-on's own
+# folder is left alone. deploy/addon/README.md, "The ffmpeg build", has the commands that run it.
 set -eu
 
+measure=false
+if [ "${1:-}" = --measure ]; then
+  measure=true
+  shift
+fi
 if [ $# -lt 1 ] || [ $# -gt 2 ]; then
-  echo "usage: deploy/addon/push.sh [user@]host [port]   (e.g. root@homeassistant.local)" >&2
+  echo "usage: deploy/addon/push.sh [--measure] [user@]host [port]   (e.g. root@homeassistant.local)" >&2
   exit 2
 fi
 host=$1
@@ -25,7 +35,13 @@ if [ ! -f deploy/addon/config.yaml ]; then
 fi
 
 # Build before connecting, so a failed build never asks for a password.
-make addon-context
+if $measure; then
+  dest=/addons/mediaplayer-measure
+  mkdir -p bin/addon-measure
+  env GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go -C server test -c -o ../bin/addon-measure/media.test ./internal/media/
+else
+  make addon-context
+fi
 
 # The control socket lives in a private directory removed on exit; closing the master connection
 # there too means no ssh process outlives the script, whether it succeeds or fails.
@@ -43,6 +59,13 @@ mux="-o ControlMaster=auto -o ControlPath=$ctl/cm -o ControlPersist=60"
 # removes bin/ and deploy/, what an earlier push left under the old repository-root layout (#714).
 # shellcheck disable=SC2086 # $mux is a list of options and must split.
 ssh $mux -p "$port" "$host" "mkdir -p $dest && rm -rf $dest/bin $dest/deploy"
+if $measure; then
+  # shellcheck disable=SC2086
+  scp -O $mux -P "$port" bin/addon-measure/media.test "$host:$dest/"
+  echo "Copied to $host:$dest/media.test."
+  echo "Next: run it inside the installed add-on, as deploy/addon/README.md (\"The ffmpeg build\") says."
+  exit 0
+fi
 # shellcheck disable=SC2086
 scp -O $mux -P "$port" bin/addon/config.yaml bin/addon/Dockerfile bin/addon/run.sh \
   bin/addon/options-to-config.jq bin/addon/mediaserver-linux-arm64 "$host:$dest/"

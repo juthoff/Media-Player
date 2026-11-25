@@ -7,7 +7,7 @@ local-development convenience that is not how the thing actually runs.
 
 | Path | |
 |---|---|
-| [`addon/`](addon/README.md) | The Home Assistant add-on: `config.yaml` and a Dockerfile. This is the real deployment. Image and manifest built (`make addon-image`); reaches a Supervisor as a local add-on over scp (`make addon-push`), built from the flat folder `make addon-context` assembles; no registry image. |
+| [`addon/`](addon/README.md) | The Home Assistant add-on: `config.yaml` and a Dockerfile. This is the real deployment. Image and manifest built (`make addon-image`); reaches a Supervisor as a local add-on over scp (`make addon-push`), built from the flat folder `make addon-context` assembles; no registry image. `make addon-push-measure` copies the memory-ceiling harness there to run on the Pi. |
 | [`image/`](image/README.md) | The development image: the same server and ffmpeg for `linux/arm64` and `linux/amd64`, built with `make image`, so it runs on a laptop. Not a deployment. |
 | `docker-compose.yml` | Local development only: the development image started against one folder on this machine. See [Local development with compose](#local-development-with-compose). |
 | `mediaserver.compose.yaml` | The configuration compose mounts at `/config/mediaserver.yaml`: the library root, which only a file can name. |

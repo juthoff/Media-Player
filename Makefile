@@ -81,7 +81,7 @@ GO_LDFLAGS    := -X main.version=$(VERSION)
 
 # No target here writes a file of its own name; build and test only aggregate.
 .PHONY: help generate check-generated build build-server build-web build-linux-arm64 build-linux-amd64 \
-        addon-context addon-image addon-push image-context image \
+        addon-context addon-image addon-push addon-push-measure image-context image \
         test test-server test-race test-web test-hooks typecheck-web lint-web lint-contract storybook-web \
         check-binaries fmt fmt-check vet lint-go audit tidy run clean
 
@@ -217,6 +217,15 @@ addon-image: addon-context
 addon-push:
 	@if [ -z "$(HOST)" ]; then echo "addon-push: set HOST, e.g. make addon-push HOST=root@homeassistant.local" >&2; exit 2; fi
 	deploy/addon/push.sh $(HOST) $(or $(PORT),22)
+
+# Copies the media package's linux/arm64 test binary to a Home Assistant host's
+# /addons/mediaplayer-measure, so the memory-ceiling harness can run inside the
+# installed add-on on the Pi itself (#742). deploy/addon/README.md, "The ffmpeg
+# build", has the commands that run it there.
+## addon-push-measure: copy the memory-ceiling harness to a Home Assistant host (HOST=root@homeassistant.local)
+addon-push-measure:
+	@if [ -z "$(HOST)" ]; then echo "addon-push-measure: set HOST, e.g. make addon-push-measure HOST=root@homeassistant.local" >&2; exit 2; fi
+	deploy/addon/push.sh --measure $(HOST) $(or $(PORT),22)
 
 # The development image's build context, assembled flat in bin/image/: its
 # Dockerfile and one binary per platform, which the Dockerfile picks by

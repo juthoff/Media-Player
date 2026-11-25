@@ -63,7 +63,7 @@ builds ([ADR 0032](../../docs/decisions/0032-resolve-client-urls-against-the-pag
 | `Dockerfile` | Builds the image. It starts from the HA Debian base, pinned by digest, adds Debian's unversioned `ffmpeg` and `jq`, refuses an `ffmpeg` that lacks `cc_dec` or `lavfi`, creates the `mediachild` account (uid and gid 2001) the media children run as, then copies in the server binary, `run.sh` and the jq program. Its build context is the flat add-on folder `make addon-context` assembles in `bin/addon/`, never the repository root. |
 | `run.sh` | The container's command. It sets `PATH` to `/usr/bin:/bin`, translates `/data/options.json` into a 0600 config file and execs the server with `MEDIAPLAYER_CONFIG` pointing at it. |
 | `options-to-config.jq` | The translation itself: add-on options in, the server's config document out. The output is JSON, which the YAML loader reads as it is. jq leaves U+0085, U+2028 and U+2029 raw, and YAML would fold them as line breaks, so the loader refuses any option holding one and the start fails instead (#718). |
-| `push.sh` | A developer helper, not part of the image. It runs `make addon-context` and copies the assembled folder to a Home Assistant host's `/addons/mediaplayer` over scp (`make addon-push HOST=…`). |
+| `push.sh` | A developer helper, not part of the image. It runs `make addon-context` and copies the assembled folder to a Home Assistant host's `/addons/mediaplayer` over scp (`make addon-push HOST=…`). With `--measure` (`make addon-push-measure HOST=…`) it copies the media package's test binary to `/addons/mediaplayer-measure` instead, for the memory-ceiling harness (see "The ffmpeg build"). |
 | `options.json` | **Never committed.** The Supervisor writes it at install time, and it holds the admin token. |
 | `/data/stream-signing.key` | **Never committed, and not a file in this directory.** The server generates it into its data directory on first start unless a key is configured. It signs every stream URL, and image ids are derived from it. |
 
@@ -211,6 +211,58 @@ env GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go -C server test -c -o <dir>/media.te
 docker run --rm --cpuset-cpus 0-3 --entrypoint <dir>/media.test -e MEDIAPLAYER_MEASURE_MEMORY_CEILING=1 \
     -v <dir>:<dir> mediaplayer-addon:dev -test.run MeasureMemoryCeiling -test.v -test.timeout 30m
 ```
+
+Each fixture's report line also carries the peak resident set of an unbounded `ffprobe` and of the
+unbounded `ffmpeg` extraction `Extract` runs, so the two address-space ceilings have a resident-size
+figure beside them against the Pi's 1 GB ([#742](https://github.com/juthoff/Media-Player/issues/742)).
+
+**Measuring on the Pi itself.** Docker Desktop's kernel is only a stand-in: page size, overcommit
+and glibc's arena behaviour are the Pi's own. To run the same harness there, inside the installed
+add-on, push the test binary with `make addon-push-measure HOST=root@homeassistant.local` (add
+`PORT=…` as for `addon-push`). It goes to `/addons/mediaplayer-measure`, which has no `config.yaml`,
+so the Supervisor ignores it. Then, in the SSH add-on with protection mode off (that is what gives it
+the `docker` CLI):
+
+```
+docker ps -a | grep -i media
+docker cp /addons/mediaplayer-measure/media.test <container>:/tmp/media.test
+docker exec <container> env MEDIAPLAYER_MEASURE_MEMORY_CEILING=1 /tmp/media.test -test.run MeasureMemoryCeiling -test.v -test.timeout 180m
+```
+
+The first command finds the add-on's container: `<container>` is the last column of its line, and
+the add-on has to be running. Keep the last command on one line, with `env` inside it: when the
+variable gets lost, for example to a broken line continuation, the harness only reports `skipping`.
+That runs against the shipped libraries, on the Pi's kernel and its four cores. The server keeps
+running beside it, so start the run while no scan is going. Encoding the fixtures takes much longer
+on the Pi than on a laptop, hence the longer timeout; the run below took 15 minutes. Afterwards,
+`docker exec <container> rm /tmp/media.test` removes the binary, and a Rebuild of the add-on
+discards everything the run left behind. Turn the SSH add-on's protection mode back on.
+
+**Measured on the Pi, 2026-11-25** (installed add-on, four cores). Every address-space figure
+matches the Docker Desktop run above exactly: `ffprobe` and `ffmpeg` start under 240 MiB; the
+realistic film needs 248 MiB to probe and 288 MiB to extract from; the Matroska with 50 MiB of fonts
+needs 392 MiB to probe; the three-hour film needs 400 MiB to extract from. The 64-stream attacks
+need 304 MiB to probe and 368 MiB to extract from, and the costliest admitted HEVC pictures 320 MiB
+(8-bit 4096x2160) and 312 MiB (10-bit 2784x1566) to extract from. Every fixture passes at both
+shipped limits.
+
+The resident sizes behind those ceilings, each child run unbounded:
+
+| Fixture | `ffprobe` peak RSS | `ffmpeg` extraction peak RSS |
+|---|---|---|
+| realistic film, 8 audio + 8 subtitles | 58 MiB | 68 MiB |
+| three-hour film, 8 audio | 167 MiB | 167 MiB |
+| Matroska, 50 MiB attachments | 217 MiB | refused (not MP4 family) |
+| attack, 64 stream-copied 4K streams | 419 MiB | 419 MiB |
+| attack, 64 distinct 4K streams, 2 or 24 frames | 439 MiB | 439 MiB |
+| HEVC 8-bit 4096x2160 | 53 MiB | 92 MiB |
+| HEVC 10-bit 2784x1566 | 53 MiB | 84 MiB |
+
+So the worst one child ever held resident was 439 MiB, from the attack files, and an ordinary film
+stays under 170 MiB. The scanner probes two files at once but extracts from one at a time
+(`server/internal/scanner/doc.go`), so ordinary films never come near the Pi's 1 GB. The risk #742
+named, the OOM killer picking the server or Home Assistant core, remains for one case only: two
+crafted 64-stream files probed side by side, at about 880 MiB resident together.
 
 The rules that turn the report into the two constants are in their doc comments:
 `ProbeMemoryLimit` in `server/internal/media/ffprobe.go` and `ExtractMemoryLimit` in
