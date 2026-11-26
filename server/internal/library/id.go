@@ -178,8 +178,8 @@ func ImageID(key []byte, recipe, libraryID, relPath string, sizeBytes, modTimeUn
 	// bytes each, so the boundary is positional. That is what keeps the whole
 	// preimage unambiguous without a delimiter. The int64-to-uint64 conversion is
 	// one-to-one, so a negative (pre-1970) mtime still hashes distinctly.
-	number(uint64(sizeBytes))
-	number(uint64(modTimeUnixNano))
+	number(uint64(sizeBytes))       //nolint:gosec // a bit-for-bit reinterpretation into the hash preimage, one-to-one by design
+	number(uint64(modTimeUnixNano)) //nolint:gosec // as above: a negative mtime must hash distinctly, which the reinterpretation keeps
 
 	return PrefixImage + "_" + encodeDigest(sum.Sum(nil)), nil
 }

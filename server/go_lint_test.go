@@ -47,6 +47,12 @@
 //     `linters.settings.revive.rules` holds a `context-as-argument` rule whose
 //     `arguments` hold a map with `allow-types-before` set to `*testing.T`, so
 //     a Go test helper may take t before ctx
+//  8. the root .golangci.yml's gosec wiring (issue #982) — checks:
+//     `linters.enable` holds gosec, `linters.settings.gosec.excludes` holds
+//     G104 (errcheck and the std-error-handling preset own discarded errors),
+//     and `linters.exclusions.rules` holds a rule whose `linters` is exactly
+//     [gosec], whose `path` is `_test\.go` and whose `text` is empty, so every
+//     gosec rule is dropped in tests and none in production
 package server_test
 
 import (
@@ -117,6 +123,14 @@ type golangciConfig struct {
 				// Rules lists the revive rules configured explicitly.
 				Rules []golangciReviveRule `yaml:"rules"`
 			} `yaml:"revive"`
+			// Gosec holds the options of the gosec linter, which reports
+			// security-relevant patterns such as unchecked file paths and weak
+			// permissions.
+			Gosec struct {
+				// Excludes lists the gosec rule IDs (G104, G304, …) that are not run
+				// at all.
+				Excludes []string `yaml:"excludes"`
+			} `yaml:"gosec"`
 		} `yaml:"settings"`
 	} `yaml:"linters"`
 }
@@ -247,7 +261,7 @@ func TestGoLintToolPinned(t *testing.T) {
 
 // TestGoLintConfig pins the shape of the root .golangci.yml that
 // golangci-lint v2 needs, the exclusion of the generated API tree, and the
-// linters enabled beyond the standard set. See scenarios 4 to 7 in the file
+// linters enabled beyond the standard set. See scenarios 4 to 8 in the file
 // header.
 func TestGoLintConfig(t *testing.T) {
 	t.Parallel()
@@ -395,6 +409,44 @@ func TestGoLintConfig(t *testing.T) {
 					t.Errorf(".golangci.yml linters.settings.revive.rules = %+v, want a context-as-argument "+
 						"rule with argument allow-types-before: %q — a Go test helper takes t first, then ctx",
 						rules, "*testing.T")
+				}
+			},
+		},
+		{
+			name: "gosec enabled",
+			check: func(t *testing.T) {
+				// Attributes checked: linters.enable holds gosec
+				if enable := cfg.Linters.Enable; !slices.Contains(enable, "gosec") {
+					t.Errorf(".golangci.yml linters.enable = %q, want it to include gosec — "+
+						"the standard set reports no unconfined file paths, weak permissions or "+
+						"other security-relevant patterns", enable)
+				}
+			},
+		},
+		{
+			name: "gosec G104 excluded",
+			check: func(t *testing.T) {
+				// Attributes checked: linters.settings.gosec.excludes holds G104
+				if excludes := cfg.Linters.Settings.Gosec.Excludes; !slices.Contains(excludes, "G104") {
+					t.Errorf(".golangci.yml linters.settings.gosec.excludes = %q, want it to include G104 — "+
+						"errcheck and the std-error-handling preset already own discarded errors, so "+
+						"gosec's duplicate would re-report every best-effort Close the preset allows", excludes)
+				}
+			},
+		},
+		{
+			name: "gosec silent in tests only",
+			check: func(t *testing.T) {
+				// Attributes checked: some linters.exclusions.rules entry has linters
+				// exactly [gosec], path `_test\.go` and an empty text
+				rules := cfg.Linters.Exclusions.Rules
+				if !slices.ContainsFunc(rules, func(r golangciExclusionRule) bool {
+					return slices.Equal(r.Linters, []string{"gosec"}) &&
+						r.Path == `_test\.go` && r.Text == ""
+				}) {
+					t.Errorf(".golangci.yml linters.exclusions.rules = %+v, want a rule with linters "+
+						"[gosec], path %q and no text — tests write temp files and run fixed commands "+
+						"on purpose, while every production finding must stay reported", rules, `_test\.go`)
 				}
 			},
 		},

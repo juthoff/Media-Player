@@ -845,7 +845,7 @@ const createTempAttempts = 10000
 // still strips the id-derived name.
 func createTemp(root *os.Root, name string) (*os.File, string, error) {
 	for range createTempAttempts {
-		candidate := name + "." + strconv.FormatUint(uint64(rand.Uint32()), 10)
+		candidate := name + "." + strconv.FormatUint(uint64(rand.Uint32()), 10) //nolint:gosec // only spreads temp names apart; O_EXCL, not unpredictability, is what makes the create safe
 		file, err := root.OpenFile(candidate, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 		if errors.Is(err, fs.ErrExist) {
 			continue

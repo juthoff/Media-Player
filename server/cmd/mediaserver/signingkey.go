@@ -451,7 +451,7 @@ var errForeignSigningKey = errors.New("owned by another user")
 // path and non-nil on no other, which is the contract the caller's close guard
 // rests on.
 func openSigningKey(path string) (*os.File, []byte, error) {
-	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // stream-signing.key under the configured data directory, never derived from a request
 	if err != nil {
 		return nil, nil, err
 	}
@@ -575,7 +575,7 @@ func writeSigningKey(path string, key []byte) error {
 	// directory that already exists and its mode is masked by the umask, so it can
 	// never widen anything; whatever mode an existing directory carries is
 	// internal/storage's to police, not this file's.
-	if err := os.MkdirAll(dir, dataDirMode); err != nil {
+	if err := os.MkdirAll(dir, dataDirMode); err != nil { //nolint:gosec // dir is the configured data directory, never derived from a request
 		return fmt.Errorf("creating the data directory: %w", withoutPath(err))
 	}
 
@@ -587,7 +587,7 @@ func writeSigningKey(path string, key []byte) error {
 	// real file is stream-signing.key, which the hyphen keeps out of this glob.
 	if orphans, err := filepath.Glob(filepath.Join(dir, signingKeyTempPattern)); err == nil {
 		for _, orphan := range orphans {
-			os.Remove(orphan)
+			os.Remove(orphan) //nolint:gosec // a glob match inside the configured data directory, never derived from a request
 		}
 	}
 
@@ -634,7 +634,7 @@ func writeSigningKey(path string, key []byte) error {
 	// leaves the path absent, and an absent key is the state the caller already
 	// regenerates from. Paying for a directory sync would buy a different
 	// spelling of the same outcome.
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := os.Rename(tmp.Name(), path); err != nil { //nolint:gosec // stream-signing.key and a temp file beside it in the configured data directory, never derived from a request
 		return fmt.Errorf("moving the signing key into place: %w", withoutPath(err))
 	}
 	return nil

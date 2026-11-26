@@ -1761,7 +1761,7 @@ func escapeSpelling(raw string, t escapeToken, hex []byte) (opening string, digi
 	if t.invalid {
 		return `\x{`, appendUpperHex(hex, uint64(raw[0]))
 	}
-	return `\u{`, appendUpperHex(hex, uint64(t.r))
+	return `\u{`, appendUpperHex(hex, uint64(t.r)) //nolint:gosec // a decoded rune is never negative: at most utf8.MaxRune, or RuneError
 }
 
 // lookalikeTokens tokenises p and marks every token EscapeLookalikePath
@@ -1956,7 +1956,7 @@ func escapeTokens(p string) []escapeToken {
 		// Width 1 is what separates an undecodable byte from a genuine U+FFFD,
 		// which decodes three bytes wide and draws itself.
 		invalid := r == utf8.RuneError && width == 1
-		tokens = append(tokens, escapeToken{r: r, width: uint8(width), invalid: invalid, escape: invalid})
+		tokens = append(tokens, escapeToken{r: r, width: uint8(width), invalid: invalid, escape: invalid}) //nolint:gosec // utf8.DecodeRuneInString's width is 1 to utf8.UTFMax
 		i += width
 	}
 	return tokens

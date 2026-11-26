@@ -643,7 +643,7 @@ func tightenDataDir(ctx context.Context, logger *slog.Logger, dir string, firstR
 	// O_DIRECTORY is what keeps that concession to directories: it is the
 	// difference between following a link to the volume the household chose and
 	// following one to a file somebody else did.
-	file, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY, 0)
+	file, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY, 0) //nolint:gosec // the operator's configured data directory, never derived from a request
 	if err != nil {
 		// Reported rather than swallowed. MkdirAll has just succeeded on this
 		// path, so "not there" is not among the reasons left — what is left is a
@@ -903,7 +903,7 @@ func foreignDataDirOwner(sys any) (uid uint32, foreign bool) {
 // through Open's usual path, so reporting it here too would only change which
 // step gets the blame.
 func createIndexOwnerOnly(path string) {
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, indexFileMode)
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, indexFileMode) //nolint:gosec // index.db under the configured data directory, never derived from a request
 	if err == nil {
 		file.Close()
 	}
@@ -1669,7 +1669,7 @@ func exposureAdvice(perm fs.FileMode) string {
 // The context is the log records', not the syscalls'. O_NONBLOCK above is what
 // bounds this call; see tightenDataDir.
 func tightenIndexFile(ctx context.Context, logger *slog.Logger, path string, existedBefore bool) {
-	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // index.db or a companion under the configured data directory, never derived from a request
 	if err != nil {
 		// Absent is expected at all three names beside the index — the WAL
 		// companions outside an open connection, the rollback journal outside a

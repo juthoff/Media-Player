@@ -45,6 +45,12 @@ linters:
     # the tree cannot change, CreateStreamUrl, is dictated by the generated
     # gen.ServerInterface and carries a //nolint:revive saying so.
     - revive
+    # Security patterns: file inclusion via a variable path, SQL built by
+    # concatenation, subprocesses with variable input, weak modes and narrowing
+    # integer conversions (issue #982). Every production site it reports is
+    # justified in place with a //nolint:gosec saying why it is safe; G104 is
+    # excluded (settings below) and tests are exempt (exclusions below).
+    - gosec
 
   # Evaluated and rejected (issue #894):
   # - bodyclose: every finding was a false positive. The tree's only HTTP
@@ -52,11 +58,14 @@ linters:
   #   cmd/mediaserver/main_test.go) close the body themselves, and bodyclose
   #   cannot follow a body across a call. Enabling it would mean a //nolint at
   #   every call site of a helper that is already correct.
-  #
-  # Still to evaluate, in its own sub-issue of #894: gosec (#982). It reports
-  # findings that need a per-site decision rather than a mechanical fix.
 
   settings:
+    gosec:
+      excludes:
+        # Unhandled errors. errcheck already owns discarded errors, and the
+        # std-error-handling preset below deliberately allows the best-effort
+        # Close and Remove calls; G104 would re-report every one of them.
+        - G104
     misspell:
       ignore-rules:
         # German, not a misspelling of "production": it is part of a German
@@ -102,6 +111,13 @@ linters:
           - errorlint
         path: _test\.go
         text: comparing with
+      # Tests write fixtures into t.TempDir with ordinary modes, run fixed
+      # commands (git, make, jq, the fakes they build) and read the paths they
+      # just wrote, all on purpose and with no untrusted input, so every gosec
+      # rule is dropped there. Production code gets no such exemption.
+      - linters:
+          - gosec
+        path: _test\.go
 
 issues:
   # Report every finding. The defaults cap the output at 50 per linter and 3

@@ -63,7 +63,7 @@ type Identity struct {
 // complete fix is a PID namespace, a cgroup or a uid per child, which this does
 // not attempt.
 func childCmd(ctx context.Context, binary string, args []string, runAs *Identity) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd := exec.CommandContext(ctx, binary, args...) //nolint:gosec // binary is ffprobe/ffmpeg as exec.LookPath resolved it at construction, or this executable as the trampoline; args are fixed flags and a /dev/fd operand, never a library path, and no shell runs
 	cmd.Env = []string{}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if runAs != nil {

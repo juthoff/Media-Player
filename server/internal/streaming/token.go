@@ -407,7 +407,7 @@ func encodeClaims(c Claims) []byte {
 	b = appendField(b, string(c.ItemType))
 	b = appendField(b, c.ItemID)
 	b = appendField(b, c.Device)
-	return binary.AppendUvarint(b, uint64(c.ExpiresAt.Unix()))
+	return binary.AppendUvarint(b, uint64(c.ExpiresAt.Unix())) //nolint:gosec // decodeClaims reverses the same bit-for-bit reinterpretation, so the round trip is exact
 }
 
 // appendField appends s as a uvarint length followed by its bytes. The prefix
@@ -469,7 +469,7 @@ func decodeClaims(payload []byte) (Claims, error) {
 		ItemType:  library.ItemType(itemType),
 		ItemID:    itemID,
 		Device:    device,
-		ExpiresAt: time.Unix(int64(expires), 0).UTC(),
+		ExpiresAt: time.Unix(int64(expires), 0).UTC(), //nolint:gosec // reverses encodeClaims' reinterpretation; the payload is HMAC-verified, so only this server's key could mint an out-of-range value
 	}
 	if !c.ItemType.Valid() {
 		return Claims{}, fmt.Errorf("streaming: token item type %q: %w", c.ItemType, ErrTokenMalformed)

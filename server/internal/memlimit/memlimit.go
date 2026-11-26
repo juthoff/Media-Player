@@ -384,6 +384,7 @@ func Dispatch(args []string) {
 		// left as open work — see the package comment's "Two gaps
 		// against syscall.Exec" section for why each is closed out this
 		// way instead of fixed.
+		//nolint:gosec // execve needs raw pointers to the argv and envp arrays built above; see the comment for why syscall.Exec is not used
 		_, _, errno := syscall.RawSyscall(syscall.SYS_EXECVE,
 			uintptr(unsafe.Pointer(argv0)),
 			uintptr(unsafe.Pointer(&argvp[0])),
@@ -400,7 +401,7 @@ func Dispatch(args []string) {
 	// target can enforce would make the package a liability off linux rather
 	// than a no-op. No ceiling is applied on this path, so the allocation
 	// window above does not apply either — the ordinary library call is fine.
-	if err := syscall.Exec(binary, execArgs, []string{}); err != nil {
+	if err := syscall.Exec(binary, execArgs, []string{}); err != nil { //nolint:gosec // execs this process's own command line, which internal/media's trampoline builds; whoever sets it could run the program directly, and no shell runs
 		os.Exit(exitExecFailed)
 	}
 	// unreachable: syscall.Exec replaces this process image on success.

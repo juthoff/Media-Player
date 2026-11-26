@@ -229,6 +229,7 @@ func upsertMediaFileOne(ctx context.Context, tx *sql.Tx, file library.MediaFile,
 	// is what clears a tombstoned row's marker the moment the same path is
 	// walked again, with no separate resurrection branch needed.
 	args := mediaFileArgs(stored)
+	//nolint:gosec // mediaFileColumns is a constant and placeholders emits only ?s; every value is bound
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO media_file (`+mediaFileColumns+`)
 		VALUES (`+placeholders(len(args))+`)
@@ -527,7 +528,7 @@ func (r *MediaFileRepo) TombstoneMany(ctx context.Context, ids []string) error {
 				idPlaceholders = placeholders(len(chunk))
 			}
 			if _, err := tx.ExecContext(ctx,
-				`UPDATE media_file SET deleted_at = ? WHERE id IN (`+idPlaceholders+`) AND deleted_at IS NULL`,
+				`UPDATE media_file SET deleted_at = ? WHERE id IN (`+idPlaceholders+`) AND deleted_at IS NULL`, //nolint:gosec // idPlaceholders holds only ?s; every id is bound
 				args[:len(chunk)+1]...); err != nil {
 				return err
 			}
@@ -580,7 +581,7 @@ func (r *MediaFileRepo) ClearTombstones(ctx context.Context, ids []string) error
 				idPlaceholders = placeholders(len(chunk))
 			}
 			if _, err := tx.ExecContext(ctx,
-				`UPDATE media_file SET deleted_at = NULL WHERE id IN (`+idPlaceholders+`) AND deleted_at IS NOT NULL`,
+				`UPDATE media_file SET deleted_at = NULL WHERE id IN (`+idPlaceholders+`) AND deleted_at IS NOT NULL`, //nolint:gosec // idPlaceholders holds only ?s; every id is bound
 				args[:len(chunk)]...); err != nil {
 				return err
 			}
@@ -733,7 +734,7 @@ func (r *MediaFileRepo) ReapTombstonedIDs(ctx context.Context, libraryID string,
 				idPlaceholders = placeholders(len(chunk))
 			}
 			result, err := tx.ExecContext(ctx,
-				`DELETE FROM media_file WHERE library_id = ? AND deleted_at IS NOT NULL AND id IN (`+idPlaceholders+`)`,
+				`DELETE FROM media_file WHERE library_id = ? AND deleted_at IS NOT NULL AND id IN (`+idPlaceholders+`)`, //nolint:gosec // idPlaceholders holds only ?s; every id is bound
 				args[:len(chunk)+1]...)
 			if err != nil {
 				return err
@@ -824,7 +825,7 @@ func (r *MediaFileRepo) ReapOldestTombstonedToFit(
 		var chunkReaped int64
 		err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 			result, err := tx.ExecContext(ctx,
-				`DELETE FROM media_file WHERE library_id = ? AND deleted_at IS NOT NULL AND id IN (`+idPlaceholders+`)`,
+				`DELETE FROM media_file WHERE library_id = ? AND deleted_at IS NOT NULL AND id IN (`+idPlaceholders+`)`, //nolint:gosec // idPlaceholders holds only ?s; every id is bound
 				args[:len(chunk)+1]...)
 			if err != nil {
 				return err

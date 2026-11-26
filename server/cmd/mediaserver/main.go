@@ -753,7 +753,7 @@ func childIdentity(rt config.Runtime) *media.Identity {
 	if rt.ChildUID == 0 && rt.ChildGID == 0 {
 		return nil
 	}
-	return &media.Identity{UID: uint32(rt.ChildUID), GID: uint32(rt.ChildGID)}
+	return &media.Identity{UID: uint32(rt.ChildUID), GID: uint32(rt.ChildGID)} //nolint:gosec // config.Validate holds both to a uint32, so neither conversion can wrap
 }
 
 // warnAboutChildIdentity warns when the server runs as root on linux with no

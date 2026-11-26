@@ -112,7 +112,7 @@ func settleKind(ctx context.Context, tx *sql.Tx, change KindChange) (bool, error
 		string(change.To), newID, string(from), oldID); err != nil {
 		return false, err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM `+fromTable+` WHERE id = ?`, oldID); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM `+fromTable+` WHERE id = ?`, oldID); err != nil { //nolint:gosec // fromTable is one of this package's titleTables names; the id is bound
 		return false, err
 	}
 	return true, nil
@@ -158,7 +158,7 @@ func (r *MediaFileRepo) DropTitles(ctx context.Context, mediaFileIDs []string) e
 			// order is immaterial, since neither table references the other.
 			for _, table := range titleTables {
 				if _, err := tx.ExecContext(ctx,
-					`DELETE FROM `+table+` WHERE media_file_id IN (`+placeholders(len(chunk))+`)`, args...); err != nil {
+					`DELETE FROM `+table+` WHERE media_file_id IN (`+placeholders(len(chunk))+`)`, args...); err != nil { //nolint:gosec // table ranges over titleTables' literal names and placeholders emits only ?s
 					return err
 				}
 			}

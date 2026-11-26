@@ -62,13 +62,13 @@ func effectiveSeriesGenres(rolled, folder []string) []string {
 func replaceGenres(ctx context.Context, tx *sql.Tx, into genreTable, id string, existed bool, genres []string) error {
 	if existed {
 		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM `+into.table+` WHERE `+into.titleColumn+` = ?`, id); err != nil {
+			`DELETE FROM `+into.table+` WHERE `+into.titleColumn+` = ?`, id); err != nil { //nolint:gosec // table and column come from this package's fixed genreTable values; the id is bound
 			return err
 		}
 	}
 	for position, genre := range genres {
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO `+into.table+` (`+into.titleColumn+`, position, genre) VALUES (?, ?, ?)`,
+			`INSERT INTO `+into.table+` (`+into.titleColumn+`, position, genre) VALUES (?, ?, ?)`, //nolint:gosec // table and column come from this package's fixed genreTable values; every value is bound
 			id, position, genre); err != nil {
 			return err
 		}
@@ -123,6 +123,7 @@ func loadGenres(ctx context.Context, reader *sql.DB, query string, args ...any) 
 // not, and keeps the earliest episode's spelling — neither of which a GROUP BY
 // expresses without restating the fold.
 func seriesGenreRollup(ctx context.Context, reader *sql.DB, scope string, args ...any) (map[string][]string, error) {
+	//nolint:gosec // scope is a condition this package writes as a literal, with its values in args
 	rows, err := reader.QueryContext(ctx, `
 		SELECT e.series_id, e.id, g.genre
 		  FROM episode_genre g

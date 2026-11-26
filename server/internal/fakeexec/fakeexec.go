@@ -71,7 +71,7 @@ func WriteScript(t testing.TB, path string, body []byte) {
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("fakeexec: clearing %s before copying into place: %v", path, err)
 	}
-	if out, err := exec.Command("cp", staged, path).CombinedOutput(); err != nil {
+	if out, err := exec.Command("cp", staged, path).CombinedOutput(); err != nil { //nolint:gosec // test support only: cp on paths the calling test chose, with no shell
 		t.Fatalf("fakeexec: copying %s into place: %v: %s", path, err, out)
 	}
 	// By path, which opens no descriptor. cp gave the copy the staging file's
