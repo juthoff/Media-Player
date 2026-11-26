@@ -6,9 +6,9 @@
 //
 // Placement note, same as ci_workflow_test.go's: this sits at the server
 // module's root because its subject is a repository-level build file, and it
-// reuses that file's workflow types and helpers (loadWorkflow, ciTriggers,
-// ciRunStep, ciPinnedUses, ciCheckQemuStep, ciJobPermissionsOK). A missing
-// workflow file is a failure, not a skip.
+// reuses workflow_files_test.go's workflow types and helpers (loadWorkflow,
+// workflowTriggers, workflowRunStep, pinnedUses, checkQemuStep,
+// jobPermissionsOK). A missing workflow file is a failure, not a skip.
 //
 // Scenarios:
 //  1. Triggers — checks: `on` names exactly `push`; push's `tags` is exactly
@@ -19,14 +19,14 @@
 //  3. Job token — checks: the job that runs the step whose trimmed `run` is
 //     exactly `make addon-publish TAG="$TAG"` has `permissions` exactly
 //     {contents: read, packages: write}, the one scope a ghcr.io push needs;
-//     every other job's `permissions` passes ciJobPermissionsOK
+//     every other job's `permissions` passes jobPermissionsOK
 //  4. Supply chain and fidelity — checks: every step's `uses` matches
-//     ciPinnedUses; every job's `runs-on` is a string starting with `ubuntu-`
+//     pinnedUses; every job's `runs-on` is a string starting with `ubuntu-`
 //     and no job has a `container`; no job or step has `continue-on-error`;
 //     no `env` at workflow, job or step level sets CGO_ENABLED
 //  5. Prerequisites — checks: in the publish job, at a lower step index than
 //     `make addon-publish`: a docker/setup-qemu-action step passing
-//     ciCheckQemuStep; steps whose `uses` start with `actions/setup-go@` and
+//     checkQemuStep; steps whose `uses` start with `actions/setup-go@` and
 //     `actions/setup-node@`; a step whose trimmed `run` is `npm ci`; and a
 //     step whose `run` contains `docker login ghcr.io` and `--password-stdin`
 //  6. Tag hand-off — checks: the publish step's `env.TAG` is exactly
@@ -80,7 +80,7 @@ const publishLocalImage = "mediaplayer-addon:dev"
 
 // loadPublishWorkflow reads and parses the workflow under test through
 // loadWorkflow, naming issue #776 when the file is missing.
-func loadPublishWorkflow(t *testing.T) ciWorkflow {
+func loadPublishWorkflow(t *testing.T) workflow {
 	t.Helper()
 
 	return loadWorkflow(t, publishWorkflowPath,
@@ -113,7 +113,7 @@ func publishManifestRelease(t *testing.T) (version, image string) {
 func TestPublishWorkflowTriggersOnVersionTagsOnly(t *testing.T) {
 	t.Parallel()
 
-	triggers := ciTriggers(t, loadPublishWorkflow(t).On)
+	triggers := workflowTriggers(t, loadPublishWorkflow(t).On)
 
 	t.Run("on names exactly push", func(t *testing.T) {
 		// Attributes checked: the set of event names under `on`
@@ -161,14 +161,14 @@ func TestPublishWorkflowWidensOnlyThePublishJob(t *testing.T) {
 	t.Parallel()
 
 	wf := loadPublishWorkflow(t)
-	publishJob, _ := ciRunStep(t, wf, publishWorkflowPath, publishRun)
+	publishJob, _ := workflowRunStep(t, wf, publishWorkflowPath, publishRun)
 
 	for _, id := range sortedJobIDs(wf) {
 		t.Run(id, func(t *testing.T) {
 			perms := wf.Jobs[id].Permissions
 			if id != publishJob {
-				// Attributes checked: this job's Permissions, through ciJobPermissionsOK
-				if !ciJobPermissionsOK(perms) {
+				// Attributes checked: this job's Permissions, through jobPermissionsOK
+				if !jobPermissionsOK(perms) {
 					t.Errorf("job %s permissions = %v, want the key absent or exactly {contents: read}; only "+
 						"the publish job %s pushes", id, perms, publishJob)
 				}
@@ -217,7 +217,7 @@ func TestPublishWorkflowMatchesTheCIRules(t *testing.T) {
 				t.Errorf("job %s env sets CGO_ENABLED; the Makefile owns that value", id)
 			}
 			for i, step := range job.Steps {
-				if step.Uses != "" && !ciPinnedUses.MatchString(step.Uses) {
+				if step.Uses != "" && !pinnedUses.MatchString(step.Uses) {
 					t.Errorf("job %s step %d: uses %q, want owner/repo@<40 lowercase hex commit SHA>",
 						id, i, step.Uses)
 				}
@@ -241,38 +241,38 @@ func TestPublishWorkflowPreparesTheRunnerBeforePublishing(t *testing.T) {
 	t.Parallel()
 
 	wf := loadPublishWorkflow(t)
-	jobID, publish := ciRunStep(t, wf, publishWorkflowPath, publishRun)
+	jobID, publish := workflowRunStep(t, wf, publishWorkflowPath, publishRun)
 	steps := wf.Jobs[jobID].Steps
 
 	tests := []struct {
 		// name is the subtest name.
 		name string
 		// matches reports whether a step is the prerequisite.
-		matches func(step ciStep) bool
+		matches func(step workflowStep) bool
 		// check, when non-nil, reports what is wrong with the matched step's
 		// configuration.
-		check func(t *testing.T, step ciStep)
+		check func(t *testing.T, step workflowStep)
 	}{
 		{
 			name:    "setup-qemu registers arm64 from a digest-pinned binfmt image",
-			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "docker/setup-qemu-action@") },
-			check:   func(t *testing.T, step ciStep) { ciCheckQemuStep(t, jobID, step) },
+			matches: func(step workflowStep) bool { return strings.HasPrefix(step.Uses, "docker/setup-qemu-action@") },
+			check:   func(t *testing.T, step workflowStep) { checkQemuStep(t, jobID, step) },
 		},
 		{
 			name:    "setup-go installs the Go toolchain",
-			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-go@") },
+			matches: func(step workflowStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-go@") },
 		},
 		{
 			name:    "setup-node installs the Node toolchain",
-			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-node@") },
+			matches: func(step workflowStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-node@") },
 		},
 		{
 			name:    "npm ci installs the workspace dependencies",
-			matches: func(step ciStep) bool { return strings.TrimSpace(step.Run) == "npm ci" },
+			matches: func(step workflowStep) bool { return strings.TrimSpace(step.Run) == "npm ci" },
 		},
 		{
 			name: "docker login to ghcr.io reads the password from stdin",
-			matches: func(step ciStep) bool {
+			matches: func(step workflowStep) bool {
 				return strings.Contains(step.Run, "docker login ghcr.io") && strings.Contains(step.Run, "--password-stdin")
 			},
 		},
@@ -298,7 +298,7 @@ func TestPublishWorkflowHandsTheTagThroughEnv(t *testing.T) {
 	t.Parallel()
 
 	wf := loadPublishWorkflow(t)
-	jobID, publish := ciRunStep(t, wf, publishWorkflowPath, publishRun)
+	jobID, publish := workflowRunStep(t, wf, publishWorkflowPath, publishRun)
 
 	// Attributes checked: the publish step's Env["TAG"]
 	const want = "${{ github.ref_name }}"
@@ -461,7 +461,7 @@ func TestPublishWorkflowUsesNoActionsCache(t *testing.T) {
 	t.Parallel()
 
 	wf := loadPublishWorkflow(t)
-	jobID, _ := ciRunStep(t, wf, publishWorkflowPath, publishRun)
+	jobID, _ := workflowRunStep(t, wf, publishWorkflowPath, publishRun)
 	steps := wf.Jobs[jobID].Steps
 
 	tests := []struct {
@@ -470,13 +470,13 @@ func TestPublishWorkflowUsesNoActionsCache(t *testing.T) {
 		// action is the `uses` prefix of the steps the row checks.
 		action string
 		// check reports what is wrong with one matching step's inputs.
-		check func(t *testing.T, i int, step ciStep)
+		check func(t *testing.T, i int, step workflowStep)
 	}{
 		{
 			// setup-go caches by default, so the input must be present and off.
 			name:   "setup-go turns its cache off",
 			action: "actions/setup-go@",
-			check: func(t *testing.T, i int, step ciStep) {
+			check: func(t *testing.T, i int, step workflowStep) {
 				if cache, ok := step.With["cache"]; !ok || fmt.Sprint(cache) != "false" {
 					t.Errorf("job %s step %d (%s) with.cache = %v (set: %t), want false; setup-go restores "+
 						"a module and build cache unless told not to", jobID, i, step.label(), cache, ok)
@@ -487,7 +487,7 @@ func TestPublishWorkflowUsesNoActionsCache(t *testing.T) {
 			// setup-node caches only when asked, so the input must be absent.
 			name:   "setup-node is given no cache",
 			action: "actions/setup-node@",
-			check: func(t *testing.T, i int, step ciStep) {
+			check: func(t *testing.T, i int, step workflowStep) {
 				if cache, ok := step.With["cache"]; ok {
 					t.Errorf("job %s step %d (%s) with.cache = %v, want the key absent so no npm cache is "+
 						"restored", jobID, i, step.label(), cache)

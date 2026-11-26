@@ -37,7 +37,7 @@
 //  4. Version comments on pinned actions, in two parts:
 //     4a. The workflows — checks: every raw line of ci.yml and audit.yml whose
 //     trimmed text, less a leading `- `, starts with `uses:` has the form
-//     `uses: <ref> # v<version>`, where <ref> matches ciPinnedUses, and at
+//     `uses: <ref> # v<version>`, where <ref> matches pinnedUses, and at
 //     least one such line exists per file; Dependabot rewrites the version
 //     comment beside a SHA pin only when the comment is there
 //     4b. The rule itself — checks: dependabotUsesLineProblem on literal lines
@@ -140,7 +140,7 @@ func dependabotUsesLineProblem(line string) string {
 		return "not a uses: line"
 	}
 	ref, comment, found := strings.Cut(strings.TrimSpace(rest), " # ")
-	if !ciPinnedUses.MatchString(strings.TrimSpace(ref)) {
+	if !pinnedUses.MatchString(strings.TrimSpace(ref)) {
 		return "ref " + ref + " is not owner/repo@<40 lowercase hex commit SHA>"
 	}
 	if !found {

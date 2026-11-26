@@ -89,10 +89,10 @@
 //     exactly {contents: read}, so no job widens the token scenario 8's
 //     top-level block narrows (a job-level block replaces the top-level one
 //     for that job, it does not intersect with it)
-//     12b. The rule itself — checks: ciJobPermissionsOK on literal job YAML
+//     12b. The rule itself — checks: jobPermissionsOK on literal job YAML
 //     accepts an absent key and {contents: read}, and rejects write-all,
 //     read-all, {contents: write}, {contents: read} plus a second scope, and
-//     an empty map
+//     an empty map (TestJobPermissionsRule in workflow_helpers_test.go)
 //  13. Generated trees (issue #36) — checks: some job has a step whose
 //     trimmed `run` is exactly `make check-generated`, and in that job, at a
 //     lower step index, steps whose `uses` start with `actions/setup-go@` and
@@ -154,6 +154,9 @@
 // and checkWorkflowMatchesTheLocalBuild, which audit_test.go applies to
 // audit.yml as well (issue #1001). Each takes the workflow's path for its
 // failure messages and, where the two files differ, that workflow's reason.
+// Those four, the workflow types and the other helpers every workflow test
+// shares live in workflow_files_test.go (issue #909); the ci-prefixed helpers
+// left here are ci.yml's own.
 package server_test
 
 import (
@@ -171,301 +174,28 @@ import (
 // root makefileRoot finds.
 const ciWorkflowPath = ".github/workflows/ci.yml"
 
-// ciPinnedUses matches a `uses` value pinned to a full commit SHA: an
-// owner/repo pair, an optional path inside that repository (as in
-// github/codeql-action/init), then `@` and exactly 40 lowercase hex digits.
-var ciPinnedUses = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$`)
-
-// ciPinnedImage matches a container image reference that ends in a sha256
-// digest — `@sha256:` and exactly 64 lowercase hex digits — so the image
-// cannot move under the workflow the way a tag such as :latest can.
-var ciPinnedImage = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
-
 // ciPinnedBuildkit matches the whole value of a setup-buildx `image=` driver
 // option: moby/buildkit, bare or under docker.io, pinned by sha256 digest.
 // It is anchored at both ends, so a comma-separated second option smuggled
 // into the same line — buildx parses each driver option as CSV — never passes.
 var ciPinnedBuildkit = regexp.MustCompile(`^(docker\.io/)?moby/buildkit@sha256:[0-9a-f]{64}$`)
 
-// ciWorkflow is the subset of a GitHub Actions workflow document these tests
-// read.
-type ciWorkflow struct {
-	// On is the `on` trigger block, kept untyped because GitHub accepts a
-	// single event name, a list of names, or a map of name to filter.
-	On any `yaml:"on"`
-	// Permissions is the top-level `permissions` block, untyped because
-	// GitHub accepts both a map and the shorthand strings read-all/write-all.
-	Permissions any `yaml:"permissions"`
-	// Env is the workflow-level `env` map.
-	Env map[string]any `yaml:"env"`
-	// Jobs maps each job id to its definition.
-	Jobs map[string]ciJob `yaml:"jobs"`
-}
-
-// ciJob is the subset of one workflow job these tests read.
-type ciJob struct {
-	// RunsOn is the job's `runs-on`, untyped because GitHub accepts a label
-	// string, a list of labels, or a group/labels map.
-	RunsOn any `yaml:"runs-on"`
-	// Permissions is the job's `permissions` block, untyped for the same
-	// reason as ciWorkflow.Permissions; nil when the key is absent.
-	Permissions any `yaml:"permissions"`
-	// TimeoutMinutes is the job's `timeout-minutes`, untyped because GitHub
-	// also accepts an expression string; nil when the key is absent, an int
-	// when it is a plain integer.
-	TimeoutMinutes any `yaml:"timeout-minutes"`
-	// Container is the job's `container` key as a raw node; a non-zero Kind
-	// means the key is present, even with a null value.
-	Container yaml.Node `yaml:"container"`
-	// ContinueOnError is the job's `continue-on-error` key as a raw node; a
-	// non-zero Kind means the key is present.
-	ContinueOnError yaml.Node `yaml:"continue-on-error"`
-	// Env is the job-level `env` map.
-	Env map[string]any `yaml:"env"`
-	// Steps are the job's steps in execution order.
-	Steps []ciStep `yaml:"steps"`
-}
-
-// ciStep is the subset of one job step these tests read.
-type ciStep struct {
-	// Name is the step's display name, used only in failure messages.
-	Name string `yaml:"name"`
-	// Uses is the action reference, empty for a `run` step.
-	Uses string `yaml:"uses"`
-	// Run is the shell script, empty for a `uses` step.
-	Run string `yaml:"run"`
-	// With holds the action inputs of a `uses` step.
-	With map[string]any `yaml:"with"`
-	// Env is the step-level `env` map.
-	Env map[string]any `yaml:"env"`
-	// ContinueOnError is the step's `continue-on-error` key as a raw node; a
-	// non-zero Kind means the key is present.
-	ContinueOnError yaml.Node `yaml:"continue-on-error"`
-}
-
-// label renders a step for a failure message: its name if it has one,
-// otherwise its `uses` or `run`.
-func (s ciStep) label() string {
-	switch {
-	case s.Name != "":
-		return s.Name
-	case s.Uses != "":
-		return "uses " + s.Uses
-	default:
-		return "run " + strings.TrimSpace(s.Run)
-	}
-}
-
-// loadWorkflow reads and parses the workflow at rel, a slash-separated path
-// relative to the repository root makefileRoot finds, failing the test if the
-// file is missing or is not a YAML document with at least one job. missing is
-// appended to the failure message when the file cannot be read, naming what
-// the workflow is for.
-func loadWorkflow(t *testing.T, rel, missing string) ciWorkflow {
-	t.Helper()
-
-	var wf ciWorkflow
-	if err := yaml.Unmarshal([]byte(readRepoFile(t, rel, missing)), &wf); err != nil {
-		t.Fatalf("parse %s: %v", rel, err)
-	}
-	if len(wf.Jobs) == 0 {
-		t.Fatalf("%s defines no jobs", rel)
-	}
-	return wf
-}
-
 // loadCIWorkflow reads and parses the workflow under test through
 // loadWorkflow, keeping issue #16's explanation for a missing file.
-func loadCIWorkflow(t *testing.T) ciWorkflow {
+func loadCIWorkflow(t *testing.T) workflow {
 	t.Helper()
 
 	return loadWorkflow(t, ciWorkflowPath,
 		"issue #16 needs a workflow there that runs `make test` on every push and pull request")
 }
 
-// sortedJobIDs returns the workflow's job ids in a stable order, so failure
-// messages and iteration do not depend on map order.
-func sortedJobIDs(wf ciWorkflow) []string {
-	ids := make([]string, 0, len(wf.Jobs))
-	for id := range wf.Jobs {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	return ids
-}
-
-// ciTriggers normalises the `on` block into a map from event name to that
-// event's configuration (nil when the event is listed without any).
-func ciTriggers(t *testing.T, on any) map[string]any {
-	t.Helper()
-
-	triggers := map[string]any{}
-	switch v := on.(type) {
-	case string:
-		triggers[v] = nil
-	case []any:
-		for _, event := range v {
-			triggers[fmt.Sprint(event)] = nil
-		}
-	case map[string]any:
-		for event, config := range v {
-			triggers[event] = config
-		}
-	default:
-		t.Fatalf("workflow `on` is %T (%v), want an event name, a list or a map", on, on)
-	}
-	return triggers
-}
-
-// ciRunStep finds the first step, in sorted job order, of wf (the workflow at
-// rel, named in the failure message) whose trimmed `run` is exactly cmd,
-// failing the test if no job has one, and returns its job id and step index.
-func ciRunStep(t *testing.T, wf ciWorkflow, rel, cmd string) (string, int) {
-	t.Helper()
-
-	for _, id := range sortedJobIDs(wf) {
-		for i, step := range wf.Jobs[id].Steps {
-			if strings.TrimSpace(step.Run) == cmd {
-				return id, i
-			}
-		}
-	}
-	t.Fatalf("%s: no step has `run: %s`", rel, cmd)
-	return "", 0
-}
-
 // ciMakeTestStep finds the step of the CI workflow whose trimmed `run` is
 // exactly `make test`, failing the test if no job has one, and returns its job
 // id and step index.
-func ciMakeTestStep(t *testing.T, wf ciWorkflow) (string, int) {
+func ciMakeTestStep(t *testing.T, wf workflow) (string, int) {
 	t.Helper()
 
-	return ciRunStep(t, wf, ciWorkflowPath, "make test")
-}
-
-// ciJobPermissionsOK reports whether perms, a job's decoded `permissions`
-// value, leaves the token no wider than read-only contents: either the key is
-// absent (nil, so the top-level block applies) or it is exactly
-// {contents: read}.
-func ciJobPermissionsOK(perms any) bool {
-	if perms == nil {
-		return true
-	}
-	m, ok := perms.(map[string]any)
-	return ok && len(m) == 1 && m["contents"] == "read"
-}
-
-// ciCheckJobPermissions fails the test once for every job of wf, the workflow
-// at rel, whose `permissions` block ciJobPermissionsOK rejects.
-func ciCheckJobPermissions(t *testing.T, wf ciWorkflow, rel string) {
-	t.Helper()
-
-	for _, id := range sortedJobIDs(wf) {
-		if perms := wf.Jobs[id].Permissions; !ciJobPermissionsOK(perms) {
-			t.Errorf("%s job %s permissions = %v (%T), want the key absent or exactly {contents: read} — "+
-				"a job-level block replaces the top-level one, so anything else widens that job's token",
-				rel, id, perms, perms)
-		}
-	}
-}
-
-// checkWorkflowGrantsReadOnlyContents fails the test unless the top-level
-// `permissions` block of wf, the workflow at rel, is exactly {contents: read},
-// so the workflow token can read the repository and nothing else.
-func checkWorkflowGrantsReadOnlyContents(t *testing.T, wf ciWorkflow, rel string) {
-	t.Helper()
-
-	// Attributes checked: permissions is a map with the single entry contents: read
-	perms, ok := wf.Permissions.(map[string]any)
-	if !ok {
-		t.Fatalf("%s top-level permissions = %v (%T), want exactly {contents: read}", rel, wf.Permissions, wf.Permissions)
-	}
-	if len(perms) != 1 || perms["contents"] != "read" {
-		t.Errorf("%s top-level permissions = %v, want exactly map[contents:read]", rel, perms)
-	}
-}
-
-// checkWorkflowPinsActionsToCommitSHAs runs one subtest per job of wf, the
-// workflow at rel, failing it for every step whose `uses` does not match
-// ciPinnedUses, so no step follows a tag or branch that can be moved under it.
-func checkWorkflowPinsActionsToCommitSHAs(t *testing.T, wf ciWorkflow, rel string) {
-	t.Helper()
-
-	for _, id := range sortedJobIDs(wf) {
-		t.Run(id, func(t *testing.T) {
-			// Attributes checked: each non-empty step.Uses matches ciPinnedUses
-			for i, step := range wf.Jobs[id].Steps {
-				if step.Uses != "" && !ciPinnedUses.MatchString(step.Uses) {
-					t.Errorf("%s job %s step %d: uses %q, want owner/repo@<40 lowercase hex commit SHA>",
-						rel, id, i, step.Uses)
-				}
-			}
-		})
-	}
-}
-
-// checkWorkflowRunsOnGitHubHostedUbuntu runs one subtest per job of wf, the
-// workflow at rel, failing it when the job has a `container` key or a
-// `runs-on` that is not a string starting with `ubuntu-`. containerWhy follows
-// the job id in the container failure, saying why that workflow must not use
-// one.
-func checkWorkflowRunsOnGitHubHostedUbuntu(t *testing.T, wf ciWorkflow, rel, containerWhy string) {
-	t.Helper()
-
-	for _, id := range sortedJobIDs(wf) {
-		t.Run(id, func(t *testing.T) {
-			// Attributes checked: job.Container absent, job.RunsOn a string with
-			// prefix ubuntu-
-			job := wf.Jobs[id]
-			if job.Container.Kind != 0 {
-				t.Errorf("%s job %s has a `container` key%s", rel, id, containerWhy)
-			}
-			runsOn, ok := job.RunsOn.(string)
-			if !ok || !strings.HasPrefix(runsOn, "ubuntu-") {
-				t.Errorf("%s job %s runs-on = %v (%T), want a string starting with ubuntu-",
-					rel, id, job.RunsOn, job.RunsOn)
-			}
-		})
-	}
-}
-
-// checkWorkflowMatchesTheLocalBuild fails the test when wf, the workflow at
-// rel, sets CGO_ENABLED in its workflow, job or step `env` (the Makefile owns
-// that value), or when a job or step carries `continue-on-error`. It runs a
-// "workflow env" subtest and one "job <id>" subtest per job. jobWhy and
-// stepWhy end the continue-on-error failure for a job and a step, saying what
-// a failure there must do.
-func checkWorkflowMatchesTheLocalBuild(t *testing.T, wf ciWorkflow, rel, jobWhy, stepWhy string) {
-	t.Helper()
-
-	t.Run("workflow env", func(t *testing.T) {
-		// Attributes checked: wf.Env has no CGO_ENABLED key
-		if _, ok := wf.Env["CGO_ENABLED"]; ok {
-			t.Errorf("%s workflow env sets CGO_ENABLED; the Makefile owns that value", rel)
-		}
-	})
-	for _, id := range sortedJobIDs(wf) {
-		t.Run("job "+id, func(t *testing.T) {
-			// Attributes checked: job and step Env have no CGO_ENABLED key, job and
-			// step ContinueOnError absent
-			job := wf.Jobs[id]
-			if _, ok := job.Env["CGO_ENABLED"]; ok {
-				t.Errorf("%s job %s env sets CGO_ENABLED; the Makefile owns that value", rel, id)
-			}
-			if job.ContinueOnError.Kind != 0 {
-				t.Errorf("%s job %s has continue-on-error; %s", rel, id, jobWhy)
-			}
-			for i, step := range job.Steps {
-				if _, ok := step.Env["CGO_ENABLED"]; ok {
-					t.Errorf("%s job %s step %d (%s) env sets CGO_ENABLED; the Makefile owns that value",
-						rel, id, i, step.label())
-				}
-				if step.ContinueOnError.Kind != 0 {
-					t.Errorf("%s job %s step %d (%s) has continue-on-error; %s", rel, id, i, step.label(), stepWhy)
-				}
-			}
-		})
-	}
+	return workflowRunStep(t, wf, ciWorkflowPath, "make test")
 }
 
 // TestCIWorkflowTriggersOnEveryPushAndPullRequest pins scenario 1: both
@@ -473,7 +203,7 @@ func checkWorkflowMatchesTheLocalBuild(t *testing.T, wf ciWorkflow, rel, jobWhy,
 func TestCIWorkflowTriggersOnEveryPushAndPullRequest(t *testing.T) {
 	t.Parallel()
 
-	triggers := ciTriggers(t, loadCIWorkflow(t).On)
+	triggers := workflowTriggers(t, loadCIWorkflow(t).On)
 	for _, event := range []string{"push", "pull_request"} {
 		t.Run(event, func(t *testing.T) {
 			config, ok := triggers[event]
@@ -588,36 +318,6 @@ func TestCIWorkflowSetsUpToolchains(t *testing.T) {
 	}
 }
 
-// ciCheckQemuStep reports what is wrong with a docker/setup-qemu-action step
-// in job jobID: with.platforms must list arm64, with.image must be a binfmt
-// image pinned by sha256 digest, and with.cache-image must be false so the
-// pinned image is pulled rather than restored unchecked from cache.
-func ciCheckQemuStep(t *testing.T, jobID string, step ciStep) {
-	t.Helper()
-
-	platforms := fmt.Sprint(step.With["platforms"])
-	listsArm64 := false
-	for _, platform := range strings.Split(platforms, ",") {
-		switch strings.TrimSpace(platform) {
-		case "arm64", "linux/arm64":
-			listsArm64 = true
-		}
-	}
-	if !listsArm64 {
-		t.Errorf("job %s: %s with.platforms = %q, want a comma-separated list naming arm64",
-			jobID, step.label(), platforms)
-	}
-	image, _ := step.With["image"].(string)
-	if !ciPinnedImage.MatchString(image) {
-		t.Errorf("job %s: %s with.image = %q, want a binfmt image ending in @sha256:<64 lowercase hex>",
-			jobID, step.label(), image)
-	}
-	if cache, ok := step.With["cache-image"]; !ok || fmt.Sprint(cache) != "false" {
-		t.Errorf("job %s: %s with.cache-image = %v (set: %t), want false so the pinned image is pulled, never restored from cache",
-			jobID, step.label(), cache, ok)
-	}
-}
-
 // ciBuildxBuilderProblems returns one human-readable problem per
 // docker/setup-buildx-action input in with that gets around the digest-pinned
 // BuildKit image: a `driver` other than docker-container, and any `endpoint`
@@ -670,7 +370,7 @@ func ciFoldedInputs(with map[string]any, name string) []any {
 // entry must name moby/buildkit, bare or under docker.io, pinned by sha256
 // digest, so the docker-container builder never pulls BuildKit by a movable
 // tag.
-func ciCheckBuildxStep(t *testing.T, jobID string, step ciStep) {
+func ciCheckBuildxStep(t *testing.T, jobID string, step workflowStep) {
 	t.Helper()
 
 	for _, problem := range ciBuildxBuilderProblems(step.With) {
@@ -712,7 +412,7 @@ func ciCheckBuildxStep(t *testing.T, jobID string, step ciStep) {
 func TestCIWorkflowBuildsTheAddonImage(t *testing.T) {
 	t.Parallel()
 
-	ciRunStep(t, loadCIWorkflow(t), ciWorkflowPath, "make addon-image")
+	workflowRunStep(t, loadCIWorkflow(t), ciWorkflowPath, "make addon-image")
 }
 
 // TestCIWorkflowPreparesTheRunnerBeforeMakeAddonImage pins scenario 10b: each
@@ -722,30 +422,30 @@ func TestCIWorkflowPreparesTheRunnerBeforeMakeAddonImage(t *testing.T) {
 	t.Parallel()
 
 	wf := loadCIWorkflow(t)
-	jobID, addonImage := ciRunStep(t, wf, ciWorkflowPath, "make addon-image")
+	jobID, addonImage := workflowRunStep(t, wf, ciWorkflowPath, "make addon-image")
 	steps := wf.Jobs[jobID].Steps
 
 	tests := []struct {
 		// name is the subtest name.
 		name string
 		// matches reports whether a step is the prerequisite.
-		matches func(step ciStep) bool
+		matches func(step workflowStep) bool
 		// check, when non-nil, reports what is wrong with the matched step's
 		// configuration.
-		check func(t *testing.T, step ciStep)
+		check func(t *testing.T, step workflowStep)
 	}{
 		{
 			name:    "setup-qemu registers arm64 from a digest-pinned binfmt image",
-			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "docker/setup-qemu-action@") },
-			check:   func(t *testing.T, step ciStep) { ciCheckQemuStep(t, jobID, step) },
+			matches: func(step workflowStep) bool { return strings.HasPrefix(step.Uses, "docker/setup-qemu-action@") },
+			check:   func(t *testing.T, step workflowStep) { checkQemuStep(t, jobID, step) },
 		},
 		{
 			name:    "npm ci installs the workspace dependencies",
-			matches: func(step ciStep) bool { return strings.TrimSpace(step.Run) == "npm ci" },
+			matches: func(step workflowStep) bool { return strings.TrimSpace(step.Run) == "npm ci" },
 		},
 		{
 			name:    "setup-go installs the Go toolchain",
-			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-go@") },
+			matches: func(step workflowStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-go@") },
 		},
 	}
 	for _, tt := range tests {
@@ -769,7 +469,7 @@ func TestCIWorkflowPreparesTheRunnerBeforeMakeAddonImage(t *testing.T) {
 func TestCIWorkflowBuildsTheMultiArchImage(t *testing.T) {
 	t.Parallel()
 
-	ciRunStep(t, loadCIWorkflow(t), ciWorkflowPath, "make image")
+	workflowRunStep(t, loadCIWorkflow(t), ciWorkflowPath, "make image")
 }
 
 // TestCIWorkflowPreparesTheRunnerBeforeMakeImage pins scenario 11b: each
@@ -779,43 +479,43 @@ func TestCIWorkflowPreparesTheRunnerBeforeMakeImage(t *testing.T) {
 	t.Parallel()
 
 	wf := loadCIWorkflow(t)
-	jobID, image := ciRunStep(t, wf, ciWorkflowPath, "make image")
+	jobID, image := workflowRunStep(t, wf, ciWorkflowPath, "make image")
 	steps := wf.Jobs[jobID].Steps
 
 	tests := []struct {
 		// name is the subtest name.
 		name string
 		// matches reports whether a step is the prerequisite.
-		matches func(step ciStep) bool
+		matches func(step workflowStep) bool
 		// check, when non-nil, reports what is wrong with the matched step's
 		// configuration.
-		check func(t *testing.T, step ciStep)
+		check func(t *testing.T, step workflowStep)
 	}{
 		{
 			name:    "setup-qemu registers arm64 from a digest-pinned binfmt image",
-			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "docker/setup-qemu-action@") },
-			check:   func(t *testing.T, step ciStep) { ciCheckQemuStep(t, jobID, step) },
+			matches: func(step workflowStep) bool { return strings.HasPrefix(step.Uses, "docker/setup-qemu-action@") },
+			check:   func(t *testing.T, step workflowStep) { checkQemuStep(t, jobID, step) },
 		},
 		{
 			name: "setup-buildx provides a multi-platform builder from a digest-pinned moby/buildkit image",
 			// GitHub resolves owner/repo case-insensitively, so the prefix is
 			// matched folded and a `Docker/Setup-Buildx-Action@` step is checked too.
-			matches: func(step ciStep) bool {
+			matches: func(step workflowStep) bool {
 				return strings.HasPrefix(strings.ToLower(step.Uses), "docker/setup-buildx-action@")
 			},
-			check: func(t *testing.T, step ciStep) { ciCheckBuildxStep(t, jobID, step) },
+			check: func(t *testing.T, step workflowStep) { ciCheckBuildxStep(t, jobID, step) },
 		},
 		{
 			name:    "setup-go installs the Go toolchain",
-			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-go@") },
+			matches: func(step workflowStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-go@") },
 		},
 		{
 			name:    "setup-node installs the Node toolchain",
-			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-node@") },
+			matches: func(step workflowStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-node@") },
 		},
 		{
 			name:    "npm ci installs the workspace dependencies",
-			matches: func(step ciStep) bool { return strings.TrimSpace(step.Run) == "npm ci" },
+			matches: func(step workflowStep) bool { return strings.TrimSpace(step.Run) == "npm ci" },
 		},
 	}
 	for _, tt := range tests {
@@ -848,7 +548,7 @@ func TestCIBuildxBuilderRule(t *testing.T) {
 	tests := []struct {
 		// name is the subtest name.
 		name string
-		// step is one step's YAML, decoded into a ciStep.
+		// step is one step's YAML, decoded into a workflowStep.
 		step string
 		// want lists the inputs expected to be flagged, in the order driver,
 		// endpoint, version; problem i must contain want[i].
@@ -871,7 +571,7 @@ func TestCIBuildxBuilderRule(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			var step ciStep
+			var step workflowStep
 			if err := yaml.Unmarshal([]byte(tt.step), &step); err != nil {
 				t.Fatalf("decode %q: %v", tt.step, err)
 			}
@@ -899,26 +599,26 @@ func TestCIWorkflowChecksGeneratedTrees(t *testing.T) {
 	t.Parallel()
 
 	wf := loadCIWorkflow(t)
-	jobID, check := ciRunStep(t, wf, ciWorkflowPath, "make check-generated")
+	jobID, check := workflowRunStep(t, wf, ciWorkflowPath, "make check-generated")
 	steps := wf.Jobs[jobID].Steps
 
 	tests := []struct {
 		// name is the subtest name.
 		name string
 		// matches reports whether a step is the prerequisite.
-		matches func(step ciStep) bool
+		matches func(step workflowStep) bool
 	}{
 		{
 			name:    "setup-go installs the Go toolchain",
-			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-go@") },
+			matches: func(step workflowStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-go@") },
 		},
 		{
 			name:    "setup-node installs the Node toolchain",
-			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-node@") },
+			matches: func(step workflowStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-node@") },
 		},
 		{
 			name:    "npm ci installs the workspace dependencies",
-			matches: func(step ciStep) bool { return strings.TrimSpace(step.Run) == "npm ci" },
+			matches: func(step workflowStep) bool { return strings.TrimSpace(step.Run) == "npm ci" },
 		},
 	}
 	for _, tt := range tests {
@@ -935,10 +635,10 @@ func TestCIWorkflowChecksGeneratedTrees(t *testing.T) {
 // ciMakeTestRaceStep finds the step of the CI workflow whose trimmed `run` is
 // exactly `make test-race`, failing the test if no job has one, and returns its
 // job id and step index.
-func ciMakeTestRaceStep(t *testing.T, wf ciWorkflow) (string, int) {
+func ciMakeTestRaceStep(t *testing.T, wf workflow) (string, int) {
 	t.Helper()
 
-	return ciRunStep(t, wf, ciWorkflowPath, "make test-race")
+	return workflowRunStep(t, wf, ciWorkflowPath, "make test-race")
 }
 
 // ciRaceGoTestTimeoutMinutes is the `go test -timeout 30m` of the Makefile's
@@ -977,26 +677,26 @@ func TestCIWorkflowPreparesTheRunnerBeforeMakeTestRace(t *testing.T) {
 		// name is the subtest name.
 		name string
 		// matches reports whether a step is the prerequisite.
-		matches func(step ciStep) bool
+		matches func(step workflowStep) bool
 	}{
 		{
 			name:    "setup-go installs the Go toolchain",
-			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-go@") },
+			matches: func(step workflowStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-go@") },
 		},
 		{
 			name:    "setup-node installs the Node toolchain",
-			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-node@") },
+			matches: func(step workflowStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-node@") },
 		},
 		{
 			name: "apt-get installs ffmpeg",
-			matches: func(step ciStep) bool {
+			matches: func(step workflowStep) bool {
 				run := strings.TrimSpace(step.Run)
 				return strings.Contains(run, "apt-get install") && strings.Contains(run, "ffmpeg")
 			},
 		},
 		{
 			name:    "npm ci installs the workspace dependencies",
-			matches: func(step ciStep) bool { return strings.TrimSpace(step.Run) == "npm ci" },
+			matches: func(step workflowStep) bool { return strings.TrimSpace(step.Run) == "npm ci" },
 		},
 	}
 	for _, tt := range tests {
@@ -1059,7 +759,7 @@ func TestCIWorkflowCrossBuildsLinuxArm64(t *testing.T) {
 	t.Parallel()
 
 	// Attributes checked: some step's trimmed Run equals `make addon-image`
-	ciRunStep(t, loadCIWorkflow(t), ciWorkflowPath, "make addon-image")
+	workflowRunStep(t, loadCIWorkflow(t), ciWorkflowPath, "make addon-image")
 
 	// Attributes checked: a line of the dry run's output is a go build with
 	// GOOS=linux GOARCH=arm64 -o …/mediaserver-linux-arm64
@@ -1078,10 +778,10 @@ const ciPlaybackJobID = "playback"
 // ciMakeTestPlaybackStep finds the step of the CI workflow whose trimmed `run`
 // is exactly `make test-playback`, failing the test if no job has one, and
 // returns its job id and step index.
-func ciMakeTestPlaybackStep(t *testing.T, wf ciWorkflow) (string, int) {
+func ciMakeTestPlaybackStep(t *testing.T, wf workflow) (string, int) {
 	t.Helper()
 
-	return ciRunStep(t, wf, ciWorkflowPath, "make test-playback")
+	return workflowRunStep(t, wf, ciWorkflowPath, "make test-playback")
 }
 
 // TestCIWorkflowRunsMakeTestPlayback pins scenario 16a: the workflow runs the
@@ -1111,19 +811,19 @@ func TestCIWorkflowPreparesTheRunnerBeforeMakeTestPlayback(t *testing.T) {
 		// name is the subtest name.
 		name string
 		// matches reports whether a step is the prerequisite.
-		matches func(step ciStep) bool
+		matches func(step workflowStep) bool
 	}{
 		{
 			name:    "setup-go installs the Go toolchain",
-			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-go@") },
+			matches: func(step workflowStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-go@") },
 		},
 		{
 			name:    "setup-node installs the Node toolchain",
-			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-node@") },
+			matches: func(step workflowStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-node@") },
 		},
 		{
 			name:    "npm ci installs the workspace dependencies",
-			matches: func(step ciStep) bool { return strings.TrimSpace(step.Run) == "npm ci" },
+			matches: func(step workflowStep) bool { return strings.TrimSpace(step.Run) == "npm ci" },
 		},
 	}
 	for _, tt := range tests {
@@ -1183,7 +883,7 @@ func TestCICacheDependencyPathsRule(t *testing.T) {
 	tests := []struct {
 		// name is the subtest name.
 		name string
-		// step is one step's YAML, decoded into a ciStep.
+		// step is one step's YAML, decoded into a workflowStep.
 		step string
 		// want is the expected entries, in order; nil means none.
 		want []string
@@ -1216,7 +916,7 @@ func TestCICacheDependencyPathsRule(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			var step ciStep
+			var step workflowStep
 			if err := yaml.Unmarshal([]byte(tt.step), &step); err != nil {
 				t.Fatalf("decode %q: %v", tt.step, err)
 			}
@@ -1286,46 +986,8 @@ func TestCIWorkflowGrantsReadOnlyContents(t *testing.T) {
 func TestCIWorkflowJobsKeepReadOnlyContents(t *testing.T) {
 	t.Parallel()
 
-	// Attributes checked: each job's Permissions, through ciJobPermissionsOK
-	ciCheckJobPermissions(t, loadCIWorkflow(t), ciWorkflowPath)
-}
-
-// TestCIJobPermissionsRule pins scenario 12b: the rule scenario 12a applies,
-// checked on literal job YAML so a job-level grant it should reject is shown
-// to fail it.
-func TestCIJobPermissionsRule(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		// name is the subtest name.
-		name string
-		// job is one job's YAML, decoded into a ciJob.
-		job string
-		// want is ciJobPermissionsOK's verdict on the decoded Permissions.
-		want bool
-	}{
-		{name: "key absent", job: "runs-on: ubuntu-24.04\n", want: true},
-		{name: "contents read", job: "permissions:\n  contents: read\n", want: true},
-		{name: "write-all shorthand", job: "permissions: write-all\n", want: false},
-		{name: "read-all shorthand", job: "permissions: read-all\n", want: false},
-		{name: "contents write", job: "permissions:\n  contents: write\n", want: false},
-		{name: "contents read plus a second scope", job: "permissions:\n  contents: read\n  id-token: write\n", want: false},
-		{name: "empty map", job: "permissions: {}\n", want: false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			var job ciJob
-			if err := yaml.Unmarshal([]byte(tt.job), &job); err != nil {
-				t.Fatalf("decode %q: %v", tt.job, err)
-			}
-			// Attributes checked: ciJobPermissionsOK(job.Permissions)
-			if got := ciJobPermissionsOK(job.Permissions); got != tt.want {
-				t.Errorf("ciJobPermissionsOK(%v) for job %q = %t, want %t", job.Permissions, tt.job, got, tt.want)
-			}
-		})
-	}
+	// Attributes checked: each job's Permissions, through jobPermissionsOK
+	checkWorkflowJobPermissions(t, loadCIWorkflow(t), ciWorkflowPath)
 }
 
 // TestCIWorkflowPinsActionsToCommitSHAs pins the supply-chain half of

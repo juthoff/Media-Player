@@ -16,9 +16,10 @@
 // server/govulncheck.mod is read with generated_output_test.go's hand-rolled
 // go.mod helpers, toolDirectives and moduleVersion, for the reason goModLines
 // gives: golang.org/x/mod is only an indirect requirement here. The workflow
-// is read with ci_workflow_test.go's loadWorkflow and its ciWorkflow types,
+// is read with workflow_files_test.go's loadWorkflow and its workflow types,
 // and scenarios 5–8 apply the rules ci.yml is held to through that file's
-// shared checkWorkflow… helpers, so each rule is written once (issue #1001).
+// shared checkWorkflow… helpers, so each rule is written once (issues #1001,
+// #909).
 //
 // What the audit itself reports is not pinned here: that is the network- and
 // time-dependent result this file exists to keep out of `make test`.
@@ -39,7 +40,7 @@
 //  5. audit.yml permissions — checks: top-level `permissions` is exactly
 //     {contents: read} (checkWorkflowGrantsReadOnlyContents)
 //  6. audit.yml supply chain — checks: every step's `uses` matches
-//     ciPinnedUses (owner/repo[/path]@<40 lowercase hex>)
+//     pinnedUses (owner/repo[/path]@<40 lowercase hex>)
 //     (checkWorkflowPinsActionsToCommitSHAs)
 //  7. audit.yml runner — checks: no job has a `container` key and every job's
 //     `runs-on` is a string starting with `ubuntu-`
@@ -66,8 +67,8 @@
 //     command; `|| true` swallowing a failure; no `failed=0` before them; no
 //     trailing `exit $$failed`; and a command after the exit
 //  11. audit.yml job-level permissions — checks: every job's `permissions` key
-//     is absent or exactly {contents: read}, through ci_workflow_test.go's
-//     ciCheckJobPermissions (whose rule scenario 12b there pins)
+//     is absent or exactly {contents: read}, through
+//     checkWorkflowJobPermissions (whose rule workflow_helpers_test.go pins)
 package server_test
 
 import (
@@ -214,7 +215,7 @@ func TestAuditToolPinned(t *testing.T) {
 func TestAuditWorkflowTriggersOnScheduleAndManually(t *testing.T) {
 	t.Parallel()
 
-	triggers := ciTriggers(t, loadWorkflow(t, auditWorkflowPath, auditWorkflowMissing).On)
+	triggers := workflowTriggers(t, loadWorkflow(t, auditWorkflowPath, auditWorkflowMissing).On)
 	tests := []struct {
 		// name is the subtest name.
 		name string
@@ -305,7 +306,7 @@ func TestAuditWorkflowRunsMakeAudit(t *testing.T) {
 	wf := loadWorkflow(t, auditWorkflowPath, auditWorkflowMissing)
 	// Attributes checked: the job id and index of the step whose trimmed run is
 	// `make audit`, then the uses and with.go-version-file of the steps before it
-	id, audit := ciRunStep(t, wf, auditWorkflowPath, "make audit")
+	id, audit := workflowRunStep(t, wf, auditWorkflowPath, "make audit")
 	for _, step := range wf.Jobs[id].Steps[:audit] {
 		if !strings.HasPrefix(step.Uses, "actions/setup-go@") {
 			continue
@@ -327,8 +328,8 @@ func TestAuditWorkflowRunsMakeAudit(t *testing.T) {
 func TestAuditWorkflowJobsKeepReadOnlyContents(t *testing.T) {
 	t.Parallel()
 
-	// Attributes checked: each job's Permissions, through ciJobPermissionsOK
-	ciCheckJobPermissions(t, loadWorkflow(t, auditWorkflowPath, auditWorkflowMissing), auditWorkflowPath)
+	// Attributes checked: each job's Permissions, through jobPermissionsOK
+	checkWorkflowJobPermissions(t, loadWorkflow(t, auditWorkflowPath, auditWorkflowMissing), auditWorkflowPath)
 }
 
 // makeLogicalLines joins recipe's backslash-continued lines into the logical
