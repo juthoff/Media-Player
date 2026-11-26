@@ -459,7 +459,7 @@ func TestComposeRunsTheDevImage(t *testing.T) {
 
 	// The port and the data directory are the image's, read from its ENV so a
 	// Dockerfile change that image_test.go follows cannot leave this file behind.
-	imageVars := imageEnv(addonInstructions(string(readImageFile(t, "Dockerfile"))))
+	imageVars := imageEnv(dockerfileInstructions(string(readImageFile(t, "Dockerfile"))))
 	_, httpPort, _ := net.SplitHostPort(imageVars["MEDIAPLAYER_HTTP_ADDR"])
 	dataDir := imageVars["MEDIAPLAYER_DATA_DIR"]
 	if httpPort == "" || dataDir == "" {

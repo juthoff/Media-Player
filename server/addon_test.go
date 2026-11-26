@@ -1031,10 +1031,10 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 	}
 }
 
-// addonInstructions splits a Dockerfile into its instructions, one string per
-// instruction with backslash continuations joined and comment and blank lines
-// dropped.
-func addonInstructions(dockerfile string) []string {
+// dockerfileInstructions splits a Dockerfile into its instructions, one string
+// per instruction with backslash continuations joined and comment and blank
+// lines dropped.
+func dockerfileInstructions(dockerfile string) []string {
 	var instructions []string
 	var current strings.Builder
 	for _, line := range strings.Split(dockerfile, "\n") {
@@ -1136,7 +1136,7 @@ var addonSpecialOctal = regexp.MustCompile(`^0*[1-7][0-7]{3}$`)
 func TestAddonDockerfileBuildsTheRuntimeImage(t *testing.T) {
 	t.Parallel()
 
-	instructions := addonInstructions(string(readAddonFile(t, "Dockerfile")))
+	instructions := dockerfileInstructions(string(readAddonFile(t, "Dockerfile")))
 	runs := func() []string {
 		var bodies []string
 		for _, instruction := range instructions {
@@ -1369,7 +1369,7 @@ func TestAddonContextCopiesEveryCopySource(t *testing.T) {
 	}
 
 	want := []string{"Dockerfile"}
-	for _, instruction := range addonInstructions(string(readAddonFile(t, "Dockerfile"))) {
+	for _, instruction := range dockerfileInstructions(string(readAddonFile(t, "Dockerfile"))) {
 		want = append(want, addonCopySources(instruction)...)
 	}
 	for _, name := range want {
@@ -1549,7 +1549,7 @@ func TestAddonRunScriptExecsTheServer(t *testing.T) {
 	})
 
 	t.Run("jq runs the program where the Dockerfile copies it", func(t *testing.T) {
-		instructions := addonInstructions(string(readAddonFile(t, "Dockerfile")))
+		instructions := dockerfileInstructions(string(readAddonFile(t, "Dockerfile")))
 		want := addonCopyDest(instructions, "options-to-config.jq")
 		if jqIndex < 0 || want == "" || jqProgram != want {
 			t.Errorf("jq -f %q, Dockerfile copies options-to-config.jq to %q; want the same path", jqProgram, want)

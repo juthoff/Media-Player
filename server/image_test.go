@@ -10,9 +10,9 @@
 // without the surrounding repository. Once the repository root is found, a
 // missing image file or Makefile target is a failure, not a skip.
 //
-// The Dockerfile is read with addon_test.go's helpers (addonInstructions,
-// addonKeyword, addonCopySources, addonCopyDest, containsAll and the chmod
-// patterns), so both images are judged by one parser.
+// The Dockerfile is read with addon_test.go's helpers
+// (dockerfileInstructions, addonKeyword, addonCopySources, addonCopyDest,
+// containsAll and the chmod patterns), so both images are judged by one parser.
 //
 // Scenarios:
 //  1. Dockerfile — checks: the only FROM is `debian:bookworm-slim` pinned by
@@ -141,7 +141,7 @@ func makeDryRun(t *testing.T, args ...string) string {
 func TestImageDockerfileBuildsTheMultiArchImage(t *testing.T) {
 	t.Parallel()
 
-	instructions := addonInstructions(string(readImageFile(t, "Dockerfile")))
+	instructions := dockerfileInstructions(string(readImageFile(t, "Dockerfile")))
 	var runs []string
 	for _, instruction := range instructions {
 		if keyword, rest := addonKeyword(instruction); keyword == "RUN" {
@@ -366,7 +366,7 @@ func TestImageContextCopiesEveryCopySource(t *testing.T) {
 	})
 
 	want := []string{"Dockerfile"}
-	for _, instruction := range addonInstructions(string(readImageFile(t, "Dockerfile"))) {
+	for _, instruction := range dockerfileInstructions(string(readImageFile(t, "Dockerfile"))) {
 		for _, src := range addonCopySources(instruction) {
 			if !strings.Contains(src, "${TARGETARCH}") {
 				want = append(want, src)
