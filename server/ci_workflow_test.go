@@ -136,6 +136,12 @@
 //     16c. Separation — checks: the job that runs `make test-playback` is not
 //     the job that runs `make test`, so a browser and a container never sit
 //     on the gate's path
+//
+// Scenarios 7, 8 and 9 run through checkWorkflowRunsOnGitHubHostedUbuntu,
+// checkWorkflowGrantsReadOnlyContents, checkWorkflowPinsActionsToCommitSHAs
+// and checkWorkflowMatchesTheLocalBuild, which audit_test.go applies to
+// audit.yml as well (issue #1001). Each takes the workflow's path for its
+// failure messages and, where the two files differ, that workflow's reason.
 package server_test
 
 import (
@@ -348,6 +354,105 @@ func ciCheckJobPermissions(t *testing.T, wf ciWorkflow, rel string) {
 				"a job-level block replaces the top-level one, so anything else widens that job's token",
 				rel, id, perms, perms)
 		}
+	}
+}
+
+// checkWorkflowGrantsReadOnlyContents fails the test unless the top-level
+// `permissions` block of wf, the workflow at rel, is exactly {contents: read},
+// so the workflow token can read the repository and nothing else.
+func checkWorkflowGrantsReadOnlyContents(t *testing.T, wf ciWorkflow, rel string) {
+	t.Helper()
+
+	// Attributes checked: permissions is a map with the single entry contents: read
+	perms, ok := wf.Permissions.(map[string]any)
+	if !ok {
+		t.Fatalf("%s top-level permissions = %v (%T), want exactly {contents: read}", rel, wf.Permissions, wf.Permissions)
+	}
+	if len(perms) != 1 || perms["contents"] != "read" {
+		t.Errorf("%s top-level permissions = %v, want exactly map[contents:read]", rel, perms)
+	}
+}
+
+// checkWorkflowPinsActionsToCommitSHAs runs one subtest per job of wf, the
+// workflow at rel, failing it for every step whose `uses` does not match
+// ciPinnedUses, so no step follows a tag or branch that can be moved under it.
+func checkWorkflowPinsActionsToCommitSHAs(t *testing.T, wf ciWorkflow, rel string) {
+	t.Helper()
+
+	for _, id := range sortedJobIDs(wf) {
+		t.Run(id, func(t *testing.T) {
+			// Attributes checked: each non-empty step.Uses matches ciPinnedUses
+			for i, step := range wf.Jobs[id].Steps {
+				if step.Uses != "" && !ciPinnedUses.MatchString(step.Uses) {
+					t.Errorf("%s job %s step %d: uses %q, want owner/repo@<40 lowercase hex commit SHA>",
+						rel, id, i, step.Uses)
+				}
+			}
+		})
+	}
+}
+
+// checkWorkflowRunsOnGitHubHostedUbuntu runs one subtest per job of wf, the
+// workflow at rel, failing it when the job has a `container` key or a
+// `runs-on` that is not a string starting with `ubuntu-`. containerWhy follows
+// the job id in the container failure, saying why that workflow must not use
+// one.
+func checkWorkflowRunsOnGitHubHostedUbuntu(t *testing.T, wf ciWorkflow, rel, containerWhy string) {
+	t.Helper()
+
+	for _, id := range sortedJobIDs(wf) {
+		t.Run(id, func(t *testing.T) {
+			// Attributes checked: job.Container absent, job.RunsOn a string with
+			// prefix ubuntu-
+			job := wf.Jobs[id]
+			if job.Container.Kind != 0 {
+				t.Errorf("%s job %s has a `container` key%s", rel, id, containerWhy)
+			}
+			runsOn, ok := job.RunsOn.(string)
+			if !ok || !strings.HasPrefix(runsOn, "ubuntu-") {
+				t.Errorf("%s job %s runs-on = %v (%T), want a string starting with ubuntu-",
+					rel, id, job.RunsOn, job.RunsOn)
+			}
+		})
+	}
+}
+
+// checkWorkflowMatchesTheLocalBuild fails the test when wf, the workflow at
+// rel, sets CGO_ENABLED in its workflow, job or step `env` (the Makefile owns
+// that value), or when a job or step carries `continue-on-error`. It runs a
+// "workflow env" subtest and one "job <id>" subtest per job. jobWhy and
+// stepWhy end the continue-on-error failure for a job and a step, saying what
+// a failure there must do.
+func checkWorkflowMatchesTheLocalBuild(t *testing.T, wf ciWorkflow, rel, jobWhy, stepWhy string) {
+	t.Helper()
+
+	t.Run("workflow env", func(t *testing.T) {
+		// Attributes checked: wf.Env has no CGO_ENABLED key
+		if _, ok := wf.Env["CGO_ENABLED"]; ok {
+			t.Errorf("%s workflow env sets CGO_ENABLED; the Makefile owns that value", rel)
+		}
+	})
+	for _, id := range sortedJobIDs(wf) {
+		t.Run("job "+id, func(t *testing.T) {
+			// Attributes checked: job and step Env have no CGO_ENABLED key, job and
+			// step ContinueOnError absent
+			job := wf.Jobs[id]
+			if _, ok := job.Env["CGO_ENABLED"]; ok {
+				t.Errorf("%s job %s env sets CGO_ENABLED; the Makefile owns that value", rel, id)
+			}
+			if job.ContinueOnError.Kind != 0 {
+				t.Errorf("%s job %s has continue-on-error; %s", rel, id, jobWhy)
+			}
+			for i, step := range job.Steps {
+				if _, ok := step.Env["CGO_ENABLED"]; ok {
+					t.Errorf("%s job %s step %d (%s) env sets CGO_ENABLED; the Makefile owns that value",
+						rel, id, i, step.label())
+				}
+				if step.ContinueOnError.Kind != 0 {
+					t.Errorf("%s job %s step %d (%s) has continue-on-error; %s", rel, id, i, step.label(), stepWhy)
+				}
+			}
+		})
 	}
 }
 
@@ -1042,20 +1147,8 @@ func TestCIWorkflowRunsThePlaybackCheckBesideTheGate(t *testing.T) {
 func TestCIWorkflowRunsOnGitHubHostedUbuntu(t *testing.T) {
 	t.Parallel()
 
-	wf := loadCIWorkflow(t)
-	for _, id := range sortedJobIDs(wf) {
-		t.Run(id, func(t *testing.T) {
-			job := wf.Jobs[id]
-			if job.Container.Kind != 0 {
-				t.Errorf("job %s has a `container` key; a container usually runs as root, and the "+
-					"media and scanner tests skip their permission cases under root", id)
-			}
-			runsOn, ok := job.RunsOn.(string)
-			if !ok || !strings.HasPrefix(runsOn, "ubuntu-") {
-				t.Errorf("job %s runs-on = %v (%T), want a string starting with ubuntu-", id, job.RunsOn, job.RunsOn)
-			}
-		})
-	}
+	checkWorkflowRunsOnGitHubHostedUbuntu(t, loadCIWorkflow(t), ciWorkflowPath,
+		"; a container usually runs as root, and the media and scanner tests skip their permission cases under root")
 }
 
 // TestCIWorkflowGrantsReadOnlyContents pins the permissions half of
@@ -1063,13 +1156,7 @@ func TestCIWorkflowRunsOnGitHubHostedUbuntu(t *testing.T) {
 func TestCIWorkflowGrantsReadOnlyContents(t *testing.T) {
 	t.Parallel()
 
-	perms, ok := loadCIWorkflow(t).Permissions.(map[string]any)
-	if !ok {
-		t.Fatalf("top-level permissions is not a map, want exactly {contents: read}")
-	}
-	if len(perms) != 1 || perms["contents"] != "read" {
-		t.Errorf("top-level permissions = %v, want exactly map[contents:read]", perms)
-	}
+	checkWorkflowGrantsReadOnlyContents(t, loadCIWorkflow(t), ciWorkflowPath)
 }
 
 // TestCIWorkflowJobsKeepReadOnlyContents pins scenario 12a: no job of the CI
@@ -1124,17 +1211,7 @@ func TestCIJobPermissionsRule(t *testing.T) {
 func TestCIWorkflowPinsActionsToCommitSHAs(t *testing.T) {
 	t.Parallel()
 
-	wf := loadCIWorkflow(t)
-	for _, id := range sortedJobIDs(wf) {
-		t.Run(id, func(t *testing.T) {
-			for i, step := range wf.Jobs[id].Steps {
-				if step.Uses != "" && !ciPinnedUses.MatchString(step.Uses) {
-					t.Errorf("job %s step %d: uses %q, want owner/repo@<40 lowercase hex commit SHA>",
-						id, i, step.Uses)
-				}
-			}
-		})
-	}
+	checkWorkflowPinsActionsToCommitSHAs(t, loadCIWorkflow(t), ciWorkflowPath)
 }
 
 // TestCIWorkflowMatchesTheLocalBuild pins scenario 9: CI neither overrides
@@ -1142,31 +1219,6 @@ func TestCIWorkflowPinsActionsToCommitSHAs(t *testing.T) {
 func TestCIWorkflowMatchesTheLocalBuild(t *testing.T) {
 	t.Parallel()
 
-	wf := loadCIWorkflow(t)
-	t.Run("workflow env", func(t *testing.T) {
-		if _, ok := wf.Env["CGO_ENABLED"]; ok {
-			t.Errorf("workflow env sets CGO_ENABLED; the Makefile owns that value")
-		}
-	})
-	for _, id := range sortedJobIDs(wf) {
-		t.Run("job "+id, func(t *testing.T) {
-			job := wf.Jobs[id]
-			if _, ok := job.Env["CGO_ENABLED"]; ok {
-				t.Errorf("job %s env sets CGO_ENABLED; the Makefile owns that value", id)
-			}
-			if job.ContinueOnError.Kind != 0 {
-				t.Errorf("job %s has continue-on-error; a failing job must fail the run", id)
-			}
-			for i, step := range job.Steps {
-				if _, ok := step.Env["CGO_ENABLED"]; ok {
-					t.Errorf("job %s step %d (%s) env sets CGO_ENABLED; the Makefile owns that value",
-						id, i, step.label())
-				}
-				if step.ContinueOnError.Kind != 0 {
-					t.Errorf("job %s step %d (%s) has continue-on-error; a failing step must fail the run",
-						id, i, step.label())
-				}
-			}
-		})
-	}
+	checkWorkflowMatchesTheLocalBuild(t, loadCIWorkflow(t), ciWorkflowPath,
+		"a failing job must fail the run", "a failing step must fail the run")
 }

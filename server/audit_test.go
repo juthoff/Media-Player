@@ -16,7 +16,9 @@
 // server/govulncheck.mod is read with generated_output_test.go's hand-rolled
 // go.mod helpers, toolDirectives and moduleVersion, for the reason goModLines
 // gives: golang.org/x/mod is only an indirect requirement here. The workflow
-// is read with ci_workflow_test.go's loadWorkflow and its ciWorkflow types.
+// is read with ci_workflow_test.go's loadWorkflow and its ciWorkflow types,
+// and scenarios 5–8 apply the rules ci.yml is held to through that file's
+// shared checkWorkflow… helpers, so each rule is written once (issue #1001).
 //
 // What the audit itself reports is not pinned here: that is the network- and
 // time-dependent result this file exists to keep out of `make test`.
@@ -35,14 +37,16 @@
 //     `schedule` and `workflow_dispatch`; `schedule` is a non-empty list with
 //     at least one entry whose `cron` is non-empty
 //  5. audit.yml permissions — checks: top-level `permissions` is exactly
-//     {contents: read}
+//     {contents: read} (checkWorkflowGrantsReadOnlyContents)
 //  6. audit.yml supply chain — checks: every step's `uses` matches
 //     ciPinnedUses (owner/repo[/path]@<40 lowercase hex>)
+//     (checkWorkflowPinsActionsToCommitSHAs)
 //  7. audit.yml runner — checks: no job has a `container` key and every job's
 //     `runs-on` is a string starting with `ubuntu-`
+//     (checkWorkflowRunsOnGitHubHostedUbuntu)
 //  8. audit.yml fidelity to the local build — checks: no `env` map at
 //     workflow, job or step level sets CGO_ENABLED, and no job or step carries
-//     `continue-on-error`
+//     `continue-on-error` (checkWorkflowMatchesTheLocalBuild)
 //  9. audit.yml runs the target — checks: some job has a step whose trimmed
 //     `run` is exactly `make audit`, and in that job, at a lower step index, a
 //     step whose `uses` starts with `actions/setup-go@` and whose
@@ -260,15 +264,7 @@ func TestAuditWorkflowTriggersOnScheduleAndManually(t *testing.T) {
 func TestAuditWorkflowGrantsReadOnlyContents(t *testing.T) {
 	t.Parallel()
 
-	raw := loadWorkflow(t, auditWorkflowPath, auditWorkflowMissing).Permissions
-	// Attributes checked: permissions is a map with the single entry contents: read
-	perms, ok := raw.(map[string]any)
-	if !ok {
-		t.Fatalf("%s top-level permissions = %v (%T), want exactly {contents: read}", auditWorkflowPath, raw, raw)
-	}
-	if len(perms) != 1 || perms["contents"] != "read" {
-		t.Errorf("%s top-level permissions = %v, want exactly map[contents:read]", auditWorkflowPath, perms)
-	}
+	checkWorkflowGrantsReadOnlyContents(t, loadWorkflow(t, auditWorkflowPath, auditWorkflowMissing), auditWorkflowPath)
 }
 
 // TestAuditWorkflowPinsActionsToCommitSHAs pins that no audit step follows a
@@ -276,18 +272,7 @@ func TestAuditWorkflowGrantsReadOnlyContents(t *testing.T) {
 func TestAuditWorkflowPinsActionsToCommitSHAs(t *testing.T) {
 	t.Parallel()
 
-	wf := loadWorkflow(t, auditWorkflowPath, auditWorkflowMissing)
-	for _, id := range sortedJobIDs(wf) {
-		t.Run(id, func(t *testing.T) {
-			// Attributes checked: each non-empty step.Uses matches ciPinnedUses
-			for i, step := range wf.Jobs[id].Steps {
-				if step.Uses != "" && !ciPinnedUses.MatchString(step.Uses) {
-					t.Errorf("%s job %s step %d: uses %q, want owner/repo@<40 lowercase hex commit SHA>",
-						auditWorkflowPath, id, i, step.Uses)
-				}
-			}
-		})
-	}
+	checkWorkflowPinsActionsToCommitSHAs(t, loadWorkflow(t, auditWorkflowPath, auditWorkflowMissing), auditWorkflowPath)
 }
 
 // TestAuditWorkflowRunsOnGitHubHostedUbuntu pins that every audit job runs
@@ -296,22 +281,8 @@ func TestAuditWorkflowPinsActionsToCommitSHAs(t *testing.T) {
 func TestAuditWorkflowRunsOnGitHubHostedUbuntu(t *testing.T) {
 	t.Parallel()
 
-	wf := loadWorkflow(t, auditWorkflowPath, auditWorkflowMissing)
-	for _, id := range sortedJobIDs(wf) {
-		t.Run(id, func(t *testing.T) {
-			// Attributes checked: job.Container absent, job.RunsOn a string with
-			// prefix ubuntu-
-			job := wf.Jobs[id]
-			if job.Container.Kind != 0 {
-				t.Errorf("%s job %s has a `container` key, want it to run on the runner itself", auditWorkflowPath, id)
-			}
-			runsOn, ok := job.RunsOn.(string)
-			if !ok || !strings.HasPrefix(runsOn, "ubuntu-") {
-				t.Errorf("%s job %s runs-on = %v (%T), want a string starting with ubuntu-",
-					auditWorkflowPath, id, job.RunsOn, job.RunsOn)
-			}
-		})
-	}
+	checkWorkflowRunsOnGitHubHostedUbuntu(t, loadWorkflow(t, auditWorkflowPath, auditWorkflowMissing), auditWorkflowPath,
+		", want it to run on the runner itself")
 }
 
 // TestAuditWorkflowMatchesTheLocalBuild pins that the audit workflow neither
@@ -320,36 +291,9 @@ func TestAuditWorkflowRunsOnGitHubHostedUbuntu(t *testing.T) {
 func TestAuditWorkflowMatchesTheLocalBuild(t *testing.T) {
 	t.Parallel()
 
-	wf := loadWorkflow(t, auditWorkflowPath, auditWorkflowMissing)
-	t.Run("workflow env", func(t *testing.T) {
-		// Attributes checked: wf.Env has no CGO_ENABLED key
-		if _, ok := wf.Env["CGO_ENABLED"]; ok {
-			t.Errorf("%s workflow env sets CGO_ENABLED; the Makefile owns that value", auditWorkflowPath)
-		}
-	})
-	for _, id := range sortedJobIDs(wf) {
-		t.Run("job "+id, func(t *testing.T) {
-			// Attributes checked: job and step Env have no CGO_ENABLED key, job and
-			// step ContinueOnError absent
-			job := wf.Jobs[id]
-			if _, ok := job.Env["CGO_ENABLED"]; ok {
-				t.Errorf("%s job %s env sets CGO_ENABLED; the Makefile owns that value", auditWorkflowPath, id)
-			}
-			if job.ContinueOnError.Kind != 0 {
-				t.Errorf("%s job %s has continue-on-error; a failing audit must fail the run", auditWorkflowPath, id)
-			}
-			for i, step := range job.Steps {
-				if _, ok := step.Env["CGO_ENABLED"]; ok {
-					t.Errorf("%s job %s step %d (%s) env sets CGO_ENABLED; the Makefile owns that value",
-						auditWorkflowPath, id, i, step.label())
-				}
-				if step.ContinueOnError.Kind != 0 {
-					t.Errorf("%s job %s step %d (%s) has continue-on-error; a failing audit must fail the run",
-						auditWorkflowPath, id, i, step.label())
-				}
-			}
-		})
-	}
+	// why ends a continue-on-error failure, for a job and a step alike.
+	const why = "a failing audit must fail the run"
+	checkWorkflowMatchesTheLocalBuild(t, loadWorkflow(t, auditWorkflowPath, auditWorkflowMissing), auditWorkflowPath, why, why)
 }
 
 // TestAuditWorkflowRunsMakeAudit pins that the workflow runs the Makefile's
