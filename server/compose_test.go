@@ -38,9 +38,31 @@
 //     config.Load with an empty environment and no error; it declares at
 //     least one library; every library's Path equals or sits under scenario
 //     4's mount target
+//  9. drops every capability — checks: `cap_drop`, each entry upper-cased and
+//     stripped of an optional CAP_ prefix, contains ALL (issue #897)
+//  10. adds back only SETUID, SETGID and KILL — checks: `cap_add`, normalised
+//     the same way, deduplicated and sorted, is exactly [KILL SETGID SETUID]
+//  11. sets no-new-privileges and weakens no confinement — checks:
+//     `security_opt` contains `no-new-privileges:true` (or `=true`) or a bare
+//     `no-new-privileges`, which Docker reads as true; it has no entry
+//     `no-new-privileges:false` (or `=false`), and none starting with
+//     `seccomp:unconfined`, `apparmor:unconfined`, `label:disable` or
+//     `systempaths:unconfined`, each also in its `=` spelling
+//  12. not privileged — checks: `privileged` is absent or decodes as the bool
+//     false; true (in any spelling yaml.v3 decodes as true) or a value that is
+//     not a bool fails, because privileged grants every capability and lifts
+//     seccomp and AppArmor whatever cap_drop says, undoing #897
+//  13. the security_opt verdict — checks: composeSecurityOptProblems, over named
+//     security_opt lists, returns one problem per offending entry (and one for
+//     a missing no-new-privileges), each naming the entry, and none for the
+//     safe lists
+//  14. the privileged verdict — checks: composePrivilegedProblem, over named
+//     `privileged` values parsed from YAML, returns "" for absent and false and
+//     a problem naming the value for true, yes and non-bool values
 package server_test
 
 import (
+	"fmt"
 	"io"
 	"maps"
 	"net"
@@ -111,6 +133,15 @@ type composeService struct {
 	// NamedVolumes are the names declared under the file's top-level
 	// `volumes`.
 	NamedVolumes []string
+	// CapDrop are the service's `cap_drop` entries as written.
+	CapDrop []string
+	// CapAdd are the service's `cap_add` entries as written.
+	CapAdd []string
+	// SecurityOpt are the service's `security_opt` entries as written.
+	SecurityOpt []string
+	// Privileged is the service's `privileged` node as written, the zero node
+	// (Kind 0) without one.
+	Privileged yaml.Node
 }
 
 // loadComposeService reads and parses the Compose file, failing the test if it
@@ -157,7 +188,102 @@ func loadComposeService(t *testing.T) composeService {
 	if env, ok := raw["environment"]; ok {
 		svc.Env = composeParseEnv(t, env)
 	}
+	svc.CapDrop = composeScalars(raw["cap_drop"])
+	svc.CapAdd = composeScalars(raw["cap_add"])
+	svc.SecurityOpt = composeScalars(raw["security_opt"])
+	svc.Privileged = raw["privileged"]
 	return svc
+}
+
+// composeUnconfinedOpts are the security_opt prefixes that switch off a layer
+// of the container's confinement, each in Docker's `:` and `=` spellings, with
+// what the entry undoes.
+var composeUnconfinedOpts = []struct {
+	// prefix is how an offending entry begins.
+	prefix string
+	// undoes says what the entry switches off.
+	undoes string
+}{
+	{"seccomp:unconfined", "runs without the seccomp syscall filter"},
+	{"seccomp=unconfined", "runs without the seccomp syscall filter"},
+	{"apparmor:unconfined", "runs without an AppArmor profile"},
+	{"apparmor=unconfined", "runs without an AppArmor profile"},
+	{"label:disable", "turns off SELinux labelling"},
+	{"label=disable", "turns off SELinux labelling"},
+	{"systempaths:unconfined", "unmasks the kernel paths under /proc and /sys"},
+	{"systempaths=unconfined", "unmasks the kernel paths under /proc and /sys"},
+}
+
+// composeSecurityOptProblems returns why the security_opt entries opts fail
+// scenario 11, one message per offending entry plus one if no-new-privileges
+// is not set to true, and nil if they pass.
+func composeSecurityOptProblems(opts []string) []string {
+	var problems []string
+	if !slices.ContainsFunc(opts, func(opt string) bool {
+		return opt == "no-new-privileges" || opt == "no-new-privileges:true" || opt == "no-new-privileges=true"
+	}) {
+		problems = append(problems, fmt.Sprintf("security_opt = %q, want no-new-privileges:true (or the bare "+
+			"no-new-privileges Docker reads as true) so no child can regain privileges through a setuid binary", opts))
+	}
+	for _, opt := range opts {
+		if opt == "no-new-privileges:false" || opt == "no-new-privileges=false" {
+			problems = append(problems, fmt.Sprintf("security_opt has %q, which lets a child regain privileges "+
+				"through a setuid binary or file capabilities; want only no-new-privileges:true", opt))
+		}
+		for _, bad := range composeUnconfinedOpts {
+			if strings.HasPrefix(opt, bad.prefix) {
+				problems = append(problems, fmt.Sprintf("security_opt has %q, so the container %s; the root "+
+					"server must keep Docker's default confinement on top of cap_drop (issue #897)", opt, bad.undoes))
+			}
+		}
+	}
+	return problems
+}
+
+// composePrivilegedProblem returns why the service's `privileged` node fails
+// scenario 12, or "" if it is absent or false. A value that does not decode as
+// a bool is a problem too, since Compose would reject or misread it.
+func composePrivilegedProblem(node yaml.Node) string {
+	if node.IsZero() {
+		return ""
+	}
+	var on bool
+	if err := node.Decode(&on); err != nil {
+		return fmt.Sprintf("privileged = %q is not a bool (%v); want it absent or false", node.Value, err)
+	}
+	if on {
+		return fmt.Sprintf("privileged = %q, want it absent or false: privileged grants every capability and "+
+			"lifts seccomp and AppArmor whatever cap_drop says, silently undoing issue #897", node.Value)
+	}
+	return ""
+}
+
+// composeScalars returns the value of every entry of the sequence node, nil
+// for a missing key, whose zero node has no entries.
+func composeScalars(node yaml.Node) []string {
+	var out []string
+	for _, entry := range node.Content {
+		out = append(out, entry.Value)
+	}
+	return out
+}
+
+// composeCapName normalises a capability as Compose accepts it, `chown`,
+// `CHOWN` or `CAP_CHOWN` alike, to its upper-case name without the CAP_
+// prefix.
+func composeCapName(name string) string {
+	return strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(name)), "CAP_")
+}
+
+// composeCapNames normalises every capability in names with composeCapName,
+// then sorts and deduplicates them.
+func composeCapNames(names []string) []string {
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		out = append(out, composeCapName(name))
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // composeBuildContext returns the context of a `build` given as a bare string
@@ -319,10 +445,12 @@ type composeCheck struct {
 	check func(t *testing.T)
 }
 
-// TestComposeRunsTheDevImage pins scenarios 1 to 7: the service runs the dev
-// image built from the assembled context, publishes 8080, keeps its state in a
-// named volume, reads the library and its config read-only, takes the admin
-// token from the host shell, and starts as root.
+// TestComposeRunsTheDevImage pins scenarios 1 to 7 and 9 to 12: the service
+// runs the dev image built from the assembled context, publishes 8080, keeps
+// its state in a named volume, reads the library and its config read-only,
+// takes the admin token from the host shell, starts as root, drops every
+// capability but SETUID, SETGID and KILL, sets no-new-privileges without
+// unconfining seccomp, AppArmor or SELinux, and is not privileged.
 func TestComposeRunsTheDevImage(t *testing.T) {
 	t.Parallel()
 
@@ -415,6 +543,33 @@ func TestComposeRunsTheDevImage(t *testing.T) {
 					"to uid 2001 (ADR 0033)")
 			}
 		}},
+		{name: "drops every capability", check: func(t *testing.T) {
+			if !slices.Contains(composeCapNames(svc.CapDrop), "ALL") {
+				t.Errorf("cap_drop = %q, want ALL among them; the server runs as root and must hold only "+
+					"the capabilities cap_add gives back (issue #897)", svc.CapDrop)
+			}
+		}},
+		{name: "adds back only SETUID, SETGID and KILL", check: func(t *testing.T) {
+			// Kept sorted: composeCapNames sorts and deduplicates before slices.Equal compares.
+			want := []string{"KILL", "SETGID", "SETUID"}
+			if got := composeCapNames(svc.CapAdd); !slices.Equal(got, want) {
+				t.Errorf("cap_add = %q (normalised %q), want exactly %q: SETUID and SETGID let the root server "+
+					"start each ffprobe/ffmpeg child as uid 2001 with no supplementary groups (ADR 0033, the "+
+					"Credential in internal/media childCmd); KILL lets it SIGKILL the uid-2001 child's process "+
+					"group (#779), since root signalling another uid needs CAP_KILL; the memlimit trampoline "+
+					"only lowers RLIMIT_AS and needs nothing", svc.CapAdd, got, want)
+			}
+		}},
+		{name: "sets no-new-privileges and weakens no confinement", check: func(t *testing.T) {
+			for _, problem := range composeSecurityOptProblems(svc.SecurityOpt) {
+				t.Error(problem)
+			}
+		}},
+		{name: "not privileged", check: func(t *testing.T) {
+			if problem := composePrivilegedProblem(svc.Privileged); problem != "" {
+				t.Error(problem)
+			}
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, tt.check)
@@ -455,5 +610,116 @@ func TestComposeConfigLoads(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, tt.check)
+	}
+}
+
+// TestComposeSecurityOptProblems pins scenario 13: the verdict scenario 11
+// applies passes the safe security_opt lists and reports each entry that
+// unsets no-new-privileges or unconfines seccomp, AppArmor or SELinux, so a
+// bad Compose file is caught without one being written.
+func TestComposeSecurityOptProblems(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// opts is the security_opt list judged.
+		opts []string
+		// want are the entries the problems must name, one problem each; the
+		// empty string stands for the missing-no-new-privileges problem.
+		want []string
+	}{
+		{name: "no-new-privileges:true passes", opts: []string{"no-new-privileges:true"}},
+		{name: "bare no-new-privileges passes", opts: []string{"no-new-privileges"}},
+		{name: "no-new-privileges=true passes", opts: []string{"no-new-privileges=true"}},
+		{name: "systempaths=unconfined fails",
+			opts: []string{"no-new-privileges:true", "systempaths=unconfined"}, want: []string{"systempaths=unconfined"}},
+		{name: "an unrelated option beside it passes",
+			opts: []string{"no-new-privileges:true", "seccomp:/etc/docker/seccomp.json"}},
+		{name: "no entries lacks no-new-privileges", opts: nil, want: []string{""}},
+		{name: "no-new-privileges:false alone fails twice",
+			opts: []string{"no-new-privileges:false"}, want: []string{"", "no-new-privileges:false"}},
+		{name: "no-new-privileges:false beside true fails",
+			opts: []string{"no-new-privileges:true", "no-new-privileges:false"}, want: []string{"no-new-privileges:false"}},
+		{name: "no-new-privileges=false beside true fails",
+			opts: []string{"no-new-privileges:true", "no-new-privileges=false"}, want: []string{"no-new-privileges=false"}},
+		{name: "seccomp:unconfined fails",
+			opts: []string{"no-new-privileges:true", "seccomp:unconfined"}, want: []string{"seccomp:unconfined"}},
+		{name: "seccomp=unconfined fails",
+			opts: []string{"no-new-privileges:true", "seccomp=unconfined"}, want: []string{"seccomp=unconfined"}},
+		{name: "apparmor:unconfined fails",
+			opts: []string{"no-new-privileges:true", "apparmor:unconfined"}, want: []string{"apparmor:unconfined"}},
+		{name: "apparmor=unconfined fails",
+			opts: []string{"no-new-privileges:true", "apparmor=unconfined"}, want: []string{"apparmor=unconfined"}},
+		{name: "label:disable fails",
+			opts: []string{"no-new-privileges:true", "label:disable"}, want: []string{"label:disable"}},
+		{name: "label=disable fails",
+			opts: []string{"no-new-privileges:true", "label=disable"}, want: []string{"label=disable"}},
+		{name: "every offender is reported",
+			opts: []string{"no-new-privileges", "seccomp=unconfined", "apparmor:unconfined", "label:disable"},
+			want: []string{"seccomp=unconfined", "apparmor:unconfined", "label:disable"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			// Attributes: the number of problems, and the entry each one quotes.
+			got := composeSecurityOptProblems(tt.opts)
+			if len(got) != len(tt.want) {
+				t.Fatalf("composeSecurityOptProblems(%q) = %d problems %q, want %d", tt.opts, len(got), got, len(tt.want))
+			}
+			for i, entry := range tt.want {
+				if entry == "" {
+					if !strings.Contains(got[i], "want no-new-privileges:true") {
+						t.Errorf("problem %d = %q, want the missing no-new-privileges problem", i, got[i])
+					}
+					continue
+				}
+				if !strings.Contains(got[i], strconv.Quote(entry)) {
+					t.Errorf("problem %d = %q, want it to name %q", i, got[i], entry)
+				}
+			}
+		})
+	}
+}
+
+// TestComposePrivilegedProblem pins scenario 14: the verdict scenario 12
+// applies passes an absent or false `privileged` and fails one that is true
+// or not a bool, each node parsed from YAML as the Compose file's would be.
+func TestComposePrivilegedProblem(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// service is the YAML of a service mapping holding the key, if any.
+		service string
+		// want is text the problem must contain, "" for no problem.
+		want string
+	}{
+		{name: "absent passes", service: "image: mediaplayer:dev\n"},
+		{name: "false passes", service: "privileged: false\n"},
+		{name: "true fails", service: "privileged: true\n", want: "lifts seccomp and AppArmor"},
+		{name: "yes fails, decoded as true", service: "privileged: yes\n", want: "lifts seccomp and AppArmor"},
+		{name: "a quoted string fails as not a bool", service: "privileged: \"on please\"\n", want: "is not a bool"},
+		{name: "a mapping fails as not a bool", service: "privileged:\n  enabled: true\n", want: "is not a bool"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var raw map[string]yaml.Node
+			if err := yaml.Unmarshal([]byte(tt.service), &raw); err != nil {
+				t.Fatalf("parse %q: %v", tt.service, err)
+			}
+			// Attribute: the problem composePrivilegedProblem returns, if any.
+			got := composePrivilegedProblem(raw["privileged"])
+			if tt.want == "" && got != "" {
+				t.Errorf("composePrivilegedProblem(%q) = %q, want no problem", tt.service, got)
+			}
+			if tt.want != "" && !strings.Contains(got, tt.want) {
+				t.Errorf("composePrivilegedProblem(%q) = %q, want a problem containing %q", tt.service, got, tt.want)
+			}
+		})
 	}
 }

@@ -12,7 +12,8 @@
 #
 # The server runs as root so it can switch every ffprobe and ffmpeg child to uid 2001, the image's
 # mediachild account (ADR 0033). The library folder must therefore be readable by uid 2001, as the
-# NAS share is on the Pi; do not add a `user:` here.
+# NAS share is on the Pi; do not add a `user:` here. This root holds no DAC_OVERRIDE (below), so it
+# too reads only what a file's or folder's mode allows.
 
 # Named, so the project, its network and its volume are not called after the folder this file
 # happens to sit in.
@@ -25,6 +26,20 @@ services:
     image: mediaplayer:dev
     build:
       context: ../bin/image
+    # Root, but not Docker's default capability set (#897). SETUID and SETGID start each ffprobe and
+    # ffmpeg child as uid 2001 with no supplementary groups (ADR 0033); KILL lets the server SIGKILL
+    # that child's process group, which belongs to another uid (#779). The memlimit trampoline only
+    # lowers RLIMIT_AS and needs nothing. server/compose_test.go pins this exact set.
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - KILL
+    # No process in the container regains a privilege through a setuid binary or file capabilities.
+    # Dropping from root to uid 2001 is not affected: that is a loss of privilege, not a gain.
+    security_opt:
+      - no-new-privileges:true
     ports:
       # Loopback only: a bare 8080:8080 publishes on every interface of the laptop, past its host
       # firewall, onto whatever network it is on. Drop the 127.0.0.1: to test from a phone on a LAN

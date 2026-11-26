@@ -57,9 +57,16 @@ the `127.0.0.1:` from the `ports` entry. It does not scan at startup; the
 **The library must be readable by uid 2001.** The server runs as root so that it can run every
 `ffprobe` and `ffmpeg` child as the image's `mediachild` account, uid 2001
 ([ADR 0033](../docs/decisions/0033-run-media-children-as-an-unprivileged-uid.md)). A folder only
-your own account can read is walked but cannot be probed. `chmod -R o+rX` on the folder is enough
-on a laptop. Do not add a `user:` to the service to work around it: a server that is not root cannot
-switch its children's uid at all.
+your own account can read is neither probed nor, without `DAC_OVERRIDE` (below), walked.
+`chmod -R o+rX` on the folder is enough on a laptop. Do not add a `user:` to the service to work
+around it: a server that is not root cannot switch its children's uid at all.
+
+**Root, with three capabilities.** The service drops every capability and adds back only `SETUID`
+and `SETGID`, which switch each child to uid 2001, and `KILL`, which lets the server end that
+child's process group, owned by another uid (#779). It also sets `no-new-privileges` (#897).
+Without `DAC_OVERRIDE` the server reads only what a file's mode lets it, and that includes the
+bind-mounted `mediaserver.compose.yaml`: a checkout made under a `077` umask leaves it `0600` and
+the server cannot load it. `chmod` is the remedy for both, never another capability.
 
 `server/compose_test.go` pins the compose file and checks that the configuration it mounts loads
 and names only paths under the library mount.
