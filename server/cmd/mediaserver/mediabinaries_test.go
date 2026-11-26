@@ -118,12 +118,12 @@ package main
 import (
 	"errors"
 	"net"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/juthoff/Media-Player/server/internal/config"
+	"github.com/juthoff/Media-Player/server/internal/fakeexec"
 	"github.com/juthoff/Media-Player/server/internal/media"
 )
 
@@ -136,26 +136,22 @@ import (
 // exit status, and the descriptor check treats a clean run as proof the operand
 // opened.
 //
-// The explicit Chmod after the write is not redundant. os.WriteFile applies the
-// process umask to the mode it is given, and a runner whose umask cleared the
-// execute bit would leave exec.LookPath reporting "not found" — which is
-// scenario 1's staging, silently substituted for whichever scenario asked for
-// this.
+// Each script goes through fakeexec.WriteScript, which sets mode 0755 whatever
+// the umask (so exec.LookPath never reports a stub "not found", which is
+// scenario 1's staging) and execs the inode once before returning, so the
+// first-exec assessment darwin runs on a fresh executable is not paid inside
+// internal/media's self-check deadline (#994).
 //
 // PATH is replaced rather than prepended, so that a machine with the real ffmpeg
-// package installed runs exactly the same scenarios as one without it.
+// package installed runs exactly the same scenarios as one without it. It is
+// replaced only after every stub is written, because WriteScript runs cp from
+// PATH.
 func stubBinaries(t *testing.T, scripts map[string]string) string {
 	t.Helper()
 
 	dir := t.TempDir()
 	for name, body := range scripts {
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
-			t.Fatalf("staging a stub %s: %v", name, err)
-		}
-		if err := os.Chmod(path, 0o755); err != nil {
-			t.Fatalf("making the stub %s executable: %v", name, err)
-		}
+		fakeexec.WriteScript(t, filepath.Join(dir, name), []byte("#!/bin/sh\n"+body+"\n"))
 	}
 	t.Setenv("PATH", dir)
 	return dir

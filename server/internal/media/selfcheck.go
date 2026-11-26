@@ -71,7 +71,11 @@ const (
 	// paid once per process start, not once per file. What ten seconds
 	// actually bounds is a wedged or badly misconfigured binary, so
 	// construction fails fast rather than hanging main forever — not the
-	// ordinary case, which never comes close to it.
+	// ordinary case, which never comes close to it. Nor do the tests' fake
+	// binaries come close: on darwin the first exec of a fresh executable
+	// waits on an OS assessment, and under a loaded parallel suite those
+	// waits queued past this bound, so fakeexec.WriteScript pays that exec
+	// itself before a fake is ever handed to a self-check (#994).
 	//
 	// checkProbeDescriptor also pays it once per descriptor failure Probe
 	// confirms (#784), within that probe's own deadline.
