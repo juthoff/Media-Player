@@ -85,7 +85,7 @@ GO_LDFLAGS    := -X main.version=$(VERSION)
 # No target here writes a file of its own name; build and test only aggregate.
 .PHONY: help generate check-generated build build-server build-web build-linux-arm64 build-linux-amd64 \
         addon-context addon-manifest addon-image addon-publish addon-push addon-push-measure image-context image \
-        test test-server test-race test-web test-hooks typecheck-web lint-web lint-contract storybook-web \
+        test test-server test-race test-playback test-web test-hooks typecheck-web lint-web lint-contract storybook-web \
         check-binaries fmt fmt-check vet lint-go audit tidy run clean
 
 # Prints one line per target, read from the `## name: summary` comments below.
@@ -336,6 +336,18 @@ test-race:
 # pruned-byte floods) run several times slower under the detector and take the
 # package past go test's 10m default; test-server keeps that default as its guard.
 	CGO_ENABLED=1 $(GO) test -C $(SERVER_DIR) -race -count=1 -timeout 30m ./...
+
+# Plays a title from the development container in headless Google Chrome
+# (#902): builds the image for this machine's platform, generates a clip with
+# its ffmpeg, starts it through compose, pairs, and asserts the <video>
+# element's currentTime advances. The logic lives in a script, as check-binaries'
+# does, so it can use pipefail and an EXIT trap; web/e2e/README.md describes the
+# browser half.
+# Kept out of `test` because it needs Docker and Chrome; CI's playback job runs
+# it on every push. image-context because compose builds from bin/image.
+## test-playback: play a scanned clip from the dev container in headless Chrome (needs Docker, Chrome)
+test-playback: image-context
+	@bash tools/playback-check.sh
 
 # The gate for the generated TypeScript. `make generate` can rewrite
 # packages/api-client/src/generated/schema.ts into something that does not

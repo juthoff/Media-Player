@@ -12,6 +12,23 @@ runs `generate.sh` against a temporary tree with stubbed prerequisites.
 | `oapi-codegen.yaml` | `generate.sh` | Configuration for the Go generator. Hand-maintained, which is why it is here and not inside the tree it produces. |
 | `check-binaries.sh` | `make test`, `make check-binaries` | Fails if a compiled artifact, or a base64 payload inside a text file, has been committed. |
 | `check-generated.sh` | `make check-generated` (CI's `test` job) | Runs `generate.sh`, then fails if `git status` shows any change, addition or deletion under either generated tree. |
+| `playback-check.sh` | `make test-playback` (CI's `playback` job) | Starts the development container on a generated clip and has headless Chrome play it (#902). Needs Docker and Chrome, so it is not part of `make test`. |
+
+## How `playback-check.sh` works
+
+It scripts [`deploy/README.md`](../deploy/README.md#playing-a-title-from-a-browser)'s walkthrough.
+It builds the development image through compose. Then the image's own `ffmpeg` writes a
+ten-second H.264/AAC clip, `Playback Check (2026).mp4`, into `bin/playback-library`, so the host
+needs no ffmpeg. The script starts the container with a freshly generated admin token, where
+`scan.onStartup` indexes the clip, and runs `npm -w web run test:playback`
+([`web/e2e/README.md`](../web/e2e/README.md)), which pairs and watches the `<video>` play. An `EXIT`
+trap prints the server's log when the run failed and always runs `down -v`.
+
+Every `docker compose` call names the project `mediaplayer-playback`, so the teardown never removes
+the `mediaplayer` volume of a developer's own compose run. The two runs share `127.0.0.1:8080`,
+though, so the developer's must be stopped first. The token reaches compose and the test only
+through the environment and is never printed. `server/playback_check_test.go` pins all of this, as
+well as the target and the workspace script.
 
 ## How `check-generated.sh` works
 

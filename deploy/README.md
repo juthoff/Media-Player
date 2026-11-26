@@ -146,6 +146,12 @@ goes into the browser's storage from the developer console, and the title is ope
    range-requests the file from `/stream/…`. A `401` on the page means the token was not stored
    under that key; revoking the device (`DELETE /api/v1/admin/devices/<id>`) or `down -v` ends it.
 
+`make test-playback` runs the same steps without a person (#902). It starts this compose file under
+its own project name with a generated clip and a fresh admin token, and has headless Google Chrome
+play the clip ([`tools/README.md`](../tools/README.md#how-playback-checksh-works),
+[`web/e2e/README.md`](../web/e2e/README.md)). CI's `playback` job runs it on every push. Stop your
+own compose run first, since both publish `127.0.0.1:8080`.
+
 `server/deploy_walkthrough_test.go` checks this walkthrough against its sources: every call is an
 operation in the contract, in the order above, the storage key is the web client's
 `DEVICE_TOKEN_KEY`, and the play URL is a route the client parses. It reads the fenced curl lines,

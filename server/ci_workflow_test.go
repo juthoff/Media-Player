@@ -115,6 +115,17 @@
 //     `-o` operand ends in `/mediaserver-linux-arm64`, so addon-image still
 //     reaches build-linux-arm64 through addon-context and the CI job keeps
 //     proving the static arm64 cross-build the add-on ships
+//  16. The container browser playback check (issue #902), in three parts:
+//     16a. Job — checks: some step's trimmed `run` is exactly
+//     `make test-playback`, and the job holding it has the id `playback`
+//     16b. Prerequisites — checks: in that job, at a lower step index, steps
+//     whose `uses` start with `actions/setup-go@` and `actions/setup-node@`
+//     and a step whose trimmed `run` is `npm ci` (the check builds the dev
+//     image's binaries and drives Chrome through the web workspace's
+//     Playwright)
+//     16c. Separation — checks: the job that runs `make test-playback` is not
+//     the job that runs `make test`, so a browser and a container never sit
+//     on the gate's path
 package server_test
 
 import (
@@ -817,6 +828,89 @@ func TestCIWorkflowCrossBuildsLinuxArm64(t *testing.T) {
 		t.Errorf("make -n addon-image printed no go build with GOOS=linux GOARCH=arm64 "+
 			"-o …/mediaserver-linux-arm64; CI's addon-image job proves the static arm64 cross-build "+
 			"the add-on ships (#700), so addon-image must reach build-linux-arm64:\n%s", out)
+	}
+}
+
+// ciPlaybackJobID is the id of the job issue #902 adds to run the container
+// browser playback check.
+const ciPlaybackJobID = "playback"
+
+// ciMakeTestPlaybackStep finds the step of the CI workflow whose trimmed `run`
+// is exactly `make test-playback`, failing the test if no job has one, and
+// returns its job id and step index.
+func ciMakeTestPlaybackStep(t *testing.T, wf ciWorkflow) (string, int) {
+	t.Helper()
+
+	return ciRunStep(t, wf, ciWorkflowPath, "make test-playback")
+}
+
+// TestCIWorkflowRunsMakeTestPlayback pins scenario 16a: the workflow runs the
+// Makefile's playback check, in a job named for it.
+func TestCIWorkflowRunsMakeTestPlayback(t *testing.T) {
+	t.Parallel()
+
+	// Attributes checked: some step's trimmed Run equals `make test-playback`,
+	// and its job id is `playback`
+	jobID, _ := ciMakeTestPlaybackStep(t, loadCIWorkflow(t))
+	if jobID != ciPlaybackJobID {
+		t.Errorf("`make test-playback` runs in job %s, want job %s", jobID, ciPlaybackJobID)
+	}
+}
+
+// TestCIWorkflowPreparesTheRunnerBeforeMakeTestPlayback pins scenario 16b:
+// each prerequisite of the playback check sits earlier in the job that runs
+// `make test-playback`.
+func TestCIWorkflowPreparesTheRunnerBeforeMakeTestPlayback(t *testing.T) {
+	t.Parallel()
+
+	wf := loadCIWorkflow(t)
+	jobID, playback := ciMakeTestPlaybackStep(t, wf)
+	steps := wf.Jobs[jobID].Steps
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// matches reports whether a step is the prerequisite.
+		matches func(step ciStep) bool
+	}{
+		{
+			name:    "setup-go installs the Go toolchain",
+			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-go@") },
+		},
+		{
+			name:    "setup-node installs the Node toolchain",
+			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-node@") },
+		},
+		{
+			name:    "npm ci installs the workspace dependencies",
+			matches: func(step ciStep) bool { return strings.TrimSpace(step.Run) == "npm ci" },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Attributes checked: whether a step before `make test-playback` in
+			// its job matches the prerequisite.
+			if !slices.ContainsFunc(steps[:playback], tt.matches) {
+				t.Errorf("job %s has no such step before `make test-playback` at step %d", jobID, playback)
+			}
+		})
+	}
+}
+
+// TestCIWorkflowRunsThePlaybackCheckBesideTheGate pins scenario 16c: `make
+// test-playback` runs in its own job, parallel to the one that runs `make
+// test`.
+func TestCIWorkflowRunsThePlaybackCheckBesideTheGate(t *testing.T) {
+	t.Parallel()
+
+	wf := loadCIWorkflow(t)
+	playbackJob, _ := ciMakeTestPlaybackStep(t, wf)
+	testJob, _ := ciMakeTestStep(t, wf)
+
+	// Attributes checked: the job ids of the two steps differ
+	if playbackJob == testJob {
+		t.Errorf("job %s runs both `make test` and `make test-playback`; the playback check "+
+			"belongs in a separate job so the gate needs neither Docker nor Chrome", playbackJob)
 	}
 }
 

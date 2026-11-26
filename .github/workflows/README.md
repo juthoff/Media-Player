@@ -15,7 +15,7 @@ GitHub renders a README in `.github/` on the repository's front page instead of 
 
 | Path | |
 |---|---|
-| [`ci.yml`](ci.yml) | The `CI` workflow: a `test` job that prepares a runner and runs `make test` and then `make check-generated`, and beside it a `race` job that runs `make test-race`, an `addon-image` job that runs `make addon-image` and an `image` job that runs `make image`. |
+| [`ci.yml`](ci.yml) | The `CI` workflow: a `test` job that prepares a runner and runs `make test` and then `make check-generated`, and beside it a `race` job that runs `make test-race`, an `addon-image` job that runs `make addon-image`, an `image` job that runs `make image` and a `playback` job that runs `make test-playback`. |
 | [`audit.yml`](audit.yml) | The `Audit` workflow: one `audit` job that runs `make audit` (npm audit and the pinned govulncheck) every Monday and on manual dispatch. |
 | [`publish-addon.yml`](publish-addon.yml) | The `Publish add-on` workflow: one `publish` job that logs in to ghcr.io and runs `make addon-publish` when a `v*` tag is pushed (#776). |
 
@@ -25,14 +25,19 @@ GitHub renders a README in `.github/` on the repository's front page instead of 
 push / pull_request ─┬─► test:        checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► apt ffmpeg ─► npm ci ─► make test ─► make check-generated
                      ├─► race:        checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► apt ffmpeg ─► npm ci ─► make test-race
                      ├─► addon-image: checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► make addon-image
-                     └─► image:       checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► buildx ─► make image
+                     ├─► image:       checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► buildx ─► make image
+                     └─► playback:    checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► make test-playback
 
 schedule (Mon) / workflow_dispatch ─► audit: checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► make audit
 
 push of tag v* ─► publish: checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► docker login ghcr.io ─► make addon-publish TAG=<tag>
 ```
 
-The four `ci.yml` jobs run in parallel, so neither the race run nor the image builds slow the gate down.
+The five `ci.yml` jobs run in parallel, so neither the race run, the image builds nor the playback check
+slows the gate down. `playback` plays a generated clip from the development image in headless Google
+Chrome ([#902](https://github.com/juthoff/Media-Player/issues/902),
+[`tools/README.md`](../../tools/README.md#how-playback-checksh-works)). The runner image already ships
+Chrome and Docker Compose v2, so the job installs no browser.
 `image` builds the development image ([`deploy/image/README.md`](../../deploy/image/README.md)) for `linux/arm64` and
 `linux/amd64` in one buildx invocation; its Dockerfile carries the same `ffmpeg` check. `addon-image` builds
 the Home Assistant add-on image the way a developer does locally: the arm64 cross-build, the web

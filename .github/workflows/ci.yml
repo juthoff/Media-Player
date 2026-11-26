@@ -2,7 +2,8 @@
 # followed by `make check-generated` (the generated trees match the contract),
 # and beside it runs `make test-race` (the Go suite under the race detector),
 # builds the add-on image with `make addon-image` and the multi-arch
-# development image with `make image`.
+# development image with `make image`, and plays a title from that image in
+# headless Chrome with `make test-playback`.
 #
 # The workflow only prepares a runner on which every part of the gate actually
 # runs, then hands over to the Makefile. What the gate checks is defined there,
@@ -196,3 +197,37 @@ jobs:
 
       - name: make image
         run: make image
+
+  # Plays a title from the development container in headless Google Chrome
+  # exactly as `make test-playback` does locally (#902): the image built for
+  # this runner's platform, a generated clip, a pairing, and a <video> whose
+  # currentTime advances. The runner image ships Chrome and Docker Compose v2,
+  # so no browser is downloaded; web/e2e/README.md says why Chrome and not
+  # Playwright's bundled Chromium. Its own job, beside the gate, because it
+  # needs Docker.
+  playback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # image-context cross-compiles the server binaries the image copies in.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      # build-web bundles the PWA, and the check itself runs under Vitest with
+      # the playwright package.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install npm workspaces
+        run: npm ci
+
+      - name: make test-playback
+        run: make test-playback
