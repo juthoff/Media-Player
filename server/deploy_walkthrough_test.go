@@ -12,11 +12,11 @@
 // through contract_test.go's loadContract and operations. Once the repository
 // root is found, a missing section is a failure, not a skip.
 //
-// The section runs from its heading to the next heading of level 1 to 3 that
-// sits outside a code fence. Its curl commands are read out of its fenced code
-// blocks, with ` \` continuations joined and single or double quotes stripped:
-// the method is the argument after `-X` (GET without one) and the path is that
-// of the `http://localhost:8080` URL, query string dropped.
+// The section runs from its heading to the next heading of its own level or
+// above that sits outside a code fence. Its curl commands are read out of its
+// fenced code blocks, with ` \` continuations joined and single or double
+// quotes stripped: the method is the argument after `-X` (GET without one) and
+// the path is that of the `http://localhost:8080` URL, query string dropped.
 //
 // Scenarios:
 //  1. section exists — checks: deploy/README.md has a line
@@ -50,6 +50,18 @@
 //     and the token's length, never by the token. walkthroughLiteralBearers,
 //     the check itself, is pinned against hand-written lines by
 //     TestWalkthroughLiteralBearers
+//  9. fence lines (issue #903) — checks: walkthroughIsFence is true for a line
+//     whose trimmed text starts with three backticks (bare, with an info string,
+//     or indented under a list item) and false for backticks after text, two
+//     backticks or an empty line
+//  10. heading level (issue #903) — checks: walkthroughHeadingLevel counts the
+//     leading `#` of a heading followed by a space (walkthroughHeading is 3),
+//     and is 0 for a `#` with no space after it, plain text or an empty line
+//  11. section bounds (issue #903) — checks: walkthroughSectionOf on
+//     hand-written READMEs returns ok=false without the heading, and otherwise
+//     exactly the lines from the heading up to the next level 1 to 3 heading
+//     outside a code fence: not a `####` heading, not a `# comment` inside an
+//     indented fence, and up to the end of the file when no heading follows
 package server_test
 
 import (
@@ -78,10 +90,6 @@ const walkthroughPlayPrefix = "#/play/movie/"
 // startScan is not among them: compose scans on startup (#899), so the
 // walkthrough only needs it for a rescan, wherever it shows that.
 var walkthroughOperations = []string{"getScanStatus", "issuePairing", "claimPairing", "listMovies"}
-
-// walkthroughHeadingLine matches a Markdown heading of level 1 to 3, the
-// headings that end the walkthrough section.
-var walkthroughHeadingLine = regexp.MustCompile(`^#{1,3} `)
 
 // walkthroughSetItem matches a localStorage write and captures its key.
 var walkthroughSetItem = regexp.MustCompile(`localStorage\.setItem\("([^"]*)"`)
@@ -112,9 +120,34 @@ type walkthroughCall struct {
 	Headers []string
 }
 
+// walkthroughIsFence reports whether line opens or closes a fenced code block:
+// it starts with three backticks once leading whitespace is trimmed, because
+// the walkthrough's fences sit indented under list items.
+func walkthroughIsFence(line string) bool {
+	return strings.HasPrefix(strings.TrimSpace(line), "```")
+}
+
+// walkthroughHeadingLevel returns the level of a Markdown heading line, the
+// number of leading `#` when a space follows them, or 0 when line is not a
+// heading.
+func walkthroughHeadingLevel(line string) int {
+	level := len(line) - len(strings.TrimLeft(line, "#"))
+	if level == 0 || !strings.HasPrefix(line[level:], " ") {
+		return 0
+	}
+	return level
+}
+
+// walkthroughEndsSection reports whether line is a heading that ends the
+// walkthrough section: one of walkthroughHeading's own level or above.
+func walkthroughEndsSection(line string) bool {
+	level := walkthroughHeadingLevel(line)
+	return level > 0 && level <= walkthroughHeadingLevel(walkthroughHeading)
+}
+
 // walkthroughSectionOf returns the walkthrough section of readme, from its
-// heading up to the next level 1 to 3 heading outside a code fence, and
-// whether the heading was found at all.
+// heading up to the next heading of its level or above outside a code fence,
+// and whether the heading was found at all.
 func walkthroughSectionOf(readme string) (string, bool) {
 	lines := strings.Split(readme, "\n")
 	start := slices.IndexFunc(lines, func(line string) bool {
@@ -128,13 +161,11 @@ func walkthroughSectionOf(readme string) (string, bool) {
 	for i := start + 1; i < len(lines); i++ {
 		// Fences sit indented under list items, and a `# ...` line inside one is
 		// a shell comment, not a heading: it must not end the section.
-		if strings.HasPrefix(strings.TrimSpace(lines[i]), "```") {
+		if walkthroughIsFence(lines[i]) {
 			inFence = !inFence
 			continue
 		}
-		// INVARIANT: {1,3} is walkthroughHeading's level (###) and above; move the
-		// heading and walkthroughHeadingLine must follow.
-		if !inFence && walkthroughHeadingLine.MatchString(lines[i]) {
+		if !inFence && walkthroughEndsSection(lines[i]) {
 			end = i
 			break
 		}
@@ -164,7 +195,7 @@ func walkthroughCodeLines(section string) []string {
 	pending := ""
 	for _, line := range strings.Split(section, "\n") {
 		line = strings.TrimRight(line, " \r")
-		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+		if walkthroughIsFence(line) {
 			// A block's last line ending in ` \` continues nothing: flush it
 			// here so it cannot prefix the first line of the next block.
 			if pending != "" {
@@ -552,6 +583,138 @@ func TestWalkthroughLiteralBearers(t *testing.T) {
 
 			if got := walkthroughLiteralBearers(tt.line); !slices.Equal(got, tt.want) {
 				t.Errorf("walkthroughLiteralBearers = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestWalkthroughIsFence pins scenario 9: the fence test walkthroughSectionOf
+// and walkthroughCodeLines share recognises an opening or closing fence line,
+// indented or not, and nothing that merely contains backticks.
+func TestWalkthroughIsFence(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// line is the README line checked.
+		line string
+		// want is whether walkthroughIsFence must call line a fence.
+		want bool
+	}{
+		{name: "bare fence", line: "```", want: true},
+		{name: "fence with an info string", line: "```sh", want: true},
+		{name: "fence indented under a list item", line: "   ```", want: true},
+		{name: "backticks after text", line: "text ```", want: false},
+		{name: "two backticks", line: "``", want: false},
+		{name: "empty line", line: "", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := walkthroughIsFence(tt.line); got != tt.want {
+				t.Errorf("walkthroughIsFence(%q) = %v, want %v", tt.line, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestWalkthroughHeadingLevel pins scenario 10: a heading's level is its
+// count of leading `#` when a space follows them, and 0 for anything else.
+func TestWalkthroughHeadingLevel(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// heading is the README line checked.
+		heading string
+		// want is the level walkthroughHeadingLevel must return.
+		want int
+	}{
+		{name: "walkthroughHeading is level 3", heading: walkthroughHeading, want: 3},
+		{name: "level 1", heading: "# A", want: 1},
+		{name: "level 4", heading: "#### A", want: 4},
+		{name: "hash without a space is no heading", heading: "#A", want: 0},
+		{name: "plain text is no heading", heading: "no heading", want: 0},
+		{name: "empty line is no heading", heading: "", want: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := walkthroughHeadingLevel(tt.heading); got != tt.want {
+				t.Errorf("walkthroughHeadingLevel(%q) = %d, want %d", tt.heading, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestWalkthroughSectionOf pins scenario 11 against hand-written READMEs, so
+// the section bounds hold whatever deploy/README.md happens to contain: each
+// case's readme yields exactly the section and found flag listed.
+func TestWalkthroughSectionOf(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// readme is the README text searched.
+		readme string
+		// want is the section walkthroughSectionOf must return.
+		want string
+		// wantOK is whether walkthroughSectionOf must report the heading found.
+		wantOK bool
+	}{
+		{
+			name:   "missing heading is not found",
+			readme: "# Deploy\n\n### Something else\nbody\n",
+			want:   "",
+			wantOK: false,
+		},
+		{
+			name:   "ends at the next level 2 heading",
+			readme: "intro\n" + walkthroughHeading + "\nbody\n\n## Next\nafter\n",
+			want:   walkthroughHeading + "\nbody\n",
+			wantOK: true,
+		},
+		{
+			name:   "ends at the next level 3 heading",
+			readme: walkthroughHeading + "\nbody\n### Sibling\nafter\n",
+			want:   walkthroughHeading + "\nbody",
+			wantOK: true,
+		},
+		{
+			name:   "does not end at a level 4 heading",
+			readme: walkthroughHeading + "\nbody\n#### Sub-step\nmore\n## Next\nafter\n",
+			want:   walkthroughHeading + "\nbody\n#### Sub-step\nmore",
+			wantOK: true,
+		},
+		{
+			name: "does not end at a comment line inside an indented fence",
+			readme: walkthroughHeading + "\n1. Start it:\n   ```sh\n# start the stack\n   docker compose up\n   ```\n" +
+				"done\n## Next\nafter\n",
+			want:   walkthroughHeading + "\n1. Start it:\n   ```sh\n# start the stack\n   docker compose up\n   ```\ndone",
+			wantOK: true,
+		},
+		{
+			name:   "runs to the end of the file without a later heading",
+			readme: "# Deploy\n" + walkthroughHeading + "\nbody\nlast\n",
+			want:   walkthroughHeading + "\nbody\nlast\n",
+			wantOK: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, ok := walkthroughSectionOf(tt.readme)
+			if ok != tt.wantOK {
+				t.Fatalf("walkthroughSectionOf found = %v, want %v", ok, tt.wantOK)
+			}
+			if got != tt.want {
+				t.Errorf("walkthroughSectionOf section = %q, want %q", got, tt.want)
 			}
 		})
 	}
