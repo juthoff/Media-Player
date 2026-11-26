@@ -59,7 +59,7 @@
 //     re-checked, so the pin would hold only on the first run); a step whose
 //     trimmed `run` is `npm ci`;
 //     and a step whose `uses` starts with `actions/setup-go@`
-//  11. The multi-arch dev image (issue #14), in two parts:
+//  11. The multi-arch dev image (issue #14), in three parts:
 //     11a. Build — checks: some job has a step whose trimmed `run` is exactly
 //     `make image` (so `make addon-image` does not count), building the
 //     linux/arm64 + linux/amd64 image from deploy/image/
@@ -71,9 +71,19 @@
 //     exactly one `image=` entry, naming `moby/buildkit@…` or
 //     `docker.io/moby/buildkit@…` and ending in `@sha256:` plus 64 lowercase
 //     hex digits (the BuildKit image the docker-container builder pulls,
-//     pinned by digest, never a movable tag); steps whose `uses` start with
+//     pinned by digest, never a movable tag), and which sets no `driver`
+//     other than docker-container, no `endpoint` and no `version`, any of
+//     which would get around that pin (enforced through
+//     ciBuildxBuilderProblems, issue #905); steps whose `uses` start with
 //     `actions/setup-go@` and `actions/setup-node@`; and a step whose trimmed
 //     `run` is `npm ci`
+//     11c. The builder rule itself — checks: ciBuildxBuilderProblems on
+//     literal step YAML returns no problem for an absent `driver`, for
+//     `driver: docker-container` and for `driver-opts` alone, and one problem
+//     naming the input for `driver: docker`, `driver: remote`, an `endpoint`
+//     (an empty string included) and a `version` (latest or a pinned tag),
+//     one per input when several are set; input names match ignoring case,
+//     as the runner matches them (`Driver: docker` is flagged)
 //  12. Job-level permissions, in two parts:
 //     12a. The workflow — checks: every job's `permissions` key is absent or
 //     exactly {contents: read}, so no job widens the token scenario 8's
@@ -491,14 +501,64 @@ func ciCheckQemuStep(t *testing.T, jobID string, step ciStep) {
 	}
 }
 
+// ciBuildxBuilderProblems returns one human-readable problem per
+// docker/setup-buildx-action input in with that gets around the digest-pinned
+// BuildKit image: a `driver` other than docker-container, and any `endpoint`
+// or `version`. Each problem names its input, and they come in that order.
+// A key counts as set whatever its value, so `endpoint: ""` is still reported.
+func ciBuildxBuilderProblems(with map[string]any) []string {
+	var problems []string
+	// The action's default driver is docker-container; docker and remote
+	// ignore driver-opts' image= entirely.
+	for _, driver := range ciFoldedInputs(with, "driver") {
+		if fmt.Sprint(driver) != "docker-container" {
+			problems = append(problems, fmt.Sprintf("with.driver = %v, want docker-container or unset: "+
+				"any other driver ignores the pinned image= driver option", driver))
+			break
+		}
+	}
+	if endpoints := ciFoldedInputs(with, "endpoint"); len(endpoints) > 0 {
+		problems = append(problems, fmt.Sprintf("with.endpoint = %q is set, want it unset: "+
+			"the builder would run elsewhere instead of from the pinned image", fmt.Sprint(endpoints[0])))
+	}
+	if versions := ciFoldedInputs(with, "version"); len(versions) > 0 {
+		problems = append(problems, fmt.Sprintf("with.version = %q is set, want it unset: "+
+			"it downloads an unchecksummed buildx binary from GitHub releases", fmt.Sprint(versions[0])))
+	}
+	return problems
+}
+
+// ciFoldedInputs returns the value of every key in with that equals name
+// ignoring case, in sorted key order: the runner matches action input names
+// case-insensitively, so `Driver:` sets the driver input as `driver:` does.
+func ciFoldedInputs(with map[string]any, name string) []any {
+	var keys []string
+	for key := range with {
+		if strings.EqualFold(key, name) {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	values := make([]any, 0, len(keys))
+	for _, key := range keys {
+		values = append(values, with[key])
+	}
+	return values
+}
+
 // ciCheckBuildxStep reports what is wrong with a docker/setup-buildx-action
-// step in job jobID: with.driver-opts must be a string whose newline-separated
+// step in job jobID: no input may get around the pin (ciBuildxBuilderProblems),
+// and with.driver-opts must be a string whose newline-separated
 // entries (trimmed, blanks dropped) hold exactly one `image=` entry, and that
 // entry must name moby/buildkit, bare or under docker.io, pinned by sha256
 // digest, so the docker-container builder never pulls BuildKit by a movable
 // tag.
 func ciCheckBuildxStep(t *testing.T, jobID string, step ciStep) {
 	t.Helper()
+
+	for _, problem := range ciBuildxBuilderProblems(step.With) {
+		t.Errorf("job %s: %s %s", jobID, step.label(), problem)
+	}
 
 	raw, ok := step.With["driver-opts"]
 	opts, isString := raw.(string)
@@ -620,9 +680,13 @@ func TestCIWorkflowPreparesTheRunnerBeforeMakeImage(t *testing.T) {
 			check:   func(t *testing.T, step ciStep) { ciCheckQemuStep(t, jobID, step) },
 		},
 		{
-			name:    "setup-buildx provides a multi-platform builder from a digest-pinned moby/buildkit image",
-			matches: func(step ciStep) bool { return strings.HasPrefix(step.Uses, "docker/setup-buildx-action@") },
-			check:   func(t *testing.T, step ciStep) { ciCheckBuildxStep(t, jobID, step) },
+			name: "setup-buildx provides a multi-platform builder from a digest-pinned moby/buildkit image",
+			// GitHub resolves owner/repo case-insensitively, so the prefix is
+			// matched folded and a `Docker/Setup-Buildx-Action@` step is checked too.
+			matches: func(step ciStep) bool {
+				return strings.HasPrefix(strings.ToLower(step.Uses), "docker/setup-buildx-action@")
+			},
+			check: func(t *testing.T, step ciStep) { ciCheckBuildxStep(t, jobID, step) },
 		},
 		{
 			name:    "setup-go installs the Go toolchain",
@@ -639,15 +703,74 @@ func TestCIWorkflowPreparesTheRunnerBeforeMakeImage(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			// Every matching step is checked, not just the first: a second
+			// setup-buildx step would replace the builder the first one pinned.
+			found := false
 			for _, step := range steps[:image] {
 				if tt.matches(step) {
+					found = true
 					if tt.check != nil {
 						tt.check(t, step)
 					}
-					return
 				}
 			}
-			t.Errorf("job %s has no such step before `make image` at step %d", jobID, image)
+			if !found {
+				t.Errorf("job %s has no such step before `make image` at step %d", jobID, image)
+			}
+		})
+	}
+}
+
+// TestCIBuildxBuilderRule pins scenario 11c: the rule 11b applies to the
+// setup-buildx step's builder inputs, checked on literal step YAML so each
+// input that would get around the digest-pinned BuildKit image is shown to be
+// flagged, by name, once.
+func TestCIBuildxBuilderRule(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// step is one step's YAML, decoded into a ciStep.
+		step string
+		// want lists the inputs expected to be flagged, in the order driver,
+		// endpoint, version; problem i must contain want[i].
+		want []string
+	}{
+		{name: "driver absent", step: "uses: docker/setup-buildx-action@x\nwith:\n  platforms: linux/arm64\n"},
+		{name: "driver docker-container", step: "uses: docker/setup-buildx-action@x\nwith:\n  driver: docker-container\n"},
+		{name: "driver-opts alone", step: "uses: docker/setup-buildx-action@x\nwith:\n  driver-opts: image=moby/buildkit@sha256:abc\n"},
+		{name: "driver docker", step: "uses: docker/setup-buildx-action@x\nwith:\n  driver: docker\n", want: []string{"driver"}},
+		{name: "driver remote", step: "uses: docker/setup-buildx-action@x\nwith:\n  driver: remote\n", want: []string{"driver"}},
+		{name: "endpoint set", step: "uses: docker/setup-buildx-action@x\nwith:\n  endpoint: tcp://buildkitd:1234\n", want: []string{"endpoint"}},
+		{name: "endpoint empty string", step: "uses: docker/setup-buildx-action@x\nwith:\n  endpoint: \"\"\n", want: []string{"endpoint"}},
+		{name: "version latest", step: "uses: docker/setup-buildx-action@x\nwith:\n  version: latest\n", want: []string{"version"}},
+		{name: "version pinned tag", step: "uses: docker/setup-buildx-action@x\nwith:\n  version: v0.20.0\n", want: []string{"version"}},
+		{name: "driver docker under a capitalised key", step: "uses: docker/setup-buildx-action@x\nwith:\n  Driver: docker\n", want: []string{"driver"}},
+		{name: "version under an upper-case key", step: "uses: docker/setup-buildx-action@x\nwith:\n  VERSION: latest\n", want: []string{"version"}},
+		{name: "driver docker plus endpoint", step: "uses: docker/setup-buildx-action@x\nwith:\n  driver: docker\n  endpoint: tcp://buildkitd:1234\n", want: []string{"driver", "endpoint"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var step ciStep
+			if err := yaml.Unmarshal([]byte(tt.step), &step); err != nil {
+				t.Fatalf("decode %q: %v", tt.step, err)
+			}
+			// Attributes checked: len(ciBuildxBuilderProblems(step.With)), and
+			// each problem's text naming the flagged input
+			problems := ciBuildxBuilderProblems(step.With)
+			if len(problems) != len(tt.want) {
+				t.Fatalf("ciBuildxBuilderProblems(%v) = %q (%d problems), want %d naming %v",
+					step.With, problems, len(problems), len(tt.want), tt.want)
+			}
+			for i, input := range tt.want {
+				if !strings.Contains(problems[i], input) {
+					t.Errorf("ciBuildxBuilderProblems(%v)[%d] = %q, want it to name %q",
+						step.With, i, problems[i], input)
+				}
+			}
 		})
 	}
 }

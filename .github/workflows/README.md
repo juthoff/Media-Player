@@ -126,7 +126,9 @@ and nothing in the workflow sets `continue-on-error`.
   `COPY --chmod` needs. `image` does have one, because only a `docker-container` builder builds two
   platforms at once. That builder's `moby/buildkit` image is pinned by digest through
   `driver-opts`, with the release tag in a comment, because the action would otherwise pull a
-  movable tag.
+  movable tag. The step sets no `driver` other than `docker-container`, no `endpoint` and no
+  `version`: the other drivers ignore `image=`, an endpoint runs the builder elsewhere, and
+  `version` downloads a buildx binary nobody checksums (#905).
 - **The dependency audit is scheduled, not gating.** `make audit` asks advisory databases over the
   network, so a newly published advisory turns it red with no change to the code. Inside `make test`
   or on every push, that would block every unrelated pull request at once. `audit.yml` runs it
