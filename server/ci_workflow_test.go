@@ -136,6 +136,18 @@
 //     16c. Separation — checks: the job that runs `make test-playback` is not
 //     the job that runs `make test`, so a browser and a container never sit
 //     on the gate's path
+//  17. The Go module cache key (issue #907), in two parts:
+//     17a. The entries rule — checks: ciCacheDependencyPaths on literal step
+//     YAML returns the `with.cache-dependency-path` string split on newlines,
+//     each entry trimmed and blank lines dropped: one entry for a single-line
+//     string, both in order for a `|` block of two lines, and none for an
+//     absent key or a non-string value (a YAML list)
+//     17b. The workflow — checks: in the job that runs `make test`, at least
+//     one step's `uses` starts with `actions/setup-go@`, and every such step's
+//     cache-dependency-path entries contain both `server/go.sum` and
+//     `server/golangci-lint.sum`, so a golangci-lint bump (`make lint-go` runs
+//     inside `make test` from the pinned tool modfile) changes the cache key
+//     instead of restoring a stale module cache
 //
 // Scenarios 7, 8 and 9 run through checkWorkflowRunsOnGitHubHostedUbuntu,
 // checkWorkflowGrantsReadOnlyContents, checkWorkflowPinsActionsToCommitSHAs
@@ -1139,6 +1151,116 @@ func TestCIWorkflowRunsThePlaybackCheckBesideTheGate(t *testing.T) {
 	if playbackJob == testJob {
 		t.Errorf("job %s runs both `make test` and `make test-playback`; the playback check "+
 			"belongs in a separate job so the gate needs neither Docker nor Chrome", playbackJob)
+	}
+}
+
+// ciCacheDependencyPaths returns the entries of an actions/setup-go step's
+// `cache-dependency-path` input in with: the string split on newlines, each
+// entry trimmed and blank ones dropped, in order. It returns nil when the input
+// is absent or is not a string, since the action takes a (possibly multi-line)
+// string and nothing else.
+func ciCacheDependencyPaths(with map[string]any) []string {
+	raw, ok := with["cache-dependency-path"].(string)
+	if !ok {
+		return nil
+	}
+	var entries []string
+	for _, entry := range strings.Split(raw, "\n") {
+		if entry = strings.TrimSpace(entry); entry != "" {
+			entries = append(entries, entry)
+		}
+	}
+	return entries
+}
+
+// TestCICacheDependencyPathsRule pins scenario 17a: the reading of a
+// setup-go step's `cache-dependency-path` that 17b relies on, checked on
+// literal step YAML so each shape the input can take is shown to yield the
+// entries the action would hash.
+func TestCICacheDependencyPathsRule(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// step is one step's YAML, decoded into a ciStep.
+		step string
+		// want is the expected entries, in order; nil means none.
+		want []string
+	}{
+		{
+			name: "single-line string",
+			step: "uses: actions/setup-go@x\nwith:\n  cache-dependency-path: server/go.sum\n",
+			want: []string{"server/go.sum"},
+		},
+		{
+			name: "block of two lines",
+			step: "uses: actions/setup-go@x\nwith:\n  cache-dependency-path: |\n    server/go.sum\n    server/golangci-lint.sum\n",
+			want: []string{"server/go.sum", "server/golangci-lint.sum"},
+		},
+		{
+			name: "block with padded and blank lines",
+			step: "uses: actions/setup-go@x\nwith:\n  cache-dependency-path: |\n    server/go.sum   \n\n    server/golangci-lint.sum\n",
+			want: []string{"server/go.sum", "server/golangci-lint.sum"},
+		},
+		{
+			name: "key absent",
+			step: "uses: actions/setup-go@x\nwith:\n  go-version-file: server/go.mod\n",
+		},
+		{
+			name: "non-string value",
+			step: "uses: actions/setup-go@x\nwith:\n  cache-dependency-path:\n    - server/go.sum\n    - server/golangci-lint.sum\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var step ciStep
+			if err := yaml.Unmarshal([]byte(tt.step), &step); err != nil {
+				t.Fatalf("decode %q: %v", tt.step, err)
+			}
+			// Attributes checked: ciCacheDependencyPaths(step.With), its length
+			// and each entry in order (slices.Equal treats nil and empty alike)
+			got := ciCacheDependencyPaths(step.With)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("ciCacheDependencyPaths(%v) = %q, want %q", step.With, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestCIWorkflowKeysTheGoCacheOnTheLintToolSums pins scenario 17b: every
+// setup-go step in the job that runs `make test` keys its module cache on
+// both server/go.sum and server/golangci-lint.sum, the way audit.yml lists
+// server/govulncheck.sum.
+func TestCIWorkflowKeysTheGoCacheOnTheLintToolSums(t *testing.T) {
+	t.Parallel()
+
+	wf := loadCIWorkflow(t)
+	jobID, _ := ciMakeTestStep(t, wf)
+
+	// Attributes checked: the number of setup-go steps in the job, and each
+	// one's ciCacheDependencyPaths entries
+	found := 0
+	for _, step := range wf.Jobs[jobID].Steps {
+		if !strings.HasPrefix(step.Uses, "actions/setup-go@") {
+			continue
+		}
+		found++
+		entries := ciCacheDependencyPaths(step.With)
+		for _, want := range []string{"server/go.sum", "server/golangci-lint.sum"} {
+			if !slices.Contains(entries, want) {
+				t.Errorf("%s job %s: %s with.cache-dependency-path entries = %q, want them to include %s — "+
+					"`make test` runs golangci-lint from its pinned tool modfile, so without "+
+					"server/golangci-lint.sum in the cache key a golangci-lint bump restores a stale module cache",
+					ciWorkflowPath, jobID, step.label(), entries, want)
+			}
+		}
+	}
+	if found == 0 {
+		t.Errorf("%s job %s has no step using actions/setup-go@…, so nothing keys its module cache",
+			ciWorkflowPath, jobID)
 	}
 }
 

@@ -42,7 +42,12 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
+          # The golangci-lint pin's sums too, since `make test` lints: bumping
+          # golangci-lint then refreshes the cache instead of restoring a
+          # stale one.
+          cache-dependency-path: |
+            server/go.sum
+            server/golangci-lint.sum
 
       # package.json declares node >=22 in engines.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
