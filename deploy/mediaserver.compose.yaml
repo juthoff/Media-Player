@@ -2,5 +2,11 @@
 # library roots, which only a file can do; every other setting has a working default or comes from
 # a MEDIAPLAYER_* variable. Each root is a container path under a mount in docker-compose.yml: add
 # a root here and its volume there together.
+#
+# scan.onStartup indexes the library as the server comes up, so `docker compose up` needs no
+# manual POST to /api/v1/admin/scan before there is anything to play (#899). It is off by default
+# in the server and is not offered by the add-on, where a restart would re-walk the NAS each time.
+scan:
+  onStartup: true
 libraries:
   - { name: Library, type: movie, path: /media/library }

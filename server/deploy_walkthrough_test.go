@@ -26,8 +26,8 @@
 //     segment matching any one segment and literal segments matching exactly;
 //     an unmatched call is reported by its method and path
 //  3. call order — checks: the operationIds of the matched calls contain
-//     startScan, getScanStatus, issuePairing, claimPairing, listMovies as an
-//     in-order subsequence
+//     getScanStatus, issuePairing, claimPairing, listMovies as an in-order
+//     subsequence (the startup scan makes startScan a rescan step, #899)
 //  4. localStorage key — checks: the section's `localStorage.setItem("<key>"`
 //     key equals the DEVICE_TOKEN_KEY constant in web/src/api/deviceToken.ts
 //  5. play URL — checks: some `http://localhost:8080/#/play/...` URL in the
@@ -74,8 +74,10 @@ const walkthroughOrigin = "http://localhost:8080"
 const walkthroughPlayPrefix = "#/play/movie/"
 
 // walkthroughOperations are the operationIds the walkthrough must call, in
-// this order: scan, wait for it, pair, claim the token, find a title.
-var walkthroughOperations = []string{"startScan", "getScanStatus", "issuePairing", "claimPairing", "listMovies"}
+// this order: wait for the startup scan, pair, claim the token, find a title.
+// startScan is not among them: compose scans on startup (#899), so the
+// walkthrough only needs it for a rescan, wherever it shows that.
+var walkthroughOperations = []string{"getScanStatus", "issuePairing", "claimPairing", "listMovies"}
 
 // walkthroughHeadingLine matches a Markdown heading of level 1 to 3, the
 // headings that end the walkthrough section.
@@ -434,7 +436,7 @@ func TestWalkthroughCallsMatchTheContract(t *testing.T) {
 				}
 			}
 		}},
-		{name: "calls scan, poll, issue, claim and list in that order", check: func(t *testing.T) {
+		{name: "calls poll, issue, claim and list in that order", check: func(t *testing.T) {
 			var ids []string
 			for _, call := range calls {
 				if op, ok := walkthroughOperationFor(ops, call); ok {

@@ -545,6 +545,15 @@ func run(
 		PerAddressGroup: cfg.HTTP.MaxConnectionsPerAddressGroup,
 	}, logger)
 
+	// Admitted before the listening line and ready, so whoever ready tells the
+	// server is up already sees the run in getScanStatus (#899). A refusal is
+	// logged rather than returned: a boot that failed over it would be the
+	// restart loop internal/config's package doc warns about, and the admin
+	// scan route is still there to try again.
+	if cfg.Scan.OnStartup {
+		startStartupScan(ctx, scan, logger)
+	}
+
 	// Logged before ready is called, so whoever ready tells the address to can
 	// read every startup line, this one included, without waiting for it (#512).
 	logger.Info("listening", "addr", listener.Addr().String())
@@ -589,6 +598,19 @@ func run(
 		}
 		return nil
 	}
+}
+
+// startStartupScan admits the scan config.Scan.OnStartup asks for: an
+// incremental scan of every configured root, the same one an empty
+// startLibraryScan body starts, so the empty-root refusal still protects an
+// unmounted share. ctx bounds only the admission; the run itself belongs to
+// the Scanner and is drained by its Shutdown.
+func startStartupScan(ctx context.Context, scan *scanner.Scanner, logger *slog.Logger) {
+	if _, err := scan.Start(ctx, scanner.Request{}); err != nil {
+		logger.WarnContext(ctx, "the startup scan was not started", "error", err)
+		return
+	}
+	logger.InfoContext(ctx, "started the startup scan")
 }
 
 // newLogger builds the logger from the configured level and format, writing

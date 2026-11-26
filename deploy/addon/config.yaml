@@ -3,9 +3,9 @@
 # (/data/options.json) into the server's own configuration through options-to-config.jq.
 #
 # The schema offers every setting internal/config accepts, except the ones the add-on fixes (listen
-# address, data directory, child uid/gid) and the two it does not offer (scan.extensions and
-# per-library numberingOverrides). README.md's parity table lists each one; a new server setting
-# updates that table, this schema and options-to-config.jq together (#44).
+# address, data directory, child uid/gid) and the three it does not offer (scan.extensions,
+# scan.onStartup and per-library numberingOverrides). README.md's parity table lists each one; a
+# new server setting updates that table, this schema and options-to-config.jq together (#44).
 name: Media Player
 # Bump on every change to this manifest. The Supervisor reads it at install and update only: Rebuild
 # rebuilds the image against the copy it already holds, so a new option, schema entry or the

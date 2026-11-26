@@ -436,6 +436,18 @@ type Scan struct {
 	// thumbnail for, is a gap this package would rather fail loudly on than
 	// leave the operator to notice as a permanently blank picture (#199).
 	Extensions []string
+
+	// OnStartup starts one scan of every root as the server comes up, before
+	// it reports itself listening, so a fresh deployment indexes its library
+	// without anyone posting to the admin scan route (#899). The scan is the
+	// same incremental one that route starts with an empty body, so a root that
+	// walks empty is still refused rather than emptied.
+	//
+	// It defaults to false because a scan walks the whole share and probes what
+	// changed, and a supervisor that restarts a crashing server would repeat
+	// that on every restart. The dev compose setup turns it on; the add-on does
+	// not offer it (deploy/addon/README.md).
+	OnStartup bool
 }
 
 // Streaming is how media URLs are secured.

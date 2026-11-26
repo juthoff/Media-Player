@@ -114,6 +114,19 @@
 //  23. the listening line is logged before ready is called — checks: that the
 //     stderr stream, read inside ready itself, already holds msg=listening
 //     with the address ready was handed, and run's return value (#512)
+//  24. an opted-in boot admits a scan before it reports ready (#899) — for
+//     scan.onStartup in the file and for MEDIAPLAYER_SCAN_ON_STARTUP, checks:
+//     that GET /api/v1/admin/scan/status is no longer idle once ready fires
+//     although nothing POSTed a scan, that the line naming the startup scan is
+//     logged at INFO, and run's return value
+//  25. a startup scan indexes the library without anyone asking (#899) —
+//     checks: that the scan status reaches completed (polled, bounded), that
+//     GET /api/v1/movies then lists the one film on the mount by its Title
+//     with a probed DurationSeconds, and run's return value. Encodes the film
+//     with the real ffmpeg and skips without ffmpeg, ffprobe or libx264
+//  26. a boot that did not opt in starts no scan (#899) — checks: that the
+//     scan status is idle once ready fires, that no line names a startup
+//     scan, and run's return value
 //
 // Scenarios 5 and 6 lean on a split internal/api makes and this file does not
 // restate lightly: a token that verifies but names a title the index does not
@@ -170,6 +183,13 @@
 //     reason that applies here too — forcing that ordering races a deadline
 //     against goroutines unwinding, so a test would be flaky rather than
 //     reliable.
+//   - A startup scan that Start refuses, which run is to log as a warning
+//     while it keeps booting (#899). An unscoped Request{} at boot is refused
+//     only when the index cannot list its library rows — a fault on a handle
+//     run has just opened and migrated — so no configuration reaches that arm
+//     through run. TestStartStartupScan drives startStartupScan directly
+//     instead, against a real Scanner that has already been shut down, and
+//     checks the level, message and cause of the line it logs.
 package main
 
 import (
@@ -185,6 +205,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime/debug"
 	"strconv"
@@ -196,6 +217,8 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/memlimit"
+	"github.com/juthoff/Media-Player/server/internal/realffmpeg"
+	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
 	"github.com/juthoff/Media-Player/server/internal/streaming"
 
@@ -212,8 +235,8 @@ import (
 // that ever starts a scan against a real ffprobe would otherwise have the
 // trampoline re-exec this test binary with no sentinel handler to answer it,
 // which falls through to running the whole suite again as a child of itself.
-// No scenario here does that today, but the coupling is invisible from the
-// call site that would trip it, and answering the sentinel is free for every
+// Scenario 25 does exactly that, through a startup scan, and the coupling is
+// invisible from the call site that trips it; answering the sentinel is free for every
 // other scenario: nothing here sets a MemoryLimit greater than zero, so
 // Dispatch never recognises what go test itself passes and returns at once.
 func TestMain(m *testing.M) {
@@ -322,12 +345,23 @@ type started struct {
 func startServer(t *testing.T, ctx context.Context, args ...string) started {
 	t.Helper()
 
+	return startServerWithEnv(t, ctx, noEnv, args...)
+}
+
+// startServerWithEnv is startServer with an environment of the caller's
+// choosing, for a scenario about a setting a variable supplies. lookupEnv is
+// handed to run as it is, so the scenario still sees nothing the developer's
+// shell exports.
+func startServerWithEnv(t *testing.T, ctx context.Context, lookupEnv func(string) (string, bool),
+	args ...string) started {
+	t.Helper()
+
 	var stdout, stderr syncBuffer
 	ready := make(chan net.Addr, 1)
 	done := make(chan error, 1)
 
 	go func() {
-		done <- run(ctx, args, noEnv, &stdout, &stderr, func(addr net.Addr) { ready <- addr })
+		done <- run(ctx, args, lookupEnv, &stdout, &stderr, func(addr net.Addr) { ready <- addr })
 	}()
 
 	select {
@@ -638,6 +672,88 @@ func pairDevice(t *testing.T, addr net.Addr, adminToken string) string {
 // therefore the whole fixture, and it is deliberately not a valid MP4: a real
 // one would suggest a probe runs here, and none does.
 var seededFilmBytes = []byte("not a film, just bytes on the mount")
+
+// scanOnStartupEnv is the variable that opts a boot into its startup scan.
+//
+// Written out rather than borrowed from config.EnvScanOnStartup, for the
+// reason signingKeyFile is: the name is a promise to the add-on's run.sh as
+// much as to this package, and renaming it has to be a deliberate act on both
+// sides.
+const scanOnStartupEnv = "MEDIAPLAYER_SCAN_ON_STARTUP"
+
+// scanTestAdminToken is the admin credential the startup-scan scenarios read
+// the scan status with. Thirty-two characters, so warnAboutConfiguration has
+// nothing to say about it.
+const scanTestAdminToken = "0123456789abcdef0123456789abcdef"
+
+// scanStatus reads GET /api/v1/admin/scan/status with the admin token and
+// decodes it into the contract's own type, failing the test on anything but
+// 200.
+func scanStatus(t *testing.T, addr net.Addr, adminToken string) gen.ScanStatus {
+	t.Helper()
+
+	resp, body := request(t, addr, http.MethodGet, "/api/v1/admin/scan/status", adminToken, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/admin/scan/status = %d, want %d (body: %s)",
+			resp.StatusCode, http.StatusOK, body)
+	}
+	var status gen.ScanStatus
+	if err := json.Unmarshal(body, &status); err != nil {
+		t.Fatalf("decoding the scan status: %v", err)
+	}
+	return status
+}
+
+// awaitScanFinished polls the scan status until it reports completed or
+// failed, and returns that status. It fails the test, naming the last state it
+// saw, if neither arrives within the deadline — so a scan that never started
+// reads as "stayed idle" rather than as a bare timeout.
+func awaitScanFinished(t *testing.T, addr net.Addr, adminToken string) gen.ScanStatus {
+	t.Helper()
+
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		status := scanStatus(t, addr, adminToken)
+		if status.State == gen.Completed || status.State == gen.Failed {
+			return status
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the scan status was still %q after 60s, want it completed or failed — "+
+				"no POST /api/v1/admin/scan was made, so only a startup scan could have moved it",
+				status.State)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// encodeFilm encodes a one-second H.264/AAC MP4 at path with the real ffmpeg,
+// the file a startup scan has to probe and index.
+//
+// A machine without ffmpeg, ffprobe or libx264 skips rather than fails, on
+// internal/media's terms: a fixture this build cannot produce is not evidence
+// that the server is wrong, and the startup scan's admission is pinned without
+// it by the scenario before the one that calls this.
+func encodeFilm(t *testing.T, path string) {
+	t.Helper()
+
+	for _, binary := range []string{"ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(binary); err != nil {
+			t.Skipf("skipping: %s is not on PATH", binary)
+		}
+	}
+	realffmpeg.RequireEncoder(t, "libx264")
+
+	cmd := exec.CommandContext(t.Context(), "ffmpeg", "-nostdin", "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc=size=320x240:rate=15:duration=1",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+		"-c:a", "aac", "-shortest", "-movflags", "+faststart", path)
+	var diagnostics bytes.Buffer
+	cmd.Stderr = &diagnostics
+	if err := cmd.Run(); err != nil {
+		t.Skipf("skipping: this ffmpeg could not produce the fixture (%v): %s", err, diagnostics.String())
+	}
+}
 
 // TestRun drives the server end to end. See the file header for the scenario
 // list and for why this test is in package main.
@@ -1959,6 +2075,176 @@ func TestRun(t *testing.T) {
 		}
 	})
 
+	t.Run("an opted-in boot admits a scan before it reports ready", func(t *testing.T) {
+		t.Parallel()
+
+		// Both sources an operator can opt in from. The library root is empty
+		// and the test makes no POST, so the status leaving idle can only be the
+		// startup scan — and since run starts it before the listening line and
+		// the ready callback, it has left idle by the time ready fires, with no
+		// polling needed to see it.
+		tests := []struct {
+			// name is the subtest's name.
+			name string
+			// yaml is appended to the configuration document.
+			yaml string
+			// env is the environment run sees.
+			env map[string]string
+		}{
+			{name: "from scan.onStartup in the file", yaml: "scan:\n  onStartup: true\n"},
+			{name: "from MEDIAPLAYER_SCAN_ON_STARTUP", env: map[string]string{scanOnStartupEnv: "true"}},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: ScanStatus.State right after ready, the
+				// level of the log line naming the startup scan, and run's
+				// return value.
+				t.Parallel()
+
+				mount := t.TempDir()
+				dataDir := filepath.Join(t.TempDir(), "data")
+				configPath := filepath.Join(t.TempDir(), "config.yaml")
+				document := fmt.Sprintf(
+					"libraries:\n  - name: Filme\n    type: movie\n    path: %q\n"+
+						"admin:\n  token: %s\n%s",
+					mount, scanTestAdminToken, tc.yaml)
+				if err := os.WriteFile(configPath, []byte(document), 0o600); err != nil {
+					t.Fatalf("writing the configuration file: %v", err)
+				}
+
+				ctx, cancel := context.WithCancel(t.Context())
+				server := startServerWithEnv(t, ctx, func(name string) (string, bool) {
+					v, ok := tc.env[name]
+					return v, ok
+				},
+					"--config", configPath,
+					"--http-addr", "127.0.0.1:0",
+					"--data-dir", dataDir,
+				)
+
+				if got := scanStatus(t, server.addr, scanTestAdminToken).State; got == gen.Idle {
+					t.Errorf("ScanStatus.State right after ready = %q, want anything but %q — the "+
+						"option was set and no scan was started before the server said it was up",
+						got, gen.Idle)
+				}
+
+				line := server.waitForLog(t, "startup scan")
+				if !strings.Contains(line, "level=INFO") {
+					t.Errorf("the startup scan was logged as %s, want an INFO line — an admitted scan "+
+						"is the ordinary case, not a problem", line)
+				}
+
+				cancel()
+				if err := <-server.done; err != nil {
+					t.Errorf("run() = %v, want nil", err)
+				}
+			})
+		}
+	})
+
+	t.Run("a startup scan indexes the library without anyone asking", func(t *testing.T) {
+		// Attributes checked: ScanStatus.State and .Error once the run
+		// finished, MovieList.Total, and the listed film's Title and
+		// DurationSeconds; and run's return value.
+		t.Parallel()
+
+		mount := t.TempDir()
+		encodeFilm(t, filepath.Join(mount, "Ein Film (2020).mp4"))
+		dataDir := filepath.Join(t.TempDir(), "data")
+		configPath := filepath.Join(t.TempDir(), "config.yaml")
+		document := fmt.Sprintf(
+			"libraries:\n  - name: Filme\n    type: movie\n    path: %q\n"+
+				"admin:\n  token: %s\n"+
+				"scan:\n  onStartup: true\n",
+			mount, scanTestAdminToken)
+		if err := os.WriteFile(configPath, []byte(document), 0o600); err != nil {
+			t.Fatalf("writing the configuration file: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		server := startServer(t, ctx,
+			"--config", configPath,
+			"--http-addr", "127.0.0.1:0",
+			"--data-dir", dataDir,
+		)
+
+		status := awaitScanFinished(t, server.addr, scanTestAdminToken)
+		if status.State != gen.Completed {
+			reason := "(none given)"
+			if status.Error != nil {
+				reason = *status.Error
+			}
+			t.Fatalf("ScanStatus.State = %q (error: %s), want %q", status.State, reason, gen.Completed)
+		}
+
+		deviceToken := pairDevice(t, server.addr, scanTestAdminToken)
+		resp, body := request(t, server.addr, http.MethodGet, "/api/v1/movies", deviceToken, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/v1/movies = %d, want %d (body: %s)", resp.StatusCode, http.StatusOK, body)
+		}
+		var movies gen.MovieList
+		if err := json.Unmarshal(body, &movies); err != nil {
+			t.Fatalf("decoding the film listing: %v", err)
+		}
+		if movies.Total != 1 || len(movies.Items) != 1 {
+			t.Fatalf("listMovies after the startup scan = %+v, want the one film on the mount", movies)
+		}
+		if got, want := movies.Items[0].Title, "Ein Film"; got != want {
+			t.Errorf("MovieSummary.Title = %q, want %q", got, want)
+		}
+		// A duration only a probe can supply: the film was indexed by a real
+		// scan, not merely walked.
+		if movies.Items[0].DurationSeconds == nil {
+			t.Error("MovieSummary.DurationSeconds is absent; the startup scan walked the film " +
+				"without probing it")
+		}
+
+		cancel()
+		if err := <-server.done; err != nil {
+			t.Errorf("run() = %v, want nil", err)
+		}
+	})
+
+	t.Run("a boot that did not opt in starts no scan", func(t *testing.T) {
+		// Attributes checked: ScanStatus.State right after ready, the absence
+		// of a log line naming the startup scan, and run's return value.
+		t.Parallel()
+
+		// The guard on the other direction: scanning at every boot by default
+		// would walk a whole NAS on each add-on restart.
+		mount := t.TempDir()
+		dataDir := filepath.Join(t.TempDir(), "data")
+		configPath := filepath.Join(t.TempDir(), "config.yaml")
+		document := fmt.Sprintf(
+			"libraries:\n  - name: Filme\n    type: movie\n    path: %q\n"+
+				"admin:\n  token: %s\n",
+			mount, scanTestAdminToken)
+		if err := os.WriteFile(configPath, []byte(document), 0o600); err != nil {
+			t.Fatalf("writing the configuration file: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		server := startServer(t, ctx,
+			"--config", configPath,
+			"--http-addr", "127.0.0.1:0",
+			"--data-dir", dataDir,
+		)
+
+		if got := scanStatus(t, server.addr, scanTestAdminToken).State; got != gen.Idle {
+			t.Errorf("ScanStatus.State right after ready = %q, want %q — nothing opted this boot "+
+				"into a scan", got, gen.Idle)
+		}
+		if log := server.stderr.String(); strings.Contains(log, "startup scan") {
+			t.Errorf("the log is %s, want no line about a startup scan on a boot that did not ask "+
+				"for one", log)
+		}
+
+		cancel()
+		if err := <-server.done; err != nil {
+			t.Errorf("run() = %v, want nil", err)
+		}
+	})
+
 	t.Run("a library dropped from the configuration leaves the catalog until it is configured again", func(t *testing.T) {
 		// Attributes checked: the MovieList GET /api/v1/movies answers and the
 		// status of GET /api/v1/movies/{id}, on a boot whose configuration names
@@ -2266,6 +2552,68 @@ func TestUnderPublicTLD(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestStartStartupScan checks the arm of startStartupScan that run cannot
+// reach: a Start the Scanner refuses. A Scanner that has been shut down is the
+// one refusal a real index can be put into on purpose, and its ErrClosed text
+// is what the warning has to carry for an operator to know why no scan ran.
+func TestStartStartupScan(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a refused start is logged as a warning carrying its cause", func(t *testing.T) {
+		t.Parallel()
+		// Attributes checked: the level and message of the line logged, that it
+		// carries scanner.ErrClosed's text as its error, and that no line claims
+		// the scan was started.
+		ctx := context.Background()
+		db, err := storage.Open(ctx, storage.Options{
+			Path:   filepath.Join(t.TempDir(), "index.db"),
+			Logger: slog.New(slog.DiscardHandler),
+		})
+		if err != nil {
+			t.Fatalf("storage.Open() = %v", err)
+		}
+		t.Cleanup(func() {
+			if err := db.Close(); err != nil {
+				t.Errorf("db.Close() = %v", err)
+			}
+		})
+
+		imageIDKey, err := library.DeriveImageIDKey([]byte("a signing key long enough to derive from"))
+		if err != nil {
+			t.Fatalf("library.DeriveImageIDKey() = %v", err)
+		}
+		scan, err := scanner.New(scanner.Options{
+			DB:         db,
+			Logger:     slog.New(slog.DiscardHandler),
+			Extensions: []string{".mkv"},
+			ImageIDKey: imageIDKey,
+		})
+		if err != nil {
+			t.Fatalf("scanner.New() = %v", err)
+		}
+		if err := scan.Shutdown(ctx); err != nil {
+			t.Fatalf("scan.Shutdown() = %v", err)
+		}
+
+		var buf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&buf, nil))
+
+		startStartupScan(ctx, scan, logger)
+
+		got := buf.String()
+		if !strings.Contains(got, "level=WARN") ||
+			!strings.Contains(got, `msg="the startup scan was not started"`) {
+			t.Errorf("startStartupScan logged %q, want a WARN line saying the startup scan was not started", got)
+		}
+		if want := strconv.Quote(scanner.ErrClosed.Error()); !strings.Contains(got, "error="+want) {
+			t.Errorf("startStartupScan logged %q, want it to carry error=%s", got, want)
+		}
+		if strings.Contains(got, "started the startup scan") {
+			t.Errorf("startStartupScan logged %q, want no line claiming a refused scan was started", got)
+		}
+	})
 }
 
 // TestApplyMemoryLimit checks applyMemoryLimit's two paths directly: the zero

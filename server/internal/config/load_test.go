@@ -205,6 +205,15 @@
 //     checks: Streaming.Lifetime and Streaming.IdleTimeout from the two
 //     variables at two different durations, so neither variable can be read
 //     into the other's field (scenario 32 is the file's counterpart)
+//  51. the startup scan resolves from the file and the environment (#899) —
+//     checks: config.EnvScanOnStartup is MEDIAPLAYER_SCAN_ON_STARTUP;
+//     Scan.OnStartup with nothing set, from scan.onStartup true and false, with
+//     Scan.Extensions untouched beside it or set alongside it; from every
+//     strconv.ParseBool spelling in the variable, padded with whitespace, over
+//     the file in both directions; blank variables falling through to the file
+//     and the default; and per refusal, that an unparsable variable is named in
+//     the error, that a non-boolean file value names the file, that there is no
+//     flag, and that Load returned no configuration
 //
 // Out of scope:
 //   - The individual validation rules; config_test.go tables them against
@@ -2923,6 +2932,225 @@ libraries:
 					t.Fatalf("Load() = %+v, nil; want the child identity refused", cfg)
 				}
 				for _, want := range tc.want {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("Load() = %v, want it to contain %q", err, want)
+					}
+				}
+				if cfg.HTTP.Addr != "" {
+					t.Errorf("Load() returned %+v alongside the error, want the zero Config", cfg)
+				}
+			})
+		}
+	})
+
+	t.Run("the startup scan resolves from the file and the environment", func(t *testing.T) {
+		t.Parallel()
+
+		// onStartupYAML and offStartupYAML set the option alone in a scan:
+		// block, so a loader that rebuilt the block from the new key would
+		// reset Scan.Extensions — which every row below checks.
+		const (
+			onStartupYAML  = "scan:\n  onStartup: true\n"
+			offStartupYAML = "scan:\n  onStartup: false\n"
+		)
+		// defaultExtensions is Scan.Extensions as Defaults declares it, joined.
+		const defaultExtensions = ".mp4,.m4v"
+
+		t.Run("the environment variable is named on the scan section's pattern", func(t *testing.T) {
+			// Attributes checked: the value of config.EnvScanOnStartup.
+			t.Parallel()
+
+			if got, want := config.EnvScanOnStartup, "MEDIAPLAYER_SCAN_ON_STARTUP"; got != want {
+				t.Errorf("config.EnvScanOnStartup = %q, want %q", got, want)
+			}
+		})
+
+		tests := []struct {
+			// name is the subtest's name.
+			name string
+			// yaml is the document to load, or empty for no file.
+			yaml string
+			// env is the environment Load sees.
+			env map[string]string
+			// want is the resolved Scan.OnStartup.
+			want bool
+			// wantExtensions is the resolved Scan.Extensions, joined with commas.
+			wantExtensions string
+		}{
+			{
+				// Opt-in: a library large enough to matter must not be walked on
+				// every restart unless someone asked for it.
+				name:           "nothing set leaves it off",
+				wantExtensions: defaultExtensions,
+			},
+			{
+				name:           "the file turns it on without touching the extensions",
+				yaml:           onStartupYAML,
+				want:           true,
+				wantExtensions: defaultExtensions,
+			},
+			{
+				name:           "the file can say off explicitly",
+				yaml:           offStartupYAML,
+				want:           false,
+				wantExtensions: defaultExtensions,
+			},
+			{
+				name:           "the file sets it beside the extensions",
+				yaml:           "scan:\n  extensions:\n    - .mp4\n  onStartup: true\n",
+				want:           true,
+				wantExtensions: ".mp4",
+			},
+			{
+				name:           "the environment turns it on with true",
+				env:            map[string]string{config.EnvScanOnStartup: "true"},
+				want:           true,
+				wantExtensions: defaultExtensions,
+			},
+			{
+				name:           "the environment turns it on with 1",
+				env:            map[string]string{config.EnvScanOnStartup: "1"},
+				want:           true,
+				wantExtensions: defaultExtensions,
+			},
+			{
+				name:           "the environment reads TRUE as strconv.ParseBool does",
+				env:            map[string]string{config.EnvScanOnStartup: "TRUE"},
+				want:           true,
+				wantExtensions: defaultExtensions,
+			},
+			{
+				name:           "the environment beats the file with false",
+				yaml:           onStartupYAML,
+				env:            map[string]string{config.EnvScanOnStartup: "false"},
+				want:           false,
+				wantExtensions: defaultExtensions,
+			},
+			{
+				name:           "the environment beats the file with 0",
+				yaml:           onStartupYAML,
+				env:            map[string]string{config.EnvScanOnStartup: "0"},
+				want:           false,
+				wantExtensions: defaultExtensions,
+			},
+			{
+				name:           "the environment beats a file that said off",
+				yaml:           offStartupYAML,
+				env:            map[string]string{config.EnvScanOnStartup: "true"},
+				want:           true,
+				wantExtensions: defaultExtensions,
+			},
+			{
+				// A value copied with a trailing newline must still parse.
+				name:           "whitespace around the value is trimmed",
+				env:            map[string]string{config.EnvScanOnStartup: " true\n"},
+				want:           true,
+				wantExtensions: defaultExtensions,
+			},
+			{
+				// An empty add-on form field must not boot-loop the server, nor
+				// switch off what the file asked for.
+				name:           "an empty variable falls through to the file",
+				yaml:           onStartupYAML,
+				env:            map[string]string{config.EnvScanOnStartup: ""},
+				want:           true,
+				wantExtensions: defaultExtensions,
+			},
+			{
+				name:           "a whitespace-only variable falls through to the file",
+				yaml:           onStartupYAML,
+				env:            map[string]string{config.EnvScanOnStartup: "  \t"},
+				want:           true,
+				wantExtensions: defaultExtensions,
+			},
+			{
+				name:           "a blank variable with no file falls through to the default",
+				env:            map[string]string{config.EnvScanOnStartup: "   "},
+				want:           false,
+				wantExtensions: defaultExtensions,
+			},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: Scan.OnStartup, and Scan.Extensions beside it.
+				t.Parallel()
+
+				var args []string
+				if tc.yaml != "" {
+					args = []string{"--config", writeConfigFile(t, tc.yaml)}
+				}
+				cfg, err := config.Load(args, envOf(tc.env), io.Discard)
+				if err != nil {
+					t.Fatalf("Load() = %v, want nil", err)
+				}
+				if got := cfg.Scan.OnStartup; got != tc.want {
+					t.Errorf("Scan.OnStartup = %t, want %t", got, tc.want)
+				}
+				if got := strings.Join(cfg.Scan.Extensions, ","); got != tc.wantExtensions {
+					t.Errorf("Scan.Extensions = %v, want [%s] — scan.onStartup must not disturb "+
+						"the list beside it", cfg.Scan.Extensions, tc.wantExtensions)
+				}
+			})
+		}
+
+		refusals := []struct {
+			// name is the subtest's name.
+			name string
+			// args is the command line, beyond any --config the yaml adds.
+			args []string
+			// yaml is the document to load, or empty for no file.
+			yaml string
+			// env is the environment Load sees.
+			env map[string]string
+			// want are substrings the error must carry. A "{path}" entry stands
+			// for the configuration file's path.
+			want []string
+		}{
+			{
+				// Refused rather than read as false: an operator who wrote "yes"
+				// meant on, and silently booting without the scan would hide it.
+				name: "a variable reading yes",
+				env:  map[string]string{config.EnvScanOnStartup: "yes"},
+				want: []string{"MEDIAPLAYER_SCAN_ON_STARTUP"},
+			},
+			{
+				name: "a variable reading on",
+				env:  map[string]string{config.EnvScanOnStartup: "on"},
+				want: []string{"MEDIAPLAYER_SCAN_ON_STARTUP"},
+			},
+			{
+				name: "a file value that is not a boolean",
+				yaml: "scan:\n  onStartup: sometimes\n",
+				want: []string{"{path}"},
+			},
+			{
+				// Like every other deployment setting added since the flags, it
+				// is set once per install, not per invocation.
+				name: "a flag, which does not exist",
+				args: []string{"--scan-on-startup"},
+				want: []string{"scan-on-startup"},
+			},
+		}
+		for _, tc := range refusals {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: that Load's error carries every substring
+				// in want, and that it returned no configuration.
+				t.Parallel()
+
+				args := tc.args
+				path := ""
+				if tc.yaml != "" {
+					path = writeConfigFile(t, tc.yaml)
+					args = append([]string{"--config", path}, args...)
+				}
+				cfg, err := config.Load(args, envOf(tc.env), io.Discard)
+				if err == nil {
+					t.Fatalf("Load() = %+v, nil; want the startup-scan setting refused", cfg)
+				}
+				for _, want := range tc.want {
+					if want == "{path}" {
+						want = path
+					}
 					if !strings.Contains(err.Error(), want) {
 						t.Errorf("Load() = %v, want it to contain %q", err, want)
 					}

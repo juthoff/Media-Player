@@ -420,6 +420,7 @@ accepts has a row:
 | `log.level` | `log_level` | `list(debug\|info\|warn\|error)?` |
 | `log.format` | `log_format` | `list(text\|json)?` |
 | `scan.extensions` | **not offered** | only `.mp4` and `.m4v` pass validation, so the form would have nothing to choose |
+| `scan.onStartup` | **not offered** | the Supervisor restarts a server that exits, and each restart would re-walk the NAS; the first scan stays an explicit `POST /api/v1/admin/scan` (#899) |
 | `streaming.signingKey` | `signing_key` | `password?`; unset, the server generates one into `/data` |
 | `streaming.lifetime` | `stream_lifetime` | `str?`, a Go duration such as `5m`, at most `1h` |
 | `streaming.idleTimeout` | `stream_idle_timeout` | as above |

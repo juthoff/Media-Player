@@ -56,8 +56,10 @@ one and would run the words after it.
 
 The server is published on `127.0.0.1:8080` only, because a bare `8080:8080` publishes on every
 interface of the laptop, past its host firewall. To reach it from a phone on a LAN you trust, drop
-the `127.0.0.1:` from the `ports` entry. It does not scan at startup; the
-[walkthrough below](#playing-a-title-from-a-browser) starts one.
+the `127.0.0.1:` from the `ports` entry. It scans the library once at startup, because
+`mediaserver.compose.yaml` sets `scan.onStartup` (#899); a file added later needs a rescan, which
+the [walkthrough below](#playing-a-title-from-a-browser) shows. The option is off in the server's
+defaults and not offered by the add-on, where every Supervisor restart would re-walk the NAS.
 
 **The library must be readable by uid 2001.** The server runs as root so that it can run every
 `ffprobe` and `ffmpeg` child as the image's `mediachild` account, uid 2001
@@ -86,14 +88,15 @@ goes into the browser's storage from the developer console, and the title is ope
    an MP4 (or anything else the browser plays natively); a file it cannot play is refused when its
    stream URL is asked for, never transcoded. Make the folder readable by uid 2001 (see above), then
    `docker compose -f deploy/docker-compose.yml up --build`.
-2. **Scan, and poll until `state` is `completed`.** `filesAdded` counts the file; a file named in
-   `report.unmatched` was walked but not recognised as a title.
+2. **Poll the startup scan until `state` is `completed`.** `filesAdded` counts the file; a file
+   named in `report.unmatched` was walked but not recognised as a title. A file put in the library
+   after the container started needs a rescan: run the `POST` first, then poll again.
 
    ```
-   printf 'Authorization: Bearer %s\n' "$MEDIAPLAYER_ADMIN_TOKEN" | curl -X POST -H @- \
-     -H "Content-Type: application/json" -d '{}' http://localhost:8080/api/v1/admin/scan
    printf 'Authorization: Bearer %s\n' "$MEDIAPLAYER_ADMIN_TOKEN" | curl -H @- \
      http://localhost:8080/api/v1/admin/scan/status
+   printf 'Authorization: Bearer %s\n' "$MEDIAPLAYER_ADMIN_TOKEN" | curl -X POST -H @- \
+     -H "Content-Type: application/json" -d '{}' http://localhost:8080/api/v1/admin/scan
    ```
 
    The header goes in on stdin (`-H @-`) rather than as an argument because a process's

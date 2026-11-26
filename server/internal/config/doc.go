@@ -59,6 +59,8 @@
 //	                                                                  128 by default
 //	MEDIAPLAYER_HTTP_ALLOWED_HOSTS                      (no flag)     further host names answered,
 //	                                                                  comma-separated, none by default
+//	MEDIAPLAYER_SCAN_ON_STARTUP                         (no flag)     scan every root at boot,
+//	                                                                  false by default
 //
 // The variable names are derived mechanically from the YAML paths they mirror,
 // so translating one into the other needs no lookup table. That matters because
@@ -68,14 +70,14 @@
 // Adding a setting here means working through the parity checklist in
 // deploy/addon/README.md, which lists every key and its add-on option (#44).
 //
-// Nine settings have no flag, for two different reasons. Neither credential
+// Ten settings have no flag, for two different reasons. Neither credential
 // has one because a flag is visible in the process list to every user on the
 // machine, and both of these are secrets. The runtime memory limit, the three
-// connection caps, the two streaming durations and the allowed hosts have no
-// flag for an unrelated reason: each is a once-per-deployment value, a tuning
-// or a fact about the network the server sits on, not something worth
-// overriding for a single invocation the way a listen address or a log level
-// can be.
+// connection caps, the two streaming durations, the allowed hosts and the
+// startup scan have no flag for an unrelated reason: each is a
+// once-per-deployment value, a tuning or a fact about the network the server
+// sits on, not something worth overriding for a single invocation the way a
+// listen address or a log level can be.
 //
 // # What is deliberately permissive, and why
 //
@@ -138,6 +140,11 @@
 // unset and leaves the file's list, or the empty default, in place. An empty
 // list is a meaningful value here too: the server answers only the names
 // that need no configuration.
+//
+// MEDIAPLAYER_SCAN_ON_STARTUP is parsed as a boolean on the same terms: blank
+// once trimmed falls through to the file or to false, and only a value
+// strconv.ParseBool refuses fails the boot. The add-on does not export it, but
+// a compose file's empty `VAR:` line does.
 //
 // A configuration file that was asked for and is not there is always an error,
 // though. Silently starting with defaults because a path was mistyped is how a
