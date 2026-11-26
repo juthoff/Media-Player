@@ -7,8 +7,9 @@
 // module's root rather than in an internal package because its subject is not
 // server behaviour, it is a set of repository-level build files, and the
 // server module is the only Go module `make test` runs. It reaches outside the
-// module through makefileRoot (declared in makefile_cgo_test.go) and skips
-// loudly if the module was extracted without the surrounding repository.
+// module through repo_files_test.go's readRepoFile, parses rules with its
+// makefileRecipe and makeTestPrereqs, and skips loudly if the module was
+// extracted without the surrounding repository.
 //
 // server/golangci-lint.mod is read with generated_output_test.go's hand-rolled
 // go.mod helpers, toolDirectives and moduleVersion, for the reason goModLines
@@ -56,8 +57,6 @@
 package server_test
 
 import (
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -158,40 +157,15 @@ type golangciReviveRule struct {
 	Arguments []any `yaml:"arguments"`
 }
 
-// readLintFile reads rel, a slash-separated path relative to the repository
-// root, failing the calling test fatally when it cannot be read and skipping
-// it when the module has no surrounding repository (see makefileRoot). It is
-// not generated_output_test.go's readRepoFile, whose failure message points at
-// `make generate`, which produces none of the files read here.
-func readLintFile(t *testing.T, rel string) string {
-	t.Helper()
-
-	data, err := os.ReadFile(filepath.Join(makefileRoot(t), filepath.FromSlash(rel)))
-	if err != nil {
-		t.Fatalf("read %s: %v", rel, err)
-	}
-	return string(data)
-}
-
 // TestGoLintRunsUnderMakeTest pins that `make test` depends on `lint-go`.
 // See scenario 1 in the file header.
 func TestGoLintRunsUnderMakeTest(t *testing.T) {
 	t.Parallel()
 
-	// INVARIANT: only the `test:` line itself is read; prerequisites wrapped onto
-	// a backslash-continued line would be missed and fail this test falsely.
-	for _, line := range strings.Split(readLintFile(t, "Makefile"), "\n") {
-		prereqs, ok := strings.CutPrefix(line, "test:")
-		if !ok {
-			continue
-		}
-		if fields := strings.Fields(prereqs); !slices.Contains(fields, "lint-go") {
-			t.Errorf("Makefile `test:` prerequisites = %v, want them to include lint-go — "+
-				"without it `make test` (and so CI) passes on code golangci-lint rejects", fields)
-		}
-		return
+	if fields := makeTestPrereqs(t); !slices.Contains(fields, "lint-go") {
+		t.Errorf("Makefile `test:` prerequisites = %v, want them to include lint-go — "+
+			"without it `make test` (and so CI) passes on code golangci-lint rejects", fields)
 	}
-	t.Fatal("Makefile has no line starting with `test:`")
 }
 
 // TestGoLintTargetRunsPinnedTool pins that `make lint-go` runs golangci-lint
@@ -200,8 +174,7 @@ func TestGoLintRunsUnderMakeTest(t *testing.T) {
 func TestGoLintTargetRunsPinnedTool(t *testing.T) {
 	t.Parallel()
 
-	// makefileRecipe is declared in audit_test.go.
-	recipe, ok := makefileRecipe(readLintFile(t, "Makefile"), "lint-go")
+	recipe, ok := makefileRecipe(readRepoFile(t, "Makefile", ""), "lint-go")
 	if !ok {
 		t.Fatal("Makefile has no line starting with `lint-go:`")
 	}
@@ -221,7 +194,7 @@ func TestGoLintTargetRunsPinnedTool(t *testing.T) {
 func TestGoLintToolPinned(t *testing.T) {
 	t.Parallel()
 
-	src := readLintFile(t, "server/golangci-lint.mod")
+	src := readRepoFile(t, "server/golangci-lint.mod", "")
 	tests := []struct {
 		name  string
 		check func(t *testing.T)
@@ -267,7 +240,7 @@ func TestGoLintConfig(t *testing.T) {
 	t.Parallel()
 
 	var cfg golangciConfig
-	if err := yaml.Unmarshal([]byte(readLintFile(t, ".golangci.yml")), &cfg); err != nil {
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".golangci.yml", "")), &cfg); err != nil {
 		t.Fatalf("decode .golangci.yml: %v", err)
 	}
 	tests := []struct {

@@ -190,11 +190,7 @@ func addonFilePath(t *testing.T, name string) string {
 func readAddonFile(t *testing.T, name string) []byte {
 	t.Helper()
 
-	data, err := os.ReadFile(addonFilePath(t, name))
-	if err != nil {
-		t.Fatalf("read %s/%s: %v — issue #712 needs it there", addonDir, name, err)
-	}
-	return data
+	return []byte(readRepoFile(t, addonDir+"/"+name, "issue #712 needs it there"))
 }
 
 // loadAddonManifest parses the add-on's config.yaml into a string-keyed map,

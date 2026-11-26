@@ -119,10 +119,7 @@ func loadComposeService(t *testing.T) composeService {
 	t.Helper()
 
 	root := makefileRoot(t)
-	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(composeFile)))
-	if err != nil {
-		t.Fatalf("read %s: %v — issue #890 needs it there", composeFile, err)
-	}
+	data := readRepoFile(t, composeFile, "issue #890 needs it there")
 
 	var file struct {
 		// Services are the file's services, keyed by name.
@@ -130,7 +127,7 @@ func loadComposeService(t *testing.T) composeService {
 		// Volumes are the file's named volume declarations.
 		Volumes map[string]yaml.Node `yaml:"volumes"`
 	}
-	if err := yaml.Unmarshal(data, &file); err != nil {
+	if err := yaml.Unmarshal([]byte(data), &file); err != nil {
 		t.Fatalf("parse %s: %v", composeFile, err)
 	}
 	node, ok := file.Services[composeServiceName]

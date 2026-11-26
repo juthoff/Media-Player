@@ -800,7 +800,7 @@ func TestGeneratedTreesFromRulePaths(t *testing.T) {
 func generatedTreeRegistry(t *testing.T) []string {
 	t.Helper()
 
-	trees := generatedTreesFromGitattributes(readRepoFile(t, ".gitattributes"))
+	trees := generatedTreesFromGitattributes(readRepoFile(t, ".gitattributes", generateHint))
 	if len(trees) == 0 {
 		t.Fatal(".gitattributes, the registry of generated trees, marks no `<dir>/** " +
 			"linguist-generated=true` entry: either the entries are gone or the parser no longer " +
@@ -873,7 +873,7 @@ func TestGeneratedTreesAgree(t *testing.T) {
 			t.Parallel()
 
 			registry := generatedTreeRegistry(t)
-			got, err := tt.parse(readRepoFile(t, tt.rel))
+			got, err := tt.parse(readRepoFile(t, tt.rel, generateHint))
 			if err != nil {
 				t.Fatalf("%s: %v", tt.rel, err)
 			}

@@ -119,8 +119,6 @@ package server_test
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -227,13 +225,8 @@ func (s ciStep) label() string {
 func loadWorkflow(t *testing.T, rel, missing string) ciWorkflow {
 	t.Helper()
 
-	path := filepath.Join(makefileRoot(t), filepath.FromSlash(rel))
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v — %s", rel, err, missing)
-	}
 	var wf ciWorkflow
-	if err := yaml.Unmarshal(data, &wf); err != nil {
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, rel, missing)), &wf); err != nil {
 		t.Fatalf("parse %s: %v", rel, err)
 	}
 	if len(wf.Jobs) == 0 {

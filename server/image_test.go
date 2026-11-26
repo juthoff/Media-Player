@@ -86,11 +86,7 @@ func imageFilePath(t *testing.T, name string) string {
 func readImageFile(t *testing.T, name string) []byte {
 	t.Helper()
 
-	data, err := os.ReadFile(imageFilePath(t, name))
-	if err != nil {
-		t.Fatalf("read %s/%s: %v — issue #14 needs it there", imageDir, name, err)
-	}
-	return data
+	return []byte(readRepoFile(t, imageDir+"/"+name, "issue #14 needs it there"))
 }
 
 // imageEnv collects every ENV instruction's assignments into one map, later

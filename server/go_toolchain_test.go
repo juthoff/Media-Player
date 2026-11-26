@@ -33,7 +33,6 @@ package server_test
 
 import (
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -184,13 +183,9 @@ func TestGoModPinsAnExactToolchain(t *testing.T) {
 func TestGoToolchainPinIsRecordedInADR0034(t *testing.T) {
 	t.Parallel()
 
-	root := makefileRoot(t)
-	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(goToolchainADRPath)))
-	if err != nil {
-		t.Fatalf("read %s: %v — issue #22 needs an ADR there recording why server/go.mod "+
-			"pins an exact Go toolchain", goToolchainADRPath, err)
-	}
-	if !strings.Contains(string(data), "toolchain") {
+	adr := readRepoFile(t, goToolchainADRPath, "issue #22 needs an ADR there recording why server/go.mod "+
+		"pins an exact Go toolchain")
+	if !strings.Contains(adr, "toolchain") {
 		t.Errorf("%s does not mention `toolchain`; it should record the toolchain pin in server/go.mod",
 			goToolchainADRPath)
 	}

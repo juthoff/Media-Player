@@ -47,8 +47,6 @@
 package server_test
 
 import (
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -104,13 +102,10 @@ type dependabotGroup struct {
 func loadDependabot(t *testing.T) dependabotConfig {
 	t.Helper()
 
-	data, err := os.ReadFile(filepath.Join(makefileRoot(t), filepath.FromSlash(dependabotPath)))
-	if err != nil {
-		t.Fatalf("read %s: %v — issue #701 needs a Dependabot config there that moves the SHA-pinned "+
-			"actions and the add-on base image forward", dependabotPath, err)
-	}
+	data := readRepoFile(t, dependabotPath, "issue #701 needs a Dependabot config there that moves the "+
+		"SHA-pinned actions and the add-on base image forward")
 	var cfg dependabotConfig
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
+	if err := yaml.Unmarshal([]byte(data), &cfg); err != nil {
 		t.Fatalf("parse %s: %v", dependabotPath, err)
 	}
 	return cfg
@@ -291,7 +286,7 @@ func TestDependabotCanReadEveryPinnedActionVersion(t *testing.T) {
 			// Attributes checked: dependabotUsesLineProblem of each uses: line,
 			// and the number of such lines
 			uses := 0
-			for i, line := range strings.Split(readLintFile(t, rel), "\n") {
+			for i, line := range strings.Split(readRepoFile(t, rel, ""), "\n") {
 				if !strings.HasPrefix(strings.TrimPrefix(strings.TrimSpace(line), "- "), "uses:") {
 					continue
 				}

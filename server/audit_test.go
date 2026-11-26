@@ -9,8 +9,9 @@
 // module's root rather than in an internal package because its subject is not
 // server behaviour, it is a set of repository-level build files, and the
 // server module is the only Go module `make test` runs. It reaches outside the
-// module through makefileRoot (declared in makefile_cgo_test.go) and skips
-// loudly if the module was extracted without the surrounding repository.
+// module through repo_files_test.go's readRepoFile, parses rules with its
+// makefileRecipe and makeTestPrereqs, and skips loudly if the module was
+// extracted without the surrounding repository.
 //
 // server/govulncheck.mod is read with generated_output_test.go's hand-rolled
 // go.mod helpers, toolDirectives and moduleVersion, for the reason goModLines
@@ -96,33 +97,13 @@ const npmAuditInvocation = "$(NPM) audit --audit-level=high"
 // the go command's tool runner, pointed at the pinned modfile.
 const govulncheckInvocation = "tool -modfile=govulncheck.mod govulncheck"
 
-// makefileRecipe returns the recipe of the Makefile rule for target: the run
-// of tab-indented lines after the line starting with `target:`, ending at the
-// first blank or non-tab line. ok is false when no such rule line exists.
-func makefileRecipe(makefile, target string) (recipe []string, ok bool) {
-	lines := strings.Split(makefile, "\n")
-	start := slices.IndexFunc(lines, func(line string) bool {
-		return strings.HasPrefix(line, target+":")
-	})
-	if start < 0 {
-		return nil, false
-	}
-	for _, line := range lines[start+1:] {
-		if !strings.HasPrefix(line, "\t") {
-			break
-		}
-		recipe = append(recipe, line)
-	}
-	return recipe, true
-}
-
 // TestAuditTargetRunsNpmAuditAndPinnedGovulncheck pins that `make audit`
 // audits both toolchains' dependencies, govulncheck through the pinned
 // modfile. See scenario 1 in the file header.
 func TestAuditTargetRunsNpmAuditAndPinnedGovulncheck(t *testing.T) {
 	t.Parallel()
 
-	recipe, ok := makefileRecipe(readLintFile(t, "Makefile"), "audit")
+	recipe, ok := makefileRecipe(readRepoFile(t, "Makefile", ""), "audit")
 	if !ok {
 		t.Fatal("Makefile has no line starting with `audit:` — issue #18 needs an opt-in audit target")
 	}
@@ -167,26 +148,14 @@ func TestAuditTargetRunsNpmAuditAndPinnedGovulncheck(t *testing.T) {
 func TestAuditStaysOutOfMakeTest(t *testing.T) {
 	t.Parallel()
 
-	makefile := readLintFile(t, "Makefile")
-	if _, ok := makefileRecipe(makefile, "audit"); !ok {
+	if _, ok := makefileRecipe(readRepoFile(t, "Makefile", ""), "audit"); !ok {
 		t.Fatal("Makefile has no line starting with `audit:`, so there is no audit target to keep out of `make test`")
 	}
-	// INVARIANT: only the `test:` line itself is read, as in
-	// TestGoLintRunsUnderMakeTest; a backslash-continued prerequisite list
-	// would be missed.
-	for _, line := range strings.Split(makefile, "\n") {
-		prereqs, ok := strings.CutPrefix(line, "test:")
-		if !ok {
-			continue
-		}
-		// Attributes checked: `audit` is not a field of the prerequisite list
-		if fields := strings.Fields(prereqs); slices.Contains(fields, "audit") {
-			t.Errorf("Makefile `test:` prerequisites = %v, want them without audit — "+
-				"a new advisory would turn `make test` (and so CI) red on an unchanged commit", fields)
-		}
-		return
+	// Attributes checked: `audit` is not a field of the prerequisite list
+	if fields := makeTestPrereqs(t); slices.Contains(fields, "audit") {
+		t.Errorf("Makefile `test:` prerequisites = %v, want them without audit — "+
+			"a new advisory would turn `make test` (and so CI) red on an unchanged commit", fields)
 	}
-	t.Fatal("Makefile has no line starting with `test:`")
 }
 
 // TestAuditToolPinned pins that server/govulncheck.mod declares the
@@ -195,7 +164,7 @@ func TestAuditStaysOutOfMakeTest(t *testing.T) {
 func TestAuditToolPinned(t *testing.T) {
 	t.Parallel()
 
-	src := readLintFile(t, "server/govulncheck.mod")
+	src := readRepoFile(t, "server/govulncheck.mod", "")
 	tests := []struct {
 		// name is the subtest name.
 		name string
@@ -493,7 +462,7 @@ func auditRecipeProblem(recipe []string) string {
 func TestAuditTargetRunsBothAuditsBeforeFailing(t *testing.T) {
 	t.Parallel()
 
-	recipe, ok := makefileRecipe(readLintFile(t, "Makefile"), "audit")
+	recipe, ok := makefileRecipe(readRepoFile(t, "Makefile", ""), "audit")
 	if !ok {
 		t.Fatal("Makefile has no line starting with `audit:`")
 	}

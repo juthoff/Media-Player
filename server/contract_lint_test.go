@@ -8,11 +8,10 @@
 // sits at the server module's root rather than in an internal package because
 // its subject is not server behaviour, it is a set of repository-level build
 // files, and the server module is the only Go module `make test` runs. It
-// reaches outside the module through readLintFile (declared in
-// go_lint_test.go, built on makefile_cgo_test.go's makefileRoot), parses rules
-// with makefileRecipe (declared in audit_test.go) and reads package.json with
-// readPackageJSON (declared in web_lint_test.go), and skips loudly if the
-// module was extracted without the surrounding repository.
+// reaches outside the module through repo_files_test.go's helpers — it reads
+// files with readRepoFile, parses rules with makefileRecipe and
+// makeTestPrereqs, and reads package.json with readPackageJSON — and skips
+// loudly if the module was extracted without the surrounding repository.
 //
 // What Redocly itself reports about the contract is not pinned here; running
 // the target is the check. This file only pins that the target exists, lints
@@ -43,21 +42,11 @@ import (
 func TestContractLintRunsUnderMakeTest(t *testing.T) {
 	t.Parallel()
 
-	// INVARIANT: only the `test:` line itself is read; prerequisites wrapped onto
-	// a backslash-continued line would be missed and fail this test falsely.
-	for _, line := range strings.Split(readLintFile(t, "Makefile"), "\n") {
-		prereqs, ok := strings.CutPrefix(line, "test:")
-		if !ok {
-			continue
-		}
-		// Attributes checked: the `test:` prerequisite list contains lint-contract
-		if fields := strings.Fields(prereqs); !slices.Contains(fields, "lint-contract") {
-			t.Errorf("Makefile `test:` prerequisites = %v, want them to include lint-contract — "+
-				"without it `make test` (and so CI) passes on a contract Redocly rejects", fields)
-		}
-		return
+	// Attributes checked: the `test:` prerequisite list contains lint-contract
+	if fields := makeTestPrereqs(t); !slices.Contains(fields, "lint-contract") {
+		t.Errorf("Makefile `test:` prerequisites = %v, want them to include lint-contract — "+
+			"without it `make test` (and so CI) passes on a contract Redocly rejects", fields)
 	}
-	t.Fatal("Makefile has no line starting with `test:`")
 }
 
 // TestContractLintTargetLintsContract pins that the Makefile's
@@ -67,7 +56,7 @@ func TestContractLintRunsUnderMakeTest(t *testing.T) {
 func TestContractLintTargetLintsContract(t *testing.T) {
 	t.Parallel()
 
-	recipe, ok := makefileRecipe(readLintFile(t, "Makefile"), "lint-contract")
+	recipe, ok := makefileRecipe(readRepoFile(t, "Makefile", ""), "lint-contract")
 	if !ok {
 		t.Fatal("Makefile has no `lint-contract:` rule — `make test` has no contract lint to depend on")
 	}

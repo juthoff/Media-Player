@@ -7,7 +7,7 @@
 // Placement note, same as compose_test.go's: this sits at the server module's
 // root because its subject is a repository-level document, and the server
 // module is the only Go module `make test` runs. It reaches outside the module
-// through readLintFile (go_lint_test.go), which skips (loudly) if the module
+// through readRepoFile (repo_files_test.go), which skips (loudly) if the module
 // was extracted without the surrounding repository, and reads the contract
 // through contract_test.go's loadContract and operations. Once the repository
 // root is found, a missing section is a failure, not a skip.
@@ -131,7 +131,7 @@ func walkthroughSectionOf(readme string) (string, bool) {
 func walkthroughSection(t *testing.T) string {
 	t.Helper()
 
-	section, ok := walkthroughSectionOf(readLintFile(t, walkthroughReadme))
+	section, ok := walkthroughSectionOf(readRepoFile(t, walkthroughReadme, ""))
 	if !ok {
 		t.Fatalf("%s has no %q section; issue #891 adds it under ### Local development with compose",
 			walkthroughReadme, walkthroughHeading)
@@ -405,7 +405,7 @@ func TestWalkthroughBrowserStepsMatchTheWebApp(t *testing.T) {
 
 	tests := []walkthroughCheck{
 		{name: "localStorage key is DEVICE_TOKEN_KEY", check: func(t *testing.T) {
-			match := walkthroughTokenKey.FindStringSubmatch(readLintFile(t, "web/src/api/deviceToken.ts"))
+			match := walkthroughTokenKey.FindStringSubmatch(readRepoFile(t, "web/src/api/deviceToken.ts", ""))
 			if match == nil {
 				t.Fatalf("web/src/api/deviceToken.ts has no `export const DEVICE_TOKEN_KEY = \"...\";`")
 			}
@@ -426,7 +426,7 @@ func TestWalkthroughBrowserStepsMatchTheWebApp(t *testing.T) {
 			}
 		}},
 		{name: "play URL is a movie play route", check: func(t *testing.T) {
-			match := walkthroughPlayRoute.FindStringSubmatch(readLintFile(t, "web/src/route.ts"))
+			match := walkthroughPlayRoute.FindStringSubmatch(readRepoFile(t, "web/src/route.ts", ""))
 			if match == nil {
 				t.Fatalf("web/src/route.ts has no `const PLAY_ROUTE = /.../;`")
 			}
