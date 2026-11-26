@@ -69,10 +69,23 @@
 //  11. audit.yml job-level permissions — checks: every job's `permissions` key
 //     is absent or exactly {contents: read}, through
 //     checkWorkflowJobPermissions (whose rule workflow_helpers_test.go pins)
+//  12. no tool modfile asks for a newer Go than setup-go installs (issue #910),
+//     in two parts. Why: setup-go installs the toolchain server/go.mod names,
+//     and a tool modfile whose `go` line is newer makes the go command fetch
+//     another toolchain mid-run, or refuse with GOTOOLCHAIN=local.
+//     12a. The modfiles — checks: toolModfileGoLineProblem on each of
+//     server/govulncheck.mod and server/golangci-lint.mod against
+//     server/go.mod is ""
+//     12b. The rule itself — checks: toolModfileGoLineProblem on literal
+//     files is "" for a `go` line at or below go.mod's `toolchain` (or, with
+//     no `toolchain`, its `go` line), and non-empty for a newer patch, a
+//     newer minor, a modfile with no `go` line or an invalid one, and a go.mod
+//     with neither directive
 package server_test
 
 import (
 	"fmt"
+	"go/version"
 	"maps"
 	"slices"
 	"strings"
@@ -549,6 +562,165 @@ func TestAuditRecipeProblem(t *testing.T) {
 			if tt.want == "" && got != "" || tt.want != "" && !strings.Contains(got, tt.want) {
 				t.Errorf("auditRecipeProblem(%q) = %q, want a problem containing %q (\"\" for none)",
 					tt.recipe, got, tt.want)
+			}
+		})
+	}
+}
+
+// goModDirective returns the value of the first line of gomod whose first
+// field is name (for example "go" or "toolchain"), or "" if there is none.
+// It reads only single-token directives, which is all `go` and `toolchain`
+// ever are.
+func goModDirective(gomod, name string) string {
+	for _, fields := range goModLines(gomod) {
+		if fields[0] == name && len(fields) == 2 {
+			return fields[1]
+		}
+	}
+	return ""
+}
+
+// toolModfileGoLineProblem returns why modfile's `go` line could make the go
+// command switch away from the toolchain setup-go installs from gomod, or ""
+// when it cannot. GOTOOLCHAIN=auto switches only when a `go` line is above the
+// running toolchain, and setup-go installs gomod's `toolchain` directive,
+// falling back to its `go` line. The comparison has to be against that
+// toolchain and not against gomod's `go` line, because go/version sorts
+// go1.26.0 above go1.26.
+func toolModfileGoLineProblem(modfile, gomod string) string {
+	toolchain := goModDirective(gomod, "toolchain")
+	if toolchain == "" {
+		if goLine := goModDirective(gomod, "go"); goLine != "" {
+			toolchain = "go" + goLine
+		}
+	}
+	if !version.IsValid(toolchain) {
+		return fmt.Sprintf("go.mod names no valid toolchain or go directive (got %q)", toolchain)
+	}
+	goLine := goModDirective(modfile, "go")
+	if goLine == "" {
+		return "the tool modfile has no go directive"
+	}
+	if !version.IsValid("go" + goLine) {
+		return fmt.Sprintf("the tool modfile's go directive %q is not a valid Go version", goLine)
+	}
+	if version.Compare("go"+goLine, toolchain) > 0 {
+		return fmt.Sprintf("the tool modfile says go %s, above the %s toolchain, so GOTOOLCHAIN=auto would switch toolchains", goLine, toolchain)
+	}
+	return ""
+}
+
+// TestToolModfilesGoLineWithinToolchain pins that each tool modfile's `go`
+// line is no newer than the toolchain setup-go installs from server/go.mod.
+// See scenario 12a in the file header.
+func TestToolModfilesGoLineWithinToolchain(t *testing.T) {
+	t.Parallel()
+
+	gomod := readRepoFile(t, "server/go.mod", "")
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// path is the tool modfile, relative to the repository root.
+		path string
+	}{
+		{name: "govulncheck", path: "server/govulncheck.mod"},
+		{name: "golangci-lint", path: "server/golangci-lint.mod"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			// Attributes checked: toolModfileGoLineProblem(modfile, gomod)
+			if problem := toolModfileGoLineProblem(readRepoFile(t, tc.path, ""), gomod); problem != "" {
+				t.Errorf("%s: %s — setup-go installs only the toolchain server/go.mod names", tc.path, problem)
+			}
+		})
+	}
+}
+
+// TestToolModfileGoLineProblem pins the rule scenario 12a applies, on literal
+// files, so both an accepted and each rejected shape are shown. See scenario
+// 12b in the file header.
+func TestToolModfileGoLineProblem(t *testing.T) {
+	t.Parallel()
+
+	const (
+		// withToolchain is a go.mod shaped like the real one: a language
+		// version and a newer patch toolchain.
+		withToolchain = "module example.com/m\n\ngo 1.26\n\ntoolchain go1.26.11\n"
+		// goLineOnly is a go.mod with no toolchain directive, so its go line is
+		// the toolchain.
+		goLineOnly = "module example.com/m\n\ngo 1.26\n"
+		// neither is a go.mod with no go and no toolchain directive.
+		neither = "module example.com/m\n"
+	)
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// modfile is the tool modfile's text.
+		modfile string
+		// gomod is server/go.mod's text.
+		gomod string
+		// wantProblem says whether a non-empty problem is expected.
+		wantProblem bool
+	}{
+		{
+			name:    "go line below the toolchain",
+			modfile: "module example.com/tool\n\ngo 1.26.0\n",
+			gomod:   withToolchain,
+		},
+		{
+			name:        "newer patch than the toolchain",
+			modfile:     "module example.com/tool\n\ngo 1.26.12\n",
+			gomod:       withToolchain,
+			wantProblem: true,
+		},
+		{
+			name:        "newer minor than the toolchain",
+			modfile:     "module example.com/tool\n\ngo 1.27\n",
+			gomod:       withToolchain,
+			wantProblem: true,
+		},
+		{
+			name:    "equal to the go line when there is no toolchain",
+			modfile: "module example.com/tool\n\ngo 1.26\n",
+			gomod:   goLineOnly,
+		},
+		{
+			name:        "newer patch than the go line when there is no toolchain",
+			modfile:     "module example.com/tool\n\ngo 1.26.1\n",
+			gomod:       goLineOnly,
+			wantProblem: true,
+		},
+		{
+			name:        "modfile without a go line",
+			modfile:     "module example.com/tool\n",
+			gomod:       withToolchain,
+			wantProblem: true,
+		},
+		{
+			name:        "modfile go line is not a valid version",
+			modfile:     "module example.com/tool\n\ngo latest\n",
+			gomod:       withToolchain,
+			wantProblem: true,
+		},
+		{
+			name:        "go.mod with neither directive",
+			modfile:     "module example.com/tool\n\ngo 1.26.0\n",
+			gomod:       neither,
+			wantProblem: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			// Attributes checked: whether toolModfileGoLineProblem(tt.modfile,
+			// tt.gomod) is non-empty
+			got := toolModfileGoLineProblem(tt.modfile, tt.gomod)
+			if (got != "") != tt.wantProblem {
+				t.Errorf("toolModfileGoLineProblem(%q, %q) = %q, want a problem: %t",
+					tt.modfile, tt.gomod, got, tt.wantProblem)
 			}
 		})
 	}
