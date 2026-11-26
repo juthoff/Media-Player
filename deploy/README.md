@@ -38,10 +38,15 @@ assembles, so run that first and again whenever the server changes:
 
 ```
 make image-context
-export MEDIAPLAYER_LIBRARY=/path/to/movies     # required; compose refuses to start without it
-export MEDIAPLAYER_ADMIN_TOKEN=$(openssl rand -base64 32)   # passed through; generated, so not in shell history
+export MEDIAPLAYER_LIBRARY=/path/to/movies
+export MEDIAPLAYER_ADMIN_TOKEN=$(openssl rand -base64 32)
 docker compose -f deploy/docker-compose.yml up --build
 ```
+
+`MEDIAPLAYER_LIBRARY` is required; compose refuses to start without it. `MEDIAPLAYER_ADMIN_TOKEN`
+is passed through to the server, and generated rather than typed so it never lands in shell
+history. The lines carry no trailing comments because an interactive zsh does not treat `#` as
+one and would run the words after it.
 
 | Mount | Container path | |
 |---|---|---|
@@ -85,16 +90,21 @@ goes into the browser's storage from the developer console, and the title is ope
    `report.unmatched` was walked but not recognised as a title.
 
    ```
-   curl -X POST -H "Authorization: Bearer $MEDIAPLAYER_ADMIN_TOKEN" \
+   printf 'Authorization: Bearer %s\n' "$MEDIAPLAYER_ADMIN_TOKEN" | curl -X POST -H @- \
      -H "Content-Type: application/json" -d '{}' http://localhost:8080/api/v1/admin/scan
-   curl -H "Authorization: Bearer $MEDIAPLAYER_ADMIN_TOKEN" http://localhost:8080/api/v1/admin/scan/status
+   printf 'Authorization: Bearer %s\n' "$MEDIAPLAYER_ADMIN_TOKEN" | curl -H @- \
+     http://localhost:8080/api/v1/admin/scan/status
    ```
+
+   The header goes in on stdin (`-H @-`) rather than as an argument because a process's
+   arguments are visible to every local user through `ps`; `printf` is a shell builtin, so the
+   token is never an argument to anything.
 3. **Pair the browser.** Issue an already-approved pairing with the admin token, then claim its
    `deviceCode` within its `expiresAt` (minutes). The claim answers with `token` exactly once; a
    second claim, an expired code or a mistyped one all answer `404`.
 
    ```
-   curl -X POST -H "Authorization: Bearer $MEDIAPLAYER_ADMIN_TOKEN" \
+   printf 'Authorization: Bearer %s\n' "$MEDIAPLAYER_ADMIN_TOKEN" | curl -X POST -H @- \
      -H "Content-Type: application/json" -d '{"deviceName": "Laptop browser"}' \
      http://localhost:8080/api/v1/admin/pairing
    read -rs DEVICE_CODE
@@ -115,8 +125,9 @@ goes into the browser's storage from the developer console, and the title is ope
    `stream-url` means it is direct-playable, a `409` carries the reason it is not.
 
    ```
-   curl -H "Authorization: Bearer $DEVICE_TOKEN" http://localhost:8080/api/v1/movies
-   curl -H "Authorization: Bearer $DEVICE_TOKEN" http://localhost:8080/api/v1/items/movie/<id>/stream-url
+   printf 'Authorization: Bearer %s\n' "$DEVICE_TOKEN" | curl -H @- http://localhost:8080/api/v1/movies
+   printf 'Authorization: Bearer %s\n' "$DEVICE_TOKEN" | curl -H @- \
+     http://localhost:8080/api/v1/items/movie/<id>/stream-url
    ```
 5. **Play it.** Open `http://localhost:8080/`, store the token from the developer console, then
    open `http://localhost:8080/#/play/movie/<id>`:
@@ -135,8 +146,9 @@ goes into the browser's storage from the developer console, and the title is ope
 `server/deploy_walkthrough_test.go` checks this walkthrough against its sources: every call is an
 operation in the contract, in the order above, the storage key is the web client's
 `DEVICE_TOKEN_KEY`, and the play URL is a route the client parses. It reads the fenced curl lines,
-so keep `-X METHOD` as two words, URLs on `http://localhost:8080`, ids as `<id>`, and no heading
-above `####` inside this section.
+so keep `-X METHOD` as two words, URLs on `http://localhost:8080`, ids as `<id>`, every credential
+piped in through `-H @-` rather than passed as an `Authorization` argument, and no heading above
+`####` inside this section.
 
 ## Design
 

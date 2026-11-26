@@ -33,8 +33,23 @@
 //  5. play URL — checks: some `http://localhost:8080/#/play/...` URL in the
 //     section has a hash that is `#/play/movie/` followed by exactly one
 //     non-empty segment and matches PLAY_ROUTE in web/src/route.ts
-//  6. no literal token — checks: every `Authorization: Bearer X` a curl call
-//     carries has X starting with `$`, a shell variable reference
+//  6. no Authorization header on the command line (issue #898) — checks: no
+//     curl call has a `-H`/`--header` value whose name is `Authorization`
+//     (case-insensitive), since curl's argv is readable by every local user
+//     through `ps`; an offending call is reported by its method and path,
+//     never by the token
+//  7. authenticated calls read their headers from stdin or a file (issue #898)
+//     — checks: every call matching a contract operation whose own `security`
+//     is not optional (isOptionalSecurity: an empty list, or one holding an
+//     empty requirement) has at least one `-H`/`--header` value starting with
+//     `@`, curl's `@-` or `@file` form
+//  8. no literal bearer token (issue #898) — checks: on every code line, the
+//     word after each `Bearer` (case-insensitive) starts with `$`, or is a
+//     printf `%s` (optionally followed by `\n`) whose next argument word starts
+//     with `$`; an offending line is reported by its calls' methods and paths
+//     and the token's length, never by the token. walkthroughLiteralBearers,
+//     the check itself, is pinned against hand-written lines by
+//     TestWalkthroughLiteralBearers
 package server_test
 
 import (
@@ -183,7 +198,9 @@ func walkthroughWords(line string) []string {
 	inWord := false
 	var quote rune
 	// No backslash escapes, `$'...'`, `#` comments or expansion: the walkthrough
-	// writes none, and a `$VAR` must survive as written for the bearer-token check.
+	// writes none, and a `$VAR` must survive as written for the literal bearer
+	// token check (scenario 8, walkthroughLiteralBearers), as must the `\n` that
+	// walkthroughPrintfConversions matches.
 	for _, r := range line {
 		switch {
 		case quote != 0:
@@ -308,6 +325,60 @@ func walkthroughOperationFor(ops []operation, call walkthroughCall) (operation, 
 	return operation{}, false
 }
 
+// walkthroughPrintfConversions are the credential words that are a printf
+// conversion rather than a token: the format's `%s`, bare or followed by the
+// literal `\n` that ends the header line. walkthroughWords leaves the
+// backslash as written.
+var walkthroughPrintfConversions = []string{"%s", `%s\n`}
+
+// walkthroughLiteralBearers returns the length of every literal bearer token
+// on one shell command line, or nil when there is none. A credential is the
+// whitespace-separated field after a `Bearer` field (case-insensitive) within
+// the line's words. It is fine when it starts with `$`, a shell variable, or
+// when it is one of walkthroughPrintfConversions and the word after the one
+// holding it, printf's next argument, starts with `$`. Anything else is a
+// token committed to the README; for a conversion the reported length is that
+// of the argument word, zero when there is none. Lengths, never values, so a
+// failure message cannot leak the token it caught.
+func walkthroughLiteralBearers(line string) []int {
+	// fieldOf is one whitespace-separated piece of a word, with the index of
+	// the word it came from, so a conversion can find printf's next argument.
+	type fieldOf struct {
+		// text is the field itself.
+		text string
+		// word is the index in words of the word holding the field.
+		word int
+	}
+	words := walkthroughWords(line)
+	var fields []fieldOf
+	for i, word := range words {
+		for _, text := range strings.Fields(word) {
+			fields = append(fields, fieldOf{text: text, word: i})
+		}
+	}
+	var lengths []int
+	for i := 0; i+1 < len(fields); i++ {
+		if !strings.EqualFold(fields[i].text, "Bearer") {
+			continue
+		}
+		credential := fields[i+1]
+		switch {
+		case strings.HasPrefix(credential.text, "$"):
+		case slices.Contains(walkthroughPrintfConversions, credential.text):
+			argument := ""
+			if credential.word+1 < len(words) {
+				argument = words[credential.word+1]
+			}
+			if !strings.HasPrefix(argument, "$") {
+				lengths = append(lengths, len(argument))
+			}
+		default:
+			lengths = append(lengths, len(credential.text))
+		}
+	}
+	return lengths
+}
+
 // walkthroughIsSubsequence reports whether want appears within got in order,
 // not necessarily contiguously.
 func walkthroughIsSubsequence(want, got []string) bool {
@@ -338,13 +409,16 @@ func TestWalkthroughSectionExists(t *testing.T) {
 	}
 }
 
-// TestWalkthroughCallsMatchTheContract pins scenarios 2, 3 and 6: every curl
-// command reaches an operation the contract defines, the commands run the
-// scan-pair-list sequence in order, and none of them carries a literal token.
+// TestWalkthroughCallsMatchTheContract pins scenarios 2, 3, 6, 7 and 8: every
+// curl command reaches an operation the contract defines, the commands run the
+// scan-pair-list sequence in order, none of them puts an Authorization header
+// on its command line, every call to an authenticated operation reads a header
+// from stdin or a file instead, and no code line writes a bearer token out.
 func TestWalkthroughCallsMatchTheContract(t *testing.T) {
 	t.Parallel()
 
-	calls := walkthroughCalls(t, walkthroughSection(t))
+	section := walkthroughSection(t)
+	calls := walkthroughCalls(t, section)
 	ops := operations(loadContract(t))
 
 	tests := []walkthroughCheck{
@@ -371,27 +445,113 @@ func TestWalkthroughCallsMatchTheContract(t *testing.T) {
 				t.Errorf("walkthrough calls %q, want %q among them in that order", ids, walkthroughOperations)
 			}
 		}},
-		{name: "no call carries a literal bearer token", check: func(t *testing.T) {
+		{name: "no call puts an Authorization header on its command line", check: func(t *testing.T) {
 			for _, call := range calls {
 				for _, header := range call.Headers {
-					name, value, ok := strings.Cut(header, ":")
-					if !ok || !strings.EqualFold(strings.TrimSpace(name), "Authorization") {
-						continue
-					}
-					scheme, token, _ := strings.Cut(strings.TrimSpace(value), " ")
-					if !strings.EqualFold(scheme, "Bearer") {
-						continue
-					}
-					if !strings.HasPrefix(strings.TrimSpace(token), "$") {
-						t.Errorf("%s %s sends a literal bearer token (length %d), want a $VARIABLE; "+
-							"a token never belongs in a committed file", call.Method, call.Path, len(token))
+					name, _, ok := strings.Cut(header, ":")
+					// Only the name is inspected or reported: the value is the token.
+					if ok && strings.EqualFold(strings.TrimSpace(name), "Authorization") {
+						t.Errorf("%s %s passes an Authorization header in curl's argv, readable by any "+
+							"local user through ps; pipe it in with -H @- instead", call.Method, call.Path)
 					}
 				}
+			}
+		}},
+		{name: "authenticated calls read their headers from stdin or a file", check: func(t *testing.T) {
+			for _, call := range calls {
+				op, ok := walkthroughOperationFor(ops, call)
+				// An unmatched call is reported by the "every call is a contract operation" subtest.
+				// A nil security is not open: the operation inherits the contract's root
+				// bearerAuth requirement.
+				if !ok || isOptionalSecurity(field(op.node, "security")) {
+					continue
+				}
+				if !slices.ContainsFunc(call.Headers, func(header string) bool {
+					return strings.HasPrefix(header, "@")
+				}) {
+					t.Errorf("%s %s (%s) requires a credential but reads no header from stdin or a file; "+
+						"want a -H @- or -H @file argument", call.Method, call.Path, op.id)
+				}
+			}
+		}},
+		{name: "no code line carries a literal bearer token", check: func(t *testing.T) {
+			for i, line := range walkthroughCodeLines(section) {
+				lengths := walkthroughLiteralBearers(line)
+				if len(lengths) == 0 {
+					continue
+				}
+				// The line holds the token, so it is described by its calls only.
+				var targets []string
+				for _, call := range walkthroughCallsIn(line) {
+					targets = append(targets, call.Method+" "+call.Path)
+				}
+				t.Errorf("code line %d (curl calls %q) carries a literal bearer token (lengths %v), "+
+					"want a $VARIABLE; a token never belongs in a committed file", i+1, targets, lengths)
 			}
 		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, tt.check)
+	}
+}
+
+// TestWalkthroughLiteralBearers pins the check behind scenario 8 against
+// hand-written lines, so a README that already passes cannot hide a check
+// that has stopped catching anything: each case's line yields exactly the
+// token lengths listed, none for a line whose credential is a variable.
+func TestWalkthroughLiteralBearers(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// line is the shell command line checked.
+		line string
+		// want is the literal token lengths walkthroughLiteralBearers must return.
+		want []int
+	}{
+		{
+			name: "README shape: printf %s with a variable piped to curl -H @- passes",
+			line: `printf 'Authorization: Bearer %s\n' "$MEDIAPLAYER_ADMIN_TOKEN" | curl -X POST -H @- http://localhost:8080/api/v1/scans`,
+		},
+		{
+			name: "literal token in the printf format fails",
+			line: `printf 'Authorization: Bearer abc\n' | curl -H @- http://localhost:8080/api/v1/movies`,
+			want: []int{len(`abc\n`)},
+		},
+		{
+			name: "printf %s with a literal argument fails",
+			line: `printf 'Authorization: Bearer %s\n' abc | curl -H @- http://localhost:8080/api/v1/movies`,
+			want: []int{len("abc")},
+		},
+		{
+			name: "printf %s with no argument fails",
+			line: `printf 'Authorization: Bearer %s\n'`,
+			want: []int{0},
+		},
+		{
+			name: "-H with a variable passes this check",
+			line: `curl -H "Authorization: Bearer $X" http://localhost:8080/api/v1/movies`,
+		},
+		{
+			name: "-H with a literal token fails",
+			line: `curl -H "Authorization: Bearer abc" http://localhost:8080/api/v1/movies`,
+			want: []int{len("abc")},
+		},
+		{
+			name: "lower-case scheme with a literal token fails",
+			line: `curl -H "Authorization: bearer abcdef" http://localhost:8080/api/v1/movies`,
+			want: []int{len("abcdef")},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := walkthroughLiteralBearers(tt.line); !slices.Equal(got, tt.want) {
+				t.Errorf("walkthroughLiteralBearers = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 
