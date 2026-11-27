@@ -14,7 +14,7 @@
 # Supervisor persists and backs up; the listen address is :8080, the port config.yaml maps; and
 # the ffprobe/ffmpeg children run as mediachild, uid and gid 2001, the account the Dockerfile
 # creates, so a decoder exploit cannot read /data (#717). Every other server setting is an option,
-# except the two README.md's parity table names as not offered (#44).
+# except the three README.md's parity table names as not offered (#44).
 #
 # The whole-number options are tested against null, not with `//`: a connection cap of 0 means no
 # cap, which differs from the shipped default, so the server must see it; only an absent option

@@ -41,7 +41,10 @@
 //     `schema.max_connections_per_address_group` and `schema.memory_limit_mib`
 //     are `int(0,)?`, `schema.stream_lifetime` and `schema.stream_idle_timeout`
 //     are `str?`, `schema.signing_key` is `password?` and
-//     `schema.libraries[0].bare_season_folders` is `bool?`; the `options`
+//     `schema.libraries[0].bare_season_folders` is `bool?`; no
+//     `numbering_overrides` key is declared at the top level of `schema` or in
+//     any `schema.libraries` entry, since overrides are deliberately not
+//     offered (#918); the `options`
 //     defaults are an empty
 //     libraries list, an empty admin_token, an empty allowed_hosts list, a
 //     log_level that is absent or a valid level, none of the nine #44 keys
@@ -413,6 +416,26 @@ func TestAddonSchemaMatchesOptions(t *testing.T) {
 		if got := entry["bare_season_folders"]; got != "bool?" {
 			t.Errorf("schema.libraries[0].bare_season_folders = %v (%T), want bool?; config.Library's "+
 				"bareSeasonFolders is a per-root setting the form must offer (#44)", got, got)
+		}
+	})
+
+	t.Run("numbering_overrides is not offered (#918)", func(t *testing.T) {
+		// Attributes checked: schema keys, schema.libraries[i] keys
+		// key is the option the add-on must not declare, in the schema's
+		// snake_case spelling of config.Library's numberingOverrides.
+		const key = "numbering_overrides"
+		// why is the decision the failure message reports.
+		const why = "the add-on deliberately does not offer libraries[].numberingOverrides (#918); the " +
+			"decision is that an operator who needs overrides runs the server outside the add-on"
+		if value, ok := schema[key]; ok {
+			t.Errorf("schema.%s = %v (%T), want no such key; %s", key, value, value, why)
+		}
+		list, _ := schema["libraries"].([]any)
+		for i, item := range list {
+			entry, _ := item.(map[string]any)
+			if value, ok := entry[key]; ok {
+				t.Errorf("schema.libraries[%d].%s = %v (%T), want no such key; %s", i, key, value, value, why)
+			}
 		}
 	})
 

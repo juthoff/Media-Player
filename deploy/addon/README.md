@@ -89,7 +89,7 @@ The add-on fixes three settings instead of offering them: the data directory is 
 directory the Supervisor persists; the listen address is `:8080`; and the child identity,
 `runtime.childUid`/`childGid`, is `2001`, the `mediachild` account. An optional option left empty
 is omitted from the generated file, so the server's own default applies. A blank `log.level`, for
-example, would stop the server from starting. Every other server setting is an option, except two
+example, would stop the server from starting. Every other server setting is an option, except three
 that are deliberately not offered. The parity table under "Design" lists each one
 ([#44](https://github.com/juthoff/Media-Player/issues/44)).
 
@@ -429,7 +429,7 @@ accepts has a row:
 | `runtime.childUid`, `runtime.childGid` | fixed | `2001`, the `mediachild` account, never something an operator can clear |
 | `libraries[].name`, `.type`, `.path` | `libraries[]` | one entry per root |
 | `libraries[].bareSeasonFolders` | `libraries[].bare_season_folders` | `bool?`; written only when true |
-| `libraries[].numberingOverrides` | **not offered** | three levels deep (root → series → season), deeper than the Supervisor's form nests; a household that needs one runs the server outside the add-on until a flat form is designed |
+| `libraries[].numberingOverrides` | **not offered** | decided not to offer ([#918](https://github.com/juthoff/Media-Player/issues/918)): run the server outside the add-on to use them |
 
 An optional option left unset, or empty, is omitted from the generated file, so the server's own
 default applies. A whole-number option is the exception to "empty": the Supervisor writes no value
