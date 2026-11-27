@@ -108,6 +108,11 @@ and nothing in the workflow sets `continue-on-error`.
   read action inputs, so the `tonistiigi/binfmt` digest (in both `setup-qemu-action` steps) and the
   `moby/buildkit` digest (in `driver-opts`, with its tag comment) are bumped by hand: run `docker buildx imagetools inspect <image>:<tag>`, copy the
   top-level `Digest:` (the index, not a per-platform manifest), and replace every occurrence.
+  The `gomod` and `npm` ecosystems are deliberately not covered (#943). A bump of the code
+  generators or the tool modules changes the committed generated trees, and Dependabot cannot run
+  `make generate`, so its pull requests would be red by construction. `make audit` already flags
+  advisories (see "The dependency audit is scheduled" below), and those bumps are made by hand,
+  followed by `make generate`.
 - **`npm ci` runs no dependency install scripts.** The step is a bare `npm ci` because the root
   `.npmrc` sets `ignore-scripts=true`, so CI installs exactly as a local checkout does. The
   reasoning, and the test that makes a new installer fail `make test`, are in
