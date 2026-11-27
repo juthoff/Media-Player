@@ -56,11 +56,17 @@
 //     exists in the root under that name at mode 0600, and that a second call
 //     for the same entry returns a different name while the first is still
 //     there
+//  8. a cache directory whose descriptor cannot be stat-ed is refused (#948) —
+//     checks, for both caches' words, with a cacheDirHandle whose Stat fails:
+//     that checkCacheDir reports the directory unusable, that it never calls
+//     Chmod, and the one record it logs: its level (WARN), its message naming
+//     the cache and that nothing is cached there this scan, and its path and
+//     error attributes
 //
 // Out of scope:
-//   - The file.Stat tightenThumbnailDir makes of a descriptor it has just
-//     opened successfully. fstat(2) on a valid directory descriptor has no
-//     failure mode a test can stage without a fault-injecting filesystem.
+//   - A real fstat(2) failure on a descriptor just opened: a valid directory
+//     descriptor has no failure mode a test can stage without a fault-injecting
+//     filesystem, so scenario 8 hands checkCacheDir a stub in its place.
 //   - tightenThumbnailDir's file.Chmod, the fchmod on that same descriptor. It
 //     fails only for a directory this process can open but not chmod — a
 //     read-only mount, or an owner other than the test process — neither of
@@ -86,8 +92,10 @@ package scanner
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -467,6 +475,75 @@ func TestWriteAtomicallyFailsWithoutLitterOrPath(t *testing.T) {
 			if got := cacheEntries(t, dir); !slices.Equal(got, before) {
 				t.Errorf("the directory holds %v afterwards, want %v as before — a failed write "+
 					"leaves no temporary behind: %s", got, before, tc.why)
+			}
+		})
+	}
+}
+
+// errFstat is the error failingStatDir's Stat returns.
+var errFstat = errors.New("fstat failed")
+
+// failingStatDir is a cacheDirHandle whose Stat fails, standing in for the
+// fstat(2) failure scenario 8 needs and no real descriptor can be made to give.
+type failingStatDir struct {
+	// chmods counts the Chmod calls, which a refused directory must never get.
+	chmods int
+}
+
+// Stat fails with errFstat.
+func (d *failingStatDir) Stat() (fs.FileInfo, error) { return nil, errFstat }
+
+// Chmod records the call and succeeds.
+func (d *failingStatDir) Chmod(fs.FileMode) error {
+	d.chmods++
+	return nil
+}
+
+// TestCheckCacheDirRefusesWhenTheStatFails covers scenario 8 of the file
+// header: an owner that was never checked is not an owner that is fine (#948),
+// as listOwnedRoot already holds for the sweep.
+func TestCheckCacheDirRefusesWhenTheStatFails(t *testing.T) {
+	t.Parallel()
+
+	for _, words := range []cacheWords{thumbnailWords, subtitleWords} {
+		t.Run(words.noun, func(t *testing.T) {
+			t.Parallel()
+
+			var logged bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&logged, nil))
+			dir := filepath.Join(t.TempDir(), "cache")
+			handle := &failingStatDir{}
+
+			if checkCacheDir(t.Context(), logger, handle, dir, words) {
+				t.Errorf("checkCacheDir with a failing Stat = true, want false: the owner was never " +
+					"checked, so nothing may be written through the root (#948)")
+			}
+			if handle.chmods != 0 {
+				t.Errorf("Chmod called %d times, want 0: a directory refused unchecked is not tightened",
+					handle.chmods)
+			}
+
+			var record struct {
+				Level string `json:"level"`
+				Msg   string `json:"msg"`
+				Path  string `json:"path"`
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(logged.Bytes(), &record); err != nil {
+				t.Fatalf("decoding the one log record %q: %v", logged.String(), err)
+			}
+			if record.Level != "WARN" {
+				t.Errorf("level = %q, want WARN", record.Level)
+			}
+			want := "the " + words.noun + " cache directory could not be checked; nothing is cached there this scan"
+			if record.Msg != want {
+				t.Errorf("msg = %q, want %q", record.Msg, want)
+			}
+			if record.Path != dir {
+				t.Errorf("path = %q, want %q", record.Path, dir)
+			}
+			if record.Error != errFstat.Error() {
+				t.Errorf("error = %q, want %q", record.Error, errFstat.Error())
 			}
 		})
 	}

@@ -49,7 +49,9 @@ import (
 // makefileRoot walks up from the test's working directory until it finds a
 // Makefile, the same way generate_script_test.go's repoRoot locates
 // tools/generate.sh — skipping rather than failing if the server module has
-// been checked out without the surrounding repository.
+// been checked out without the surrounding repository. It needs no
+// tools/generate.sh; repoRoot's comment says why the two finders stay apart
+// (#987).
 func makefileRoot(t *testing.T) string {
 	t.Helper()
 

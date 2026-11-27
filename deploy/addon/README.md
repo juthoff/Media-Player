@@ -238,6 +238,10 @@ docker run --rm --cpuset-cpus 0-3 --entrypoint <dir>/media.test -e MEDIAPLAYER_M
 Each fixture's report line also carries the peak resident set of an unbounded `ffprobe` and of the
 unbounded `ffmpeg` extraction `Extract` runs, so the two address-space ceilings have a resident-size
 figure beside them against the Pi's 1 GB ([#742](https://github.com/juthoff/Media-Player/issues/742)).
+For a fixture with a text subtitle stream (the realistic film), a further line reports the peak
+resident set of the third child, the unbounded `ffmpeg` WebVTT conversion of its first embedded
+subtitle track ([#951](https://github.com/juthoff/Media-Player/issues/951)). No figure for it has been
+measured yet; the table below gains its column at the next re-derivation.
 
 **Measuring on the Pi itself.** Docker Desktop's kernel is only a stand-in: page size, overcommit
 and glibc's arena behaviour are the Pi's own. To run the same harness there, inside the installed

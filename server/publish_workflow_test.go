@@ -7,8 +7,11 @@
 // Placement note, same as ci_workflow_test.go's: this sits at the server
 // module's root because its subject is a repository-level build file, and it
 // reuses workflow_files_test.go's workflow types and helpers (loadWorkflow,
-// workflowTriggers, workflowRunStep, pinnedUses, checkQemuStep,
-// jobPermissionsOK). A missing workflow file is a failure, not a skip.
+// workflowTriggers, workflowRunStep, checkQemuStep, jobPermissionsOK, and the
+// shared rules checkWorkflowGrantsReadOnlyContents,
+// checkWorkflowPinsActionsToCommitSHAs, checkWorkflowRunsOnGitHubHostedUbuntu
+// and checkWorkflowMatchesTheLocalBuild, #1017). A missing workflow file is a
+// failure, not a skip.
 //
 // Scenarios:
 //  1. Triggers — checks: `on` names exactly `push`; push's `tags` is exactly
@@ -148,11 +151,7 @@ func TestPublishWorkflowTriggersOnVersionTagsOnly(t *testing.T) {
 func TestPublishWorkflowGrantsReadOnlyContents(t *testing.T) {
 	t.Parallel()
 
-	// Attributes checked: top-level Permissions
-	perms, ok := loadPublishWorkflow(t).Permissions.(map[string]any)
-	if !ok || len(perms) != 1 || perms["contents"] != "read" {
-		t.Errorf("top-level permissions = %v, want exactly map[contents:read]", perms)
-	}
+	checkWorkflowGrantsReadOnlyContents(t, loadPublishWorkflow(t), publishWorkflowPath)
 }
 
 // TestPublishWorkflowWidensOnlyThePublishJob pins scenario 3: only the job
@@ -186,52 +185,23 @@ func TestPublishWorkflowWidensOnlyThePublishJob(t *testing.T) {
 
 // TestPublishWorkflowMatchesTheCIRules pins scenario 4: the rules the CI
 // workflow keeps — pinned actions, hosted Ubuntu runners, no tolerated
-// failures, no CGO_ENABLED override — hold here too.
+// failures, no CGO_ENABLED override — hold here too, through the same shared
+// helpers the CI and audit workflow tests call, with publish's own reasons.
 func TestPublishWorkflowMatchesTheCIRules(t *testing.T) {
 	t.Parallel()
 
 	wf := loadPublishWorkflow(t)
 
-	t.Run("workflow env", func(t *testing.T) {
-		// Attributes checked: presence of env.CGO_ENABLED
-		if _, ok := wf.Env["CGO_ENABLED"]; ok {
-			t.Errorf("workflow env sets CGO_ENABLED; the Makefile owns that value")
-		}
+	t.Run("pinned actions", func(t *testing.T) {
+		checkWorkflowPinsActionsToCommitSHAs(t, wf, publishWorkflowPath)
 	})
-	for _, id := range sortedJobIDs(wf) {
-		t.Run("job "+id, func(t *testing.T) {
-			job := wf.Jobs[id]
-			// Attributes checked: RunsOn, Container, ContinueOnError and Env
-			// of the job, then Uses, ContinueOnError and Env of every step
-			runsOn, ok := job.RunsOn.(string)
-			if !ok || !strings.HasPrefix(runsOn, "ubuntu-") {
-				t.Errorf("job %s runs-on = %v (%T), want a string starting with ubuntu-", id, job.RunsOn, job.RunsOn)
-			}
-			if job.Container.Kind != 0 {
-				t.Errorf("job %s has a `container` key, want it to run on the hosted runner", id)
-			}
-			if job.ContinueOnError.Kind != 0 {
-				t.Errorf("job %s has continue-on-error; a failed publish must fail the run", id)
-			}
-			if _, ok := job.Env["CGO_ENABLED"]; ok {
-				t.Errorf("job %s env sets CGO_ENABLED; the Makefile owns that value", id)
-			}
-			for i, step := range job.Steps {
-				if step.Uses != "" && !pinnedUses.MatchString(step.Uses) {
-					t.Errorf("job %s step %d: uses %q, want owner/repo@<40 lowercase hex commit SHA>",
-						id, i, step.Uses)
-				}
-				if step.ContinueOnError.Kind != 0 {
-					t.Errorf("job %s step %d (%s) has continue-on-error; a failing step must fail the run",
-						id, i, step.label())
-				}
-				if _, ok := step.Env["CGO_ENABLED"]; ok {
-					t.Errorf("job %s step %d (%s) env sets CGO_ENABLED; the Makefile owns that value",
-						id, i, step.label())
-				}
-			}
-		})
-	}
+	t.Run("hosted runners", func(t *testing.T) {
+		checkWorkflowRunsOnGitHubHostedUbuntu(t, wf, publishWorkflowPath, ", want it to run on the hosted runner")
+	})
+	t.Run("local build", func(t *testing.T) {
+		checkWorkflowMatchesTheLocalBuild(t, wf, publishWorkflowPath,
+			"a failed publish must fail the run", "a failing step must fail the run")
+	})
 }
 
 // TestPublishWorkflowPreparesTheRunnerBeforePublishing pins scenario 5: each

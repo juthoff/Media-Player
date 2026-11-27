@@ -122,7 +122,7 @@
 //     advice returned for a read-only mode, a write-only one, one carrying both,
 //     and the execute-only mode that fires the tightening and means neither
 //  44. the owner predicate lets this process and root through and nobody else —
-//     checks: the foreign flag foreignDataDirOwner returns for a directory owned
+//     checks: the foreign flag foreignOwner returns for a directory owned
 //     by this process's euid, by root, and by a third uid, and the uid it hands
 //     back for that third one; and that it fails closed — foreign — for a nil
 //     Sys() and for two values that are not a *syscall.Stat_t
@@ -1399,7 +1399,7 @@ func otherUID(avoid uint32) uint32 {
 	return 1
 }
 
-// TestForeignDataDirOwner covers the predicate tightenDataDir refuses a boot on
+// TestForeignOwner covers the predicate tightenDataDir refuses a boot on
 // when the data directory belongs to somebody else. See scenario 44 in the file
 // header.
 //
@@ -1408,7 +1408,7 @@ func otherUID(avoid uint32) uint32 {
 // what a test process cannot create, so the only way to put that row in front
 // of the predicate at all is to hand it the *syscall.Stat_t a stat of one would
 // have returned.
-func TestForeignDataDirOwner(t *testing.T) {
+func TestForeignOwner(t *testing.T) {
 	t.Parallel()
 
 	euid := uint32(os.Geteuid())
@@ -1480,18 +1480,18 @@ func TestForeignDataDirOwner(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Attributes checked: the foreign flag foreignDataDirOwner returns and,
+			// Attributes checked: the foreign flag foreignOwner returns and,
 			// on the row with a third owner, the uid it hands back.
 			t.Parallel()
 
-			uid, foreign := foreignDataDirOwner(tc.sys)
+			uid, foreign := foreignOwner(tc.sys)
 
 			if foreign != tc.wantForeign {
-				t.Fatalf("foreignDataDirOwner(%#v) = _, %t, want %t (euid %d): %s",
+				t.Fatalf("foreignOwner(%#v) = _, %t, want %t (euid %d): %s",
 					tc.sys, foreign, tc.wantForeign, euid, tc.why)
 			}
 			if tc.checkUID && uid != tc.wantUID {
-				t.Errorf("foreignDataDirOwner(%#v) = %d, _, want %d: %s", tc.sys, uid, tc.wantUID, tc.why)
+				t.Errorf("foreignOwner(%#v) = %d, _, want %d: %s", tc.sys, uid, tc.wantUID, tc.why)
 			}
 		})
 	}
@@ -1501,7 +1501,7 @@ func TestForeignDataDirOwner(t *testing.T) {
 // whether a loose index file missing from the snapshot is this start's own. See
 // scenario 247 in the file header.
 //
-// A table over Sys() values, for TestForeignDataDirOwner's reason: a file owned
+// A table over Sys() values, for TestForeignOwner's reason: a file owned
 // by a third uid is what a test process cannot create, and a nil or foreign Sys()
 // is what no stat on either platform hands back.
 func TestOwnedByThisProcess(t *testing.T) {
@@ -1534,14 +1534,14 @@ func TestOwnedByThisProcess(t *testing.T) {
 			name: "a file owned by root is not, unlike the data directory",
 			sys:  &syscall.Stat_t{Uid: 0},
 			want: euid == 0, // a root runner's own file
-			why: "root is exempt in foreignDataDirOwner because the supervisor creates /data, but " +
+			why: "root is exempt in foreignOwner because the supervisor creates /data, but " +
 				"nothing but this server creates an index file, so a root-owned one is not this start's",
 		},
 		{
 			name: "a nil Sys value fails closed",
 			sys:  nil,
 			want: false,
-			why:  "an owner that could not be read counts as somebody else, as in foreignDataDirOwner",
+			why:  "an owner that could not be read counts as somebody else, as in foreignOwner",
 		},
 		{
 			name: "a nil Stat_t pointer fails closed",

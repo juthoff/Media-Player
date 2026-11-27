@@ -686,6 +686,28 @@ const scanOnStartupEnv = "MEDIAPLAYER_SCAN_ON_STARTUP"
 // nothing to say about it.
 const scanTestAdminToken = "0123456789abcdef0123456789abcdef"
 
+// scanTestBootArgs writes the configuration the startup-scan scenarios boot
+// with — one movie library at mount, scanTestAdminToken, then extraYAML — to a
+// fresh file, and returns the arguments that boot run from it on a free
+// loopback port with a fresh data directory (#993).
+func scanTestBootArgs(t *testing.T, mount, extraYAML string) []string {
+	t.Helper()
+
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	document := fmt.Sprintf(
+		"libraries:\n  - name: Filme\n    type: movie\n    path: %q\n"+
+			"admin:\n  token: %s\n%s",
+		mount, scanTestAdminToken, extraYAML)
+	if err := os.WriteFile(configPath, []byte(document), 0o600); err != nil {
+		t.Fatalf("writing the configuration file: %v", err)
+	}
+	return []string{
+		"--config", configPath,
+		"--http-addr", "127.0.0.1:0",
+		"--data-dir", filepath.Join(t.TempDir(), "data"),
+	}
+}
+
 // scanStatus reads GET /api/v1/admin/scan/status with the admin token and
 // decodes it into the contract's own type, failing the test on anything but
 // 200.
@@ -2101,26 +2123,11 @@ func TestRun(t *testing.T) {
 				// return value.
 				t.Parallel()
 
-				mount := t.TempDir()
-				dataDir := filepath.Join(t.TempDir(), "data")
-				configPath := filepath.Join(t.TempDir(), "config.yaml")
-				document := fmt.Sprintf(
-					"libraries:\n  - name: Filme\n    type: movie\n    path: %q\n"+
-						"admin:\n  token: %s\n%s",
-					mount, scanTestAdminToken, tc.yaml)
-				if err := os.WriteFile(configPath, []byte(document), 0o600); err != nil {
-					t.Fatalf("writing the configuration file: %v", err)
-				}
-
 				ctx, cancel := context.WithCancel(t.Context())
 				server := startServerWithEnv(t, ctx, func(name string) (string, bool) {
 					v, ok := tc.env[name]
 					return v, ok
-				},
-					"--config", configPath,
-					"--http-addr", "127.0.0.1:0",
-					"--data-dir", dataDir,
-				)
+				}, scanTestBootArgs(t, t.TempDir(), tc.yaml)...)
 
 				if got := scanStatus(t, server.addr, scanTestAdminToken).State; got == gen.Idle {
 					t.Errorf("ScanStatus.State right after ready = %q, want anything but %q — the "+
@@ -2150,23 +2157,9 @@ func TestRun(t *testing.T) {
 
 		mount := t.TempDir()
 		encodeFilm(t, filepath.Join(mount, "Ein Film (2020).mp4"))
-		dataDir := filepath.Join(t.TempDir(), "data")
-		configPath := filepath.Join(t.TempDir(), "config.yaml")
-		document := fmt.Sprintf(
-			"libraries:\n  - name: Filme\n    type: movie\n    path: %q\n"+
-				"admin:\n  token: %s\n"+
-				"scan:\n  onStartup: true\n",
-			mount, scanTestAdminToken)
-		if err := os.WriteFile(configPath, []byte(document), 0o600); err != nil {
-			t.Fatalf("writing the configuration file: %v", err)
-		}
 
 		ctx, cancel := context.WithCancel(t.Context())
-		server := startServer(t, ctx,
-			"--config", configPath,
-			"--http-addr", "127.0.0.1:0",
-			"--data-dir", dataDir,
-		)
+		server := startServer(t, ctx, scanTestBootArgs(t, mount, "scan:\n  onStartup: true\n")...)
 
 		status := awaitScanFinished(t, server.addr, scanTestAdminToken)
 		if status.State != gen.Completed {
@@ -2212,23 +2205,8 @@ func TestRun(t *testing.T) {
 
 		// The guard on the other direction: scanning at every boot by default
 		// would walk a whole NAS on each add-on restart.
-		mount := t.TempDir()
-		dataDir := filepath.Join(t.TempDir(), "data")
-		configPath := filepath.Join(t.TempDir(), "config.yaml")
-		document := fmt.Sprintf(
-			"libraries:\n  - name: Filme\n    type: movie\n    path: %q\n"+
-				"admin:\n  token: %s\n",
-			mount, scanTestAdminToken)
-		if err := os.WriteFile(configPath, []byte(document), 0o600); err != nil {
-			t.Fatalf("writing the configuration file: %v", err)
-		}
-
 		ctx, cancel := context.WithCancel(t.Context())
-		server := startServer(t, ctx,
-			"--config", configPath,
-			"--http-addr", "127.0.0.1:0",
-			"--data-dir", dataDir,
-		)
+		server := startServer(t, ctx, scanTestBootArgs(t, t.TempDir(), "")...)
 
 		if got := scanStatus(t, server.addr, scanTestAdminToken).State; got != gen.Idle {
 			t.Errorf("ScanStatus.State right after ready = %q, want %q — nothing opted this boot "+

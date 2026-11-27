@@ -90,7 +90,7 @@ const dataDirMode = 0o750
 // is fine because root can write anywhere regardless; a /data owned by a third,
 // unprivileged uid — a host directory bind-mounted into a container whose server
 // runs as root — keeps that uid's own write bit through any chmod, so it can
-// still plant a journal however clean the mode is. foreignDataDirOwner refuses
+// still plant a journal however clean the mode is. foreignOwner refuses
 // that owner separately, ahead of this test, much as cmd/mediaserver's
 // openSigningKey refuses a key file it did not create.
 const dataDirRefuseMask fs.FileMode = 0o022
@@ -565,7 +565,7 @@ func materialiseReaders(ctx context.Context, reader *sql.DB, n int) error {
 // It also returns ErrDataDirWritable, before any of that, when the directory is
 // owned by somebody other than this process and root, on either route: the mode
 // cannot narrow an owner's own bits, so that owner can plant whatever the mode
-// says. foreignDataDirOwner records the deployment that produces it.
+// says. foreignOwner records the deployment that produces it.
 //
 // The mode that survived is what decides, never the chmod's own error, and the
 // two differ in both directions. A chmod that fails with EPERM on a root-owned
@@ -687,7 +687,7 @@ func tightenDataDir(ctx context.Context, logger *slog.Logger, dir string, firstR
 		// The owner is judged on this branch for the same reason the mode is: it
 		// can add a refusal and never remove one. Ahead of the mode test so a
 		// foreign directory is told to chown rather than chmod, which cannot clear it.
-		if uid, foreign := foreignDataDirOwner(found.Sys()); foreign {
+		if uid, foreign := foreignOwner(found.Sys()); foreign {
 			return refuseForeignDataDir(dir, uid)
 		}
 		if !plantableDataDir(found.Mode()) {
@@ -708,7 +708,7 @@ func tightenDataDir(ctx context.Context, logger *slog.Logger, dir string, firstR
 	// Ahead of the clean-mode return and the chmod, because neither can help:
 	// a directory at 0700 owned by a third uid is clean by its mode and still
 	// plantable by its owner, and no chmod takes the owner's bits away.
-	if uid, foreign := foreignDataDirOwner(found.Sys()); foreign {
+	if uid, foreign := foreignOwner(found.Sys()); foreign {
 		return refuseForeignDataDir(dir, uid)
 	}
 	// dataDirTightenMask is group-write plus everything for everyone else — the
@@ -839,16 +839,17 @@ func plantableAfterRepair(found, survived fs.FileMode, restatErr error) (fs.File
 // matter here and does not. dataDirRefuseMask records why.
 //
 // "Somebody other than its owner" is the whole of its question: an owner who is
-// neither this process nor root is foreignDataDirOwner's to refuse, not this.
+// neither this process nor root is foreignOwner's to refuse, not this.
 func plantableDataDir(mode fs.FileMode) bool {
 	return mode.Perm()&dataDirRefuseMask != 0
 }
 
-// foreignDataDirOwner reports the uid owning the data directory and whether
-// that owner is somebody other than this process and root.
+// foreignOwner reports the uid owning the data directory or one of the index
+// files, and whether that owner is somebody other than this process and root.
 //
-// refusePlantedIndex asks the same question of each index file (#706), with
-// the same answer for root, so the rule is one function rather than two.
+// tightenDataDir asks it of the data directory and refusePlantedIndex of each
+// index file (#706), with the same answer for root, so the rule is one
+// function rather than two.
 //
 // The half of the refusal mode bits cannot answer. plantableDataDir asks
 // whether anyone *besides the owner* can create a name here, and narrowing the
@@ -874,7 +875,7 @@ func plantableDataDir(mode fs.FileMode) bool {
 // uid. Behind the add-on supervisor that is a restart loop, and it is the same
 // trade the mode refusal makes — the index on such a directory could not be
 // vouched for either. The add-on's own /data is root-owned and outside it.
-func foreignDataDirOwner(sys any) (uid uint32, foreign bool) {
+func foreignOwner(sys any) (uid uint32, foreign bool) {
 	stat, ok := sys.(*syscall.Stat_t)
 	if !ok || stat == nil {
 		return 0, true
@@ -912,7 +913,7 @@ func createIndexOwnerOnly(path string) {
 // ownedByThisProcess reports whether the file whose fs.FileInfo.Sys() is sys
 // belongs to this process's effective uid.
 //
-// Unlike foreignDataDirOwner, root is not exempt: the supervisor may create
+// Unlike foreignOwner, root is not exempt: the supervisor may create
 // /data as root, but nothing but this server creates an index file, so a
 // root-owned one is not this start's own. It fails closed the same way — an
 // owner that cannot be read (a nil Sys(), a nil *syscall.Stat_t, or any other
@@ -1298,7 +1299,7 @@ func indexPaths(path string) []string {
 // # Whose file it is
 //
 // A regular file owned by somebody other than this process and root is refused
-// as well, with ErrIndexForeignOwner (#706), by foreignDataDirOwner's rule and
+// as well, with ErrIndexForeignOwner (#706), by foreignOwner's rule and
 // after the two type checks. Its owner can widen it and rewrite its pages
 // whatever tightenIndexFile sets its mode to, and everything above this package
 // trusts what the index says, including which filesystem root a library lives
@@ -1371,9 +1372,9 @@ func refusePlantedIndex(snap []indexPathStat) error {
 		// INVARIANT: after both type checks, so that a link or a pipe somebody
 		// else owns is still told about as what it is — the type decides the
 		// repair, and a chown advised for a link would be followed to its target.
-		// foreignDataDirOwner's rule and not ownedByThisProcess', so root is
+		// foreignOwner's rule and not ownedByThisProcess', so root is
 		// exempt as it is for the directory; Whose file it is, above, says why.
-		if uid, foreign := foreignDataDirOwner(info.Sys()); foreign {
+		if uid, foreign := foreignOwner(info.Sys()); foreign {
 			return refuseForeignIndexFile(p, uid)
 		}
 	}
@@ -1388,7 +1389,7 @@ func refusePlantedIndex(snap []indexPathStat) error {
 // remedy is a chown, never a chmod, because no mode takes the owner's bits
 // away; quoted for a shell as refuseForeignDataDir quotes its own.
 //
-// uid is 0 and meaningless when foreignDataDirOwner could not read an owner at
+// uid is 0 and meaningless when foreignOwner could not read an owner at
 // all, which cannot happen on the two platforms this builds for.
 func refuseForeignIndexFile(path string, uid uint32) error {
 	euid := os.Geteuid()

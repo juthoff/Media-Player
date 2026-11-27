@@ -259,6 +259,11 @@ type Options struct {
 	// every other GOOS the trampoline still runs but applies no bound,
 	// exactly as if this were left zero, which is what keeps a developer's
 	// darwin machine working unchanged.
+	//
+	// On linux the trampoline also sets no_new_privs on the child (#959). A
+	// run that skips the trampoline does not get the bit: this left zero, a
+	// non-linux host, or a degraded trampoline. See the internal/memlimit
+	// package comment.
 	MemoryLimit uint64
 	// SkipArgvSelfCheck disables every construction-time self-check New
 	// otherwise runs against the resolved binary: the argv check

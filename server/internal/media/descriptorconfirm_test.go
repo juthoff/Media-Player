@@ -33,7 +33,7 @@
 //     hide a broken /dev/fd behind one unreadable file per title
 //
 // Scenarios (TestProbeConfirmsAnUnusableDescriptorUnderAChildIdentity), root
-// on linux only, for the reason requireRootOnLinuxForAFake gives:
+// on linux only, for the reason requireRootOnLinux gives:
 //  3. scenario 1 under RunAs, on a fixture the child owns and may read, so the
 //     re-fstat finds nothing to blame — checks: that the error unwraps to
 //     ErrNotReadableByChild and fs.ErrPermission and not to
@@ -534,7 +534,7 @@ func TestProbeConfirmsAnUnusableDescriptorUnderAChildIdentity(t *testing.T) {
 	// fake's invocation count.
 	t.Parallel()
 
-	requireRootOnLinuxForAFake(t)
+	requireRootOnLinux(t)
 
 	// Owned by the child and readable to it, so neither the pre-fork check nor
 	// the re-fstat after the failure finds a mode to blame: what is left is

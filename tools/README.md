@@ -150,9 +150,10 @@ towards the wrapped shape only when it mixes upper case, lower case and digits: 
 ADR names in `docs/decisions` (four are 60 characters or more) would otherwise fail the tree on
 their own. A payload chopped into runs too short for either shape is caught by what real names lack
 (#869): paths holding an upper-case letter and a digit, as random base64 almost always does and no
-tracked path does today, fail together once their base64-alphabet characters add up to 240 across
-the tree. The classes are judged over the whole path, not each run (#880), so a `-`, `_` or `.`
-placed to keep every run from mixing all three does not hide a payload. One spread so that no single
+tracked path does today, fail together once their base64 and base64url characters, `-` and `_`
+included (#977), add up to 240 across the tree. The classes are judged over the whole path, not each
+run (#880), so a `-`, `_` or `.` placed to keep every run from mixing all three does not hide a
+payload. One spread so that no single
 path holds both an upper-case letter and a digit still passes, and so does one written in an
 alphabet that lacks either (lower-case hex, letters only); the script's comment block lists it with
 the rest of what the check does not see.

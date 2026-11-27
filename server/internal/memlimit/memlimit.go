@@ -59,6 +59,18 @@
 // on exit code shape alone: it asks Failed, below, and treats a match as a
 // fact about the machine rather than about the file it was probing.
 //
+// # No new privileges, for trampolined children only
+//
+// On linux, Dispatch also sets no_new_privs right before its execve (#959),
+// so a target can never gain privileges through a setuid, setgid or
+// file-capability binary, including one on a runtime mount such as /media or
+// /share, which the add-on image's own setuid strip (#778) does not reach. Go's
+// SysProcAttr has no field for the bit, so only the trampoline can set it. A
+// child started without the trampoline does not get it: an internal/media run
+// with MemoryLimit 0, any run on a non-linux host, and a run whose trampoline
+// is degraded. Every child the shipped configuration starts goes through the
+// trampoline.
+//
 // # Two callers, one seam
 //
 // cmd/mediaserver's main calls Dispatch as its first statement, before
@@ -347,6 +359,11 @@ func Dispatch(args []string) {
 	}
 
 	if runtime.GOOS == "linux" {
+		// no_new_privs, set below, is a per-thread attribute, so this goroutine
+		// must stay on the thread that gets it until the execve (#959). This is
+		// not the execLock gap the package comment describes; it closes nothing
+		// there.
+		runtime.LockOSThread()
 		// Max as well as Cur: rlimits survive exec, so lowering the hard limit
 		// too denies the exec'd target the right to raise its own ceiling back.
 		rlim := syscall.Rlimit{Cur: limitBytes, Max: limitBytes}
@@ -384,6 +401,14 @@ func Dispatch(args []string) {
 		// left as open work — see the package comment's "Two gaps
 		// against syscall.Exec" section for why each is closed out this
 		// way instead of fixed.
+		//
+		// no_new_privs goes on immediately before the execve (#959), so the
+		// target can never gain privileges through a setuid, setgid or
+		// file-capability binary on a runtime mount. A failed prctl is a
+		// target this process will not start, like a failed execve.
+		if setNoNewPrivs() != 0 {
+			os.Exit(exitExecFailed)
+		}
 		//nolint:gosec // execve needs raw pointers to the argv and envp arrays built above; see the comment for why syscall.Exec is not used
 		_, _, errno := syscall.RawSyscall(syscall.SYS_EXECVE,
 			uintptr(unsafe.Pointer(argv0)),

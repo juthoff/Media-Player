@@ -484,8 +484,9 @@ var (
 // line for listing, unlinking and serving.
 //
 // It returns nil, and the pass caches nothing, when the directory's owner is
-// foreign (see foreignCacheDirOwner) or when it cannot be opened at all. The
-// latter used to be reported usable, but there is no descriptor to write
+// foreign (see foreignCacheDirOwner), when its descriptor cannot be stat-ed to
+// learn the owner (#948), or when it cannot be opened at all. The last
+// used to be reported usable, but there is no descriptor to write
 // through, and a directory os.OpenRoot cannot open is one the sweep cannot
 // list and getImage cannot serve from either. A failed chmod stays on the
 // usable side; tightenThumbnailDir says why. The caller closes the root.
@@ -518,9 +519,9 @@ func tightenCacheDir(ctx context.Context, logger *slog.Logger, dir string, words
 	return root
 }
 
-// tightenCacheRoot is tightenCacheDir's owner check and warn-then-chmod over a
-// root already open, so that function has one place to close it on refusal.
-// It reports whether the root may be written through.
+// tightenCacheRoot opens a root tightenCacheDir already holds and runs
+// checkCacheDir on the descriptor, so that function has one place to close the
+// root on refusal. It reports whether the root may be written through.
 func tightenCacheRoot(ctx context.Context, logger *slog.Logger, root *os.Root, dir string, words cacheWords) bool {
 	noun := words.noun
 	file, err := root.Open(".")
@@ -532,13 +533,35 @@ func tightenCacheRoot(ctx context.Context, logger *slog.Logger, root *os.Root, d
 		return false
 	}
 	defer file.Close()
+	return checkCacheDir(ctx, logger, file, dir, words)
+}
 
+// cacheDirHandle is the part of the cache directory's open descriptor that
+// checkCacheDir uses: *os.File in production, and a stub in the test that
+// needs a Stat failure no real descriptor gives.
+type cacheDirHandle interface {
+	// Stat is fstat(2) on the descriptor.
+	Stat() (fs.FileInfo, error)
+	// Chmod is fchmod(2) on the descriptor.
+	Chmod(mode fs.FileMode) error
+}
+
+// checkCacheDir is tightenCacheRoot's owner check and warn-then-chmod over the
+// directory's own descriptor. It reports whether the root may be written
+// through.
+//
+// A failed Stat is a refusal (#948): the owner was never checked, and an
+// unchecked owner is not one that is fine — listOwnedRoot answers the same
+// error in the sweep the same way. It is practically unreachable (a stat on a
+// descriptor just opened), so refusing costs nothing. storage's tightenDataDir
+// keeps its own, silent answer.
+func checkCacheDir(ctx context.Context, logger *slog.Logger, file cacheDirHandle, dir string, words cacheWords) bool {
+	noun := words.noun
 	found, err := file.Stat()
 	if err != nil {
-		// Silent, as tightenDataDir is on the same branch: a stat that fails on a
-		// descriptor already opened says nothing actionable. Not a refusal,
-		// on the reasoning that kept this branch usable before #709.
-		return true
+		logger.WarnContext(ctx, "the "+noun+" cache directory could not be checked; nothing is "+
+			"cached there this scan", "path", dir, "error", err)
+		return false
 	}
 	// Ahead of the clean-mode return and the chmod, as in tightenDataDir: a
 	// directory at 0700 owned by a third uid is clean by its mode and still
@@ -588,7 +611,7 @@ func warnForeignCacheDir(ctx context.Context, logger *slog.Logger, dir string, w
 // foreignCacheDirOwner reports the uid owning a cache directory and whether
 // that owner is somebody other than this process and root.
 //
-// It mirrors internal/storage's foreignDataDirOwner, and is not that function
+// It mirrors internal/storage's foreignOwner, and is not that function
 // exported, for the reason thumbnailDirTightenMask is not storage's mask: the
 // two directories agree today and are free to diverge. The question is the one
 // mode bits cannot answer — the owner's own write bit survives every chmod, so

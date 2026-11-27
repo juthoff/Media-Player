@@ -33,20 +33,29 @@
 //  5. play URL — checks: some `http://localhost:8080/#/play/...` URL in the
 //     section has a hash that is `#/play/movie/` followed by exactly one
 //     non-empty segment and matches PLAY_ROUTE in web/src/route.ts
-//  6. no Authorization header on the command line (issue #898) — checks: no
-//     curl call has a `-H`/`--header` value whose name is `Authorization`
-//     (case-insensitive), since curl's argv is readable by every local user
-//     through `ps`; an offending call is reported by its method and path,
-//     never by the token
-//  7. authenticated calls read their headers from stdin or a file (issue #898)
-//     — checks: every call matching a contract operation whose own `security`
-//     is not optional (isOptionalSecurity: an empty list, or one holding an
-//     empty requirement) has at least one `-H`/`--header` value starting with
-//     `@`, curl's `@-` or `@file` form
+//  6. no credential on the command line (issues #898, #996) — checks: no curl
+//     call has a `-H`/`--header` value, spaced, glued or in `--header=` form,
+//     whose name is `Authorization` (case-insensitive); none uses
+//     `--oauth2-bearer`, `-u`/`--user` or `-b`/`--cookie` in any form; and no
+//     walkthroughOrigin URL has a query parameter whose name contains `token`,
+//     `code`, `key` or `auth` (case-insensitive), since curl's argv is readable
+//     by every local user through `ps`; an offending call is reported by its
+//     method and path, never by the token. walkthroughCallCredentialProblems,
+//     the check itself, is pinned against hand-written lines by
+//     TestWalkthroughCallCredentialProblems
+//  7. authenticated calls read an Authorization header from stdin (issues #898,
+//     #997) — checks: every call matching a contract operation whose own
+//     `security` is not optional (isOptionalSecurity: an empty list, or one
+//     holding an empty requirement) has a `-H @-` and is piped from a printf
+//     whose format starts with `Authorization:` (case-insensitive); a header
+//     file does not count, since its contents cannot be checked.
+//     walkthroughReadsAuthorizationFromStdin, the check itself, is pinned
+//     against hand-written lines by TestWalkthroughReadsAuthorizationFromStdin
 //  8. no literal bearer token (issue #898) — checks: on every code line, the
 //     word after each `Bearer` (case-insensitive) starts with `$`, or is a
-//     printf `%s` (optionally followed by `\n`) whose next argument word starts
-//     with `$`; an offending line is reported by its calls' methods and paths
+//     printf `%s` (optionally followed by `\n`) whose own argument word, past
+//     those of the format's earlier `%s` (#998), starts with `$`; a `Bearer`
+//     with nothing after it fails with length 0; an offending line is reported by its calls' methods and paths
 //     and the token's length, never by the token. walkthroughLiteralBearers,
 //     the check itself, is pinned against hand-written lines by
 //     TestWalkthroughLiteralBearers
@@ -65,6 +74,7 @@
 package server_test
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -116,8 +126,106 @@ type walkthroughCall struct {
 	// Path is the URL's path, without origin or query string; empty when the
 	// command names no walkthroughOrigin URL.
 	Path string
-	// Headers are the values of the command's `-H` and `--header` arguments.
+	// Headers are the values of the command's `-H` and `--header` arguments,
+	// spaced, glued (`-HName: value`) or in `--header=` form.
 	Headers []string
+	// Credentials names each argv credential form the command uses other than
+	// a header (#996): a walkthroughCredentialOptions option, or a query
+	// parameter walkthroughQueryCredential matches. Only the form is kept,
+	// never its value.
+	Credentials []string
+	// Piped are the words of the command whose output is piped into this one
+	// (`printf ... | curl`), from that command's first word up to the `|`; nil
+	// when the call does not follow a `|` (#997).
+	Piped []string
+}
+
+// walkthroughReadsAuthorizationFromStdin reports whether call reads an
+// Authorization header from stdin (scenario 7, #997): it has a `-H @-` and the
+// command piped into it is a printf whose format starts with `Authorization:`,
+// case-insensitive. A header file does not count, since its contents cannot be
+// checked.
+func walkthroughReadsAuthorizationFromStdin(call walkthroughCall) bool {
+	if !slices.Contains(call.Headers, "@-") || len(call.Piped) < 2 || call.Piped[0] != "printf" {
+		return false
+	}
+	name, _, ok := strings.Cut(call.Piped[1], ":")
+	return ok && strings.EqualFold(strings.TrimSpace(name), "Authorization")
+}
+
+// walkthroughPipedInto returns the words of the command that words[:curl] ends
+// with when that command is piped into the word at index curl, or nil when the
+// word before curl is not a `|`.
+func walkthroughPipedInto(words []string, curl int) []string {
+	if curl < 1 || words[curl-1] != "|" {
+		return nil
+	}
+	start := curl - 1
+	for start > 0 && !slices.Contains([]string{"|", "||", "&&", ";"}, words[start-1]) {
+		start--
+	}
+	return words[start : curl-1]
+}
+
+// walkthroughCredentialOptions are the curl options that put a credential in
+// argv whatever their value, so the walkthrough may use none of them (#996).
+var walkthroughCredentialOptions = []string{"--oauth2-bearer", "-u", "--user", "-b", "--cookie"}
+
+// walkthroughQueryCredential matches a query parameter name that reads as a
+// credential (#996); other parameters, such as a future `limit`, stay legal.
+var walkthroughQueryCredential = regexp.MustCompile(`(?i)token|code|key|auth`)
+
+// walkthroughCredentialOption returns the walkthroughCredentialOptions entry
+// word uses, spaced (the word itself), in `=` form, or glued for a short
+// option (`-uname:secret`); spaced reports whether the value is the next word.
+func walkthroughCredentialOption(word string) (option string, spaced, ok bool) {
+	for _, opt := range walkthroughCredentialOptions {
+		switch {
+		case word == opt:
+			return opt, true, true
+		case strings.HasPrefix(word, opt+"="):
+			return opt, false, true
+		case len(opt) == 2 && len(word) > 2 && strings.HasPrefix(word, opt):
+			return opt, false, true
+		}
+	}
+	return "", false, false
+}
+
+// walkthroughQueryCredentials returns one form name per query parameter of
+// rawQuery whose name walkthroughQueryCredential matches. The name is not put
+// in the form: like the value, it is the URL's business, not the report's.
+func walkthroughQueryCredentials(rawQuery string) []string {
+	var forms []string
+	for _, pair := range strings.Split(rawQuery, "&") {
+		name, _, _ := strings.Cut(pair, "=")
+		if walkthroughQueryCredential.MatchString(name) {
+			forms = append(forms, "a credential in the URL's query string")
+		}
+	}
+	return forms
+}
+
+// walkthroughCallCredentialProblems returns one message per argv credential
+// call carries (scenario 6): an Authorization header in any -H form, and every
+// entry of Credentials. Each message names the call by method and path only:
+// the line, a header's value and a query string can all hold the token.
+func walkthroughCallCredentialProblems(call walkthroughCall) []string {
+	var problems []string
+	for _, header := range call.Headers {
+		name, _, ok := strings.Cut(header, ":")
+		// Only the name is inspected or reported: the value is the token.
+		if ok && strings.EqualFold(strings.TrimSpace(name), "Authorization") {
+			problems = append(problems, fmt.Sprintf("%s %s passes an Authorization header in curl's argv, "+
+				"readable by any local user through ps; pipe it in with -H @- instead", call.Method, call.Path))
+		}
+	}
+	for _, form := range call.Credentials {
+		problems = append(problems, fmt.Sprintf("%s %s puts a credential in curl's argv with %s, readable by "+
+			"any local user through ps; pipe an Authorization header in with -H @- instead",
+			call.Method, call.Path, form))
+	}
+	return problems
 }
 
 // walkthroughIsFence reports whether line opens or closes a fenced code block:
@@ -276,7 +384,7 @@ func walkthroughCallsIn(line string) []walkthroughCall {
 		if !walkthroughIsCurl(words[i]) {
 			continue
 		}
-		call := walkthroughCall{Line: strings.TrimSpace(line), Method: "GET"}
+		call := walkthroughCall{Line: strings.TrimSpace(line), Method: "GET", Piped: walkthroughPipedInto(words, i)}
 		for i++; i < len(words); i++ {
 			word := words[i]
 			// An operator ends the call only as its own spaced word. Stepping back
@@ -294,13 +402,27 @@ func walkthroughCallsIn(line string) []walkthroughCall {
 			case (word == "-H" || word == "--header") && i+1 < len(words):
 				i++
 				call.Headers = append(call.Headers, words[i])
+			case strings.HasPrefix(word, "--header="):
+				call.Headers = append(call.Headers, strings.TrimPrefix(word, "--header="))
+			case len(word) > 2 && strings.HasPrefix(word, "-H"):
+				call.Headers = append(call.Headers, word[2:])
 			case strings.HasPrefix(word, walkthroughOrigin):
 				path := strings.TrimPrefix(word, walkthroughOrigin)
-				path, _, _ = strings.Cut(path, "?")
 				path, _, _ = strings.Cut(path, "#")
+				path, query, _ := strings.Cut(path, "?")
+				call.Credentials = append(call.Credentials,
+					walkthroughQueryCredentials(strings.TrimRight(query, ")"))...)
 				// `$(curl ... URL)` leaves the substitution's `)` on the URL word;
 				// see walkthroughIsCurl.
 				call.Path = strings.TrimRight(path, ")")
+			default:
+				if option, spaced, ok := walkthroughCredentialOption(word); ok {
+					call.Credentials = append(call.Credentials, option)
+					// The value is the next word; skip it so it is never read as a URL.
+					if spaced && i+1 < len(words) {
+						i++
+					}
+				}
 			}
 		}
 		calls = append(calls, call)
@@ -367,12 +489,14 @@ var walkthroughPrintfConversions = []string{"%s", `%s\n`}
 // walkthroughLiteralBearers returns the length of every literal bearer token
 // on one shell command line, or nil when there is none. A credential is the
 // whitespace-separated field after a `Bearer` field (case-insensitive) within
-// the line's words. It is fine when it starts with `$`, a shell variable, or
-// when it is one of walkthroughPrintfConversions and the word after the one
-// holding it, printf's next argument, starts with `$`. Anything else is a
-// token committed to the README; for a conversion the reported length is that
-// of the argument word, zero when there is none. Lengths, never values, so a
-// failure message cannot leak the token it caught.
+// the line's words, empty (length 0) when `Bearer` is the last field (#998).
+// It is fine when it starts with `$`, a shell variable, or when it is one of
+// walkthroughPrintfConversions and printf's argument for it starts with `$`:
+// the word at the format word's index + 1 + the number of `%s` before this one
+// in the format (#998). Anything else is a token committed to the README; for
+// a conversion the reported length is that of the argument word, zero when
+// there is none. Lengths, never values, so a failure message cannot leak the
+// token it caught.
 func walkthroughLiteralBearers(line string) []int {
 	// fieldOf is one whitespace-separated piece of a word, with the index of
 	// the word it came from, so a conversion can find printf's next argument.
@@ -390,17 +514,30 @@ func walkthroughLiteralBearers(line string) []int {
 		}
 	}
 	var lengths []int
-	for i := 0; i+1 < len(fields); i++ {
+	for i := range fields {
 		if !strings.EqualFold(fields[i].text, "Bearer") {
+			continue
+		}
+		// A Bearer with nothing after it on the line has an empty credential.
+		if i+1 == len(fields) {
+			lengths = append(lengths, 0)
 			continue
 		}
 		credential := fields[i+1]
 		switch {
 		case strings.HasPrefix(credential.text, "$"):
 		case slices.Contains(walkthroughPrintfConversions, credential.text):
+			// printf consumes one argument per %s, so this conversion takes the
+			// argument after the ones the format's earlier %s took.
+			earlier := 0
+			for _, field := range fields[:i+1] {
+				if field.word == credential.word {
+					earlier += strings.Count(field.text, "%s")
+				}
+			}
 			argument := ""
-			if credential.word+1 < len(words) {
-				argument = words[credential.word+1]
+			if index := credential.word + 1 + earlier; index < len(words) {
+				argument = words[index]
 			}
 			if !strings.HasPrefix(argument, "$") {
 				lengths = append(lengths, len(argument))
@@ -445,8 +582,9 @@ func TestWalkthroughSectionExists(t *testing.T) {
 // TestWalkthroughCallsMatchTheContract pins scenarios 2, 3, 6, 7 and 8: every
 // curl command reaches an operation the contract defines, the commands run the
 // scan-pair-list sequence in order, none of them puts an Authorization header
-// on its command line, every call to an authenticated operation reads a header
-// from stdin or a file instead, and no code line writes a bearer token out.
+// on its command line, every call to an authenticated operation reads its
+// Authorization header from a printf on stdin instead, and no code line writes
+// a bearer token out.
 func TestWalkthroughCallsMatchTheContract(t *testing.T) {
 	t.Parallel()
 
@@ -478,19 +616,14 @@ func TestWalkthroughCallsMatchTheContract(t *testing.T) {
 				t.Errorf("walkthrough calls %q, want %q among them in that order", ids, walkthroughOperations)
 			}
 		}},
-		{name: "no call puts an Authorization header on its command line", check: func(t *testing.T) {
+		{name: "no call puts a credential on its command line", check: func(t *testing.T) {
 			for _, call := range calls {
-				for _, header := range call.Headers {
-					name, _, ok := strings.Cut(header, ":")
-					// Only the name is inspected or reported: the value is the token.
-					if ok && strings.EqualFold(strings.TrimSpace(name), "Authorization") {
-						t.Errorf("%s %s passes an Authorization header in curl's argv, readable by any "+
-							"local user through ps; pipe it in with -H @- instead", call.Method, call.Path)
-					}
+				for _, problem := range walkthroughCallCredentialProblems(call) {
+					t.Error(problem)
 				}
 			}
 		}},
-		{name: "authenticated calls read their headers from stdin or a file", check: func(t *testing.T) {
+		{name: "authenticated calls read an Authorization header from a printf on stdin", check: func(t *testing.T) {
 			for _, call := range calls {
 				op, ok := walkthroughOperationFor(ops, call)
 				// An unmatched call is reported by the "every call is a contract operation" subtest.
@@ -499,11 +632,9 @@ func TestWalkthroughCallsMatchTheContract(t *testing.T) {
 				if !ok || isOptionalSecurity(field(op.node, "security")) {
 					continue
 				}
-				if !slices.ContainsFunc(call.Headers, func(header string) bool {
-					return strings.HasPrefix(header, "@")
-				}) {
-					t.Errorf("%s %s (%s) requires a credential but reads no header from stdin or a file; "+
-						"want a -H @- or -H @file argument", call.Method, call.Path, op.id)
+				if !walkthroughReadsAuthorizationFromStdin(call) {
+					t.Errorf("%s %s (%s) requires a credential but reads no Authorization header from stdin; "+
+						"want printf 'Authorization: …' | curl -H @-", call.Method, call.Path, op.id)
 				}
 			}
 		}},
@@ -525,6 +656,110 @@ func TestWalkthroughCallsMatchTheContract(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, tt.check)
+	}
+}
+
+// TestWalkthroughCallCredentialProblems pins the check behind scenario 6
+// against hand-written lines (#996): every argv credential form is reported
+// once, by method and path, and never with its value; a header read from stdin,
+// an ordinary header and an ordinary query parameter are not reported.
+func TestWalkthroughCallCredentialProblems(t *testing.T) {
+	t.Parallel()
+
+	// secret is the credential every offending case carries; no message may hold it.
+	const secret = "s3cr3tvalue"
+	const base = "curl -X POST " + walkthroughOrigin + "/api/v1/pairing/claim"
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// line is the shell command line checked.
+		line string
+		// want is how many problems walkthroughCallCredentialProblems must report.
+		want int
+	}{
+		{name: "a spaced -H Authorization header", line: base + " -H 'Authorization: Bearer " + secret + "'", want: 1},
+		{name: "a glued -H Authorization header", line: base + " '-HAuthorization: Bearer " + secret + "'", want: 1},
+		{name: "a --header= Authorization header", line: base + " '--header=Authorization: Bearer " + secret + "'", want: 1},
+		{name: "a spaced --oauth2-bearer", line: base + " --oauth2-bearer " + secret, want: 1},
+		{name: "an = --oauth2-bearer", line: base + " --oauth2-bearer=" + secret, want: 1},
+		{name: "a spaced -u", line: base + " -u admin:" + secret, want: 1},
+		{name: "a glued -u", line: base + " -uadmin:" + secret, want: 1},
+		{name: "a spaced --user", line: base + " --user admin:" + secret, want: 1},
+		{name: "an = --user", line: base + " --user=admin:" + secret, want: 1},
+		{name: "a spaced -b", line: base + " -b session=" + secret, want: 1},
+		{name: "a glued -b", line: base + " -bsession=" + secret, want: 1},
+		{name: "a spaced --cookie", line: base + " --cookie session=" + secret, want: 1},
+		{name: "an = --cookie", line: base + " --cookie=session=" + secret, want: 1},
+		{name: "a token query parameter", line: base + "?token=" + secret, want: 1},
+		{name: "a code query parameter in upper case", line: base + "?CODE=" + secret, want: 1},
+		{name: "a key query parameter inside a longer name", line: base + "?limit=5&apiKey=" + secret, want: 1},
+		{name: "an auth query parameter", line: base + "?authorization=" + secret, want: 1},
+		{name: "an ordinary query parameter", line: base + "?limit=5", want: 0},
+		{name: "an ordinary header", line: base + " -H 'Content-Type: application/json'", want: 0},
+		{name: "a header read from stdin", line: "printf 'Authorization: Bearer %s\\n' \"$TOKEN\" | " + base + " -H @-", want: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var problems []string
+			for _, call := range walkthroughCallsIn(tt.line) {
+				problems = append(problems, walkthroughCallCredentialProblems(call)...)
+			}
+			if len(problems) != tt.want {
+				t.Errorf("walkthroughCallCredentialProblems over %q = %q, want %d problems", tt.line, problems, tt.want)
+			}
+			for _, problem := range problems {
+				if strings.Contains(problem, secret) {
+					t.Errorf("problem %q holds the credential, want it named by method and path only", problem)
+				}
+				if !strings.HasPrefix(problem, "POST /api/v1/pairing/claim ") {
+					t.Errorf("problem %q, want it to start with the call's method and path", problem)
+				}
+			}
+		})
+	}
+}
+
+// TestWalkthroughReadsAuthorizationFromStdin pins the check behind scenario 7
+// against hand-written lines (#997): only a `-H @-` fed by a printf whose
+// format starts with `Authorization:` counts, so a piped non-Authorization
+// header, a header file and a bare `@-` with nothing in front do not.
+func TestWalkthroughReadsAuthorizationFromStdin(t *testing.T) {
+	t.Parallel()
+
+	const curl = "curl -X POST -H @- " + walkthroughOrigin + "/api/v1/scans"
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// line is the shell command line holding one curl call.
+		line string
+		// want is what walkthroughReadsAuthorizationFromStdin must return.
+		want bool
+	}{
+		{name: "README shape", line: `printf 'Authorization: Bearer %s\n' "$TOKEN" | ` + curl, want: true},
+		{name: "lower-case header name", line: `printf 'authorization: Bearer %s\n' "$TOKEN" | ` + curl, want: true},
+		{name: "a piped Content-Type header", line: `printf 'Content-Type: application/json\n' | ` + curl, want: false},
+		{name: "a header file", line: "curl -X POST -H @/dev/null " + walkthroughOrigin + "/api/v1/scans", want: false},
+		{name: "a bare -H @- with nothing piped in", line: curl, want: false},
+		{name: "a non-printf command piped in", line: `echo 'Authorization: Bearer x' | ` + curl, want: false},
+		{name: "a printf piped in without -H @-", line: `printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -d @- ` +
+			walkthroughOrigin + "/api/v1/scans", want: false},
+		{name: "a printf before an earlier command, not the pipe", line: `printf 'Authorization: Bearer %s\n' "$TOKEN" ; ` + curl,
+			want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			calls := walkthroughCallsIn(tt.line)
+			if len(calls) != 1 {
+				t.Fatalf("walkthroughCallsIn(%q) = %d calls, want 1", tt.line, len(calls))
+			}
+			if got := walkthroughReadsAuthorizationFromStdin(calls[0]); got != tt.want {
+				t.Errorf("walkthroughReadsAuthorizationFromStdin over %q = %v, want %v", tt.line, got, tt.want)
+			}
+		})
 	}
 }
 
@@ -575,6 +810,20 @@ func TestWalkthroughLiteralBearers(t *testing.T) {
 			name: "lower-case scheme with a literal token fails",
 			line: `curl -H "Authorization: bearer abcdef" http://localhost:8080/api/v1/movies`,
 			want: []int{len("abcdef")},
+		},
+		{
+			name: "a Bearer as the last field of the line fails with length 0 (#998)",
+			line: `curl -H @- http://localhost:8080/api/v1/movies -H Authorization: Bearer`,
+			want: []int{0},
+		},
+		{
+			name: "the second %s takes the second argument, a literal, and fails (#998)",
+			line: `printf 'X-User: %s\nAuthorization: Bearer %s\n' "$USER" abc | curl -H @- http://localhost:8080/api/v1/movies`,
+			want: []int{len("abc")},
+		},
+		{
+			name: "the second %s takes the second argument, a variable, and passes (#998)",
+			line: `printf 'X-User: %s\nAuthorization: Bearer %s\n' abc "$TOKEN" | curl -H @- http://localhost:8080/api/v1/movies`,
 		},
 	}
 	for _, tt := range tests {

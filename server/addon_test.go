@@ -94,7 +94,9 @@
 //     `make addon-context` adds, is a file in deploy/addon/; no
 //     Dockerfile.dockerignore remains in deploy/addon/, since a root-context
 //     allowlist would exclude everything from the flat one; no chmod (RUN chmod or
-//     COPY --chmod) sets a setuid, setgid or sticky bit; the last RUN strips
+//     COPY --chmod) sets a setuid, setgid or sticky bit; every COPY sets its
+//     mode with --chmod and there is no ADD, since either could bring a source
+//     file's setuid bit back after the strip (#960); the last RUN strips
 //     every setuid and setgid bit image-wide (`find / -xdev -type f -perm
 //     /6000 -exec chmod a-s {} +`) and fails the build if any file with mode
 //     /6000 remains (`find / -xdev -type f -perm /6000 -print -exec false
@@ -1141,6 +1143,34 @@ func addonCopySources(instruction string) []string {
 	return operands[:len(operands)-1]
 }
 
+// addonFileModeProblems returns one message per instruction that could bring a
+// setuid or setgid bit back after the last RUN's strip (#960): a COPY without
+// --chmod, which keeps its source's mode, and any ADD, which also unpacks a
+// local tar with the modes inside it. Empty when there is none.
+func addonFileModeProblems(instructions []string) []string {
+	var problems []string
+	for _, instruction := range instructions {
+		keyword, rest := addonKeyword(instruction)
+		switch keyword {
+		case "ADD":
+			problems = append(problems, fmt.Sprintf("%q is an ADD, want COPY --chmod: an ADD of a local tar keeps "+
+				"the modes inside it, so it could bring a setuid bit back after the strip (#960)", instruction))
+		case "COPY":
+			chmod := false
+			for _, field := range strings.Fields(rest) {
+				if field == "--chmod" || strings.HasPrefix(field, "--chmod=") {
+					chmod = true
+				}
+			}
+			if !chmod {
+				problems = append(problems, fmt.Sprintf("%q sets no --chmod, want one: a COPY keeps its "+
+					"source's mode, so it could bring a setuid bit back after the strip (#960)", instruction))
+			}
+		}
+	}
+	return problems
+}
+
 // addonChmodMode captures the mode of a `chmod` command (after any of its
 // flags) or of a COPY/ADD `--chmod=` flag.
 var addonChmodMode = regexp.MustCompile(`(?:\bchmod\s+(?:-\S+\s+)*|--chmod=)(\S+)`)
@@ -1307,9 +1337,17 @@ func TestAddonDockerfileBuildsTheRuntimeImage(t *testing.T) {
 		}
 	})
 
+	t.Run("every COPY sets its mode and there is no ADD", func(t *testing.T) {
+		for _, problem := range addonFileModeProblems(instructions) {
+			t.Error(problem)
+		}
+	})
+
 	t.Run("the last RUN strips every setuid and setgid bit", func(t *testing.T) {
-		// #778: ffprobe and ffmpeg run as uid 2001 without no_new_privs, so a
-		// setuid-root binary left in the base image is a path back to root.
+		// #778: ffprobe and ffmpeg run as uid 2001, so a setuid-root binary left
+		// in the base image is a path back to root. The trampoline sets
+		// no_new_privs since #959, but a child that skips it does not get the
+		// bit, so the strip stays.
 		// The strip must be the last RUN: a later apt-get install or useradd
 		// could install a fresh setuid or setgid file after it.
 		// The check is `-exec false`, not `! find … | grep .`: under the base
@@ -1324,8 +1362,8 @@ func TestAddonDockerfileBuildsTheRuntimeImage(t *testing.T) {
 			t.Fatalf("Dockerfile has no RUN instruction")
 		}
 		if last := runs[len(runs)-1]; !containsAll(last, terms) {
-			t.Errorf("last RUN = %q, want it to contain all of %q: children run as uid %s with no "+
-				"no_new_privs, so a setuid-root binary is a path back to root, and the strip must be the "+
+			t.Errorf("last RUN = %q, want it to contain all of %q: children run as uid %s, not always "+
+				"with no_new_privs, so a setuid-root binary is a path back to root, and the strip must be the "+
 				"last RUN because a later apt-get install or useradd could add a setuid or setgid file "+
 				"again (#778)", last, terms, addonChildID)
 		}
@@ -1353,6 +1391,49 @@ func TestAddonDockerfileBuildsTheRuntimeImage(t *testing.T) {
 			t.Errorf("CMD = %s, want it to run /run.sh", cmd)
 		}
 	})
+}
+
+// TestAddonFileModeProblems pins the check behind scenario 4's "every COPY sets
+// its mode" row against Dockerfiles the real one does not contain (#960):
+// addonFileModeProblems must report a COPY without --chmod and every ADD, and
+// pass a COPY with --chmod in either spelling. Attributes checked: the number
+// of problems reported per instruction list.
+func TestAddonFileModeProblems(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// instructions is the Dockerfile, one instruction per element.
+		instructions []string
+		// want is how many problems must be reported.
+		want int
+	}{
+		{name: "COPY with --chmod= passes", instructions: []string{"COPY --chmod=0755 run.sh /run.sh"}},
+		{name: "COPY with --chmod and a space passes", instructions: []string{"COPY --chmod 0644 a.jq /a.jq"}},
+		{name: "COPY without --chmod is reported", instructions: []string{"COPY run.sh /run.sh"}, want: 1},
+		{
+			name:         "COPY with only another flag is reported",
+			instructions: []string{"COPY --chown=0:0 run.sh /run.sh"},
+			want:         1,
+		},
+		{name: "lower-case copy without --chmod is reported", instructions: []string{"copy run.sh /run.sh"}, want: 1},
+		{name: "ADD is reported even with --chmod", instructions: []string{"ADD --chmod=0644 root.tar /"}, want: 1},
+		{
+			name:         "every offender is reported",
+			instructions: []string{"RUN true", "ADD a.tar /", "COPY b /b", "COPY --chmod=0644 c /c"},
+			want:         2,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := addonFileModeProblems(tt.instructions); len(got) != tt.want {
+				t.Errorf("addonFileModeProblems(%q) = %q, want %d problems", tt.instructions, got, tt.want)
+			}
+		})
+	}
 }
 
 // TestAddonContextCopiesEveryCopySource pins scenario 6: a COPY source the

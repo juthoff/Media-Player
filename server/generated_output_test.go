@@ -381,7 +381,8 @@ func TestGeneratedOutput(t *testing.T) {
 		}
 		generated := match[1]
 
-		gomod := readRepoFile(t, "server/go.mod", generateHint)
+		// No hint: go.mod is not generated, so `make generate` is no remedy (#987).
+		gomod := readRepoFile(t, "server/go.mod", "")
 		pinned := moduleVersion(gomod, oapiCodegenModule)
 		if pinned == "" {
 			t.Fatalf("server/go.mod requires no version of %s, so `go tool` has nothing to "+

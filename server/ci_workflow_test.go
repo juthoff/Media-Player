@@ -59,7 +59,7 @@
 //     re-checked, so the pin would hold only on the first run); a step whose
 //     trimmed `run` is `npm ci`;
 //     and a step whose `uses` starts with `actions/setup-go@`
-//  11. The multi-arch dev image (issue #14), in three parts:
+//  11. The multi-arch dev image (issue #14), in five parts:
 //     11a. Build — checks: some job has a step whose trimmed `run` is exactly
 //     `make image` (so `make addon-image` does not count), building the
 //     linux/arm64 + linux/amd64 image from deploy/image/
@@ -72,18 +72,35 @@
 //     `docker.io/moby/buildkit@…` and ending in `@sha256:` plus 64 lowercase
 //     hex digits (the BuildKit image the docker-container builder pulls,
 //     pinned by digest, never a movable tag), and which sets no `driver`
-//     other than docker-container, no `endpoint` and no `version`, any of
-//     which would get around that pin (enforced through
-//     ciBuildxBuilderProblems, issue #905); steps whose `uses` start with
+//     other than docker-container, no `endpoint`, no `version`, no
+//     `append` (#1013), no `use` other than true and no `name` (#1014), any of
+//     which would get around that pin (enforced
+//     through ciBuildxBuilderProblems, issue #905); steps whose `uses` start with
 //     `actions/setup-go@` and `actions/setup-node@`; and a step whose trimmed
 //     `run` is `npm ci`
 //     11c. The builder rule itself — checks: ciBuildxBuilderProblems on
 //     literal step YAML returns no problem for an absent `driver`, for
 //     `driver: docker-container` and for `driver-opts` alone, and one problem
 //     naming the input for `driver: docker`, `driver: remote`, an `endpoint`
-//     (an empty string included) and a `version` (latest or a pinned tag),
-//     one per input when several are set; input names match ignoring case,
-//     as the runner matches them (`Driver: docker` is flagged)
+//     (an empty string included), a `version` (latest or a pinned tag), an
+//     `append` (any value, an empty string included), a `use` of false, "false"
+//     or "" (true, bare or quoted, passes) and a `name`, one per input when
+//     several are set, while a step's own `name:` is not the input; input
+//     names match ignoring case, as the runner matches them (`Driver: docker`
+//     is flagged)
+//     11d. No builder switch outside setup-buildx (#1015) — checks: no `run`
+//     step anywhere in the job that runs `make image` invokes `docker buildx
+//     create` or `docker buildx use`, no BUILDX_BUILDER key sits in the
+//     workflow env, that job's env or any of its step envs, and no line of the
+//     Makefile's `image` recipe passes `--builder` (ciBuilderSwitchProblems,
+//     ciImageRecipeBuilderProblems)
+//     11e. The switch rules themselves — checks: on literal workflow YAML, one
+//     problem per `buildx create`/`buildx use` step before or after `make
+//     image` (in a multi-line script and with doubled spaces too) and per
+//     BUILDX_BUILDER at each level (an empty value included), none for a plain
+//     job, `buildx build`, an unrelated env key or a switch in another job; on
+//     literal recipe lines, one problem per line passing `--builder`, spaced
+//     or in `=` form, none without it
 //  12. Job-level permissions, in two parts:
 //     12a. The workflow — checks: every job's `permissions` key is absent or
 //     exactly {contents: read}, so no job widens the token scenario 8's
@@ -320,8 +337,9 @@ func TestCIWorkflowSetsUpToolchains(t *testing.T) {
 
 // ciBuildxBuilderProblems returns one human-readable problem per
 // docker/setup-buildx-action input in with that gets around the digest-pinned
-// BuildKit image: a `driver` other than docker-container, and any `endpoint`
-// or `version`. Each problem names its input, and they come in that order.
+// BuildKit image: a `driver` other than docker-container, any `endpoint`,
+// `version` or `append`, a `use` other than true, and any `name`. Each problem
+// names its input, and they come in that order.
 // A key counts as set whatever its value, so `endpoint: ""` is still reported.
 func ciBuildxBuilderProblems(with map[string]any) []string {
 	var problems []string
@@ -341,6 +359,78 @@ func ciBuildxBuilderProblems(with map[string]any) []string {
 	if versions := ciFoldedInputs(with, "version"); len(versions) > 0 {
 		problems = append(problems, fmt.Sprintf("with.version = %q is set, want it unset: "+
 			"it downloads an unchecksummed buildx binary from GitHub releases", fmt.Sprint(versions[0])))
+	}
+	// Refused outright rather than parsed (#1013): nothing uses it, and an
+	// appended node's endpoint and driver-opts cannot be checked reliably.
+	if len(ciFoldedInputs(with, "append")) > 0 {
+		problems = append(problems, "with.append is set, want it unset: an appended builder node can run "+
+			"an unpinned BuildKit image or a remote daemon, and buildx may schedule a platform onto it")
+	}
+	// The action's default is true; anything else leaves `make image` on the
+	// runner's default docker builder, never the pinned one (#1014).
+	for _, use := range ciFoldedInputs(with, "use") {
+		if fmt.Sprint(use) != "true" {
+			problems = append(problems, fmt.Sprintf("with.use = %q, want true or unset: otherwise the "+
+				"build runs on the runner's default builder instead of the pinned one", fmt.Sprint(use)))
+			break
+		}
+	}
+	if names := ciFoldedInputs(with, "name"); len(names) > 0 {
+		problems = append(problems, fmt.Sprintf("with.name = %q is set, want it unset: it can name a "+
+			"pre-existing builder the pin does not govern", fmt.Sprint(names[0])))
+	}
+	return problems
+}
+
+// ciBuildxSwitch matches a shell script line that runs `docker buildx create`
+// or `docker buildx use`, however the words are spaced: either one leaves a
+// builder other than setup-buildx's pinned one selected (#1015).
+var ciBuildxSwitch = regexp.MustCompile(`\bdocker\s+buildx\s+(create|use)\b`)
+
+// ciBuilderFlag matches buildx's `--builder` flag, spaced or in `=` form.
+var ciBuilderFlag = regexp.MustCompile(`--builder\b`)
+
+// ciBuilderSwitchProblems returns one problem per way job jobID of wf switches
+// away from the pinned builder without touching the setup-buildx step (#1015):
+// a `run` step anywhere in the job that invokes `docker buildx create` or
+// `docker buildx use`, and a BUILDX_BUILDER key, whatever its value, in the
+// workflow env, the job env or any of the job's step envs. Anywhere in the job
+// rather than only before `make image`: a switch after the build is never
+// legitimate either.
+func ciBuilderSwitchProblems(wf workflow, jobID string) []string {
+	var problems []string
+	if _, ok := wf.Env["BUILDX_BUILDER"]; ok {
+		problems = append(problems, "the workflow env sets BUILDX_BUILDER, want it unset: it selects "+
+			"a builder other than the one setup-buildx pinned")
+	}
+	job := wf.Jobs[jobID]
+	if _, ok := job.Env["BUILDX_BUILDER"]; ok {
+		problems = append(problems, fmt.Sprintf("job %s env sets BUILDX_BUILDER, want it unset: it selects "+
+			"a builder other than the one setup-buildx pinned", jobID))
+	}
+	for i, step := range job.Steps {
+		if _, ok := step.Env["BUILDX_BUILDER"]; ok {
+			problems = append(problems, fmt.Sprintf("job %s step %d (%s) env sets BUILDX_BUILDER, want it "+
+				"unset: it selects a builder other than the one setup-buildx pinned", jobID, i, step.label()))
+		}
+		if ciBuildxSwitch.MatchString(step.Run) {
+			problems = append(problems, fmt.Sprintf("job %s step %d (%s) runs docker buildx create or use, "+
+				"want neither: it switches away from the builder setup-buildx pinned", jobID, i, step.label()))
+		}
+	}
+	return problems
+}
+
+// ciImageRecipeBuilderProblems returns one problem per line of the Makefile's
+// image recipe that passes buildx a `--builder` flag (#1015), which would build
+// on a builder other than the one setup-buildx pinned.
+func ciImageRecipeBuilderProblems(recipe []string) []string {
+	var problems []string
+	for _, line := range recipe {
+		if ciBuilderFlag.MatchString(line) {
+			problems = append(problems, fmt.Sprintf("image recipe line %q passes --builder, want none: "+
+				"the build must run on the builder setup-buildx pinned", strings.TrimSpace(line)))
+		}
 	}
 	return problems
 }
@@ -538,6 +628,92 @@ func TestCIWorkflowPreparesTheRunnerBeforeMakeImage(t *testing.T) {
 	}
 }
 
+// TestCIWorkflowKeepsThePinnedBuilder pins scenario 11d against the real
+// files: nothing in the image job or the Makefile's image recipe switches to a
+// builder other than the one setup-buildx pinned.
+func TestCIWorkflowKeepsThePinnedBuilder(t *testing.T) {
+	t.Parallel()
+
+	wf := loadCIWorkflow(t)
+	jobID, _ := workflowRunStep(t, wf, ciWorkflowPath, "make image")
+	for _, problem := range ciBuilderSwitchProblems(wf, jobID) {
+		t.Errorf("%s: %s", ciWorkflowPath, problem)
+	}
+	recipe, ok := makefileRecipe(readRepoFile(t, "Makefile", ""), "image")
+	if !ok {
+		t.Fatal("the Makefile has no image: rule")
+	}
+	for _, problem := range ciImageRecipeBuilderProblems(recipe) {
+		t.Errorf("Makefile: %s", problem)
+	}
+}
+
+// TestCIBuilderSwitchRule pins scenario 11e: the rules 11d applies, checked on
+// literal workflow YAML and recipe lines so each builder switch is shown to be
+// flagged once, and the shapes that switch nothing are not.
+func TestCIBuilderSwitchRule(t *testing.T) {
+	t.Parallel()
+
+	const image = "jobs:\n  image:\n"
+	workflows := []struct {
+		// name is the subtest name.
+		name string
+		// doc is a whole workflow document whose job `image` is checked.
+		doc string
+		// want is how many problems ciBuilderSwitchProblems must report.
+		want int
+	}{
+		{name: "plain image job", doc: image + "    steps:\n      - uses: docker/setup-buildx-action@x\n      - run: make image\n"},
+		{name: "buildx create --use before make image", doc: image + "    steps:\n      - run: docker buildx create --use --name other\n      - run: make image\n", want: 1},
+		{name: "buildx use after make image", doc: image + "    steps:\n      - run: make image\n      - run: docker buildx use other\n", want: 1},
+		{name: "buildx create inside a longer script", doc: image + "    steps:\n      - run: |\n          echo hi\n          docker  buildx  create other\n", want: 1},
+		{name: "buildx build is not a switch", doc: image + "    steps:\n      - run: docker buildx build .\n"},
+		{name: "buildx in another job is not checked", doc: "jobs:\n  other:\n    steps:\n      - run: docker buildx use other\n  image:\n    steps:\n      - run: make image\n"},
+		{name: "BUILDX_BUILDER in the workflow env", doc: "env:\n  BUILDX_BUILDER: other\n" + image + "    steps:\n      - run: make image\n", want: 1},
+		{name: "BUILDX_BUILDER in the job env", doc: image + "    env:\n      BUILDX_BUILDER: other\n    steps:\n      - run: make image\n", want: 1},
+		{name: "BUILDX_BUILDER in a step env", doc: image + "    steps:\n      - run: make image\n        env:\n          BUILDX_BUILDER: other\n", want: 1},
+		{name: "BUILDX_BUILDER empty in a step env", doc: image + "    steps:\n      - run: make image\n        env:\n          BUILDX_BUILDER: \"\"\n", want: 1},
+		{name: "an unrelated env key", doc: image + "    env:\n      DOCKER_BUILDKIT: \"1\"\n    steps:\n      - run: make image\n"},
+	}
+	for _, tt := range workflows {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var wf workflow
+			if err := yaml.Unmarshal([]byte(tt.doc), &wf); err != nil {
+				t.Fatalf("decode %q: %v", tt.doc, err)
+			}
+			if problems := ciBuilderSwitchProblems(wf, "image"); len(problems) != tt.want {
+				t.Errorf("ciBuilderSwitchProblems = %q (%d problems), want %d", problems, len(problems), tt.want)
+			}
+		})
+	}
+
+	recipes := []struct {
+		// name is the subtest name.
+		name string
+		// recipe is the image rule's recipe lines.
+		recipe []string
+		// want is how many problems ciImageRecipeBuilderProblems must report.
+		want int
+	}{
+		{name: "recipe without --builder", recipe: []string{"\t$(DOCKER) buildx build --platform linux/arm64 -t x ."}},
+		{name: "recipe with a spaced --builder", recipe: []string{"\t$(DOCKER) buildx build --builder other -t x ."}, want: 1},
+		{name: "recipe with --builder=", recipe: []string{"\t$(DOCKER) buildx --builder=other build -t x ."}, want: 1},
+		{name: "--builder on two lines", recipe: []string{"\t$(DOCKER) buildx --builder a build .", "\t$(DOCKER) buildx --builder b build ."}, want: 2},
+	}
+	for _, tt := range recipes {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if problems := ciImageRecipeBuilderProblems(tt.recipe); len(problems) != tt.want {
+				t.Errorf("ciImageRecipeBuilderProblems(%q) = %q (%d problems), want %d",
+					tt.recipe, problems, len(problems), tt.want)
+			}
+		})
+	}
+}
+
 // TestCIBuildxBuilderRule pins scenario 11c: the rule 11b applies to the
 // setup-buildx step's builder inputs, checked on literal step YAML so each
 // input that would get around the digest-pinned BuildKit image is shown to be
@@ -551,7 +727,7 @@ func TestCIBuildxBuilderRule(t *testing.T) {
 		// step is one step's YAML, decoded into a workflowStep.
 		step string
 		// want lists the inputs expected to be flagged, in the order driver,
-		// endpoint, version; problem i must contain want[i].
+		// endpoint, version, append, use, name; problem i must contain want[i].
 		want []string
 	}{
 		{name: "driver absent", step: "uses: docker/setup-buildx-action@x\nwith:\n  platforms: linux/arm64\n"},
@@ -566,6 +742,18 @@ func TestCIBuildxBuilderRule(t *testing.T) {
 		{name: "driver docker under a capitalised key", step: "uses: docker/setup-buildx-action@x\nwith:\n  Driver: docker\n", want: []string{"driver"}},
 		{name: "version under an upper-case key", step: "uses: docker/setup-buildx-action@x\nwith:\n  VERSION: latest\n", want: []string{"version"}},
 		{name: "driver docker plus endpoint", step: "uses: docker/setup-buildx-action@x\nwith:\n  driver: docker\n  endpoint: tcp://buildkitd:1234\n", want: []string{"driver", "endpoint"}},
+		{name: "append set", step: "uses: docker/setup-buildx-action@x\nwith:\n  append: |\n    - endpoint: tcp://buildkitd:1234\n", want: []string{"append"}},
+		{name: "append empty string", step: "uses: docker/setup-buildx-action@x\nwith:\n  append: \"\"\n", want: []string{"append"}},
+		{name: "append under a capitalised key", step: "uses: docker/setup-buildx-action@x\nwith:\n  Append: x\n", want: []string{"append"}},
+		{name: "use true", step: "uses: docker/setup-buildx-action@x\nwith:\n  use: true\n"},
+		{name: "use quoted true", step: "uses: docker/setup-buildx-action@x\nwith:\n  use: \"true\"\n"},
+		{name: "use false", step: "uses: docker/setup-buildx-action@x\nwith:\n  use: false\n", want: []string{"use"}},
+		{name: "use quoted false", step: "uses: docker/setup-buildx-action@x\nwith:\n  use: \"false\"\n", want: []string{"use"}},
+		{name: "use empty string", step: "uses: docker/setup-buildx-action@x\nwith:\n  use: \"\"\n", want: []string{"use"}},
+		{name: "use false under an upper-case key", step: "uses: docker/setup-buildx-action@x\nwith:\n  USE: false\n", want: []string{"use"}},
+		{name: "name set", step: "uses: docker/setup-buildx-action@x\nwith:\n  name: builder\n", want: []string{"name"}},
+		{name: "a step name is not the name input", step: "name: set up buildx\nuses: docker/setup-buildx-action@x\nwith:\n  driver-opts: image=moby/buildkit@sha256:abc\n"},
+		{name: "use false plus name", step: "uses: docker/setup-buildx-action@x\nwith:\n  use: false\n  name: builder\n", want: []string{"use", "name"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

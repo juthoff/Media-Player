@@ -89,6 +89,12 @@ const (
 // nested inside the repo, so the script under test is not part of this module's
 // file tree; if the module has been vendored or extracted on its own, there is
 // nothing to test and the caller skips rather than fails.
+//
+// It is one of two root finders, on purpose (#987). makefileRoot, which every
+// repository document read goes through (readRepoFile), needs only a Makefile;
+// this one also requires tools/generate.sh, because the script and contract
+// tests that call it stage that file, and it skips with its own message. Kept
+// apart so neither set of callers changes when it skips.
 func repoRoot(t *testing.T) string {
 	t.Helper()
 

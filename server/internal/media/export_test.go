@@ -111,3 +111,16 @@ func ProbeArgsForTest() []string {
 func ThumbnailArgsForTest(offset time.Duration, streamIndex int) []string {
 	return thumbnailArgs(offset, streamIndex, probeDescriptorPath)
 }
+
+// WebVTTArgsForTest returns the argv webvttArgs builds to convert the embedded
+// subtitle stream mapSpec selects, reading from the same descriptor path
+// ThumbnailArgsForTest names.
+//
+// It exists for ThumbnailArgsForTest's reason: memoryceilingmeasure_test.go
+// runs the conversion child unbounded with exactly the flags the scanner's
+// conversion runs, its operand pointed at the fixture's path, and reports its
+// peak resident set beside the other two children's (#951). Embedded only (an
+// empty demuxer): a sidecar conversion is not measured.
+func WebVTTArgsForTest(mapSpec string) []string {
+	return webvttArgs("", mapSpec, probeDescriptorPath)
+}

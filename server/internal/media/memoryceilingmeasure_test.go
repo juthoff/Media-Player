@@ -24,7 +24,9 @@
 //  3. per fixture, the peak resident set unbounded of ffprobe — the figure
 //     #212 reported (~1.4 GB for its 64-track file) — and of the ffmpeg
 //     extraction Extract runs (#742), so the address-space ceilings have a
-//     resident-size figure beside them against the Pi's one gigabyte
+//     resident-size figure beside them against the Pi's one gigabyte; and, for
+//     a fixture with a text subtitle stream, of the ffmpeg WebVTT conversion of
+//     that stream (#951)
 //
 // The fixtures: a realistic film (1080p H.264, eight AAC tracks, eight
 // mov_text subtitles); #212's aggregate attack three ways — one 4K stream
@@ -75,6 +77,9 @@ type measureFixture struct {
 	name string
 	// root and rel locate the file, in the two parts Probe and Extract take.
 	root, rel string
+	// subtitleMap is the -map spec of a text subtitle stream whose WebVTT
+	// conversion is measured too, or "" when the fixture carries none.
+	subtitleMap string
 }
 
 // TestMeasureMemoryCeiling runs the measurement. See the file comment.
@@ -137,6 +142,10 @@ func measureFixtureCeilings(t *testing.T, fixture measureFixture) {
 		peakChildRSS(t, "ffprobe", media.ProbeArgsForTest(), fixture),
 		peakChildRSS(t, "ffmpeg", media.ThumbnailArgsForTest(500*time.Millisecond, defaultStreamIndex), fixture),
 		outcome(probeUnder(t, fixture, 0)), outcome(extractUnder(t, fixture, 0)))
+	if fixture.subtitleMap != "" {
+		t.Logf("%s: unbounded peak RSS ffmpeg WebVTT conversion of %s %s", fixture.name, fixture.subtitleMap,
+			peakChildRSS(t, "ffmpeg", media.WebVTTArgsForTest(fixture.subtitleMap), fixture))
+	}
 
 	probeNeeds := searchCeiling(func(limit uint64) bool { return probeUnder(t, fixture, limit) == nil })
 	extractNeeds := searchCeiling(func(limit uint64) bool { return extractUnder(t, fixture, limit) == nil })
@@ -296,7 +305,8 @@ func realisticFixture(t *testing.T) measureFixture {
 		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
 		"-c:a", "aac", "-c:s", "mov_text")
 	root, rel := encode(t, "Spielfilm.mp4", args...)
-	return measureFixture{name: "realistic", root: root, rel: rel}
+	// The first of the eight mov_text tracks; the conversion maps one at a time.
+	return measureFixture{name: "realistic", root: root, rel: rel, subtitleMap: "0:s:0"}
 }
 
 // longFilmFixture is a three-hour film with eight audio tracks. Its cost is
@@ -455,7 +465,8 @@ func TestMeasureCeilingSearch(t *testing.T) {
 // linux or ffmpeg. Scenarios and the attributes each checks:
 //  1. probeArgs' argv: the result's length, the path occurring exactly once,
 //     "/dev/fd/3" occurring nowhere, every other element unchanged, no error
-//  2. thumbnailArgs' argv: the same
+//  2. thumbnailArgs' argv, and webvttArgs' argv for an embedded stream
+//     (#951): the same
 //  3. every row: the input slice is element for element what it was before
 //     the call, so the descriptor argv is not edited in place
 //  4. an argv without "/dev/fd/3": a non-nil error and a nil slice
@@ -478,6 +489,10 @@ func TestMeasureOperandSubstitution(t *testing.T) {
 		{
 			name: "thumbnail argv gets the path in place of the descriptor",
 			argv: media.ThumbnailArgsForTest(500*time.Millisecond, 0),
+		},
+		{
+			name: "webvtt argv gets the path in place of the descriptor",
+			argv: media.WebVTTArgsForTest("0:s:0"),
 		},
 		{name: "argv without the descriptor is refused", argv: []string{"-v", "error", "-i", "pipe:0"}, wantErr: true},
 		{name: "argv with the descriptor twice is refused", argv: []string{"-i", descriptor, "-i", descriptor}, wantErr: true},

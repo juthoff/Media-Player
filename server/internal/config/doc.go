@@ -59,6 +59,15 @@
 //	                                                                  128 by default
 //	MEDIAPLAYER_HTTP_ALLOWED_HOSTS                      (no flag)     further host names answered,
 //	                                                                  comma-separated, none by default
+//	MEDIAPLAYER_HTTP_TRUSTED_PROXIES                    (no flag)     proxies whose X-Forwarded-For is
+//	                                                                  read, comma-separated, none by default
+//	MEDIAPLAYER_HTTP_TRUSTED_HOPS                       (no flag)     hops skipped in that header but
+//	                                                                  never trusted as the peer,
+//	                                                                  comma-separated, none by default
+//	MEDIAPLAYER_RUNTIME_CHILD_UID                       (no flag)     uid ffprobe and ffmpeg run as,
+//	                                                                  0 (the server's own) by default
+//	MEDIAPLAYER_RUNTIME_CHILD_GID                       (no flag)     gid ffprobe and ffmpeg run as,
+//	                                                                  0 (the server's own) by default
 //	MEDIAPLAYER_SCAN_ON_STARTUP                         (no flag)     scan every root at boot,
 //	                                                                  false by default
 //
@@ -70,11 +79,12 @@
 // Adding a setting here means working through the parity checklist in
 // deploy/addon/README.md, which lists every key and its add-on option (#44).
 //
-// Ten settings have no flag, for two different reasons. Neither credential
+// Fourteen settings have no flag, for two different reasons. Neither credential
 // has one because a flag is visible in the process list to every user on the
 // machine, and both of these are secrets. The runtime memory limit, the three
-// connection caps, the two streaming durations, the allowed hosts and the
-// startup scan have no flag for an unrelated reason: each is a
+// connection caps, the two streaming durations, the allowed hosts, the trusted
+// proxies, the trusted hops, the child uid and gid and the startup scan have no
+// flag for an unrelated reason: each is a
 // once-per-deployment value, a tuning or a fact about the network the server
 // sits on, not something worth overriding for a single invocation the way a
 // listen address or a log level can be.

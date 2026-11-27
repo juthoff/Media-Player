@@ -241,7 +241,7 @@ unwrapped_min_run=120
 wrapped_min_lines=4
 wrapped_min_width=60
 
-# mixed_min_total: the base64-alphabet characters, summed over every tracked
+# mixed_min_total: the base64 and base64url characters, summed over every tracked
 # path that holds an upper-case letter and a digit anywhere, at which every
 # such path fails (#869). Random base64 almost always holds both (about 93% of
 # random 16-character runs hold an upper-case letter and a digit), real names almost never do:
@@ -273,19 +273,24 @@ mixed_min_total=$((wrapped_min_lines * wrapped_min_width))
 # tracked line is pure base64url of even 40 characters, so the thresholds stand.
 # In path names a base64url run stops at "/" and so measures one component, and
 # the long ADR file names in docs/decisions are kebab runs of up to 72; four
-# reach wrapped_min_width today, wrapped_min_lines on their own. wide_url_run_re
+# reach wrapped_min_width today, wrapped_min_lines on their own. wide_b64url_run_re
 # therefore counts towards the wrapped path shape only when the run mixes upper
 # case, lower case and digits, as random base64url of that width almost always
 # does and no kebab or snake name does (see path_offenders).
 unwrapped_re="[A-Za-z0-9+/]{${unwrapped_min_run},}|[A-Za-z0-9_-]{${unwrapped_min_run},}"
 wide_run_re="[A-Za-z0-9+/]{${wrapped_min_width},}"
-wide_url_run_re="[A-Za-z0-9_-]{${wrapped_min_width},}"
-wrapped_re="^[[:space:]]*(${wide_run_re}|${wide_url_run_re})={0,2}[[:space:]]*$"
-# any_run_re matches a base64-alphabet run of any length, which mixed_offenders
-# sums. upper_re, lower_re and digit_re match one character of each class.
-# mixed_offenders judges a path by upper_re and digit_re; path_offenders judges
-# a wide base64url run by all three.
-any_run_re="[A-Za-z0-9+/]+"
+wide_b64url_run_re="[A-Za-z0-9_-]{${wrapped_min_width},}"
+wrapped_re="^[[:space:]]*(${wide_run_re}|${wide_b64url_run_re})={0,2}[[:space:]]*$"
+# any_run_re matches a run of any length over the base64 and base64url
+# alphabets together, which mixed_offenders sums. Merged here, unlike in the
+# shapes above, because mixed_offenders counts only the paths holding an
+# upper-case letter and a digit, which no tracked path does, so the kebab and
+# snake names a merged class would join never reach the sum; and a base64url
+# payload's own - and _ count towards it (#977). upper_re, lower_re and
+# digit_re match one character of each class. mixed_offenders judges a path by
+# upper_re and digit_re; path_offenders judges a wide base64url run by all
+# three.
+any_run_re="[A-Za-z0-9+/_-]+"
 upper_re="[A-Z]"
 lower_re="[a-z]"
 digit_re="[0-9]"
@@ -372,6 +377,16 @@ wrapped=$(
 # text, so nul_re sees a NUL wherever it sits, and -l stops at the first one. An
 # empty file holds no line and is never listed. Without --null a name holding a
 # newline prints as consecutive lines, as in the other passes.
+#
+# A grep that cannot match a NUL at all passes every file as NUL-free: busybox
+# grep cuts each line at the NUL, matches nothing and exits 1, which grep_batch
+# reads as "no match" (#970). So grep is first asked about a line that holds a
+# NUL, with the same flags, and a grep that does not find it fails the guard.
+# The probe is stdin from the builtin printf: no file to collide with a tracked
+# path, and nothing new for the scrubbed-PATH tests to link.
+if ! printf 'probe\000line\n' | grep -a -q -e "$nul_re"; then
+  base64_failed
+fi
 grep_binary=$(
   tracked_files \
     | (cd "$snapshot" && xargs -0 -r sh -c "$grep_batch" grep -a -l -e "$nul_re" --)
@@ -457,7 +472,7 @@ distinct_tracked_paths() {
 # crosses a directory is still one run, so this is the stricter of the two.
 # Measured against the tree, the longest run in any tracked path is under 50.
 # A base64url run has no "/" and so stays inside one component; it counts
-# towards the wrapped shape only when mixed (see wide_url_run_re).
+# towards the wrapped shape only when mixed (see wide_b64url_run_re).
 #
 # Bash's own =~ does the matching, so a name holding a newline stays one unit
 # and no program beyond git runs. distinct_tracked_paths feeds a pipeline rather
@@ -486,14 +501,14 @@ path_offenders() {
           rest=${rest#*"${BASH_REMATCH[0]}"}
         done
         # The base64url runs, cut the same way. A run counts only when it is
-        # mixed (see wide_url_run_re) and holds no standard wide run, which the
+        # mixed (see wide_b64url_run_re) and holds no standard wide run, which the
         # loop above has already counted: a 70-character alphanumeric name with
         # a -suffix is one run in each alphabet and must count once. A standard
         # run that crosses a / can still share characters with a base64url run
         # in the next component and both count; that errs towards failing, never
         # towards letting a payload through.
         rest=$path
-        while [[ $rest =~ $wide_url_run_re ]]; do
+        while [[ $rest =~ $wide_b64url_run_re ]]; do
           # Copied out first: each test below overwrites BASH_REMATCH.
           run=${BASH_REMATCH[0]}
           rest=${rest#*"$run"}
@@ -519,11 +534,11 @@ path_offenders() {
 paths=$(path_offenders) || base64_failed
 
 # mixed_offenders prints every tracked path holding an upper-case letter and a
-# digit (see mixed_min_total) when the base64-alphabet characters of those
+# digit (see mixed_min_total) when the base64 and base64url characters of those
 # paths add up to mixed_min_total or more; otherwise it prints nothing. It
 # catches a payload chopped into runs too short for either shape path_offenders
 # applies. A counted path's characters are its runs' lengths added together,
-# cut as path_offenders cuts them. Not ${path//[!A-Za-z0-9+\/]/}: bash 3.2
+# cut by any_run_re. Not ${path//[!A-Za-z0-9+\/_-]/}: bash 3.2
 # runs that in time quadratic in the path's length, about 0.6s for one
 # 4096-byte name, where this loop takes 0.02s. An unmerged path is judged
 # once, read from the same distinct_tracked_paths.
@@ -557,6 +572,6 @@ report "text files must not carry an encoded payload (${wrapped_min_lines}+ line
 report "files holding a NUL byte (UTF-16 text, a payload appended to a script, an unnamed zip) must not be committed:" "$grep_binary"
 report "tracked symlinks must not carry an encoded payload in their link text (either shape above):" "$symlinks"
 report "tracked path names must not carry an encoded payload (a base64 or base64url run of ${unwrapped_min_run}+ characters in one path, or ${wrapped_min_lines}+ runs of ${wrapped_min_width}+ across all paths, a base64url one counted only when it mixes upper case, lower case and digits):" "$paths"
-report "tracked path names must not carry an encoded payload (${mixed_min_total}+ base64-alphabet characters across all paths holding an upper-case letter and a digit):" "$mixed"
+report "tracked path names must not carry an encoded payload (${mixed_min_total}+ base64 or base64url characters across all paths holding an upper-case letter and a digit):" "$mixed"
 
 exit "$status"

@@ -66,7 +66,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -195,22 +194,6 @@ func TestProbeRefusesAFileTheChildCannotRead(t *testing.T) {
 // proves scenario 4 took the post-fork branch.
 const raceWarning = "stopped being readable by the identity ffprobe runs as"
 
-// requireRootOnLinuxForAFake skips the calling test unless it runs as root on
-// linux. Root, because a child under another uid needs setgroups. Linux,
-// because the fake is a script under t.TempDir and the child must reach it:
-// linux's os.TempDir is the world-traversable /tmp, while a darwin root's is a
-// per-user directory only root may enter.
-func requireRootOnLinuxForAFake(t *testing.T) {
-	t.Helper()
-
-	if runtime.GOOS != "linux" {
-		t.Skipf("skipping: the child cannot reach a fake under %s's temporary directory", runtime.GOOS)
-	}
-	if os.Geteuid() != 0 {
-		t.Skip("skipping: only root can start a child under another uid")
-	}
-}
-
 // openToTheChild makes dir and its parent — the per-test directory t.TempDir
 // creates 0700 — traversable by every uid, so a child under unreadableChild
 // can run a script in dir or chmod a file in it.
@@ -231,7 +214,7 @@ func openToTheChild(t *testing.T, dir string) {
 func TestProbeAsksTheModeAgainWhenTheDescriptorFails(t *testing.T) {
 	t.Parallel()
 
-	requireRootOnLinuxForAFake(t)
+	requireRootOnLinux(t)
 
 	tests := []struct {
 		// name is the subtest's name.

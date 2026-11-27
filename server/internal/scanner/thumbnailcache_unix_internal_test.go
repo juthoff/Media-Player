@@ -14,8 +14,8 @@
 // and subtitleWords are all unexported — see thumbnailcache_internal_test.go's
 // header for the rest of that reasoning.
 //
-// This mirrors internal/storage's foreignDataDirOwner and its
-// TestForeignDataDirOwner (tighten_unix_test.go, scenario 44): the same owner
+// This mirrors internal/storage's foreignOwner and its
+// TestForeignOwner (tighten_unix_test.go, scenario 44): the same owner
 // rule — this process or root is fine, anybody else is not — and the same
 // fail-closed stance on a Sys() value that names no owner. A cache directory
 // somebody else owns can be chmod-ed back open by that somebody the moment
@@ -143,7 +143,7 @@ func TestForeignCacheDirOwner(t *testing.T) {
 			sys:         nil,
 			wantForeign: true,
 			why: "an owner that could not be determined is not an owner that is fine — the stance " +
-				"internal/storage's foreignDataDirOwner takes for the data directory",
+				"internal/storage's foreignOwner takes for the data directory",
 		},
 		{
 			name:        "a value that is not a Stat_t fails closed",

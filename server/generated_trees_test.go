@@ -800,7 +800,8 @@ func TestGeneratedTreesFromRulePaths(t *testing.T) {
 func generatedTreeRegistry(t *testing.T) []string {
 	t.Helper()
 
-	trees := generatedTreesFromGitattributes(readRepoFile(t, ".gitattributes", generateHint))
+	// No hint: .gitattributes is not generated, so `make generate` is no remedy (#987).
+	trees := generatedTreesFromGitattributes(readRepoFile(t, ".gitattributes", ""))
 	if len(trees) == 0 {
 		t.Fatal(".gitattributes, the registry of generated trees, marks no `<dir>/** " +
 			"linguist-generated=true` entry: either the entries are gone or the parser no longer " +

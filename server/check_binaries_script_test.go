@@ -400,17 +400,17 @@
 //     counted again, which would reach four.
 //
 // Scenarios 89 to 92 cover the whole-path rule of #880: a path holding an
-// upper-case letter and a digit anywhere counts every [A-Za-z0-9+/] character
-// it holds towards the 240 threshold, so cutting a payload with - _ . into runs
-// that each miss a class no longer hides it.
+// upper-case letter and a digit anywhere counts every [A-Za-z0-9+/_-] character
+// it holds towards the 240 threshold (the - and _ since #977), so cutting a
+// payload with - _ . into runs that each miss a class no longer hides it.
 //  89. five tracked clean-bodied files, each named a distinct 52-character
 //     checkBinariesURLRun plus .txt: exit status 1, stderr names all five. No
 //     standard run in any of them is mixed (the test checks), but each path
-//     holds an upper-case letter and a digit and 51 alphabet characters, txt
-//     included: 255 in all.
-//  90. four such names of 48 characters and one of 52: exit status 0, stderr
-//     names none of them. 4×47 + 51 = 239, one under the threshold; the test
-//     checks the exact total. A boundary guard, which also passes before #880.
+//     holds an upper-case letter and a digit and 55 counted characters, txt
+//     included: 275 in all.
+//  90. four such names of 45 characters and one of 44: exit status 0, stderr
+//     names none of them. 4×48 + 47 = 239 counting the - and _, one under the
+//     threshold; the test checks the exact total. A boundary guard.
 //  91. ten tracked clean-bodied files, each named a distinct 30-character run
 //     of upper- and lower-case letters with no digit, plus .txt: exit status
 //     0, stderr names none of them. 330 characters, but a path with no digit
@@ -429,6 +429,17 @@
 //     + 3 = 36 and the total is exactly 240, the threshold; the test checks
 //     that total and that the fixtures hold one / in all, so a count that left
 //     the / out would reach 239 and pass.
+//  94. a tracked clean file, under a scrubbed PATH whose grep is a stub that
+//     always exits 1 and prints nothing, the way busybox grep answers the NUL
+//     pass's pattern: exit status 1, stderr carries the guard's own
+//     base64-scan reason. Before the NUL pass the guard greps a known NUL line
+//     with that pass's flags, so a grep that cannot match a NUL fails the guard
+//     instead of passing every file as NUL-free (#970).
+//  95. five tracked clean-bodied files, each named a distinct 45-character
+//     checkBinariesURLRun plus .txt: exit status 1, stderr names all five.
+//     5×48 = 240 counting the - and _, exactly the threshold (the test checks
+//     the exact total); without them the paths hold only their alphanumerics
+//     and stay under it, so the - and _ must count (#977).
 //
 // Every scenario in TestCheckBinariesScript also asserts that stderr does not
 // name the clean file staged beside the fixtures.
@@ -696,14 +707,19 @@ func checkBinariesURLWrapped(t *testing.T, lines int) string {
 // checkBinariesStdAlphabet is the standard base64 alphabet [A-Za-z0-9+/].
 const checkBinariesStdAlphabet = checkBinariesUpper + checkBinariesLower + checkBinariesDigits + "+/"
 
+// checkBinariesCountedAlphabet is every character mixed_offenders counts: the
+// standard alphabet and base64url's - and _ (#977).
+const checkBinariesCountedAlphabet = checkBinariesStdAlphabet + "-_"
+
 // checkBinariesAlphabetChars returns how many characters of path lie in
-// checkBinariesStdAlphabet: the length of all its standard runs added
-// together, which is what a path counts towards the aggregate path-name
-// threshold once it holds an upper-case letter and a digit (#880).
+// checkBinariesCountedAlphabet: the length of all its base64 and base64url
+// runs added together, which is what a path counts towards the aggregate
+// path-name threshold once it holds an upper-case letter and a digit (#880,
+// #977).
 func checkBinariesAlphabetChars(path string) int {
 	n := 0
 	for _, c := range path {
-		if strings.ContainsRune(checkBinariesStdAlphabet, c) {
+		if strings.ContainsRune(checkBinariesCountedAlphabet, c) {
 			n++
 		}
 	}
@@ -722,10 +738,10 @@ func checkBinariesAlphabetTotal(t *testing.T, paths []string, want int, exact bo
 		total += checkBinariesAlphabetChars(p)
 	}
 	if exact && total != want {
-		t.Fatalf("fixture paths %q hold %d standard-alphabet characters, want exactly %d", paths, total, want)
+		t.Fatalf("fixture paths %q hold %d base64 or base64url characters, want exactly %d", paths, total, want)
 	}
 	if !exact && total < want {
-		t.Fatalf("fixture paths %q hold %d standard-alphabet characters, want at least %d", paths, total, want)
+		t.Fatalf("fixture paths %q hold %d base64 or base64url characters, want at least %d", paths, total, want)
 	}
 }
 
@@ -1271,12 +1287,12 @@ func TestCheckBinariesScript(t *testing.T) {
 	// The whole-path fixtures (#880). wholePathName names one
 	// checkBinariesURLRun plus .txt, checked to hold an upper-case letter and a
 	// digit but no mixed standard run: the - and _ cut it into 10-character
-	// runs, each all lower or all upper case. A 52-character run keeps 48
-	// alphanumerics and a 48-character one 44, so with txt they count 51 and 47.
+	// runs, each all lower or all upper case. Since #977 the - and _ count too,
+	// so an n-character run counts n + 3 with its txt.
 	wholePathName := func(n, skip int) string {
 		return checkBinariesMustHaveNoMixedRun(t, checkBinariesMustHaveUpperDigit(t, checkBinariesURLRun(t, n, skip)+".txt"))
 	}
-	// Five 52-character names: 255 characters, past the 240 threshold.
+	// Five 52-character names: 5*55 = 275 characters, past the 240 threshold.
 	splitURLNames := checkBinariesDistinct(t, []string{
 		wholePathName(52, 0),
 		wholePathName(52, 52),
@@ -1285,15 +1301,29 @@ func TestCheckBinariesScript(t *testing.T) {
 		wholePathName(52, 208),
 	})
 	checkBinariesAlphabetTotal(t, splitURLNames, 240, false)
-	// Four 48-character names and one 52-character one: 4*47 + 51 = 239.
+	// Four 45-character names and one 44-character one: 4*48 + 47 = 239.
 	splitURLUnderNames := checkBinariesDistinct(t, []string{
-		wholePathName(48, 300),
-		wholePathName(48, 348),
-		wholePathName(48, 396),
-		wholePathName(48, 444),
-		wholePathName(52, 492),
+		wholePathName(45, 300),
+		wholePathName(45, 348),
+		wholePathName(45, 396),
+		wholePathName(45, 444),
+		wholePathName(44, 492),
 	})
 	checkBinariesAlphabetTotal(t, splitURLUnderNames, 239, true)
+	// Five 45-character names: 5*48 = 240 exactly, the threshold, reached only
+	// because the - and _ count (#977); their standard runs alone stay below it,
+	// which the test checks.
+	splitURLAtNames := checkBinariesDistinct(t, []string{
+		wholePathName(45, 600),
+		wholePathName(45, 648),
+		wholePathName(45, 696),
+		wholePathName(45, 744),
+		wholePathName(45, 792),
+	})
+	checkBinariesAlphabetTotal(t, splitURLAtNames, 240, true)
+	if joined := strings.Join(splitURLAtNames, ""); !strings.ContainsAny(joined, "-_") {
+		t.Fatalf("fixture paths %q hold no - or _, want some: without them the scenario tests nothing new", splitURLAtNames)
+	}
 	// Ten 30-character CamelCase-shaped runs of upper- and lower-case letters
 	// only: 330 characters with txt, none of them a digit.
 	letterNames := withTxt(checkBinariesDistinct(t, checkBinariesNameRunsAt(60,
@@ -1717,16 +1747,22 @@ func TestCheckBinariesScript(t *testing.T) {
 			wantNotNamed: stdInURLNames,
 		},
 		{
-			name:      "five tracked files named 52-character runs cut by - and _ into unmixed pieces, 255 characters in all, fail naming all five",
+			name:      "five tracked files named 52-character runs cut by - and _ into unmixed pieces, 275 characters in all, fail naming all five",
 			files:     nameFixtures(splitURLNames...),
 			wantExit:  1,
 			wantLines: splitURLNames,
 		},
 		{
-			name:         "four 48-character and one 52-character names cut by - and _, 239 characters in all, pass",
+			name:         "four 45-character and one 44-character names cut by - and _, 239 characters in all, pass",
 			files:        nameFixtures(splitURLUnderNames...),
 			wantExit:     0,
 			wantNotNamed: splitURLUnderNames,
+		},
+		{
+			name:      "five 45-character names cut by - and _, 240 characters in all counting the - and _, fail naming all five",
+			files:     nameFixtures(splitURLAtNames...),
+			wantExit:  1,
+			wantLines: splitURLAtNames,
 		},
 		{
 			name:         "ten tracked files named 30-character runs of letters with no digit pass, as CamelCase names never count",
@@ -2486,6 +2522,31 @@ func TestCheckBinariesScriptGrepReadError(t *testing.T) {
 	code, stdout, stderr := exitCode(t, filepath.Join("tools", "check-binaries.sh"), root, env)
 
 	checkBinariesWantGuardFailure(t, code, stdout, stderr, checkBinariesBase64Reason, "a grep that errors in the base64 scan must fail the guard")
+}
+
+// TestCheckBinariesScriptGrepMatchesNoNUL runs tools/check-binaries.sh with a
+// scrubbed PATH whose grep is a stub that always exits 1 and prints nothing:
+// a grep that never matches, as busybox grep never matches the NUL pass's
+// pattern. This is scenario 94 in the file header.
+func TestCheckBinariesScriptGrepMatchesNoNUL(t *testing.T) {
+	// Attributes checked: process exit status, and whether stderr carries the
+	// guard's own base64-scan reason.
+	t.Parallel()
+	checkBinariesNeedTools(t)
+
+	root := checkBinariesRepo(t)
+	checkBinariesWrite(t, root, checkBinariesFixture{path: checkBinariesCleanFile, body: []byte(checkBinariesCleanBody)})
+	checkBinariesGit(t, root, "add", "--", checkBinariesCleanFile)
+
+	bin, env := checkBinariesScrubbedEnv(t, []string{"bash", "sh", "git", "file", "xargs"})
+	if err := os.WriteFile(filepath.Join(bin, "grep"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatalf("write grep stub: %v", err)
+	}
+
+	code, stdout, stderr := exitCode(t, filepath.Join("tools", "check-binaries.sh"), root, env)
+
+	checkBinariesWantGuardFailure(t, code, stdout, stderr, checkBinariesBase64Reason,
+		"a grep that cannot match a NUL byte must fail the guard, not pass every file as NUL-free (#970)")
 }
 
 // TestCheckBinariesScriptSymlinkGrepError runs tools/check-binaries.sh against
