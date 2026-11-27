@@ -184,6 +184,17 @@ Two constraints hold across the whole pipeline:
   of the root `package.json`; a second package manager would produce a second
   lockfile and resolve them differently — see
   [0008](decisions/0008-npm-workspaces.md).
+- **The root `overrides` are advisory patches, each with an exit.** JSON holds
+  no comments, so their reasons live here (#912). `glob` 14.0.6 under
+  `@joshwooding/vite-plugin-react-docgen-typescript` clears GHSA-3g3m-2fjr-6pw4,
+  which no Storybook release fixes: every `@storybook/react-vite` up to 10.6.9
+  pins that plugin at `^0.7.0`. Drop it once Storybook takes the plugin at 0.9
+  or later, which no longer uses glob. `minimatch` 11.0.9 under `eslint` and
+  `@typescript-eslint/typescript-estree` clears GHSA-g3hv-75wg-m249, which has
+  no patched 10.x. Drop those two once `eslint` is at 10.15.0 and
+  `typescript-eslint` at 8.74.0 or later, which ask for minimatch 11
+  themselves. The `minimatch` 5 under Redocly predates the advisory's range and
+  is deliberately left alone.
 
 `make build-linux-arm64` cross-compiles the deployment target directly, with no
 Docker and no emulation, so the arm64 constraint is verifiable anywhere.
