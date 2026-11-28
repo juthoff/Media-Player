@@ -70,6 +70,11 @@ ADDON_VERSION := $(shell sed -n -e 's/^version: *"\{0,1\}\([^" ]*\)"\{0,1\} *$$/
 # The registry image the manifest's `image:` names (#776), with the {arch}
 # placeholder the Supervisor fills in resolved to the one arch the add-on ships.
 ADDON_IMAGE   := $(subst {arch},aarch64,$(shell sed -n -e 's/^image: *"\{0,1\}\([^" ]*\)"\{0,1\} *$$/\1/p' $(REPO_ROOT)/deploy/addon/config.yaml))
+# The local tag addon-image gives the image it builds and addon-tag-push
+# retags as ADDON_IMAGE, the one name coupling the two targets since #954
+# split them (#1054). publish-addon.yml's `docker save` and publishLocalImage
+# in server/publish_workflow_test.go spell the same default.
+ADDON_LOCAL_IMAGE := mediaplayer-addon:dev
 GIT_COMMIT    := $(shell git -C $(REPO_ROOT) rev-parse --short HEAD 2>/dev/null)
 GIT_DIRTY     := $(if $(GIT_COMMIT),$(shell git -C $(REPO_ROOT) diff --quiet HEAD -- 2>/dev/null || echo -dirty))
 # A plain assignment rather than ?=, so only the command line replaces it: an
@@ -222,7 +227,7 @@ addon-manifest:
 # push, beside `test`.
 ## addon-image: build the Home Assistant add-on image (needs Docker)
 addon-image: addon-context
-	$(DOCKER) build --platform linux/arm64 -t mediaplayer-addon:dev $(BIN_DIR)/addon
+	$(DOCKER) build --platform linux/arm64 -t $(ADDON_LOCAL_IMAGE) $(BIN_DIR)/addon
 
 # The release guard addon-publish and addon-tag-push both run first (#776).
 # TAG is the git tag being released and must be exactly v<version>, so a tag
@@ -235,7 +240,8 @@ addon-image: addon-context
 ADDON_RELEASE_GUARD = $(if $(and $(ADDON_VERSION),$(ADDON_IMAGE)),,$(error $@: no version or image: found in deploy/addon/config.yaml))$(if $(filter-out _v$(ADDON_VERSION)_,_$(value TAG)_),$(error $@: TAG=$(value TAG) does not match the manifest version, want TAG=v$(ADDON_VERSION)))
 
 # Builds the add-on image and pushes it as the manifest's `image:` at its
-# `version`: addon-image, then addon-tag-push, which gets TAG through MAKEFLAGS.
+# `version`: addon-image, then addon-tag-push, which gets TAG, and any ADDON_LOCAL_IMAGE
+# override, through MAKEFLAGS.
 # Needs a prior `docker login ghcr.io`. deploy/addon/README.md, "Publishing a
 # release", covers the rest.
 ## addon-publish: build and push the add-on image to ghcr.io (TAG=v<manifest version>)
@@ -245,17 +251,17 @@ addon-publish:
 	$(MAKE) --no-print-directory addon-tag-push
 
 # The push half of addon-publish, building nothing: retags the image a prior
-# `make addon-image` left as mediaplayer-addon:dev and pushes it (#954).
+# `make addon-image` left as $(ADDON_LOCAL_IMAGE) and pushes it (#954).
 # .github/workflows/publish-addon.yml builds in a read-only job and runs this
 # in a separate packages:write job, after loading the image that job handed
 # over, so npm, Vite and the Go toolchain never run beside the token (#1051).
-# Needs a prior `docker login ghcr.io`. It pushes whatever mediaplayer-addon:dev
+# Needs a prior `docker login ghcr.io`. It pushes whatever $(ADDON_LOCAL_IMAGE)
 # the local store holds, built from any commit, so by hand run addon-publish,
 # which builds it from this checkout first.
 ## addon-tag-push: push an already built add-on image to ghcr.io (TAG=v<manifest version>)
 addon-tag-push:
 	$(ADDON_RELEASE_GUARD)
-	$(DOCKER) tag mediaplayer-addon:dev $(ADDON_IMAGE):$(ADDON_VERSION)
+	$(DOCKER) tag $(ADDON_LOCAL_IMAGE) $(ADDON_IMAGE):$(ADDON_VERSION)
 	$(DOCKER) push $(ADDON_IMAGE):$(ADDON_VERSION)
 
 # Copies the add-on onto a Home Assistant host as a local add-on, for the

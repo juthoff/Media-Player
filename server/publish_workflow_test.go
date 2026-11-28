@@ -93,6 +93,16 @@
 //     make; and the upload and download steps' `with.name` are equal and
 //     non-empty, so the publish job pushes only the image whose digest the
 //     build job recorded
+//  13. One local image name, skipped without make (issue #1054) — checks, with
+//     ADDON_LOCAL_IMAGE=<publishLocalOverride> passed on the command line and
+//     DOCKER=docker: for `make -n addon-image`, a line whose first fields are
+//     `docker build` has a `-t` field followed by the override; for `make -n
+//     addon-tag-push TAG=v<version>`, a line whose fields are exactly `docker
+//     tag <override> <image>:<version>`, `{arch}` replaced by aarch64; for
+//     `make -n addon-publish TAG=v<version>`, both lines, the build line before
+//     the tag line, so the override reaches the sub-makes; and no target's
+//     output contains `mediaplayer-addon:dev`, so the build and the retag read
+//     the name from the one variable
 package server_test
 
 import (
@@ -144,8 +154,15 @@ func stepIndexFrom(steps []workflowStep, from int, matches func(step workflowSte
 }
 
 // publishLocalImage is the tag `make addon-image` gives the image it builds,
-// which addon-tag-push retags under the ghcr.io name.
+// which addon-tag-push retags under the ghcr.io name. It mirrors the
+// Makefile's ADDON_LOCAL_IMAGE default and the name the publish workflow's
+// `docker save` step archives.
 const publishLocalImage = "mediaplayer-addon:dev"
+
+// publishLocalOverride is the ADDON_LOCAL_IMAGE value scenario 13 passes on
+// the make command line, distinct from publishLocalImage so a recipe that
+// still hard-codes the default is caught.
+const publishLocalOverride = "example-local:override"
 
 // publishTargets are the Makefile targets that push a release: addon-tag-push
 // on its own, and addon-publish, which builds first and then runs it.
@@ -192,6 +209,19 @@ func publishManifestRelease(t *testing.T) (version, image string) {
 		t.Fatalf("%s/config.yaml has no version", addonDir)
 	}
 	return manifest.Version, manifest.Image
+}
+
+// publishReleaseRef returns the manifest version and the ghcr.io reference
+// addon-tag-push pushes it under, `{arch}` resolved to aarch64, failing the
+// test if the manifest names no image.
+func publishReleaseRef(t *testing.T) (version, ref string) {
+	t.Helper()
+
+	version, image := publishManifestRelease(t)
+	if image == "" {
+		t.Fatalf("%s/config.yaml has no image; issue #776 names the ghcr.io package there", addonDir)
+	}
+	return version, strings.ReplaceAll(image, "{arch}", "aarch64") + ":" + version
 }
 
 // TestPublishWorkflowTriggersOnVersionTagsOnly pins scenario 1: a push of a
@@ -383,11 +413,7 @@ func TestPublishWorkflowKeepsExpressionsOutOfScripts(t *testing.T) {
 func TestAddonPublishTagsAndPushesTheManifestRelease(t *testing.T) {
 	t.Parallel()
 
-	version, image := publishManifestRelease(t)
-	if image == "" {
-		t.Fatalf("%s/config.yaml has no image; issue #776 names the ghcr.io package there", addonDir)
-	}
-	ref := strings.ReplaceAll(image, "{arch}", "aarch64") + ":" + version
+	version, ref := publishReleaseRef(t)
 	tagFields := []string{"docker", "tag", publishLocalImage, ref}
 
 	tests := []struct {
@@ -573,6 +599,108 @@ func TestAddonPublishRefusesAMismatchedTag(t *testing.T) {
 									target, tc.tag, tt.why, err, out)
 							}
 						})
+					}
+				})
+			}
+		})
+	}
+}
+
+// TestAddonLocalImageNameIsOneOverridableVariable pins scenario 13 (issue
+// #1054): addon-image builds, and addon-tag-push retags, the image named by
+// ADDON_LOCAL_IMAGE, so overriding it on the command line moves both recipes
+// — and addon-publish's sub-makes — off the default together.
+func TestAddonLocalImageNameIsOneOverridableVariable(t *testing.T) {
+	t.Parallel()
+
+	version, ref := publishReleaseRef(t)
+	tagFields := []string{"docker", "tag", publishLocalOverride, ref}
+	override := "ADDON_LOCAL_IMAGE=" + publishLocalOverride
+
+	// buildsOverride reports whether line runs docker build with `-t` followed
+	// by the override.
+	buildsOverride := func(line string) bool {
+		if !lineFieldsPrefix(line, "docker", "build") {
+			return false
+		}
+		fields := strings.Fields(line)
+		i := slices.Index(fields, "-t")
+		return i >= 0 && i+1 < len(fields) && fields[i+1] == publishLocalOverride
+	}
+	// tagsOverride reports whether line's fields are exactly the retag of the
+	// override under the release name.
+	tagsOverride := func(line string) bool { return slices.Equal(strings.Fields(line), tagFields) }
+
+	tests := []struct {
+		// target is the Makefile target dry-run.
+		target string
+		// args are the arguments after the target, the override among them.
+		args []string
+		// builds reports whether the target builds the image.
+		builds bool
+		// tags reports whether the target retags the image.
+		tags bool
+	}{
+		{target: "addon-image", args: []string{"DOCKER=docker", override}, builds: true},
+		{target: "addon-tag-push", args: []string{"TAG=v" + version, "DOCKER=docker", override}, tags: true},
+		// make -n still runs a $(MAKE) line, so the sub-makes' recipes appear in
+		// this dry run, and a command-line override reaches them via MAKEFLAGS.
+		{target: "addon-publish", args: []string{"TAG=v" + version, "DOCKER=docker", override}, builds: true, tags: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.target, func(t *testing.T) {
+			t.Parallel()
+
+			out := makeDryRun(t, append([]string{tt.target}, tt.args...)...)
+			outLines := slices.Collect(strings.Lines(out))
+			buildLine := slices.IndexFunc(outLines, buildsOverride)
+			tagLine := slices.IndexFunc(outLines, tagsOverride)
+			command := "make -n " + tt.target + " " + strings.Join(tt.args, " ")
+
+			checks := []struct {
+				// name is the subtest name.
+				name string
+				// applies reports whether the row checks this target.
+				applies bool
+				// ok reports whether the dry run met the row.
+				ok bool
+				// why is the failure message.
+				why string
+			}{
+				{
+					name:    "builds under the override",
+					applies: tt.builds,
+					ok:      buildLine >= 0,
+					why:     "no `docker build` line has `-t " + publishLocalOverride + "`",
+				},
+				{
+					name:    "retags the override",
+					applies: tt.tags,
+					ok:      tagLine >= 0,
+					why:     "no line is exactly `" + strings.Join(tagFields, " ") + "`",
+				},
+				{
+					name:    "builds before retagging",
+					applies: tt.builds && tt.tags,
+					ok:      buildLine >= 0 && buildLine < tagLine,
+					why:     fmt.Sprintf("build of the override at line %d, retag at line %d; want the build first (-1 means absent)", buildLine, tagLine),
+				},
+				{
+					name:    "names no default image",
+					applies: true,
+					ok:      !strings.Contains(out, publishLocalImage),
+					why:     "output still names " + publishLocalImage + ", so a recipe ignores ADDON_LOCAL_IMAGE",
+				},
+			}
+			for _, check := range checks {
+				if !check.applies {
+					continue
+				}
+				t.Run(check.name, func(t *testing.T) {
+					// Attributes checked: the fields and order of the dry run's
+					// docker build and docker tag lines, and its text
+					if !check.ok {
+						t.Errorf("%s: %s:\n%s", command, check.why, out)
 					}
 				})
 			}
