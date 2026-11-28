@@ -16,6 +16,12 @@
 // too, so it is never folded into the add-on's PR, which stays red until
 // re-measured.
 //
+// Every entry also waits out a cooldown (issue #942): `cooldown: default-days:
+// 7` holds a new release back for a week before Dependabot proposes it, the
+// window in which a compromised release (tj-actions/changed-files, March 2025)
+// is typically detected and pulled. The check loops over every entry, so an
+// entry added later is covered without a new test.
+//
 // Entries are found by package-ecosystem and directory together, because two
 // docker entries exist; the directory each must have is therefore enforced by
 // the lookup itself rather than by a subtest.
@@ -59,6 +65,11 @@
 //     `schedule.interval` is `weekly`, its `schedule.day` is `monday`, and it
 //     has no `groups` key, so the bump is a PR of its own and never folded
 //     into the add-on's
+//  6. The cooldown — checks: there is at least one `updates` entry, and every
+//     entry (one subtest each, named by package-ecosystem and directory) has
+//     `cooldown.default-days` equal to dependabotCooldownDays, 7, and no other
+//     cooldown key (`include`, `exclude`, `semver-*-days`) that could exempt
+//     packages from it
 package server_test
 
 import (
@@ -73,6 +84,13 @@ import (
 // dependabotPath is the Dependabot configuration under test, relative to the
 // repository root makefileRoot finds.
 const dependabotPath = ".github/dependabot.yml"
+
+// dependabotCooldownDays is the `cooldown.default-days` every `updates` entry
+// must set: a week covers the window in which a compromised release, such as
+// tj-actions/changed-files in March 2025, is typically detected and pulled, so
+// Dependabot never proposes a release younger than that as a version update
+// (GitHub does not delay security updates).
+const dependabotCooldownDays = 7
 
 // dependabotVersionComment matches the version comment Dependabot keeps in
 // step with a SHA pin: `v` and one to three dot-separated numbers, nothing
@@ -103,6 +121,17 @@ type dependabotUpdate struct {
 		// Day is the weekday a `weekly` interval runs on, such as `monday`.
 		Day string `yaml:"day"`
 	} `yaml:"schedule"`
+	// Cooldown is the entry's `cooldown` block, which holds new releases back
+	// before Dependabot proposes them.
+	Cooldown struct {
+		// DefaultDays is how many days a release must have been out before
+		// Dependabot proposes it; 0 when the key is absent.
+		DefaultDays int `yaml:"default-days"`
+		// Exempt holds every other key of the block, such as `include`,
+		// `exclude` or `semver-patch-days`, each of which could shorten the
+		// cooldown for some packages while `default-days` still reads 7.
+		Exempt map[string]yaml.Node `yaml:",inline"`
+	} `yaml:"cooldown"`
 	// Groups is the entry's `groups` key as a raw node; a non-zero Kind means
 	// the key is present, even with a null value.
 	Groups yaml.Node `yaml:"groups"`
@@ -322,6 +351,35 @@ func TestDependabotBumpsTheDevImageBase(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			tt.check(t)
+		})
+	}
+}
+
+// TestDependabotCoolsDownEveryUpdate pins scenario 6: every `updates` entry
+// waits dependabotCooldownDays before proposing a release, so a compromised
+// one is likely pulled before it is ever proposed.
+func TestDependabotCoolsDownEveryUpdate(t *testing.T) {
+	t.Parallel()
+
+	cfg := loadDependabot(t)
+	if len(cfg.Updates) == 0 {
+		t.Fatalf("%s has no updates entries, so the cooldown check below would prove nothing", dependabotPath)
+	}
+	for _, update := range cfg.Updates {
+		t.Run(update.PackageEcosystem+" "+update.Directory, func(t *testing.T) {
+			t.Parallel()
+
+			// Attributes checked: update.Cooldown.DefaultDays, and no other
+			// cooldown key
+			for key := range update.Cooldown.Exempt {
+				t.Errorf("%s %s cooldown has %s; only default-days is allowed, because any other key "+
+					"can exempt packages from the week (issue #942)", update.PackageEcosystem, update.Directory, key)
+			}
+			if update.Cooldown.DefaultDays != dependabotCooldownDays {
+				t.Errorf("%s %s cooldown.default-days = %d, want %d: a week covers the window in which "+
+					"a compromised release is typically detected and pulled (issue #942)",
+					update.PackageEcosystem, update.Directory, update.Cooldown.DefaultDays, dependabotCooldownDays)
+			}
 		})
 	}
 }

@@ -106,7 +106,11 @@ and nothing in the workflow sets `continue-on-error`.
   person updates the test. A second `docker` entry, for `/deploy/image`, bumps the development
   image's `debian:bookworm-slim` digest, also in a pull request of its own (#941). Nothing was
   measured against that digest and `server/image_test.go` accepts any one, so its pull request is
-  green and needs only a review ([`deploy/image/README.md`](../../deploy/image/README.md)). The
+  green and needs only a review ([`deploy/image/README.md`](../../deploy/image/README.md)). Every
+  entry sets `cooldown.default-days: 7` (#942), so no version update proposes a release younger
+  than a week (GitHub never delays a Dependabot security update):
+  a compromised publisher's release (tj-actions/changed-files, March 2025) is usually detected and
+  pulled within that window, and `server/dependabot_test.go` asserts it on every entry. The
   config enables no auto-merge and `guard-pr-merge.sh` refuses `--auto` from a Claude Code session, so every bump waits for a person to merge it. Dependabot does not
   read action inputs, so the `tonistiigi/binfmt` digest (in both `setup-qemu-action` steps) and the
   `moby/buildkit` digest (in `driver-opts`, with its tag comment) are bumped by hand: run `docker buildx imagetools inspect <image>:<tag>`, copy the
