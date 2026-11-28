@@ -7,7 +7,7 @@ merge. `publish-addon.yml` runs only when a version tag is pushed, and publishes
 
 This README also covers its parent, `.github/`, and the one file that lives there,
 [`dependabot.yml`](../dependabot.yml), which proposes the weekly bumps of the pinned actions and the
-add-on's base image (see "Pins are bumped by Dependabot" below). There is deliberately no `.github/README.md`:
+base images of the add-on and the development image (see "Pins are bumped by Dependabot" below). There is deliberately no `.github/README.md`:
 GitHub renders a README in `.github/` on the repository's front page instead of the root
 [`README.md`](../../README.md), so documenting the parent there would hide the project README.
 
@@ -103,8 +103,11 @@ and nothing in the workflow sets `continue-on-error`.
   never grouped: the memory limits were measured against that exact image, so the bump is
   reviewed by hand and measured again ([`deploy/addon/README.md`](../../deploy/addon/README.md)).
   `server/addon_test.go` holds the exact `FROM` line, so that pull request stays red until a
-  person updates the test. The config enables no auto-merge and `guard-pr-merge.sh` refuses `--auto`
-  from a Claude Code session, so every bump waits for a person to merge it. Dependabot does not
+  person updates the test. A second `docker` entry, for `/deploy/image`, bumps the development
+  image's `debian:bookworm-slim` digest, also in a pull request of its own (#941). Nothing was
+  measured against that digest and `server/image_test.go` accepts any one, so its pull request is
+  green and needs only a review ([`deploy/image/README.md`](../../deploy/image/README.md)). The
+  config enables no auto-merge and `guard-pr-merge.sh` refuses `--auto` from a Claude Code session, so every bump waits for a person to merge it. Dependabot does not
   read action inputs, so the `tonistiigi/binfmt` digest (in both `setup-qemu-action` steps) and the
   `moby/buildkit` digest (in `driver-opts`, with its tag comment) are bumped by hand: run `docker buildx imagetools inspect <image>:<tag>`, copy the
   top-level `Digest:` (the index, not a per-platform manifest), and replace every occurrence.

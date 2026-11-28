@@ -84,6 +84,9 @@ refuses an `ffmpeg` without `cc_dec` or `lavfi`
 
 **Pinned by digest, not measured.** The digest makes a rebuild of the same commit reproducible.
 Unlike the add-on's, no memory limit depends on it, so bumping it needs no re-measurement.
+Dependabot proposes that bump every Monday in a pull request of its own
+([`.github/dependabot.yml`](../../.github/dependabot.yml), #941), which `server/image_test.go` keeps
+green because it accepts any digest.
 
 **What it does not prove.** No add-on mechanics run here: no Supervisor, no `options.json`, no
 `run.sh`, no Ingress. As with compose ([`../README.md`](../README.md)), a green run is evidence

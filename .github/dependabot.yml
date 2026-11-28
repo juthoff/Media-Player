@@ -1,7 +1,8 @@
 # Keeps the repository's pinned dependencies from going stale (#701).
 #
 # Every `uses:` in the workflows is pinned to a commit SHA with its release tag
-# in a `# vX.Y.Z` comment, and the add-on's base image is pinned by digest.
+# in a `# vX.Y.Z` comment, and the base images of the add-on and of the dev
+# image are pinned by digest.
 # Nothing else moves those pins, so Dependabot proposes the bumps once a week.
 # The digests in workflow `with:` inputs (tonistiigi/binfmt, moby/buildkit)
 # are invisible to Dependabot and are bumped by hand; see
@@ -29,6 +30,17 @@ updates:
   # re-measuring; it can never be merged unattended.
   - package-ecosystem: docker
     directory: /deploy/addon
+    schedule:
+      interval: weekly
+      day: monday
+
+  # The dev image's base (#941). Its digest is pinned only so a rebuild of the
+  # same commit is reproducible; nothing was measured against it, and
+  # server/image_test.go accepts any digest, so this pull request goes green
+  # and a person can merge it as is. It stays ungrouped all the same, so it is
+  # never folded into the add-on's pull request, which must stay red.
+  - package-ecosystem: docker
+    directory: /deploy/image
     schedule:
       interval: weekly
       day: monday

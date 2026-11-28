@@ -2,14 +2,23 @@
 // workflows is pinned to a full commit SHA (ci_workflow_test.go scenario 8,
 // audit_test.go scenario 6), which keeps a movable tag from changing under a
 // run but also means nothing moves the pins forward. Dependabot does, weekly,
-// for two ecosystems: the GitHub Actions the workflows use, and the base image
-// of the Home Assistant add-on in deploy/addon/Dockerfile.
+// through three `updates` entries: the GitHub Actions the workflows use, the
+// base image of the Home Assistant add-on in deploy/addon/Dockerfile, and the
+// base image of the dev image in deploy/image/Dockerfile (issue #941).
 //
-// The two are configured differently on purpose. Every action bump lands in
-// one grouped pull request, because they are routine and CI proves them. The
+// They are configured differently on purpose. Every action bump lands in one
+// grouped pull request, because they are routine and CI proves them. The
 // add-on base image bump lands in a pull request of its own, ungrouped,
 // because it must be reviewed by hand and the add-on's memory limits
-// re-measured on the new base before it merges.
+// re-measured on the new base before it merges. The dev image's digest pin is
+// there for reproducibility only and nothing was measured against it, so its
+// bump goes green (server/image_test.go accepts any digest); it is ungrouped
+// too, so it is never folded into the add-on's PR, which stays red until
+// re-measured.
+//
+// Entries are found by package-ecosystem and directory together, because two
+// docker entries exist; the directory each must have is therefore enforced by
+// the lookup itself rather than by a subtest.
 //
 // Placement note, same as makefile_cgo_test.go's: this sits at the server
 // module's root rather than in an internal package because its subject is a
@@ -27,13 +36,14 @@
 //  1. The document — checks: .github/dependabot.yml exists and its `version`
 //     decodes as the integer 2
 //  2. GitHub Actions — checks: exactly one `updates` entry has
-//     `package-ecosystem: github-actions`; its `directory` is `/`, its
-//     `schedule.interval` is `weekly`, and some entry of its `groups` map has a
-//     `patterns` list containing `*`, so every action bump lands in one PR
+//     `package-ecosystem: github-actions` and `directory: /` (the lookup key,
+//     so no separate directory subtest); its `schedule.interval` is `weekly`,
+//     and some entry of its `groups` map has a `patterns` list containing
+//     `*`, so every action bump lands in one PR
 //  3. The add-on base image — checks: exactly one `updates` entry has
-//     `package-ecosystem: docker`; its `directory` is `/deploy/addon`, its
-//     `schedule.interval` is `weekly`, and it has no `groups` key, so the bump
-//     is a PR of its own
+//     `package-ecosystem: docker` and `directory: /deploy/addon` (the lookup
+//     key, so no separate directory subtest); its `schedule.interval` is
+//     `weekly`, and it has no `groups` key, so the bump is a PR of its own
 //  4. Version comments on pinned actions, in two parts:
 //     4a. The workflows — checks: every raw line of ci.yml and audit.yml whose
 //     trimmed text, less a leading `- `, starts with `uses:` has the form
@@ -44,6 +54,11 @@
 //     accepts a SHA pin with a `# v1`, `# v1.2` or `# v1.2.3` comment, and
 //     names the problem for: no comment, a comment without the `v`, a comment
 //     with trailing text, a tag ref, a short SHA and an uppercase SHA
+//  5. The dev image base — checks: exactly one `updates` entry has
+//     `package-ecosystem: docker` and `directory: /deploy/image`; its
+//     `schedule.interval` is `weekly`, its `schedule.day` is `monday`, and it
+//     has no `groups` key, so the bump is a PR of its own and never folded
+//     into the add-on's
 package server_test
 
 import (
@@ -85,6 +100,8 @@ type dependabotUpdate struct {
 	Schedule struct {
 		// Interval is how often Dependabot checks, such as `weekly`.
 		Interval string `yaml:"interval"`
+		// Day is the weekday a `weekly` interval runs on, such as `monday`.
+		Day string `yaml:"day"`
 	} `yaml:"schedule"`
 	// Groups is the entry's `groups` key as a raw node; a non-zero Kind means
 	// the key is present, even with a null value.
@@ -112,19 +129,22 @@ func loadDependabot(t *testing.T) dependabotConfig {
 }
 
 // dependabotUpdateFor returns the one `updates` entry of cfg whose
-// package-ecosystem is ecosystem, failing the test if there is none or more
-// than one.
-func dependabotUpdateFor(t *testing.T, cfg dependabotConfig, ecosystem string) dependabotUpdate {
+// package-ecosystem is ecosystem and whose directory is directory, failing the
+// test if there is none or more than one. Matching on both is what tells the
+// add-on's docker entry from the dev image's, and it enforces each entry's
+// directory as a side effect.
+func dependabotUpdateFor(t *testing.T, cfg dependabotConfig, ecosystem, directory string) dependabotUpdate {
 	t.Helper()
 
 	var found []dependabotUpdate
 	for _, update := range cfg.Updates {
-		if update.PackageEcosystem == ecosystem {
+		if update.PackageEcosystem == ecosystem && update.Directory == directory {
 			found = append(found, update)
 		}
 	}
 	if len(found) != 1 {
-		t.Fatalf("%s has %d updates with package-ecosystem %s, want exactly 1", dependabotPath, len(found), ecosystem)
+		t.Fatalf("%s has %d updates with package-ecosystem %s and directory %s, want exactly 1",
+			dependabotPath, len(found), ecosystem, directory)
 	}
 	return found[0]
 }
@@ -169,23 +189,15 @@ func TestDependabotConfigIsVersion2(t *testing.T) {
 func TestDependabotGroupsEveryActionBump(t *testing.T) {
 	t.Parallel()
 
-	update := dependabotUpdateFor(t, loadDependabot(t), "github-actions")
+	// The directory is the repository root, from which Dependabot finds
+	// .github/workflows; the lookup enforces it.
+	update := dependabotUpdateFor(t, loadDependabot(t), "github-actions", "/")
 	tests := []struct {
 		// name is the subtest name.
 		name string
 		// check reports what is wrong with update.
 		check func(t *testing.T)
 	}{
-		{
-			name: "directory is the repository root",
-			check: func(t *testing.T) {
-				// Attributes checked: update.Directory
-				if update.Directory != "/" {
-					t.Errorf("github-actions directory = %q, want %q (Dependabot finds .github/workflows from there)",
-						update.Directory, "/")
-				}
-			},
-		},
 		{
 			name: "weekly schedule",
 			check: func(t *testing.T) {
@@ -229,22 +241,13 @@ func TestDependabotGroupsEveryActionBump(t *testing.T) {
 func TestDependabotKeepsTheAddonBaseBumpSeparate(t *testing.T) {
 	t.Parallel()
 
-	update := dependabotUpdateFor(t, loadDependabot(t), "docker")
+	update := dependabotUpdateFor(t, loadDependabot(t), "docker", "/deploy/addon")
 	tests := []struct {
 		// name is the subtest name.
 		name string
 		// check reports what is wrong with update.
 		check func(t *testing.T)
 	}{
-		{
-			name: "directory is the add-on",
-			check: func(t *testing.T) {
-				// Attributes checked: update.Directory
-				if update.Directory != "/deploy/addon" {
-					t.Errorf("docker directory = %q, want %q", update.Directory, "/deploy/addon")
-				}
-			},
-		},
 		{
 			name: "weekly schedule",
 			check: func(t *testing.T) {
@@ -261,6 +264,56 @@ func TestDependabotKeepsTheAddonBaseBumpSeparate(t *testing.T) {
 				if update.Groups.Kind != 0 {
 					t.Errorf("docker has a groups key; the add-on base bump must be a PR of its own, "+
 						"reviewed by hand with the memory limits re-measured (line %d)", update.Groups.Line)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tt.check(t)
+		})
+	}
+}
+
+// TestDependabotBumpsTheDevImageBase pins scenario 5: the dev image's base
+// digest is checked weekly on Monday and its bump is a PR of its own, never
+// folded into the add-on's, whose PR stays red until re-measured.
+func TestDependabotBumpsTheDevImageBase(t *testing.T) {
+	t.Parallel()
+
+	update := dependabotUpdateFor(t, loadDependabot(t), "docker", "/deploy/image")
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// check reports what is wrong with update.
+		check func(t *testing.T)
+	}{
+		{
+			name: "weekly schedule",
+			check: func(t *testing.T) {
+				// Attributes checked: update.Schedule.Interval
+				if update.Schedule.Interval != "weekly" {
+					t.Errorf("dev image docker schedule.interval = %q, want %q", update.Schedule.Interval, "weekly")
+				}
+			},
+		},
+		{
+			name: "runs on monday",
+			check: func(t *testing.T) {
+				// Attributes checked: update.Schedule.Day
+				if update.Schedule.Day != "monday" {
+					t.Errorf("dev image docker schedule.day = %q, want %q", update.Schedule.Day, "monday")
+				}
+			},
+		},
+		{
+			name: "not grouped",
+			check: func(t *testing.T) {
+				// Attributes checked: update.Groups absent
+				if update.Groups.Kind != 0 {
+					t.Errorf("dev image docker has a groups key; its bump must be a PR of its own, never folded "+
+						"into the add-on's, which stays red until re-measured (line %d)", update.Groups.Line)
 				}
 			},
 		},
