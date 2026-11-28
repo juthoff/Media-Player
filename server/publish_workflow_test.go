@@ -234,6 +234,18 @@ func lineFieldsPrefix(line string, prefix ...string) bool {
 	return len(fields) >= len(prefix) && slices.Equal(fields[:len(prefix)], prefix)
 }
 
+// cpIntoDir returns the sources of a `cp` command line, already split into
+// fields, whose last field (the destination) ends with dir. ok is false for
+// any other line: not a cp, no source, or another destination. Taking the
+// fields rather than the line lets a caller that also inspects the fields
+// split each line once. The returned slice aliases fields; callers only read it.
+func cpIntoDir(fields []string, dir string) (sources []string, ok bool) {
+	if len(fields) < 3 || fields[0] != "cp" || !strings.HasSuffix(fields[len(fields)-1], dir) {
+		return nil, false
+	}
+	return fields[1 : len(fields)-1], true
+}
+
 // makefileVarDefault returns the value of the first line of makefile whose
 // whitespace-separated fields are exactly name, `:=` and one value. ok is
 // false when no line has that shape, so a comment, a longer name sharing the
@@ -407,6 +419,52 @@ func TestMakefileVarDefault(t *testing.T) {
 			if got != tt.want || ok != tt.wantOK {
 				t.Errorf("makefileVarDefault(%q, %q) = (%q, %t), want (%q, %t)",
 					tt.makefile, name, got, ok, tt.want, tt.wantOK)
+			}
+		})
+	}
+}
+
+// TestCpIntoDir pins the shared `cp` matcher (issue #1069): cpIntoDir accepts
+// only a line whose first field is exactly `cp`, that names at least one
+// source, and whose last field ends with dir, trailing slash included, so a
+// copy into another directory, a different command or a bare destination
+// cannot stand in for the copy a check looks for.
+func TestCpIntoDir(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// fields is the command line under test, already split into fields.
+		fields []string
+		// dir is the destination suffix the line must end with.
+		dir string
+		// want is the sources cpIntoDir must return when wantOK is true.
+		want []string
+		// wantOK is whether the line must match.
+		wantOK bool
+	}{
+		{name: "two sources into the add-on dir", fields: strings.Fields("cp a b bin/addon/"), dir: "/addon/", want: []string{"a", "b"}, wantOK: true},
+		{name: "one source into the image dir", fields: strings.Fields("cp Dockerfile bin/image/"), dir: "/image/", want: []string{"Dockerfile"}, wantOK: true},
+		{name: "a copy into another directory", fields: strings.Fields("cp a bin/image/"), dir: "/addon/", wantOK: false},
+		{name: "no source", fields: strings.Fields("cp bin/addon/"), dir: "/addon/", wantOK: false},
+		{name: "a different command", fields: strings.Fields("mkdir -p bin/addon/"), dir: "/addon/", wantOK: false},
+		{name: "a command with cp as its prefix", fields: strings.Fields("cpx a bin/addon/"), dir: "/addon/", wantOK: false},
+		{name: "an empty field list", fields: []string{}, dir: "/addon/", wantOK: false},
+		{name: "cp not in command position", fields: strings.Fields("echo cp a bin/addon/"), dir: "/addon/", wantOK: false},
+		{name: "a destination without the trailing slash", fields: strings.Fields("cp a bin/addon"), dir: "/addon/", wantOK: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			// Attributes checked: cpIntoDir's ok result, and its sources when ok is wanted
+			got, ok := cpIntoDir(tt.fields, tt.dir)
+			if ok != tt.wantOK {
+				t.Fatalf("cpIntoDir(%q, %q) ok = %t, want %t", tt.fields, tt.dir, ok, tt.wantOK)
+			}
+			if tt.wantOK && !slices.Equal(got, tt.want) {
+				t.Errorf("cpIntoDir(%q, %q) = %q, want %q", tt.fields, tt.dir, got, tt.want)
 			}
 		})
 	}

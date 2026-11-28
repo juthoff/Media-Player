@@ -1485,10 +1485,11 @@ func TestAddonContextCopiesEveryCopySource(t *testing.T) {
 		if slices.Contains(fields, "addon-manifest") {
 			manifestTarget = true
 		}
-		if !lineFieldsPrefix(line, "cp") || len(fields) < 3 || !strings.HasSuffix(fields[len(fields)-1], "/addon/") {
+		sources, ok := cpIntoDir(fields, "/addon/")
+		if !ok {
 			continue
 		}
-		for _, src := range fields[1 : len(fields)-1] {
+		for _, src := range sources {
 			copied[filepath.Base(src)] = true
 		}
 	}

@@ -346,11 +346,11 @@ func TestImageContextCopiesEveryCopySource(t *testing.T) {
 	var sources []string
 	copied := map[string]bool{}
 	for line := range strings.Lines(out) {
-		fields := strings.Fields(line)
-		if !lineFieldsPrefix(line, "cp") || len(fields) < 3 || !strings.HasSuffix(fields[len(fields)-1], "/image/") {
+		lineSources, ok := cpIntoDir(strings.Fields(line), "/image/")
+		if !ok {
 			continue
 		}
-		for _, src := range fields[1 : len(fields)-1] {
+		for _, src := range lineSources {
 			sources = append(sources, src)
 			copied[filepath.Base(src)] = true
 		}
