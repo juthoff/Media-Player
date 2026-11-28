@@ -429,7 +429,7 @@ accepts has a row:
 | `streaming.lifetime` | `stream_lifetime` | `str?`, a Go duration such as `5m`, at most `1h` |
 | `streaming.idleTimeout` | `stream_idle_timeout` | as above |
 | `admin.token` | `admin_token` | `password`, required |
-| `runtime.memoryLimitMiB` | `memory_limit_mib` | `int(0,)?`; the Go runtime's soft heap ceiling (`debug.SetMemoryLimit`, see `Runtime.MemoryLimitMiB`), not the address-space limit below; 0 is the same as unset |
+| `runtime.memoryLimitMiB` | `memory_limit_mib` | `int(0,)?`; the Go runtime's soft heap ceiling (`debug.SetMemoryLimit`, see `Runtime.MemoryLimitMiB`), not the address-space limit below; 0 is the same as unset; a value from 1 to 63 is applied but logs a boot warning, since it leaves the runtime collecting garbage near-continuously and is most likely a MiB/GiB slip |
 | `runtime.childUid`, `runtime.childGid` | fixed | `2001`, the `mediachild` account, never something an operator can clear |
 | `libraries[].name`, `.type`, `.path` | `libraries[]` | one entry per root |
 | `libraries[].bareSeasonFolders` | `libraries[].bare_season_folders` | `bool?`; written only when true |

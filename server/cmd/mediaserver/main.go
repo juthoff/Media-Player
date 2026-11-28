@@ -103,6 +103,20 @@ const (
 // only invite someone to work out which one they were looking at.
 const minAdminTokenBytes = 32
 
+// minPlausibleMemoryLimitMiB is the smallest runtime.memoryLimitMiB that
+// warnAboutConfiguration lets pass without a warning (#273). A set limit below
+// it is still applied, never refused: debug.SetMemoryLimit treats it as a soft
+// target, so the runtime degrades into near-continuous garbage collection
+// rather than failing.
+//
+// 64 MiB is about three times the roughly 20 MiB resident peak this server was
+// measured at, and far enough above a handful of MiB to catch a value written
+// in GiB where MiB was meant. It is deliberately not derived from #217's
+// numbers (a 736 MiB boot, about 1 GiB recommended): those are an RLIMIT_AS
+// address-space floor, while this field is a heap target, and a threshold
+// taken from them would warn on perfectly reasonable settings.
+const minPlausibleMemoryLimitMiB = 64
+
 // shutdownTimeout bounds the graceful drain after a signal.
 //
 // It is bounded rather than open-ended because an in-flight request will one
@@ -985,6 +999,14 @@ func warnAboutConfiguration(ctx context.Context, logger *slog.Logger, cfg config
 	if len(cfg.Libraries) == 0 {
 		logger.WarnContext(ctx,
 			"no library roots are configured; there is nothing to index")
+	}
+	// Zero is unset and never warns: no limit is applied at all.
+	if limit := cfg.Runtime.MemoryLimitMiB; limit > 0 && limit < minPlausibleMemoryLimitMiB {
+		logger.WarnContext(ctx,
+			"runtime.memoryLimitMiB is implausibly low; the Go runtime will collect garbage "+
+				"near-continuously, and a value meant in GiB may have been written in MiB",
+			"limitMiB", limit,
+			"recommendedMinMiB", minPlausibleMemoryLimitMiB)
 	}
 	warnAboutChildIdentity(ctx, logger, cfg.Runtime, os.Geteuid(), runtime.GOOS)
 

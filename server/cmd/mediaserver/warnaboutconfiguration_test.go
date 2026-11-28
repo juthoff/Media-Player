@@ -58,6 +58,11 @@
 //     that line, is logged for euid 0 on linux with no child identity, and
 //     that nothing is logged with a child identity, for a non-root euid, or
 //     off linux
+//  13. a memory limit set but below minPlausibleMemoryLimitMiB is reported
+//     (#273), and an unset one or one at or above the threshold is not —
+//     checks: the warning text and its limitMiB and recommendedMinMiB
+//     attributes for 1 and 63 MiB, and that no limitMiB attribute appears for
+//     0, 64 and 512 MiB
 //
 // Out of scope:
 //   - The signing key, which used to be reported here and now belongs to
@@ -508,6 +513,60 @@ func TestWarnAboutConfiguration(t *testing.T) {
 				t.Errorf("the log is %s, want no %q line for a lifetime of %s: a window no wider than the "+
 					"default is the trade-off ADR 0006 already accepts, and warning about it would teach a "+
 					"household to ignore the line that matters", got, unwanted, tt.lifetime)
+			}
+		})
+	}
+
+	memoryLimits := []struct {
+		// name is the subtest's name.
+		name string
+		// limitMiB is the configured runtime.memoryLimitMiB.
+		limitMiB int
+		// wantWarning is whether the implausibly-low warning must appear.
+		wantWarning bool
+	}{
+		// Zero is unset: debug.SetMemoryLimit is never called, so there is no
+		// limit to be implausible about.
+		{name: "an unset memory limit draws no memory-limit warning", limitMiB: 0},
+		{name: "a memory limit of 1 MiB is reported", limitMiB: 1, wantWarning: true},
+		// The comparison is `<`, so 63 is the last value that must warn and 64
+		// the first that must stay quiet — the pair an off-by-one would split.
+		{name: "a memory limit just below the threshold is reported", limitMiB: 63, wantWarning: true},
+		{name: "a memory limit of exactly the threshold draws no memory-limit warning", limitMiB: 64},
+		{name: "a typical memory limit draws no memory-limit warning", limitMiB: 512},
+	}
+	for _, tt := range memoryLimits {
+		t.Run(tt.name, func(t *testing.T) {
+			// Attributes checked: the warning text and its limitMiB and
+			// recommendedMinMiB attributes when it is due, and the absence of
+			// any limitMiB attribute when it is not.
+			t.Parallel()
+
+			cfg := warnConfig(usableAdminToken)
+			cfg.Runtime.MemoryLimitMiB = tt.limitMiB
+			logger, logged := warningLogger()
+
+			warnAboutConfiguration(t.Context(), logger, cfg)
+
+			got := logged.String()
+			if !tt.wantWarning {
+				if unwanted := "limitMiB="; strings.Contains(got, unwanted) {
+					t.Errorf("the log is %s, want no %q attribute for a limit of %d MiB", got, unwanted, tt.limitMiB)
+				}
+				return
+			}
+			// The literal 64 rather than the constant, so the expectation pins
+			// the decided threshold instead of whatever the constant says.
+			wants := []string{
+				"runtime.memoryLimitMiB is implausibly low",
+				"limitMiB=" + strconv.Itoa(tt.limitMiB),
+				"recommendedMinMiB=64",
+			}
+			for _, want := range wants {
+				if !strings.Contains(got, want) {
+					t.Errorf("the log is %s, want it to mention %q: a limit this low leaves the runtime "+
+						"collecting garbage near-continuously, and is most likely a MiB/GiB slip", got, want)
+				}
 			}
 		})
 	}

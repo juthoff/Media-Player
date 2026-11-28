@@ -579,10 +579,13 @@ type Runtime struct {
 	// it and gets applied and logged as if it were a real ceiling on a
 	// machine with roughly 1 GB of RAM. Rejecting that would need a sane
 	// multiple of plausible host RAM to reject against, which this project
-	// is not yet confident enough in to pick out of thin air — the same
-	// reason the low-end twin of this gap (a limit small enough to leave the
-	// runtime GC-thrashing) stays unwarned-against until #217 supplies a
-	// real-hardware floor to reason from.
+	// is not yet confident enough in to pick out of thin air.
+	//
+	// A limit set but below 64 MiB is warned about at boot, though still
+	// applied (#273): cmd/mediaserver's minPlausibleMemoryLimitMiB is about
+	// three times the roughly 20 MiB resident peak this server was measured
+	// at, so a value under it leaves the runtime GC-thrashing and is most
+	// likely a MiB/GiB slip.
 	MemoryLimitMiB int
 	// ChildUID and ChildGID are the identity every ffprobe and ffmpeg child,
 	// and the memlimit trampoline that starts them, runs as (#717). Zero for
