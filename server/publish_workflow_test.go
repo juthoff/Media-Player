@@ -124,6 +124,28 @@
 //     server/internal/media/memoryceilingmeasure_test.go and
 //     server/internal/media/serverfloormeasure_test.go contains `-v <dir>:<dir>
 //     <default> -test.run`, so no copy of the name drifts from the Makefile
+//  16. Tag on main (issue #955) — checks: in the build job (the job of the
+//     step whose trimmed `run` is `make addon-image`), the first step whose
+//     `uses` starts with `actions/checkout@` has `with.fetch-depth` 0 (the int
+//     or the string "0"), so origin/main is fetched; the step right after it
+//     has a trimmed `run` exactly ancestorRun (`git merge-base --is-ancestor
+//     HEAD refs/remotes/origin/main`, failing with an `::error::` naming $TAG otherwise),
+//     its `env.TAG` is exactly `${{ github.ref_name }}`, and its index is lower
+//     than the build step's, so a tag not on main builds nothing
+//  17. Inspect before tag, skipped without make (issue #955) — checks, for each
+//     of the targets addon-tag-push and addon-publish: in `make -n <target>
+//     TAG=v<version> DOCKER=docker`, some line's fields contain the consecutive
+//     fields `docker manifest inspect <image>:<version>`, at a lower line index
+//     than the line whose fields are exactly `docker tag mediaplayer-addon:dev
+//     <image>:<version>`, so the registry is asked before anything is tagged
+//  18. Refusal of a published version, skipped without make (issue #955) —
+//     checks, with BIN_DIR=<temp dir>: `make addon-tag-push TAG=v<version>
+//     DOCKER=true` (inspect succeeds, so the version exists) exits non-zero, its
+//     output contains <image>:<version> and `already published`, and no line's
+//     first fields are `true tag` or `true push`; `make addon-tag-push
+//     TAG=v<version> DOCKER=false` (inspect fails, so the version is new) prints
+//     a line whose first fields are `false tag`, so it falls through to the
+//     retag, and exits non-zero because that retag fails
 package server_test
 
 import (
@@ -150,6 +172,15 @@ const publishRun = `make addon-tag-push TAG="$TAG"`
 // a job of its own with a read-only token, so the build runs where no
 // registry credential exists (issues #954 and #1051).
 const buildRun = "make addon-image"
+
+// ancestorRun is the trimmed `run` of the build job's step, right after its
+// checkout, that refuses a tag whose commit is not on main (issue #955): the
+// tag's name arrives through env.TAG, never expanded into the script, and main
+// is named by its full ref, so a tag called origin/main cannot stand in for it.
+const ancestorRun = `if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+  echo "::error::Tag $TAG is not on main; only a commit on main publishes."
+  exit 1
+fi`
 
 // verifyRun is the trimmed `run` of the publish job's step that checks the
 // downloaded image archive against the digest the build job recorded. It is
@@ -232,6 +263,19 @@ func underRunnerTemp(path string) bool {
 func lineFieldsPrefix(line string, prefix ...string) bool {
 	fields := strings.Fields(line)
 	return len(fields) >= len(prefix) && slices.Equal(fields[:len(prefix)], prefix)
+}
+
+// lineFieldsContain reports whether the whitespace-separated fields of line
+// hold want as a run of consecutive fields, anywhere in the line, so a command
+// inside an `if` or after `!` still matches.
+func lineFieldsContain(line string, want ...string) bool {
+	fields := strings.Fields(line)
+	for i := 0; i+len(want) <= len(fields); i++ {
+		if slices.Equal(fields[i:i+len(want)], want) {
+			return true
+		}
+	}
+	return false
 }
 
 // cpIntoDir returns the sources of a `cp` command line, already split into
@@ -1341,5 +1385,217 @@ func TestPublishWorkflowHandsTheImageOverByDigest(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, tt.check)
+	}
+}
+
+// TestPublishWorkflowRefusesATagNotOnMain pins scenario 16 (issue #955): the
+// build job checks out the full history, then, before it builds anything,
+// fails unless the tagged commit is an ancestor of origin/main, so a tag
+// pushed on a branch publishes nothing.
+func TestPublishWorkflowRefusesATagNotOnMain(t *testing.T) {
+	t.Parallel()
+
+	wf := loadPublishWorkflow(t)
+	jobID, build := workflowRunStep(t, wf, publishWorkflowPath, buildRun)
+	steps := wf.Jobs[jobID].Steps
+	checkout := slices.IndexFunc(steps, func(step workflowStep) bool { return strings.HasPrefix(step.Uses, checkoutUses) })
+	if checkout < 0 {
+		t.Fatalf("job %s has no %s step", jobID, checkoutUses)
+	}
+	// ancestor is the index the ancestry step must sit at, right after the checkout.
+	ancestor := checkout + 1
+	if ancestor >= len(steps) {
+		t.Fatalf("job %s has no step after its checkout at step %d; want `%s` there", jobID, checkout, ancestorRun)
+	}
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// check reports what is wrong with the checkout or the ancestry step.
+		check func(t *testing.T)
+	}{
+		{
+			name: "the checkout fetches the full history",
+			check: func(t *testing.T) {
+				// Attributes checked: the checkout step's With["fetch-depth"]
+				depth, ok := steps[checkout].With["fetch-depth"]
+				if !ok || (depth != any(0) && depth != any("0")) {
+					t.Errorf("job %s step %d (%s) with.fetch-depth = %v (%T, set: %t), want 0; a shallow "+
+						"checkout has no origin/main to compare the tag against",
+						jobID, checkout, steps[checkout].label(), depth, depth, ok)
+				}
+			},
+		},
+		{
+			name: "the step after the checkout refuses a commit not on main",
+			check: func(t *testing.T) {
+				// Attributes checked: the trimmed Run of the step at checkout+1
+				if got := strings.TrimSpace(steps[ancestor].Run); got != ancestorRun {
+					t.Errorf("job %s step %d (%s) runs %q, want exactly %q", jobID, ancestor,
+						steps[ancestor].label(), got, ancestorRun)
+				}
+			},
+		},
+		{
+			name: "the ancestry step is handed the tag through env",
+			check: func(t *testing.T) {
+				// Attributes checked: the Env["TAG"] of the step at checkout+1
+				const want = "${{ github.ref_name }}"
+				if got := steps[ancestor].Env["TAG"]; got != want {
+					t.Errorf("job %s step %d (%s) env.TAG = %v, want %q", jobID, ancestor,
+						steps[ancestor].label(), got, want)
+				}
+			},
+		},
+		{
+			name: "the ancestry check runs before the build",
+			check: func(t *testing.T) {
+				// Attributes checked: the index of the step at checkout+1 against the build step's
+				if ancestor >= build {
+					t.Errorf("job %s: the step after the checkout is at step %d, `%s` at step %d; want the "+
+						"ancestry check first, so a tag not on main builds nothing", jobID, ancestor, buildRun, build)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, tt.check)
+	}
+}
+
+// TestAddonPublishInspectsTheRegistryBeforeTagging pins scenario 17 (issue
+// #955): both release targets ask the registry for the release's manifest
+// before they retag the local image, so a version already published is found
+// before anything is tagged or pushed.
+func TestAddonPublishInspectsTheRegistryBeforeTagging(t *testing.T) {
+	t.Parallel()
+
+	version, ref := publishReleaseRef(t)
+	inspectFields := []string{"docker", "manifest", "inspect", ref}
+	tagFields := []string{"docker", "tag", publishLocalImage, ref}
+
+	for _, target := range publishTargets {
+		t.Run(target, func(t *testing.T) {
+			t.Parallel()
+
+			// Attributes checked: the line indexes of the docker manifest
+			// inspect and docker tag lines in the dry run
+			out := makeDryRun(t, target, "TAG=v"+version, "DOCKER=docker")
+			outLines := slices.Collect(strings.Lines(out))
+			inspectLine := slices.IndexFunc(outLines, func(line string) bool { return lineFieldsContain(line, inspectFields...) })
+			tagLine := slices.IndexFunc(outLines, func(line string) bool { return slices.Equal(strings.Fields(line), tagFields) })
+			if inspectLine < 0 || tagLine < 0 || inspectLine > tagLine {
+				t.Errorf("make -n %s TAG=v%s DOCKER=docker: `%s` at line %d, `%s` at line %d; want the inspect "+
+					"before the tag (-1 means absent):\n%s", target, version, strings.Join(inspectFields, " "),
+					inspectLine, strings.Join(tagFields, " "), tagLine, out)
+			}
+		})
+	}
+}
+
+// TestAddonTagPushRefusesAPublishedVersion pins scenario 18 (issue #955):
+// addon-tag-push refuses, before it tags or pushes, a version whose manifest
+// the registry already has, and goes on to the retag when the inspect fails.
+// DOCKER stands in for the registry: `true` answers every inspect with a
+// manifest, `false` answers none and fails every later docker call too.
+func TestAddonTagPushRefusesAPublishedVersion(t *testing.T) {
+	t.Parallel()
+
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip("skipping: make is not on PATH")
+	}
+	version, ref := publishReleaseRef(t)
+	root := makefileRoot(t)
+
+	// anyLinePrefix reports whether some line of out has fields beginning with prefix.
+	anyLinePrefix := func(out string, prefix ...string) bool {
+		for line := range strings.Lines(out) {
+			if lineFieldsPrefix(line, prefix...) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// expectation is one claim about a run.
+	type expectation struct {
+		// name is the subtest name.
+		name string
+		// ok reports whether the run, given its combined output and exit error, met the expectation.
+		ok func(out string, err error) bool
+		// why is the failure message.
+		why string
+	}
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// docker is the DOCKER value, the stand-in registry's answer.
+		docker string
+		// expect are the claims the run must meet.
+		expect []expectation
+	}{
+		{
+			name:   "an existing version is refused",
+			docker: "true",
+			expect: []expectation{
+				{
+					name: "exits non-zero",
+					ok:   func(_ string, err error) bool { return err != nil },
+					why:  "make succeeded although the registry already has " + ref,
+				},
+				{
+					name: "names the release and says it is already published",
+					ok: func(out string, _ error) bool {
+						return strings.Contains(out, ref) && strings.Contains(out, "already published")
+					},
+					why: "output does not name " + ref + " and say `already published`",
+				},
+				{
+					name: "neither tags nor pushes",
+					ok: func(out string, _ error) bool {
+						return !anyLinePrefix(out, "true", "tag") && !anyLinePrefix(out, "true", "push")
+					},
+					why: "output has a `true tag` or `true push` line, so the version was retagged or pushed",
+				},
+			},
+		},
+		{
+			name:   "a new version falls through to the retag",
+			docker: "false",
+			expect: []expectation{
+				{
+					name: "runs the retag",
+					ok:   func(out string, _ error) bool { return anyLinePrefix(out, "false", "tag") },
+					why:  "output has no `false tag` line, so a failed inspect did not fall through to the retag",
+				},
+				{
+					name: "exits non-zero when the retag fails",
+					ok:   func(_ string, err error) bool { return err != nil },
+					why:  "make succeeded although `false tag` fails",
+				},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			// BIN_DIR points at a temporary directory, as in scenario 9, so a
+			// regression that builds cannot touch the checkout's bin/.
+			cmd := exec.Command("make", "addon-tag-push", "TAG=v"+version, "DOCKER="+tt.docker, "BIN_DIR="+t.TempDir())
+			cmd.Dir = root
+			raw, err := cmd.CombinedOutput()
+			out := string(raw)
+
+			for _, e := range tt.expect {
+				t.Run(e.name, func(t *testing.T) {
+					// Attributes checked: make's exit status and combined output
+					if !e.ok(out, err) {
+						t.Errorf("make addon-tag-push TAG=v%s DOCKER=%s: %s (exit error: %v)\noutput:\n%s",
+							version, tt.docker, e.why, err, out)
+					}
+				})
+			}
+		})
 	}
 }

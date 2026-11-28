@@ -260,9 +260,19 @@ addon-publish:
 # Needs a prior `docker login ghcr.io`. It pushes whatever $(ADDON_LOCAL_IMAGE)
 # the local store holds, built from any commit, so by hand run addon-publish,
 # which builds it from this checkout first.
+# A version the registry already has is refused before the retag, so a re-run
+# tag never replaces an image a host may be running (#955): bump `version`
+# instead. An accident guard, not a control: only a successful inspect refuses,
+# and any other failure falls through to the push, which uses the same
+# credentials and network and reports its own error. deploy/addon/README.md,
+# "Publishing a release", names the tag ruleset that is the real control.
 ## addon-tag-push: push an already built add-on image to ghcr.io (TAG=v<manifest version>)
 addon-tag-push:
 	$(ADDON_RELEASE_GUARD)
+	@if $(DOCKER) manifest inspect $(ADDON_IMAGE):$(ADDON_VERSION) >/dev/null 2>&1; then \
+		echo "$@: $(ADDON_IMAGE):$(ADDON_VERSION) is already published; bump version in deploy/addon/config.yaml" >&2; \
+		exit 1; \
+	fi
 	$(DOCKER) tag $(ADDON_LOCAL_IMAGE) $(ADDON_IMAGE):$(ADDON_VERSION)
 	$(DOCKER) push $(ADDON_IMAGE):$(ADDON_VERSION)
 

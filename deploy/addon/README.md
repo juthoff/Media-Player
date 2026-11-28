@@ -188,7 +188,20 @@ and runs `make addon-tag-push TAG=v<version>`, which retags it and pushes it as
 `make addon-publish TAG=v<version>` does both halves. The Supervisor fills `{arch}` in
 `image:` and pulls the tag `version`, so the git tag, the image tag and the manifest must agree, and
 both targets refuse a tag that is not exactly `v` plus the manifest's `version` before they build,
-tag or push anything. The Dockerfile's `org.opencontainers.image.source` label links the package to this
+tag or push anything.
+
+Two more checks keep a tag from replacing what hosts already run
+([#955](https://github.com/juthoff/Media-Player/issues/955)). The workflow's build job checks out the
+full history and, before it builds, refuses a tagged commit that is not an ancestor of `origin/main`.
+`make addon-tag-push` refuses a version whose image `docker manifest inspect` already finds in the
+registry, so a release that went wrong is fixed by bumping `version`, never by moving the tag. Only a
+successful inspect refuses. Any other inspect failure falls through to the push, which reports its
+own error. Both checks are **accident guards**. A tag runs the workflow file of the commit it names,
+so a tag on a commit that edits the file can remove them. The real control is a repository tag
+ruleset for `v*` that limits creating, updating and deleting those tags to maintainers. The
+maintainer creates it by hand in the repository settings (Rules, Rulesets).
+
+The Dockerfile's `org.opencontainers.image.source` label links the package to this
 repository. The repository is private, so ghcr.io creates the package private. Make it **public
 once** after the first publish (the package's settings on GitHub, Change visibility) so the Pi pulls
 it without credentials. Later pushes keep that visibility. The image holds nothing secret: the

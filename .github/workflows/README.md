@@ -17,7 +17,7 @@ GitHub renders a README in `.github/` on the repository's front page instead of 
 |---|---|
 | [`ci.yml`](ci.yml) | The `CI` workflow: a `test` job that prepares a runner and runs `make test` and then `make check-generated`, and beside it a `race` job that runs `make test-race`, an `addon-image` job that runs `make addon-image`, an `image` job that runs `make image` and a `playback` job that runs `make test-playback`. |
 | [`audit.yml`](audit.yml) | The `Audit` workflow: one `audit` job that runs `make audit` (npm audit and the pinned govulncheck) every Monday and on manual dispatch. |
-| [`publish-addon.yml`](publish-addon.yml) | The `Publish add-on` workflow, run when a `v*` tag is pushed: a read-only `build` job that runs `make addon-image` and uploads the saved image with its digest, then a `publish` job that verifies and loads it, logs in to ghcr.io and runs `make addon-tag-push` (#776, #954, #1051). |
+| [`publish-addon.yml`](publish-addon.yml) | The `Publish add-on` workflow, run when a `v*` tag is pushed: a read-only `build` job that runs `make addon-image` and uploads the saved image with its digest, then a `publish` job that verifies and loads it, logs in to ghcr.io and runs `make addon-tag-push`, which refuses a version already published; `build` first refuses a tag not on `main` (#776, #954, #1051, #955). |
 
 ## How it works
 
@@ -30,7 +30,7 @@ push / pull_request ─┬─► test:        checkout ─► setup-go (server/g
 
 schedule (Mon) / workflow_dispatch ─► audit: checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► make audit
 
-push of tag v* ─► build:   checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► make addon-image ─► docker save + sha256 ─► upload artifact
+push of tag v* ─► build:   checkout (full history) ─► refuse unless an ancestor of origin/main ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► make addon-image ─► docker save + sha256 ─► upload artifact
                      │ (needs: digest output, artifact)
                      └─► publish: checkout ─► download artifact ─► sha256sum -c ─► docker load ─► docker login ghcr.io ─► make addon-tag-push TAG=<tag>
 ```
@@ -146,7 +146,11 @@ and nothing in the workflow sets `continue-on-error`.
   itself, loads it, logs in and runs `make addon-tag-push`, the push half of `make addon-publish`,
   which builds nothing. Its checkout is there only for the Makefile and the manifest that target
   reads. `make addon-tag-push` refuses a tag that is not `v` plus the manifest's `version` before it tags
-  or pushes anything. The QEMU step pins the
+  or pushes anything, and a version the registry already has (`docker manifest inspect` succeeds)
+  before it retags it. The `build` job checks out the full history (`fetch-depth: 0`) and, in the
+  step right after the checkout, refuses a tagged commit that is not an ancestor of `origin/main`.
+  Both are accident guards, since a tag runs its own commit's copy of this file. The `v*` tag
+  ruleset `deploy/addon/README.md` names is the real control (#955). The QEMU step pins the
   `tonistiigi/binfmt` image by digest too, because the action would otherwise pull `:latest`. Its `cache-image` is off, because
   a copy restored from the Actions cache is not checked against that digest again. `addon-image`
   has no `setup-buildx` step: the runner's `docker build` is already BuildKit, which is all

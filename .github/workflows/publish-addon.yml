@@ -6,7 +6,9 @@
 # with a read-only token, and this is the one place the token may write
 # packages. The tag must be exactly `v` plus the manifest's `version`, which is
 # also the image tag the Supervisor pulls; `make addon-tag-push` refuses any
-# other before it tags or pushes anything.
+# other before it tags or pushes anything. Two accident guards (#955): the
+# build job refuses a tagged commit that is not on main, and addon-tag-push
+# refuses a version the registry already has.
 #
 # Two jobs, so no build code ever runs beside the packages:write token (#1051).
 # `build` runs npm, Vite and the Go toolchain with a read-only token, saves the
@@ -36,9 +38,27 @@ jobs:
     outputs:
       digest: ${{ steps.save.outputs.digest }}
     steps:
+      # Full history, so origin/main is there for the ancestry check below.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      # Only a commit on main publishes (#955), checked before anything is
+      # built. An accident guard: this file runs from the tagged commit, so a
+      # tag on a commit that edits it can drop the check; the v* tag ruleset in
+      # deploy/addon/README.md, "Publishing a release", is the real control.
+      # Any merge-base failure, not only "not an ancestor", refuses. The full
+      # ref, because the full fetch also brings every tag, and a tag named
+      # origin/main would win over the remote-tracking branch.
+      - name: Refuse a tag that is not on main
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "::error::Tag $TAG is not on main; only a commit on main publishes."
+            exit 1
+          fi
 
       # build-linux-arm64 cross-compiles the server binary the image copies in.
       # No Actions cache in this job, Go's or npm's: a cache another workflow
