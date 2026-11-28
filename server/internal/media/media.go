@@ -55,10 +55,11 @@ type Identity struct {
 // for 0/0, because setting any Credential calls setgroups, which a non-root
 // server may not.
 //
-// Every child also leads a process group of its own (Setpgid), and its Cancel
-// kills that whole group as well as the one pid exec.CommandContext would, so
-// a descendant an exploited child forked dies with it (#779). Only a run
-// started through runChild also kills the group after a normal exit. A
+// Every child also leads a process group of its own (Setpgid), so a descendant
+// an exploited child forked can die with it (#779). Its Cancel kills only the
+// leader; the group kill belongs to runChild, which makes it once the leader
+// has exited, cancelled or not, and on linux before the leader is reaped
+// (#999). A command started any other way gets no group kill at all. A
 // descendant that leaves the group with setsid or setpgid still escapes; the
 // complete fix is a PID namespace, a cgroup or a uid per child, which this does
 // not attempt.
@@ -77,47 +78,41 @@ func childCmd(ctx context.Context, binary string, args []string, runAs *Identity
 		}
 	}
 	cmd.Cancel = func() error {
-		// The leader as well as the group, always: a leader that left its
-		// group with setsid or setpgid is not reached by the group kill, and
-		// would otherwise run on past its deadline until WaitDelay, or forever
-		// where none is set, as exec.CommandContext's own Cancel never let it.
-		groupErr := killGroup(cmd.Process.Pid)
-		leaderErr := cmd.Process.Kill()
-		// exec.Cmd reads any error but os.ErrProcessDone as a failed Wait: a
-		// group kill that landed is success, otherwise the leader's own Kill
-		// answers for Cancel.
-		if groupErr == nil {
-			return nil
-		}
-		return leaderErr
+		// The leader alone, never the group (#999): exec may be reaping the
+		// leader concurrently, and once it is reaped -pid can name a stranger's
+		// group. The leader's death wakes runChild's finishChild, which kills
+		// the group while the leader is still an unreaped zombie. Process.Kill
+		// goes through a pidfd on linux, so it cannot reach a recycled pid, and
+		// it reports os.ErrProcessDone for a reaped child, the one error
+		// exec.Cmd's Cancel contract reads as "already exited". On a kernel
+		// without pidfd support Go falls back to kill(pid).
+		return cmd.Process.Kill()
 	}
 	return cmd
 }
 
-// runChild runs cmd, which childCmd built, and then kills whatever is left of
-// its process group, so a descendant the child forked does not outlive a run
-// that ended normally either (#779). Every exec in this package goes through
-// it in place of cmd.Run. The error is cmd.Run's.
+// runChild starts cmd, which childCmd built, and hands it to finishChild, which
+// waits for it and kills whatever is left of its process group, so a
+// descendant the child forked does not outlive the run, whether it ended
+// normally or was cancelled (#779). Every exec in this package goes through it
+// in place of cmd.Run. The error is Start's, or else Wait's.
 //
-// By then the leader is reaped, but its pid cannot be handed out again while
-// any member of its group is alive, so -pid still names this child's group
-// whenever there is anything left to kill. When nothing is left the kill finds
-// no group, and its error is ignored: there is nothing it could have done.
-// Only a pid that wrapped all the way round between the reap and the kill
-// could name someone else's group, which is the residual race this accepts.
+// A Start that fails forked nothing (a refused Credential, say), so there is
+// no group to kill and finishChild is not reached. On linux finishChild kills
+// the group before the leader is reaped, so -pid cannot name anyone else's
+// group (#999); elsewhere it kills after the reap, with the residual race of a
+// recycled pid that finishchild_other.go accepts.
 func runChild(cmd *exec.Cmd) error {
-	err := cmd.Run()
-	// Process is nil only when Start failed (a refused Credential, say): nothing
-	// was forked, so there is no group to kill.
-	if cmd.Process != nil {
-		_ = killGroup(cmd.Process.Pid)
+	if err := cmd.Start(); err != nil {
+		return err
 	}
-	return err
+	return finishChild(cmd, killGroup)
 }
 
 // killGroup sends SIGKILL to the process group pid leads. A group that no
-// longer exists is reported as os.ErrProcessDone, the error exec.Cmd's Cancel
-// contract treats as "already exited".
+// longer exists is reported as os.ErrProcessDone, so a caller can tell "nothing
+// left to kill" from a refusal; finishChild, its one production caller, needs
+// neither and ignores the error.
 func killGroup(pid int) error {
 	err := syscall.Kill(-pid, syscall.SIGKILL)
 	if errors.Is(err, syscall.ESRCH) {

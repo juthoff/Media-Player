@@ -492,8 +492,9 @@ func checkProbeDescriptor(ctx context.Context, tr trampoline, binary string, run
 		return runErr
 	}
 	// The one failure that is no ExitError although the child ran: it exited 0
-	// and something it left behind held its output open past WaitDelay. A
-	// clean exit is a descriptor that opened.
+	// and something it left behind held its output open past WaitDelay (on
+	// linux only a descendant that left the group, since finishChild kills the
+	// group before Wait). A clean exit is a descriptor that opened.
 	if errors.Is(runErr, exec.ErrWaitDelay) {
 		return nil
 	}

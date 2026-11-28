@@ -67,8 +67,8 @@
 //     its group, an error matching os.ErrProcessDone for a child already
 //     reaped) and, for the live group, that Wait reports the leader killed by
 //     SIGKILL
-//  10. childCmd's Cancel kills the leader and reports what exec.Cmd's Cancel
-//     contract expects, called directly on a started command — a leader still
+//  10. childCmd's Cancel kills the leader only, and reports what exec.Cmd's
+//     Cancel contract expects, called directly on a started command — a leader still
 //     in its own group, a leader that moved itself into another process group
 //     (skipped without /usr/bin/perl, which the fake uses to call setpgid), and
 //     a child already reaped. checks: Cancel's return (nil for both live
@@ -88,6 +88,21 @@
 //     past, and no deadline at all. checks: the returned time, equal to the
 //     deadline less startupMargin, now plus grandchildDeadline (never less
 //     than the old bound), or now plus startupFallback
+//  13. childCmd's Cancel never signals the group (#999) — a leader that forked a
+//     detached grandchild and then execs a five-minute sleep, cancelled directly
+//     once its pid file holds a line. checks: Cancel's return (nil), that Wait
+//     reports the leader killed by SIGKILL, and that the grandchild is still
+//     running throughout a short grace period afterwards: kill(pid, 0) succeeds
+//     and processGone reports false. The group is finishChild's to kill, once
+//     the leader has exited and before it is reaped; only cleanup kills it here
+//  14. finishChild hands kill the leader's pid and returns Wait's error (#999) —
+//     a leader exiting 3 and a leader exiting 0, with a kill func that records
+//     its argument and fails. checks: the pids kill was called with (exactly
+//     one, cmd.Process.Pid), and finishChild's return — an *exec.ExitError with
+//     ExitCode 3, or nil — so kill's own error is ignored
+//
+// Scenario 15, that on linux the group kill runs while the leader is an
+// unreaped zombie, is finishchild_linux_test.go's.
 //
 // Out of scope:
 //   - That the kernel honours the credential: needs root, see
@@ -99,11 +114,11 @@
 //   - A leader that leaves with setsid rather than setpgid: a group leader may
 //     not call setsid, and Setpgid makes every child one, so setpgid into a
 //     group its own forked child created is the only way out it has.
-//   - Cancel returning the leader's Kill error when the group kill failed for
-//     anything but ESRCH: the other failure is EPERM, which needs a child under
-//     another uid, and so root.
-//   - killGroup on a pid recycled between the reap and the kill: the residual
-//     race runChild's doc accepts, not reproducible on demand.
+//   - killGroup on a pid recycled between the reap and the kill: on linux
+//     finishChild kills before the reap, which finishchild_linux_test.go's
+//     scenario 15 pins; elsewhere it kills after the reap, the residual race
+//     finishChild's doc accepts on a dev-only platform, not reproducible on
+//     demand.
 //   - Which signal kills the group: the scenarios observe only that the
 //     grandchild is gone.
 //   - The self-checks after each constructor's first: scenario 6's
@@ -622,15 +637,27 @@ func processGone(pid int) bool {
 	if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
 		return true
 	}
+	state, err := procState(pid)
+	return err == nil && state == "Z"
+}
+
+// procState returns the state field of /proc/<pid>/stat — the first field
+// after the command name, which is in parentheses and may itself contain
+// spaces and parentheses — or the read's error. It returns "" and a nil error
+// for a stat line with no field after the name. Shared by processGone and
+// finishchild_linux_test.go's scenario 15; where /proc does not exist, the
+// read's error is all it returns.
+func procState(pid int) (string, error) {
 	raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
 	if err != nil {
-		return false
+		return "", err
 	}
-	// The state is the first field after the command name, which is in
-	// parentheses and may itself contain spaces and parentheses.
 	stat := string(raw)
 	fields := strings.Fields(stat[strings.LastIndexByte(stat, ')')+1:])
-	return len(fields) > 0 && fields[0] == "Z"
+	if len(fields) == 0 {
+		return "", nil
+	}
+	return fields[0], nil
 }
 
 // requireGrandchildrenGone fails the test for every pid recorded in pidPath
@@ -715,8 +742,9 @@ func TestRunChildKillsGrandchildren(t *testing.T) {
 			cancelAfterFork: true,
 		},
 		{
-			// The grandchild holds the stdout pipe, so the run returns only
-			// when WaitDelay gives up on it.
+			// The grandchild holds the stdout pipe, so elsewhere the run
+			// returns only when WaitDelay gives up on it; on linux the group
+			// kill closes the pipe before Wait.
 			name:          "a grandchild holding the child's stdout past WaitDelay is killed",
 			detached:      false,
 			tail:          "exit 0\n",
@@ -749,7 +777,8 @@ func TestRunChildKillsGrandchildren(t *testing.T) {
 			cmd.WaitDelay = tc.waitDelay
 
 			// The run's error is not the subject: the deadline case reports
-			// the kill, the WaitDelay case exec.ErrWaitDelay.
+			// the kill, the WaitDelay case exec.ErrWaitDelay off linux (on
+			// linux the group kill closes the pipe before Wait, so nil).
 			_ = runChild(cmd)
 
 			requireGrandchildrenGone(t, pidPath)
@@ -1162,6 +1191,147 @@ func TestRunChildCancelledReportsTheKill(t *testing.T) {
 				// ready, then grandchildDeadline for the kill to land.
 				t.Errorf("runChild had not returned %v after the startup deadline, want the cancelled "+
 					"leader killed even outside the group it leads", grandchildDeadline)
+			}
+		})
+	}
+}
+
+// cancelSparesGroupGrace is how long scenario 13 watches the grandchild after
+// Cancel and Wait have returned. A group kill lands in microseconds, so a
+// Cancel that still signalled the group would have the grandchild gone well
+// within it.
+const cancelSparesGroupGrace = 200 * time.Millisecond
+
+// TestChildCmdCancelSparesTheGroup covers scenario 13 in the file header.
+func TestChildCmdCancelSparesTheGroup(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+		// tail is what the fake runs after forking its grandchild.
+		tail string
+	}{
+		{
+			// exec, so the process Cancel kills is the fake itself, still
+			// running, with its grandchild in the group it leads.
+			name: "a leader still running beside its detached grandchild",
+			tail: "exec /bin/sleep 300\n",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: Cancel's return (nil), Wait's error
+			// (SIGKILL), and kill(pid, 0) and processGone for the grandchild
+			// throughout cancelSparesGroupGrace.
+			t.Parallel()
+
+			pidPath := filepath.Join(t.TempDir(), "grandchild.pid")
+			killGrandchildrenOnCleanup(t, pidPath)
+			binary := forkingBinary(t, "ffmpeg", pidPath, true, tc.tail)
+
+			cmd := childCmd(t.Context(), binary, nil, nil)
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("starting the fake: %v", err)
+			}
+			// Wait on every path, so the fake is reaped whatever fails below.
+			// waitResult is Wait's answer, safe to read once waited is closed.
+			var waitResult error
+			waited := make(chan struct{})
+			go func() {
+				waitResult = cmd.Wait()
+				close(waited)
+			}()
+			defer func() {
+				_ = cmd.Process.Kill()
+				<-waited
+			}()
+			// The pid file holds a whole line once the grandchild is forked.
+			waitForReady(t, pidPath)
+			grandchild := recordedGrandchildPIDs(t, pidPath)[0]
+
+			if err := cmd.Cancel(); err != nil {
+				t.Errorf("Cancel() = %v, want nil: the leader was running and was killed", err)
+			}
+			select {
+			case <-waited:
+				requireKilledBySIGKILL(t, "Wait after Cancel", waitResult)
+			case <-time.After(grandchildDeadline):
+				t.Fatalf("the leader still ran %v after Cancel, want it killed", grandchildDeadline)
+			}
+
+			deadline := time.Now().Add(cancelSparesGroupGrace)
+			for time.Now().Before(deadline) {
+				if err := syscall.Kill(grandchild, 0); err != nil || processGone(grandchild) {
+					t.Fatalf("grandchild %d gone after Cancel (kill(pid, 0) = %v), want it still "+
+						"running: Cancel must kill the leader only and leave the group to "+
+						"finishChild, which kills it before the leader is reaped (#999)", grandchild, err)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		})
+	}
+}
+
+// errKillRefused is what scenario 14's kill func returns, an error finishChild
+// must ignore.
+var errKillRefused = errors.New("kill refused")
+
+// TestFinishChild covers scenario 14 in the file header.
+func TestFinishChild(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+		// exit is the status the fake exits with.
+		exit int
+		// wantExitCode is the ExitCode finishChild's *exec.ExitError must
+		// carry, or 0 for finishChild to return nil.
+		wantExitCode int
+	}{
+		{name: "a leader exiting 3 is reported as Wait reports it", exit: 3, wantExitCode: 3},
+		{name: "a leader exiting 0 is reported as success", exit: 0, wantExitCode: 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the pids kill was called with, and
+			// finishChild's return (an *exec.ExitError's ExitCode, or nil).
+			t.Parallel()
+
+			binary, _ := exitingBinary(t, "ffmpeg", "", "", tc.exit)
+			cmd := childCmd(t.Context(), binary, nil, nil)
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("starting the fake: %v", err)
+			}
+
+			// kills is every pid the kill func was handed. finishChild calls it
+			// on this goroutine, before it returns, so no lock is needed.
+			var kills []int
+			err := finishChild(cmd, func(pid int) error {
+				kills = append(kills, pid)
+				return errKillRefused
+			})
+
+			if want := []int{cmd.Process.Pid}; !slices.Equal(kills, want) {
+				t.Errorf("kill was called with %v, want exactly %v: finishChild must kill the "+
+					"leader's group once", kills, want)
+			}
+			if errors.Is(err, errKillRefused) {
+				t.Fatalf("finishChild() = %v, want kill's error ignored and Wait's returned", err)
+			}
+			if tc.wantExitCode == 0 {
+				if err != nil {
+					t.Errorf("finishChild() = %v, want nil for a leader that exited 0", err)
+				}
+				return
+			}
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) {
+				t.Fatalf("finishChild() = %v (%T), want an *exec.ExitError for exit %d", err, err, tc.exit)
+			}
+			if got := exitErr.ExitCode(); got != tc.wantExitCode {
+				t.Errorf("finishChild()'s ExitCode() = %d, want %d", got, tc.wantExitCode)
 			}
 		})
 	}
