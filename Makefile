@@ -55,6 +55,14 @@ WEBUI_DIST := $(SERVER_DIR)/internal/webui/dist
 # Captured before any include, while MAKEFILE_LIST ends with this file.
 REPO_ROOT  := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 
+# addon_manifest_field reads one top-level scalar out of the add-on manifest,
+# so ADDON_VERSION and ADDON_IMAGE share a single parse (#957):
+# $(call addon_manifest_field,version) on `version: "0.3.1"` gives 0.3.1. The
+# value may be double-quoted and may not contain spaces; a key the manifest
+# lacks gives the empty string, which ADDON_RELEASE_GUARD refuses. Recursive,
+# so $(1) is bound per call; each caller assigns with :=, so sed runs once per field.
+addon_manifest_field = $(shell sed -n -e 's/^$(1): *"\{0,1\}\([^" ]*\)"\{0,1\} *$$/\1/p' $(REPO_ROOT)/deploy/addon/config.yaml)
+
 # The version every build target links into main.version, which --version
 # prints and getServerInfo reports (#91): the add-on manifest's `version:`,
 # because that is the number Home Assistant shows, then `+` and the short
@@ -66,10 +74,10 @@ REPO_ROOT  := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 # Simple-expanded, so git runs once per make invocation rather than once per
 # reference. `go run` (the run target) and a bare `go build` stay unstamped
 # and report a development build.
-ADDON_VERSION := $(shell sed -n -e 's/^version: *"\{0,1\}\([^" ]*\)"\{0,1\} *$$/\1/p' $(REPO_ROOT)/deploy/addon/config.yaml)
+ADDON_VERSION := $(call addon_manifest_field,version)
 # The registry image the manifest's `image:` names (#776), with the {arch}
 # placeholder the Supervisor fills in resolved to the one arch the add-on ships.
-ADDON_IMAGE   := $(subst {arch},aarch64,$(shell sed -n -e 's/^image: *"\{0,1\}\([^" ]*\)"\{0,1\} *$$/\1/p' $(REPO_ROOT)/deploy/addon/config.yaml))
+ADDON_IMAGE   := $(subst {arch},aarch64,$(call addon_manifest_field,image))
 # The local tag addon-image gives the image it builds and addon-tag-push
 # retags as ADDON_IMAGE, the one name coupling the two targets since #954
 # split them (#1054). publish-addon.yml's `docker save`, publishLocalImage and
