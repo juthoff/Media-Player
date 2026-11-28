@@ -84,7 +84,7 @@ GO_LDFLAGS    := -X main.version=$(VERSION)
 
 # No target here writes a file of its own name; build and test only aggregate.
 .PHONY: help generate check-generated build build-server build-web build-linux-arm64 build-linux-amd64 \
-        addon-context addon-manifest addon-image addon-publish addon-push addon-push-measure image-context image \
+        addon-context addon-manifest addon-image addon-publish addon-tag-push addon-push addon-push-measure image-context image \
         test test-server test-race test-playback test-web test-hooks typecheck-web lint-web lint-contract storybook-web \
         check-binaries fmt fmt-check vet lint-go audit tidy run clean
 
@@ -224,21 +224,36 @@ addon-manifest:
 addon-image: addon-context
 	$(DOCKER) build --platform linux/arm64 -t mediaplayer-addon:dev $(BIN_DIR)/addon
 
+# The release guard addon-publish and addon-tag-push both run first (#776).
+# TAG is the git tag being released and must be exactly v<version>, so a tag
+# never publishes an image the manifest does not name. make compares the two
+# itself, never a shell, because a git tag name may hold `"`, `$` or `;`, and
+# reads it with $(value) so make never expands one either; the `_` brackets make
+# an empty TAG unequal, and git refuses a space in a tag name. Recursive (`=`),
+# so $@ names whichever target is refusing. make expands every recipe line
+# before it runs the first, so a failing guard builds, tags and pushes nothing.
+ADDON_RELEASE_GUARD = $(if $(and $(ADDON_VERSION),$(ADDON_IMAGE)),,$(error $@: no version or image: found in deploy/addon/config.yaml))$(if $(filter-out _v$(ADDON_VERSION)_,_$(value TAG)_),$(error $@: TAG=$(value TAG) does not match the manifest version, want TAG=v$(ADDON_VERSION)))
+
 # Builds the add-on image and pushes it as the manifest's `image:` at its
-# `version` (#776). TAG is the git tag being released and must be exactly
-# v<version>, so a tag never publishes an image the manifest does not name. make
-# compares the two itself, never a shell, because a git tag name may hold `"`,
-# `$` or `;`, and reads it with $(value) so make never expands one either; the
-# `_` brackets make an empty TAG unequal, and git refuses a space in a tag name.
-# make expands every recipe line before it runs the first, so either guard
-# failing builds nothing. Needs a prior `docker login ghcr.io`.
-# .github/workflows/publish-addon.yml runs it on a version tag;
-# deploy/addon/README.md, "Publishing a release", covers the rest.
+# `version`: addon-image, then addon-tag-push, which gets TAG through MAKEFLAGS.
+# Needs a prior `docker login ghcr.io`. deploy/addon/README.md, "Publishing a
+# release", covers the rest.
 ## addon-publish: build and push the add-on image to ghcr.io (TAG=v<manifest version>)
 addon-publish:
-	$(if $(and $(ADDON_VERSION),$(ADDON_IMAGE)),,$(error addon-publish: no version or image: found in deploy/addon/config.yaml))
-	$(if $(filter-out _v$(ADDON_VERSION)_,_$(value TAG)_),$(error addon-publish: TAG=$(value TAG) does not match the manifest version, want TAG=v$(ADDON_VERSION)))
+	$(ADDON_RELEASE_GUARD)
 	$(MAKE) --no-print-directory addon-image
+	$(MAKE) --no-print-directory addon-tag-push
+
+# The push half of addon-publish, building nothing: retags the image a prior
+# `make addon-image` left as mediaplayer-addon:dev and pushes it (#954).
+# .github/workflows/publish-addon.yml builds first and logs in to ghcr.io only
+# then, so the packages:write token is not on disk while npm, Vite and the Go
+# toolchain run, and runs this last. Needs a prior `docker login ghcr.io`. It
+# pushes whatever mediaplayer-addon:dev the local store holds, built from any
+# commit, so by hand run addon-publish, which builds it from this checkout first.
+## addon-tag-push: push an already built add-on image to ghcr.io (TAG=v<manifest version>)
+addon-tag-push:
+	$(ADDON_RELEASE_GUARD)
 	$(DOCKER) tag mediaplayer-addon:dev $(ADDON_IMAGE):$(ADDON_VERSION)
 	$(DOCKER) push $(ADDON_IMAGE):$(ADDON_VERSION)
 

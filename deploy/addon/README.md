@@ -178,12 +178,15 @@ pushed folder would run the last release instead of the binary beside it.
 
 **Publishing a release.** Bump `version` in `config.yaml`, merge, then tag that commit `v<version>`
 and push the tag. [`publish-addon.yml`](../../.github/workflows/publish-addon.yml) runs
-`make addon-publish TAG=v<version>`, which builds the same image `make addon-image` does and pushes it
-as `ghcr.io/juthoff/aarch64-addon-mediaplayer:<version>`
-([#776](https://github.com/juthoff/Media-Player/issues/776)). The Supervisor fills `{arch}` in
+`make addon-image`, logs in to ghcr.io only after that build, and then runs
+`make addon-tag-push TAG=v<version>`, which retags the built image and pushes it as
+`ghcr.io/juthoff/aarch64-addon-mediaplayer:<version>`
+([#776](https://github.com/juthoff/Media-Player/issues/776),
+[#954](https://github.com/juthoff/Media-Player/issues/954)). By hand, after a `docker login ghcr.io`,
+`make addon-publish TAG=v<version>` does both halves. The Supervisor fills `{arch}` in
 `image:` and pulls the tag `version`, so the git tag, the image tag and the manifest must agree, and
-the target refuses a tag that is not exactly `v` plus the manifest's `version` before it builds
-anything. The Dockerfile's `org.opencontainers.image.source` label links the package to this
+both targets refuse a tag that is not exactly `v` plus the manifest's `version` before they build,
+tag or push anything. The Dockerfile's `org.opencontainers.image.source` label links the package to this
 repository. The repository is private, so ghcr.io creates the package private. Make it **public
 once** after the first publish (the package's settings on GitHub, Change visibility) so the Pi pulls
 it without credentials. Later pushes keep that visibility. The image holds nothing secret: the

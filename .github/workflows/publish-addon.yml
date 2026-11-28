@@ -5,10 +5,11 @@
 # A workflow of its own rather than a job in ci.yml: ci.yml runs on every push
 # with a read-only token, and this is the one place the token may write
 # packages. The tag must be exactly `v` plus the manifest's `version`, which is
-# also the image tag the Supervisor pulls; `make addon-publish` refuses any
-# other before it builds anything. What is built is defined in the Makefile, as
-# for ci.yml; see .github/workflows/README.md. server/publish_workflow_test.go
-# pins the properties below.
+# also the image tag the Supervisor pulls; `make addon-tag-push` refuses any
+# other before it tags or pushes anything. The job runs addon-publish's two
+# halves apart, with the ghcr.io login between them. What is built is defined
+# in the Makefile, as for ci.yml; see .github/workflows/README.md.
+# server/publish_workflow_test.go pins the properties below.
 name: Publish add-on
 
 on:
@@ -59,6 +60,14 @@ jobs:
           image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
           cache-image: false
 
+      # Build before logging in (#954): docker login writes the packages:write
+      # token to ~/.docker/config.json, and npm, Vite and the Go toolchain run
+      # here, so a compromised build dependency does not find it there. The
+      # build still shares this job with the token, so this narrows exposure
+      # rather than isolating the build from it.
+      - name: make addon-image
+        run: make addon-image
+
       # The token reaches docker on stdin, never on the command line, and every
       # value comes through env rather than being expanded into the script.
       - name: Log in to ghcr.io
@@ -67,7 +76,8 @@ jobs:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: printf %s "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
 
-      - name: make addon-publish
+      # Push only: retags the image the build step left and pushes it.
+      - name: make addon-tag-push
         env:
           TAG: ${{ github.ref_name }}
-        run: make addon-publish TAG="$TAG"
+        run: make addon-tag-push TAG="$TAG"

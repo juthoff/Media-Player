@@ -17,7 +17,7 @@ GitHub renders a README in `.github/` on the repository's front page instead of 
 |---|---|
 | [`ci.yml`](ci.yml) | The `CI` workflow: a `test` job that prepares a runner and runs `make test` and then `make check-generated`, and beside it a `race` job that runs `make test-race`, an `addon-image` job that runs `make addon-image`, an `image` job that runs `make image` and a `playback` job that runs `make test-playback`. |
 | [`audit.yml`](audit.yml) | The `Audit` workflow: one `audit` job that runs `make audit` (npm audit and the pinned govulncheck) every Monday and on manual dispatch. |
-| [`publish-addon.yml`](publish-addon.yml) | The `Publish add-on` workflow: one `publish` job that logs in to ghcr.io and runs `make addon-publish` when a `v*` tag is pushed (#776). |
+| [`publish-addon.yml`](publish-addon.yml) | The `Publish add-on` workflow: one `publish` job that, when a `v*` tag is pushed, runs `make addon-image`, only then logs in to ghcr.io, and runs `make addon-tag-push` (#776, #954). |
 
 ## How it works
 
@@ -30,7 +30,7 @@ push / pull_request ─┬─► test:        checkout ─► setup-go (server/g
 
 schedule (Mon) / workflow_dispatch ─► audit: checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► make audit
 
-push of tag v* ─► publish: checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► docker login ghcr.io ─► make addon-publish TAG=<tag>
+push of tag v* ─► publish: checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► make addon-image ─► docker login ghcr.io ─► make addon-tag-push TAG=<tag>
 ```
 
 The five `ci.yml` jobs run in parallel, so neither the race run, the image builds nor the playback check
@@ -130,8 +130,13 @@ and nothing in the workflow sets `continue-on-error`.
   `v*` tag push, and only in its `publish` job (#776). That job widens to `packages: write`, restating
   `contents: read`, because a job-level block replaces the top-level one. The token reaches
   `docker login` on stdin, and the tag reaches `make` through `env`, never as `${{ … }}` inside a
-  script, so a crafted tag name cannot inject shell. `make addon-publish` refuses a tag that is not
-  `v` plus the manifest's `version` before it builds anything. The QEMU step pins the
+  script, so a crafted tag name cannot inject shell. The job builds with `make addon-image` before
+  it logs in, because the login writes the token to `~/.docker/config.json` and a compromised
+  npm, Vite or Go build dependency does not find it there; `make addon-tag-push`, the push half of
+  `make addon-publish`, then builds nothing (#954). That narrows the token's exposure but does not
+  isolate the build from it: build code still runs in the job that holds `packages: write`.
+  `make addon-tag-push` refuses a tag that is not `v` plus the manifest's `version` before it tags
+  or pushes anything. The QEMU step pins the
   `tonistiigi/binfmt` image by digest too, because the action would otherwise pull `:latest`. Its `cache-image` is off, because
   a copy restored from the Actions cache is not checked against that digest again. `addon-image`
   has no `setup-buildx` step: the runner's `docker build` is already BuildKit, which is all
@@ -152,7 +157,7 @@ and nothing in the workflow sets `continue-on-error`.
 
 `server/ci_workflow_test.go` pins every property in this list, so a change to `ci.yml` that
 breaks one fails `make test` locally before it reaches GitHub. `server/audit_test.go` does the same
-for `audit.yml`, `server/publish_workflow_test.go` for `publish-addon.yml` and `make addon-publish`,
+for `audit.yml`, `server/publish_workflow_test.go` for `publish-addon.yml`, `make addon-publish` and `make addon-tag-push`,
 and `server/dependabot_test.go` for `dependabot.yml` and the version comments it
 relies on.
 
