@@ -86,9 +86,10 @@
 //     `sha256sum -c`, one whose `run` contains `docker load`, the login, and
 //     the publish step; the sha256sum step's `env` has a value containing
 //     `needs.<build job>.outputs.digest` and its `run` contains `--strict`;
-//     the download step's `with.path` is a string starting with
-//     `${{ runner.temp }}`, outside the workspace, and the sha256sum and
-//     docker load steps' `working-directory` equals it, so no file the
+//     the download step's `with.path` is a string under `${{ runner.temp }}`
+//     with no `..` segment, `$` or `\` (underRunnerTemp, scenario 14), outside
+//     the workspace, and the sha256sum and docker load steps'
+//     `working-directory` equals it, so no file the
 //     artifact carries lands beside the checkout where the publish step runs
 //     make; and the upload and download steps' `with.name` are equal and
 //     non-empty, so the publish job pushes only the image whose digest the
@@ -103,6 +104,14 @@
 //     the tag line, so the override reaches the sub-makes; and no target's
 //     output contains `mediaplayer-addon:dev`, so the build and the retag read
 //     the name from the one variable
+//  14. Runner-temp containment, scenario 12's path check (issue #1059) —
+//     checks: underRunnerTemp's result is true for `${{ runner.temp }}` alone,
+//     a subdirectory of it, and a segment merely containing `..` (`a..b`); and
+//     false for a `/..` segment that climbs out (`/../x`, `/a/../../x`, a
+//     trailing `/..`), a nested expression after the prefix that could
+//     evaluate to `..` (`/${{ '..' }}/x`, `/${{ env.SUB }}`), a backslash
+//     (`/..\x`), a relative path, the empty string, and a prefix not ending at
+//     `/` or the end of the string (`${{ runner.temp }}x/y`)
 package server_test
 
 import (
@@ -144,14 +153,22 @@ const loadRun = "docker load -i addon-image.tar"
 // on stdin; scenario 11's allow-list matches it whole, as isLoginStep does not.
 const loginRun = `printf %s "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin`
 
-// stepIndexFrom returns the index of the first step of steps at or after
-// from that matches, or -1 when none does.
-func stepIndexFrom(steps []workflowStep, from int, matches func(step workflowStep) bool) int {
-	if i := slices.IndexFunc(steps[from:], matches); i >= 0 {
-		return from + i
-	}
-	return -1
-}
+// checkoutUses is the `uses` prefix of an actions/checkout step, one of the
+// two actions scenario 11 lets the publish job use.
+const checkoutUses = "actions/checkout@"
+
+// uploadArtifactUses is the `uses` prefix of the build job's step that
+// uploads the saved image archive (scenario 12).
+const uploadArtifactUses = "actions/upload-artifact@"
+
+// downloadArtifactUses is the `uses` prefix of the publish job's step that
+// downloads that archive, the other action scenario 11 allows.
+const downloadArtifactUses = "actions/download-artifact@"
+
+// runnerTemp is the expression for the runner's temp dir, outside the
+// workspace, which scenario 12 requires the artifact's download path to sit
+// under.
+const runnerTemp = "${{ runner.temp }}"
 
 // publishLocalImage is the tag `make addon-image` gives the image it builds,
 // which addon-tag-push retags under the ghcr.io name. It mirrors the
@@ -172,6 +189,29 @@ var publishTargets = []string{"addon-tag-push", "addon-publish"}
 // from stdin rather than the command line.
 func isLoginStep(step workflowStep) bool {
 	return strings.Contains(step.Run, "docker login ghcr.io") && strings.Contains(step.Run, "--password-stdin")
+}
+
+// stepIndexFrom returns the index of the first step of steps at or after
+// from that matches, or -1 when none does.
+func stepIndexFrom(steps []workflowStep, from int, matches func(step workflowStep) bool) int {
+	if i := slices.IndexFunc(steps[from:], matches); i >= 0 {
+		return from + i
+	}
+	return -1
+}
+
+// underRunnerTemp reports whether path is runnerTemp itself or a path below
+// it: the prefix must end at a `/` or at the end of path, and no
+// `/`-separated segment after it may be `..`, which would climb back out
+// into the workspace. The check reads the YAML text before Actions evaluates
+// it, so the rest may hold no `$` either, since a nested expression could
+// evaluate to `..`; and no `\`, a separator on a Windows runner.
+func underRunnerTemp(path string) bool {
+	rest, ok := strings.CutPrefix(path, runnerTemp)
+	if !ok || (rest != "" && !strings.HasPrefix(rest, "/")) || strings.ContainsAny(rest, `$\`) {
+		return false
+	}
+	return !slices.Contains(strings.Split(rest, "/"), "..")
 }
 
 // lineFieldsPrefix reports whether the whitespace-separated fields of line
@@ -222,6 +262,49 @@ func publishReleaseRef(t *testing.T) (version, ref string) {
 		t.Fatalf("%s/config.yaml has no image; issue #776 names the ghcr.io package there", addonDir)
 	}
 	return version, strings.ReplaceAll(image, "{arch}", "aarch64") + ":" + version
+}
+
+// TestUnderRunnerTemp pins scenario 14 (issue #1059): underRunnerTemp accepts
+// only `${{ runner.temp }}` itself or a path below it, so scenario 12's
+// download-path check cannot be passed by a `..` segment that climbs back out
+// into the workspace, or by a prefix that merely starts the same way.
+func TestUnderRunnerTemp(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// path is the download-artifact `with.path` value under test.
+		path string
+		// want is whether path stays inside the runner's temp dir.
+		want bool
+	}{
+		{name: "the temp dir itself", path: "${{ runner.temp }}", want: true},
+		{name: "a subdirectory of the temp dir", path: "${{ runner.temp }}/addon-image", want: true},
+		{name: "a parent segment climbs out", path: "${{ runner.temp }}/../x", want: false},
+		{name: "a deeper climb out", path: "${{ runner.temp }}/a/../../x", want: false},
+		{name: "a trailing parent segment", path: "${{ runner.temp }}/..", want: false},
+		{name: "dots inside a segment are not a parent segment", path: "${{ runner.temp }}/a..b", want: true},
+		{name: "a relative path", path: "addon-image", want: false},
+		{name: "the empty string", path: "", want: false},
+		{name: "a prefix not ending at a slash", path: "${{ runner.temp }}x/y", want: false},
+		{name: "a trailing slash", path: "${{ runner.temp }}/", want: true},
+		{name: "a nested literal expression", path: "${{ runner.temp }}/${{ '..' }}/x", want: false},
+		{name: "a nested expression spanning segments", path: "${{ runner.temp }}/${{ '../x' }}", want: false},
+		{name: "a nested format call", path: "${{ runner.temp }}/${{ format('{0}{0}', '.') }}/x", want: false},
+		{name: "a nested env reference", path: "${{ runner.temp }}/${{ env.SUB }}", want: false},
+		{name: "a backslash separator", path: `${{ runner.temp }}/..\x`, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			// Attributes checked: underRunnerTemp's boolean result for tt.path
+			if got := underRunnerTemp(tt.path); got != tt.want {
+				t.Errorf("underRunnerTemp(%q) = %t, want %t", tt.path, got, tt.want)
+			}
+		})
+	}
 }
 
 // TestPublishWorkflowTriggersOnVersionTagsOnly pins scenario 1: a push of a
@@ -801,12 +884,12 @@ func TestPublishWorkflowBuildsOutsideThePublishJob(t *testing.T) {
 			check: func(t *testing.T) {
 				// Attributes checked: Uses of every publish-job step
 				for i, step := range publishSteps {
-					if step.Uses == "" || strings.HasPrefix(step.Uses, "actions/checkout@") ||
-						strings.HasPrefix(step.Uses, "actions/download-artifact@") {
+					if step.Uses == "" || strings.HasPrefix(step.Uses, checkoutUses) ||
+						strings.HasPrefix(step.Uses, downloadArtifactUses) {
 						continue
 					}
-					t.Errorf("job %s step %d (%s) uses %s; the publish job may use only actions/checkout and "+
-						"actions/download-artifact", publishJob, i, step.label(), step.Uses)
+					t.Errorf("job %s step %d (%s) uses %s; the publish job may use only %s and %s",
+						publishJob, i, step.label(), step.Uses, checkoutUses, downloadArtifactUses)
 				}
 			},
 		},
@@ -866,10 +949,10 @@ func TestPublishWorkflowHandsTheImageOverByDigest(t *testing.T) {
 		return strings.Contains(step.Run, "docker save") && strings.Contains(step.Run, publishLocalImage)
 	})
 	upload := stepIndexFrom(buildSteps, save+1, func(step workflowStep) bool {
-		return strings.HasPrefix(step.Uses, "actions/upload-artifact@")
+		return strings.HasPrefix(step.Uses, uploadArtifactUses)
 	})
 	download := slices.IndexFunc(publishSteps, func(step workflowStep) bool {
-		return strings.HasPrefix(step.Uses, "actions/download-artifact@")
+		return strings.HasPrefix(step.Uses, downloadArtifactUses)
 	})
 	verify := slices.IndexFunc(publishSteps, func(step workflowStep) bool { return strings.Contains(step.Run, verifyRun) })
 	load := slices.IndexFunc(publishSteps, func(step workflowStep) bool { return strings.Contains(step.Run, loadRun) })
@@ -947,7 +1030,7 @@ func TestPublishWorkflowHandsTheImageOverByDigest(t *testing.T) {
 					// index is the step's index in the publish job, -1 when absent.
 					index int
 				}{
-					{"actions/download-artifact", download},
+					{downloadArtifactUses, download},
 					{verifyRun, verify},
 					{loadRun, load},
 					{"docker login ghcr.io --password-stdin", login},
@@ -1006,11 +1089,11 @@ func TestPublishWorkflowHandsTheImageOverByDigest(t *testing.T) {
 						"(-1 means absent)", publishJob, download, verifyRun, verify, loadRun, load)
 				}
 				path, _ := publishSteps[download].With["path"].(string)
-				if !strings.HasPrefix(path, "${{ runner.temp }}") {
-					t.Errorf("job %s step %d (%s) with.path = %v, want a string starting with ${{ runner.temp }}; "+
+				if !underRunnerTemp(path) {
+					t.Errorf("job %s step %d (%s) with.path = %v, want a string under %s with no `..` segment; "+
 						"a file the artifact carries beside the image (a GNUmakefile) must not land in the "+
 						"checkout where `%s` runs after the login", publishJob, download,
-						publishSteps[download].label(), publishSteps[download].With["path"], publishRun)
+						publishSteps[download].label(), publishSteps[download].With["path"], runnerTemp, publishRun)
 					return
 				}
 				for _, i := range []int{verify, load} {
@@ -1029,10 +1112,12 @@ func TestPublishWorkflowHandsTheImageOverByDigest(t *testing.T) {
 					t.Fatalf("upload-artifact at job %s step %d, download-artifact at job %s step %d; want both "+
 						"(-1 means absent)", buildJob, upload, publishJob, download)
 				}
-				up := fmt.Sprint(buildSteps[upload].With["name"])
-				down := fmt.Sprint(publishSteps[download].With["name"])
-				if buildSteps[upload].With["name"] == nil || up == "" || up != down {
-					t.Errorf("upload with.name = %q, download with.name = %q; want them equal and non-empty", up, down)
+				up, _ := buildSteps[upload].With["name"].(string)
+				down, _ := publishSteps[download].With["name"].(string)
+				if up == "" || up != down {
+					t.Errorf("upload with.name = %v (%T), download with.name = %v (%T); want them equal, non-empty strings",
+						buildSteps[upload].With["name"], buildSteps[upload].With["name"],
+						publishSteps[download].With["name"], publishSteps[download].With["name"])
 				}
 			},
 		},
