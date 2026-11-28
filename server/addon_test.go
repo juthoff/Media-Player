@@ -1183,6 +1183,10 @@ var addonSpecialSymbolic = regexp.MustCompile(`[+=][rwxXtugo]*[st]`)
 // special-bits digit is non-zero, such as 4755, 2755 or 02755.
 var addonSpecialOctal = regexp.MustCompile(`^0*[1-7][0-7]{3}$`)
 
+// addonBaseDigest matches the content digest an image reference is pinned to,
+// such as the sha256:… after the @ in the Dockerfile's FROM.
+var addonBaseDigest = regexp.MustCompile(`sha256:[0-9a-f]{64}`)
+
 // TestAddonDockerfileBuildsTheRuntimeImage pins scenario 4: the image is the
 // Home Assistant Debian base plus ffmpeg and jq, a copied static binary with
 // no special permission bits, and run.sh as its command.
@@ -1214,6 +1218,26 @@ func TestAddonDockerfileBuildsTheRuntimeImage(t *testing.T) {
 		if len(froms) != 1 || froms[0] != want {
 			t.Errorf("FROM instructions = %q, want exactly [%q]; the memory limits were measured against "+
 				"this image, so a bump replaces the digest and never drops it (#716)", froms, want)
+		}
+	})
+
+	t.Run("the README's measured memory figures name the base digest they were measured on", func(t *testing.T) {
+		// The digest is read from the Dockerfile rather than written here, so a
+		// Dependabot bump of the FROM fails this until the figures are
+		// re-measured on the new base and the README names it (#1056).
+		var digest string
+		for _, instruction := range instructions {
+			if keyword, rest := addonKeyword(instruction); keyword == "FROM" {
+				digest = addonBaseDigest.FindString(rest)
+			}
+		}
+		if digest == "" {
+			t.Fatalf("no sha256:<64 hex> digest in the Dockerfile's FROM instruction, want one to look for in README.md")
+		}
+		if readme := string(readAddonFile(t, "README.md")); !strings.Contains(readme, digest) {
+			t.Errorf("README.md does not contain the Dockerfile's base digest %s; the memory figures under "+
+				"\"The ffmpeg build\" and \"Measured on the Pi\" must name the base they were measured on, so "+
+				"re-measure on this base per that section and name its digest there (#1056)", digest)
 		}
 	})
 

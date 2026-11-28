@@ -208,13 +208,16 @@ in the standard paths, and they have to: the memlimit trampoline starts `ffprobe
 an empty environment, so `LD_LIBRARY_PATH` is never available to them.
 
 `ProbeMemoryLimit` (512 MiB) and `ExtractMemoryLimit` (640 MiB) were measured against this image
-([#216](https://github.com/juthoff/Media-Player/issues/216)). Its `ffprobe` and `ffmpeg` need
+([#216](https://github.com/juthoff/Media-Player/issues/216)), most recently on the base
+`sha256:77e9ecf7505ad48fefec20a7adae323479cd1544de7bdf74441f267aaed3d776`
+([#1056](https://github.com/juthoff/Media-Player/issues/1056)). Its `ffprobe` and `ffmpeg` need
 240 MiB of address space just to load their shared libraries. A film with eight audio and eight
 subtitle tracks needs 248 MiB to probe and 288 MiB to extract from. The costliest probe measured
 is a Matroska carrying 50 MiB of attached fonts, at 392 MiB. The costliest extraction is from a
 three-hour film, whose sample index is built on open, at 400 MiB. Both are sized for Ubuntu
 24.04's `ffmpeg` 6.1 as well, which needs up to 448 MiB to probe and 504 MiB to extract from, so a
-newer base is not refused at the edge.
+newer base is not refused at the edge. `server/addon_test.go` fails when the `Dockerfile` pins a
+digest this README does not name, so a bump cannot skip the measurement.
 
 **The base is pinned, `ffmpeg` floats.** The `FROM` names the base by digest
 ([#716](https://github.com/juthoff/Media-Player/issues/716)), so the image the limits above were
@@ -226,10 +229,11 @@ security fixes and stays on 5.1, the major version bookworm ships for its whole 
 `cc_dec` and `lavfi` check below still refuses a build the server cannot use. Dependabot proposes a
 new digest in a pull request of its own each week a new one exists
 ([`.github/dependabot.yml`](../../.github/dependabot.yml), #701); that pull request fails `make test`
-until the test below is updated, and the steps here still apply to it. To bump the base by hand, run
+until the test below is updated and this README names the new digest, so the steps here still
+apply to it. To bump the base by hand, run
 `docker buildx imagetools inspect ghcr.io/home-assistant/aarch64-base-debian:bookworm` and copy the
 top-level `Digest:` (the index), not the `linux/arm64` entry under `Manifests:`. Put it in the
-`Dockerfile` and the test, and measure again.
+`Dockerfile` and the test, measure again, and name it beside the new figures in this README.
 
 Changing the base or the `ffmpeg` build means measuring again. Build `make addon-image`, then
 cross-compile the media tests and run the harness inside the image, pinned to the Pi's four cores:
@@ -245,8 +249,8 @@ unbounded `ffmpeg` extraction `Extract` runs, so the two address-space ceilings 
 figure beside them against the Pi's 1 GB ([#742](https://github.com/juthoff/Media-Player/issues/742)).
 For a fixture with a text subtitle stream (the realistic film), a further line reports the peak
 resident set of the third child, the unbounded `ffmpeg` WebVTT conversion of its first embedded
-subtitle track ([#951](https://github.com/juthoff/Media-Player/issues/951)). No figure for it has been
-measured yet; the table below gains its column at the next re-derivation.
+subtitle track ([#951](https://github.com/juthoff/Media-Player/issues/951)), the last column of the
+table below.
 
 **Measuring on the Pi itself.** Docker Desktop's kernel is only a stand-in: page size, overcommit
 and glibc's arena behaviour are the Pi's own. To run the same harness there, inside the installed
@@ -266,29 +270,37 @@ the add-on has to be running. Keep the last command on one line, with `env` insi
 variable gets lost, for example to a broken line continuation, the harness only reports `skipping`.
 That runs against the shipped libraries, on the Pi's kernel and its four cores. The server keeps
 running beside it, so start the run while no scan is going. Encoding the fixtures takes much longer
-on the Pi than on a laptop, hence the longer timeout; the run below took 15 minutes. Afterwards,
+on the Pi than on a laptop, hence the longer timeout; the run below took 17 minutes. Afterwards,
 `docker exec <container> rm /tmp/media.test` removes the binary, and a Rebuild of the add-on
 discards everything the run left behind. Turn the SSH add-on's protection mode back on.
 
-**Measured on the Pi, 2026-11-25** (installed add-on, four cores). Every address-space figure
-matches the Docker Desktop run above exactly: `ffprobe` and `ffmpeg` start under 240 MiB; the
-realistic film needs 248 MiB to probe and 288 MiB to extract from; the Matroska with 50 MiB of fonts
-needs 392 MiB to probe; the three-hour film needs 400 MiB to extract from. The 64-stream attacks
-need 304 MiB to probe and 368 MiB to extract from, and the costliest admitted HEVC pictures 320 MiB
-(8-bit 4096x2160) and 312 MiB (10-bit 2784x1566) to extract from. Every fixture passes at both
-shipped limits.
+**Measured on the Pi, 2026-11-28** (installed add-on, four cores, base
+`sha256:77e9ecf7505ad48fefec20a7adae323479cd1544de7bdf74441f267aaed3d776`,
+[#1056](https://github.com/juthoff/Media-Player/issues/1056)). The figures match the run on the
+previous base, `sha256:d4b28f55cbd80f6547f95c288cec6106fc7642894905f71928627ee92acf16d0`, on
+2026-11-25, to the MiB (one resident figure moved by 1 MiB), and every address-space figure quoted
+here matches the Docker Desktop run above:
+`ffprobe` and `ffmpeg` start under 240 MiB; the realistic film needs 248 MiB to probe and 288 MiB to
+extract from; the Matroska with 50 MiB of fonts needs 392 MiB to probe; the three-hour film needs
+400 MiB to extract from. The 64-stream attacks need 304 MiB to probe and 368 MiB to extract from,
+and the costliest admitted HEVC pictures 320 MiB (8-bit 4096x2160) and 312 MiB (10-bit 2784x1566)
+to extract from. The one difference is the three-hour film's probe: 248 MiB on the Pi, 240 MiB under
+Docker Desktop, far below either limit. Every fixture passes at both shipped limits.
 
 The resident sizes behind those ceilings, each child run unbounded:
 
-| Fixture | `ffprobe` peak RSS | `ffmpeg` extraction peak RSS |
-|---|---|---|
-| realistic film, 8 audio + 8 subtitles | 58 MiB | 68 MiB |
-| three-hour film, 8 audio | 167 MiB | 167 MiB |
-| Matroska, 50 MiB attachments | 217 MiB | refused (not MP4 family) |
-| attack, 64 stream-copied 4K streams | 419 MiB | 419 MiB |
-| attack, 64 distinct 4K streams, 2 or 24 frames | 439 MiB | 439 MiB |
-| HEVC 8-bit 4096x2160 | 53 MiB | 92 MiB |
-| HEVC 10-bit 2784x1566 | 53 MiB | 84 MiB |
+| Fixture | `ffprobe` peak RSS | `ffmpeg` extraction peak RSS | `ffmpeg` WebVTT conversion peak RSS |
+|---|---|---|---|
+| realistic film, 8 audio + 8 subtitles | 58 MiB | 68 MiB | 58 MiB |
+| three-hour film, 8 audio | 167 MiB | 167 MiB | no text subtitle stream |
+| Matroska, 50 MiB attachments | 217 MiB | refused (not MP4 family) | no text subtitle stream |
+| attack, 64 stream-copied 4K streams | 419 MiB | 419 MiB | no text subtitle stream |
+| attack, 64 distinct 4K streams, 2 or 24 frames | 439 MiB | 439 MiB | no text subtitle stream |
+| HEVC 8-bit 4096x2160 | 53 MiB | 92 MiB | no text subtitle stream |
+| HEVC 10-bit 2784x1566 | 53 MiB | 83 MiB | no text subtitle stream |
+
+Under Docker Desktop on the same base, the three-hour film peaked higher, at 174 MiB to probe and
+175 MiB to extract from; every other resident figure was within 1 MiB of the Pi's.
 
 So the worst one child ever held resident was 439 MiB, from the attack files, and an ordinary film
 stays under 170 MiB. The scanner probes two files at once but extracts from one at a time
@@ -304,7 +316,10 @@ The rules that turn the report into the two constants are in their doc comments:
 itself, and the Supervisor offers none. An operator who adds one, with a systemd unit's `LimitAS=`
 or `ulimit -v` before exec, cannot go below the floor `mediaserver` needs just to start
 ([#217](https://github.com/juthoff/Media-Player/issues/217)). These figures were measured in this
-image on four cores, under Docker Desktop's arm64 kernel, on 2026-11-16:
+image on four cores, under Docker Desktop's arm64 kernel, on 2026-11-16, and measured again on the
+base `sha256:77e9ecf7505ad48fefec20a7adae323479cd1544de7bdf74441f267aaed3d776` on 2026-11-28
+([#1056](https://github.com/juthoff/Media-Player/issues/1056)): the same 736 MiB boot and 744 MiB
+serve floors, with the serve run at 768 MiB failing as the second bullet describes:
 
 - **Boot: 736 MiB.** Below that, the Go runtime aborts before `main` with `failed to reserve page
   summary memory` or `out of memory: cannot allocate 4194304-byte block`. That is address space the
