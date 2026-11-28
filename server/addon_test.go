@@ -1210,7 +1210,7 @@ func TestAddonDockerfileBuildsTheRuntimeImage(t *testing.T) {
 			}
 		}
 		want := "FROM ghcr.io/home-assistant/aarch64-base-debian:bookworm" +
-			"@sha256:d4b28f55cbd80f6547f95c288cec6106fc7642894905f71928627ee92acf16d0"
+			"@sha256:77e9ecf7505ad48fefec20a7adae323479cd1544de7bdf74441f267aaed3d776"
 		if len(froms) != 1 || froms[0] != want {
 			t.Errorf("FROM instructions = %q, want exactly [%q]; the memory limits were measured against "+
 				"this image, so a bump replaces the digest and never drops it (#716)", froms, want)
