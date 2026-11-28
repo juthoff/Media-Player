@@ -7,11 +7,11 @@
 // Placement note, same as ci_workflow_test.go's: this sits at the server
 // module's root because its subject is a repository-level build file, and it
 // reuses workflow_files_test.go's workflow types and helpers (loadWorkflow,
-// workflowTriggers, workflowRunStep, checkQemuStep, jobPermissionsOK, and the
-// shared rules checkWorkflowGrantsReadOnlyContents,
-// checkWorkflowPinsActionsToCommitSHAs, checkWorkflowRunsOnGitHubHostedUbuntu
-// and checkWorkflowMatchesTheLocalBuild, #1017). A missing workflow file is a
-// failure, not a skip.
+// workflowTriggers, workflowRunStep, eachWorkflowEnv, checkQemuStep,
+// jobPermissionsOK, and the shared rules
+// checkWorkflowGrantsReadOnlyContents, checkWorkflowPinsActionsToCommitSHAs,
+// checkWorkflowRunsOnGitHubHostedUbuntu and checkWorkflowMatchesTheLocalBuild,
+// #1017). A missing workflow file is a failure, not a skip.
 //
 // Scenarios:
 //  1. Triggers — checks: `on` names exactly `push`; push's `tags` is exactly
@@ -831,21 +831,14 @@ func TestPublishWorkflowBuildsOutsideThePublishJob(t *testing.T) {
 			check: func(t *testing.T) {
 				// Attributes checked: values of the build job's Env and of every
 				// one of its steps' Env
-				job := wf.Jobs[buildJob]
-				// checkEnv reports every value of env that reads a secret,
-				// naming where env sits as where.
-				checkEnv := func(where string, env map[string]any) {
+				eachWorkflowEnv(wf, buildJob, func(where string, env map[string]any) {
 					for _, key := range slices.Sorted(maps.Keys(env)) {
 						if value := fmt.Sprint(env[key]); strings.Contains(value, "secrets.") {
 							t.Errorf("job %s %senv.%s = %v; the build job must run without a secret",
 								buildJob, where, key, value)
 						}
 					}
-				}
-				checkEnv("", job.Env)
-				for i, step := range job.Steps {
-					checkEnv(fmt.Sprintf("step %d (%s) ", i, step.label()), step.Env)
-				}
+				})
 			},
 		},
 	}

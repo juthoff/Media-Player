@@ -1,6 +1,7 @@
 // Shared helpers for the GitHub Actions workflow tests at the server module's
 // root (issue #909): the workflow document types, the loader, the readers that
-// find a trigger or a step, the pin patterns, and the property checks that
+// find a trigger or a step, the walker over a job's env maps (#1058), the pin
+// patterns, and the property checks that
 // ci.yml, audit.yml and publish-addon.yml are all held to. They used to live
 // in ci_workflow_test.go under a `ci` prefix, which stopped being true once
 // the audit and publish tests reused them.
@@ -15,7 +16,8 @@
 // read as the boolean true — does not apply: yaml.v3 keeps `on` as the string
 // key "on" when decoding into a string-keyed map or a tagged struct field.
 //
-// The pure rule, jobPermissionsOK, is pinned by workflow_helpers_test.go.
+// The pure rule, jobPermissionsOK, and the walker, eachWorkflowEnv, are
+// pinned by workflow_helpers_test.go.
 package server_test
 
 import (
@@ -190,6 +192,19 @@ func workflowRunStep(t *testing.T, wf workflow, rel, cmd string) (string, int) {
 	return "", 0
 }
 
+// eachWorkflowEnv calls fn with the job-level `env` of job jobID in wf, then
+// with each of its steps' `env` in step order, visiting no other job. where is
+// "" for the job and "step <i> (<label>) " for a step, so "job <id> " + where +
+// "env" names the map in a failure message. A key that is absent reaches fn as
+// a nil map.
+func eachWorkflowEnv(wf workflow, jobID string, fn func(where string, env map[string]any)) {
+	job := wf.Jobs[jobID]
+	fn("", job.Env)
+	for i, step := range job.Steps {
+		fn(fmt.Sprintf("step %d (%s) ", i, step.label()), step.Env)
+	}
+}
+
 // jobPermissionsOK reports whether perms, a job's decoded `permissions`
 // value, leaves the token no wider than read-only contents: either the key is
 // absent (nil, so the top-level block applies) or it is exactly
@@ -295,18 +310,16 @@ func checkWorkflowMatchesTheLocalBuild(t *testing.T, wf workflow, rel, jobWhy, s
 		t.Run("job "+id, func(t *testing.T) {
 			// Attributes checked: job and step Env have no CGO_ENABLED key, job and
 			// step ContinueOnError absent
+			eachWorkflowEnv(wf, id, func(where string, env map[string]any) {
+				if _, ok := env["CGO_ENABLED"]; ok {
+					t.Errorf("%s job %s %senv sets CGO_ENABLED; the Makefile owns that value", rel, id, where)
+				}
+			})
 			job := wf.Jobs[id]
-			if _, ok := job.Env["CGO_ENABLED"]; ok {
-				t.Errorf("%s job %s env sets CGO_ENABLED; the Makefile owns that value", rel, id)
-			}
 			if job.ContinueOnError.Kind != 0 {
 				t.Errorf("%s job %s has continue-on-error; %s", rel, id, jobWhy)
 			}
 			for i, step := range job.Steps {
-				if _, ok := step.Env["CGO_ENABLED"]; ok {
-					t.Errorf("%s job %s step %d (%s) env sets CGO_ENABLED; the Makefile owns that value",
-						rel, id, i, step.label())
-				}
 				if step.ContinueOnError.Kind != 0 {
 					t.Errorf("%s job %s step %d (%s) has continue-on-error; %s", rel, id, i, step.label(), stepWhy)
 				}
