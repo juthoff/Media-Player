@@ -112,6 +112,18 @@
 //     evaluate to `..` (`/${{ '..' }}/x`, `/${{ env.SUB }}`), a backslash
 //     (`/..\x`), a relative path, the empty string, and a prefix not ending at
 //     `/` or the end of the string (`${{ runner.temp }}x/y`)
+//  15. Copies of the local image name (issue #1064) — checks: makefileVarDefault
+//     returns the value and true for a line whose whitespace-separated fields
+//     are exactly NAME, `:=` and one value, spaces or tabs around them alike;
+//     and false for no such line, a longer name with NAME as its prefix, a `#`
+//     comment line, and an empty value, the first definition winning over a
+//     later one. With the ADDON_LOCAL_IMAGE default it reads from the
+//     Makefile: publishLocalImage equals it; some step of the build job (the
+//     job of the step whose trimmed `run` is `make addon-image`) has a `run`
+//     containing `docker save <default> `; and each of deploy/addon/README.md,
+//     server/internal/media/memoryceilingmeasure_test.go and
+//     server/internal/media/serverfloormeasure_test.go contains `-v <dir>:<dir>
+//     <default> -test.run`, so no copy of the name drifts from the Makefile
 package server_test
 
 import (
@@ -173,7 +185,8 @@ const runnerTemp = "${{ runner.temp }}"
 // publishLocalImage is the tag `make addon-image` gives the image it builds,
 // which addon-tag-push retags under the ghcr.io name. It mirrors the
 // Makefile's ADDON_LOCAL_IMAGE default and the name the publish workflow's
-// `docker save` step archives.
+// `docker save` step archives; scenario 15 pins it, and those copies, to the
+// Makefile default.
 const publishLocalImage = "mediaplayer-addon:dev"
 
 // publishLocalOverride is the ADDON_LOCAL_IMAGE value scenario 13 passes on
@@ -219,6 +232,19 @@ func underRunnerTemp(path string) bool {
 func lineFieldsPrefix(line string, prefix ...string) bool {
 	fields := strings.Fields(line)
 	return len(fields) >= len(prefix) && slices.Equal(fields[:len(prefix)], prefix)
+}
+
+// makefileVarDefault returns the value of the first line of makefile whose
+// whitespace-separated fields are exactly name, `:=` and one value. ok is
+// false when no line has that shape, so a comment, a longer name sharing the
+// prefix and an empty definition are not taken for it.
+func makefileVarDefault(makefile, name string) (value string, ok bool) {
+	for line := range strings.Lines(makefile) {
+		if fields := strings.Fields(line); len(fields) == 3 && fields[0] == name && fields[1] == ":=" {
+			return fields[2], true
+		}
+	}
+	return "", false
 }
 
 // loadPublishWorkflow reads and parses the workflow under test through
@@ -302,6 +328,139 @@ func TestUnderRunnerTemp(t *testing.T) {
 			// Attributes checked: underRunnerTemp's boolean result for tt.path
 			if got := underRunnerTemp(tt.path); got != tt.want {
 				t.Errorf("underRunnerTemp(%q) = %t, want %t", tt.path, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestMakefileVarDefault pins scenario 15's reader (issue #1064):
+// makefileVarDefault finds a variable's `:=` default only on a line whose
+// fields are exactly the name, `:=` and one value, so a longer name, a
+// comment or an empty value cannot stand in for the definition.
+func TestMakefileVarDefault(t *testing.T) {
+	t.Parallel()
+
+	// name is the variable every row looks up.
+	const name = "ADDON_LOCAL_IMAGE"
+
+	tests := []struct {
+		// title is the subtest name.
+		title string
+		// makefile is the Makefile text searched.
+		makefile string
+		// want is the value makefileVarDefault must return.
+		want string
+		// wantOK is whether a definition must be found.
+		wantOK bool
+	}{
+		{
+			title:    "a plain definition",
+			makefile: "ADDON_LOCAL_IMAGE := mediaplayer-addon:dev\n",
+			want:     "mediaplayer-addon:dev",
+			wantOK:   true,
+		},
+		{
+			title:    "spaces and tabs around the operator and value",
+			makefile: "ADDON_LOCAL_IMAGE  \t:=\t  mediaplayer-addon:dev \t\n",
+			want:     "mediaplayer-addon:dev",
+			wantOK:   true,
+		},
+		{
+			title:    "a definition among other lines",
+			makefile: "OTHER := x\nADDON_LOCAL_IMAGE := mediaplayer-addon:dev\nMORE := y\n",
+			want:     "mediaplayer-addon:dev",
+			wantOK:   true,
+		},
+		{
+			title:    "no such line",
+			makefile: "OTHER := x\n",
+			wantOK:   false,
+		},
+		{
+			title:    "a longer name with the name as its prefix",
+			makefile: "ADDON_LOCAL_IMAGE_X := y\n",
+			wantOK:   false,
+		},
+		{
+			title:    "a comment mentioning a definition",
+			makefile: "# ADDON_LOCAL_IMAGE := z\n",
+			wantOK:   false,
+		},
+		{
+			title:    "an empty value",
+			makefile: "ADDON_LOCAL_IMAGE :=\n",
+			wantOK:   false,
+		},
+		{
+			title:    "the first definition wins",
+			makefile: "ADDON_LOCAL_IMAGE := first:dev\nADDON_LOCAL_IMAGE := second:dev\n",
+			want:     "first:dev",
+			wantOK:   true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.title, func(t *testing.T) {
+			t.Parallel()
+
+			// Attributes checked: makefileVarDefault's value and ok results
+			got, ok := makefileVarDefault(tt.makefile, name)
+			if got != tt.want || ok != tt.wantOK {
+				t.Errorf("makefileVarDefault(%q, %q) = (%q, %t), want (%q, %t)",
+					tt.makefile, name, got, ok, tt.want, tt.wantOK)
+			}
+		})
+	}
+}
+
+// TestAddonLocalImageCopiesMatchTheMakefile pins scenario 15 (issue #1064):
+// every literal copy of the local add-on image name — this file's
+// publishLocalImage, the publish workflow's `docker save` step and the
+// measurement `docker run` lines in the add-on README and the media package's
+// measure tests — equals the Makefile's ADDON_LOCAL_IMAGE default, so a
+// rename of the default cannot leave a copy behind.
+func TestAddonLocalImageCopiesMatchTheMakefile(t *testing.T) {
+	t.Parallel()
+
+	def, ok := makefileVarDefault(readRepoFile(t, "Makefile", ""), "ADDON_LOCAL_IMAGE")
+	if !ok {
+		t.Fatal("Makefile has no `ADDON_LOCAL_IMAGE := <value>` line; issue #1054 names the local image there")
+	}
+
+	t.Run("publishLocalImage", func(t *testing.T) {
+		// Attributes checked: the value of publishLocalImage
+		if publishLocalImage != def {
+			t.Errorf("publishLocalImage = %q, want %q, the Makefile's ADDON_LOCAL_IMAGE default",
+				publishLocalImage, def)
+		}
+	})
+
+	t.Run("the publish workflow saves the default", func(t *testing.T) {
+		// Attributes checked: Run of every build-job step, for docker save <default>
+		wf := loadPublishWorkflow(t)
+		buildJob, _ := workflowRunStep(t, wf, publishWorkflowPath, buildRun)
+		want := "docker save " + def + " "
+		if !slices.ContainsFunc(wf.Jobs[buildJob].Steps, func(step workflowStep) bool {
+			return strings.Contains(step.Run, want)
+		}) {
+			t.Errorf("%s: no step of job %s runs %q; want the Makefile's ADDON_LOCAL_IMAGE default %s saved",
+				publishWorkflowPath, buildJob, want, def)
+		}
+	})
+
+	// runLine is the `docker run` text each measurement instruction carries.
+	runLine := "-v <dir>:<dir> " + def + " -test.run"
+	for _, rel := range []string{
+		"deploy/addon/README.md",
+		"server/internal/media/memoryceilingmeasure_test.go",
+		"server/internal/media/serverfloormeasure_test.go",
+	} {
+		t.Run(rel, func(t *testing.T) {
+			t.Parallel()
+
+			// Attributes checked: the file's text, for the docker run line
+			if !strings.Contains(readRepoFile(t, rel, ""), runLine) {
+				t.Errorf("%s does not contain %q; want its docker run line to name the Makefile's "+
+					"ADDON_LOCAL_IMAGE default %s", rel, runLine, def)
 			}
 		})
 	}

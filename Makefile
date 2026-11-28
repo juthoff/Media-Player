@@ -72,8 +72,10 @@ ADDON_VERSION := $(shell sed -n -e 's/^version: *"\{0,1\}\([^" ]*\)"\{0,1\} *$$/
 ADDON_IMAGE   := $(subst {arch},aarch64,$(shell sed -n -e 's/^image: *"\{0,1\}\([^" ]*\)"\{0,1\} *$$/\1/p' $(REPO_ROOT)/deploy/addon/config.yaml))
 # The local tag addon-image gives the image it builds and addon-tag-push
 # retags as ADDON_IMAGE, the one name coupling the two targets since #954
-# split them (#1054). publish-addon.yml's `docker save` and publishLocalImage
-# in server/publish_workflow_test.go spell the same default.
+# split them (#1054). publish-addon.yml's `docker save`, publishLocalImage and
+# the `docker run` lines in deploy/addon/README.md and the media measurement
+# harnesses spell the same default; TestAddonLocalImageCopiesMatchTheMakefile in
+# server/publish_workflow_test.go fails when one of them drifts from it (#1064).
 ADDON_LOCAL_IMAGE := mediaplayer-addon:dev
 GIT_COMMIT    := $(shell git -C $(REPO_ROOT) rev-parse --short HEAD 2>/dev/null)
 GIT_DIRTY     := $(if $(GIT_COMMIT),$(shell git -C $(REPO_ROOT) diff --quiet HEAD -- 2>/dev/null || echo -dirty))
