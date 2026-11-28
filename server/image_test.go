@@ -347,7 +347,7 @@ func TestImageContextCopiesEveryCopySource(t *testing.T) {
 	copied := map[string]bool{}
 	for line := range strings.Lines(out) {
 		fields := strings.Fields(line)
-		if len(fields) < 3 || fields[0] != "cp" || !strings.HasSuffix(fields[len(fields)-1], "/image/") {
+		if !lineFieldsPrefix(line, "cp") || len(fields) < 3 || !strings.HasSuffix(fields[len(fields)-1], "/image/") {
 			continue
 		}
 		for _, src := range fields[1 : len(fields)-1] {
@@ -427,7 +427,7 @@ func TestImageTargetBuildsBothPlatforms(t *testing.T) {
 	out := makeDryRun(t, "DOCKER=docker", "image")
 	for line := range strings.Lines(out) {
 		fields := strings.Fields(line)
-		if len(fields) < 3 || fields[0] != "docker" || fields[1] != "buildx" || fields[2] != "build" {
+		if !lineFieldsPrefix(line, "docker", "buildx", "build") {
 			continue
 		}
 		platforms := ""
