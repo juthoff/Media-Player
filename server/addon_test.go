@@ -1485,7 +1485,7 @@ func TestAddonContextCopiesEveryCopySource(t *testing.T) {
 		if slices.Contains(fields, "addon-manifest") {
 			manifestTarget = true
 		}
-		if len(fields) < 3 || fields[0] != "cp" || !strings.HasSuffix(fields[len(fields)-1], "/addon/") {
+		if !lineFieldsPrefix(line, "cp") || len(fields) < 3 || !strings.HasSuffix(fields[len(fields)-1], "/addon/") {
 			continue
 		}
 		for _, src := range fields[1 : len(fields)-1] {
