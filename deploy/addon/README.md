@@ -178,11 +178,13 @@ pushed folder would run the last release instead of the binary beside it.
 
 **Publishing a release.** Bump `version` in `config.yaml`, merge, then tag that commit `v<version>`
 and push the tag. [`publish-addon.yml`](../../.github/workflows/publish-addon.yml) runs
-`make addon-image`, logs in to ghcr.io only after that build, and then runs
-`make addon-tag-push TAG=v<version>`, which retags the built image and pushes it as
+`make addon-image` in a read-only job and hands the saved image, with its digest, to a second job
+that holds the ghcr.io token and runs no build code. That job verifies and loads the image, logs in
+and runs `make addon-tag-push TAG=v<version>`, which retags it and pushes it as
 `ghcr.io/juthoff/aarch64-addon-mediaplayer:<version>`
 ([#776](https://github.com/juthoff/Media-Player/issues/776),
-[#954](https://github.com/juthoff/Media-Player/issues/954)). By hand, after a `docker login ghcr.io`,
+[#954](https://github.com/juthoff/Media-Player/issues/954),
+[#1051](https://github.com/juthoff/Media-Player/issues/1051)). By hand, after a `docker login ghcr.io`,
 `make addon-publish TAG=v<version>` does both halves. The Supervisor fills `{arch}` in
 `image:` and pulls the tag `version`, so the git tag, the image tag and the manifest must agree, and
 both targets refuse a tag that is not exactly `v` plus the manifest's `version` before they build,

@@ -6,9 +6,15 @@
 # with a read-only token, and this is the one place the token may write
 # packages. The tag must be exactly `v` plus the manifest's `version`, which is
 # also the image tag the Supervisor pulls; `make addon-tag-push` refuses any
-# other before it tags or pushes anything. The job runs addon-publish's two
-# halves apart, with the ghcr.io login between them. What is built is defined
-# in the Makefile, as for ci.yml; see .github/workflows/README.md.
+# other before it tags or pushes anything.
+#
+# Two jobs, so no build code ever runs beside the packages:write token (#1051).
+# `build` runs npm, Vite and the Go toolchain with a read-only token, saves the
+# image with `docker save` and records the archive's sha256 as a job output.
+# `publish` runs none of that: it downloads the archive, checks it against the
+# recorded digest, loads it, logs in and runs `make addon-tag-push`, the push
+# half of addon-publish, which builds nothing. What is built is defined in the
+# Makefile, as for ci.yml; see .github/workflows/README.md.
 # server/publish_workflow_test.go pins the properties below.
 name: Publish add-on
 
@@ -22,15 +28,13 @@ permissions:
   contents: read
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    # The one widening: pushing the image to this repository's ghcr.io
-    # namespace. A job-level block replaces the top-level one, so contents:
-    # read is restated.
-    permissions:
-      contents: read
-      packages: write
+    # The digest of the archive the save step wrote, which the publish job
+    # checks the downloaded artifact against.
+    outputs:
+      digest: ${{ steps.save.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,8 +42,7 @@ jobs:
 
       # build-linux-arm64 cross-compiles the server binary the image copies in.
       # No Actions cache in this job, Go's or npm's: a cache another workflow
-      # wrote would flow into the released, public image, in the one job whose
-      # token can push packages.
+      # wrote would flow into the released, public image.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: server/go.mod
@@ -60,13 +63,67 @@ jobs:
           image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
           cache-image: false
 
-      # Build before logging in (#954): docker login writes the packages:write
-      # token to ~/.docker/config.json, and npm, Vite and the Go toolchain run
-      # here, so a compromised build dependency does not find it there. The
-      # build still shares this job with the token, so this narrows exposure
-      # rather than isolating the build from it.
       - name: make addon-image
         run: make addon-image
+
+      # The archive's digest leaves this job as an output, not inside the
+      # artifact, so the publish job does not trust the artifact to vouch for
+      # itself. mediaplayer-addon:dev is the tag addon-image builds and
+      # addon-tag-push retags; ${sum%% *} keeps the hex before sha256sum's file name.
+      - name: Save the image
+        id: save
+        run: |
+          docker save mediaplayer-addon:dev -o addon-image.tar
+          sum=$(sha256sum addon-image.tar)
+          echo "digest=${sum%% *}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: addon-image
+          path: addon-image.tar
+          if-no-files-found: error
+          # Only this run's publish job reads it. After a day, re-run the whole
+          # workflow, not the failed publish job alone, or the download finds nothing.
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # The one widening: pushing the image to this repository's ghcr.io
+    # namespace. A job-level block replaces the top-level one, so contents:
+    # read is restated.
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      # Only for the Makefile and the manifest addon-tag-push reads; nothing
+      # from the checkout is built here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Into the runner's temp dir, never the workspace: the digest covers only
+      # addon-image.tar, so any other file a compromised build put in the
+      # artifact (a Makefile, a GNUmakefile, a manifest) would otherwise land
+      # beside the checkout and run as `make addon-tag-push` after the login.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: addon-image
+          path: ${{ runner.temp }}/addon-image
+
+      # The printf builds sha256sum's `<hex>  <file>` check line (two spaces).
+      # An empty digest is no checksum line, which sha256sum -c also refuses;
+      # --strict refuses a digest that smuggles in extra, malformed lines.
+      - name: Verify the image digest
+        working-directory: ${{ runner.temp }}/addon-image
+        env:
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: printf '%s  addon-image.tar\n' "$DIGEST" | sha256sum -c --strict -
+
+      - name: Load the image
+        working-directory: ${{ runner.temp }}/addon-image
+        run: docker load -i addon-image.tar
 
       # The token reaches docker on stdin, never on the command line, and every
       # value comes through env rather than being expanded into the script.
@@ -76,7 +133,7 @@ jobs:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: printf %s "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
 
-      # Push only: retags the image the build step left and pushes it.
+      # Push only: retags the loaded image and pushes it.
       - name: make addon-tag-push
         env:
           TAG: ${{ github.ref_name }}

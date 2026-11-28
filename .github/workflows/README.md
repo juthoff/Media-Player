@@ -17,7 +17,7 @@ GitHub renders a README in `.github/` on the repository's front page instead of 
 |---|---|
 | [`ci.yml`](ci.yml) | The `CI` workflow: a `test` job that prepares a runner and runs `make test` and then `make check-generated`, and beside it a `race` job that runs `make test-race`, an `addon-image` job that runs `make addon-image`, an `image` job that runs `make image` and a `playback` job that runs `make test-playback`. |
 | [`audit.yml`](audit.yml) | The `Audit` workflow: one `audit` job that runs `make audit` (npm audit and the pinned govulncheck) every Monday and on manual dispatch. |
-| [`publish-addon.yml`](publish-addon.yml) | The `Publish add-on` workflow: one `publish` job that, when a `v*` tag is pushed, runs `make addon-image`, only then logs in to ghcr.io, and runs `make addon-tag-push` (#776, #954). |
+| [`publish-addon.yml`](publish-addon.yml) | The `Publish add-on` workflow, run when a `v*` tag is pushed: a read-only `build` job that runs `make addon-image` and uploads the saved image with its digest, then a `publish` job that verifies and loads it, logs in to ghcr.io and runs `make addon-tag-push` (#776, #954, #1051). |
 
 ## How it works
 
@@ -30,7 +30,9 @@ push / pull_request ─┬─► test:        checkout ─► setup-go (server/g
 
 schedule (Mon) / workflow_dispatch ─► audit: checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► make audit
 
-push of tag v* ─► publish: checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► make addon-image ─► docker login ghcr.io ─► make addon-tag-push TAG=<tag>
+push of tag v* ─► build:   checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► make addon-image ─► docker save + sha256 ─► upload artifact
+                     │ (needs: digest output, artifact)
+                     └─► publish: checkout ─► download artifact ─► sha256sum -c ─► docker load ─► docker login ghcr.io ─► make addon-tag-push TAG=<tag>
 ```
 
 The five `ci.yml` jobs run in parallel, so neither the race run, the image builds nor the playback check
@@ -130,12 +132,20 @@ and nothing in the workflow sets `continue-on-error`.
   `v*` tag push, and only in its `publish` job (#776). That job widens to `packages: write`, restating
   `contents: read`, because a job-level block replaces the top-level one. The token reaches
   `docker login` on stdin, and the tag reaches `make` through `env`, never as `${{ … }}` inside a
-  script, so a crafted tag name cannot inject shell. The job builds with `make addon-image` before
-  it logs in, because the login writes the token to `~/.docker/config.json` and a compromised
-  npm, Vite or Go build dependency does not find it there; `make addon-tag-push`, the push half of
-  `make addon-publish`, then builds nothing (#954). That narrows the token's exposure but does not
-  isolate the build from it: build code still runs in the job that holds `packages: write`.
-  `make addon-tag-push` refuses a tag that is not `v` plus the manifest's `version` before it tags
+  script, so a crafted tag name cannot inject shell. No build code runs in that job (#1051): a
+  separate `build` job, with the read-only token, runs npm, Vite and the Go toolchain through
+  `make addon-image`, writes the image out with `docker save`, uploads the archive as an artifact
+  and records its sha256 as a job output. Build code sharing a job with the token could have
+  poisoned `$GITHUB_ENV` or `$GITHUB_PATH` (a `DOCKER=` or a `docker` earlier on `PATH` that
+  receives the password), added a `credsStore` to `~/.docker/config.json`, rewritten the Makefile
+  that runs after the login, or read the token from the runner's memory; ordering the login after
+  the build (#954) only kept it off disk during the build. `publish` downloads the archive into
+  the runner's temp directory, outside the checkout, because the digest covers only the archive
+  and any other file in the artifact (a `GNUmakefile`, say) must not land where `make` looks; it
+  checks it with `sha256sum -c --strict` against the digest from `needs.build.outputs`, not from the artifact
+  itself, loads it, logs in and runs `make addon-tag-push`, the push half of `make addon-publish`,
+  which builds nothing. Its checkout is there only for the Makefile and the manifest that target
+  reads. `make addon-tag-push` refuses a tag that is not `v` plus the manifest's `version` before it tags
   or pushes anything. The QEMU step pins the
   `tonistiigi/binfmt` image by digest too, because the action would otherwise pull `:latest`. Its `cache-image` is off, because
   a copy restored from the Actions cache is not checked against that digest again. `addon-image`

@@ -59,23 +59,45 @@
 //     not expanded into a match — and it contains neither `go build`, `GOARCH`
 //     nor `mediaplayer-addon:dev`, so a tag that is not exactly v<version> is
 //     refused before anything is built, tagged or pushed
-//  10. No Actions cache — checks: in the publish job, every step whose `uses`
-//     starts with `actions/setup-go@` has `with.cache` set to false (the bool
-//     or the string "false"), and no step whose `uses` starts with
+//  10. No Actions cache — checks: in the build job (the job of the step whose
+//     trimmed `run` is `make addon-image`), every step whose `uses` starts
+//     with `actions/setup-go@` has `with.cache` set to false (the bool or the
+//     string "false"), and no step whose `uses` starts with
 //     `actions/setup-node@` has a `with.cache` key, so no cache another
-//     workflow wrote flows into the public image the packages:write token
-//     pushes
-//  11. Login after build (issue #954) — checks: in the publish job, the index
-//     of the step whose trimmed `run` is `make addon-image` is lower than the
-//     index of the step whose `run` contains `docker login ghcr.io` and
-//     `--password-stdin`, which is lower than the publish step's; and no
-//     value of the build step's `env` contains `secrets.`, so neither the
-//     build step's environment nor ~/.docker/config.json holds the registry
-//     credential while the image is being built
+//     workflow wrote flows into the public image the publish job pushes
+//  11. Build outside the publish job (issue #1051) — checks: the build job's
+//     id differs from the publish job's (the job of the publish step); in the
+//     publish job, every step's `uses` is empty or starts with
+//     `actions/checkout@` or `actions/download-artifact@`, and every step's
+//     trimmed `run` is empty or exactly one of verifyRun (`sha256sum -c
+//     --strict -` of the archive), loadRun (`docker load -i`), loginRun
+//     (`docker login ghcr.io --password-stdin`) and the publish step's, so no
+//     other command can ride along in one; and no value of the build job's `env`
+//     or any of its steps' `env` contains `secrets.`, so no code from the
+//     checkout or its dependencies runs where the packages:write token is
+//  12. Image hand-off by digest (issue #1051) — checks: in the build job,
+//     after the build step, a step with a non-empty `id` whose `run` contains
+//     `docker save` and `mediaplayer-addon:dev`, then a step whose `uses`
+//     starts with `actions/upload-artifact@`; the build job's
+//     `outputs.digest` contains `steps.<that id>.outputs.digest`; the publish
+//     job's `needs` names the build job (as a string or a list element); in
+//     the publish job, in strictly increasing step order, an
+//     `actions/download-artifact@` step, a step whose `run` contains
+//     `sha256sum -c`, one whose `run` contains `docker load`, the login, and
+//     the publish step; the sha256sum step's `env` has a value containing
+//     `needs.<build job>.outputs.digest` and its `run` contains `--strict`;
+//     the download step's `with.path` is a string starting with
+//     `${{ runner.temp }}`, outside the workspace, and the sha256sum and
+//     docker load steps' `working-directory` equals it, so no file the
+//     artifact carries lands beside the checkout where the publish step runs
+//     make; and the upload and download steps' `with.name` are equal and
+//     non-empty, so the publish job pushes only the image whose digest the
+//     build job recorded
 package server_test
 
 import (
 	"fmt"
+	"maps"
 	"os/exec"
 	"slices"
 	"strings"
@@ -93,10 +115,33 @@ const publishWorkflowPath = ".github/workflows/publish-addon.yml"
 // retags and pushes the image an earlier step built.
 const publishRun = `make addon-tag-push TAG="$TAG"`
 
-// buildRun is the trimmed `run` of the step that builds the add-on image,
-// before the job logs in to ghcr.io, so the build runs with no registry
-// credential written to disk or handed to its environment (issue #954).
+// buildRun is the trimmed `run` of the step that builds the add-on image, in
+// a job of its own with a read-only token, so the build runs where no
+// registry credential exists (issues #954 and #1051).
 const buildRun = "make addon-image"
+
+// verifyRun is the trimmed `run` of the publish job's step that checks the
+// downloaded image archive against the digest the build job recorded. It is
+// the whole command, so scenario 11's allow-list cannot be passed by a step
+// that runs something else beside it.
+const verifyRun = `printf '%s  addon-image.tar\n' "$DIGEST" | sha256sum -c --strict -`
+
+// loadRun is the trimmed `run` of the publish job's step that loads the
+// verified archive into the runner's docker daemon, whole for the same reason.
+const loadRun = "docker load -i addon-image.tar"
+
+// loginRun is the trimmed `run` of the publish job's ghcr.io login, the token
+// on stdin; scenario 11's allow-list matches it whole, as isLoginStep does not.
+const loginRun = `printf %s "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin`
+
+// stepIndexFrom returns the index of the first step of steps at or after
+// from that matches, or -1 when none does.
+func stepIndexFrom(steps []workflowStep, from int, matches func(step workflowStep) bool) int {
+	if i := slices.IndexFunc(steps[from:], matches); i >= 0 {
+		return from + i
+	}
+	return -1
+}
 
 // publishLocalImage is the tag `make addon-image` gives the image it builds,
 // which addon-tag-push retags under the ghcr.io name.
@@ -244,8 +289,8 @@ func TestPublishWorkflowMatchesTheCIRules(t *testing.T) {
 
 // TestPublishWorkflowPreparesTheRunnerBeforeBuilding pins scenario 5: each
 // prerequisite of building the arm64 image sits earlier in its job than the
-// build step. The ghcr.io login is not a build prerequisite; scenario 11 pins
-// where it goes.
+// build step. The ghcr.io login is not a build prerequisite; scenarios 11 and
+// 12 pin that it happens in the publish job, after the image is handed over.
 func TestPublishWorkflowPreparesTheRunnerBeforeBuilding(t *testing.T) {
 	t.Parallel()
 
@@ -535,14 +580,14 @@ func TestAddonPublishRefusesAMismatchedTag(t *testing.T) {
 	}
 }
 
-// TestPublishWorkflowUsesNoActionsCache pins scenario 10: the publish job
+// TestPublishWorkflowUsesNoActionsCache pins scenario 10: the build job
 // restores no Actions cache, Go's or npm's, since a cache another workflow
-// wrote would flow into the public image this job's token can push.
+// wrote would flow into the public image the publish job pushes.
 func TestPublishWorkflowUsesNoActionsCache(t *testing.T) {
 	t.Parallel()
 
 	wf := loadPublishWorkflow(t)
-	jobID, _ := workflowRunStep(t, wf, publishWorkflowPath, publishRun)
+	jobID, _ := workflowRunStep(t, wf, publishWorkflowPath, buildRun)
 	steps := wf.Jobs[jobID].Steps
 
 	tests := []struct {
@@ -578,7 +623,7 @@ func TestPublishWorkflowUsesNoActionsCache(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Attributes checked: with.cache of every publish-job step whose
+			// Attributes checked: with.cache of every build-job step whose
 			// uses starts with the row's action
 			found := false
 			for i, step := range steps {
@@ -594,65 +639,284 @@ func TestPublishWorkflowUsesNoActionsCache(t *testing.T) {
 	}
 }
 
-// TestPublishWorkflowLogsInAfterBuilding pins scenario 11 (issue #954): the
-// publish job builds the image, then logs in to ghcr.io, then pushes, so the
-// login has not yet written the registry credential to ~/.docker/config.json
-// while the build runs code from the checkout and its dependencies. The build
-// still shares the job with the token, so this narrows exposure rather than
-// isolating it.
-func TestPublishWorkflowLogsInAfterBuilding(t *testing.T) {
+// TestPublishWorkflowBuildsOutsideThePublishJob pins scenario 11 (issue
+// #1051): the image is built in a job whose token is read-only, and the job
+// holding the packages:write token runs only checkout, the artifact download,
+// the digest check, docker load, the login and the push — none of which runs
+// code from the checkout's build or its dependencies.
+func TestPublishWorkflowBuildsOutsideThePublishJob(t *testing.T) {
 	t.Parallel()
 
 	wf := loadPublishWorkflow(t)
-	jobID, publish := workflowRunStep(t, wf, publishWorkflowPath, publishRun)
-	steps := wf.Jobs[jobID].Steps
-	build := slices.IndexFunc(steps, func(step workflowStep) bool { return strings.TrimSpace(step.Run) == buildRun })
-	login := slices.IndexFunc(steps, isLoginStep)
+	buildJob, _ := workflowRunStep(t, wf, publishWorkflowPath, buildRun)
+	publishJob, _ := workflowRunStep(t, wf, publishWorkflowPath, publishRun)
+	publishSteps := wf.Jobs[publishJob].Steps
 
 	tests := []struct {
 		// name is the subtest name.
 		name string
-		// check reports what is wrong with the step order or the build step.
+		// check reports what is wrong with the job split.
 		check func(t *testing.T)
 	}{
 		{
-			name: "the build step precedes the login",
+			name: "the build and the push run in different jobs",
 			check: func(t *testing.T) {
-				if build < 0 || login < 0 || build > login {
-					t.Errorf("job %s: `%s` at step %d, docker login ghcr.io --password-stdin at step %d; "+
-						"want the build before the login (-1 means absent)", jobID, buildRun, build, login)
+				// Attributes checked: the job ids of the build and publish steps
+				if buildJob == publishJob {
+					t.Errorf("`%s` and `%s` both run in job %s; want the build in a job of its own, so no "+
+						"build code runs beside the packages:write token", buildRun, publishRun, publishJob)
 				}
 			},
 		},
 		{
-			name: "the login precedes the publish step",
+			name: "the publish job uses only checkout and download-artifact",
 			check: func(t *testing.T) {
-				if login < 0 || login > publish {
-					t.Errorf("job %s: docker login ghcr.io --password-stdin at step %d, `%s` at step %d; "+
-						"want the login before the push (-1 means absent)", jobID, login, publishRun, publish)
-				}
-			},
-		},
-		{
-			name: "the build step is handed no secret",
-			check: func(t *testing.T) {
-				if build < 0 {
-					t.Fatalf("job %s has no step with `run: %s`", jobID, buildRun)
-				}
-				for key, value := range steps[build].Env {
-					if strings.Contains(fmt.Sprint(value), "secrets.") {
-						t.Errorf("job %s step %d (%s) env.%s = %v; the build must run without a secret",
-							jobID, build, steps[build].label(), key, value)
+				// Attributes checked: Uses of every publish-job step
+				for i, step := range publishSteps {
+					if step.Uses == "" || strings.HasPrefix(step.Uses, "actions/checkout@") ||
+						strings.HasPrefix(step.Uses, "actions/download-artifact@") {
+						continue
 					}
+					t.Errorf("job %s step %d (%s) uses %s; the publish job may use only actions/checkout and "+
+						"actions/download-artifact", publishJob, i, step.label(), step.Uses)
+				}
+			},
+		},
+		{
+			name: "the publish job runs only the hand-off, login and push",
+			check: func(t *testing.T) {
+				// Attributes checked: Run of every publish-job step, against the allow-list
+				for i, step := range publishSteps {
+					run := strings.TrimSpace(step.Run)
+					// Whole-command matches: a substring match would let
+					// `npm ci && docker load …` through.
+					if slices.Contains([]string{"", verifyRun, loadRun, loginRun, publishRun}, run) {
+						continue
+					}
+					t.Errorf("job %s step %d (%s) runs %q; the publish job may run only `%s`, `%s`, `%s` and `%s`",
+						publishJob, i, step.label(), run, verifyRun, loadRun, loginRun, publishRun)
+				}
+			},
+		},
+		{
+			name: "the build job is handed no secret",
+			check: func(t *testing.T) {
+				// Attributes checked: values of the build job's Env and of every
+				// one of its steps' Env
+				job := wf.Jobs[buildJob]
+				// checkEnv reports every value of env that reads a secret,
+				// naming where env sits as where.
+				checkEnv := func(where string, env map[string]any) {
+					for _, key := range slices.Sorted(maps.Keys(env)) {
+						if value := fmt.Sprint(env[key]); strings.Contains(value, "secrets.") {
+							t.Errorf("job %s %senv.%s = %v; the build job must run without a secret",
+								buildJob, where, key, value)
+						}
+					}
+				}
+				checkEnv("", job.Env)
+				for i, step := range job.Steps {
+					checkEnv(fmt.Sprintf("step %d (%s) ", i, step.label()), step.Env)
 				}
 			},
 		},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Attributes checked: the publish job's step indexes of the build,
-			// login and publish steps, and the build step's Env values
-			tt.check(t)
-		})
+		t.Run(tt.name, tt.check)
+	}
+}
+
+// TestPublishWorkflowHandsTheImageOverByDigest pins scenario 12 (issue
+// #1051): the build job saves the image it built, uploads the archive and
+// publishes its digest as a job output; the publish job waits for the build
+// job, downloads that same artifact into the runner's temp dir, checks it
+// there against the digest before loading it, and only then logs in and
+// pushes.
+func TestPublishWorkflowHandsTheImageOverByDigest(t *testing.T) {
+	t.Parallel()
+
+	wf := loadPublishWorkflow(t)
+	buildJob, build := workflowRunStep(t, wf, publishWorkflowPath, buildRun)
+	publishJob, publish := workflowRunStep(t, wf, publishWorkflowPath, publishRun)
+	buildSteps := wf.Jobs[buildJob].Steps
+	publishSteps := wf.Jobs[publishJob].Steps
+
+	save := stepIndexFrom(buildSteps, build+1, func(step workflowStep) bool {
+		return strings.Contains(step.Run, "docker save") && strings.Contains(step.Run, publishLocalImage)
+	})
+	upload := stepIndexFrom(buildSteps, save+1, func(step workflowStep) bool {
+		return strings.HasPrefix(step.Uses, "actions/upload-artifact@")
+	})
+	download := slices.IndexFunc(publishSteps, func(step workflowStep) bool {
+		return strings.HasPrefix(step.Uses, "actions/download-artifact@")
+	})
+	verify := slices.IndexFunc(publishSteps, func(step workflowStep) bool { return strings.Contains(step.Run, verifyRun) })
+	load := slices.IndexFunc(publishSteps, func(step workflowStep) bool { return strings.Contains(step.Run, loadRun) })
+	login := slices.IndexFunc(publishSteps, isLoginStep)
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// check reports what is wrong with the hand-off.
+		check func(t *testing.T)
+	}{
+		{
+			name: "the build job saves the built image under a step id",
+			check: func(t *testing.T) {
+				// Attributes checked: index and ID of the build-job step whose Run
+				// contains docker save and the local image tag
+				if save < 0 {
+					t.Fatalf("job %s has no step after `%s` (step %d) whose run contains `docker save` and %s",
+						buildJob, buildRun, build, publishLocalImage)
+				}
+				if buildSteps[save].ID == "" {
+					t.Errorf("job %s step %d (%s) has no id; the job's outputs read the digest through it",
+						buildJob, save, buildSteps[save].label())
+				}
+			},
+		},
+		{
+			name: "the build job uploads the saved archive",
+			check: func(t *testing.T) {
+				// Attributes checked: index of an upload-artifact step after the save step
+				if save < 0 || upload < 0 {
+					t.Errorf("job %s: docker save at step %d, actions/upload-artifact after it at step %d; want "+
+						"both, the upload after the save (-1 means absent)", buildJob, save, upload)
+				}
+			},
+		},
+		{
+			name: "the build job outputs the saved digest",
+			check: func(t *testing.T) {
+				// Attributes checked: the build job's Outputs["digest"]
+				if save < 0 || buildSteps[save].ID == "" {
+					t.Fatalf("job %s has no docker save step with an id for outputs.digest to read", buildJob)
+				}
+				want := "steps." + buildSteps[save].ID + ".outputs.digest"
+				if got := fmt.Sprint(wf.Jobs[buildJob].Outputs["digest"]); !strings.Contains(got, want) {
+					t.Errorf("job %s outputs.digest = %q, want it to contain %s", buildJob, got, want)
+				}
+			},
+		},
+		{
+			name: "the publish job needs the build job",
+			check: func(t *testing.T) {
+				// Attributes checked: the publish job's Needs, as a string or a list
+				needs := wf.Jobs[publishJob].Needs
+				named := false
+				switch v := needs.(type) {
+				case string:
+					named = v == buildJob
+				case []any:
+					named = slices.Contains(v, any(buildJob))
+				}
+				if !named {
+					t.Errorf("job %s needs = %v (%T), want it to name the build job %s", publishJob, needs, needs, buildJob)
+				}
+			},
+		},
+		{
+			name: "the publish job downloads, verifies and loads before logging in and pushing",
+			check: func(t *testing.T) {
+				// Attributes checked: publish-job step indexes of download-artifact,
+				// the sha256sum -c step, the docker load step, the login and the push
+				order := []struct {
+					// what names the step in the failure message.
+					what string
+					// index is the step's index in the publish job, -1 when absent.
+					index int
+				}{
+					{"actions/download-artifact", download},
+					{verifyRun, verify},
+					{loadRun, load},
+					{"docker login ghcr.io --password-stdin", login},
+					{publishRun, publish},
+				}
+				for i, step := range order {
+					if step.index < 0 {
+						t.Errorf("job %s has no %s step", publishJob, step.what)
+						continue
+					}
+					if i > 0 && order[i-1].index >= step.index {
+						t.Errorf("job %s: %s at step %d, %s at step %d; want %s first",
+							publishJob, order[i-1].what, order[i-1].index, step.what, step.index, order[i-1].what)
+					}
+				}
+			},
+		},
+		{
+			name: "the verify step is handed the build job's digest",
+			check: func(t *testing.T) {
+				// Attributes checked: values of the sha256sum -c step's Env
+				if verify < 0 {
+					t.Fatalf("job %s has no step whose run contains `%s`", publishJob, verifyRun)
+				}
+				want := "needs." + buildJob + ".outputs.digest"
+				env := publishSteps[verify].Env
+				for _, value := range env {
+					if strings.Contains(fmt.Sprint(value), want) {
+						return
+					}
+				}
+				t.Errorf("job %s step %d (%s) env = %v, want a value containing %s",
+					publishJob, verify, publishSteps[verify].label(), env, want)
+			},
+		},
+		{
+			name: "the verify step refuses malformed checksum lines",
+			check: func(t *testing.T) {
+				// Attributes checked: Run of the sha256sum -c step, for --strict
+				if verify < 0 {
+					t.Fatalf("job %s has no step whose run contains `%s`", publishJob, verifyRun)
+				}
+				if run := publishSteps[verify].Run; !strings.Contains(run, "--strict") {
+					t.Errorf("job %s step %d (%s) runs %q, want --strict so a digest carrying extra, malformed "+
+						"lines is refused", publishJob, verify, publishSteps[verify].label(), strings.TrimSpace(run))
+				}
+			},
+		},
+		{
+			name: "the artifact lands outside the workspace and is verified and loaded there",
+			check: func(t *testing.T) {
+				// Attributes checked: the download step's With["path"], and the
+				// WorkingDirectory of the sha256sum -c and docker load steps
+				if download < 0 || verify < 0 || load < 0 {
+					t.Fatalf("job %s: download-artifact at step %d, %s at step %d, %s at step %d; want all three "+
+						"(-1 means absent)", publishJob, download, verifyRun, verify, loadRun, load)
+				}
+				path, _ := publishSteps[download].With["path"].(string)
+				if !strings.HasPrefix(path, "${{ runner.temp }}") {
+					t.Errorf("job %s step %d (%s) with.path = %v, want a string starting with ${{ runner.temp }}; "+
+						"a file the artifact carries beside the image (a GNUmakefile) must not land in the "+
+						"checkout where `%s` runs after the login", publishJob, download,
+						publishSteps[download].label(), publishSteps[download].With["path"], publishRun)
+					return
+				}
+				for _, i := range []int{verify, load} {
+					if got := publishSteps[i].WorkingDirectory; got != path {
+						t.Errorf("job %s step %d (%s) working-directory = %q, want %q, the directory the "+
+							"artifact was downloaded to", publishJob, i, publishSteps[i].label(), got, path)
+					}
+				}
+			},
+		},
+		{
+			name: "upload and download name the same artifact",
+			check: func(t *testing.T) {
+				// Attributes checked: With["name"] of the upload and download steps
+				if upload < 0 || download < 0 {
+					t.Fatalf("upload-artifact at job %s step %d, download-artifact at job %s step %d; want both "+
+						"(-1 means absent)", buildJob, upload, publishJob, download)
+				}
+				up := fmt.Sprint(buildSteps[upload].With["name"])
+				down := fmt.Sprint(publishSteps[download].With["name"])
+				if buildSteps[upload].With["name"] == nil || up == "" || up != down {
+					t.Errorf("upload with.name = %q, download with.name = %q; want them equal and non-empty", up, down)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, tt.check)
 	}
 }

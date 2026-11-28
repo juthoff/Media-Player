@@ -73,6 +73,12 @@ type workflowJob struct {
 	ContinueOnError yaml.Node `yaml:"continue-on-error"`
 	// Env is the job-level `env` map.
 	Env map[string]any `yaml:"env"`
+	// Needs is the job's `needs`, untyped because GitHub accepts a single job
+	// id string or a list of ids; nil when the key is absent.
+	Needs any `yaml:"needs"`
+	// Outputs maps each of the job's output names to its expression, nil when
+	// the job declares no `outputs`.
+	Outputs map[string]any `yaml:"outputs"`
 	// Steps are the job's steps in execution order.
 	Steps []workflowStep `yaml:"steps"`
 }
@@ -81,6 +87,9 @@ type workflowJob struct {
 type workflowStep struct {
 	// Name is the step's display name, used only in failure messages.
 	Name string `yaml:"name"`
+	// ID is the step's `id`, which later steps and the job's `outputs` use to
+	// read its outputs; empty when the key is absent.
+	ID string `yaml:"id"`
 	// Uses is the action reference, empty for a `run` step.
 	Uses string `yaml:"uses"`
 	// Run is the shell script, empty for a `uses` step.
@@ -89,6 +98,10 @@ type workflowStep struct {
 	With map[string]any `yaml:"with"`
 	// Env is the step-level `env` map.
 	Env map[string]any `yaml:"env"`
+	// WorkingDirectory is the step's `working-directory`, the directory its
+	// `run` script starts in; empty when the key is absent, which means the
+	// workspace.
+	WorkingDirectory string `yaml:"working-directory"`
 	// ContinueOnError is the step's `continue-on-error` key as a raw node; a
 	// non-zero Kind means the key is present.
 	ContinueOnError yaml.Node `yaml:"continue-on-error"`

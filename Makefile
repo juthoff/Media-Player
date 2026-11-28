@@ -246,11 +246,12 @@ addon-publish:
 
 # The push half of addon-publish, building nothing: retags the image a prior
 # `make addon-image` left as mediaplayer-addon:dev and pushes it (#954).
-# .github/workflows/publish-addon.yml builds first and logs in to ghcr.io only
-# then, so the packages:write token is not on disk while npm, Vite and the Go
-# toolchain run, and runs this last. Needs a prior `docker login ghcr.io`. It
-# pushes whatever mediaplayer-addon:dev the local store holds, built from any
-# commit, so by hand run addon-publish, which builds it from this checkout first.
+# .github/workflows/publish-addon.yml builds in a read-only job and runs this
+# in a separate packages:write job, after loading the image that job handed
+# over, so npm, Vite and the Go toolchain never run beside the token (#1051).
+# Needs a prior `docker login ghcr.io`. It pushes whatever mediaplayer-addon:dev
+# the local store holds, built from any commit, so by hand run addon-publish,
+# which builds it from this checkout first.
 ## addon-tag-push: push an already built add-on image to ghcr.io (TAG=v<manifest version>)
 addon-tag-push:
 	$(ADDON_RELEASE_GUARD)
