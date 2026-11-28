@@ -14,17 +14,36 @@
 # instead, for the memory-ceiling harness to run on the Pi itself (#742). It goes to a sibling
 # folder with no config.yaml, which the Supervisor does not take for an add-on, and the add-on's own
 # folder is left alone. deploy/addon/README.md, "The ffmpeg build", has the commands that run it.
+#
+# With --release first (`make addon-push-release HOST=…`) it is a release install (#956): it builds
+# nothing and copies deploy/addon/config.yaml as it is, `image:` line included, so the Supervisor
+# pulls the published image. It then removes the build inputs an earlier development push left in
+# the add-on folder, which the Supervisor would otherwise ignore as stale. The manifest is copied
+# before anything is removed, so a failed copy never leaves the folder without one.
+#
+# At most one flag is accepted, and only as the first argument.
 set -eu
 
-measure=false
-if [ "${1:-}" = --measure ]; then
-  measure=true
-  shift
-fi
-if [ $# -lt 1 ] || [ $# -gt 2 ]; then
-  echo "usage: deploy/addon/push.sh [--measure] [user@]host [port]   (e.g. root@homeassistant.local)" >&2
+usage() {
+  echo "usage: deploy/addon/push.sh [--measure | --release] [user@]host [port]   (e.g. root@homeassistant.local)" >&2
   exit 2
+}
+
+measure=false
+release=false
+case "${1:-}" in
+  --measure) measure=true; shift ;;
+  --release) release=true; shift ;;
+esac
+if [ $# -lt 1 ] || [ $# -gt 2 ]; then
+  usage
 fi
+# The only reject for an unknown or second flag (the case above leaves it in $1) and for a host
+# ssh would parse as an option (-oProxyCommand=…). It must follow the count check: under set -u an
+# unset $1 would abort before usage is printed.
+case "$1" in
+  -*) usage ;;
+esac
 host=$1
 port=${2:-22}
 dest=/addons/mediaplayer
@@ -39,7 +58,7 @@ if $measure; then
   dest=/addons/mediaplayer-measure
   mkdir -p bin/addon-measure
   env GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go -C server test -c -o ../bin/addon-measure/media.test ./internal/media/
-else
+elif ! $release; then
   make addon-context
 fi
 
@@ -64,6 +83,18 @@ if $measure; then
   scp -O $mux -P "$port" bin/addon-measure/media.test "$host:$dest/"
   echo "Copied to $host:$dest/media.test."
   echo "Next: run it inside the installed add-on, as deploy/addon/README.md (\"The ffmpeg build\") says."
+  exit 0
+fi
+if $release; then
+  # shellcheck disable=SC2086
+  scp -O $mux -P "$port" deploy/addon/config.yaml "$host:$dest/"
+  # The development push's files below, config.yaml aside; keep in step with addon-context's cp.
+  # shellcheck disable=SC2086
+  ssh $mux -p "$port" "$host" \
+    "rm -f $dest/Dockerfile $dest/run.sh $dest/options-to-config.jq $dest/mediaserver-linux-arm64"
+  echo "Copied the release manifest to $host:$dest."
+  echo "Next: Settings > Add-ons > Add-on Store > ⋮ > Check for updates, then install or Update"
+  echo "\"Media Player\" under Local add-ons. The Supervisor pulls the published image."
   exit 0
 fi
 # shellcheck disable=SC2086

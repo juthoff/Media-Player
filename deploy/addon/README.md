@@ -65,12 +65,13 @@ builds ([ADR 0032](../../docs/decisions/0032-resolve-client-urls-against-the-pag
 | `Dockerfile` | Builds the image. It starts from the HA Debian base, pinned by digest, adds Debian's unversioned `ffmpeg` and `jq`, refuses an `ffmpeg` that lacks `cc_dec` or `lavfi`, creates the `mediachild` account (uid and gid 2001) the media children run as, strips every setuid and setgid bit, then copies in the server binary, `run.sh` and the jq program. Its build context is the flat add-on folder `make addon-context` assembles in `bin/addon/`, never the repository root. |
 | `run.sh` | The container's command. It sets `PATH` to `/usr/bin:/bin`, translates `/data/options.json` into a 0600 config file and execs the server with `MEDIAPLAYER_CONFIG` pointing at it. |
 | `options-to-config.jq` | The translation itself: add-on options in, the server's config document out. The output is JSON, which the YAML loader reads as it is. jq leaves U+0085, U+2028 and U+2029 raw, and YAML would fold them as line breaks, so the loader refuses any option holding one and the start fails instead (#718). |
-| `push.sh` | A developer helper, not part of the image. It runs `make addon-context` and copies the assembled folder to a Home Assistant host's `/addons/mediaplayer` over scp (`make addon-push HOST=…`). With `--measure` (`make addon-push-measure HOST=…`) it copies the media package's test binary to `/addons/mediaplayer-measure` instead, for the memory-ceiling harness (see "The ffmpeg build"). |
+| `push.sh` | A developer helper, not part of the image. It runs `make addon-context` and copies the assembled folder to a Home Assistant host's `/addons/mediaplayer` over scp (`make addon-push HOST=…`). With `--measure` (`make addon-push-measure HOST=…`) it copies the media package's test binary to `/addons/mediaplayer-measure` instead, for the memory-ceiling harness (see "The ffmpeg build"). With `--release` (`make addon-push-release HOST=…`) it builds nothing, copies `config.yaml` as it is, `image:` included, and removes the four build inputs from the host folder, for a release install (see "Install on the Pi"). It takes at most one flag. |
 | `options.json` | **Never committed.** The Supervisor writes it at install time, and it holds the admin token. |
 | `/data/stream-signing.key` | **Never committed, and not a file in this directory.** The server generates it into its data directory on first start unless a key is configured. It signs every stream URL, and image ids are derived from it. |
 
 `server/addon_test.go` pins the manifest, the Dockerfile and `run.sh`. It also runs the jq
-translation on sample options and loads the result through `internal/config`.
+translation on sample options and loads the result through `internal/config`, and it runs
+`push.sh --release` against stand-in `ssh`, `scp` and `make` commands.
 
 ## How it works
 
@@ -102,10 +103,13 @@ the streaming path; the server never transcodes
 ## Install on the Pi
 
 There are two ways in. **A development install** (below) has the Supervisor build the add-on from a
-local folder, from whatever is checked out. **A release install** pulls the published image. Copy
-`deploy/addon/config.yaml` alone, `image:` line included, to `/addons/mediaplayer` (for example
-`scp -O deploy/addon/config.yaml root@homeassistant.local:/addons/mediaplayer/`), then **Check for
-updates** and install or **Update**. The Supervisor then pulls
+local folder, from whatever is checked out. **A release install** pulls the published image:
+`make addon-push-release HOST=root@homeassistant.local` (add `PORT=…` as for `addon-push`, after
+step 1 below) builds nothing. It copies `deploy/addon/config.yaml` alone, `image:` line included,
+to `/addons/mediaplayer`, then removes the `Dockerfile`, `run.sh`, `options-to-config.jq` and
+`mediaserver-linux-arm64` a development push left there, which a pulled image never uses
+([#956](https://github.com/juthoff/Media-Player/issues/956)). Then **Check for updates** and install
+or **Update**. The Supervisor then pulls
 `ghcr.io/juthoff/aarch64-addon-mediaplayer:<version>` instead of building. That needs the
 `version` in that manifest to have been published (see "Publishing a release").
 

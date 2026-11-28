@@ -135,6 +135,26 @@
 //     with `image:` removed, still holds the `version:` line and holds no line
 //     starting with `image:`, so a locally pushed add-on is built on the host
 //     rather than pulled from ghcr.io (#776)
+//  8. make addon-push-release, skipped without make — checks: `make -n
+//     addon-push-release HOST=h` prints a line whose fields are exactly
+//     `deploy/addon/push.sh --release h 22`; without HOST (none inherited from
+//     the environment either) the target exits non-zero and its output names
+//     HOST (#956)
+//  9. push.sh --release h 22, skipped without sh, with logging stand-ins for
+//     ssh, scp, make and go first on PATH — checks: the exit status is 0; scp
+//     runs exactly once, its only source (options -O, -o X and -P X and the
+//     final target aside) is deploy/addon/config.yaml, which has a line
+//     starting with `image:`, and its target is h:/addons/mediaplayer/; exactly
+//     one ssh call carries `rm -f`, and its
+//     remote command names /addons/mediaplayer/Dockerfile, run.sh,
+//     options-to-config.jq and mediaserver-linux-arm64, which a local push
+//     left there; neither make nor go is called, so a release push builds
+//     nothing (#956)
+//  10. push.sh with --release beside --measure, in either order, an unknown
+//     flag, --release with no host, --release before a host starting with `-`
+//     (such as -oProxyCommand=x), or --release with more than a host and a
+//     port, skipped without sh, with the same stand-ins — checks: the exit
+//     status is 2, stderr contains `usage:`, and no stand-in is called (#956)
 package server_test
 
 import (
@@ -1584,6 +1604,305 @@ func TestAddonManifestTargetDropsTheImageKey(t *testing.T) {
 			// Attributes checked: the lines of the deployed and the written manifest
 			if !tt.ok {
 				t.Errorf("%s (#776)\nwritten:\n%s", tt.why, built)
+			}
+		})
+	}
+}
+
+// addonPushScript is push.sh's path relative to the repository root, the
+// directory it must run from.
+const addonPushScript = addonDir + "/push.sh"
+
+// addonPushDest is the add-on folder push.sh copies to on the host.
+const addonPushDest = "/addons/mediaplayer"
+
+// addonPushStubbed are the commands push.sh may reach that the push tests
+// replace with logging stand-ins, so no test ever connects to a host, copies
+// a file or builds anything.
+var addonPushStubbed = []string{"ssh", "scp", "make", "go"}
+
+// addonPushStubs writes a logging stand-in for each of names into a fresh
+// temporary directory and returns that directory and the log every stand-in
+// appends to: one line per call, the command's name and then each argument,
+// tab-separated, so an argument holding spaces (ssh's remote command) stays one
+// field. Every stand-in exits 0.
+func addonPushStubs(t *testing.T, names ...string) (dir, log string) {
+	t.Helper()
+
+	dir = t.TempDir()
+	log = filepath.Join(dir, "calls.log")
+	for _, name := range names {
+		script := "#!/bin/sh\n" +
+			"{ printf %s " + name + "; for arg in \"$@\"; do printf '\\t%s' \"$arg\"; done; printf '\\n'; } >>'" +
+			log + "'\n"
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
+			t.Fatalf("write %s stand-in: %v", name, err)
+		}
+	}
+	return dir, log
+}
+
+// addonPushEnv returns the test's environment with stubDir first on PATH (the
+// rest of PATH kept, so sh, mktemp and rm still resolve), HOST and PORT
+// dropped so neither can leak in from the shell running the tests, and TMPDIR
+// pointed at a fresh temporary directory for push.sh's control-socket
+// directory, where mktemp honours it (macOS's does not; push.sh removes the
+// directory on exit either way).
+func addonPushEnv(t *testing.T, stubDir string) []string {
+	t.Helper()
+
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return slices.Contains([]string{"PATH", "HOST", "PORT", "TMPDIR"}, name)
+	})
+	return append(env,
+		"PATH="+stubDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"TMPDIR="+t.TempDir())
+}
+
+// addonPushCalls reads the stand-ins' log, one argv per call with the
+// command's name first, or nil when nothing was called.
+func addonPushCalls(t *testing.T, log string) [][]string {
+	t.Helper()
+
+	raw, err := os.ReadFile(log)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("read stand-in log: %v", err)
+	}
+	var calls [][]string
+	for line := range strings.Lines(string(raw)) {
+		calls = append(calls, strings.Split(strings.TrimSuffix(line, "\n"), "\t"))
+	}
+	return calls
+}
+
+// addonPushCallsTo returns the calls in calls made to name.
+func addonPushCallsTo(calls [][]string, name string) [][]string {
+	var matched [][]string
+	for _, call := range calls {
+		if call[0] == name {
+			matched = append(matched, call)
+		}
+	}
+	return matched
+}
+
+// addonPushRun runs push.sh with args from the repository root, with every
+// command in addonPushStubbed replaced by a logging stand-in, and returns its
+// exit status, its stderr and the calls the stand-ins logged. It skips the
+// test when sh is not on PATH.
+func addonPushRun(t *testing.T, args ...string) (status int, stderr string, calls [][]string) {
+	t.Helper()
+
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("skipping: sh is not on PATH")
+	}
+	stubDir, log := addonPushStubs(t, addonPushStubbed...)
+	cmd := exec.Command(sh, append([]string{addonPushScript}, args...)...)
+	cmd.Dir = makefileRoot(t)
+	cmd.Env = addonPushEnv(t, stubDir)
+	var errOut strings.Builder
+	cmd.Stderr = &errOut
+	err = cmd.Run()
+	var exitErr *exec.ExitError
+	switch {
+	case err == nil:
+	case errors.As(err, &exitErr):
+		status = exitErr.ExitCode()
+	default:
+		t.Fatalf("sh %s %s: %v", addonPushScript, strings.Join(args, " "), err)
+	}
+	return status, errOut.String(), addonPushCalls(t, log)
+}
+
+// addonScpOperands splits an scp call's arguments, its name excluded, into the
+// sources and the final target, skipping -O and the -o and -P options with
+// their values.
+func addonScpOperands(args []string) (sources []string, target string) {
+	var operands []string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-O":
+		case "-o", "-P":
+			i++
+		default:
+			operands = append(operands, args[i])
+		}
+	}
+	if len(operands) == 0 {
+		return nil, ""
+	}
+	return operands[:len(operands)-1], operands[len(operands)-1]
+}
+
+// TestAddonPushReleaseTarget pins scenario 8: `make addon-push-release` hands
+// HOST and the default port to push.sh --release, and refuses to run without a
+// HOST (#956).
+func TestAddonPushReleaseTarget(t *testing.T) {
+	t.Parallel()
+
+	makePath, err := exec.LookPath("make")
+	if err != nil {
+		t.Skip("skipping: make is not on PATH")
+	}
+	root := makefileRoot(t)
+
+	t.Run("make -n prints push.sh --release HOST 22", func(t *testing.T) {
+		t.Parallel()
+
+		// Attributes checked: the fields of a printed recipe line
+		// make -n runs nothing, so no stand-ins are needed; the environment is
+		// still scrubbed so an inherited HOST or PORT cannot change the line.
+		cmd := exec.Command(makePath, "-n", "addon-push-release", "HOST=h")
+		cmd.Dir = root
+		cmd.Env = addonPushEnv(t, t.TempDir())
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("make -n addon-push-release HOST=h: %v\noutput:\n%s", err, out)
+		}
+		want := []string{addonPushScript, "--release", "h", "22"}
+		for line := range strings.Lines(string(out)) {
+			if slices.Equal(strings.Fields(line), want) {
+				return
+			}
+		}
+		t.Errorf("make -n addon-push-release HOST=h printed no line %q:\n%s", strings.Join(want, " "), out)
+	})
+
+	t.Run("without HOST the target fails and names HOST", func(t *testing.T) {
+		t.Parallel()
+
+		// Attributes checked: the exit status, the combined output
+		// The stand-ins are there in case the guard is missing: push.sh must
+		// still reach no host.
+		stubDir, _ := addonPushStubs(t, "ssh", "scp", "go")
+		cmd := exec.Command(makePath, "addon-push-release")
+		cmd.Dir = root
+		cmd.Env = addonPushEnv(t, stubDir)
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("make addon-push-release without HOST succeeded, want a non-zero exit:\n%s", out)
+		}
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			t.Fatalf("make addon-push-release: %v", err)
+		}
+		if !strings.Contains(string(out), "HOST") {
+			t.Errorf("make addon-push-release without HOST printed nothing naming HOST:\n%s", out)
+		}
+	})
+}
+
+// TestAddonPushReleaseScript pins scenario 9: push.sh --release copies only
+// the deployed manifest, image key and all, so the Supervisor pulls the
+// published image, removes what a local push left beside it, and builds
+// nothing (#956).
+func TestAddonPushReleaseScript(t *testing.T) {
+	t.Parallel()
+
+	status, stderr, calls := addonPushRun(t, "--release", "h", "22")
+
+	t.Run("exits 0", func(t *testing.T) {
+		// Attributes checked: the exit status
+		if status != 0 {
+			t.Errorf("push.sh --release h 22 exited %d, want 0\nstderr:\n%s", status, stderr)
+		}
+	})
+
+	t.Run("copies only the deployed manifest", func(t *testing.T) {
+		// Attributes checked: the number of scp calls, their sources and target,
+		// the source file's image line
+		scps := addonPushCallsTo(calls, "scp")
+		if len(scps) != 1 {
+			t.Fatalf("scp ran %d times (%q), want exactly once", len(scps), scps)
+		}
+		sources, target := addonScpOperands(scps[0][1:])
+		if want := []string{addonDir + "/config.yaml"}; !slices.Equal(sources, want) {
+			t.Errorf("scp sources = %q, want exactly %q: the deployed manifest, whose image key makes the "+
+				"Supervisor pull the published image", sources, want)
+		}
+		if want := "h:" + addonPushDest + "/"; target != want {
+			t.Errorf("scp target = %q, want %q", target, want)
+		}
+		isImage := func(line string) bool { return strings.HasPrefix(line, "image:") }
+		if lines := strings.Split(string(readAddonFile(t, "config.yaml")), "\n"); !slices.ContainsFunc(lines, isImage) {
+			t.Errorf("%s/config.yaml has no line starting with image:, so the copied manifest would make the "+
+				"Supervisor build rather than pull", addonDir)
+		}
+	})
+
+	t.Run("removes the files a local push left", func(t *testing.T) {
+		// Attributes checked: the ssh calls carrying rm -f, their remote command
+		// The `-O exit` cleanup call never carries rm -f, and the first call
+		// carries rm -rf, so selecting on rm -f alone leaves only the removal.
+		var removals [][]string
+		for _, call := range addonPushCallsTo(calls, "ssh") {
+			if slices.ContainsFunc(call[1:], func(arg string) bool { return strings.Contains(arg, "rm -f") }) {
+				removals = append(removals, call)
+			}
+		}
+		if len(removals) != 1 {
+			t.Fatalf("ssh calls carrying rm -f = %q, want exactly one; every ssh call: %q",
+				removals, addonPushCallsTo(calls, "ssh"))
+		}
+		remote := removals[0][len(removals[0])-1]
+		for _, name := range []string{"Dockerfile", "run.sh", "options-to-config.jq", addonBinary} {
+			if path := addonPushDest + "/" + name; !strings.Contains(remote, path) {
+				t.Errorf("remote command %q does not name %s; a build input a local push left "+
+					"would stay in the add-on folder, stale, while the Supervisor pulls the image", remote, path)
+			}
+		}
+	})
+
+	t.Run("builds nothing", func(t *testing.T) {
+		// Attributes checked: the number of make and go calls
+		for _, name := range []string{"make", "go"} {
+			if got := addonPushCallsTo(calls, name); len(got) != 0 {
+				t.Errorf("%s ran %q, want no call: a release push copies the manifest alone", name, got)
+			}
+		}
+	})
+}
+
+// TestAddonPushRejectsFlagCombos pins scenario 10: --release and --measure
+// exclude each other, whichever comes first, an unknown flag or a host starting
+// with `-` is a usage error rather than a host name or an ssh option, and a
+// missing host or a surplus argument is a usage error too (#956).
+func TestAddonPushRejectsFlagCombos(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// args are push.sh's arguments.
+		args []string
+	}{
+		{name: "--release then --measure", args: []string{"--release", "--measure", "h"}},
+		{name: "--measure then --release", args: []string{"--measure", "--release", "h"}},
+		{name: "an unknown flag", args: []string{"--bogus", "h"}},
+		{name: "--release without a host", args: []string{"--release"}},
+		{name: "--release then a host starting with -", args: []string{"--release", "-oProxyCommand=x"}},
+		{name: "--release with too many arguments", args: []string{"--release", "h", "22", "extra"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			// Attributes checked: the exit status, stderr, the stand-in calls
+			args := strings.Join(tt.args, " ")
+			status, stderr, calls := addonPushRun(t, tt.args...)
+			if status != 2 {
+				t.Errorf("push.sh %s exited %d, want 2\nstderr:\n%s", args, status, stderr)
+			}
+			if !strings.Contains(stderr, "usage:") {
+				t.Errorf("push.sh %s stderr = %q, want it to contain usage:", args, stderr)
+			}
+			if len(calls) != 0 {
+				t.Errorf("push.sh %s called %q, want nothing run before the usage error", args, calls)
 			}
 		})
 	}

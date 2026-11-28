@@ -91,7 +91,7 @@ GO_LDFLAGS    := -X main.version=$(VERSION)
 
 # No target here writes a file of its own name; build and test only aggregate.
 .PHONY: help generate check-generated build build-server build-web build-linux-arm64 build-linux-amd64 \
-        addon-context addon-manifest addon-image addon-publish addon-tag-push addon-push addon-push-measure image-context image \
+        addon-context addon-manifest addon-image addon-publish addon-tag-push addon-push addon-push-measure addon-push-release image-context image \
         test test-server test-race test-playback test-web test-hooks typecheck-web lint-web lint-contract storybook-web \
         check-binaries fmt fmt-check vet lint-go audit tidy run clean
 
@@ -293,6 +293,15 @@ addon-push:
 addon-push-measure:
 	@if [ -z "$(HOST)" ]; then echo "addon-push-measure: set HOST, e.g. make addon-push-measure HOST=root@homeassistant.local" >&2; exit 2; fi
 	deploy/addon/push.sh --measure $(HOST) $(or $(PORT),22)
+
+# A release install (#956): copies deploy/addon/config.yaml as it is, image:
+# line included, to the host's /addons/mediaplayer so the Supervisor pulls the
+# published image, and removes the build inputs a development push left there.
+# Nothing is built. deploy/addon/README.md, "Install on the Pi", covers it.
+## addon-push-release: install the published add-on image on a Home Assistant host (HOST=root@homeassistant.local)
+addon-push-release:
+	@if [ -z "$(HOST)" ]; then echo "addon-push-release: set HOST, e.g. make addon-push-release HOST=root@homeassistant.local" >&2; exit 2; fi
+	deploy/addon/push.sh --release $(HOST) $(or $(PORT),22)
 
 # The development image's build context, assembled flat in bin/image/: its
 # Dockerfile and one binary per platform, which the Dockerfile picks by
