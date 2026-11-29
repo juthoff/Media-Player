@@ -102,11 +102,14 @@ func childCmd(ctx context.Context, binary string, args []string, runAs *Identity
 // the group before the leader is reaped, so -pid cannot name anyone else's
 // group (#999); elsewhere it kills after the reap, with the residual race of a
 // recycled pid that finishchild_other.go accepts.
-func runChild(cmd *exec.Cmd) error {
+//
+// logger is told when finishChild has to skip the group kill (#1078): a Probe
+// or ffmpeg run passes its owner's logger, a self-check selfCheckLogger.
+func runChild(cmd *exec.Cmd, logger *slog.Logger) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	return finishChild(cmd, killGroup)
+	return finishChild(cmd, killGroup, logger)
 }
 
 // killGroup sends SIGKILL to the process group pid leads. A group that no

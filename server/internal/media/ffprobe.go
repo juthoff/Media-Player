@@ -421,7 +421,7 @@ func (p *Prober) run(ctx context.Context, file *os.File) (stdout, stderr *capped
 	// baked into args names.
 	cmd.ExtraFiles = extraFiles
 
-	err = runChild(cmd)
+	err = runChild(cmd, p.logger)
 	// A cancelled or expired context surfaces as a signal in err, which says
 	// nothing about which of the two it was. Reporting the context's own error
 	// is what lets a caller distinguish its own cancellation from the timeout.

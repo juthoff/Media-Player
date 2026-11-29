@@ -1,6 +1,7 @@
 package media
 
 import (
+	"log/slog"
 	"os/exec"
 	"syscall"
 	"unsafe"
@@ -20,15 +21,22 @@ const pPID = 1
 // kill (#999). waitExited blocks until that state without reaping, so the
 // reap stays cmd.Wait's. If waitExited fails, the kill is skipped rather than
 // made after a reap that might already have happened, and cmd.Wait still runs
-// so the child is reaped and its pipes drained.
+// so the child is reaped and its pipes drained. logger gets one warning per
+// skipped kill (#1078), since a skip leaves the group's descendants running
+// (#779); the returned error stays Wait's, so the run's own verdict is not
+// changed by it.
 //
 // kill is a parameter so a test can observe the leader's state at the moment
 // of the kill; runChild passes killGroup.
-func finishChild(cmd *exec.Cmd, kill func(pid int) error) error {
+func finishChild(cmd *exec.Cmd, kill func(pid int) error, logger *slog.Logger) error {
 	pid := cmd.Process.Pid
 	// INVARIANT: cmd.Wait is pid's only reaper. A SIGCHLD set to SIG_IGN or a stray
-	// wait4(-1) anywhere in the process makes waitid fail ECHILD and skips the kill.
-	if waitExited(pid) == nil {
+	// wait4(-1) anywhere in the process makes waitid fail ECHILD and skips the kill,
+	// as does a seccomp profile denying waitid; the warning is what makes that loud.
+	if err := waitExited(pid); err != nil {
+		logger.Warn("could not wait for the child without reaping it; its process group is not killed",
+			"pid", pid, "error", err)
+	} else {
 		// Before Wait, not after: this also kills group members holding the child's
 		// output pipes, so Wait does not wait out WaitDelay on them.
 		_ = kill(pid)

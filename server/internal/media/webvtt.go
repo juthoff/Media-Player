@@ -236,7 +236,7 @@ func (c *SubtitleConverter) convert(ctx context.Context, rootPath, name string,
 		return nil, ErrSidecarTooLarge
 	}
 
-	stdout, stderr, runErr := runFFmpeg(ctx, c.binary, c.trampoline, c.runAs, file, MaxWebVTTBytes, buildArgs)
+	stdout, stderr, runErr := runFFmpeg(ctx, c.binary, c.trampoline, c.runAs, c.logger, file, MaxWebVTTBytes, buildArgs)
 
 	// The terminus for ffmpeg's diagnostics, as in Extract: first line only,
 	// and no further than this log.

@@ -779,7 +779,7 @@ func TestRunChildKillsGrandchildren(t *testing.T) {
 			// The run's error is not the subject: the deadline case reports
 			// the kill, the WaitDelay case exec.ErrWaitDelay off linux (on
 			// linux the group kill closes the pipe before Wait, so nil).
-			_ = runChild(cmd)
+			_ = runChild(cmd, discardLogger())
 
 			requireGrandchildrenGone(t, pidPath)
 		})
@@ -1177,7 +1177,7 @@ func TestRunChildCancelledReportsTheKill(t *testing.T) {
 			cmd := childCmd(ctx, binary, nil, nil)
 
 			done := make(chan error, 1)
-			go func() { done <- runChild(cmd) }()
+			go func() { done <- runChild(cmd, discardLogger()) }()
 
 			select {
 			case err := <-done:
@@ -1311,7 +1311,7 @@ func TestFinishChild(t *testing.T) {
 			err := finishChild(cmd, func(pid int) error {
 				kills = append(kills, pid)
 				return errKillRefused
-			})
+			}, discardLogger())
 
 			if want := []int{cmd.Process.Pid}; !slices.Equal(kills, want) {
 				t.Errorf("kill was called with %v, want exactly %v: finishChild must kill the "+

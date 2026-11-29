@@ -59,6 +59,13 @@ var errDescriptorCheckNotStaged = errors.New("media: could not stage the descrip
 // never ran clears nothing (#784).
 var errDescriptorCheckNotStarted = errors.New("media: could not start the descriptor self-check")
 
+// selfCheckLogger is the logger the self-check runners hand runChild: it
+// discards the skipped-group-kill warning (#1078), because the runners take no
+// logger of their own. A cause that persists (SIGCHLD ignored, waitid denied)
+// recurs on the first real Probe or ffmpeg run and is logged there through its
+// owner's logger; a one-off stray reap during a self-check is lost.
+var selfCheckLogger = slog.New(slog.DiscardHandler)
+
 const (
 	// selfCheckTimeout bounds each of the four self-checks, end to end: the
 	// two argv checks (verifyProbeArgv, verifyExtractArgv) and the two
@@ -216,7 +223,7 @@ func runSelfCheck(ctx context.Context, binary string, args []string, rejectedErr
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	if err := runChild(cmd); err != nil {
+	if err := runChild(cmd, selfCheckLogger); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return fmt.Errorf("%w: %s did not answer a self-test run within %s: %w",
 				rejectedErr, binary, selfCheckTimeout, ctxErr)
@@ -360,7 +367,7 @@ func runTrampolineSelfCheck(ctx context.Context, tr trampoline, binary string, a
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	if err := runChild(cmd); err != nil {
+	if err := runChild(cmd, selfCheckLogger); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return fmt.Errorf("%w: %s did not answer a memory-ceiling self-test run within %s: %w",
 				rejectedErr, binary, selfCheckTimeout, ctxErr)
@@ -678,7 +685,7 @@ func runDescriptorSelfCheck(ctx context.Context, content []byte, build func(oper
 	cmd.WaitDelay = waitDelay
 	cmd.ExtraFiles = extraFiles
 
-	if runErr := runChild(cmd); runErr != nil {
+	if runErr := runChild(cmd, selfCheckLogger); runErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return outBuf.Bytes(), errBuf.Bytes(), true, ctxErr
 		}

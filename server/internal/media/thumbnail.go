@@ -919,7 +919,7 @@ func thumbnailArgs(offset time.Duration, streamIndex int, operand string) []stri
 // by verifyExtractDescriptor and never reclassified per file — see
 // ErrExtractDescriptorUnusable for why the two sides differ there.
 func (t *Thumbnailer) run(ctx context.Context, file *os.File, offset time.Duration, streamIndex int) (stdout, stderr *cappedBuffer, err error) {
-	return runFFmpeg(ctx, t.binary, t.trampoline, t.runAs, file, maxImage,
+	return runFFmpeg(ctx, t.binary, t.trampoline, t.runAs, t.logger, file, maxImage,
 		func(operand string) []string { return thumbnailArgs(offset, streamIndex, operand) })
 }
 
@@ -932,13 +932,15 @@ func (t *Thumbnailer) run(ctx context.Context, file *os.File, offset time.Durati
 // set (childCmd).
 // stdoutLimit is the cap on what the child may print, maxImage for a frame
 // and MaxWebVTTBytes for a subtitle; stderr is always capped at maxStderr.
+// logger is the owner's, handed to runChild for the one diagnostic it can
+// raise, a skipped group kill (#1078).
 //
 // A non-zero exit comes back in err uninterpreted, for the caller to classify
 // through ffmpegExit — except that a cancelled or expired ctx replaces it, so
 // the caller can tell a deadline from a verdict. Only on the failing path: a
 // run that finished a moment before the deadline produced usable output, and
 // throwing it away would turn a success into a retry.
-func runFFmpeg(ctx context.Context, binary string, tr trampoline, runAs *Identity, file *os.File,
+func runFFmpeg(ctx context.Context, binary string, tr trampoline, runAs *Identity, logger *slog.Logger, file *os.File,
 	stdoutLimit int, buildArgs func(operand string) []string) (stdout, stderr *cappedBuffer, err error) {
 	stdout = &cappedBuffer{limit: stdoutLimit}
 	stderr = &cappedBuffer{limit: maxStderr}
@@ -960,7 +962,7 @@ func runFFmpeg(ctx context.Context, binary string, tr trampoline, runAs *Identit
 	// would leave cmd holding a shorter slice than operand names in args.
 	cmd.ExtraFiles = extraFiles
 
-	err = runChild(cmd)
+	err = runChild(cmd, logger)
 	// A cancelled or expired context surfaces as a signal in err, which says
 	// nothing about which of the two it was; see the function comment for why
 	// only the failing path asks.
