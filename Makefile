@@ -537,7 +537,9 @@ lint-go:
 
 # Checks every dependency against the public advisory databases: npm audit over
 # the root lockfile (which covers every workspace, so no --workspaces), failing
-# on high or critical advisories, then govulncheck over the server module,
+# on moderate, high or critical advisories in dev tooling too (#1022; a dev
+# advisory is cleared with a root override, as #912 did), then govulncheck over
+# the server module,
 # which only reports vulnerable code the server actually calls. govulncheck
 # runs as a Go tool pinned in server/govulncheck.mod, for lint-go's reasons.
 # The root .npmrc's audit=false only quiets the summary `npm install` prints;
@@ -559,7 +561,7 @@ lint-go:
 ## audit: check npm and Go dependencies for known vulnerabilities (needs network)
 audit:
 	@failed=0; \
-	$(NPM) audit --audit-level=high || failed=1; \
+	$(NPM) audit --audit-level=moderate || failed=1; \
 	$(GO) -C $(SERVER_DIR) tool -modfile=govulncheck.mod govulncheck ./... || failed=1; \
 	exit $$failed
 

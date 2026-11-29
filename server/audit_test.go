@@ -26,7 +26,7 @@
 //
 // Scenarios:
 //  1. the Makefile's `audit:` rule — checks: one recipe line contains
-//     `$(NPM) audit --audit-level=high`, and one contains
+//     `$(NPM) audit --audit-level=moderate`, and one contains
 //     `tool -modfile=govulncheck.mod govulncheck`, the pinned tool and never a
 //     govulncheck found on PATH
 //  2. the Makefile's `test:` rule — checks: an `audit:` rule exists, and
@@ -108,8 +108,8 @@ const govulncheckModule = "golang.org/x/vuln"
 const govulncheckTool = govulncheckModule + "/cmd/govulncheck"
 
 // npmAuditInvocation is the fragment an `audit` recipe line must contain to
-// audit the npm workspaces, failing on high and critical advisories.
-const npmAuditInvocation = "$(NPM) audit --audit-level=high"
+// audit the npm workspaces, failing on moderate, high and critical advisories.
+const npmAuditInvocation = "$(NPM) audit --audit-level=moderate"
 
 // govulncheckInvocation is the fragment an `audit` recipe line must contain:
 // the go command's tool runner, pointed at the pinned modfile.
@@ -438,7 +438,7 @@ func TestAuditRecipeProblem(t *testing.T) {
 
 	const (
 		// npm is the npm audit command as the real recipe spells it.
-		npm = "$(NPM) audit --audit-level=high"
+		npm = "$(NPM) audit --audit-level=moderate"
 		// gov is the govulncheck command as the real recipe spells it.
 		gov = "$(GO) -C $(SERVER_DIR) tool -modfile=govulncheck.mod govulncheck ./..."
 	)
