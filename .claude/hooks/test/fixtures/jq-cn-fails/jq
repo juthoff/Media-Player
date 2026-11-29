@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+#
+# Stand-in for a `jq` that fails only inside a hook's deny()/decide() (#924): put first on PATH, it
+# fails every `jq -cn` call, the one that prints the hook's decision, and hands every other call to
+# the real jq. fixtures/jq fails on the first call, so the cases using it only reach the
+# `cmd=$(jq -r …)` line; this one lets the hook read its input, run its checks and reach its
+# decision, then fail while printing it. Proves that failure denies ("could not check this call")
+# rather than exiting non-zero, which Claude Code treats as a non-blocking error that lets the call
+# through to a permission prompt. To find the real jq it drops its own directory from PATH before
+# the exec, so it cannot find itself again. It lives in its own directory, so it shadows no perl,
+# ps or bash.
+#
+if [ "${1-}" = -cn ]; then
+  exit 1
+fi
+# INVARIANT: "$0" is the PATH entry plus /jq, so the strip matches only an entry written exactly
+# (no trailing /, no ./); otherwise exec jq finds this stub again and loops until the deadline.
+self_dir=$(dirname "$0")
+path=":$PATH:"
+path="${path//:"$self_dir":/:}"
+path="${path#:}"
+PATH="${path%:}"
+export PATH
+exec jq "$@"

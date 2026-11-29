@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+#
+# Stand-in for a failing `perl` in the fail-closed cases (#924): put first on PATH, it fails every
+# call but one. lib/fail-closed.sh runs lib/deadline.pl through its `#!/usr/bin/env perl` shebang,
+# which finds this stub too, and a hook that cannot start its deadline wrapper is denied before it
+# reaches its own perl step; so a first argument ending in lib/deadline.pl is handed to the real
+# /usr/bin/perl. Every other perl fails: the lib/*.pl helpers a hook runs by path (strip-shell-text.pl,
+# inline-code-check.pl, ...) and its inline `perl -pe`/`perl -0pe`/`perl -ne` steps. Proves a hook
+# whose perl step fails denies ("could not check this call") rather than exiting non-zero, which
+# Claude Code treats as a non-blocking error that lets the call through to a permission prompt. It
+# lives in its own directory, so it shadows no jq, ps or bash.
+#
+# INVARIANT: pass "$@" through unchanged, no perl flags: lib/fail-closed.sh spots a wrapped run
+# by its parent's argv being `perl <wrapper> <seconds> <hook>` (#929).
+case "${1-}" in
+  *lib/deadline.pl) exec /usr/bin/perl "$@" ;;
+esac
+exit 1

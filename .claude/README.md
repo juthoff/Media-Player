@@ -43,7 +43,11 @@ permission flow as if the hook had not run. Every hook that can deny or ask ther
 any non-zero exit — a missing or crashing `jq` or `perl`, an unset variable — into a deny, printed
 with `printf`. It is an `EXIT` trap rather than `ERR` because `ERR` is not inherited by the hooks'
 `deny`/`decide` functions and misses a `set -u` abort. Each such hook has a case that puts the
-`hooks/test/fixtures/jq` stub first on `PATH` and expects the deny. The allow-only hooks
+`hooks/test/fixtures/jq` stub first on `PATH` and expects the deny. Two more stubs reach further
+into each hook (#924): `fixtures/jq-cn-fails/jq` lets the hook read its input and fails only the
+`jq -cn` in its `deny`/`decide`, and `fixtures/perl-fails/perl` fails every perl step but
+`lib/deadline.pl`; each fail-closed hook with such a step has a case per stub, fed an input it
+would otherwise deny. The allow-only hooks
 (`allow-scratch-ts.sh`, `allow-tracked-source-edits.sh`) and the PostToolUse `format-on-edit.sh` need
 no trap: when they fail, the normal flow is all that is left.
 

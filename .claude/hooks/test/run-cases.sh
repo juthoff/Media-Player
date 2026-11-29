@@ -7,7 +7,13 @@
 # An optional "reason" string must also appear in the hook's permissionDecisionReason (or Stop
 # reason), so a case can tell two denies apart, e.g. a deadline refused as malformed from one
 # accepted and then run out.
-# An optional "env" object on a case is exported to the hook (e.g. to stub a command).
+# An optional "env" object on a case is exported to the hook (e.g. to stub a command). The
+# fail-closed cases stub through PATH: fixtures/jq fails the hook's first jq (reading its input),
+# fixtures/jq-cn-fails/jq only the `jq -cn` that prints its decision, fixtures/perl-fails/perl
+# every perl but lib/deadline.pl (#924), and fixtures/ps-fails/ps the wrapper's parent check (#929).
+# The two block-cd pass cases under the #924 stubs are their controls: a stub that broke the
+# deadline.pl hand-off or the real-jq exec would still pass every deny case, so the perl-fails one
+# sends "" to stop before any perl.
 # An optional "pad" object, {"word":"<w>","count":N}, appends <w> repeated N times to
 # .tool_input.command (after the token replacement below) and is dropped before the line reaches
 # the hook, so a case can feed a command long enough to make a hook slow without spelling it out.
