@@ -44,7 +44,10 @@
 //     the error unwraps to rejectedErr and its message carries the binary's
 //     own diagnostic
 //  5. runTrampolineSelfCheck rejects a binary that never answers — checks:
-//     the error unwraps to rejectedErr and to context.DeadlineExceeded
+//     the error unwraps to rejectedErr and to context.DeadlineExceeded, and
+//     its text is exactly "<rejectedErr>: <binary> did not answer a
+//     memory-ceiling self-test run within <selfCheckTimeout>: context deadline
+//     exceeded" (pinned byte for byte ahead of issue #1090)
 //  6. verifyProbeMemoryCeiling, verifyExtractMemoryCeiling and
 //     verifyConvertMemoryCeiling run their respective argv unmodified —
 //     checks: the recorded argv against probeArgvSelfCheckArgs() for probe
@@ -78,6 +81,7 @@ package media
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -234,7 +238,12 @@ func TestRunTrampolineSelfCheckRejectsAFailedRun(t *testing.T) {
 
 func TestRunTrampolineSelfCheckRejectsATimeout(t *testing.T) {
 	// Attributes checked: scenario 5, on the same 50ms-deadline pattern
-	// selfcheck_test.go's own timeout scenarios use.
+	// selfcheck_test.go's own timeout scenarios use. errors.Is against
+	// rejectedErr and context.DeadlineExceeded, and err.Error() byte for byte:
+	// the sentinel, the binary's path, the "did not answer a memory-ceiling
+	// self-test run within" wording, selfCheckTimeout (not the caller's
+	// shorter deadline that fired) and the deadline error — the text issue
+	// #1090's shared helper must leave unchanged.
 	t.Parallel()
 
 	tr := resolveTrampolineForTest(t, testCeiling)
@@ -249,6 +258,15 @@ func TestRunTrampolineSelfCheckRejectsATimeout(t *testing.T) {
 	}
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("runTrampolineSelfCheck() = %v, want it to unwrap to context.DeadlineExceeded", err)
+	}
+	if err == nil {
+		return
+	}
+	want := fmt.Sprintf("%v: %s did not answer a memory-ceiling self-test run within %s: %v",
+		ErrProbeMemoryCeilingUnusable, binary, selfCheckTimeout, context.DeadlineExceeded)
+	if got := err.Error(); got != want {
+		t.Errorf("runTrampolineSelfCheck() message = %q, want exactly %q: issue #1090's shared "+
+			"helper must keep it byte-identical", got, want)
 	}
 }
 

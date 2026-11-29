@@ -30,7 +30,9 @@
 //     none of
 //  3. a binary that never answers is reported as a timeout — checks: that the
 //     error unwraps to both the sentinel and context.DeadlineExceeded, and that
-//     its text says the binary did not answer rather than naming a status
+//     its text is exactly "<sentinel>: <binary> did not answer a self-test run
+//     within <selfCheckTimeout>: context deadline exceeded", naming the timeout
+//     rather than a status (pinned byte for byte ahead of issue #1090)
 //  4. a silent failure keeps the child's own error in the chain, for each of
 //     the three checks that report one — runSelfCheck, verifyConvertArgv and
 //     runTrampolineSelfCheck (issue #980) — checks: that the error unwraps to
@@ -50,6 +52,7 @@ package media
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"strings"
 	"testing"
@@ -122,8 +125,12 @@ func TestRunSelfCheckReportsAFailedRun(t *testing.T) {
 // TestRunSelfCheckReportsATimeout covers scenario 3 in the file header.
 func TestRunSelfCheckReportsATimeout(t *testing.T) {
 	// Attributes checked: that the error unwraps to both the sentinel and
-	// context.DeadlineExceeded, and that its text says the binary never
-	// answered.
+	// context.DeadlineExceeded, and that err.Error() equals, byte for byte,
+	// the sentinel, the binary's path, the "did not answer a self-test run
+	// within" wording, selfCheckTimeout and the deadline error — the text
+	// issue #1090's shared helper must leave unchanged. selfCheckTimeout is
+	// what the message names even though the caller's shorter deadline is the
+	// one that fired.
 	//
 	// The caller's own deadline is what fires: runSelfCheck derives its ceiling
 	// from the context it is given, so a short one here reaches the same branch
@@ -145,9 +152,12 @@ func TestRunSelfCheckReportsATimeout(t *testing.T) {
 		t.Errorf("runSelfCheck() = %v, want it to also unwrap to context.DeadlineExceeded, which "+
 			"is what tells a binary that never answered from one that rejected the argv", err)
 	}
-	if !strings.Contains(err.Error(), "did not answer a self-test run within") {
-		t.Errorf("runSelfCheck() = %v, want the message to say the binary never answered rather "+
-			"than naming an exit status it never produced", err)
+	want := fmt.Sprintf("%v: %s did not answer a self-test run within %s: %v",
+		ErrProbeArgvRejected, binary, selfCheckTimeout, context.DeadlineExceeded)
+	if got := err.Error(); got != want {
+		t.Errorf("runSelfCheck() message = %q, want exactly %q: it says the binary never answered "+
+			"rather than naming an exit status it never produced, and issue #1090's shared helper "+
+			"must keep it byte-identical", got, want)
 	}
 }
 

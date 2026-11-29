@@ -213,19 +213,45 @@ func extractArgvSelfCheckArgs() []string {
 // kill is skipped (#1078); it is the constructor's own, so a skip during
 // construction is not lost (#1085).
 func runSelfCheck(ctx context.Context, binary string, args []string, rejectedErr error, logger *slog.Logger, runAs *Identity) error {
+	return runAndReportSelfCheck(ctx, binary, binary, args, "self-test run", rejectedErr, logger, runAs)
+}
+
+// runAndReportSelfCheck is the run-and-report core runSelfCheck and
+// runTrampolineSelfCheck share (#1090): it execs program with argv under
+// selfCheckTimeout and turns anything but a clean exit into an error wrapping
+// rejectedErr, in one of three shapes. A run that outlived its deadline says
+// binary "did not answer a <run> within" selfCheckTimeout and wraps ctx.Err();
+// otherwise the error carries binary's first line of stderr, or, when there is
+// none, wraps runChild's own error.
+//
+// binary is what the messages name, and is distinct from program because a
+// trampolined run execs this process's own executable, not binary: the
+// operator needs to read which ffprobe or ffmpeg failed, not that the
+// trampoline did. run is the noun phrase the timeout message uses, the one
+// place the two callers' errors differ.
+//
+// The duration named is selfCheckTimeout itself even when a shorter deadline
+// on ctx is what fired, as it was before the two were shared.
+//
+// logger is runChild's, as runSelfCheck's is.
+func runAndReportSelfCheck(ctx context.Context, binary, program string, argv []string, run string, rejectedErr error, logger *slog.Logger, runAs *Identity) error {
 	ctx, cancel := context.WithTimeout(ctx, selfCheckTimeout)
 	defer cancel()
 
 	// childCmd, as every real exec in this package: an empty environment and
-	// the identity real runs get, so the check proves what they will need.
-	cmd := childCmd(ctx, binary, args, runAs)
+	// the identity real runs get, so the check proves what they will need. A
+	// trampolined run loses nothing by it: memlimit.Dispatch also hands the
+	// real target an empty environment unconditionally, and the identity
+	// applies to the trampoline, whose execve the real target inherits it
+	// through.
+	cmd := childCmd(ctx, program, argv, runAs)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
 	if err := runChild(cmd, logger); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return fmt.Errorf("%w: %s did not answer a self-test run within %s: %w",
-				rejectedErr, binary, selfCheckTimeout, ctxErr)
+			return fmt.Errorf("%w: %s did not answer a %s within %s: %w",
+				rejectedErr, binary, run, selfCheckTimeout, ctxErr)
 		}
 		if diagnostic := firstLine(stderr.String()); diagnostic != "" {
 			return fmt.Errorf("%w (%s): %s", rejectedErr, binary, diagnostic)
@@ -357,28 +383,8 @@ func runTrampolineSelfCheck(ctx context.Context, tr trampoline, binary string, a
 			rejectedErr, binary)
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, selfCheckTimeout)
-	defer cancel()
-
-	// childCmd, as runSelfCheck: memlimit.Dispatch also hands the real target
-	// an empty environment unconditionally, and the identity applies to the
-	// trampoline, whose execve the real target inherits it through.
 	program, argv := tr.wrap(binary, args)
-	cmd := childCmd(ctx, program, argv, runAs)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-
-	if err := runChild(cmd, logger); err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return fmt.Errorf("%w: %s did not answer a memory-ceiling self-test run within %s: %w",
-				rejectedErr, binary, selfCheckTimeout, ctxErr)
-		}
-		if diagnostic := firstLine(stderr.String()); diagnostic != "" {
-			return fmt.Errorf("%w (%s): %s", rejectedErr, binary, diagnostic)
-		}
-		return fmt.Errorf("%w (%s): %w", rejectedErr, binary, err)
-	}
-	return nil
+	return runAndReportSelfCheck(ctx, binary, program, argv, "memory-ceiling self-test run", rejectedErr, logger, runAs)
 }
 
 // stageDescriptorCheckFile creates the throwaway file a descriptor self-check
