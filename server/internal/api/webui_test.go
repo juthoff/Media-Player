@@ -16,7 +16,8 @@
 //
 // Scenarios:
 //  1. the entry document and an asset are served to a caller holding nothing —
-//     checks, for GET / and GET /assets/index-abc.js with no credential: the
+//     checks, for GET /, GET /assets/index-abc.js and GET /healthzfoo (a name
+//     that only starts with the health probe's) with no credential: the
 //     status code, the Content-Type of the document, and the body
 //  2. a path the API or the stream route owns is never answered from the
 //     bundle — checks, for an unrouted API path, a device route with no
@@ -63,10 +64,14 @@ const (
 	webIndex = "<!doctype html><title>bundle index</title>"
 	// webAsset is the fixture's hashed script.
 	webAsset = "console.log(\"bundle asset\");"
+	// webHealthzLookalike is the fixture's healthzfoo, a file whose name starts
+	// with the health probe's but is neither /healthz nor under /healthz/.
+	webHealthzLookalike = "bundle file healthzfoo"
 )
 
 // webFixture returns a bundle holding an entry document, an asset, and a
-// file at every path the API, the health probe and the stream route answer.
+// file at every path the API, the health probe and the stream route answer,
+// and a file whose name only starts with the health probe's.
 func webFixture() fstest.MapFS {
 	return fstest.MapFS{
 		"index.html":          {Data: []byte(webIndex)},
@@ -79,6 +84,10 @@ func webFixture() fstest.MapFS {
 		// lets one fixture hold both the probe's path and a path under it.
 		"healthz/x": {Data: []byte("bundle bytes at healthz/x")},
 		"stream/x":  {Data: []byte("bundle bytes at stream/x")},
+		// healthzfoo only shares the probe's leading letters, so it is the
+		// bundle's to serve. Its bytes do not contain those of healthz ("bundle
+		// bytes at healthz"), so wantNoBundleBytes still tells the two apart.
+		"healthzfoo": {Data: []byte(webHealthzLookalike)},
 	}
 }
 
@@ -142,6 +151,14 @@ func TestWebUI(t *testing.T) {
 				target:   "/assets/index-abc.js",
 				wantType: "text/javascript; charset=utf-8",
 				wantBody: webAsset,
+			},
+			{
+				// Only /healthz and paths under /healthz/ are the probe's; a
+				// name that merely begins with its letters is a bundle file.
+				name:     "a file whose name only starts with the health probe's",
+				target:   "/healthzfoo",
+				wantType: "text/plain; charset=utf-8",
+				wantBody: webHealthzLookalike,
 			},
 		}
 

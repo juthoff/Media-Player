@@ -5,13 +5,25 @@ import (
 	"path"
 )
 
-// apiSegments is the namespace every contract operation but two sits under, as
-// the literal segments routesUnder compares.
-var apiSegments = prefixSegments("/api/")
+// reservedPrefixes are the namespaces the bundle never answers for: the API,
+// which every contract operation but two sits under, the health route outside
+// it, and the stream route. It is the one place each is written; reserved reads
+// it both as decoded prefixes and, through reservedSegments, as routed segments.
+//
+// "/healthz/" keeps its slash so /healthzfoo stays the bundle's; underPrefix
+// still reserves the bare /healthz through its equality clause, and the routed
+// reading compares whole segments, so the slash costs it nothing.
+var reservedPrefixes = []string{"/api/", "/healthz/", streamPrefix}
 
-// healthSegments is the health route, which sits outside apiSegments, as the
-// literal segments routesUnder compares.
-var healthSegments = prefixSegments("/healthz")
+// reservedSegments is reservedPrefixes as the literal segments routesUnder
+// compares, index for index, split once at package initialisation.
+var reservedSegments = func() [][]string {
+	segments := make([][]string, len(reservedPrefixes))
+	for i, prefix := range reservedPrefixes {
+		segments[i] = prefixSegments(prefix)
+	}
+	return segments
+}()
 
 // fallback answers every request no generated route claims: with a file of the
 // embedded web client where there is one to give, and with the contract's 404
@@ -42,20 +54,21 @@ func (s *Server) fallback(w http.ResponseWriter, r *http.Request) {
 
 // reserved reports whether r's path, read the way the mux reads it or decoded
 // the way the bundle is looked up, is under a namespace the API, the health
-// route (/healthz, and /healthz/ beneath it) or the stream route owns.
+// route (/healthz, and /healthz/ beneath it) or the stream route owns — one of
+// reservedPrefixes.
 //
 // Both readings are needed. The mux keeps an escaped separator inside its
 // segment, so /api%2Fv1/albums is routed to no operation and lands here, while
 // the bundle is looked up by the decoded path, api/v1/albums. Checking only the
 // routed reading would let such a spelling answer from a bundle file under api/.
 func reserved(r *http.Request) bool {
-	if routesUnder(r, apiSegments) || routesUnder(r, healthSegments) || routesUnder(r, streamSegments) {
-		return true
-	}
 	// INVARIANT: must reserve every name webui.Handler could open from r.URL.Path;
 	// Handler refuses unclean names (fs.ValidPath), so cleaning here only widens the check.
 	decoded := path.Clean(r.URL.Path)
-	// "/healthz/" keeps its slash so /healthzfoo stays the bundle's; underPrefix
-	// still reserves the bare /healthz through its equality clause.
-	return underPrefix(decoded, "/api/") || underPrefix(decoded, "/healthz/") || underPrefix(decoded, streamPrefix)
+	for i, prefix := range reservedPrefixes {
+		if routesUnder(r, reservedSegments[i]) || underPrefix(decoded, prefix) {
+			return true
+		}
+	}
+	return false
 }
