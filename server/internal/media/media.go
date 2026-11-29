@@ -63,6 +63,21 @@ type Identity struct {
 // descendant that leaves the group with setsid or setpgid still escapes; the
 // complete fix is a PID namespace, a cgroup or a uid per child, which this does
 // not attempt.
+//
+// A leader-only Cancel has a price when the leader is stuck in uninterruptible
+// (not killable) sleep, on a read from a wedged NAS for instance: SIGKILL takes
+// effect only once that sleep ends, so the group's other members keep running
+// until the leader actually exits, where a group-wide Cancel would have
+// stopped them at once (#1079). For that long they can reach the next child
+// started under the same identity, the #779 exposure, now bounded by the
+// leader's sleep rather than by the run. That is accepted. Signalling -pid from
+// Cancel would reopen #999's race with a concurrent reap. runChild kills the
+// members once the leader exits (on linux as soon as it exits, unless waitid
+// fails, #1078). And the stuck leader already blocks runChild, and with it
+// whatever slot its caller holds, so nothing waits longer than it would have
+// anyway. An early kill is possible on linux, where finishChild is the only
+// path to cmd.Wait and a lock shared with Cancel could prove the leader not
+// yet reaped; it is not built.
 func childCmd(ctx context.Context, binary string, args []string, runAs *Identity) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, binary, args...) //nolint:gosec // binary is ffprobe/ffmpeg as exec.LookPath resolved it at construction, or this executable as the trampoline; args are fixed flags and a /dev/fd operand, never a library path, and no shell runs
 	cmd.Env = []string{}
@@ -81,7 +96,9 @@ func childCmd(ctx context.Context, binary string, args []string, runAs *Identity
 		// The leader alone, never the group (#999): exec may be reaping the
 		// leader concurrently, and once it is reaped -pid can name a stranger's
 		// group. The leader's death wakes runChild's finishChild, which kills
-		// the group while the leader is still an unreaped zombie. Process.Kill
+		// the group while the leader is still an unreaped zombie; a leader stuck
+		// in uninterruptible sleep therefore leaves the group running until it
+		// exits, the trade-off childCmd's doc comment records (#1079). Process.Kill
 		// goes through a pidfd on linux, so it cannot reach a recycled pid, and
 		// it reports os.ErrProcessDone for a reaped child, the one error
 		// exec.Cmd's Cancel contract reads as "already exited". On a kernel

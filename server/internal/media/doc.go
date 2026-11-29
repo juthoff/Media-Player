@@ -402,7 +402,10 @@
 // killed once the leader exits, cancelled or not (runChild), so a process an
 // exploited child forked under that uid cannot outlive the run and reach the
 // next child (#779). On linux that kill lands before the leader is reaped, so
-// the group's id cannot have been handed to anyone else (#999). A descendant
+// the group's id cannot have been handed to anyone else (#999). Cancelling a
+// run kills the leader alone, so a leader stuck in uninterruptible sleep on a
+// wedged NAS read leaves the rest of its group running until the leader exits, a
+// trade-off childCmd records and accepts (#1079). A descendant
 // that leaves the group with setsid or setpgid still escapes; closing that
 // needs a PID namespace, a cgroup or a uid per child, and is left open.
 //
