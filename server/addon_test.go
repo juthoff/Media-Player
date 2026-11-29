@@ -1656,11 +1656,7 @@ func addonPushStubs(t *testing.T, names ...string) (dir, log string) {
 func addonPushEnv(t *testing.T, stubDir string) []string {
 	t.Helper()
 
-	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
-		name, _, _ := strings.Cut(kv, "=")
-		return slices.Contains([]string{"PATH", "HOST", "PORT", "TMPDIR"}, name)
-	})
-	return append(env,
+	return scrubbedEnv(os.Environ(), []string{"HOST", "PORT"},
 		"PATH="+stubDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"TMPDIR="+t.TempDir())
 }

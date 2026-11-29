@@ -367,14 +367,8 @@ func TestCheckGeneratedScriptOutsideRepo(t *testing.T) {
 	// As in TestCheckBinariesScriptOutsideRepo: the ceiling stops git from
 	// discovering an enclosing repository, and dropping GIT_DIR and
 	// GIT_WORK_TREE stops an inherited one from being used.
-	var env []string
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "GIT_DIR=") && !strings.HasPrefix(kv, "GIT_WORK_TREE=") {
-			env = append(env, kv)
-		}
-	}
-	// Last, because exec keeps the last value of a repeated key.
-	env = append(env, "GIT_CEILING_DIRECTORIES="+filepath.Dir(root))
+	env := scrubbedEnv(os.Environ(), []string{"GIT_DIR", "GIT_WORK_TREE"},
+		"GIT_CEILING_DIRECTORIES="+filepath.Dir(root))
 
 	code, stdout, stderr := exitCode(t, filepath.Join("tools", "check-generated.sh"), root, env)
 

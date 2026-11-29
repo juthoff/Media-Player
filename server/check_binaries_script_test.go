@@ -2322,14 +2322,8 @@ func TestCheckBinariesScriptOutsideRepo(t *testing.T) {
 	// The ceiling stops git from discovering a repository that happens to
 	// enclose the temp dir, and dropping GIT_DIR and GIT_WORK_TREE stops an
 	// inherited one from being used, so git sees no repository at all.
-	var env []string
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "GIT_DIR=") && !strings.HasPrefix(kv, "GIT_WORK_TREE=") {
-			env = append(env, kv)
-		}
-	}
-	// Last, because exec keeps the last value of a repeated key.
-	env = append(env, "GIT_CEILING_DIRECTORIES="+filepath.Dir(root))
+	env := scrubbedEnv(os.Environ(), []string{"GIT_DIR", "GIT_WORK_TREE"},
+		"GIT_CEILING_DIRECTORIES="+filepath.Dir(root))
 
 	code, stdout, stderr := exitCode(t, filepath.Join("tools", "check-binaries.sh"), root, env)
 
@@ -2403,13 +2397,7 @@ func checkBinariesScrubbedEnv(t *testing.T, tools []string) (bin string, env []s
 		}
 	}
 
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "PATH=") {
-			env = append(env, kv)
-		}
-	}
-	env = append(env, "PATH="+bin)
-	return bin, env
+	return bin, scrubbedEnv(os.Environ(), nil, "PATH="+bin)
 }
 
 // TestCheckBinariesScriptUnreadable runs tools/check-binaries.sh against a
