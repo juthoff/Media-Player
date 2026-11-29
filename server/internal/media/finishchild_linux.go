@@ -3,6 +3,7 @@ package media
 import (
 	"log/slog"
 	"os/exec"
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -26,22 +27,80 @@ const pPID = 1
 // (#779); the returned error stays Wait's, so the run's own verdict is not
 // changed by it.
 //
+// gate is the one armGroupCancel returned for cmd, or nil for a command whose
+// Cancel was never armed. finishChild closes it right before cmd.Wait, so from
+// then on a Cancel kills the leader alone (#1087).
+//
 // kill is a parameter so a test can observe the leader's state at the moment
 // of the kill; runChild passes killGroup.
-func finishChild(cmd *exec.Cmd, kill func(pid int) error, logger *slog.Logger) error {
+func finishChild(cmd *exec.Cmd, gate *reapGate, kill func(pid int) error, logger *slog.Logger) error {
 	pid := cmd.Process.Pid
 	// INVARIANT: cmd.Wait is pid's only reaper. A SIGCHLD set to SIG_IGN or a stray
 	// wait4(-1) anywhere in the process makes waitid fail ECHILD and skips the kill,
 	// as does a seccomp profile denying waitid; the warning is what makes that loud.
-	if err := waitExited(pid); err != nil {
-		logger.Warn("could not wait for the child without reaping it; its process group is not killed",
-			"pid", pid, "error", err)
-	} else {
+	// The armed Cancel leans on the same invariant; if it is broken, a Cancel's
+	// group kill can follow an automatic reap, with the wrapped-pid residual
+	// finishchild_other.go accepts.
+	err := waitExited(pid)
+	if err == nil {
 		// Before Wait, not after: this also kills group members holding the child's
 		// output pipes, so Wait does not wait out WaitDelay on them.
 		_ = kill(pid)
 	}
+	// Closed before the warning: a failed waitid may mean the leader is already
+	// reaped, so no Cancel may signal -pid while the log handler runs.
+	gate.beginReap()
+	if err != nil {
+		logger.Warn("could not wait for the child without reaping it; its process group is not killed",
+			"pid", pid, "error", err)
+	}
 	return cmd.Wait()
+}
+
+// reapGate tells an armed Cancel whether the leader may already be reaped
+// (#1087). While reaping is false, cmd.Wait has not been called, and since it
+// is the leader's only reaper (see finishChild's INVARIANT) the leader's pid
+// is still held and -pid can only name this child's group. Cancel and
+// beginReap both hold mu, so a Cancel either finishes its group kill before
+// cmd.Wait is called or sees reaping set and kills the leader alone.
+type reapGate struct {
+	// mu serialises Cancel's kills with beginReap.
+	mu sync.Mutex
+	// reaping is set by beginReap, just before finishChild calls cmd.Wait.
+	reaping bool
+}
+
+// beginReap closes the gate: every Cancel after it kills the leader alone. A
+// nil gate, for a command armGroupCancel never saw, does nothing.
+func (g *reapGate) beginReap() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	g.reaping = true
+	g.mu.Unlock()
+}
+
+// armGroupCancel replaces cmd's Cancel, before cmd is started, with one that
+// also kills the leader's process group for as long as the returned gate is
+// open, so a leader stuck in uninterruptible sleep no longer leaves its group
+// running until it exits (#1079, #1087). The leader is killed first and its
+// result is what Cancel returns, so exec.Cmd reads a cancelled run exactly as
+// it does with childCmd's leader-only Cancel; kill's error is ignored, as in
+// finishChild. The gate must be handed to finishChild, which closes it before
+// the reap; runChild passes killGroup as kill.
+func armGroupCancel(cmd *exec.Cmd, kill func(pid int) error) *reapGate {
+	gate := &reapGate{}
+	cmd.Cancel = func() error {
+		gate.mu.Lock()
+		defer gate.mu.Unlock()
+		err := cmd.Process.Kill()
+		if !gate.reaping {
+			_ = kill(cmd.Process.Pid)
+		}
+		return err
+	}
+	return gate
 }
 
 // waitExited blocks until the child pid has exited, without reaping it:

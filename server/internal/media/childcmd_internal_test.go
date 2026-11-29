@@ -109,7 +109,9 @@
 //     longer names the leader's, so the holder really was outside the group
 //
 // Scenario 15, that on linux the group kill runs while the leader is an
-// unreaped zombie, is finishchild_linux_test.go's.
+// unreaped zombie, is finishchild_linux_test.go's, as are scenarios 17 to 19,
+// that on linux a Cancel armed by armGroupCancel kills the group at once
+// unless the reap has begun (#1087).
 //
 // Out of scope:
 //   - That the kernel honours the credential: needs root, see
@@ -1411,7 +1413,9 @@ func TestFinishChild(t *testing.T) {
 			// kills is every pid the kill func was handed. finishChild calls it
 			// on this goroutine, before it returns, so no lock is needed.
 			var kills []int
-			err := finishChild(cmd, func(pid int) error {
+			// No gate: armGroupCancel was never called, so nil, which
+			// finishChild must accept.
+			err := finishChild(cmd, nil, func(pid int) error {
 				kills = append(kills, pid)
 				return errKillRefused
 			}, discardLogger())
