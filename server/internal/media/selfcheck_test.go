@@ -280,7 +280,7 @@ func TestRunDescriptorSelfCheckHandsTheFileToTheChild(t *testing.T) {
 		binary, _ := stageSelfCheckBinary(t, "ffprobe",
 			"wc -c <&3\nprintf '%s' 'a diagnostic line' >&2\nexit 0\n")
 
-		stdout, stderr, timedOut, err := runDescriptorSelfCheck(t.Context(), descriptorCheckContent, directBuild(binary), nil)
+		stdout, stderr, timedOut, err := runDescriptorSelfCheck(t.Context(), descriptorCheckContent, directBuild(binary), discardLogger(), nil)
 
 		if err != nil {
 			t.Fatalf("runDescriptorSelfCheck() err = %v, want nil: the fake exits 0", err)
@@ -307,7 +307,7 @@ func TestRunDescriptorSelfCheckHandsTheFileToTheChild(t *testing.T) {
 
 		binary, _ := exitingBinary(t, "ffprobe", contentRefusalJSON, "refused\n", 1)
 
-		stdout, stderr, timedOut, err := runDescriptorSelfCheck(t.Context(), descriptorCheckContent, directBuild(binary), nil)
+		stdout, stderr, timedOut, err := runDescriptorSelfCheck(t.Context(), descriptorCheckContent, directBuild(binary), discardLogger(), nil)
 
 		if err == nil {
 			t.Fatal("runDescriptorSelfCheck() err = nil, want a failure: the fake exits 1")
@@ -344,7 +344,7 @@ func TestRunDescriptorSelfCheckHandsTheFileToTheChild(t *testing.T) {
 		defer cancel()
 		binary := unresponsiveBinary(t, "ffprobe")
 
-		_, _, timedOut, err := runDescriptorSelfCheck(ctx, descriptorCheckContent, directBuild(binary), nil)
+		_, _, timedOut, err := runDescriptorSelfCheck(ctx, descriptorCheckContent, directBuild(binary), discardLogger(), nil)
 
 		if !timedOut {
 			t.Error("runDescriptorSelfCheck() timedOut = false, want true: the fake outlives its " +
@@ -378,7 +378,7 @@ func TestRunDescriptorSelfCheckHandsTheFileToTheChild(t *testing.T) {
 			return program, []string{"--wrapped", operand}
 		}
 
-		_, _, _, err := runDescriptorSelfCheck(t.Context(), descriptorCheckContent, build, nil)
+		_, _, _, err := runDescriptorSelfCheck(t.Context(), descriptorCheckContent, build, discardLogger(), nil)
 
 		if err != nil {
 			t.Fatalf("runDescriptorSelfCheck() err = %v, want nil: the builder's program exits 0", err)
@@ -610,7 +610,7 @@ func TestCheckProbeDescriptorExecsThroughAnArmedTrampoline(t *testing.T) {
 	const limit = 64 << 20
 	tr := trampoline{self: self, limit: limit}
 
-	if err := checkProbeDescriptor(t.Context(), tr, binary, nil); err != nil {
+	if err := checkProbeDescriptor(t.Context(), tr, binary, discardLogger(), nil); err != nil {
 		t.Fatalf("checkProbeDescriptor() = %v, want nil: the trampoline stand-in exits 0, so a "+
 			"failure means the check exec'd something other than tr.self (#788)", err)
 	}

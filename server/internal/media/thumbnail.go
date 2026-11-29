@@ -529,7 +529,7 @@ func NewThumbnailer(opts ThumbnailOptions) (*Thumbnailer, error) {
 		return nil, err
 	}
 	if !opts.SkipArgvSelfCheck {
-		if err := verifyExtractArgv(context.Background(), binary, runAs); err != nil {
+		if err := verifyExtractArgv(context.Background(), binary, opts.Logger, runAs); err != nil {
 			return nil, err
 		}
 		if err := verifyExtractDescriptor(context.Background(), binary, opts.Logger, runAs); err != nil {
@@ -543,7 +543,9 @@ func NewThumbnailer(opts ThumbnailOptions) (*Thumbnailer, error) {
 	// gate for the same reason too — the Thumbnailer below needs its
 	// trampoline either way.
 	tr, err := armTrampolineSelf(opts.MemoryLimit, opts.Logger, subsystemExtractions, opts.SkipArgvSelfCheck,
-		func(tr trampoline) error { return verifyExtractMemoryCeiling(context.Background(), tr, binary, runAs) })
+		func(tr trampoline) error {
+			return verifyExtractMemoryCeiling(context.Background(), tr, binary, opts.Logger, runAs)
+		})
 	if err != nil {
 		return nil, err
 	}

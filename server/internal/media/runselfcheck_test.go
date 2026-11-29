@@ -102,7 +102,7 @@ func TestRunSelfCheckReportsAFailedRun(t *testing.T) {
 
 			binary, _ := exitingBinary(t, "ffprobe", "", tc.stderr, tc.exit)
 
-			err := runSelfCheck(t.Context(), binary, probeArgvSelfCheckArgs(), ErrProbeArgvRejected, nil)
+			err := runSelfCheck(t.Context(), binary, probeArgvSelfCheckArgs(), ErrProbeArgvRejected, discardLogger(), nil)
 
 			if !errors.Is(err, ErrProbeArgvRejected) {
 				t.Fatalf("runSelfCheck() = %v, want it to unwrap to the sentinel it was given — "+
@@ -135,7 +135,7 @@ func TestRunSelfCheckReportsATimeout(t *testing.T) {
 	defer cancel()
 	binary := unresponsiveBinary(t, "ffprobe")
 
-	err := runSelfCheck(ctx, binary, probeArgvSelfCheckArgs(), ErrProbeArgvRejected, nil)
+	err := runSelfCheck(ctx, binary, probeArgvSelfCheckArgs(), ErrProbeArgvRejected, discardLogger(), nil)
 
 	if !errors.Is(err, ErrProbeArgvRejected) {
 		t.Fatalf("runSelfCheck() = %v, want it to unwrap to ErrProbeArgvRejected: a wedged binary "+
@@ -173,14 +173,14 @@ func TestSelfCheckSilentFailureKeepsTheExitError(t *testing.T) {
 			name:     "runSelfCheck",
 			sentinel: ErrProbeArgvRejected,
 			check: func(t *testing.T, binary string) error {
-				return runSelfCheck(t.Context(), binary, probeArgvSelfCheckArgs(), ErrProbeArgvRejected, nil)
+				return runSelfCheck(t.Context(), binary, probeArgvSelfCheckArgs(), ErrProbeArgvRejected, discardLogger(), nil)
 			},
 		},
 		{
 			name:     "verifyConvertArgv",
 			sentinel: ErrConvertArgvRejected,
 			check: func(t *testing.T, binary string) error {
-				return verifyConvertArgv(t.Context(), binary, nil)
+				return verifyConvertArgv(t.Context(), binary, discardLogger(), nil)
 			},
 		},
 		{
@@ -191,7 +191,7 @@ func TestSelfCheckSilentFailureKeepsTheExitError(t *testing.T) {
 				// memlimit.Dispatch, whose execve hands the fake's own status back.
 				tr := resolveTrampolineForTest(t, testCeiling)
 				return runTrampolineSelfCheck(t.Context(), tr, binary, probeArgvSelfCheckArgs(),
-					ErrProbeMemoryCeilingUnusable, nil)
+					ErrProbeMemoryCeilingUnusable, discardLogger(), nil)
 			},
 		},
 	}

@@ -59,13 +59,6 @@ var errDescriptorCheckNotStaged = errors.New("media: could not stage the descrip
 // never ran clears nothing (#784).
 var errDescriptorCheckNotStarted = errors.New("media: could not start the descriptor self-check")
 
-// selfCheckLogger is the logger the self-check runners hand runChild: it
-// discards the skipped-group-kill warning (#1078), because the runners take no
-// logger of their own. A cause that persists (SIGCHLD ignored, waitid denied)
-// recurs on the first real Probe or ffmpeg run and is logged there through its
-// owner's logger; a one-off stray reap during a self-check is lost.
-var selfCheckLogger = slog.New(slog.DiscardHandler)
-
 const (
 	// selfCheckTimeout bounds each of the four self-checks, end to end: the
 	// two argv checks (verifyProbeArgv, verifyExtractArgv) and the two
@@ -119,8 +112,10 @@ const (
 //
 // runAs, like every self-check's, is the identity real probes will run as, so
 // a configured identity this server cannot switch to fails here, at boot.
-func verifyProbeArgv(ctx context.Context, binary string, runAs *Identity) error {
-	return runSelfCheck(ctx, binary, probeArgvSelfCheckArgs(), ErrProbeArgvRejected, runAs)
+// logger, like every self-check's, is the constructor's own: it is told when
+// the run's process-group kill had to be skipped (#1078, #1085).
+func verifyProbeArgv(ctx context.Context, binary string, logger *slog.Logger, runAs *Identity) error {
+	return runSelfCheck(ctx, binary, probeArgvSelfCheckArgs(), ErrProbeArgvRejected, logger, runAs)
 }
 
 // probeArgvSelfCheckArgs builds the argv verifyProbeArgv runs directly and
@@ -157,8 +152,8 @@ func probeArgvSelfCheckArgs() []string {
 // a deployment without an MJPEG encoder has nothing this package can do
 // for it regardless of which flag triggers the failure, so there is no
 // reason to hide that from this check.
-func verifyExtractArgv(ctx context.Context, binary string, runAs *Identity) error {
-	return runSelfCheck(ctx, binary, extractArgvSelfCheckArgs(), ErrExtractArgvRejected, runAs)
+func verifyExtractArgv(ctx context.Context, binary string, logger *slog.Logger, runAs *Identity) error {
+	return runSelfCheck(ctx, binary, extractArgvSelfCheckArgs(), ErrExtractArgvRejected, logger, runAs)
 }
 
 // extractArgvSelfCheckArgs is probeArgvSelfCheckArgs' counterpart for
@@ -213,7 +208,11 @@ func extractArgvSelfCheckArgs() []string {
 // operator guessing which. verifyProbeMemoryCeiling and
 // verifyExtractMemoryCeiling are where the second question is asked, as
 // their own checks, precisely so the two stay distinguishable (issue #329).
-func runSelfCheck(ctx context.Context, binary string, args []string, rejectedErr error, runAs *Identity) error {
+//
+// logger is handed to runChild, which warns through it when the run's group
+// kill is skipped (#1078); it is the constructor's own, so a skip during
+// construction is not lost (#1085).
+func runSelfCheck(ctx context.Context, binary string, args []string, rejectedErr error, logger *slog.Logger, runAs *Identity) error {
 	ctx, cancel := context.WithTimeout(ctx, selfCheckTimeout)
 	defer cancel()
 
@@ -223,7 +222,7 @@ func runSelfCheck(ctx context.Context, binary string, args []string, rejectedErr
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	if err := runChild(cmd, selfCheckLogger); err != nil {
+	if err := runChild(cmd, logger); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return fmt.Errorf("%w: %s did not answer a self-test run within %s: %w",
 				rejectedErr, binary, selfCheckTimeout, ctxErr)
@@ -263,7 +262,7 @@ const convertCheckContent = "1\n00:00:00,000 --> 00:00:01,000\nself-check\n"
 // checks for itself (ErrNoWebVTT). That is what lets a stand-in binary that
 // answers any argv with exit 0 construct a converter, as it constructs a
 // Thumbnailer.
-func verifyConvertArgv(ctx context.Context, binary string, runAs *Identity) error {
+func verifyConvertArgv(ctx context.Context, binary string, logger *slog.Logger, runAs *Identity) error {
 	// The zero trampoline: a direct exec, as for the extraction side. The
 	// ceiling is verifyConvertMemoryCeiling's to prove.
 	build := trampoline{}.builder(binary, func(operand string) []string {
@@ -271,7 +270,7 @@ func verifyConvertArgv(ctx context.Context, binary string, runAs *Identity) erro
 	})
 	// The run is the sidecar conversion itself, so a build that cannot convert
 	// is refused on the exit status alone — see the function comment.
-	_, stderr, timedOut, runErr := runDescriptorSelfCheck(ctx, []byte(convertCheckContent), build, runAs)
+	_, stderr, timedOut, runErr := runDescriptorSelfCheck(ctx, []byte(convertCheckContent), build, logger, runAs)
 	switch {
 	case runErr == nil:
 		return nil
@@ -296,8 +295,8 @@ func verifyConvertArgv(ctx context.Context, binary string, runAs *Identity) erro
 // runs, because what it proves is that this ffmpeg starts under the ceiling
 // at all, not which argv it is given. An error wraps
 // ErrConvertMemoryCeilingUnusable.
-func verifyConvertMemoryCeiling(ctx context.Context, tr trampoline, binary string, runAs *Identity) error {
-	return runTrampolineSelfCheck(ctx, tr, binary, extractArgvSelfCheckArgs(), ErrConvertMemoryCeilingUnusable, runAs)
+func verifyConvertMemoryCeiling(ctx context.Context, tr trampoline, binary string, logger *slog.Logger, runAs *Identity) error {
+	return runTrampolineSelfCheck(ctx, tr, binary, extractArgvSelfCheckArgs(), ErrConvertMemoryCeilingUnusable, logger, runAs)
 }
 
 // verifyProbeMemoryCeiling proves that the resolved ffprobe can still start
@@ -316,15 +315,15 @@ func verifyConvertMemoryCeiling(ctx context.Context, tr trampoline, binary strin
 // degraded resolution) runs no trampoline for any real probe either, so there
 // is nothing this check would prove, and runTrampolineSelfCheck rejects one
 // outright.
-func verifyProbeMemoryCeiling(ctx context.Context, tr trampoline, binary string, runAs *Identity) error {
-	return runTrampolineSelfCheck(ctx, tr, binary, probeArgvSelfCheckArgs(), ErrProbeMemoryCeilingUnusable, runAs)
+func verifyProbeMemoryCeiling(ctx context.Context, tr trampoline, binary string, logger *slog.Logger, runAs *Identity) error {
+	return runTrampolineSelfCheck(ctx, tr, binary, probeArgvSelfCheckArgs(), ErrProbeMemoryCeilingUnusable, logger, runAs)
 }
 
 // verifyExtractMemoryCeiling is verifyProbeMemoryCeiling's counterpart for
 // the ffmpeg NewThumbnailer resolves, run when ThumbnailOptions.MemoryLimit
 // is nonzero. An error wraps ErrExtractMemoryCeilingUnusable.
-func verifyExtractMemoryCeiling(ctx context.Context, tr trampoline, binary string, runAs *Identity) error {
-	return runTrampolineSelfCheck(ctx, tr, binary, extractArgvSelfCheckArgs(), ErrExtractMemoryCeilingUnusable, runAs)
+func verifyExtractMemoryCeiling(ctx context.Context, tr trampoline, binary string, logger *slog.Logger, runAs *Identity) error {
+	return runTrampolineSelfCheck(ctx, tr, binary, extractArgvSelfCheckArgs(), ErrExtractMemoryCeilingUnusable, logger, runAs)
 }
 
 // runTrampolineSelfCheck is runSelfCheck's counterpart for a check that must
@@ -346,7 +345,9 @@ func verifyExtractMemoryCeiling(ctx context.Context, tr trampoline, binary strin
 // binary exiting non-zero once it has — is a fact about tr and binary's
 // combination that a caller cannot run against either, and rejectedErr's own
 // doc comment is what tells an operator which of the two this is.
-func runTrampolineSelfCheck(ctx context.Context, tr trampoline, binary string, args []string, rejectedErr error, runAs *Identity) error {
+//
+// logger is runChild's, as runSelfCheck's is.
+func runTrampolineSelfCheck(ctx context.Context, tr trampoline, binary string, args []string, rejectedErr error, logger *slog.Logger, runAs *Identity) error {
 	// An unarmed tr makes wrap exec binary directly, so the run below would
 	// pass without ever crossing the trampoline and prove nothing about the
 	// ceiling. Refused before anything is exec'd rather than left to
@@ -367,7 +368,7 @@ func runTrampolineSelfCheck(ctx context.Context, tr trampoline, binary string, a
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	if err := runChild(cmd, selfCheckLogger); err != nil {
+	if err := runChild(cmd, logger); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return fmt.Errorf("%w: %s did not answer a memory-ceiling self-test run within %s: %w",
 				rejectedErr, binary, selfCheckTimeout, ctxErr)
@@ -454,7 +455,7 @@ func stageDescriptorCheckFile(content []byte, runAs *Identity) (*os.File, error)
 // A child that never reached an exit status returns nil as well, unlogged:
 // verifyProbeArgv has already run as the same identity and refuses that case.
 func verifyProbeDescriptor(ctx context.Context, binary string, logger *slog.Logger, runAs *Identity) error {
-	err := checkProbeDescriptor(ctx, trampoline{}, binary, runAs)
+	err := checkProbeDescriptor(ctx, trampoline{}, binary, logger, runAs)
 	switch {
 	case errors.Is(err, errDescriptorCheckNotStaged):
 		logger.Warn(
@@ -485,9 +486,12 @@ func verifyProbeDescriptor(ctx context.Context, binary string, logger *slog.Logg
 // answer, and wraps errDescriptorCheckNotStarted. verifyProbeDescriptor passes
 // the zero trampoline: New's check stays direct, and the trampoline is
 // verifyProbeMemoryCeiling's to prove.
-func checkProbeDescriptor(ctx context.Context, tr trampoline, binary string, runAs *Identity) error {
+//
+// logger is runChild's: New's when verifyProbeDescriptor calls this, the
+// Prober's own when Probe does.
+func checkProbeDescriptor(ctx context.Context, tr trampoline, binary string, logger *slog.Logger, runAs *Identity) error {
 	build := tr.builder(binary, probeArgs)
-	stdout, _, timedOut, runErr := runDescriptorSelfCheck(ctx, descriptorCheckContent, build, runAs)
+	stdout, _, timedOut, runErr := runDescriptorSelfCheck(ctx, descriptorCheckContent, build, logger, runAs)
 	if runErr == nil {
 		return nil
 	}
@@ -573,7 +577,7 @@ func verifyExtractDescriptor(ctx context.Context, binary string, logger *slog.Lo
 	// The zero trampoline: a direct exec, as verifyProbeDescriptor's. The
 	// ceiling is verifyExtractMemoryCeiling's to prove.
 	build := trampoline{}.builder(binary, func(operand string) []string { return thumbnailArgs(0, 0, operand) })
-	_, stderr, timedOut, runErr := runDescriptorSelfCheck(ctx, descriptorCheckContent, build, runAs)
+	_, stderr, timedOut, runErr := runDescriptorSelfCheck(ctx, descriptorCheckContent, build, logger, runAs)
 	if runErr == nil {
 		return nil
 	}
@@ -656,7 +660,9 @@ func verifyExtractDescriptor(ctx context.Context, binary string, logger *slog.Lo
 // was ever exec'd — and a caller tells the two apart with errors.Is against
 // errDescriptorCheckNotStaged, since only the latter means the deployment
 // itself was never asked anything.
-func runDescriptorSelfCheck(ctx context.Context, content []byte, build func(operand string) (program string, argv []string), runAs *Identity) (stdout, stderr []byte, timedOut bool, err error) {
+//
+// logger is runChild's, as runSelfCheck's is.
+func runDescriptorSelfCheck(ctx context.Context, content []byte, build func(operand string) (program string, argv []string), logger *slog.Logger, runAs *Identity) (stdout, stderr []byte, timedOut bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, selfCheckTimeout)
 	defer cancel()
 
@@ -685,7 +691,7 @@ func runDescriptorSelfCheck(ctx context.Context, content []byte, build func(oper
 	cmd.WaitDelay = waitDelay
 	cmd.ExtraFiles = extraFiles
 
-	if runErr := runChild(cmd, selfCheckLogger); runErr != nil {
+	if runErr := runChild(cmd, logger); runErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return outBuf.Bytes(), errBuf.Bytes(), true, ctxErr
 		}

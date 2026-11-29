@@ -64,8 +64,9 @@ func unstageableTempDir(t *testing.T) {
 }
 
 // warningRecorder returns a logger and a function reading back everything it
-// was told. Not synchronised: every scenario in this file is sequential, and
-// the checks under test log from the calling goroutine.
+// was told. Not synchronised: each recorder serves one sequential scenario
+// (here, in finishchild_linux_test.go, and in selfchecklogger_linux_test.go's
+// child process), and the checks under test log from the calling goroutine.
 func warningRecorder() (*slog.Logger, func() string) {
 	buf := &bytes.Buffer{}
 	return slog.New(slog.NewTextHandler(buf, nil)), buf.String
@@ -81,7 +82,7 @@ func TestRunDescriptorSelfCheckCannotStageTheThrowawayFile(t *testing.T) {
 	unstageableTempDir(t)
 
 	stdout, stderr, timedOut, err := runDescriptorSelfCheck(t.Context(), descriptorCheckContent,
-		directBuild(binary), nil)
+		directBuild(binary), discardLogger(), nil)
 
 	if !errors.Is(err, errDescriptorCheckNotStaged) {
 		t.Fatalf("runDescriptorSelfCheck() = %v, want it to unwrap to errDescriptorCheckNotStaged "+

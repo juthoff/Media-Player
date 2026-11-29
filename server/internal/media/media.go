@@ -121,7 +121,8 @@ func childCmd(ctx context.Context, binary string, args []string, runAs *Identity
 // recycled pid that finishchild_other.go accepts.
 //
 // logger is told when finishChild has to skip the group kill (#1078): a Probe
-// or ffmpeg run passes its owner's logger, a self-check selfCheckLogger.
+// or ffmpeg run passes its owner's logger, a self-check the logger of the
+// constructor that runs it (#1085).
 func runChild(cmd *exec.Cmd, logger *slog.Logger) error {
 	if err := cmd.Start(); err != nil {
 		return err
@@ -406,7 +407,7 @@ func New(opts Options) (*Prober, error) {
 		return nil, err
 	}
 	if !opts.SkipArgvSelfCheck {
-		if err := verifyProbeArgv(context.Background(), binary, runAs); err != nil {
+		if err := verifyProbeArgv(context.Background(), binary, opts.Logger, runAs); err != nil {
 			return nil, err
 		}
 		if err := verifyProbeDescriptor(context.Background(), binary, opts.Logger, runAs); err != nil {
@@ -421,7 +422,9 @@ func New(opts Options) (*Prober, error) {
 	// SkipArgvSelfCheck gate, because the Prober below needs its trampoline
 	// whether or not the checks ran.
 	tr, err := armTrampolineSelf(opts.MemoryLimit, opts.Logger, subsystemProbes, opts.SkipArgvSelfCheck,
-		func(tr trampoline) error { return verifyProbeMemoryCeiling(context.Background(), tr, binary, runAs) })
+		func(tr trampoline) error {
+			return verifyProbeMemoryCeiling(context.Background(), tr, binary, opts.Logger, runAs)
+		})
 	if err != nil {
 		return nil, err
 	}
@@ -638,7 +641,7 @@ func (p *Prober) Probe(ctx context.Context, rootPath, relPath string) (Info, err
 		// execs the way this probe did, through the trampoline under a memory
 		// limit, so a fault only that path has is not cleared by a direct run
 		// (#788).
-		if errors.Is(err, ErrProbeDescriptorUnusable) && checkProbeDescriptor(ctx, p.trampoline, p.binary, p.runAs) == nil {
+		if errors.Is(err, ErrProbeDescriptorUnusable) && checkProbeDescriptor(ctx, p.trampoline, p.binary, p.logger, p.runAs) == nil {
 			if p.runAs != nil {
 				return Info{}, p.notReadableByChild(ctx, "the identity ffprobe runs as could not open the file although the descriptor self-check passes; it is kept and reported",
 					path)
