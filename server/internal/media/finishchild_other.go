@@ -3,15 +3,17 @@
 package media
 
 import (
+	"context"
 	"log/slog"
 	"os/exec"
 )
 
 // finishChild waits for cmd, which runChild started, and then calls kill with
-// the leader's pid. The error is cmd.Wait's; kill's is ignored. gate and
-// logger are unused here: they exist for linux's finishChild, whose gate lets
-// a Cancel kill the group early (#1087) and whose waitid step is the one that
-// can fail and skip the kill (#1078).
+// the leader's pid. The error is cmd.Wait's; kill's is ignored. The context,
+// gate and logger are unused here: they exist for linux's finishChild, whose
+// gate lets a Cancel kill the group early (#1087) and whose waitid step is the
+// one that can fail and skip the kill (#1078), a warning it logs with the
+// run's context (#1091).
 //
 // This is the order linux's finishChild avoids: by the time kill runs the
 // leader is reaped. Its pid cannot be handed out again while any member of its
@@ -19,7 +21,7 @@ import (
 // anything left to kill. Only a pid that wrapped all the way round between the
 // reap and the kill could name someone else's group, a race accepted here
 // because every non-linux host is a developer's machine (#999).
-func finishChild(cmd *exec.Cmd, _ *reapGate, kill func(pid int) error, _ *slog.Logger) error {
+func finishChild(_ context.Context, cmd *exec.Cmd, _ *reapGate, kill func(pid int) error, _ *slog.Logger) error {
 	// Wait first: a group member still holding the child's stdout or stderr blocks
 	// it until WaitDelay (forever if unset); linux's order kills that member first.
 	err := cmd.Wait()

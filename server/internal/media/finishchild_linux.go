@@ -1,6 +1,7 @@
 package media
 
 import (
+	"context"
 	"log/slog"
 	"os/exec"
 	"sync"
@@ -25,7 +26,8 @@ const pPID = 1
 // so the child is reaped and its pipes drained. logger gets one warning per
 // skipped kill (#1078), since a skip leaves the group's descendants running
 // (#779); the returned error stays Wait's, so the run's own verdict is not
-// changed by it.
+// changed by it. The warning goes out through logger.WarnContext with ctx,
+// runChild's, so a context-aware handler sees the run's own values (#1091).
 //
 // gate is the one armGroupCancel returned for cmd, or nil for a command whose
 // Cancel was never armed. finishChild closes it right before cmd.Wait, so from
@@ -33,7 +35,7 @@ const pPID = 1
 //
 // kill is a parameter so a test can observe the leader's state at the moment
 // of the kill; runChild passes killGroup.
-func finishChild(cmd *exec.Cmd, gate *reapGate, kill func(pid int) error, logger *slog.Logger) error {
+func finishChild(ctx context.Context, cmd *exec.Cmd, gate *reapGate, kill func(pid int) error, logger *slog.Logger) error {
 	pid := cmd.Process.Pid
 	// INVARIANT: cmd.Wait is pid's only reaper. A SIGCHLD set to SIG_IGN or a stray
 	// wait4(-1) anywhere in the process makes waitid fail ECHILD and skips the kill,
@@ -51,7 +53,7 @@ func finishChild(cmd *exec.Cmd, gate *reapGate, kill func(pid int) error, logger
 	// reaped, so no Cancel may signal -pid while the log handler runs.
 	gate.beginReap()
 	if err != nil {
-		logger.Warn("could not wait for the child without reaping it; its process group is not killed",
+		logger.WarnContext(ctx, "could not wait for the child without reaping it; its process group is not killed",
 			"pid", pid, "error", err)
 	}
 	return cmd.Wait()

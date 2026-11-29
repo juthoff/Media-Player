@@ -248,7 +248,7 @@ func runAndReportSelfCheck(ctx context.Context, binary, program string, argv []s
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	if err := runChild(cmd, logger); err != nil {
+	if err := runChild(ctx, cmd, logger); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return fmt.Errorf("%w: %s did not answer a %s within %s: %w",
 				rejectedErr, binary, run, selfCheckTimeout, ctxErr)
@@ -697,7 +697,7 @@ func runDescriptorSelfCheck(ctx context.Context, content []byte, build func(oper
 	cmd.WaitDelay = waitDelay
 	cmd.ExtraFiles = extraFiles
 
-	if runErr := runChild(cmd, logger); runErr != nil {
+	if runErr := runChild(ctx, cmd, logger); runErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return outBuf.Bytes(), errBuf.Bytes(), true, ctxErr
 		}

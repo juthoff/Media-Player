@@ -57,6 +57,13 @@
 //     grandchildDeadline, its error (an *exec.ExitError for SIGKILL), the
 //     grandchild gone (requireGrandchildrenGone), and the logger told nothing
 //     (an empty log)
+//  20. the skipped-group-kill warning carries the caller's context (#1091) —
+//     the leader of scenario 16, exiting 0 and reaped with wait4(pid) before
+//     finishChild runs, handed a context carrying runCtxMarker under
+//     runCtxKey and warningRecorder's logger wrapped in ctxMarkHandler. checks:
+//     the number of log lines (one), and that line carrying level=WARN,
+//     skippedKillWarning and ctxmark=<runCtxMarker>, the value runCtxKey
+//     resolved to in the context the handler received
 //
 // Out of scope:
 //   - EINTR during the wait: not producible on demand from a test.
@@ -72,6 +79,7 @@ package media
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -153,7 +161,7 @@ func TestFinishChildKillsGroupWhileLeaderIsZombie(t *testing.T) {
 			// read's error text when /proc no longer had it.
 			var states []string
 			logger, logged := warningRecorder()
-			err := finishChild(cmd, gate, func(pid int) error {
+			err := finishChild(t.Context(), cmd, gate, func(pid int) error {
 				state, readErr := procState(pid)
 				if readErr != nil {
 					state = "unreadable: " + readErr.Error()
@@ -238,7 +246,7 @@ func TestFinishChildWarnsWhenAStrayReaperBeatsIt(t *testing.T) {
 			// on this goroutine, before it returns, so no lock is needed.
 			var kills []int
 			logger, logged := warningRecorder()
-			err := finishChild(cmd, gate, func(pid int) error {
+			err := finishChild(t.Context(), cmd, gate, func(pid int) error {
 				kills = append(kills, pid)
 				return nil
 			}, logger)
@@ -433,7 +441,7 @@ func TestArmGroupCancel(t *testing.T) {
 
 			logger, logged := warningRecorder()
 			reaped = true
-			requireKilledBySIGKILL(t, "finishChild after Cancel", finishChild(cmd, gate, killGroup, logger))
+			requireKilledBySIGKILL(t, "finishChild after Cancel", finishChild(t.Context(), cmd, gate, killGroup, logger))
 			if got := logged(); got != "" {
 				t.Errorf("finishChild logged %q, want nothing: waitid succeeded on the killed leader", got)
 			}
@@ -476,7 +484,7 @@ func TestRunChildCancelledKillsTheGroup(t *testing.T) {
 
 			logger, logged := warningRecorder()
 			done := make(chan error, 1)
-			go func() { done <- runChild(cmd, logger) }()
+			go func() { done <- runChild(ctx, cmd, logger) }()
 
 			select {
 			case err := <-done:
@@ -494,6 +502,73 @@ func TestRunChildCancelledKillsTheGroup(t *testing.T) {
 			// Read only after done delivered, so runChild's writes happen before.
 			if got := logged(); got != "" {
 				t.Errorf("runChild logged %q, want nothing: waitid succeeded on the killed leader", got)
+			}
+		})
+	}
+}
+
+// runCtxKey is the type of the key runCtxMarker is planted under in the
+// context a scenario hands finishChild or a self-check. A defined type, per
+// context's own rule, so nothing else in the test binary can collide with it.
+type runCtxKey struct{}
+
+// runCtxMarker is the value planted under runCtxKey. Its content is arbitrary;
+// a handler can only see it if the caller's context reached it.
+const runCtxMarker = "the run's own context"
+
+// TestFinishChildWarnsWithTheCallersContext covers scenario 20 in the file
+// header.
+func TestFinishChildWarnsWithTheCallersContext(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+		// exit is the status the fake exits with before the stray reap.
+		exit int
+	}{
+		{name: "a leader that exited 0 and was reaped elsewhere", exit: 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the number of log lines, and that line's
+			// level, message and ctxMarkKey value.
+			t.Parallel()
+
+			binary, _ := exitingBinary(t, "ffmpeg", "", "", tc.exit)
+			cmd := childCmd(t.Context(), binary, nil, nil)
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("starting the fake: %v", err)
+			}
+			// The stray reaper, as in scenario 16: wait4 on this pid alone.
+			var status syscall.WaitStatus
+			if _, err := syscall.Wait4(cmd.Process.Pid, &status, 0, nil); err != nil {
+				t.Fatalf("reaping the fake behind finishChild's back: %v", err)
+			}
+
+			recorder, logged := warningRecorder()
+			logger := slog.New(ctxMarkHandler{inner: recorder.Handler()})
+			ctx := context.WithValue(t.Context(), runCtxKey{}, runCtxMarker)
+			// finishChild's return is scenario 16's subject, not this one's.
+			_ = finishChild(ctx, cmd, nil, func(int) error { return nil }, logger)
+
+			log := logged()
+			lines := strings.Split(strings.TrimRight(log, "\n"), "\n")
+			// Split returns [""] for an empty log, so len alone would pass on silence.
+			if log == "" || len(lines) != 1 {
+				t.Fatalf("finishChild logged %q, want exactly one line: the skipped "+
+					"group kill's warning (#1078)", log)
+			}
+			if !strings.Contains(lines[0], "level=WARN") {
+				t.Errorf("the line %q does not carry level=WARN", lines[0])
+			}
+			if !strings.Contains(lines[0], skippedKillWarning) {
+				t.Errorf("the line %q does not carry %q", lines[0], skippedKillWarning)
+			}
+			if want := ctxMarkKey + "=" + strconv.Quote(runCtxMarker); !strings.Contains(lines[0], want) {
+				t.Errorf("the line %q does not carry %s: finishChild must log through "+
+					"WarnContext with the run's context, so a handler reading a request or "+
+					"trace identifier from it still sees it (#1091)", lines[0], want)
 			}
 		})
 	}

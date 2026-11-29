@@ -127,12 +127,16 @@ func childCmd(ctx context.Context, binary string, args []string, runAs *Identity
 // logger is told when finishChild has to skip the group kill (#1078): a Probe
 // or ffmpeg run passes its owner's logger, a self-check the logger of the
 // constructor that runs it (#1085).
-func runChild(cmd *exec.Cmd, logger *slog.Logger) error {
+//
+// ctx is the context cmd was built with (childCmd), handed on to finishChild
+// so that warning reaches a context-aware handler with the run's own values
+// (#1091). It is used for nothing else: cancellation is already cmd's.
+func runChild(ctx context.Context, cmd *exec.Cmd, logger *slog.Logger) error {
 	gate := armGroupCancel(cmd, killGroup)
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	return finishChild(cmd, gate, killGroup, logger)
+	return finishChild(ctx, cmd, gate, killGroup, logger)
 }
 
 // killGroup sends SIGKILL to the process group pid leads. A group that no

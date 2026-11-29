@@ -13,18 +13,24 @@
 // into TestSelfCheckLoggerHelper, which skips unless selfCheckLoggerModeEnv
 // names a scenario. The child stages its fakes first (fakeexec.WriteScript
 // execs the script once, which needs SIGCHLD left alone), then ignores
-// SIGCHLD, runs the scenario with warningRecorder's logger, and writes the log
-// and the run's error into files the parent named; the parent asserts on them.
+// SIGCHLD, runs the scenario with warningRecorder's logger wrapped in
+// ctxMarkHandler and a context carrying runCtxMarker, and writes the log and
+// the run's error into files the parent named; the parent asserts on them.
+// ctxMarkHandler writes what the context each record arrived with carried
+// into the line as ctxmark=, so the text log shows whether the runner's
+// context reached the warning (#1091).
 //
 // Linux only: finishChild's waitid and its warning exist only there. Package
 // media, not media_test: the runners are unexported. The fakes are
 // selfcheck_test.go's and memoryceilingselfcheck_test.go's.
 //
 // Scenarios:
-//  1. runSelfCheck passes its logger to runChild — checks: the log (exactly
-//     one line, carrying level=WARN, skippedKillWarning and the waitid error
-//     "no child processes"), and the run's error text ("no child processes",
-//     proving the child was reaped behind the runner's back)
+//  1. runSelfCheck passes its logger and its context to runChild — checks: the
+//     log (exactly one line, carrying level=WARN, skippedKillWarning, the
+//     waitid error "no child processes" and ctxmark=<runCtxMarker>, the
+//     marker from the context the run was handed), and the run's error text
+//     ("no child processes", proving the child was reaped behind the runner's
+//     back)
 //  2. runTrampolineSelfCheck, given an armed trampoline, does the same —
 //     checks: the same two
 //  3. runDescriptorSelfCheck does the same — checks: the same two
@@ -32,7 +38,8 @@
 //     self-checks — checks, per constructor: the log (exactly one line carrying
 //     skippedKillWarning, and that line carrying level=WARN and "no child
 //     processes"), and the constructor's error text ("no child processes": the
-//     first self-check fails on Wait's ECHILD, so construction stops there)
+//     first self-check fails on Wait's ECHILD, so construction stops there).
+//     Not ctxmark: a constructor takes no context and builds its own
 //
 // Out of scope:
 //   - The memory-ceiling and descriptor checks behind a constructor's first
@@ -49,6 +56,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -200,8 +208,10 @@ func TestSelfCheckLoggerHelper(t *testing.T) {
 	signal.Ignore(syscall.SIGCHLD)
 	t.Cleanup(func() { signal.Reset(syscall.SIGCHLD) })
 
-	logger, logged := warningRecorder()
-	runErr := run(t.Context(), logger)
+	recorder, logged := warningRecorder()
+	logger := slog.New(ctxMarkHandler{inner: recorder.Handler()})
+	ctx := context.WithValue(t.Context(), runCtxKey{}, runCtxMarker)
+	runErr := run(ctx, logger)
 
 	errText := ""
 	if runErr != nil {
@@ -286,6 +296,51 @@ func TestSelfCheckRunnersLogASkippedGroupKill(t *testing.T) {
 					t.Errorf("the warning line %q does not contain %q", warnings[0], want)
 				}
 			}
+			// A constructor builds its own context, so only a runner, handed
+			// the helper's, can carry the marker through to the warning.
+			if want := ctxMarkKey + "=" + strconv.Quote(runCtxMarker); !tc.constructor &&
+				!strings.Contains(warnings[0], want) {
+				t.Errorf("the warning line %q does not contain %q: the runner must hand runChild "+
+					"the context it was given, and finishChild must log the warning with it (#1091)",
+					warnings[0], want)
+			}
 		})
 	}
+}
+
+// ctxMarkKey is the attribute ctxMarkHandler adds to every record.
+const ctxMarkKey = "ctxmark"
+
+// ctxMarkHandler wraps another slog.Handler and adds ctxMarkKey to every
+// record, valued with what runCtxKey resolved to in the context Handle
+// received ("" when it carried nothing), so a text log line shows whether the
+// caller's context reached the logging call.
+type ctxMarkHandler struct {
+	// inner is the handler records are passed on to.
+	inner slog.Handler
+}
+
+// Enabled defers to inner.
+func (h ctxMarkHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return h.inner.Enabled(ctx, level)
+}
+
+// Handle adds ctxMarkKey, read from ctx, and passes the record on to inner.
+func (h ctxMarkHandler) Handle(ctx context.Context, r slog.Record) error {
+	marker, _ := ctx.Value(runCtxKey{}).(string)
+	// Clone before AddAttrs: a Record copy shares its attr storage with the
+	// caller's, and slog.Record forbids modifying both (see Record.Clone).
+	r = r.Clone()
+	r.AddAttrs(slog.String(ctxMarkKey, marker))
+	return h.inner.Handle(ctx, r)
+}
+
+// WithAttrs wraps inner's WithAttrs, so the mark is still added.
+func (h ctxMarkHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return ctxMarkHandler{inner: h.inner.WithAttrs(attrs)}
+}
+
+// WithGroup wraps inner's WithGroup, so the mark is still added.
+func (h ctxMarkHandler) WithGroup(name string) slog.Handler {
+	return ctxMarkHandler{inner: h.inner.WithGroup(name)}
 }

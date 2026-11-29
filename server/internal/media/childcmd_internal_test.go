@@ -792,7 +792,7 @@ func TestRunChildKillsGrandchildren(t *testing.T) {
 			// The run's error is not the subject: the deadline case reports
 			// the kill, the WaitDelay case exec.ErrWaitDelay off linux (on
 			// linux the group kill closes the pipe before Wait, so nil).
-			_ = runChild(cmd, discardLogger())
+			_ = runChild(ctx, cmd, discardLogger())
 
 			requireGrandchildrenGone(t, pidPath)
 		})
@@ -864,7 +864,7 @@ func TestRunChildGivesUpOnAPipeHolderOutsideTheGroup(t *testing.T) {
 			cmd.WaitDelay = pipeHolderWaitDelay
 
 			start := time.Now()
-			err := runChild(cmd, discardLogger())
+			err := runChild(t.Context(), cmd, discardLogger())
 			elapsed := time.Since(start)
 
 			if !errors.Is(err, exec.ErrWaitDelay) {
@@ -1282,7 +1282,7 @@ func TestRunChildCancelledReportsTheKill(t *testing.T) {
 			cmd := childCmd(ctx, binary, nil, nil)
 
 			done := make(chan error, 1)
-			go func() { done <- runChild(cmd, discardLogger()) }()
+			go func() { done <- runChild(ctx, cmd, discardLogger()) }()
 
 			select {
 			case err := <-done:
@@ -1415,7 +1415,7 @@ func TestFinishChild(t *testing.T) {
 			var kills []int
 			// No gate: armGroupCancel was never called, so nil, which
 			// finishChild must accept.
-			err := finishChild(cmd, nil, func(pid int) error {
+			err := finishChild(t.Context(), cmd, nil, func(pid int) error {
 				kills = append(kills, pid)
 				return errKillRefused
 			}, discardLogger())
