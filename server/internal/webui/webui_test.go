@@ -44,6 +44,23 @@
 //     reads back through it
 //  10. FS answers either nothing or a bundle with an entry document — checks:
 //     whether the result is nil, and that index.html reads through it
+//  11. the entry document carries a strong ETag of its contents' SHA-256, at /
+//     and at /index.html and on HEAD /, and nothing else does — checks: the
+//     ETag header on GET /, GET /index.html, HEAD /, a hashed asset and an
+//     underscore-prefixed chunk
+//  12. If-None-Match answers the entry document's revalidation — checks, for a
+//     matching tag at / and at /index.html: the status code, the body, and
+//     whether the fallback ran; for a tag that does not match: the status code
+//     and the body
+//  13. entryETag derives the tag once from the entry document and gives none
+//     without one — checks: the returned string for a nil filesystem, a
+//     filesystem without index.html, an index.html that opens but whose read
+//     fails, and the fixture
+//  14. an entry document whose read failed while Handler hashed it is still
+//     served, with no ETag, and the tag it would have carried earns no 304 —
+//     checks, for a plain GET / and one with that tag in If-None-Match: the
+//     status code, the body, whether the fallback ran, and whether any ETag
+//     header is present
 //
 // The content types in scenario 7 are pinned as literals rather than read back
 // from the production table, so a changed entry fails here instead of being
@@ -58,6 +75,9 @@
 package webui
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"io"
 	"io/fs"
 	"mime"
@@ -159,6 +179,47 @@ func (f *unseekableFile) Close() error {
 	return f.File.Close()
 }
 
+// errEntryRead is the error a file opened through failingReadFS answers every
+// Read with.
+var errEntryRead = errors.New("fixture: entry document read failed")
+
+// failingReadFS wraps a filesystem so that the first opens of the entry
+// document succeed but cannot be read: the shape of a disk error that strikes
+// after the file was found.
+type failingReadFS struct {
+	// inner is the filesystem every open is passed to.
+	inner fs.FS
+	// failures is how many more opens of index.html hand back a file whose
+	// Read fails; once it reaches zero, index.html opens as inner serves it.
+	failures int
+}
+
+// Open opens name in inner and, while failures lasts, wraps index.html in a
+// file whose Read fails.
+func (f *failingReadFS) Open(name string) (fs.File, error) {
+	file, err := f.inner.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	if name != "index.html" || f.failures == 0 {
+		return file, nil
+	}
+	f.failures--
+	return failingReadFile{File: file}, nil
+}
+
+// failingReadFile is an fs.File whose Stat and Close are the opened file's and
+// whose Read always fails with errEntryRead.
+type failingReadFile struct {
+	// File is the opened file, whose Stat and Close are promoted.
+	fs.File
+}
+
+// Read fails without reading anything.
+func (failingReadFile) Read([]byte) (int, error) {
+	return 0, errEntryRead
+}
+
 // recordingFallback is the notFound handler every Handler scenario passes. It
 // answers 404 with fallbackBody and records that it ran.
 type recordingFallback struct {
@@ -182,6 +243,15 @@ func serve(t *testing.T, r *http.Request) (*httptest.ResponseRecorder, *recordin
 	rec := httptest.NewRecorder()
 	Handler(fixture(), fallback).ServeHTTP(rec, r)
 	return rec, fallback
+}
+
+// wantETag is the strong ETag the fixture's entry document must carry: the
+// lowercase hex SHA-256 of indexHTML, quoted, with no W/ prefix. It is computed
+// here from the constant, not read from production code, so a change to how
+// the tag is derived fails these tests.
+func wantETag() string {
+	sum := sha256.Sum256([]byte(indexHTML))
+	return `"` + hex.EncodeToString(sum[:]) + `"`
 }
 
 // TestHandler checks what Handler serves from a bundle and what it hands on.
@@ -420,6 +490,145 @@ func TestHandler(t *testing.T) {
 		}
 	})
 
+	t.Run("only the entry document carries a strong ETag of its contents", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name   string
+			method string
+			target string
+			// wantETag is the ETag header the response must carry; empty means
+			// none.
+			wantETag string
+		}{
+			{name: "GET / carries the entry document's tag", method: http.MethodGet, target: "/", wantETag: wantETag()},
+			{name: "GET /index.html carries the same tag", method: http.MethodGet, target: "/index.html", wantETag: wantETag()},
+			{name: "HEAD / carries the same tag", method: http.MethodHead, target: "/", wantETag: wantETag()},
+			{name: "a hashed asset carries none", method: http.MethodGet, target: "/assets/index-abc.js"},
+			{name: "an underscore-prefixed chunk carries none", method: http.MethodGet, target: "/_chunk.js"},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the status code and the ETag header.
+				t.Parallel()
+
+				rec, _ := serve(t, httptest.NewRequest(tc.method, tc.target, nil))
+
+				if rec.Code != http.StatusOK {
+					t.Fatalf("%s %s = %d, want %d", tc.method, tc.target, rec.Code, http.StatusOK)
+				}
+				if got := rec.Header().Get("ETag"); got != tc.wantETag {
+					t.Errorf("%s %s: ETag = %q, want %q", tc.method, tc.target, got, tc.wantETag)
+				}
+			})
+		}
+	})
+
+	t.Run("a matching If-None-Match on the entry document is answered 304", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name   string
+			target string
+		}{
+			{name: "at the root", target: "/"},
+			{name: "by name", target: "/index.html"},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the status code, the body, and whether the
+				// fallback ran.
+				t.Parallel()
+
+				r := httptest.NewRequest(http.MethodGet, tc.target, nil)
+				r.Header.Set("If-None-Match", wantETag())
+				rec, fallback := serve(t, r)
+
+				if rec.Code != http.StatusNotModified {
+					t.Fatalf("GET %s with If-None-Match %s = %d, want %d (body: %q)",
+						tc.target, wantETag(), rec.Code, http.StatusNotModified, rec.Body)
+				}
+				if rec.Body.Len() != 0 {
+					t.Errorf("GET %s with a matching If-None-Match: body = %q, want none", tc.target, rec.Body)
+				}
+				if fallback.called {
+					t.Errorf("GET %s with a matching If-None-Match ran the fallback", tc.target)
+				}
+			})
+		}
+	})
+
+	t.Run("a non-matching If-None-Match on the entry document gets the full document", func(t *testing.T) {
+		// Attributes checked: the status code and the body.
+		t.Parallel()
+
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Header.Set("If-None-Match", `"other"`)
+		rec, _ := serve(t, r)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf(`GET / with If-None-Match "other" = %d, want %d`, rec.Code, http.StatusOK)
+		}
+		if got := rec.Body.String(); got != indexHTML {
+			t.Errorf(`GET / with If-None-Match "other": body = %q, want %q`, got, indexHTML)
+		}
+	})
+
+	t.Run("an entry document that could not be hashed is served without an ETag", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name string
+			// ifNoneMatch, when set, is sent as If-None-Match: the tag the
+			// document would carry had it been hashed.
+			ifNoneMatch string
+		}{
+			{name: "a plain GET gets the document and no tag"},
+			{name: "the tag it would have had does not earn a 304", ifNoneMatch: wantETag()},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the status code, the body, whether the
+				// fallback ran, and whether any ETag header is present.
+				t.Parallel()
+
+				// Only the read Handler hashes at construction fails; the
+				// request's own open reads normally, so the document can still
+				// be served.
+				ui := &failingReadFS{inner: fixture(), failures: 1}
+				fallback := &recordingFallback{}
+				handler := Handler(ui, fallback)
+				if ui.failures != 0 {
+					t.Fatalf("Handler did not open index.html to hash it (%d failing opens left)", ui.failures)
+				}
+
+				r := httptest.NewRequest(http.MethodGet, "/", nil)
+				if tc.ifNoneMatch != "" {
+					r.Header.Set("If-None-Match", tc.ifNoneMatch)
+				}
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, r)
+
+				if rec.Code != http.StatusOK {
+					t.Fatalf("GET / after a failed hash = %d, want %d (body: %q)", rec.Code, http.StatusOK, rec.Body)
+				}
+				if fallback.called {
+					t.Error("GET / after a failed hash ran the fallback, want the bundle to answer it")
+				}
+				if got := rec.Body.String(); got != indexHTML {
+					t.Errorf("GET / after a failed hash: body = %q, want %q", got, indexHTML)
+				}
+				// Values rather than Get, so an ETag header set to "" counts too.
+				if got := rec.Header().Values("ETag"); len(got) != 0 {
+					t.Errorf("GET / after a failed hash: ETag = %q, want no ETag header", got)
+				}
+			})
+		}
+	})
+
 	t.Run("a file that cannot seek goes to the fallback", func(t *testing.T) {
 		t.Parallel()
 
@@ -455,11 +664,14 @@ func TestHandler(t *testing.T) {
 					t.Fatalf("%s through the wrapper implements io.Seeker, want it hidden", tc.file)
 				}
 				_ = probe.Close()
-				ui.closed = 0
 
 				fallback := &recordingFallback{}
+				handler := Handler(ui, fallback)
+				// Reset after construction: Handler opens and closes the entry once
+				// to hash it, and only the request's own file is counted here.
+				ui.closed = 0
 				rec := httptest.NewRecorder()
-				Handler(ui, fallback).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.target, nil))
+				handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.target, nil))
 
 				if !fallback.called {
 					t.Errorf("GET %s over an unseekable file did not run the fallback (status %d, body %q)",
@@ -533,6 +745,43 @@ func TestBundle(t *testing.T) {
 			}
 			if string(data) != tc.wantIndex {
 				t.Errorf("index.html through bundle() = %q, want %q", data, tc.wantIndex)
+			}
+		})
+	}
+}
+
+// TestEntryETag checks the tag entryETag derives from a bundle's entry
+// document. See the file header, scenario 13.
+func TestEntryETag(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		ui   fs.FS
+		want string
+	}{
+		{name: "a nil filesystem has no tag", ui: nil, want: ""},
+		{
+			name: "a filesystem without index.html has no tag",
+			ui:   fstest.MapFS{"assets/index-abc.js": {Data: []byte(assetJS)}},
+			want: "",
+		},
+		{
+			// Open succeeds, so only the io.Copy into the hash can be what fails.
+			name: "an index.html that opens but cannot be read has no tag",
+			ui:   &failingReadFS{inner: fixture(), failures: 1},
+			want: "",
+		},
+		{name: "the fixture's tag is the quoted hex SHA-256 of its index.html", ui: fixture(), want: wantETag()},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the string entryETag returns.
+			t.Parallel()
+
+			if got := entryETag(tc.ui); got != tc.want {
+				t.Errorf("entryETag() = %q, want %q", got, tc.want)
 			}
 		})
 	}

@@ -25,7 +25,9 @@
 package webui
 
 import (
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"io"
 	"io/fs"
 	"net/http"
@@ -104,9 +106,18 @@ func bundle(fsys fs.FS) fs.FS {
 // extensions a bundle is made of, and from the standard library's table for any
 // other.
 //
+// The entry document also carries a strong ETag of its contents, hashed once
+// here rather than per request, so a revalidation that no-cache forces is
+// answered 304 instead of resending the body. Only the entry gets one: it is
+// the document every load revalidates, while a hashed asset under assetsDir is
+// never revalidated and the few other root files are left to a full response.
+// The tag is fixed for the handler's lifetime, so ui must not change under it.
+// The embedded bundle that FS returns cannot.
+//
 // http.FileServerFS is deliberately not used: it lists directories, redirects
 // /index.html to ./, and answers a miss in plain text of its own.
 func Handler(ui fs.FS, notFound http.Handler) http.Handler {
+	etag := entryETag(ui)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := strings.TrimPrefix(r.URL.Path, "/")
 		if name == "" {
@@ -131,10 +142,36 @@ func Handler(ui fs.FS, notFound http.Handler) http.Handler {
 		} else {
 			header.Set("Cache-Control", cacheRevalidate)
 		}
+		// Set before ServeContent, which answers If-None-Match from this header.
+		if name == entry && etag != "" {
+			header.Set("ETag", etag)
+		}
 		// A zero modification time: embedded files carry none, and ServeContent
 		// then sends no Last-Modified rather than a meaningless one.
 		http.ServeContent(w, r, name, time.Time{}, file)
 	})
+}
+
+// entryETag returns the strong ETag of ui's entry document: the quoted hex
+// SHA-256 of its bytes. It returns "" when ui is nil or the entry cannot be
+// read, and Handler then sends no ETag at all. The file is streamed into the
+// hash rather than read whole.
+func entryETag(ui fs.FS) string {
+	if ui == nil {
+		return ""
+	}
+	file, err := ui.Open(entry)
+	if err != nil {
+		return ""
+	}
+	// The close error is dropped: the file was only read, and a failed read is
+	// already reported by io.Copy.
+	defer func() { _ = file.Close() }()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return ""
+	}
+	return `"` + hex.EncodeToString(hash.Sum(nil)) + `"`
 }
 
 // open returns the regular file name names in ui, and false for anything
