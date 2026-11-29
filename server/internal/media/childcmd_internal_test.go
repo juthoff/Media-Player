@@ -100,6 +100,13 @@
 //     its argument and fails. checks: the pids kill was called with (exactly
 //     one, cmd.Process.Pid), and finishChild's return — an *exec.ExitError with
 //     ExitCode 3, or nil — so kill's own error is ignored
+//  16. WaitDelay still bounds a run whose stdout is held by a descendant the
+//     group kill cannot reach (#1080) — a leader that forks a child, moves it
+//     into a process group of its own with setpgid, and exits 0 while that
+//     child sleeps for five minutes holding the leader's stdout pipe. checks:
+//     that runChild's error matches exec.ErrWaitDelay, that it returns within
+//     WaitDelay plus pipeHolderMargin, and that getpgid of the recorded pid no
+//     longer names the leader's, so the holder really was outside the group
 //
 // Scenario 15, that on linux the group kill runs while the leader is an
 // unreaped zombie, is finishchild_linux_test.go's.
@@ -107,10 +114,12 @@
 // Out of scope:
 //   - That the kernel honours the credential: needs root, see
 //     integration_test.go's TestIntegrationProbeRunsAsTheChildIdentity.
-//   - A grandchild that calls setsid or setpgid to leave the group: a group
-//     kill cannot reach it by construction, and neither ffprobe nor ffmpeg
-//     does so. Scenario 10's moved leader leaves exactly such a grandchild
-//     running in the group it moved to; only cleanup kills it.
+//   - That a grandchild which calls setsid or setpgid to leave the group is
+//     killed: a group kill cannot reach it by construction, and neither
+//     ffprobe nor ffmpeg does so. Scenario 16 pins what still holds for one
+//     that keeps the child's stdout, that WaitDelay bounds the run; scenario
+//     10's moved leader leaves another running in the group it moved to. Only
+//     cleanup kills either.
 //   - A leader that leaves with setsid rather than setpgid: a group leader may
 //     not call setsid, and Setpgid makes every child one, so setpgid into a
 //     group its own forked child created is the only way out it has.
@@ -744,7 +753,9 @@ func TestRunChildKillsGrandchildren(t *testing.T) {
 		{
 			// The grandchild holds the stdout pipe, so elsewhere the run
 			// returns only when WaitDelay gives up on it; on linux the group
-			// kill closes the pipe before Wait.
+			// kill closes the pipe before Wait, so WaitDelay is never reached
+			// here. Scenario 16 pins the linux WaitDelay path, with a holder
+			// outside the group.
 			name:          "a grandchild holding the child's stdout past WaitDelay is killed",
 			detached:      false,
 			tail:          "exit 0\n",
@@ -782,6 +793,98 @@ func TestRunChildKillsGrandchildren(t *testing.T) {
 			_ = runChild(cmd, discardLogger())
 
 			requireGrandchildrenGone(t, pidPath)
+		})
+	}
+}
+
+// pipeHolderProgram is the perl program scenario 16's fake runs, with the pid
+// file as its one argument. It forks a child that makes a process group of its
+// own and execs a five-minute sleep, keeping the stdout it inherited — the
+// fake's, the pipe runChild waits on — and sending stdin and stderr to
+// /dev/null. The fake appends the child's pid to the pid file and exits 0, so
+// the group it leads is left without the one process holding the pipe.
+//
+// Both sides set the child's group, the usual idiom, so the move is done
+// before the leader exits whichever runs first. No single quote anywhere: the
+// fake hands it to perl inside one.
+const pipeHolderProgram = `use POSIX ();
+my ($pids) = @ARGV;
+my $c = fork();
+die "fork: $!" unless defined $c;
+if ($c == 0) {
+  POSIX::setpgid(0, 0);
+  open(STDIN, "<", "/dev/null"); open(STDERR, ">", "/dev/null");
+  exec "/bin/sleep", "300"; exit 1;
+}
+POSIX::setpgid($c, $c);
+open(my $p, ">>", $pids) or die "pid file: $!"; print $p "$c\n"; close $p;
+exit 0;
+`
+
+// pipeHolderWaitDelay is cmd.WaitDelay in scenario 16: how long runChild
+// waits on the held pipe before giving up on it.
+const pipeHolderWaitDelay = 200 * time.Millisecond
+
+// pipeHolderMargin is how much longer than pipeHolderWaitDelay scenario 16
+// lets runChild take. Most of it covers a freshly staged fake's slow first
+// exec under a loaded make test (#968); a holder WaitDelay failed to give up
+// on would hold the run for its full five-minute sleep, so the bound cannot
+// pass by accident.
+const pipeHolderMargin = 30 * time.Second
+
+// TestRunChildGivesUpOnAPipeHolderOutsideTheGroup covers scenario 16 in the
+// file header.
+func TestRunChildGivesUpOnAPipeHolderOutsideTheGroup(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+	}{
+		{name: "a stdout holder that left the group with setpgid is given up on after WaitDelay"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: runChild's error (exec.ErrWaitDelay), the
+			// run's elapsed time, and getpgid of the recorded holder pid.
+			t.Parallel()
+
+			if _, err := os.Stat(perlPath); err != nil {
+				t.Skipf("%s is not available (%v); the fake needs it to call setpgid", perlPath, err)
+			}
+			pidPath := filepath.Join(t.TempDir(), "holder.pid")
+			killGrandchildrenOnCleanup(t, pidPath)
+			body := "exec " + perlPath + " -e '" + pipeHolderProgram + "' '" + pidPath + "'\n"
+			binary, _ := stageSelfCheckBinary(t, "ffmpeg", body)
+
+			cmd := childCmd(t.Context(), binary, nil, nil)
+			cmd.Stdout = &bytes.Buffer{}
+			cmd.WaitDelay = pipeHolderWaitDelay
+
+			start := time.Now()
+			err := runChild(cmd, discardLogger())
+			elapsed := time.Since(start)
+
+			if !errors.Is(err, exec.ErrWaitDelay) {
+				t.Errorf("runChild() = %v, want an error matching exec.ErrWaitDelay: the holder "+
+					"outside the group keeps the stdout pipe open, so only WaitDelay ends the run", err)
+			}
+			if bound := pipeHolderWaitDelay + pipeHolderMargin; elapsed >= bound {
+				t.Errorf("runChild took %v, want under %v: WaitDelay must bound a run whose pipe "+
+					"a descendant outside the group still holds", elapsed, bound)
+			}
+
+			holder := recordedGrandchildPIDs(t, pidPath)[0]
+			pgid, err := syscall.Getpgid(holder)
+			if err != nil {
+				t.Fatalf("getpgid(%d): %v, want the holder still sleeping: gone means the group "+
+					"kill reached it, so it never left the group and this case proves nothing", holder, err)
+			}
+			if pgid == cmd.Process.Pid {
+				t.Errorf("getpgid(%d) = %d, the leader's own group, want another: the holder never "+
+					"left the group, so the group kill could reach it and this case proves nothing",
+					holder, pgid)
+			}
 		})
 	}
 }
