@@ -155,6 +155,11 @@
 //     (such as -oProxyCommand=x), or --release with more than a host and a
 //     port, skipped without sh, with the same stand-ins — checks: the exit
 //     status is 2, stderr contains `usage:`, and no stand-in is called (#956)
+//  11. make addon-push, make addon-push-measure and make addon-push-release,
+//     each without HOST (none inherited from the environment either), skipped
+//     without make, with logging stand-ins for ssh, scp and go first on PATH —
+//     checks: the exit is non-zero, the combined output names HOST and the
+//     target, and no stand-in is called (#1073)
 package server_test
 
 import (
@@ -1795,6 +1800,52 @@ func TestAddonPushReleaseTarget(t *testing.T) {
 			t.Errorf("make addon-push-release without HOST printed nothing naming HOST:\n%s", out)
 		}
 	})
+}
+
+// TestAddonPushTargetsRequireHost pins scenario 11: each of the three push
+// targets refuses to run without a HOST, names HOST and itself in what it
+// prints, and reaches no host (#1073).
+func TestAddonPushTargetsRequireHost(t *testing.T) {
+	t.Parallel()
+
+	makePath, err := exec.LookPath("make")
+	if err != nil {
+		t.Skip("skipping: make is not on PATH")
+	}
+	root := makefileRoot(t)
+
+	// targets are the Makefile targets that copy to a Home Assistant host and
+	// so must refuse to run without HOST.
+	targets := []string{"addon-push", "addon-push-measure", "addon-push-release"}
+	for _, target := range targets {
+		t.Run(target, func(t *testing.T) {
+			t.Parallel()
+
+			// The stand-ins are there in case the guard is missing: push.sh must
+			// still reach no host and build nothing. Attributes checked: the exit
+			// status, the combined output, the stand-in log.
+			stubDir, log := addonPushStubs(t, "ssh", "scp", "go")
+			cmd := exec.Command(makePath, target)
+			cmd.Dir = root
+			cmd.Env = addonPushEnv(t, stubDir)
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Fatalf("make %s without HOST succeeded, want a non-zero exit:\n%s", target, out)
+			}
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) {
+				t.Fatalf("make %s: %v", target, err)
+			}
+			// make's own "*** [<target>] Error 2" line names the target too,
+			// so the guard's message is matched by its own text.
+			if want := target + ": set HOST"; !strings.Contains(string(out), want) {
+				t.Errorf("make %s without HOST printed no %q:\n%s", target, want, out)
+			}
+			if calls := addonPushCalls(t, log); len(calls) != 0 {
+				t.Errorf("make %s without HOST called stand-ins %q, want none", target, calls)
+			}
+		})
+	}
 }
 
 // TestAddonPushReleaseScript pins scenario 9: push.sh --release copies only

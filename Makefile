@@ -284,13 +284,19 @@ addon-tag-push:
 	$(DOCKER) tag $(ADDON_LOCAL_IMAGE) $(ADDON_IMAGE):$(ADDON_VERSION)
 	$(DOCKER) push $(ADDON_IMAGE):$(ADDON_VERSION)
 
+# The HOST guard every addon-push target runs first (#1073). Recursive (`=`), so
+# $@ names whichever target is refusing; make expands every recipe line before
+# it runs the first, so without HOST push.sh never starts. make tests HOST
+# itself, never a shell, so no quoting is needed and a blank HOST is refused too.
+ADDON_HOST_GUARD = $(if $(HOST),,$(error $@: set HOST, e.g. make $@ HOST=root@homeassistant.local))
+
 # Copies the add-on onto a Home Assistant host as a local add-on, for the
 # Supervisor to build there. The script assembles the add-on folder itself
 # (make addon-context) before it connects, so this target has no prerequisite. HOST is required; PORT is the
 # SSH add-on's port. deploy/addon/README.md covers the host-side setup.
 ## addon-push: copy the add-on to a Home Assistant host over scp (HOST=root@homeassistant.local)
 addon-push:
-	@if [ -z "$(HOST)" ]; then echo "addon-push: set HOST, e.g. make addon-push HOST=root@homeassistant.local" >&2; exit 2; fi
+	$(ADDON_HOST_GUARD)
 	deploy/addon/push.sh $(HOST) $(or $(PORT),22)
 
 # Copies the media package's linux/arm64 test binary to a Home Assistant host's
@@ -299,7 +305,7 @@ addon-push:
 # build", has the commands that run it there.
 ## addon-push-measure: copy the memory-ceiling harness to a Home Assistant host (HOST=root@homeassistant.local)
 addon-push-measure:
-	@if [ -z "$(HOST)" ]; then echo "addon-push-measure: set HOST, e.g. make addon-push-measure HOST=root@homeassistant.local" >&2; exit 2; fi
+	$(ADDON_HOST_GUARD)
 	deploy/addon/push.sh --measure $(HOST) $(or $(PORT),22)
 
 # A release install (#956): copies deploy/addon/config.yaml as it is, image:
@@ -308,7 +314,7 @@ addon-push-measure:
 # Nothing is built. deploy/addon/README.md, "Install on the Pi", covers it.
 ## addon-push-release: install the published add-on image on a Home Assistant host (HOST=root@homeassistant.local)
 addon-push-release:
-	@if [ -z "$(HOST)" ]; then echo "addon-push-release: set HOST, e.g. make addon-push-release HOST=root@homeassistant.local" >&2; exit 2; fi
+	$(ADDON_HOST_GUARD)
 	deploy/addon/push.sh --release $(HOST) $(or $(PORT),22)
 
 # The development image's build context, assembled flat in bin/image/: its
