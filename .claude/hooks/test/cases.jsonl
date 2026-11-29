@@ -460,3 +460,6 @@
 {"expect":"deny","reason":"block-cd.sh could not check this call","hook":"block-cd","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/ps-fails:/usr/bin:/bin"},"tool_input":{"command":"ls server"}}
 {"expect":"pass","hook":"block-cd","tool_name":"Bash","env":{"HOOK_DEADLINE_WRAPPED":""},"tool_input":{"command":"ls server"}}
 {"expect":"pass","hook":"block-cd","tool_name":"Bash","env":{"HOOK_DEADLINE_WRAPPED":"0"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","reason":"tmp-dir-guard.sh could not check this call","hook":"tmp-dir-guard","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/perl-0ne-fails:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"},"tool_input":{"command":"make test > TMP_PREFIX/unlisted/log.txt"}}
+{"expect":"deny","reason":"deny-escaped-whitespace.sh could not check this call","hook":"deny-escaped-whitespace","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/perl-0ne-fails:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"},"tool_input":{"command":"grep -n func\\ x f"}}
+{"expect":"ask","hook":"tmp-dir-guard","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/perl-0ne-fails:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"},"tool_input":{"command":"mkdir -p TMP_PREFIX/unlisted"}}

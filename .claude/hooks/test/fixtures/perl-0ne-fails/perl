@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+#
+# Stand-in for a failing `perl -0ne` match step in the fail-closed cases (#1098): put first on PATH,
+# it fails only a call whose first argument is exactly `-0ne` and hands every other call to the real
+# /usr/bin/perl. So the earlier steps of a hook run for real (lib/deadline.pl through
+# lib/fail-closed.sh, lib/strip-shell-text.pl through its `#!/usr/bin/env perl` shebang, the
+# `perl -0pe` heredoc strip), and only the match step whose 0/1 status the hook reads errors.
+# It exits 2, not 1: to those steps 1 means "no match", so only a status other than 0 or 1 tells an
+# error from a miss. Proves a hook whose match step errors denies ("could not check this call")
+# rather than reading the error as no match and passing (tmp-dir-guard.sh's redirect check,
+# deny-escaped-whitespace.sh's escape check). It lives in its own directory, so it shadows no jq,
+# ps or bash.
+#
+# INVARIANT: pass "$@" through unchanged, no perl flags: lib/fail-closed.sh spots a wrapped run
+# by its parent's argv being `perl <wrapper> <seconds> <hook>` (#929).
+case "${1-}" in
+  -0ne) exit 2 ;;
+esac
+exec /usr/bin/perl "$@"

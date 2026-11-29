@@ -47,9 +47,12 @@ with `printf`. It is an `EXIT` trap rather than `ERR` because `ERR` is not inher
 into each hook (#924): `fixtures/jq-cn-fails/jq` lets the hook read its input and fails only the
 `jq -cn` in its `deny`/`decide`, and `fixtures/perl-fails/perl` fails every perl step but
 `lib/deadline.pl`; each fail-closed hook with such a step has a case per stub, fed an input it
-would otherwise deny. The allow-only hooks
-(`allow-scratch-ts.sh`, `allow-tracked-source-edits.sh`) and the PostToolUse `format-on-edit.sh` need
-no trap: when they fail, the normal flow is all that is left.
+would otherwise deny. A perl step whose exit status is a condition (0 match, 1 no match) captures
+that status and ends the hook on any other, so a crash does not read as "no match" (#1098);
+`fixtures/perl-0ne-fails/perl` exits 2 on those `perl -0ne` steps alone and runs every other perl
+for real, which is how `tmp-dir-guard.sh` and `deny-escaped-whitespace.sh` are tested. The
+allow-only hooks (`allow-scratch-ts.sh`, `allow-tracked-source-edits.sh`) and the PostToolUse
+`format-on-edit.sh` need no trap: when they fail, the normal flow is all that is left.
 
 A trap cannot cover a hook that Claude Code kills at its `settings.json` timeout: that is a
 non-blocking error as well, and `SIGKILL` runs no trap. A hanging `gh pr checks` in

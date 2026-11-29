@@ -10,10 +10,14 @@
 # An optional "env" object on a case is exported to the hook (e.g. to stub a command). The
 # fail-closed cases stub through PATH: fixtures/jq fails the hook's first jq (reading its input),
 # fixtures/jq-cn-fails/jq only the `jq -cn` that prints its decision, fixtures/perl-fails/perl
-# every perl but lib/deadline.pl (#924), and fixtures/ps-fails/ps the wrapper's parent check (#929).
+# every perl but lib/deadline.pl (#924), fixtures/perl-0ne-fails/perl only the `perl -0ne` match
+# steps whose 0/1 status a hook reads as match/no match, exiting 2 so it must be denied (#1098),
+# and fixtures/ps-fails/ps the wrapper's parent check (#929).
 # The two block-cd pass cases under the #924 stubs are their controls: a stub that broke the
 # deadline.pl hand-off or the real-jq exec would still pass every deny case, so the perl-fails one
-# sends "" to stop before any perl.
+# sends "" to stop before any perl. The tmp-dir-guard `mkdir -p` ask case under the #1098 stub is
+# its control: it reaches its decision without a `-0ne` step, so it fails if the stub broke the
+# real-perl exec that lib/deadline.pl and lib/strip-shell-text.pl go through.
 # An optional "pad" object, {"word":"<w>","count":N}, appends <w> repeated N times to
 # .tool_input.command (after the token replacement below) and is dropped before the line reaches
 # the hook, so a case can feed a command long enough to make a hook slow without spelling it out.

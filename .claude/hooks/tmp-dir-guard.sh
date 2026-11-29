@@ -120,9 +120,19 @@ if grep -Eq '(^|[^A-Za-z0-9_.-])mktemp([^A-Za-z0-9_.-]|$)' <<< "$text"; then
 fi
 
 writes=0
-if grep -Eq '(^|[;&|(`[:space:]])(mkdir|tee|cp|mv|touch|rm|rmdir|ln|install|rsync|unzip|tar|dd|truncate)([[:space:]]|$)' <<< "$text" \
-  || printf '%s\n' "$text" | perl -0ne 'exit(m{>>?\s*(?!&|/dev/null)\S} ? 0 : 1)'; then
+if grep -Eq '(^|[;&|(`[:space:]])(mkdir|tee|cp|mv|touch|rm|rmdir|ln|install|rsync|unzip|tar|dd|truncate)([[:space:]]|$)' <<< "$text"; then
   writes=1
+else
+  # Exit 1 means no redirect; any other non-zero status is a perl that failed (#1098). As an `if`
+  # condition it would read as "no write" and let an unlisted prefix path pass, so it ends the
+  # hook here and the fail-closed trap denies.
+  redirect=0
+  printf '%s\n' "$text" | perl -0ne 'exit(m{>>?\s*(?!&|/dev/null)\S} ? 0 : 1)' || redirect=$?
+  case "$redirect" in
+    0) writes=1 ;;
+    1) ;;
+    *) exit "$redirect" ;;
+  esac
 fi
 
 # Split on whitespace and on the characters that glue a path to something else.
