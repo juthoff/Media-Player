@@ -76,11 +76,11 @@ deadline is 4 s for the usual 5 s timeout. A hook with a longer timeout passes i
 argument of the source line (`. …/lib/fail-closed.sh 25` in `guard-pr-merge.sh`, `8` in
 `ensure-gh-account.sh`): an argument rather than a variable, so nothing in Claude Code's environment
 can raise it. `make test-hooks` runs `hooks/test/lint-deadlines.pl`, which fails when a fail-closed
-hook in `settings.json` has no timeout or a deadline at or above it, so a changed timeout cannot
-silently overtake its deadline (#927). The cases lower the deadline with `HOOK_DEADLINE_SECONDS`,
-which `deadline.pl` honours only when it is not larger than the hook's own deadline and denies
-otherwise, build oversized commands with a case's `pad` field, and start a hook through a command
-such as `fixtures/parent-pid-launcher.sh` with its `launch` field. The user-level
+hook in `settings.json` has no timeout or a deadline not at least 1 s below it, so a changed
+timeout cannot silently overtake its deadline (#927, #930). The cases lower the deadline with
+`HOOK_DEADLINE_SECONDS`, which `deadline.pl` honours only when it is not larger than the hook's
+own deadline and denies otherwise, build oversized commands with a case's `pad` field, and start a
+hook through a command such as `fixtures/parent-pid-launcher.sh` with its `launch` field. The user-level
 `~/.claude/hooks/deny-outside-paths.sh` is not part of this repository.
 
 ### `PreToolUse(Bash)`, in registration order

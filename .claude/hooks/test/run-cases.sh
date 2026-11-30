@@ -48,12 +48,14 @@
 #
 # After the cases, two lints run as counted cases: no hook source may recommend an unquoted
 # heredoc, and lint-deadlines.pl must accept .claude/settings.json (every fail-closed PreToolUse
-# hook's deadline below its timeout), ignore fixtures/lint-ignored-without-fail-closed.json (a hook
-# that does not source fail-closed.sh), and reject each settings-*.json fixture under fixtures/
-# with exit 1 and the offender line paired with it below: a deadline at its timeout (default 4 s
-# and explicit 25 s), no timeout, a non-numeric timeout, a deadline under the 0.001 s floor, and a
-# source line not in the canonical form. The fixtures/lint-*.sh scripts are text for the lint only;
-# each exits 1 before its source line if run.
+# hook's deadline at least 1 s below its timeout), ignore
+# fixtures/lint-ignored-without-fail-closed.json (a hook that does not source fail-closed.sh), and
+# reject each settings-*.json fixture under fixtures/ with exit 1 and the offender line paired with
+# it below: a deadline at its timeout (default 4 s and explicit 25 s), a deadline less than 1 s
+# below its timeout (default 4 s under 4.01), a deadline at a timeout so large (1e17 s) that the
+# microsecond headroom sum rounds away the 1 s, no timeout, a non-numeric timeout, a deadline under
+# the 0.001 s floor, and a source line not in the canonical form. The fixtures/lint-*.sh scripts are
+# text for the lint only; each exits 1 before its source line if run.
 #
 # Usage: .claude/hooks/test/run-cases.sh   (or `make test-hooks`)
 # Repo tooling, not a scratch script, so the no-loop rule for Claude's scratch scripts does not apply.
@@ -124,14 +126,14 @@ if [ -n "$bad" ]; then
   printf 'FAIL [lint] a hook recommends an unquoted heredoc:\n%s\n' "$bad"
 fi
 
-# Eight more: a fail-closed hook's deadline must sit below its settings.json timeout, or Claude Code
-# kills it first and the call goes through unchecked (#927). lint-deadlines.pl must accept the real
-# settings.json, ignore a hook that does not source fail-closed.sh, and reject each settings-*.json
-# fixture, one per way of getting it wrong.
+# Ten more: a fail-closed hook's deadline must sit at least 1 s below its settings.json timeout,
+# or Claude Code kills it first and the call goes through unchecked (#927, #930). lint-deadlines.pl
+# must accept the real settings.json, ignore a hook that does not source fail-closed.sh, and reject
+# each settings-*.json fixture, one per way of getting it wrong.
 total=$((total + 1))
 if ! lint_out=$("$here/lint-deadlines.pl" "$project_dir/.claude/settings.json" 2>&1); then
   fail=$((fail + 1))
-  printf 'FAIL [lint-deadlines] settings.json has a hook whose deadline is not below its timeout:\n%s\n' "$lint_out"
+  printf 'FAIL [lint-deadlines] settings.json has a hook whose deadline is not at least 1 s below its timeout:\n%s\n' "$lint_out"
 fi
 # A hook without fail-closed.sh is not the lint's business, even with no timeout at all.
 # The fixture borrows fixtures/checks-hang.sh as that hook, so it must never name fail-closed.sh.
@@ -161,9 +163,13 @@ expect_lint_offender() {
   fi
 }
 expect_lint_offender settings-default-deadline-timeout-4.json \
-  'block-cd.sh: deadline 4 s is not below its 4 s timeout'
+  'block-cd.sh: deadline 4 s leaves less than 1 s before its 4 s timeout'
 expect_lint_offender settings-explicit-deadline-at-timeout.json \
-  'guard-pr-merge.sh: deadline 25 s is not below its 25 s timeout'
+  'guard-pr-merge.sh: deadline 25 s leaves less than 1 s before its 25 s timeout'
+expect_lint_offender settings-default-deadline-under-4.01.json \
+  'block-cd.sh: deadline 4 s leaves less than 1 s before its 4.01 s timeout'
+expect_lint_offender settings-deadline-past-microsecond-precision.json \
+  'lint-deadline-past-microsecond-precision.sh: deadline 100000000000000000 s leaves less than 1 s before its 100000000000000000 s timeout'
 expect_lint_offender settings-no-timeout.json \
   'block-cd.sh: no timeout in settings'
 expect_lint_offender settings-timeout-not-number.json \

@@ -1,16 +1,19 @@
 #!/usr/bin/env perl
 #
-# Checks that every fail-closed PreToolUse hook in a settings file has a deadline below its timeout
-# (#927). lib/fail-closed.sh runs such a hook under lib/deadline.pl, which denies at the deadline;
-# if Claude Code's timeout comes first, it kills the hook and the call goes through unchecked.
+# Checks that every fail-closed PreToolUse hook in a settings file has a deadline at least 1 s below
+# its timeout (#927, #930). lib/fail-closed.sh runs such a hook under lib/deadline.pl, which denies
+# at the deadline; if Claude Code's timeout comes first, it kills the hook and the call goes through
+# unchecked. A deadline just under the timeout is not enough: Claude Code's timer starts before bash
+# and perl startup and the fork, so on a loaded host the kill can still win.
 #
 # For each command hook under hooks.PreToolUse, `${CLAUDE_PROJECT_DIR}` is resolved to the
 # repository root. A script that sources lib/fail-closed.sh has the deadline written as the source
 # line's argument (`. "$(dirname "$0")/lib/fail-closed.sh" 25`), or 4 s without one. The hook is an
 # offender when it has no timeout or a timeout that is not a number, when the argument is not a
 # number of at least 0.001 s (the floor lib/deadline.pl enforces), when a code line names
-# fail-closed.sh in any other form, or when the deadline is at or above the timeout. Hooks that do
-# not name fail-closed.sh on a code line are not checked.
+# fail-closed.sh in any other form, or when the deadline is more than the timeout minus 1 s
+# (compared in whole microseconds, so 3.1 under 4.1 passes). Hooks that do not name fail-closed.sh
+# on a code line are not checked.
 #
 # Usage: lint-deadlines.pl <settings.json>
 # Exit:  0 all clear · 1 one line per offender on stdout · other (die) the file could not be read
@@ -28,6 +31,23 @@ my $DEFAULT_DEADLINE = 4;
 
 # A plain decimal number of seconds, as lib/deadline.pl accepts it (no sign, no exponent).
 my $SECONDS = qr/\A[0-9]+(?:\.[0-9]+)?\z/;
+
+# The headroom, in microseconds, a deadline must leave before its timeout (#930). Fixed rather than
+# a share of the timeout: what it covers (bash and perl startup, the fork) costs the same however
+# long the timeout is. Exactly 1 s passes, and must: the default 4 s deadline under the usual 5 s
+# timeout sits on that line.
+my $HEADROOM_US = 1_000_000;
+
+# Returns a plain decimal number of seconds as whole microseconds, rounded to the nearest, so that
+# comparing two of them is exact: 4.1 - 1 in floating point is 3.0999…, which would misread a
+# deadline of 3.1 as leaving less than 1 s.
+#
+#   microseconds('4.01')   # → 4010000
+#   microseconds('3.1')    # → 3100000
+sub microseconds {
+  my ($seconds) = @_;
+  return int($seconds * 1e6 + 0.5);
+}
 
 my ($settings_path) = @ARGV;
 defined $settings_path or die "usage: lint-deadlines.pl <settings.json>\n";
@@ -85,8 +105,12 @@ for my $group (@{ $settings->{hooks}{PreToolUse} // [] }) {
       push @offenders, "$name: deadline '$deadline' on its fail-closed.sh source line is not a number of at least 0.001 s";
     } elsif ($timeout !~ $SECONDS) {
       push @offenders, "$name: timeout '$timeout' in settings is not a number";
-    } elsif ($deadline >= $timeout) {
-      push @offenders, "$name: deadline $deadline s is not below its $timeout s timeout";
+    } elsif ($deadline >= $timeout
+      # From about 1e16 s a double's spacing in microseconds exceeds 2 s, so subtracting the 1 s
+      # headroom rounds away (and a digit string too long for a double is inf, where inf - 1 s is
+      # still inf): the headroom sum alone would pass a deadline at its timeout; this refuses it.
+      || microseconds($deadline) > microseconds($timeout) - $HEADROOM_US) {
+      push @offenders, "$name: deadline $deadline s leaves less than 1 s before its $timeout s timeout";
     }
   }
 }
