@@ -49,6 +49,7 @@ into each hook (#924): `fixtures/jq-cn-fails/jq` lets the hook read its input an
 `lib/deadline.pl`; each fail-closed hook with such a step has a case per stub, fed an input it
 would otherwise deny. A perl step whose exit status is a condition (0 match, 1 no match) captures
 that status and ends the hook on any other, so a crash does not read as "no match" (#1098);
+`lib/match-status.sh`'s `match_status` does that capture and pipes the text in itself (#1102);
 `fixtures/perl-0ne-fails/perl` exits 2 on those `perl -0ne` steps alone and runs every other perl
 for real, which is how `tmp-dir-guard.sh` and `deny-escaped-whitespace.sh` are tested. The grep
 guards of `block-scripts-data-reads.sh` and `guard-local-only-staging.sh` do the same with their

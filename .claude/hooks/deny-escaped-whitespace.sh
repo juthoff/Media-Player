@@ -26,6 +26,8 @@
 set -euo pipefail
 # shellcheck source=lib/fail-closed.sh
 . "$(dirname "$0")/lib/fail-closed.sh"
+# shellcheck source=lib/match-status.sh
+. "$(dirname "$0")/lib/match-status.sh"
 
 cmd=$(jq -r '.tool_input.command // empty')
 [ -z "$cmd" ] && exit 0
@@ -37,18 +39,11 @@ text=$(printf '%s\n' "$cmd" | perl -0pe '
 ')
 
 # An odd run of backslashes before a blank escapes it; one glued to a word
-# before a newline splices lines inside that word. Exit 1 means no match; any other non-zero
-# status is a perl that failed (#1098), which as an `if` condition would read as no match and
-# pass, so it ends the hook here and the fail-closed trap denies.
-match=0
-printf '%s\n' "$text" | perl -0ne '
+# before a newline splices lines inside that word. A perl that fails ends the hook
+# (lib/match-status.sh).
+match_status "$text" perl -0ne '
   exit((/(?<!\\)(?:\\\\)*\\[ \t]/ || /(?<![\s\\])\\\n/) ? 0 : 1);
-' || match=$?
-case "$match" in
-  0) ;;
-  1) exit 0 ;;
-  *) exit "$match" ;;
-esac
+' || exit 0
 
 printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}' \
   "Do not escape whitespace in Bash: the read block cannot analyze it. Match a space with . (func.beatsClaim), pass one -e per term, or put patterns that need spaces in a quoted-delimiter heredoc with grep -f - <file> <<'EOF'."

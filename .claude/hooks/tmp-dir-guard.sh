@@ -34,6 +34,8 @@ tool=$(printf '%s' "$input" | jq -r '.tool_name // empty')
 hooks_dir="$(dirname "$0")"
 # shellcheck source=lib/scratch-ts.sh
 . "$hooks_dir/lib/scratch-ts.sh"   # also sources lib/allow-list.sh
+# shellcheck source=lib/match-status.sh
+. "$hooks_dir/lib/match-status.sh"
 
 prefix=$(tmp_prefix)
 prefix_alias=$(tmp_prefix_alias)
@@ -122,17 +124,10 @@ fi
 writes=0
 if grep -Eq '(^|[;&|(`[:space:]])(mkdir|tee|cp|mv|touch|rm|rmdir|ln|install|rsync|unzip|tar|dd|truncate)([[:space:]]|$)' <<< "$text"; then
   writes=1
-else
-  # Exit 1 means no redirect; any other non-zero status is a perl that failed (#1098). As an `if`
-  # condition it would read as "no write" and let an unlisted prefix path pass, so it ends the
-  # hook here and the fail-closed trap denies.
-  redirect=0
-  printf '%s\n' "$text" | perl -0ne 'exit(m{>>?\s*(?!&|/dev/null)\S} ? 0 : 1)' || redirect=$?
-  case "$redirect" in
-    0) writes=1 ;;
-    1) ;;
-    *) exit "$redirect" ;;
-  esac
+elif match_status "$text" perl -0ne 'exit(m{>>?\s*(?!&|/dev/null)\S} ? 0 : 1)'; then
+  # A redirect to anything but /dev/null or a duplicated descriptor. A perl that fails ends the
+  # hook (lib/match-status.sh) rather than reading as "no write".
+  writes=1
 fi
 
 # Split on whitespace and on the characters that glue a path to something else.
