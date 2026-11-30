@@ -36,6 +36,9 @@
 #   PROJECT_DIR     the repository root
 #   TMP_ROOT        /private/tmp/claude-<uid>            TMP_ROOT_ALIAS   /tmp/claude-<uid>
 #   TMP_PREFIX      the project tmp dir under TMP_ROOT   TMP_ALIAS        the same under /tmp
+# A sixth, STUB_PATH_TAIL, is fixed rather than derived: the system PATH a stub case's fixture dir
+# is prepended to ("PATH":"<fixture dir>:STUB_PATH_TAIL"), so the hook still finds bash, jq and
+# the real tools behind the stub (#1099).
 # The name CLAUDE_PROJECT_DIR is left intact, so a case's "env" can override it.
 # The absolute entries in .claude/tmp-subdirs.allow that the allow-scratch-ts cases rely on are
 # written for uid 501; on another machine, edit them to that machine's uid.
@@ -77,6 +80,7 @@ while IFS= read -r line; do
   line="${line//TMP_ALIAS/$tmp_alias_v}"
   line="${line//TMP_ROOT/$tmp_root_v}"
   line="${line//PROJECT_DIR/$project_dir}"
+  line="${line//STUB_PATH_TAIL//opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin}"
   line="${line//CLAUDE_@PROJECT@_DIR/CLAUDE_PROJECT_DIR}"
   hook=$(printf '%s' "$line" | jq -r '.hook')
   expect=$(printf '%s' "$line" | jq -r '.expect')

@@ -134,7 +134,8 @@ Absolute entries elsewhere under the scratch root pre-approve `tsc`/`tsx` runs o
 input plus an `expect` (`deny`, `ask`, `allow`, `block` or `pass`), fed to the named hook with
 `CLAUDE_PROJECT_DIR` derived from the script's own location. The tokens `PROJECT_DIR`, `TMP_ROOT`,
 `TMP_ROOT_ALIAS`, `TMP_PREFIX` and `TMP_ALIAS` in a case are substituted per machine, so the suite is
-clone-portable. A hook change adds a case first and watches it fail. The runner ends with one lint
+clone-portable; `STUB_PATH_TAIL` expands to the fixed system `PATH` a stub case prepends its
+fixture directory to. A hook change adds a case first and watches it fail. The runner ends with one lint
 case of its own: no quoted string on a non-comment line of a hook source may contain `<<EOF` or
 `<<-EOF`, so a deny message can never again recommend the unquoted heredoc the analyzer refuses. A
 hook's own heredoc-fed loop (`done <<EOF`) is code, not a message, and passes.
