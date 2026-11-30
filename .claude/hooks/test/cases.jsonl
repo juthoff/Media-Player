@@ -304,6 +304,11 @@
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add .claude/settings.json .claude/tmp-subdirs.allow"}}
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add server/internal/naming/parse.go"}}
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git status"}}
+{"expect":"deny","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add -f foo \\\n.env"},"reason":"looks like a credential"}
+{"expect":"deny","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add -f foo\\\n.env"},"reason":"looks like a credential"}
+{"expect":"deny","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add \\\n.claude/settings.local.json"},"reason":"per-machine state"}
+{"expect":"deny","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add \\\n-A"},"reason":"Broad"}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add server/main.go \\\nweb/src/App.tsx"}}
 {"expect":"allow","hook":"allow-tracked-source-edits","tool_name":"Edit","tool_input":{"file_path":"PROJECT_DIR/Makefile","old_string":"a","new_string":"b"}}
 {"expect":"allow","hook":"allow-tracked-source-edits","tool_name":"Edit","tool_input":{"file_path":"PROJECT_DIR/contracts/openapi.yaml","old_string":"a","new_string":"b"}}
 {"expect":"pass","hook":"allow-tracked-source-edits","tool_name":"Write","tool_input":{"file_path":"PROJECT_DIR/server/internal/naming/brand-new.go","content":"package naming"}}

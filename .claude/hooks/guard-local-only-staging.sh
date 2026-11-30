@@ -17,6 +17,9 @@
 # settings.json) and broad adds (git add . / -A / --all) that would sweep in
 # whatever happens to be dirty.
 #
+# Line continuations are spliced before any of it is matched, so a path on the
+# line after `git add -f … \` is checked like one on the same line.
+#
 # Emits a PreToolUse "deny" decision on a match; silent otherwise. It only ever
 # denies, never allows.
 #
@@ -28,6 +31,12 @@ set -euo pipefail
 
 cmd=$(jq -r '.tool_input.command // empty')
 [ -z "$cmd" ] && exit 0
+
+# Splice every line continuation, as bash does before it runs the command (#1123). grep matches line
+# by line, so `git add -f foo \` then `.env` on the next line would otherwise slip past every site:
+# neither line holds both `git` and the path. An escaped `\\` before a newline is spliced too, which
+# can only add a deny, never lose one.
+cmd=${cmd//$'\\\n'/}
 
 deny() {
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}' "$1"
