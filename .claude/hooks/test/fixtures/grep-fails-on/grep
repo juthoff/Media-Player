@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+#
+# Stand-in for a grep that fails on one chosen call in the fail-closed cases (#1105): put first on
+# PATH, it exits 2 on a call whose arguments contain the text in the case's GREP_FAIL_ON env and
+# hands every other call to the real /usr/bin/grep. fixtures/grep-fails/grep fails every call, so
+# only the first grep of a hook ever errors; this one lets the earlier greps run for real and fails
+# the one named, which is how each later `matches` site of guard-local-only-staging.sh is reached.
+# It exits 2, not 1: to grep 1 means "no match", so only a status above 1 tells an error from a
+# miss. It exits 3 when GREP_FAIL_ON is unset or empty, so a case that forgot it cannot pass by
+# running every grep for real. It lives in its own directory, so it shadows no jq, perl, ps or bash.
+#
+#   GREP_FAIL_ON=settings   # fails `grep -Eq '…(settings\.local\.json|…)'`, runs '\bgit\b' for real
+[ -n "${GREP_FAIL_ON-}" ] || exit 3
+case "$*" in
+  *"$GREP_FAIL_ON"*) exit 2 ;;
+esac
+exec /usr/bin/grep "$@"

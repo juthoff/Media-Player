@@ -56,7 +56,10 @@ guards of `block-scripts-data-reads.sh` and `guard-local-only-staging.sh` do the
 status (#925; the remaining `if grep` sites are #1101): 1 is no match, 2 or more ends the hook, and a check
 input is captured by assignment rather than read from a `< <(…)` process substitution, whose
 failure bash never checks. `fixtures/grep-fails/grep` exits 2 on every call and tests
-`block-scripts-data-reads.sh` and `guard-local-only-staging.sh`; `perl-0ne-fails` covers the
+`block-scripts-data-reads.sh` and `guard-local-only-staging.sh`, but reaches only their first grep;
+`fixtures/grep-fails-on/grep` exits 2 only on the call whose arguments contain the case's
+`GREP_FAIL_ON` text and runs every other grep for real, so each later `matches` site of
+`guard-local-only-staging.sh` has a case of its own (#1105); `perl-0ne-fails` covers the
 `bash -c` payload step of `no-shell-variables.sh`. The
 allow-only hooks (`allow-scratch-ts.sh`, `allow-tracked-source-edits.sh`) and the PostToolUse
 `format-on-edit.sh` need no trap: when they fail, the normal flow is all that is left.
