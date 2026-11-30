@@ -50,7 +50,13 @@ into each hook (#924): `fixtures/jq-cn-fails/jq` lets the hook read its input an
 would otherwise deny. A perl step whose exit status is a condition (0 match, 1 no match) captures
 that status and ends the hook on any other, so a crash does not read as "no match" (#1098);
 `fixtures/perl-0ne-fails/perl` exits 2 on those `perl -0ne` steps alone and runs every other perl
-for real, which is how `tmp-dir-guard.sh` and `deny-escaped-whitespace.sh` are tested. The
+for real, which is how `tmp-dir-guard.sh` and `deny-escaped-whitespace.sh` are tested. The grep
+guards of `block-scripts-data-reads.sh` and `guard-local-only-staging.sh` do the same with their
+status (#925; the remaining `if grep` sites are #1101): 1 is no match, 2 or more ends the hook, and a check
+input is captured by assignment rather than read from a `< <(…)` process substitution, whose
+failure bash never checks. `fixtures/grep-fails/grep` exits 2 on every call and tests
+`block-scripts-data-reads.sh` and `guard-local-only-staging.sh`; `perl-0ne-fails` covers the
+`bash -c` payload step of `no-shell-variables.sh`. The
 allow-only hooks (`allow-scratch-ts.sh`, `allow-tracked-source-edits.sh`) and the PostToolUse
 `format-on-edit.sh` need no trap: when they fail, the normal flow is all that is left.
 

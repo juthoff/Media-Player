@@ -19,6 +19,8 @@
 # ignore absolute entries that point at Claude Code's own state (the claude-<uid> root itself,
 # bash-edit-diff, cache-break-state-*, tasks/, tool-results/).
 
+# test/fixtures/allow-list-probe.sh overwrites this after sourcing the lib, so it stays a plain
+# global that _allow_entries reads at call time.
 ALLOW_LIST_FILE="$(dirname "${BASH_SOURCE[0]}")/../../tmp-subdirs.allow"
 
 # The project root the prefix is derived from: CLAUDE_PROJECT_DIR when the harness sets it,
@@ -59,8 +61,11 @@ _allow_canonical() {
 _allow_entries() {
   local entry dir root prefix
   [ -f "$ALLOW_LIST_FILE" ] || return 0
-  root=$(tmp_root)
-  prefix=$(tmp_prefix)
+  # Explicit returns: _allow_match runs this as `$(…) || return 1`, where `set -e` is off (#925).
+  # They see only printf's status, so a failing `id -u` or git inside tmp_root/tmp_prefix is not
+  # caught yet (a follow-up of #925).
+  root=$(tmp_root) || return 1
+  prefix=$(tmp_prefix) || return 1
   while IFS= read -r entry || [ -n "$entry" ]; do
     entry="${entry%%#*}"
     entry="${entry#"${entry%%[![:space:]]*}"}"
@@ -80,7 +85,9 @@ _allow_entries() {
         ;;
       *)
         dir=$(_allow_canonical "$prefix/$entry")
-        [ -n "$dir" ] && printf 'project\t%s\n' "$dir"
+        # An `if`, not `&&`: a refused last entry must not leave the loop, and so this function,
+        # with status 1, which _allow_match reads as a failure and lists nothing at all.
+        if [ -n "$dir" ]; then printf 'project\t%s\n' "$dir"; fi
         ;;
     esac
   done < "$ALLOW_LIST_FILE"
@@ -88,15 +95,19 @@ _allow_entries() {
 
 # $1 = kinds to accept (`project` or `project abs`), $2 = path.
 _allow_match() {
-  local kinds="$1" path kind dir
+  local kinds="$1" path kind dir entries
   path=$(_allow_canonical "$2")
   [ -z "$path" ] && return 1
+  # Captured by assignment rather than read from `< <(…)`, whose failure is never checked (#925): a
+  # failing entry list reads as "not listed", which is the safe answer.
+  entries=$(_allow_entries) || return 1
   while IFS=$'\t' read -r kind dir; do
+    [ -z "$kind" ] && continue
     case " $kinds " in *" $kind "*) ;; *) continue ;; esac
     case "$path" in
       "$dir"|"$dir"/*) return 0 ;;
     esac
-  done < <(_allow_entries)
+  done <<< "$entries"
   return 1
 }
 

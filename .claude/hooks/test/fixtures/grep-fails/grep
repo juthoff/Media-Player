@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+#
+# Stand-in for a failing grep in the fail-closed cases (#925): put first on PATH, it fails every
+# call. It exits 2, not 1: to grep 1 means "no match", so only a status above 1 tells an error from
+# a miss. Proves a hook whose grep errors denies ("could not check this call") rather than reading
+# the error as no match and passing: guard-local-only-staging.sh's `matches` gates and
+# block-scripts-data-reads.sh's quoted-string step. Nothing in lib/ runs a grep, so the earlier
+# steps of a hook run for real. It lives in its own directory, so it shadows no jq, perl, ps or
+# bash.
+exit 2

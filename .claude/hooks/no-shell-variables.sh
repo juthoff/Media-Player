@@ -83,8 +83,16 @@ check() {
 check "$cmd"
 
 # Recurse once into `bash -c '...'` / `sh -c "..."` payloads, which the stripper removed above.
-while IFS= read -r -d '' payload; do
-  [ -n "$payload" ] && check "$payload"
-done < <(printf '%s' "$cmd" | perl -0ne 'while (/\b(?:ba|z)?sh\s+(?:-[a-z]+\s+)*-[a-z]*c\s+(?:\x27([^\x27]*)\x27|"((?:\\.|[^"\\])*)")/g) { print((defined $1 ? $1 : $2), "\0") }')
+# Captured by assignment, so a failing perl ends the hook under `set -e` and the fail-closed trap
+# denies; a `< <(…)` source's failure is never checked (#925). `$(…)` drops NUL bytes, so perl
+# prints one payload per line instead, with `\` written as `\\` and a newline as `\n`, and
+# `printf '%b'` decodes it: every backslash it sees is one of those two escapes, so the round trip
+# is exact (a payload's own `\n` text arrives as `\\n` and decodes back to `\n`).
+payloads=$(printf '%s' "$cmd" | perl -0ne 'while (/\b(?:ba|z)?sh\s+(?:-[a-z]+\s+)*-[a-z]*c\s+(?:\x27([^\x27]*)\x27|"((?:\\.|[^"\\])*)")/g) { my $p = defined $1 ? $1 : $2; $p =~ s/\\/\\\\/g; $p =~ s/\n/\\n/g; print "$p\n" }')
+while IFS= read -r line; do
+  [ -z "$line" ] && continue
+  printf -v payload '%b' "$line"
+  check "$payload"
+done <<< "$payloads"
 
 exit 0

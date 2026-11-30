@@ -1,0 +1,4 @@
+# Allow list for fixtures/allow-list-probe.sh (#925). The last entry has a `..` component, so
+# lib/allow-list.sh refuses it; refusing it must not unlist listed-dir above it.
+listed-dir
+../escape

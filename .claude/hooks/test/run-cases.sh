@@ -12,7 +12,8 @@
 # fixtures/jq-cn-fails/jq only the `jq -cn` that prints its decision, fixtures/perl-fails/perl
 # every perl but lib/deadline.pl (#924), fixtures/perl-0ne-fails/perl only the `perl -0ne` match
 # steps whose 0/1 status a hook reads as match/no match, exiting 2 so it must be denied (#1098),
-# and fixtures/ps-fails/ps the wrapper's parent check (#929).
+# fixtures/grep-fails/grep every grep, exiting 2 for the same reason (#925), and
+# fixtures/ps-fails/ps the wrapper's parent check (#929).
 # The two block-cd pass cases under the #924 stubs are their controls: a stub that broke the
 # deadline.pl hand-off or the real-jq exec would still pass every deny case, so the perl-fails one
 # sends "" to stop before any perl. The tmp-dir-guard `mkdir -p` ask case under the #1098 stub is
@@ -26,6 +27,9 @@
 # so the hook runs as its child (e.g. fixtures/parent-pid-launcher.sh, which exports its own pid as
 # HOOK_DEADLINE_WRAPPER_PID, #929). It is token-replaced like the rest of the line, contains no
 # spaces, and is dropped before the line reaches the hook.
+# A "hook" may name a test fixture instead: test/fixtures/allow-list-probe, run with "launch":"bash",
+# answers is_listed_project from lib/allow-list.sh against fixtures/allow-last-refused.allow, because
+# the lib fixes its list to .claude/tmp-subdirs.allow and no hook can be pointed elsewhere (#925).
 #
 # Cases stay portable across clones and users through five tokens, replaced in the whole line
 # before it reaches the hook (lib/allow-list.sh derives the same values for the hooks themselves):

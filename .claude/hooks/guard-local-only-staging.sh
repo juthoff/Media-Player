@@ -32,26 +32,39 @@ deny() {
   exit 0
 }
 
-# Only consider commands that invoke git at all.
-# Here-strings, not `printf | grep -q`: GNU grep -q exits at the first match, and under pipefail the
+# matches reports whether the command matches the extended regex $1: status 0 on a match, 1 on none.
+# Any other grep status is an error, not a miss (#925), so it ends the hook with that status and the
+# fail-closed EXIT trap denies; it exits rather than returns because `set -e` is off in the `if` and
+# `||` contexts every caller uses.
+# Here-string, not `printf | grep -q`: GNU grep -q exits at the first match, and under pipefail the
 # printf it leaves writing to a closed pipe dies of SIGPIPE, which turns a match into a miss.
-grep -Eq '\bgit\b' <<< "$cmd" || exit 0
+#
+#   matches '\bgit\b'   # `git add x` → 0; `ls` → 1; grep crashes → hook exits 2 → deny
+matches() {
+  local status=0
+  grep -Eq "$1" <<< "$cmd" || status=$?
+  [ "$status" -le 1 ] || exit "$status"
+  return "$status"
+}
+
+# Only consider commands that invoke git at all.
+matches '\bgit\b' || exit 0
 
 # Does this command stage, commit, or remove anything? If not, nothing to guard.
-grep -Eq 'git\b[^|;&]*\b(add|stage|commit|rm)\b' <<< "$cmd" || exit 0
+matches 'git\b[^|;&]*\b(add|stage|commit|rm)\b' || exit 0
 
 # Per-machine Claude Code state — tracked siblings are fine, these are not.
-if grep -Eq 'git\b[^|;&]*\b(add|stage|commit|rm)\b[^|;&]*(settings\.local\.json|scheduled_tasks\.lock)' <<< "$cmd"; then
+if matches 'git\b[^|;&]*\b(add|stage|commit|rm)\b[^|;&]*(settings\.local\.json|scheduled_tasks\.lock)'; then
   deny "settings.local.json and scheduled_tasks.lock are per-machine state and stay out of git. Stage the shared config (.claude/agents, .claude/commands, .claude/hooks, .claude/settings.json) instead."
 fi
 
 # Credential-shaped paths, mirroring the Read deny list in settings.json.
-if grep -Eq 'git\b[^|;&]*\b(add|stage|commit|rm)\b[^|;&]*(\.env([^[:alnum:]]|$)|\.env\.|\.key([^[:alnum:]]|$)|\.pem([^[:alnum:]]|$)|\.pfx([^[:alnum:]]|$)|id_rsa|\.smbcredentials|addon/[^[:space:]]*options\.json)' <<< "$cmd"; then
+if matches 'git\b[^|;&]*\b(add|stage|commit|rm)\b[^|;&]*(\.env([^[:alnum:]]|$)|\.env\.|\.key([^[:alnum:]]|$)|\.pem([^[:alnum:]]|$)|\.pfx([^[:alnum:]]|$)|id_rsa|\.smbcredentials|addon/[^[:space:]]*options\.json)'; then
   deny "That path looks like a credential or secret (.env, key/cert, SMB credentials, add-on options). Do not commit it."
 fi
 
 # Broad add (git add . / -A / --all) that would sweep in whatever is dirty.
-if grep -Eq 'git\b[^|;&]*\badd\b[^|;&]*([[:space:]](-A|--all)([[:space:]]|$)|[[:space:]]\.([[:space:]]|$))' <<< "$cmd"; then
+if matches 'git\b[^|;&]*\badd\b[^|;&]*([[:space:]](-A|--all)([[:space:]]|$)|[[:space:]]\.([[:space:]]|$))'; then
   deny "Broad 'git add' sweeps in unrelated and local-only files. Stage explicit paths instead."
 fi
 

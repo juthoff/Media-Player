@@ -152,10 +152,16 @@ cmd=$(jq -r '.tool_input.command // empty' <<< "$input")
 [ -z "$cmd" ] && exit 0
 
 # ── 1. quoted strings, checked whole (file names containing spaces) ────────────────────────────
+# Captured by assignment rather than read from `< <(…)`, whose failure bash never checks (#925).
+# grep status 1 is "no quoted string"; 2 or more is an error and ends the hook, so the fail-closed
+# trap denies.
+quoted_all=$(grep -oE "'[^']*'|\"[^\"]*\"" <<< "$cmd") || [ "$?" -eq 1 ]
 while IFS= read -r quoted; do
+  # The here-string of an empty capture yields one empty line; slicing it would be a bash error.
+  [ -z "$quoted" ] && continue
   quoted="${quoted:1:${#quoted}-2}"
   [ -n "$quoted" ] && blocked_file "$quoted" && deny "$(reason_file "$quoted")"
-done < <(printf '%s\n' "$cmd" | grep -oE "'[^']*'|\"[^\"]*\"" || true)
+done <<< "$quoted_all"
 
 # ── 2. single tokens naming a data file ────────────────────────────────────────────────────────
 tokens=$(printf '%s' "$cmd" | tr -d '"'"'"'`' | tr ':=<>();$' '       ')
