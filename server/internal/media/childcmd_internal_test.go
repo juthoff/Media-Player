@@ -62,11 +62,9 @@
 //     identity. checks, per site: that the fake recorded at least one
 //     grandchild pid, and that each one is dead (as scenario 7) after the call
 //     returns; the call's own error is not asserted
-//  9. killGroup kills a live group and reports a vanished one as already
-//     exited — checks: killGroup's return (nil for a running child that leads
-//     its group, an error matching os.ErrProcessDone for a child already
-//     reaped) and, for the live group, that Wait reports the leader killed by
-//     SIGKILL
+//  9. killGroup kills a live group — checks: killGroup's return (nil for a
+//     running, unreaped child that leads its group) and that Wait reports the
+//     leader killed by SIGKILL
 //  10. childCmd's Cancel kills the leader only, and reports what exec.Cmd's
 //     Cancel contract expects, called directly on a started command — a leader still
 //     in its own group, a leader that moved itself into another process group
@@ -94,7 +92,8 @@
 //     reports the leader killed by SIGKILL, and that the grandchild is still
 //     running throughout a short grace period afterwards: kill(pid, 0) succeeds
 //     and processGone reports false. The group is finishChild's to kill, once
-//     the leader has exited and before it is reaped; only cleanup kills it here
+//     the leader has exited and before it is reaped; here only cleanup's
+//     release of its FIFO (releaseFIFO) ends it
 //  14. finishChild hands kill the leader's pid and returns Wait's error (#999) —
 //     a leader exiting 3 and a leader exiting 0, with a kill func that records
 //     its argument and fails. checks: the pids kill was called with (exactly
@@ -103,7 +102,7 @@
 //  16. WaitDelay still bounds a run whose stdout is held by a descendant the
 //     group kill cannot reach (#1080) — a leader that forks a child, moves it
 //     into a process group of its own with setpgid, and exits 0 while that
-//     child sleeps for five minutes holding the leader's stdout pipe. checks:
+//     child blocks until cleanup holding the leader's stdout pipe. checks:
 //     that runChild's error matches exec.ErrWaitDelay, that it returns within
 //     WaitDelay plus pipeHolderMargin, and that getpgid of the recorded pid no
 //     longer names the leader's, so the holder really was outside the group
@@ -121,7 +120,12 @@
 //     ffprobe nor ffmpeg does so. Scenario 16 pins what still holds for one
 //     that keeps the child's stdout, that WaitDelay bounds the run; scenario
 //     10's moved leader leaves another running in the group it moved to. Only
-//     cleanup kills either.
+//     cleanup ends either, by releasing the FIFO it blocks on (releaseFIFO).
+//   - That killGroup reports a group already gone as os.ErrProcessDone: the
+//     only way to produce one on demand is to signal the group of a leader
+//     already reaped, whose pid may by then be someone else's (#1000). That
+//     case was dropped with the cleanup that SIGKILLed recorded pids; no test
+//     here signals a pid it is not the unreaped parent of.
 //   - A leader that leaves with setsid rather than setpgid: a group leader may
 //     not call setsid, and Setpgid makes every child one, so setpgid into a
 //     group its own forked child created is the only way out it has.
@@ -131,7 +135,10 @@
 //     finishChild's doc accepts on a dev-only platform, not reproducible on
 //     demand.
 //   - Which signal kills the group: the scenarios observe only that the
-//     grandchild is gone.
+//     grandchild is gone. Every grandchild blocks reading a FIFO rather than
+//     sleeping, so one the code under test leaves behind ends at cleanup
+//     without a signal (releaseFIFO); leaders, the test's own children, are
+//     killed through their os.Process handle.
 //   - The self-checks after each constructor's first: scenario 6's
 //     constructors stop at the first one, verifyProbeArgv, verifyExtractArgv
 //     or verifyConvertArgv, so the descriptor and memory-ceiling checks behind
@@ -569,51 +576,64 @@ func execSites(root string) []execSite {
 // grandchildDeadline is how long a scenario waits for a grandchild to be gone
 // after the call that should have killed it returns. A SIGKILL lands in
 // microseconds; the margin is for a loaded CI host, and a grandchild that
-// survives today sleeps for minutes, so the wait cannot pass by accident. It
-// bounds kills only: a wait for a fake to start runs to startupDeadline.
+// survives blocks until cleanup (releaseFIFO), so the wait cannot pass by
+// accident. It bounds kills only: a wait for a fake to start runs to
+// startupDeadline.
 const grandchildDeadline = 5 * time.Second
 
-// forkingBinary stages a fake named name that starts a grandchild sleeping for
-// five minutes, appends the grandchild's pid as one line to pidPath, and then
-// runs tail. detached redirects all three of the grandchild's streams to
-// /dev/null; otherwise it keeps the fake's stdout, as a helper ffmpeg left
-// holding its parent's pipe would.
+// forkingBinary stages a fake named name that starts a grandchild blocked
+// reading releasePath (releaseFIFO), appends the grandchild's pid as one line
+// to pidPath, and then runs tail. detached redirects all three of the
+// grandchild's streams to /dev/null; otherwise it keeps the fake's stdout, as a
+// helper ffmpeg left holding its parent's pipe would. cat writes nothing to it:
+// nothing is ever written into the FIFO.
 //
 // A plain sh background job, not setsid: without job control it stays in the
 // fake's own process group, which is what a forked ffmpeg helper does, and the
-// group is the thing #779 kills. The sleep is named by absolute path because
+// group is the thing #779 kills. cat is named by absolute path because
 // childCmd empties the environment, PATH included.
-func forkingBinary(t *testing.T, name, pidPath string, detached bool, tail string) string {
+func forkingBinary(t *testing.T, name, pidPath, releasePath string, detached bool, tail string) string {
 	t.Helper()
 
 	redirect := "</dev/null 2>/dev/null"
 	if detached {
 		redirect = "</dev/null >/dev/null 2>&1"
 	}
-	body := fmt.Sprintf("/bin/sleep 300 %s &\necho $! >> '%s'\n%s", redirect, pidPath, tail)
+	body := fmt.Sprintf("/bin/cat '%s' %s &\necho $! >> '%s'\n%s", releasePath, redirect, pidPath, tail)
 	binary, _ := stageSelfCheckBinary(t, name, body)
 	return binary
 }
 
-// killGrandchildrenOnCleanup registers a cleanup that SIGKILLs every pid
-// recorded in pidPath, so a run in which the code under test leaves a
-// grandchild behind — every red run — leaves nothing on the host. Registered
-// before the run, and reading the file only at cleanup, so it also covers a
-// test that stops before it reads the pids itself.
-func killGrandchildrenOnCleanup(t *testing.T, pidPath string) {
+// releaseFIFO creates a FIFO under a fresh t.TempDir, holds it open for
+// reading and writing until t's cleanup closes it, and returns its path. A
+// grandchild a fake starts blocks reading it in place of sleeping, so a run in
+// which the code under test leaves a grandchild behind — every red run — still
+// leaves nothing on the host: once the test's descriptor closes, the FIFO has
+// no writer and the reader sees EOF and exits (#1000).
+//
+// No signal is sent, so cleanup can never reach a pid that has been reaped and
+// reused; the grandchildren are not the test's children, and their pids are
+// not its to signal. The descriptor is opened O_RDWR so the open does not block
+// for a reader, and close-on-exec, as os.OpenFile always opens, so no child
+// inherits a writer that would keep its siblings blocked past cleanup.
+//
+// One window stays open: a grandchild that reaches its open only after cleanup
+// finds no writer and blocks in the open itself. That needs a test to end while
+// the grandchild is still being exec'd, and every scenario waits at least for
+// the fork's pid line and the call it is about.
+func releaseFIFO(t *testing.T) string {
 	t.Helper()
 
-	t.Cleanup(func() {
-		raw, err := os.ReadFile(pidPath)
-		if err != nil {
-			return
-		}
-		for _, line := range strings.Fields(string(raw)) {
-			if pid, err := strconv.Atoi(line); err == nil && pid > 0 {
-				_ = syscall.Kill(pid, syscall.SIGKILL)
-			}
-		}
-	})
+	path := filepath.Join(t.TempDir(), "release")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatalf("creating the release FIFO: %v", err)
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatalf("holding the release FIFO open: %v", err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	return path
 }
 
 // recordedGrandchildPIDs reads the pids a forkingBinary fake appended to
@@ -773,8 +793,7 @@ func TestRunChildKillsGrandchildren(t *testing.T) {
 			t.Parallel()
 
 			pidPath := filepath.Join(t.TempDir(), "grandchild.pid")
-			killGrandchildrenOnCleanup(t, pidPath)
-			binary := forkingBinary(t, "ffmpeg", pidPath, tc.detached, tc.tail)
+			binary := forkingBinary(t, "ffmpeg", pidPath, releaseFIFO(t), tc.detached, tc.tail)
 
 			ctx := t.Context()
 			if tc.cancelAfterFork {
@@ -800,23 +819,24 @@ func TestRunChildKillsGrandchildren(t *testing.T) {
 }
 
 // pipeHolderProgram is the perl program scenario 16's fake runs, with the pid
-// file as its one argument. It forks a child that makes a process group of its
-// own and execs a five-minute sleep, keeping the stdout it inherited — the
-// fake's, the pipe runChild waits on — and sending stdin and stderr to
-// /dev/null. The fake appends the child's pid to the pid file and exits 0, so
-// the group it leads is left without the one process holding the pipe.
+// file and the release FIFO (releaseFIFO) as its two arguments. It forks a
+// child that makes a process group of its own and execs a cat blocked reading
+// the FIFO, keeping the stdout it inherited — the fake's, the pipe runChild
+// waits on — and sending stdin and stderr to /dev/null. The fake appends the
+// child's pid to the pid file and exits 0, so the group it leads is left
+// without the one process holding the pipe.
 //
 // Both sides set the child's group, the usual idiom, so the move is done
 // before the leader exits whichever runs first. No single quote anywhere: the
 // fake hands it to perl inside one.
 const pipeHolderProgram = `use POSIX ();
-my ($pids) = @ARGV;
+my ($pids, $release) = @ARGV;
 my $c = fork();
 die "fork: $!" unless defined $c;
 if ($c == 0) {
   POSIX::setpgid(0, 0);
   open(STDIN, "<", "/dev/null"); open(STDERR, ">", "/dev/null");
-  exec "/bin/sleep", "300"; exit 1;
+  exec "/bin/cat", $release; exit 1;
 }
 POSIX::setpgid($c, $c);
 open(my $p, ">>", $pids) or die "pid file: $!"; print $p "$c\n"; close $p;
@@ -830,7 +850,7 @@ const pipeHolderWaitDelay = 200 * time.Millisecond
 // pipeHolderMargin is how much longer than pipeHolderWaitDelay scenario 16
 // lets runChild take. Most of it covers a freshly staged fake's slow first
 // exec under a loaded make test (#968); a holder WaitDelay failed to give up
-// on would hold the run for its full five-minute sleep, so the bound cannot
+// on would hold the run until cleanup releases its FIFO, so the bound cannot
 // pass by accident.
 const pipeHolderMargin = 30 * time.Second
 
@@ -855,8 +875,7 @@ func TestRunChildGivesUpOnAPipeHolderOutsideTheGroup(t *testing.T) {
 				t.Skipf("%s is not available (%v); the fake needs it to call setpgid", perlPath, err)
 			}
 			pidPath := filepath.Join(t.TempDir(), "holder.pid")
-			killGrandchildrenOnCleanup(t, pidPath)
-			body := "exec " + perlPath + " -e '" + pipeHolderProgram + "' '" + pidPath + "'\n"
+			body := "exec " + perlPath + " -e '" + pipeHolderProgram + "' '" + pidPath + "' '" + releaseFIFO(t) + "'\n"
 			binary, _ := stageSelfCheckBinary(t, "ffmpeg", body)
 
 			cmd := childCmd(t.Context(), binary, nil, nil)
@@ -879,7 +898,7 @@ func TestRunChildGivesUpOnAPipeHolderOutsideTheGroup(t *testing.T) {
 			holder := recordedGrandchildPIDs(t, pidPath)[0]
 			pgid, err := syscall.Getpgid(holder)
 			if err != nil {
-				t.Fatalf("getpgid(%d): %v, want the holder still sleeping: gone means the group "+
+				t.Fatalf("getpgid(%d): %v, want the holder still blocked: gone means the group "+
 					"kill reached it, so it never left the group and this case proves nothing", holder, err)
 			}
 			if pgid == cmd.Process.Pid {
@@ -909,8 +928,7 @@ func TestEveryExecSiteKillsItsProcessGroup(t *testing.T) {
 			t.Parallel()
 
 			pidPath := filepath.Join(t.TempDir(), "grandchild.pid")
-			killGrandchildrenOnCleanup(t, pidPath)
-			binary := forkingBinary(t, tc.binaryName, pidPath, true, "exit 0\n")
+			binary := forkingBinary(t, tc.binaryName, pidPath, releaseFIFO(t), true, "exit 0\n")
 
 			_ = tc.run(t, binary, nil)
 
@@ -924,8 +942,9 @@ func TestEveryExecSiteKillsItsProcessGroup(t *testing.T) {
 const perlPath = "/usr/bin/perl"
 
 // groupLeavingProgram is the perl program groupLeavingLeader's fake runs, with
-// the ready file and the pid file as its two arguments. It forks a child that
-// makes a process group of its own, moves itself into that group — so the
+// the ready file, the pid file and the release FIFO (releaseFIFO) as its three
+// arguments. It forks a child that makes a process group of its own and execs a
+// cat blocked reading the FIFO, then moves itself into that group — so the
 // group childCmd made it lead is left with no member — appends the child's
 // pid and its own to the pid file, writes one line to the ready file, and
 // execs a five-minute sleep under its own pid.
@@ -935,10 +954,10 @@ const perlPath = "/usr/bin/perl"
 // idiom, so it exists before the leader joins it whichever runs first. No
 // single quote anywhere: the fake hands it to perl inside one.
 const groupLeavingProgram = `use POSIX ();
-my ($ready, $pids) = @ARGV;
+my ($ready, $pids, $release) = @ARGV;
 my $c = fork();
 die "fork: $!" unless defined $c;
-if ($c == 0) { POSIX::setpgid(0, 0); exec "/bin/sleep", "300"; exit 1; }
+if ($c == 0) { POSIX::setpgid(0, 0); exec "/bin/cat", $release; exit 1; }
 POSIX::setpgid($c, $c);
 POSIX::setpgid(0, $c) or die "setpgid: $!";
 open(my $p, ">>", $pids) or die "pid file: $!"; print $p "$c\n$$\n"; close $p;
@@ -953,8 +972,9 @@ type leaderSetup struct {
 	name string
 	// stage writes the fake and returns its path. The fake appends every pid
 	// it leaves running, its own included, to pidPath, and writes one line to
-	// readyPath once it is in the state the scenario is about.
-	stage func(t *testing.T, pidPath, readyPath string) string
+	// readyPath once it is in the state the scenario is about. A process it
+	// forks blocks reading releasePath (releaseFIFO) rather than sleeping.
+	stage func(t *testing.T, pidPath, readyPath, releasePath string) string
 	// leftGroup is whether the fake moves itself out of the group it leads.
 	leftGroup bool
 }
@@ -976,8 +996,9 @@ func leaderSetups() []leaderSetup {
 }
 
 // sleepingLeader stages a fake that records its pid, reports ready and execs a
-// five-minute sleep, staying the leader of its own group throughout.
-func sleepingLeader(t *testing.T, pidPath, readyPath string) string {
+// five-minute sleep, staying the leader of its own group throughout. It forks
+// nothing, so releasePath goes unused.
+func sleepingLeader(t *testing.T, pidPath, readyPath, _ string) string {
 	t.Helper()
 
 	body := "echo $$ >> '" + pidPath + "'\n" +
@@ -990,13 +1011,14 @@ func sleepingLeader(t *testing.T, pidPath, readyPath string) string {
 // groupLeavingLeader stages a fake that runs groupLeavingProgram, skipping the
 // test where perlPath does not exist: /bin/sh has no builtin that calls
 // setpgid on itself.
-func groupLeavingLeader(t *testing.T, pidPath, readyPath string) string {
+func groupLeavingLeader(t *testing.T, pidPath, readyPath, releasePath string) string {
 	t.Helper()
 
 	if _, err := os.Stat(perlPath); err != nil {
 		t.Skipf("%s is not available (%v); the fake needs it to call setpgid", perlPath, err)
 	}
-	body := "exec " + perlPath + " -e '" + groupLeavingProgram + "' '" + readyPath + "' '" + pidPath + "'\n"
+	body := "exec " + perlPath + " -e '" + groupLeavingProgram + "' '" + readyPath + "' '" + pidPath +
+		"' '" + releasePath + "'\n"
 	binary, _ := stageSelfCheckBinary(t, "ffmpeg", body)
 	return binary
 }
@@ -1146,9 +1168,7 @@ func TestKillGroup(t *testing.T) {
 		t.Parallel()
 
 		dir := t.TempDir()
-		pidPath := filepath.Join(dir, "pids")
-		killGrandchildrenOnCleanup(t, pidPath)
-		binary := sleepingLeader(t, pidPath, filepath.Join(dir, "ready"))
+		binary := sleepingLeader(t, filepath.Join(dir, "pids"), filepath.Join(dir, "ready"), "")
 
 		cmd := childCmd(t.Context(), binary, nil, nil)
 		if err := cmd.Start(); err != nil {
@@ -1159,22 +1179,6 @@ func TestKillGroup(t *testing.T) {
 			t.Errorf("killGroup(%d) = %v, want nil for a group whose leader is running", cmd.Process.Pid, err)
 		}
 		requireKilledBySIGKILL(t, "Wait after killGroup", cmd.Wait())
-	})
-
-	t.Run("a reaped child's vanished group reports the process done", func(t *testing.T) {
-		// Attributes checked: killGroup's return matches os.ErrProcessDone.
-		t.Parallel()
-
-		binary, _ := exitingBinary(t, "ffmpeg", "", "", 0)
-		cmd := childCmd(t.Context(), binary, nil, nil)
-		if err := cmd.Run(); err != nil {
-			t.Fatalf("running the fake: %v, want a clean exit", err)
-		}
-
-		if err := killGroup(cmd.Process.Pid); !errors.Is(err, os.ErrProcessDone) {
-			t.Errorf("killGroup(%d) = %v, want an error matching os.ErrProcessDone — exec.Cmd's "+
-				"Cancel contract reads only that as \"already exited\"", cmd.Process.Pid, err)
-		}
 	})
 }
 
@@ -1191,8 +1195,7 @@ func TestChildCmdCancel(t *testing.T) {
 			dir := t.TempDir()
 			pidPath := filepath.Join(dir, "pids")
 			readyPath := filepath.Join(dir, "ready")
-			killGrandchildrenOnCleanup(t, pidPath)
-			binary := tc.stage(t, pidPath, readyPath)
+			binary := tc.stage(t, pidPath, readyPath, releaseFIFO(t))
 
 			cmd := childCmd(t.Context(), binary, nil, nil)
 			if err := cmd.Start(); err != nil {
@@ -1269,11 +1272,11 @@ func TestRunChildCancelledReportsTheKill(t *testing.T) {
 			dir := t.TempDir()
 			pidPath := filepath.Join(dir, "pids")
 			readyPath := filepath.Join(dir, "ready")
-			// Also kills the leader, which the fake records, so a run that
-			// never returns below still ends once the test does.
-			killGrandchildrenOnCleanup(t, pidPath)
-			binary := tc.stage(t, pidPath, readyPath)
+			binary := tc.stage(t, pidPath, readyPath, releaseFIFO(t))
 
+			// A child of t.Context(), which is cancelled once the test ends,
+			// so a run that never returns below still has its leader killed
+			// through cmd's Cancel, by handle.
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			startup := testStartupDeadline(t)
@@ -1332,8 +1335,7 @@ func TestChildCmdCancelSparesTheGroup(t *testing.T) {
 			t.Parallel()
 
 			pidPath := filepath.Join(t.TempDir(), "grandchild.pid")
-			killGrandchildrenOnCleanup(t, pidPath)
-			binary := forkingBinary(t, "ffmpeg", pidPath, true, tc.tail)
+			binary := forkingBinary(t, "ffmpeg", pidPath, releaseFIFO(t), true, tc.tail)
 
 			cmd := childCmd(t.Context(), binary, nil, nil)
 			if err := cmd.Start(); err != nil {

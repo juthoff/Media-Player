@@ -137,8 +137,7 @@ func TestFinishChildKillsGroupWhileLeaderIsZombie(t *testing.T) {
 			t.Parallel()
 
 			pidPath := filepath.Join(t.TempDir(), "grandchild.pid")
-			killGrandchildrenOnCleanup(t, pidPath)
-			binary := forkingBinary(t, "ffmpeg", pidPath, true, tc.tail)
+			binary := forkingBinary(t, "ffmpeg", pidPath, releaseFIFO(t), true, tc.tail)
 
 			cmd := childCmd(t.Context(), binary, nil, nil)
 			var gate *reapGate
@@ -360,10 +359,9 @@ func TestArmGroupCancel(t *testing.T) {
 			t.Parallel()
 
 			pidPath := filepath.Join(t.TempDir(), "grandchild.pid")
-			killGrandchildrenOnCleanup(t, pidPath)
 			// exec, so the process Cancel kills is the fake itself, still
 			// running, with its grandchild in the group it leads.
-			binary := forkingBinary(t, "ffmpeg", pidPath, true, "exec /bin/sleep 300\n")
+			binary := forkingBinary(t, "ffmpeg", pidPath, releaseFIFO(t), true, "exec /bin/sleep 300\n")
 
 			cmd := childCmd(t.Context(), binary, nil, nil)
 			// kills is every call the kill func saw. Cancel is called on this
@@ -472,8 +470,7 @@ func TestRunChildCancelledKillsTheGroup(t *testing.T) {
 			t.Parallel()
 
 			pidPath := filepath.Join(t.TempDir(), "grandchild.pid")
-			killGrandchildrenOnCleanup(t, pidPath)
-			binary := forkingBinary(t, "ffmpeg", pidPath, true, tc.tail)
+			binary := forkingBinary(t, "ffmpeg", pidPath, releaseFIFO(t), true, tc.tail)
 
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
