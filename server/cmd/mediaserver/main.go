@@ -64,6 +64,14 @@ import (
 // reach the port.
 var version string
 
+// descendantSweep is what run calls with its logger before the first media
+// child starts: media.EnableDescendantSweep, which main sets, or nil, which
+// every test leaves it. Once on, the sweep kills every child of the process
+// that internal/media is not tracking (#962), and a test binary starts such
+// children in parallel; so, like the umask, it is main's to install, never
+// run's. Written once by main before run, so no read races it.
+var descendantSweep func(*slog.Logger)
+
 // Timeouts on the HTTP server.
 //
 // There is deliberately no WriteTimeout. A value long enough to serve a
@@ -242,7 +250,8 @@ func applyMemoryLimit(logger *slog.Logger, memoryLimitMiB int) {
 		"limitMiB", memoryLimitMiB, "previousBytes", previousLog, "appliedBytes", applied)
 }
 
-// main answers memlimit's trampoline, sets the umask, runs the server, and
+// main answers memlimit's trampoline, sets the umask, arms the media
+// descendant sweep for run to turn on (descendantSweep), runs the server, and
 // exits 1 on failure.
 //
 // This frame owns nothing with cleanup to do, which is the invariant the
@@ -274,6 +283,7 @@ func applyMemoryLimit(logger *slog.Logger, memoryLimitMiB int) {
 func main() {
 	memlimit.Dispatch(os.Args[1:])
 	applyUmask()
+	descendantSweep = media.EnableDescendantSweep
 
 	if err := run(context.Background(), os.Args[1:], os.LookupEnv, os.Stdout, os.Stderr, nil); err != nil {
 		fmt.Fprintln(os.Stderr, "mediaserver:", err)
@@ -292,10 +302,11 @@ func main() {
 //
 // It is main's body less one thing: the process umask, which main installs
 // before calling this and which cannot move in here for the reason main
-// gives. It does install one piece of process-global state of its own —
-// applyMemoryLimit, right below — because that value comes from
-// configuration, which only run loads; see that function's doc for why it
-// cannot move to main either.
+// gives. It does install process-global state of its own. One piece is
+// applyMemoryLimit, right below, because that value comes from configuration,
+// which only run loads; see that function's doc for why it cannot move to main
+// either. The other is the media descendant sweep, turned on in here because it
+// logs through this logger, but only when main armed it (descendantSweep).
 func run(
 	ctx context.Context,
 	args []string,
@@ -319,6 +330,10 @@ func run(
 	// to this handler explicitly below.
 	logger := newLogger(cfg.Log, stderr)
 	applyMemoryLimit(logger, cfg.Runtime.MemoryLimitMiB)
+	// Before media.New, whose self-checks are the first children.
+	if descendantSweep != nil {
+		descendantSweep(logger)
+	}
 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()

@@ -73,5 +73,14 @@ with no supplementary groups.
   outlive it and ptrace or `pidfd_getfd` the next one. Each child therefore
   leads its own process group, and the server kills that whole group on
   cancellation and after a normal exit (#779). A descendant that calls `setsid` or
-  `setpgid` leaves the group and still survives. Closing that gap needs a PID namespace,
-  a cgroup or a uid per concurrent child, and is tracked as a follow-up.
+  `setpgid` leaves the group. To catch it, the server makes itself a child subreaper
+  (`PR_SET_CHILD_SUBREAPER`, which needs no privilege), so that descendant is
+  re-parented to the server when the child exits. After every run the server kills
+  and reaps each child of its own that is not a live tracked media child (#962). A PID
+  namespace and `cgroup.kill` were ruled out because the add-on has no `SYS_ADMIN`
+  and no delegated cgroupfs. As a result, every child of the server must start
+  through `internal/media`'s `runChild`. If the prctl fails, the server logs at ERROR
+  and keeps the group kill alone.
+- What remains open is concurrent children: two that run at once share uid 2001,
+  so an exploited one can ptrace or `pidfd_getfd` the other while both are alive.
+  Closing that needs one uid per concurrent child, which is tracked as a follow-up.

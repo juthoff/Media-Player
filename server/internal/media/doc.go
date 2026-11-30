@@ -407,9 +407,14 @@
 // uninterruptible sleep on a wedged NAS read (#1087). Elsewhere cancelling
 // kills the leader alone, so such a leader leaves the rest of its group
 // running until it exits, a trade-off childCmd records and accepts (#1079). A
-// descendant that leaves the group with setsid or setpgid still escapes;
-// closing that needs a PID namespace, a cgroup or a uid per child, and is left
-// open.
+// descendant that leaves the group with setsid or setpgid escapes that kill,
+// so on linux the server also makes itself a child subreaper
+// (EnableDescendantSweep): such a descendant is re-parented to the server once
+// the child exits, and after every run the server kills and reaps each of its
+// children that is not a live leader runChild is tracking (#962). That makes
+// runChild the only way a child of the server may start, since anything else
+// is swept. What stays open is concurrent children reaching each other, since
+// all of them share one uid.
 //
 // The two binaries are given deliberately different input policies, and the
 // difference is a duty rather than an oversight. Both are held to

@@ -59,10 +59,11 @@ type Identity struct {
 // an exploited child forked can die with it (#779). Its Cancel kills only the
 // leader; the group kill belongs to runChild, which makes it once the leader
 // has exited, cancelled or not, and on linux before the leader is reaped
-// (#999). A command started any other way gets no group kill at all. A
-// descendant that leaves the group with setsid or setpgid still escapes; the
-// complete fix is a PID namespace, a cgroup or a uid per child, which this does
-// not attempt.
+// (#999). A command started any other way gets no group kill at all, and on
+// linux, once the sweep is on, the next run to finish kills it outright. A
+// descendant that leaves the group with setsid or setpgid escapes the group
+// kill; on linux, once the server has called EnableDescendantSweep, runChild's
+// finishChild kills and reaps it after the run instead (#962).
 //
 // A leader-only Cancel has a price when the leader is stuck in uninterruptible
 // (not killable) sleep, on a read from a wedged NAS for instance: SIGKILL takes
@@ -133,7 +134,9 @@ func childCmd(ctx context.Context, binary string, args []string, runAs *Identity
 // (#1091). It is used for nothing else: cancellation is already cmd's.
 func runChild(ctx context.Context, cmd *exec.Cmd, logger *slog.Logger) error {
 	gate := armGroupCancel(cmd, killGroup)
-	if err := cmd.Start(); err != nil {
+	// Never a plain cmd.Start: once the sweep is on, an untracked leader is an
+	// orphan to the next finishing run, which kills it (#962).
+	if err := startTracked(cmd); err != nil {
 		return err
 	}
 	return finishChild(ctx, cmd, gate, killGroup, logger)

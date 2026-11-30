@@ -33,6 +33,11 @@ const pPID = 1
 // Cancel was never armed. finishChild closes it right before cmd.Wait, so from
 // then on a Cancel kills the leader alone (#1087).
 //
+// After the reap it untracks the leader and runs sweepDescendants, which,
+// once EnableDescendantSweep has turned it on, kills and reaps the
+// descendants that left the group before the leader exited and were
+// re-parented to this process (#962).
+//
 // kill is a parameter so a test can observe the leader's state at the moment
 // of the kill; runChild passes killGroup.
 func finishChild(ctx context.Context, cmd *exec.Cmd, gate *reapGate, kill func(pid int) error, logger *slog.Logger) error {
@@ -56,7 +61,15 @@ func finishChild(ctx context.Context, cmd *exec.Cmd, gate *reapGate, kill func(p
 		logger.WarnContext(ctx, "could not wait for the child without reaping it; its process group is not killed",
 			"pid", pid, "error", err)
 	}
-	return cmd.Wait()
+	err = cmd.Wait()
+	// After the reap: the leader's own children are re-parented here when it
+	// exits, so by now every descendant that left its group is this process's
+	// child, for the sweep to kill (#962). Untracked only after the reap too: an
+	// unreaped leader left untracked is an orphan to a concurrent run's sweep,
+	// whose Wait would steal cmd.Wait's.
+	untrack(cmd)
+	sweepDescendants(ctx, logger)
+	return err
 }
 
 // reapGate tells an armed Cancel whether the leader may already be reaped

@@ -116,11 +116,13 @@
 //   - That the kernel honours the credential: needs root, see
 //     integration_test.go's TestIntegrationProbeRunsAsTheChildIdentity.
 //   - That a grandchild which calls setsid or setpgid to leave the group is
-//     killed: a group kill cannot reach it by construction, and neither
-//     ffprobe nor ffmpeg does so. Scenario 16 pins what still holds for one
-//     that keeps the child's stdout, that WaitDelay bounds the run; scenario
-//     10's moved leader leaves another running in the group it moved to. Only
-//     cleanup ends either, by releasing the FIFO it blocks on (releaseFIFO).
+//     killed: a group kill cannot reach it by construction; the linux
+//     descendant sweep does, which sweep_linux_test.go pins with the sweep on.
+//     It is off here, as in every parallel test. Scenario 16 pins what still
+//     holds for one that keeps the child's stdout, that WaitDelay bounds the
+//     run; scenario 10's moved leader leaves another running in the group it
+//     moved to. Only cleanup ends either, by releasing the FIFO it blocks on
+//     (releaseFIFO).
 //   - That killGroup reports a group already gone as os.ErrProcessDone: the
 //     only way to produce one on demand is to signal the group of a leader
 //     already reaped, whose pid may by then be someone else's (#1000). That
