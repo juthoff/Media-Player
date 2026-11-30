@@ -15,7 +15,8 @@
 #
 # It also denies credential-shaped paths (mirroring the Read deny list in
 # settings.json) and broad adds (git add . / -A / --all) that would sweep in
-# whatever happens to be dirty.
+# whatever happens to be dirty, and indirect staging (under xargs or with
+# --pathspec-from-file), whose paths it cannot see.
 #
 # Line continuations are spliced before any of it is matched, so a path on the
 # line after `git add -f … \` is checked like one on the same line.
@@ -72,6 +73,21 @@ fi
 # Broad add (git add . / -A / --all) that would sweep in whatever is dirty.
 if matches 'git\b[^|;&]*\badd\b[^|;&]*([[:space:]](-A|--all)([[:space:]]|$)|[[:space:]]\.([[:space:]]|$))'; then
   deny "Broad 'git add' sweeps in unrelated and local-only files. Stage explicit paths instead."
+fi
+
+# Indirect staging (#1126): under xargs, or with --pathspec-from-file, the paths arrive on stdin or
+# from a file, so none of the checks above can see a `-A`, a `.` or a local-only path among them.
+# Refused outright rather than parsed: the paths can come from any pipe or file, which no pattern
+# over the command text can follow.
+#
+# git takes any unambiguous prefix of a long option, so `--pathspec-fr` (the shortest that is not
+# also `--pathspec-file-nul`) matches `--pathspec-from-file` and every abbreviation git accepts.
+#
+#   echo . | xargs git add                     → deny
+#   git add --pathspec-from-file=- <<'EOF' …   → deny
+#   git add --pathspec-from=- <<'EOF' …        → deny
+if matches '\bxargs\b[^|;&]*\bgit\b[^|;&]*\b(add|stage|commit|rm)\b|git\b[^|;&]*\b(add|stage|commit|rm)\b[^|;&]*--pathspec-fr'; then
+  deny "Broad or indirect git staging: xargs and --pathspec-from-file stage paths this hook cannot see. Stage explicit paths instead."
 fi
 
 exit 0

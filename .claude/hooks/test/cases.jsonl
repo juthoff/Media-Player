@@ -309,6 +309,17 @@
 {"expect":"deny","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add \\\n.claude/settings.local.json"},"reason":"per-machine state"}
 {"expect":"deny","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add \\\n-A"},"reason":"Broad"}
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add server/main.go \\\nweb/src/App.tsx"}}
+{"expect":"deny","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"xargs git add <<'EOF'\n-A\nEOF"},"reason":"Broad"}
+{"expect":"deny","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"echo . | xargs git add"},"reason":"Broad"}
+{"expect":"deny","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add --pathspec-from-file=- <<'EOF'\n.\nEOF"},"reason":"Broad"}
+{"expect":"deny","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add --pathspec-from-file list.txt"},"reason":"Broad"}
+{"expect":"deny","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add --pathspec-from=- <<'EOF'\n.\nEOF"},"reason":"Broad"}
+{"expect":"deny","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit --pathspec-fr list.txt"},"reason":"Broad"}
+{"expect":"deny","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"echo .claude/settings.local.json | xargs git add -f"},"reason":"Broad"}
+{"expect":"deny","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"xargs git add -f <<'EOF'\n.claude/settings.local.json\nEOF"},"reason":"Broad"}
+{"expect":"deny","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"xargs -0 git rm"},"reason":"Broad"}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add docs/xargs.md"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"xargs ls"}}
 {"expect":"allow","hook":"allow-tracked-source-edits","tool_name":"Edit","tool_input":{"file_path":"PROJECT_DIR/Makefile","old_string":"a","new_string":"b"}}
 {"expect":"allow","hook":"allow-tracked-source-edits","tool_name":"Edit","tool_input":{"file_path":"PROJECT_DIR/contracts/openapi.yaml","old_string":"a","new_string":"b"}}
 {"expect":"pass","hook":"allow-tracked-source-edits","tool_name":"Write","tool_input":{"file_path":"PROJECT_DIR/server/internal/naming/brand-new.go","content":"package naming"}}
@@ -476,6 +487,7 @@
 {"expect":"deny","reason":"guard-local-only-staging.sh could not check this call","hook":"guard-local-only-staging","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-fails-on:STUB_PATH_TAIL","GREP_FAIL_ON":"settings"},"tool_input":{"command":"git add src/a.go"}}
 {"expect":"deny","reason":"guard-local-only-staging.sh could not check this call","hook":"guard-local-only-staging","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-fails-on:STUB_PATH_TAIL","GREP_FAIL_ON":"smbcredentials"},"tool_input":{"command":"git add src/a.go"}}
 {"expect":"deny","reason":"guard-local-only-staging.sh could not check this call","hook":"guard-local-only-staging","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-fails-on:STUB_PATH_TAIL","GREP_FAIL_ON":"--all"},"tool_input":{"command":"git add src/a.go"}}
+{"expect":"deny","reason":"guard-local-only-staging.sh could not check this call","hook":"guard-local-only-staging","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-fails-on:STUB_PATH_TAIL","GREP_FAIL_ON":"pathspec-fr"},"tool_input":{"command":"git add src/a.go"}}
 {"expect":"deny","reason":"looks like a credential or secret","hook":"guard-local-only-staging","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-fails-on:STUB_PATH_TAIL","GREP_FAIL_ON":"--all"},"tool_input":{"command":"git add .env"}}
 {"expect":"deny","reason":"looks like a credential or secret","hook":"guard-local-only-staging","tool_name":"Bash","launch":"PROJECT_DIR/.claude/hooks/test/fixtures/fsize-limit-launcher.sh","pad":{"word":" x","count":50000},"tool_input":{"command":"git add .env"}}
 {"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","launch":"PROJECT_DIR/.claude/hooks/test/fixtures/fsize-limit-launcher.sh","pad":{"word":" x","count":50000},"tool_input":{"command":"git add -A"}}

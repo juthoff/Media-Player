@@ -178,6 +178,12 @@
           },
           {
             "type": "command",
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/guard-local-only-staging.sh",
+            "if": "Bash(xargs *)",
+            "timeout": 5
+          },
+          {
+            "type": "command",
             "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/require-gh-shim.sh",
             "timeout": 5
           },
