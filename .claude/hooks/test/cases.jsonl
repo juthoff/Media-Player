@@ -362,6 +362,60 @@
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git config alias.st status"}}
 {"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","env":{"PATH":"/usr/bin:/bin","GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-staging-aliases","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git aa"}}
 {"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-staging-aliases","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git ap -A notes ap"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\nfix: x\n\nMentions xargs git add, git add -A, git add . and --pathspec-from-file.\nEOF"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\nfix: x\n\nalias.ap add\nEOF"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<\"EOF\"\nfix: x\n\nMentions xargs git add, git add -A, git add . and --pathspec-from-file.\nEOF"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<-'EOF'\nfix: x\n\nMentions xargs git add, git add -A, git add . and --pathspec-from-file.\n\tEOF"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\nfix: x\n\nNever stage .claude/settings.local.json or .env.\nEOF"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\nfix: x\n\nNever git add .claude/settings.local.json here.\nEOF"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\nfix: x\n\nNever git stage server/.env here.\nEOF"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\nmsg\nEOF\ngit add -A"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\nmsg \\\nEOF\ngit add -A"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF' \\\n&& git add -A\nmsg\nEOF"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git status \"<<'EOF'\"\ngit add -A\nEOF"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git status # <<'EOF'\ngit add -A\nEOF"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\nmsg\ngit add -A"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<EOF\n$(git add -A)\nEOF"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git status $'x\\' <<'EOF'\ngit add -A\nEOF"}}
+{"expect":"deny","reason":"guard-local-only-staging.sh could not check this call","hook":"guard-local-only-staging","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/perl-fails:STUB_PATH_TAIL"},"tool_input":{"command":"git commit -F - <<'EOF'\nmsg\nEOF"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git status $((1<<\"1\" ))\ngit add -A\n1"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git status; (( x = 1 <<\"1\" ))\ngit add -A\n1"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git status $[1<<\"1\" ]\ngit add -A\n1"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git status ${x:-<<'1' }\ngit add -A\n1"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git status \"${x:-\"}<<'1' \"}\"\ngit add -A\n1"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git status $(cat <<'E')\ngit add -A\nE"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git status <(cat <<'E')\ngit add -A\nE"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\r\nmsg\nEOF\r\ngit add -A\nEOF"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'A' && cat <<'B'\ngit add -A\nA\ngit add -A\nB"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'A' <<'B'\nmsg\nB\nmsg\nA\ngit add -A"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'A' <<'B'\nmsg\nA\ngit add -A"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'A' <<B\nmsg\nA\ngit add -A\nB"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'A'\ngit add -A\nA\ncat <<'B'\ngit add -A\nB"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<<msg && cat <<'EOF'\ngit add -A\nEOF"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<<'msg'\ngit add -A"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -m \"a$(cat)b\" <<'EOF'\ngit add -A\nEOF"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -m \"a`cat`b\" <<'EOF'\ngit add -A\nEOF"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -m \"a$[1]b\" <<'EOF'\ngit add -A\nEOF"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -m `cat` <<'EOF'\ngit add -A\nEOF"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF' -m 'a\ngit add -A\nEOF\nb'"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF' -m \"a\ngit add -A\nEOF\nb\""}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\ngit add -A\nEOF\necho '"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<\\EOF\ngit add -A\nEOF"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'E'OF\ngit add -A\nEOF"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<''\ngit add -A\n"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<\"E$F\"\ngit add -A\nE$F"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git status '<<\"EOF\"'\ngit add -A\nEOF"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -m don\\'t -F - <<'EOF'\ngit add -A\nEOF"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -m \"say \\\"hi\\\"\" -F - <<'EOF'\ngit add -A\nEOF"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - \\<<'EOF'\ngit add -A\nEOF"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<-'EOF'\n\tgit add -A\n\tEOF"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\nmsg\n\tEOF\ngit add -A"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - << 'EOF'\ngit add -A\nEOF"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF';git status\ngit add -A\nEOF"}}
+{"expect":"deny","reason":"credential","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\nmsg\nEOF\ngit add -f foo \\\n.env"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git status $\\\n'x\\' <<'EOF'\n';git add -A\nEOF"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git status $\\\n{x:-<<'1' }\ngit add -A\n1"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git status \"$\\\n(: \" <<'1' \")\"\ngit add -A\n1"}}
 {"expect":"allow","hook":"allow-tracked-source-edits","tool_name":"Edit","tool_input":{"file_path":"PROJECT_DIR/Makefile","old_string":"a","new_string":"b"}}
 {"expect":"allow","hook":"allow-tracked-source-edits","tool_name":"Edit","tool_input":{"file_path":"PROJECT_DIR/contracts/openapi.yaml","old_string":"a","new_string":"b"}}
 {"expect":"pass","hook":"allow-tracked-source-edits","tool_name":"Write","tool_input":{"file_path":"PROJECT_DIR/server/internal/naming/brand-new.go","content":"package naming"}}

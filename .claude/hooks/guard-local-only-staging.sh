@@ -22,7 +22,9 @@
 # (#1130).
 #
 # Line continuations are spliced before any of it is matched, so a path on the
-# line after `git add -f … \` is checked like one on the same line.
+# line after `git add -f … \` is checked like one on the same line. The bodies of
+# quoted heredocs are dropped first, so a `git commit -F - <<'EOF'` message that
+# mentions a staging shape is not denied (#1131).
 #
 # Emits a PreToolUse "deny" decision on a match; silent otherwise. It only ever
 # denies, never allows.
@@ -36,11 +38,15 @@ set -euo pipefail
 cmd=$(jq -r '.tool_input.command // empty')
 [ -z "$cmd" ] && exit 0
 
-# Splice every line continuation, as bash does before it runs the command (#1123). grep matches line
-# by line, so `git add -f foo \` then `.env` on the next line would otherwise slip past every site:
-# neither line holds both `git` and the path. An escaped `\\` before a newline is spliced too, which
-# can only add a deny, never lose one.
-cmd=${cmd//$'\\\n'/}
+# Drop the bodies of quoted heredocs and splice every line continuation outside them, as bash does
+# before it runs the command (lib/drop-quoted-heredoc-bodies.pl).
+#   - A `<<'EOF'` body is data, so a commit message that mentions `git add -A`, `xargs git add` or
+#     `alias.ap add` is not matched as if it ran (#1131).
+#   - grep matches line by line, so `git add -f foo \` then `.env` on the next line would otherwise
+#     slip past every site: neither line holds both `git` and the path (#1123).
+# On anything the helper does not model it splices every continuation and drops nothing, which can
+# only add a deny. A perl that fails ends the hook here, and the fail-closed trap denies.
+cmd=$(printf '%s' "$cmd" | "$(dirname "$0")/lib/drop-quoted-heredoc-bodies.pl")
 
 deny() {
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}' "$1"
