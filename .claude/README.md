@@ -54,9 +54,15 @@ that status and ends the hook on any other, so a crash does not read as "no matc
 for real, which is how `tmp-dir-guard.sh` and `deny-escaped-whitespace.sh` are tested. The grep
 guards do the same with their status (#925, #1101): 1 is no match, 2 or more ends the hook, and a
 check input is captured by assignment rather than read from a `< <(…)` process substitution, whose
-failure bash never checks. `block-scripts-data-reads.sh` and `guard-local-only-staging.sh` capture
-it themselves; every other grep guard runs as `match_status <text> grep_all …`, where
-`grep_all` is a grep that reads all of its input, as `match_status` requires. `fixtures/grep-fails/grep`
+failure bash never checks. `block-scripts-data-reads.sh` captures it itself; every other grep
+guard runs as `match_status <text> grep_all …`, where `grep_all` is a grep that reads all of its
+input, as `match_status` requires. No grep match step takes its text from a here-string: bash skips
+a command whose here-string temp file it cannot create (disk full, a text above the pipe buffer)
+with status 1, which would read as "no match" (#1108). `fixtures/fsize-limit-launcher.sh`
+reproduces that by running the hook under `ulimit -f 0`: padded `guard-local-only-staging.sh`
+cases under it must still reach that hook's own deny, and a padded `block-scripts-data-reads.sh`
+case, whose input jq still reads a here-string, must end in the fail-closed deny rather than a
+pass. `fixtures/grep-fails/grep`
 exits 2 on every call and so reaches only a hook's first grep; `fixtures/grep-fails-on/grep` exits
 2 only on the call whose arguments contain the case's `GREP_FAIL_ON` text and runs every other grep
 for real, so each later grep site (the `matches` sites of `guard-local-only-staging.sh`, the mktemp

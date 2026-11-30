@@ -152,10 +152,12 @@ cmd=$(jq -r '.tool_input.command // empty' <<< "$input")
 [ -z "$cmd" ] && exit 0
 
 # ── 1. quoted strings, checked whole (file names containing spaces) ────────────────────────────
-# Captured by assignment rather than read from `< <(…)`, whose failure bash never checks (#925).
-# grep status 1 is "no quoted string"; 2 or more is an error and ends the hook, so the fail-closed
-# trap denies.
-quoted_all=$(grep -oE "'[^']*'|\"[^\"]*\"" <<< "$cmd") || [ "$?" -eq 1 ]
+# Captured by assignment rather than read from `< <(…)`, whose failure bash never checks (#925),
+# and piped rather than fed a here-string, which bash skips with status 1 when it cannot create its
+# temp file (#1108). grep status 1 is "no quoted string"; 2 or more is an error and ends the hook,
+# so the fail-closed trap denies. grep -o reads all of its input, so the printf cannot die of
+# SIGPIPE, and pipefail keeps grep's own status.
+quoted_all=$(printf '%s\n' "$cmd" | grep -oE "'[^']*'|\"[^\"]*\"") || [ "$?" -eq 1 ]
 while IFS= read -r quoted; do
   # The here-string of an empty capture yields one empty line; slicing it would be a bash error.
   [ -z "$quoted" ] && continue

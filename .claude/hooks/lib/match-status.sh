@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 #
 # Sourced by the fail-closed hooks whose perl or grep match step decides by exit status (#1098,
-# #1102, #1101).
+# #1102, #1101, #1108).
 #
 # Such a step exits 0 on a match and 1 on none. Any other status is a step that failed, and read as
 # an `if` or `||` condition it would count as "no match" and let the call pass. match_status tells

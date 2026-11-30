@@ -29,7 +29,9 @@
 # An optional "launch" string is a command placed between the env assignments and the hook path,
 # so the hook runs as its child (e.g. fixtures/parent-pid-launcher.sh, which exports its own pid as
 # HOOK_DEADLINE_WRAPPER_PID, #929). It is token-replaced like the rest of the line, contains no
-# spaces, and is dropped before the line reaches the hook.
+# spaces, and is dropped before the line reaches the hook. fixtures/fsize-limit-launcher.sh makes
+# every here-string a padded case pushes past the pipe buffer fail as on a full disk (#1108; its
+# header has the mechanics); its pass case is the control that the hook otherwise still runs.
 # A "hook" may name a test fixture instead: test/fixtures/allow-list-probe, run with "launch":"bash",
 # answers is_listed_project from lib/allow-list.sh against fixtures/allow-last-refused.allow, because
 # the lib fixes its list to .claude/tmp-subdirs.allow and no hook can be pointed elsewhere (#925).

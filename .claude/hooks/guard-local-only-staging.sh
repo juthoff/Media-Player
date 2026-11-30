@@ -23,6 +23,8 @@
 set -euo pipefail
 # shellcheck source=lib/fail-closed.sh
 . "$(dirname "$0")/lib/fail-closed.sh"
+# shellcheck source=lib/match-status.sh
+. "$(dirname "$0")/lib/match-status.sh"
 
 cmd=$(jq -r '.tool_input.command // empty')
 [ -z "$cmd" ] && exit 0
@@ -33,18 +35,13 @@ deny() {
 }
 
 # matches reports whether the command matches the extended regex $1: status 0 on a match, 1 on none.
-# Any other grep status is an error, not a miss (#925), so it ends the hook with that status and the
-# fail-closed EXIT trap denies; it exits rather than returns because `set -e` is off in the `if` and
-# `||` contexts every caller uses.
-# Here-string, not `printf | grep -q`: GNU grep -q exits at the first match, and under pipefail the
-# printf it leaves writing to a closed pipe dies of SIGPIPE, which turns a match into a miss.
+# Any other grep status is an error, not a miss (#925): match_status ends the hook with it, so the
+# fail-closed EXIT trap denies. lib/match-status.sh says why the text is piped, not a here-string
+# (#1108), and why the step is grep_all.
 #
 #   matches '\bgit\b'   # `git add x` → 0; `ls` → 1; grep crashes → hook exits 2 → deny
 matches() {
-  local status=0
-  grep -Eq "$1" <<< "$cmd" || status=$?
-  [ "$status" -le 1 ] || exit "$status"
-  return "$status"
+  match_status "$cmd" grep_all -E -e "$1"
 }
 
 # Only consider commands that invoke git at all.
