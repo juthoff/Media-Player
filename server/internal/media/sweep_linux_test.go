@@ -66,7 +66,13 @@
 //     sweep.leaders maps the pid the fake recorded to the run's command while
 //     it runs, runChild's error (SIGKILL), and that no entry maps to that
 //     command once runChild has returned
+//  8. enableDescendantSweep's failures (#1114) — setSubreaper refusing, or
+//     readChildren failing. checks: its return (false), the ERROR line,
+//     sweep.on (false) and the real PR_GET_CHILD_SUBREAPER (0)
+//  9. sweepDescendants' failures (#1114) — listOrphans failing, or reporting
+//     an orphan every pass. checks: the ERROR line and reapOrphan's call count
 //
+// Scenarios 8 and 9 swap package variables, so they are not parallel either.
 // Scenarios 5 to 7 run in parallel with the rest of the binary; none turns the
 // sweep on. Scenarios 5 and 6 seed negative pids, which no real child has, so
 // a leader startTracked records beside them never collides with their entries,
@@ -75,10 +81,6 @@
 // pid cannot make it pass or fail.
 //
 // Out of scope:
-//   - enableDescendantSweep's failure path, its false return and ERROR log:
-//     the prctl needs no privilege and /proc is always mounted where these
-//     tests run, so a refusal needs a seccomp profile or a /proc-less
-//     container, neither stageable from a test.
 //   - A descendant that only called setpgid: it stays in the session but leaves
 //     the group, and is re-parented and swept exactly as a setsid one is; setsid
 //     is the stronger departure and the one the group kill misses for sure.
@@ -95,9 +97,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 // sessionLeavingProgram is the perl program sweepingBinary's fake runs, with
@@ -475,6 +479,111 @@ func TestRunChildTracksItsLeader(t *testing.T) {
 						"want it forgotten: a reaped leader left tracked would shield whatever reuses "+
 						"its pid from the sweep", leaderPID)
 				}
+			}
+		})
+	}
+}
+
+// prGetChildSubreaper is prctl's PR_GET_CHILD_SUBREAPER option.
+const prGetChildSubreaper = 37
+
+// childSubreaper reads this process's real subreaper attribute.
+func childSubreaper(t *testing.T) int32 {
+	t.Helper()
+
+	var v int32
+	if _, _, errno := syscall.Syscall(syscall.SYS_PRCTL, prGetChildSubreaper, uintptr(unsafe.Pointer(&v)), 0); errno != 0 {
+		t.Fatalf("PR_GET_CHILD_SUBREAPER: %v", errno)
+	}
+	return v
+}
+
+// TestEnableDescendantSweepFailures covers scenario 8 in the file header.
+func TestEnableDescendantSweepFailures(t *testing.T) {
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+		// refusePrctl fakes setSubreaper(1) failing; otherwise readChildren fails.
+		refusePrctl bool
+		// wantLog is the ERROR line's message.
+		wantLog string
+	}{
+		{name: "a refused prctl leaves the sweep off", refusePrctl: true,
+			wantLog: "could not make the server a child subreaper"},
+		{name: "an unreadable children file leaves the sweep and the subreaper off",
+			wantLog: "could not list the server's children"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the return, the ERROR line, sweep.on and
+			// PR_GET_CHILD_SUBREAPER.
+			realSet, realRead := setSubreaper, readChildren
+			t.Cleanup(func() {
+				setSubreaper, readChildren = realSet, realRead
+				disableDescendantSweep(t)
+			})
+			if tc.refusePrctl {
+				setSubreaper = func(uintptr) syscall.Errno { return syscall.EPERM }
+			} else {
+				readChildren = func(string) ([]byte, error) { return nil, os.ErrNotExist }
+			}
+			logger, logged := warningRecorder()
+
+			if enableDescendantSweep(logger) || sweep.on {
+				t.Errorf("enableDescendantSweep() true or sweep.on = %v, want both false", sweep.on)
+			}
+			if got := logged(); !strings.Contains(got, "level=ERROR") || !strings.Contains(got, tc.wantLog) {
+				t.Errorf("log = %q, want an ERROR line %q", got, tc.wantLog)
+			}
+			if got := childSubreaper(t); got != 0 {
+				t.Errorf("PR_GET_CHILD_SUBREAPER = %d, want 0: a subreaper with no sweep piles up zombies", got)
+			}
+		})
+	}
+}
+
+// TestSweepDescendantsFailures covers scenario 9 in the file header.
+func TestSweepDescendantsFailures(t *testing.T) {
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+		// listErr is listOrphans' error; nil reports one orphan on every pass.
+		listErr error
+		// wantReaped is how many times reapOrphan must run.
+		wantReaped int
+		// wantLog is the end of the ERROR line.
+		wantLog string
+	}{
+		{name: "an unlistable children file sweeps nothing", listErr: os.ErrPermission,
+			wantLog: `media child descendants are not swept" error="permission denied"`},
+		{name: "orphans still appearing stop the sweep at its pass bound", wantReaped: maxSweepPasses,
+			wantLog: `still appearing after the sweep's last pass" passes=100`},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: reapOrphan's call count and the ERROR line.
+			realList, realReap := listOrphans, reapOrphan
+			t.Cleanup(func() { listOrphans, reapOrphan = realList, realReap })
+			// A negative pid no process has; the fake reap never signals it.
+			listOrphans = func() ([]int, error) {
+				if tc.listErr != nil {
+					return nil, tc.listErr
+				}
+				return []int{-9623}, nil
+			}
+			reaped := 0
+			reapOrphan = func(int) { reaped++ }
+			logger, logged := warningRecorder()
+
+			sweepDescendants(t.Context(), logger)
+
+			if reaped != tc.wantReaped {
+				t.Errorf("reapOrphan ran %d times, want %d", reaped, tc.wantReaped)
+			}
+			if got := logged(); !strings.Contains(got, "level=ERROR") || !strings.Contains(got, tc.wantLog) {
+				t.Errorf("log = %q, want an ERROR line ending %q", got, tc.wantLog)
 			}
 		})
 	}

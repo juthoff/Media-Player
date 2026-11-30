@@ -55,6 +55,31 @@ var sweep struct {
 // enableOnce makes EnableDescendantSweep's prctl happen at most once.
 var enableOnce sync.Once
 
+// setSubreaper, readChildren, listOrphans and reapOrphan are seams: only
+// sweep_linux_test.go replaces them, to reach failures an unprivileged test
+// cannot induce (#1114).
+
+// setSubreaper sets (on = 1) or clears (on = 0) this process's
+// PR_SET_CHILD_SUBREAPER attribute, returning prctl's errno (0 on success).
+var setSubreaper = func(on uintptr) syscall.Errno {
+	_, _, errno := syscall.Syscall(syscall.SYS_PRCTL, prSetChildSubreaper, on, 0)
+	return errno
+}
+
+// readChildren reads one thread's children file.
+var readChildren = os.ReadFile
+
+// listOrphans is the lister sweepDescendants calls on each pass.
+var listOrphans = untrackedChildren
+
+// reapOrphan kills the orphan pid and waits for it. On unix FindProcess always
+// succeeds.
+var reapOrphan = func(pid int) {
+	p, _ := os.FindProcess(pid)
+	_ = p.Kill()
+	_, _ = p.Wait()
+}
+
 // EnableDescendantSweep makes this process a child subreaper and turns the
 // descendant sweep on, so a process a media child forked that left the
 // child's process group with setsid or setpgid is still killed and reaped
@@ -74,7 +99,7 @@ func EnableDescendantSweep(logger *slog.Logger) {
 // test can turn the sweep on (and off again) itself. It reports whether the
 // sweep is on.
 func enableDescendantSweep(logger *slog.Logger) bool {
-	if _, _, errno := syscall.Syscall(syscall.SYS_PRCTL, prSetChildSubreaper, 1, 0); errno != 0 {
+	if errno := setSubreaper(1); errno != 0 {
 		logger.Error("could not make the server a child subreaper; media child descendants that leave their process group are not swept",
 			"error", errno)
 		return false
@@ -82,10 +107,10 @@ func enableDescendantSweep(logger *slog.Logger) bool {
 	// One read up front: a kernel without CONFIG_PROC_CHILDREN has no children
 	// file, and finding that out on every run would log the same ERROR each
 	// time.
-	if _, err := os.ReadFile(filepath.Join(taskDir, strconv.Itoa(os.Getpid()), "children")); err != nil {
+	if _, err := readChildren(filepath.Join(taskDir, strconv.Itoa(os.Getpid()), "children")); err != nil {
 		// Undone, or escaped descendants would be re-parented here with no
 		// sweep to reap them, and pile up as zombies init used to reap.
-		_, _, _ = syscall.Syscall(syscall.SYS_PRCTL, prSetChildSubreaper, 0, 0)
+		_ = setSubreaper(0)
 		logger.Error("could not list the server's children; media child descendants that leave their process group are not swept",
 			"error", err)
 		return false
@@ -145,7 +170,7 @@ func sweepDescendants(ctx context.Context, logger *slog.Logger) {
 	sweep.reapMu.Lock()
 	defer sweep.reapMu.Unlock()
 	for range maxSweepPasses {
-		orphans, err := untrackedChildren()
+		orphans, err := listOrphans()
 		if err != nil {
 			logger.ErrorContext(ctx, "could not list the server's children; media child descendants are not swept",
 				"error", err)
@@ -155,10 +180,7 @@ func sweepDescendants(ctx context.Context, logger *slog.Logger) {
 			return
 		}
 		for _, pid := range orphans {
-			// On unix FindProcess always succeeds.
-			p, _ := os.FindProcess(pid)
-			_ = p.Kill()
-			_, _ = p.Wait()
+			reapOrphan(pid)
 		}
 	}
 	logger.ErrorContext(ctx, "media child descendants were still appearing after the sweep's last pass",
@@ -185,7 +207,7 @@ func untrackedChildren() ([]int, error) {
 	}
 	var orphans []int
 	for _, task := range tasks {
-		raw, err := os.ReadFile(filepath.Join(taskDir, task.Name(), "children"))
+		raw, err := readChildren(filepath.Join(taskDir, task.Name(), "children"))
 		if errors.Is(err, os.ErrNotExist) {
 			// The thread exited between the listing and the read.
 			continue
