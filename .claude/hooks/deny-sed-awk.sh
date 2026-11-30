@@ -23,6 +23,8 @@
 set -euo pipefail
 # shellcheck source=lib/fail-closed.sh
 . "$(dirname "$0")/lib/fail-closed.sh"
+# shellcheck source=lib/match-status.sh
+. "$(dirname "$0")/lib/match-status.sh"
 
 cmd=$(jq -r '.tool_input.command // empty')
 [ -z "$cmd" ] && exit 0
@@ -33,9 +35,7 @@ text=$(printf '%s\n' "$cmd" | perl -0pe '
   s/(?<!<)<<(-?)\s*(["\x27]?)(\w+)\2([^\n]*\n).*?^\t*\3$/<<$1$3$4/gms;
 ')
 
-# A here-string, not `printf | grep -q`: under pipefail the printf that GNU grep -q stops reading
-# at its first match dies of SIGPIPE, turning the match into a miss.
-if grep -Eq '(^|[;&|({`]|\$\()[[:space:]]*((xargs|env|command|exec|nice|time)[[:space:]]+)?(sed|awk|gawk)([[:space:]]|$)' <<< "$text"; then
+if match_status "$text" grep_all -E '(^|[;&|({`]|\$\()[[:space:]]*((xargs|env|command|exec|nice|time)[[:space:]]+)?(sed|awk|gawk)([[:space:]]|$)'; then
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}' \
     "Do not use sed or awk in Bash: their scripts can read or write any file, so the read block cannot check them. Read line ranges with the Read tool (offset/limit) and make replacements with the Edit tool (replace_all for renames)."
   exit 0

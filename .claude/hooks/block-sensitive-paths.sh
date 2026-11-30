@@ -30,6 +30,8 @@ set -euo pipefail
 set -f
 # shellcheck source=lib/fail-closed.sh
 . "$(dirname "$0")/lib/fail-closed.sh"
+# shellcheck source=lib/match-status.sh
+. "$(dirname "$0")/lib/match-status.sh"
 
 cmd=$(jq -r '.tool_input.command // empty')
 [ -z "$cmd" ] && exit 0
@@ -75,9 +77,7 @@ while IFS= read -r seg; do
   first="${first##*/}"
   case "$first" in
     rg|grep|ugrep|ug|ugrep+|ug+)
-      # A here-string, not `printf | grep -q`: under pipefail the printf that GNU grep -q stops
-      # reading at its first match dies of SIGPIPE, turning the match into a miss.
-      if grep -Eq -- '(^|[[:space:]])(--no-ignore[a-z-]*|--ignore-files=[^[:space:]]*|-u+)([[:space:]]|$)' <<< "$seg"; then
+      if match_status "$seg" grep_all -E -- '(^|[[:space:]])(--no-ignore[a-z-]*|--ignore-files=[^[:space:]]*|-u+)([[:space:]]|$)'; then
         deny "Refusing '$first' with an ignore-file bypass flag: the search would read the secret files listed in .rgignore."
       fi
       ;;

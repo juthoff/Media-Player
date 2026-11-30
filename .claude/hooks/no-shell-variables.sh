@@ -21,6 +21,8 @@ set -euo pipefail
 set -f
 # shellcheck source=lib/fail-closed.sh
 . "$(dirname "$0")/lib/fail-closed.sh"
+# shellcheck source=lib/match-status.sh
+. "$(dirname "$0")/lib/match-status.sh"
 
 cmd=$(jq -r '.tool_input.command // empty')
 [ -z "$cmd" ] && exit 0
@@ -37,10 +39,11 @@ check() {
   local text="$1" visible segments seg first
 
   # $NAME / ${...} outside single quotes; heredoc bodies are dropped, "..." content kept. Stripped
-  # in an assignment, so a failing strip ends the hook, and matched from a here-string, so the
-  # strip that GNU grep -q stops reading at its first match cannot die of SIGPIPE into a miss.
+  # in an assignment, so a failing strip ends the hook, and matched through match_status, so a
+  # failing grep ends it too rather than reading as no match (#1101).
   visible=$(printf '%s\n' "$text" | "$strip" --keep-double)
-  if grep -Eq '\$(\{|[A-Za-z_])' <<< "$visible"; then
+  # shellcheck disable=SC2016  # a regex for a literal $, not an expansion
+  if match_status "$visible" grep_all -E '\$(\{|[A-Za-z_])'; then
     deny "Refusing a shell variable reference: write the literal path or value instead of \$NAME / \${...} (the repository's absolute path, not \$CLAUDE_PROJECT_DIR)."
   fi
 

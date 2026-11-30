@@ -4,7 +4,8 @@
 # PATH, it exits 2 on a call whose arguments contain the text in the case's GREP_FAIL_ON env and
 # hands every other call to the real /usr/bin/grep. fixtures/grep-fails/grep fails every call, so
 # only the first grep of a hook ever errors; this one lets the earlier greps run for real and fails
-# the one named, which is how each later `matches` site of guard-local-only-staging.sh is reached.
+# the one named, which is how each later `matches` site of guard-local-only-staging.sh and the
+# mktemp and write-verb greps of tmp-dir-guard.sh (#1101) are reached.
 # It exits 2, not 1: to grep 1 means "no match", so only a status above 1 tells an error from a
 # miss. It exits 3 when GREP_FAIL_ON is unset or empty, so a case that forgot it cannot pass by
 # running every grep for real. It lives in its own directory, so it shadows no jq, perl, ps or bash.

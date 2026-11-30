@@ -57,7 +57,9 @@ relative_to_prefix() {
 
 session_id=$(printf '%s' "$input" | jq -r '.session_id // empty')
 session_scratchpad=""
-if printf '%s' "$session_id" | grep -Eq '^[0-9a-f-]{36}$'; then
+# A bash regex, not grep: it cannot fail open (#1101), and its ^ and $ anchor the whole string
+# rather than one line of it, so an id with a newline in it is no UUID.
+if [[ "$session_id" =~ ^[0-9a-f-]{36}$ ]]; then
   session_scratchpad="$session_id/scratchpad"
 fi
 
@@ -115,18 +117,17 @@ is_scratch_ts_command "$cmd" && exit 0
 # Heredoc bodies go (they are data), quoted strings keep their content (they may be paths).
 text=$(printf '%s\n' "$cmd" | "$hooks_dir/lib/strip-shell-text.pl" --keep-double)
 
-# A here-string, not `printf | grep -q`: under pipefail the printf that GNU grep -q stops reading
-# at its first match dies of SIGPIPE, turning the match into a miss.
-if grep -Eq '(^|[^A-Za-z0-9_.-])mktemp([^A-Za-z0-9_.-]|$)' <<< "$text"; then
+# Each match step below goes through match_status (lib/match-status.sh), so a failing grep or
+# perl ends the hook rather than reading as no match (#1101).
+if match_status "$text" grep_all -E '(^|[^A-Za-z0-9_.-])mktemp([^A-Za-z0-9_.-]|$)'; then
   decide deny "Refusing mktemp: its random name only works through a variable. Use a fixed subdirectory of $prefix that is named in the plan and listed in .claude/tmp-subdirs.allow, and write its path literally."
 fi
 
 writes=0
-if grep -Eq '(^|[;&|(`[:space:]])(mkdir|tee|cp|mv|touch|rm|rmdir|ln|install|rsync|unzip|tar|dd|truncate)([[:space:]]|$)' <<< "$text"; then
+if match_status "$text" grep_all -E '(^|[;&|(`[:space:]])(mkdir|tee|cp|mv|touch|rm|rmdir|ln|install|rsync|unzip|tar|dd|truncate)([[:space:]]|$)'; then
   writes=1
 elif match_status "$text" perl -0ne 'exit(m{>>?\s*(?!&|/dev/null)\S} ? 0 : 1)'; then
-  # A redirect to anything but /dev/null or a duplicated descriptor. A perl that fails ends the
-  # hook (lib/match-status.sh) rather than reading as "no write".
+  # A redirect to anything but /dev/null or a duplicated descriptor.
   writes=1
 fi
 

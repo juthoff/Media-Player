@@ -20,13 +20,13 @@
 set -euo pipefail
 # shellcheck source=lib/fail-closed.sh
 . "$(dirname "$0")/lib/fail-closed.sh"
+# shellcheck source=lib/match-status.sh
+. "$(dirname "$0")/lib/match-status.sh"
 
 cmd=$(jq -r '.tool_input.command // empty')
 [ -z "$cmd" ] && exit 0
 
-# A here-string, not `printf | grep -q`: under pipefail the printf that GNU grep -q stops reading
-# at its first match dies of SIGPIPE, turning the match into a miss.
-if grep -q "{[\"']" <<< "$cmd"; then
+if match_status "$cmd" grep_all "{[\"']"; then
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}' \
     "A { followed by a quote reads as brace-expansion obfuscation to the permission checker, which then prompts, heredoc bodies included. Write the JSON or other literal text to a file in the session scratchpad with the Write tool and redirect it in with <."
   exit 0

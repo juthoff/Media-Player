@@ -490,3 +490,21 @@
 {"expect":"pass","hook":"test/fixtures/allow-list-probe","launch":"bash","tool_name":"Write","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/git-fails:STUB_PATH_TAIL","CLAUDE_PROJECT_DIR":""},"tool_input":{"file_path":"/listed-dir/a.txt"}}
 {"expect":"pass","hook":"allow-scratch-ts","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/id-fails:STUB_PATH_TAIL","CLAUDE_PROJECT_DIR":"/x"},"tool_input":{"command":"tsc --noEmit /private/tmp/claude-/-x/630713f3-5753-4e0b-bd30-6f5027f4b9b4/scratchpad/hook-fixtures/a.ts"}}
 {"expect":"pass","hook":"allow-scratch-ts","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/git-fails:STUB_PATH_TAIL","CLAUDE_PROJECT_DIR":""},"tool_input":{"command":"./node_modules/.bin/tsc --noEmit TMP_ROOT/ts-scratch-example/a.ts"}}
+{"expect":"deny","reason":"no-shell-variables.sh could not check this call","hook":"no-shell-variables","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-fails:STUB_PATH_TAIL"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","reason":"block-sensitive-paths.sh could not check this call","hook":"block-sensitive-paths","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-fails:STUB_PATH_TAIL"},"tool_input":{"command":"rg -n foo server"}}
+{"expect":"deny","reason":"deny-brace-quote.sh could not check this call","hook":"deny-brace-quote","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-fails:STUB_PATH_TAIL"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","reason":"deny-sed-awk.sh could not check this call","hook":"deny-sed-awk","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-fails:STUB_PATH_TAIL"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","reason":"deny-globs.sh could not check this call","hook":"deny-globs","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-fails:STUB_PATH_TAIL"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","reason":"deny-quotes.sh could not check this call","hook":"deny-quotes","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-fails:STUB_PATH_TAIL"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","reason":"tmp-dir-guard.sh could not check this call","hook":"tmp-dir-guard","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-fails:STUB_PATH_TAIL"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","reason":"tmp-dir-guard.sh could not check this call","hook":"tmp-dir-guard","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-fails-on:STUB_PATH_TAIL","GREP_FAIL_ON":"mktemp"},"tool_input":{"command":"ls server"}}
+{"expect":"deny","reason":"tmp-dir-guard.sh could not check this call","hook":"tmp-dir-guard","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-fails-on:STUB_PATH_TAIL","GREP_FAIL_ON":"truncate"},"tool_input":{"command":"ls server"}}
+{"expect":"ask","hook":"tmp-dir-guard","tool_name":"Write","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b\n../x","tool_input":{"file_path":"TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/a.txt"}}
+{"expect":"ask","hook":"tmp-dir-guard","tool_name":"Write","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b\n../x","tool_input":{"file_path":"TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b\n../x/scratchpad/a.txt"}}
+{"expect":"deny","reason":"Refusing mktemp","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"git status\nmktemp -d"}}
+{"expect":"pass","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"ls PROJECT_DIR/docs/no-mktemp-here"}}
+{"expect":"ask","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"git status\nmkdir -p TMP_PREFIX/unlisted"}}
+{"expect":"pass","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"ls -l TMP_PREFIX/unlisted/rmdir.log"}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg --ignore-files=x foo server"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg -n x-uu server"}}
+{"expect":"deny","reason":"Do not use sed or awk","hook":"deny-sed-awk","tool_name":"Bash","tool_input":{"command":"git status\nsed -n 1p f"}}

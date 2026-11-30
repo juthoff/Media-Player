@@ -52,14 +52,15 @@ that status and ends the hook on any other, so a crash does not read as "no matc
 `lib/match-status.sh`'s `match_status` does that capture and pipes the text in itself (#1102);
 `fixtures/perl-0ne-fails/perl` exits 2 on those `perl -0ne` steps alone and runs every other perl
 for real, which is how `tmp-dir-guard.sh` and `deny-escaped-whitespace.sh` are tested. The grep
-guards of `block-scripts-data-reads.sh` and `guard-local-only-staging.sh` do the same with their
-status (#925; the remaining `if grep` sites are #1101): 1 is no match, 2 or more ends the hook, and a check
-input is captured by assignment rather than read from a `< <(…)` process substitution, whose
-failure bash never checks. `fixtures/grep-fails/grep` exits 2 on every call and tests
-`block-scripts-data-reads.sh` and `guard-local-only-staging.sh`, but reaches only their first grep;
-`fixtures/grep-fails-on/grep` exits 2 only on the call whose arguments contain the case's
-`GREP_FAIL_ON` text and runs every other grep for real, so each later `matches` site of
-`guard-local-only-staging.sh` has a case of its own (#1105); `perl-0ne-fails` covers the
+guards do the same with their status (#925, #1101): 1 is no match, 2 or more ends the hook, and a
+check input is captured by assignment rather than read from a `< <(…)` process substitution, whose
+failure bash never checks. `block-scripts-data-reads.sh` and `guard-local-only-staging.sh` capture
+it themselves; every other grep guard runs as `match_status <text> grep_all …`, where
+`grep_all` is a grep that reads all of its input, as `match_status` requires. `fixtures/grep-fails/grep`
+exits 2 on every call and so reaches only a hook's first grep; `fixtures/grep-fails-on/grep` exits
+2 only on the call whose arguments contain the case's `GREP_FAIL_ON` text and runs every other grep
+for real, so each later grep site (the `matches` sites of `guard-local-only-staging.sh`, the mktemp
+and write-verb greps of `tmp-dir-guard.sh`) has a case of its own (#1105); `perl-0ne-fails` covers the
 `bash -c` payload step of `no-shell-variables.sh`. The
 allow-only hooks (`allow-scratch-ts.sh`, `allow-tracked-source-edits.sh`) and the PostToolUse
 `format-on-edit.sh` need no trap: when they fail, the normal flow is all that is left.

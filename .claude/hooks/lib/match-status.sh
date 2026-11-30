@@ -1,8 +1,9 @@
 # shellcheck shell=bash
 #
-# Sourced by the fail-closed hooks whose perl match step decides by exit status (#1098, #1102).
+# Sourced by the fail-closed hooks whose perl or grep match step decides by exit status (#1098,
+# #1102, #1101).
 #
-# Such a step exits 0 on a match and 1 on none. Any other status is a perl that failed, and read as
+# Such a step exits 0 on a match and 1 on none. Any other status is a step that failed, and read as
 # an `if` or `||` condition it would count as "no match" and let the call pass. match_status tells
 # the two apart and ends the hook on an error, so lib/fail-closed.sh's EXIT trap denies.
 #
@@ -31,4 +32,19 @@ match_status() {
   printf '%s\n' "$1" | "${@:2}" || status=$?
   [ "$status" -le 1 ] || exit "$status"
   return "$status"
+}
+
+# grep_all runs grep "$@" on stdin and returns grep's status (0 match, 1 none, 2 or more an error),
+# discarding its output, so it is the grep step to hand match_status. It reads all of its input,
+# which grep -q does not, and neither does a grep whose output is /dev/null: GNU grep detects that
+# and stops at the first match, -c included. So the count goes to a command substitution, a pipe.
+#
+#   match_status ax grep_all -E 'x'   # → 0
+#   match_status ab grep_all -E 'x'   # → 1
+#   match_status ab grep_all -E '('   # → grep exits 2 → hook exits 2 → fail-closed deny
+grep_all() {
+  # Declared apart: `local count=$(…)` would return local's 0 rather than grep's status.
+  local count
+  # shellcheck disable=SC2034  # the count is only drained; the status is the answer
+  count=$(grep -c "$@")
 }
