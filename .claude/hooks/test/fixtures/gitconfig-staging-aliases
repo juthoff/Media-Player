@@ -1,0 +1,7 @@
+[alias]
+	ap = add
+	aa = add -A
+	ash = !git add -A
+	cm = commit
+[alias "sa"]
+	command = add

@@ -14,9 +14,12 @@
 # `git add -f` or a path typed by hand slips past .gitignore.
 #
 # It also denies credential-shaped paths (mirroring the Read deny list in
-# settings.json) and broad adds (git add . / -A / --all) that would sweep in
-# whatever happens to be dirty, and indirect staging (under xargs or with
-# --pathspec-from-file), whose paths it cannot see.
+# settings.json) and broad adds (git add/stage with . / :/ / -A, bundled or not /
+# --all or an abbreviation / --no-ignore-removal) that would sweep in whatever
+# happens to be dirty, and indirect staging (under xargs or with
+# --pathspec-from-file), whose paths it cannot see. git aliases for a staging
+# verb are expanded before any of it is matched, and defining one is denied
+# (#1130).
 #
 # Line continuations are spliced before any of it is matched, so a path on the
 # line after `git add -f … \` is checked like one on the same line.
@@ -57,8 +60,63 @@ matches() {
 # Only consider commands that invoke git at all.
 matches '\bgit\b' || exit 0
 
+# Expand git aliases (#1130). `git ap -A` after `git config alias.ap add` names no staging verb, so
+# the gate below would let it through before any check ran. For every alias whose value names a
+# staging verb, each `git … <alias> <args>` in the command gets a line `git <value> <args>` appended,
+# and every check below then sees the expansion. Appending can only add a deny, never lose one.
+#
+# `git config --list`, not `--get-regexp`: the latter exits 1 both for "no alias" and for many real
+# failures, so a broken git would read as no aliases. Here any non-zero status ends the hook, and the
+# fail-closed trap denies. Read through a process substitution, not a here-string (#1108).
+#
+#   alias.ap=add,   `git -C server ap .`  → appends `git add  .`  → Broad deny
+#   alias.aa=add -A, `git aa`             → appends `git add -A`  → Broad deny
+#
+# git looks an alias up case-insensitively (`git AA` runs alias.aa), hence nocasematch. An alias
+# may also be `[alias "<name>"] command = <value>`, listed as alias.<name>.command, whose name can
+# hold any character: it is matched quoted, so literally, never as regex. The alias ends at any
+# character a name does not continue with, so `git aa>/dev/null` is a use too.
+config=$(git config --list) || exit
+# The alias as a whole word after `git` and any global options, then its arguments (group 3) up to
+# the next command separator. In variables because a bash regex with spaces cannot be inline.
+pre_re="(^|[^[:alnum:]_.-])git[[:space:]]([^|;&]*[[:space:]])?"
+post_re="([^[:alnum:]_.|;&-][^|;&]*)?([|;&]|$)"
+# On for the whole loop, so every [[ ]] in it ignores case: harmless for the entry and verb tests
+# (git config --list prints keys in lower case, and over-matching a verb only adds a deny), but
+# anything added inside the loop inherits it. The grep checks below never see it.
+shopt -s nocasematch
+while IFS= read -r entry; do
+  # A plain alias name is a config key, so letters, digits and `-` only: that keeps
+  # `alias.sa.command=add` from reading as an alias named `sa.command` in the first branch.
+  [[ $entry =~ ^alias\.([[:alnum:]-]+)=(.*)$ || $entry =~ ^alias\.([^=]+)\.command=(.*)$ ]] || continue
+  alias_name=${BASH_REMATCH[1]}
+  alias_value=${BASH_REMATCH[2]}
+  [[ $alias_value =~ (^|[^[:alnum:]_-])(add|stage|commit|rm)([^[:alnum:]_-]|$) ]] || continue
+  rest=$cmd
+  while [[ $rest =~ $pre_re"$alias_name"$post_re ]]; do
+    # Group 2 is longest-match, so in `git ap -A notes ap` the alias it matched is the last `ap` and
+    # the first one's `-A` sits in group 2; carrying it keeps that use's arguments in the expansion.
+    # The spaces are load-bearing: the checks below need whitespace before a flag or path (`add -A`).
+    # Group 2 also carries global options, so `git -C . ap x` expands to `git add -C . x` and is
+    # denied as Broad: a known false positive, accepted because it errs towards a deny.
+    cmd+=$'\n'"git ${alias_value} ${BASH_REMATCH[2]} ${BASH_REMATCH[3]}"
+    rest=${rest#*"${BASH_REMATCH[0]}"}
+  done
+done < <(printf '%s\n' "$config")
+shopt -u nocasematch
+
 # Does this command stage, commit, or remove anything? If not, nothing to guard.
 matches 'git\b[^|;&]*\b(add|stage|commit|rm)\b' || exit 0
+
+# Defining an alias for a staging verb (#1130): a later `git <alias> -A` in this same call, as with
+# `git -c alias.ap=add ap -A`, runs before the alias is in any config the expansion above reads, and
+# one written with `git config` would let the next call name no verb at all.
+# The section name is case-insensitive (`ALIAS.ap`), and `alias.<name>.command` defines one too.
+# The `alias|` branch is redundant with the bracketed one on purpose: it puts the literal `alias` in
+# grep's arguments, which is how the GREP_FAIL_ON=alias fail-closed case reaches this site.
+if matches '\b(alias|[Aa][Ll][Ii][Aa][Ss])\.[^[:space:]=|;&]+(=|[[:space:]])[^|;&]*\b(add|stage|commit|rm)\b'; then
+  deny "Defining a git alias for add, stage, commit or rm hides staging from this hook. Run the git verb itself with explicit paths."
+fi
 
 # Per-machine Claude Code state — tracked siblings are fine, these are not.
 if matches 'git\b[^|;&]*\b(add|stage|commit|rm)\b[^|;&]*(settings\.local\.json|scheduled_tasks\.lock)'; then
@@ -70,8 +128,15 @@ if matches 'git\b[^|;&]*\b(add|stage|commit|rm)\b[^|;&]*(\.env([^[:alnum:]]|$)|\
   deny "That path looks like a credential or secret (.env, key/cert, SMB credentials, add-on options). Do not commit it."
 fi
 
-# Broad add (git add . / -A / --all) that would sweep in whatever is dirty.
-if matches 'git\b[^|;&]*\badd\b[^|;&]*([[:space:]](-A|--all)([[:space:]]|$)|[[:space:]]\.([[:space:]]|$))'; then
+# Broad add that would sweep in whatever is dirty, under `add` or its synonym `stage` (#1130):
+#   -A, and any bundle of short flags holding it (-fA, -uA): no `git add` short flag takes an
+#       argument, so an A in a bundle is always -A
+#   --all and its abbreviations --al, --a; --no-ignore-removal (the same as --all) down to
+#       --no-ignore-r, its shortest unambiguous prefix
+#   the pathspecs `.` and `:/` (the root), each as a whole word, so `:/server/main.go` passes
+# A word ends at anything a path does not continue with, not only whitespace: `git add -A;ls`,
+# `git add .&&…` and `git add -A>/dev/null` stage the tree as surely as `git add -A`.
+if matches 'git\b[^|;&]*\b(add|stage)\b[^|;&]*[[:space:]](-[[:alnum:]]*A[[:alnum:]]*|--al?l?|--no-ignore-r[[:alpha:]-]*|\.|:/)([^[:alnum:]_./~-]|$)'; then
   deny "Broad 'git add' sweeps in unrelated and local-only files. Stage explicit paths instead."
 fi
 
