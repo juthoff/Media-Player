@@ -19,7 +19,8 @@
 # happens to be dirty, and indirect staging (under xargs or with
 # --pathspec-from-file), whose paths it cannot see. git aliases for a staging
 # verb are expanded before any of it is matched, and defining one is denied
-# (#1130).
+# (#1130). Aliases are read from the cwd and from every `git -C` target, since
+# git takes them from the directory it runs in (#1137).
 #
 # Line continuations are spliced before any of it is matched, so a path on the
 # line after `git add -f … \` is checked like one on the same line. The bodies of
@@ -66,6 +67,58 @@ matches() {
 # Only consider commands that invoke git at all.
 matches '\bgit\b' || exit 0
 
+# split_global_options splits the text after `git` into the global options git reads before the
+# subcommand (g_prefix, leading whitespace included) and everything after them (g_rest), and sets
+# g_dir to the directory the `-C` options name, chained as git chains them: an absolute path
+# replaces, a relative one is appended (#1137). g_dir is "" when no -C names one.
+# The options that take a separate argument are listed; any other `-…` word stands alone, so in
+# `git -p ap -A` the `ap` is not read as -p's argument. One layer of surrounding quotes and a
+# leading `~` are undone on a -C argument as the shell would; anything stranger (a quoted path with
+# a space) is not modelled and simply names no existing directory.
+# Case-sensitive whatever the caller has set: `case` obeys nocasematch, and `-c` is not `-C`.
+#
+#   split_global_options '-C a -C b ap -A '  → g_prefix='-C a -C b ', g_rest='ap -A ', g_dir=a/b
+#   split_global_options 'ap -A notes '      → g_prefix='', g_rest='ap -A notes ', g_dir=''
+split_global_options() {
+  local was_nocase= word arg
+  shopt -q nocasematch && was_nocase=1
+  shopt -u nocasematch
+  g_prefix= g_rest=$1 g_dir=
+  while [[ $g_rest =~ ^([[:space:]]*)(-[^[:space:]]*)[[:space:]]+ ]]; do
+    word=${BASH_REMATCH[2]}
+    g_prefix+=${BASH_REMATCH[0]}
+    g_rest=${g_rest:${#BASH_REMATCH[0]}}
+    # The options git's handle_options() reads with a separate argument. One missing here ends the
+    # peel at its argument, so any -C after it is never read and its aliases are missed.
+    case $word in
+      -C|-c|--config-env|--git-dir|--work-tree|--namespace|--attr-source) ;;
+      *) continue ;;
+    esac
+    # An option at the very end has no argument word yet: nothing more to peel.
+    [[ $g_rest =~ ^([^[:space:]]+)[[:space:]]+ ]] || break
+    arg=${BASH_REMATCH[1]}
+    g_prefix+=${BASH_REMATCH[0]}
+    g_rest=${g_rest:${#BASH_REMATCH[0]}}
+    [[ $word == -C ]] || continue
+    if [[ ${#arg} -ge 2 && ( $arg == \"*\" || $arg == \'*\' ) ]]; then
+      arg=${arg:1:${#arg}-2}
+    fi
+    if [[ $arg == '~' || $arg == '~/'* ]]; then
+      arg=${HOME-}${arg:1}
+    fi
+    # `git -C ''` is a no-op in git too.
+    [[ -n $arg ]] || continue
+    if [[ $arg == /* || -z $g_dir ]]; then
+      g_dir=$arg
+    else
+      g_dir=$g_dir/$arg
+    fi
+  done
+  if [[ -n $was_nocase ]]; then
+    shopt -s nocasematch
+  fi
+}
+
 # Expand git aliases (#1130). `git ap -A` after `git config alias.ap add` names no staging verb, so
 # the gate below would let it through before any check ran. For every alias whose value names a
 # staging verb, each `git … <alias> <args>` in the command gets a line `git <value> <args>` appended,
@@ -75,14 +128,42 @@ matches '\bgit\b' || exit 0
 # failures, so a broken git would read as no aliases. Here any non-zero status ends the hook, and the
 # fail-closed trap denies. Read through a process substitution, not a here-string (#1108).
 #
-#   alias.ap=add,   `git -C server ap .`  → appends `git add  .`  → Broad deny
-#   alias.aa=add -A, `git aa`             → appends `git add -A`  → Broad deny
+#   alias.ap=add,   `git -C server ap .`  → appends `git -C server add  .`  → Broad deny
+#   alias.aa=add -A, `git aa`             → appends `git add -A`            → Broad deny
+#   alias.ap=add,   `git -C . ap x`       → appends `git -C . add  x`       → no deny
 #
 # git looks an alias up case-insensitively (`git AA` runs alias.aa), hence nocasematch. An alias
 # may also be `[alias "<name>"] command = <value>`, listed as alias.<name>.command, whose name can
 # hold any character: it is matched quoted, so literally, never as regex. The alias ends at any
 # character a name does not continue with, so `git aa>/dev/null` is a use too.
+#
+# The aliases git applies are the ones of the directory it runs in, and for `git -C <dir>` that is
+# <dir>, with its own local config and any includeIf that matches there (#1137). So the config read
+# is the cwd's plus that of every existing -C target in the command, each read once. The union
+# applies to every use, which can only over-match an alias towards a deny. A -C target that is not
+# a directory is skipped: git cannot change into it either, so that call stages nothing.
 config=$(git config --list) || exit
+seen_dirs=$'\n'
+rest=$cmd
+# No `-C` anywhere means no target to read, and the pass below is quadratic in a command that holds
+# many `git` words, so every other command skips it.
+[[ $cmd == *-C* ]] || rest=
+while [[ $rest =~ (^|[^[:alnum:]_.-])git[[:space:]]+([^|;&]*) ]]; do
+  # The trailing space lets an option that ends the command still be peeled with its argument.
+  split_global_options "${BASH_REMATCH[2]} "
+  # Past the first `git` only, not past the whole match: `${rest#*"<match>"}` is quadratic in the
+  # match's length, and a 100 KB command ran out the hook's deadline. Cutting at a `git` that was not
+  # the one matched (`.git/x`) only makes the next round match the same use again, which re-reads
+  # nothing: a directory is read once.
+  rest=${rest#*git}
+  # A relative g_dir, like the bare `git config --list` above, resolves against the hook's own cwd,
+  # taken to be the one the command runs in (`cd` is refused by block-cd.sh, so the two agree).
+  if [[ -n $g_dir && -d $g_dir && $seen_dirs != *$'\n'"$g_dir"$'\n'* ]]; then
+    seen_dirs+=$g_dir$'\n'
+    target_config=$(git -C "$g_dir" config --list) || exit
+    config+=$'\n'$target_config
+  fi
+done
 # The alias as a whole word after `git` and any global options, then its arguments (group 3) up to
 # the next command separator. In variables because a bash regex with spaces cannot be inline.
 pre_re="(^|[^[:alnum:]_.-])git[[:space:]]([^|;&]*[[:space:]])?"
@@ -103,10 +184,13 @@ while IFS= read -r entry; do
     # Group 2 is longest-match, so in `git ap -A notes ap` the alias it matched is the last `ap` and
     # the first one's `-A` sits in group 2; carrying it keeps that use's arguments in the expansion.
     # The spaces are load-bearing: the checks below need whitespace before a flag or path (`add -A`).
-    # Group 2 also carries global options, so `git -C . ap x` expands to `git add -C . x` and is
-    # denied as Broad: a known false positive, accepted because it errs towards a deny.
-    cmd+=$'\n'"git ${alias_value} ${BASH_REMATCH[2]} ${BASH_REMATCH[3]}"
-    rest=${rest#*"${BASH_REMATCH[0]}"}
+    # Group 2 starts with this use's global options, which go before the verb as git reads them, so
+    # the `.` of `git -C . ap x` is not taken for a pathspec (#1137). The groups are saved first
+    # because split_global_options overwrites BASH_REMATCH.
+    use=${BASH_REMATCH[0]} before_alias=${BASH_REMATCH[2]} alias_args=${BASH_REMATCH[3]}
+    split_global_options "$before_alias"
+    cmd+=$'\n'"git ${g_prefix}${alias_value} ${g_rest} ${alias_args}"
+    rest=${rest#*"$use"}
   done
 done < <(printf '%s\n' "$config")
 shopt -u nocasematch

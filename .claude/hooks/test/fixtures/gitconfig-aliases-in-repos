@@ -1,0 +1,2 @@
+[includeIf "hasconfig:remote.*.url:**"]
+	path = gitconfig-staging-aliases

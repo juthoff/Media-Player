@@ -32,6 +32,8 @@
 # spaces, and is dropped before the line reaches the hook. fixtures/fsize-limit-launcher.sh makes
 # every here-string a padded case pushes past the pipe buffer fail as on a full disk (#1108; its
 # header has the mechanics); its pass case is the control that the hook otherwise still runs.
+# fixtures/cwd-outside-repo-launcher.sh runs the hook from `/`, outside any repo, so with
+# fixtures/gitconfig-aliases-in-repos an alias exists only in the repo a `git -C` names (#1137).
 # A "hook" may name a test fixture instead: test/fixtures/allow-list-probe, run with "launch":"bash",
 # answers is_listed_project from lib/allow-list.sh against fixtures/allow-last-refused.allow, because
 # the lib fixes its list to .claude/tmp-subdirs.allow and no hook can be pointed elsewhere (#925).
