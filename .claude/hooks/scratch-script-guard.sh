@@ -27,8 +27,12 @@ file=$(printf '%s' "$input" | jq -r '.tool_input.file_path // empty')
 # shellcheck source=lib/allow-list.sh
 . "$(dirname "$0")/lib/allow-list.sh"
 
+# Assignments, not `$(…)` in the case pattern: a failing substitution there never trips `set -e`,
+# so a failing `id -u` would skip the checks below instead of denying (#1104).
+prefix=$(tmp_prefix)
+prefix_alias=$(tmp_prefix_alias)
 case "$file" in
-  "$(tmp_prefix)"/*|"$(tmp_prefix_alias)"/*) ;;
+  "$prefix"/*|"$prefix_alias"/*) ;;
   *) exit 0 ;;
 esac
 

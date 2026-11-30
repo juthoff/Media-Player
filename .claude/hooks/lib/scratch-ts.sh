@@ -38,7 +38,9 @@ is_scratch_ts_command() {
   read -r -a toks <<< "$text"
   [ "${#toks[@]}" -gt 0 ] || return 1
   set -- "${toks[@]}"
-  root=$(_allow_project_root)
+  # A failing git reads as "not a scratch tsc" rather than an empty root (#1104).
+  root=$(_allow_project_root) || return 1
+  [ -n "$root" ] || return 1
   case "$1" in
     tsc|"$root"/node_modules/.bin/tsc|"$root"/node_modules/.bin/tsx) shift ;;
     npx)

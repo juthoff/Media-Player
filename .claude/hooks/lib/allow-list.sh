@@ -25,32 +25,66 @@ ALLOW_LIST_FILE="$(dirname "${BASH_SOURCE[0]}")/../../tmp-subdirs.allow"
 
 # The project root the prefix is derived from: CLAUDE_PROJECT_DIR when the harness sets it,
 # otherwise the git toplevel of the hooks directory itself (the test harness and a shell run).
+# A failing git returns non-zero rather than standing in a `.`, so the prefix built on it fails too
+# (#1104).
 _allow_project_root() {
   if [ -n "${CLAUDE_PROJECT_DIR:-}" ]; then
     printf '%s' "${CLAUDE_PROJECT_DIR%/}"
   else
-    git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel 2>/dev/null || printf '.'
+    git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel 2>/dev/null
   fi
 }
 
-_allow_uid() { id -u; }
+# Every builder below captures each part by assignment and returns 1 when it fails or is empty: a
+# `printf '%s' "$(…)"` exits with printf's status, which hid a failing `id -u` behind the root
+# /private/tmp/claude- (#1104). Hook callers capture them as `x=$(tmp_prefix)` under `set -e`, or with
+# `|| return 1`, so a failure ends the hook (a deny by lib/fail-closed.sh) or reads as "not listed".
+
+# Prints the uid, or returns 1 when `id -u` fails or prints nothing.
+_allow_uid() {
+  local uid
+  uid=$(id -u) || return 1
+  [ -n "$uid" ] || return 1
+  printf '%s' "$uid"
+}
 
 # /private/tmp/claude-<uid>/ — the root every Claude Code temp dir on this machine lives under.
-tmp_root() { printf '/private/tmp/claude-%s' "$(_allow_uid)"; }
-tmp_root_alias() { printf '/tmp/claude-%s' "$(_allow_uid)"; }
+tmp_root() {
+  local uid
+  uid=$(_allow_uid) || return 1
+  printf '/private/tmp/claude-%s' "$uid"
+}
+tmp_root_alias() {
+  local uid
+  uid=$(_allow_uid) || return 1
+  printf '/tmp/claude-%s' "$uid"
+}
+
+# $1 = the root (tmp_root or tmp_root_alias output); appends the project dir with / replaced by -.
+_allow_prefix_under() {
+  local project
+  project=$(_allow_project_root) || return 1
+  [ -n "$project" ] || return 1
+  printf '%s/%s' "$1" "${project//\//-}"
+}
 
 tmp_prefix() {
-  printf '%s/%s' "$(tmp_root)" "$(_allow_project_root | tr / -)"
+  local root
+  root=$(tmp_root) || return 1
+  _allow_prefix_under "$root"
 }
 tmp_prefix_alias() {
-  printf '%s/%s' "$(tmp_root_alias)" "$(_allow_project_root | tr / -)"
+  local root
+  root=$(tmp_root_alias) || return 1
+  _allow_prefix_under "$root"
 }
 
 # /tmp/claude-<uid>/... → /private/tmp/claude-<uid>/...; prints nothing for a path with `..`/`.`.
 _allow_canonical() {
   case "/$1/" in */../*|*/./*) return 0 ;; esac
   local alias
-  alias=$(tmp_root_alias)
+  # Nothing printed reads as refused, the same as a `..` path.
+  alias=$(tmp_root_alias) || return 0
   case "$1" in
     "$alias"|"$alias"/*) printf '/private%s' "${1%/}" ;;
     *) printf '%s' "${1%/}" ;;
@@ -62,8 +96,7 @@ _allow_entries() {
   local entry dir root prefix
   [ -f "$ALLOW_LIST_FILE" ] || return 0
   # Explicit returns: _allow_match runs this as `$(…) || return 1`, where `set -e` is off (#925).
-  # They see only printf's status, so a failing `id -u` or git inside tmp_root/tmp_prefix is not
-  # caught yet (a follow-up of #925).
+  # tmp_root and tmp_prefix return 1 when `id -u` or git fails (#1104), so these fire then.
   root=$(tmp_root) || return 1
   prefix=$(tmp_prefix) || return 1
   while IFS= read -r entry || [ -n "$entry" ]; do

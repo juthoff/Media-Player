@@ -12,8 +12,11 @@
 # fixtures/jq-cn-fails/jq only the `jq -cn` that prints its decision, fixtures/perl-fails/perl
 # every perl but lib/deadline.pl (#924), fixtures/perl-0ne-fails/perl only the `perl -0ne` match
 # steps whose 0/1 status a hook reads as match/no match, exiting 2 so it must be denied (#1098),
-# fixtures/grep-fails/grep every grep, exiting 2 for the same reason (#925), and
-# fixtures/ps-fails/ps the wrapper's parent check (#929).
+# fixtures/grep-fails/grep every grep, exiting 2 for the same reason (#925),
+# fixtures/ps-fails/ps the wrapper's parent check (#929), and fixtures/id-fails/id and
+# fixtures/git-fails/git the `id -u` and `git rev-parse` that lib/allow-list.sh derives the project
+# tmp dir from, so a hook must deny rather than check against /private/tmp/claude- or a `.` root
+# (#1104).
 # The two block-cd pass cases under the #924 stubs are their controls: a stub that broke the
 # deadline.pl hand-off or the real-jq exec would still pass every deny case, so the perl-fails one
 # sends "" to stop before any perl. The tmp-dir-guard `mkdir -p` ask case under the #1098 stub is
@@ -62,10 +65,12 @@ project_dir="$(cd "$here/../../.." && pwd)"
 # shellcheck source=../lib/allow-list.sh
 CLAUDE_PROJECT_DIR="$project_dir" . "$here/../lib/allow-list.sh"
 export CLAUDE_PROJECT_DIR="$project_dir"
-tmp_root_v="$(tmp_root)"
-tmp_root_alias_v="$(tmp_root_alias)"
-tmp_prefix_v="$(tmp_prefix)"
-tmp_alias_v="$(tmp_prefix_alias)"
+# Each returns 1 and prints nothing when `id -u` or git fails (#1104); without `set -e` here, an
+# unchecked failure would turn every TMP_* token into an empty string and the cases into nonsense.
+tmp_root_v="$(tmp_root)" || { printf 'run-cases: cannot derive the tmp root (id -u failed)\n' >&2; exit 1; }
+tmp_root_alias_v="$(tmp_root_alias)" || { printf 'run-cases: cannot derive the tmp root alias (id -u failed)\n' >&2; exit 1; }
+tmp_prefix_v="$(tmp_prefix)" || { printf 'run-cases: cannot derive the tmp prefix (id -u or git failed)\n' >&2; exit 1; }
+tmp_alias_v="$(tmp_prefix_alias)" || { printf 'run-cases: cannot derive the tmp prefix alias (id -u or git failed)\n' >&2; exit 1; }
 fail=0
 total=0
 

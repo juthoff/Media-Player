@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#
+# Stand-in for a failing git in the fail-closed cases (#1104): put first on PATH, it fails every
+# call and prints nothing. With CLAUDE_PROJECT_DIR empty, lib/allow-list.sh derives the project
+# root from `git rev-parse --show-toplevel`; it once fell back to `.`, giving a prefix of
+# /private/tmp/claude-<uid>/., and now returns non-zero, so the hook ends with "could not check
+# this call". Nothing else a hook runs calls git in these cases, so the other steps run for real. It
+# lives in its own directory, so it shadows no jq, perl, grep, id or bash.
+exit 1

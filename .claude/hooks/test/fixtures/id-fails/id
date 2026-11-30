@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#
+# Stand-in for a failing `id` in the fail-closed cases (#1104): put first on PATH, it fails every
+# call and prints nothing. lib/allow-list.sh derives the uid in tmp_root/tmp_prefix from `id -u`;
+# a failure there must end the hook ("could not check this call") or, in the allow-list probe, list
+# nothing, rather than yield a root of /private/tmp/claude- that a crafted path can match. Nothing
+# else a hook runs calls id, so the other steps run for real. It lives in its own directory, so it
+# shadows no jq, perl, grep, git or bash.
+exit 1
