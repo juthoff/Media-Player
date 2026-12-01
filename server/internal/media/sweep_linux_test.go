@@ -70,9 +70,31 @@
 //     readChildren failing. checks: its return (false), the ERROR line,
 //     sweep.on (false) and the real PR_GET_CHILD_SUBREAPER (0)
 //  9. sweepDescendants' failures (#1114) — listOrphans failing, or reporting
-//     an orphan every pass. checks: the ERROR line and reapOrphan's call count
+//     a fresh orphan (a new pid, reaped at once) on every pass. checks: the
+//     ERROR line and killOrphan's call count (0, or maxSweepPasses)
 //
-// Scenarios 8 and 9 swap package variables, so they are not parallel either.
+// Scenarios 10 to 12 are the bounded grace (#1113): a sweep SIGKILLs each
+// orphan once through killOrphan, polls reapIfExited for up to sweepGrace, and
+// leaves an orphan that has not exited by then to the next sweep, so an orphan
+// stuck in uninterruptible sleep can no longer hold every later run. All three
+// fake listOrphans, killOrphan and reapIfExited, and set sweepGrace to 50ms.
+//
+//  10. a stuck orphan does not hold the sweep — listOrphans always reports pid
+//     4242, reapIfExited never reaps it. checks: that sweepDescendants returns
+//     within sweepReturnBound, killOrphan's calls (4242 exactly once),
+//     reapIfExited polled 4242 at least once, a WARN line containing "left for
+//     the next sweep" and 4242, and no ERROR line
+//  11. a straggler left by one sweep does not hold the next — the same stuck
+//     4242, swept twice in a row and then by two goroutines at once. checks:
+//     that every sweepDescendants call returns within sweepReturnBound, and
+//     killOrphan's calls for 4242 (at most one per sweep)
+//  12. an ordinary orphan's re-parented child is swept in the same sweep —
+//     listOrphans reports [10] until 10 is reaped, then [11] (10's child) until
+//     11 is reaped, then none; reapIfExited reaps on the first poll. checks:
+//     killOrphan's calls ([10 11]), that both were reaped, and no WARN or ERROR
+//     line
+//
+// Scenarios 8 to 12 swap package variables, so they are not parallel either.
 // Scenarios 5 to 7 run in parallel with the rest of the binary; none turns the
 // sweep on. Scenarios 5 and 6 seed negative pids, which no real child has, so
 // a leader startTracked records beside them never collides with their entries,
@@ -94,10 +116,13 @@ package media
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -543,47 +568,325 @@ func TestEnableDescendantSweepFailures(t *testing.T) {
 	}
 }
 
+// testSweepGrace is the sweepGrace scenarios 9 to 12 sweep with: short, so a
+// stuck orphan costs each case little, and far below sweepReturnBound.
+const testSweepGrace = 50 * time.Millisecond
+
+// sweepReturnBound is how long a faked sweep may take before a case fails it
+// as held up: twenty grace periods, room for a loaded CI host, and still far
+// short of the for-ever a blocking Wait on a stuck orphan takes.
+const sweepReturnBound = time.Second
+
+// stuckOrphan is the pid scenarios 10 and 11 report as an orphan that never
+// exits. Only the fake seams ever see it.
+const stuckOrphan = 4242
+
+// orphanFakes records what a sweep did through the faked seams. Its fields
+// are guarded by mu, since scenario 11 sweeps from two goroutines at once.
+type orphanFakes struct {
+	// mu guards every field below.
+	mu sync.Mutex
+	// listCalls counts listOrphans' calls so far.
+	listCalls int
+	// kills is every pid killOrphan was called with, in order.
+	kills []int
+	// polls counts reapIfExited's calls per pid.
+	polls map[int]int
+	// reaped is the set of pids reapIfExited has reported reaped.
+	reaped map[int]bool
+}
+
+// installOrphanFakes replaces listOrphans, killOrphan and reapIfExited with
+// fakes that record into the returned orphanFakes, and sets sweepGrace to
+// testSweepGrace; t.Cleanup restores all four. list answers each listOrphans
+// call, given the call's 1-based number and the pids reaped so far; exits is
+// what every reapIfExited poll answers.
+func installOrphanFakes(t *testing.T, list func(call int, reaped map[int]bool) ([]int, error), exits bool) *orphanFakes {
+	t.Helper()
+
+	realList, realKill, realReap, realGrace := listOrphans, killOrphan, reapIfExited, sweepGrace
+	t.Cleanup(func() {
+		listOrphans, killOrphan, reapIfExited, sweepGrace = realList, realKill, realReap, realGrace
+	})
+	f := &orphanFakes{polls: make(map[int]int), reaped: make(map[int]bool)}
+	listOrphans = func() ([]int, error) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.listCalls++
+		return list(f.listCalls, f.reaped)
+	}
+	killOrphan = func(pid int) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.kills = append(f.kills, pid)
+	}
+	reapIfExited = func(pid int) bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.polls[pid]++
+		if exits {
+			f.reaped[pid] = true
+		}
+		return exits
+	}
+	sweepGrace = testSweepGrace
+	return f
+}
+
+// killsOf returns how many times killOrphan was called with pid so far.
+func (f *orphanFakes) killsOf(pid int) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, k := range f.kills {
+		if k == pid {
+			n++
+		}
+	}
+	return n
+}
+
+// killed returns a copy of every pid killOrphan was called with, in order.
+func (f *orphanFakes) killed() []int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.kills)
+}
+
+// pollsOf returns how many times reapIfExited was called with pid so far.
+func (f *orphanFakes) pollsOf(pid int) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.polls[pid]
+}
+
+// reapedPid reports whether reapIfExited has reported pid reaped.
+func (f *orphanFakes) reapedPid(pid int) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reaped[pid]
+}
+
+// alwaysStuck is a list for installOrphanFakes reporting stuckOrphan on every
+// call, as the children file does for an orphan that never exits.
+func alwaysStuck(int, map[int]bool) ([]int, error) {
+	return []int{stuckOrphan}, nil
+}
+
+// sweepWithinBound runs sweepDescendants with logger in its own goroutine and
+// fails the test unless it returns within sweepReturnBound, naming what as
+// the sweep that was held up.
+func sweepWithinBound(t *testing.T, what string, logger *slog.Logger) {
+	t.Helper()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		sweepDescendants(t.Context(), logger)
+	}()
+	select {
+	case <-done:
+	case <-time.After(sweepReturnBound):
+		t.Fatalf("%s had not returned after %v with sweepGrace %v, want it to give up on an "+
+			"orphan that has not exited once the grace period is over (#1113)",
+			what, sweepReturnBound, testSweepGrace)
+	}
+}
+
+// logLineContaining returns the first line of logged containing substr, or "".
+func logLineContaining(logged, substr string) string {
+	for line := range strings.Lines(logged) {
+		if strings.Contains(line, substr) {
+			return line
+		}
+	}
+	return ""
+}
+
 // TestSweepDescendantsFailures covers scenario 9 in the file header.
 func TestSweepDescendantsFailures(t *testing.T) {
 	tests := []struct {
 		// name is the subtest's name.
 		name string
-		// listErr is listOrphans' error; nil reports one orphan on every pass.
+		// listErr is listOrphans' error; nil reports a fresh orphan, one never
+		// listed before, on every pass.
 		listErr error
-		// wantReaped is how many times reapOrphan must run.
-		wantReaped int
+		// wantKills is how many times killOrphan must run.
+		wantKills int
 		// wantLog is the end of the ERROR line.
 		wantLog string
 	}{
 		{name: "an unlistable children file sweeps nothing", listErr: os.ErrPermission,
 			wantLog: `media child descendants are not swept" error="permission denied"`},
-		{name: "orphans still appearing stop the sweep at its pass bound", wantReaped: maxSweepPasses,
+		{name: "orphans still appearing stop the sweep at its pass bound", wantKills: maxSweepPasses,
 			wantLog: `still appearing after the sweep's last pass" passes=100`},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Attributes checked: reapOrphan's call count and the ERROR line.
-			realList, realReap := listOrphans, reapOrphan
-			t.Cleanup(func() { listOrphans, reapOrphan = realList, realReap })
-			// A negative pid no process has; the fake reap never signals it.
-			listOrphans = func() ([]int, error) {
+			// Attributes checked: killOrphan's call count and the ERROR line.
+			// Each pass lists one pid no earlier pass listed, reaped on its
+			// first poll, as when every orphan killed leaves a child behind.
+			f := installOrphanFakes(t, func(call int, _ map[int]bool) ([]int, error) {
 				if tc.listErr != nil {
 					return nil, tc.listErr
 				}
-				return []int{-9623}, nil
-			}
-			reaped := 0
-			reapOrphan = func(int) { reaped++ }
+				return []int{100000 + call}, nil
+			}, true)
 			logger, logged := warningRecorder()
 
-			sweepDescendants(t.Context(), logger)
+			sweepWithinBound(t, "sweepDescendants", logger)
 
-			if reaped != tc.wantReaped {
-				t.Errorf("reapOrphan ran %d times, want %d", reaped, tc.wantReaped)
+			if got := len(f.killed()); got != tc.wantKills {
+				t.Errorf("killOrphan ran %d times, want %d", got, tc.wantKills)
 			}
 			if got := logged(); !strings.Contains(got, "level=ERROR") || !strings.Contains(got, tc.wantLog) {
 				t.Errorf("log = %q, want an ERROR line ending %q", got, tc.wantLog)
+			}
+		})
+	}
+}
+
+// TestSweepDescendantsLeavesAStuckOrphan covers scenario 10 in the file header.
+func TestSweepDescendantsLeavesAStuckOrphan(t *testing.T) {
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+	}{
+		{name: "a stuck orphan is killed once and left for the next sweep"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: that sweepDescendants returns within
+			// sweepReturnBound, killOrphan's calls, reapIfExited's polls of
+			// stuckOrphan, the WARN line and the absence of any ERROR line.
+			f := installOrphanFakes(t, alwaysStuck, false)
+			logger, logged := warningRecorder()
+
+			sweepWithinBound(t, "a sweep with an orphan that never exits", logger)
+
+			if got := f.killed(); !slices.Equal(got, []int{stuckOrphan}) {
+				t.Errorf("killOrphan calls = %v, want [%d]: a stuck orphan is killed once per sweep, "+
+					"and a listing that still shows it in a later pass is not a fresh orphan", got, stuckOrphan)
+			}
+			if got := f.pollsOf(stuckOrphan); got == 0 {
+				t.Errorf("reapIfExited polled %d 0 times, want at least one poll within the grace period",
+					stuckOrphan)
+			}
+			got := logged()
+			warn := logLineContaining(got, "left for the next sweep")
+			if !strings.Contains(warn, "level=WARN") || !strings.Contains(warn, "4242") {
+				t.Errorf("log = %q, want a WARN line saying the orphan was left for the next sweep "+
+					"and naming pid %d", got, stuckOrphan)
+			}
+			if strings.Contains(got, "level=ERROR") {
+				t.Errorf("log = %q, want no ERROR line: a straggler is not an orphan still appearing "+
+					"after the last pass", got)
+			}
+		})
+	}
+}
+
+// TestSweepDescendantsAfterAStraggler covers scenario 11 in the file header.
+func TestSweepDescendantsAfterAStraggler(t *testing.T) {
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+		// concurrent sweeps from two goroutines at once rather than one after
+		// the other.
+		concurrent bool
+	}{
+		{name: "a second sweep after a straggler returns and kills it at most once"},
+		{name: "two concurrent sweeps with a straggler both return", concurrent: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: that every sweepDescendants call returns
+			// within sweepReturnBound, and killOrphan's calls for stuckOrphan
+			// (at most one per sweep).
+			f := installOrphanFakes(t, alwaysStuck, false)
+
+			if !tc.concurrent {
+				sweepWithinBound(t, "the first sweep", discardLogger())
+				first := f.killsOf(stuckOrphan)
+				sweepWithinBound(t, "the second sweep, with the first sweep's straggler still a child", discardLogger())
+				second := f.killsOf(stuckOrphan) - first
+				if first > 1 || second > 1 {
+					t.Errorf("killOrphan(%d) ran %d times in the first sweep and %d in the second, "+
+						"want at most once per sweep", stuckOrphan, first, second)
+				}
+				return
+			}
+
+			var wg sync.WaitGroup
+			done := make(chan struct{})
+			for range 2 {
+				wg.Go(func() { sweepDescendants(t.Context(), discardLogger()) })
+			}
+			go func() {
+				wg.Wait()
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(sweepReturnBound):
+				t.Fatalf("two concurrent sweeps had not both returned after %v with sweepGrace %v, "+
+					"want each to give up on the straggler once its grace period is over (#1113)",
+					sweepReturnBound, testSweepGrace)
+			}
+			if got := f.killsOf(stuckOrphan); got > 2 {
+				t.Errorf("killOrphan(%d) ran %d times across two sweeps, want at most once per sweep",
+					stuckOrphan, got)
+			}
+		})
+	}
+}
+
+// TestSweepDescendantsReapsAChainInOneSweep covers scenario 12 in the file
+// header.
+func TestSweepDescendantsReapsAChainInOneSweep(t *testing.T) {
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+	}{
+		{name: "an ordinary orphan and the child it leaves are both reaped in one sweep"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: killOrphan's calls, which pids reapIfExited
+			// reaped, and the absence of any WARN or ERROR line.
+			//
+			// 10 is listed until it is reaped, as a killed orphan stays in the
+			// children file until then; only once it is reaped is its child 11
+			// re-parented here and listed.
+			f := installOrphanFakes(t, func(_ int, reaped map[int]bool) ([]int, error) {
+				switch {
+				case !reaped[10]:
+					return []int{10}, nil
+				case !reaped[11]:
+					return []int{11}, nil
+				default:
+					return nil, nil
+				}
+			}, true)
+			logger, logged := warningRecorder()
+
+			sweepWithinBound(t, "a sweep of a two-generation chain", logger)
+
+			if got := f.killed(); !slices.Equal(got, []int{10, 11}) {
+				t.Errorf("killOrphan calls = %v, want [10 11]: the orphan, then the child re-parented "+
+					"once it was reaped, each killed once", got)
+			}
+			if !f.reapedPid(10) || !f.reapedPid(11) {
+				t.Errorf("reaped 10 = %v, 11 = %v, want both reaped in the same sweep: an ordinary "+
+					"orphan's children must not outlive the run until the next sweep",
+					f.reapedPid(10), f.reapedPid(11))
+			}
+			if got := logged(); strings.Contains(got, "level=WARN") || strings.Contains(got, "level=ERROR") {
+				t.Errorf("log = %q, want no WARN or ERROR line: nothing was left for the next sweep", got)
 			}
 		})
 	}

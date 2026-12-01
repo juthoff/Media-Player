@@ -8,10 +8,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 // prSetChildSubreaper is prctl's PR_SET_CHILD_SUBREAPER option. The syscall
@@ -55,9 +57,21 @@ var sweep struct {
 // enableOnce makes EnableDescendantSweep's prctl happen at most once.
 var enableOnce sync.Once
 
-// setSubreaper, readChildren, listOrphans and reapOrphan are seams: only
-// sweep_linux_test.go replaces them, to reach failures an unprivileged test
-// cannot induce (#1114).
+// sweepGrace is how long one sweep waits, from its start, for the orphans it
+// killed to exit before it leaves the rest to the next sweep (#1113). Long
+// enough that an ordinary killed orphan is reaped within its own run, so its
+// re-parented children are swept in that run too; short enough that an orphan
+// stuck in uninterruptible sleep costs each run at most this much. A var only
+// so sweep_linux_test.go can shorten it.
+var sweepGrace = 100 * time.Millisecond
+
+// reapPollInterval is how long a sweep sleeps between two rounds of
+// reapIfExited while killed orphans are still pending.
+const reapPollInterval = 2 * time.Millisecond
+
+// setSubreaper, readChildren, listOrphans, killOrphan and reapIfExited are
+// seams: only sweep_linux_test.go replaces them, to reach failures an
+// unprivileged test cannot induce (#1114, #1113).
 
 // setSubreaper sets (on = 1) or clears (on = 0) this process's
 // PR_SET_CHILD_SUBREAPER attribute, returning prctl's errno (0 on success).
@@ -72,12 +86,20 @@ var readChildren = os.ReadFile
 // listOrphans is the lister sweepDescendants calls on each pass.
 var listOrphans = untrackedChildren
 
-// reapOrphan kills the orphan pid and waits for it. On unix FindProcess always
-// succeeds.
-var reapOrphan = func(pid int) {
-	p, _ := os.FindProcess(pid)
-	_ = p.Kill()
-	_, _ = p.Wait()
+// killOrphan sends SIGKILL to the orphan pid. The pid cannot have been
+// recycled: the orphan is this process's own unreaped child, and only a sweep,
+// serialised by reapMu, reaps it.
+var killOrphan = func(pid int) {
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+}
+
+// reapIfExited reaps the orphan pid if it has exited, without waiting
+// (wait4 with WNOHANG on that pid alone, never P_ALL), and reports whether it
+// is gone. An ECHILD means something else already reaped it, which is gone too.
+var reapIfExited = func(pid int) bool {
+	var status syscall.WaitStatus
+	got, err := syscall.Wait4(pid, &status, syscall.WNOHANG, nil)
+	return got == pid || errors.Is(err, syscall.ECHILD)
 }
 
 // EnableDescendantSweep makes this process a child subreaper and turns the
@@ -150,15 +172,24 @@ func untrack(cmd *exec.Cmd) {
 }
 
 // sweepDescendants kills and reaps every child of this process that is not a
-// tracked leader, pass after pass until one finds none, at most
+// tracked leader, pass after pass until one finds no fresh orphan, at most
 // maxSweepPasses, and logs at ERROR when that bound is reached or the children
 // cannot be listed. It does nothing while the sweep is off.
 //
-// Each orphan is reached through os.FindProcess, a pidfd, and reaped with its
-// own Wait. Never waitid(P_ALL): that would also reap the tracked leaders out
-// from under os/exec. An orphan's pid cannot be recycled before the Wait,
-// since this process is its parent and only this sweep, serialised by reapMu,
-// reaps it.
+// It never blocks on an orphan (#1113). Each pass SIGKILLs the orphans it has
+// not killed yet, then polls every killed one with reapIfExited until all are
+// reaped or sweepGrace, measured from the sweep's start, has passed. Reaping
+// re-parents an orphan's own children here, so the next pass finds them. An
+// orphan that has not exited by then, one stuck in uninterruptible sleep on a
+// wedged mount, is not fresh in a later pass, is logged at WARN once the sweep
+// ends, and stays this process's child for the next sweep to try again. So
+// reapMu is never held across a blocking wait, and every run returns in
+// bounded time.
+//
+// Each orphan is reaped by its own pid. Never waitid(P_ALL): that would also
+// reap the tracked leaders out from under os/exec. An orphan's pid cannot be
+// recycled before it is reaped, since this process is its parent and only a
+// sweep, serialised by reapMu, reaps it.
 //
 // An orphan is anyone's: a descendant re-parented here while its own run is
 // still going is swept by whichever run finishes next. ffprobe and ffmpeg fork
@@ -169,6 +200,17 @@ func sweepDescendants(ctx context.Context, logger *slog.Logger) {
 	// inside it); never sweep while holding mu, and never hold mu across a Wait.
 	sweep.reapMu.Lock()
 	defer sweep.reapMu.Unlock()
+	deadline := time.Now().Add(sweepGrace)
+	// killed holds every orphan this sweep has sent SIGKILL to, reaped or not;
+	// pending the ones not yet reaped.
+	killed := map[int]bool{}
+	var pending []int
+	defer func() {
+		if len(pending) > 0 {
+			logger.WarnContext(ctx, "killed media child descendants did not exit within the grace period; left for the next sweep",
+				"pids", pending, "grace", sweepGrace)
+		}
+	}()
 	for range maxSweepPasses {
 		orphans, err := listOrphans()
 		if err != nil {
@@ -176,15 +218,36 @@ func sweepDescendants(ctx context.Context, logger *slog.Logger) {
 				"error", err)
 			return
 		}
-		if len(orphans) == 0 {
+		fresh := 0
+		for _, pid := range orphans {
+			if killed[pid] {
+				continue
+			}
+			killed[pid] = true
+			killOrphan(pid)
+			pending = append(pending, pid)
+			fresh++
+		}
+		if fresh == 0 {
 			return
 		}
-		for _, pid := range orphans {
-			reapOrphan(pid)
-		}
+		pending = reapPending(pending, deadline)
 	}
 	logger.ErrorContext(ctx, "media child descendants were still appearing after the sweep's last pass",
 		"passes", maxSweepPasses)
+}
+
+// reapPending polls reapIfExited for every pid in pending until each has been
+// reaped or deadline has passed, and returns the ones still not reaped. It
+// polls at least once, however late it is called.
+func reapPending(pending []int, deadline time.Time) []int {
+	for {
+		pending = slices.DeleteFunc(pending, reapIfExited)
+		if len(pending) == 0 || !time.Now().Before(deadline) {
+			return pending
+		}
+		time.Sleep(reapPollInterval)
+	}
 }
 
 // untrackedChildren returns the children of every thread of this process that
