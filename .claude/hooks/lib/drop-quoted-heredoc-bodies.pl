@@ -53,7 +53,7 @@ sub drop_bodies {
   my $i     = 0;
   my $out   = q{};
   my $state = 'shell';
-  # Delimiters opened on the current line, in order: [name, strip-leading-tabs].
+  # Delimiters opened on the current line, in order, as quoted_opener returned them.
   my @queue;
 
   # INVARIANT: keep the checks in this order. The splice precedes the backslash-pair copy (or a
@@ -118,7 +118,7 @@ sub drop_bodies {
       }
       my $opener = quoted_opener($text, $i + 2);
       return undef unless $opener;
-      push @queue, [ $opener->{name}, $opener->{dash} ];
+      push @queue, $opener;
       $out .= substr $text, $i, $opener->{end} - $i;
       $i = $opener->{end};
       next;
@@ -158,19 +158,18 @@ sub quoted_opener {
 # equal to the delimiter, after leading tabs are stripped for `<<-`. It returns undef when the
 # input ends before every body has.
 #
-#   skip_bodies("a\nEOF\nls", 0, [['EOF', 0]])   # → 6
+#   skip_bodies("a\nEOF\nls", 0, [{ name => 'EOF', dash => 0 }])   # → 6
 sub skip_bodies {
   my ($text, $i, $queue) = @_;
   my $len = length $text;
   for my $delimiter (@$queue) {
-    my ($name, $dash) = @$delimiter;
     while (1) {
       return undef if $i >= $len;
       my $eol  = index $text, "\n", $i;
       my $line = $eol < 0 ? substr($text, $i) : substr($text, $i, $eol - $i);
       $i = $eol < 0 ? $len : $eol + 1;
-      $line =~ s/\A\t+// if $dash;
-      last if $line eq $name;
+      $line =~ s/\A\t+// if $delimiter->{dash};
+      last if $line eq $delimiter->{name};
     }
   }
   return $i;
