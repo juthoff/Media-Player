@@ -67,6 +67,11 @@ matches() {
 # Only consider commands that invoke git at all.
 matches '\bgit\b' || exit 0
 
+# verbs is the staging verb alternation every check below interpolates (#1138), so a change to the
+# set is made once. The expanded pattern still hands grep the literal `stage`, which the
+# GREP_FAIL_ON=stage fail-closed case relies on.
+verbs='(add|stage|commit|rm)'
+
 # split_global_options splits the text after `git` into the global options git reads before the
 # subcommand (g_prefix, leading whitespace included) and everything after them (g_rest), and sets
 # g_dir to the directory the `-C` options name, chained as git chains them: an absolute path
@@ -178,7 +183,7 @@ while IFS= read -r entry; do
   [[ $entry =~ ^alias\.([[:alnum:]-]+)=(.*)$ || $entry =~ ^alias\.([^=]+)\.command=(.*)$ ]] || continue
   alias_name=${BASH_REMATCH[1]}
   alias_value=${BASH_REMATCH[2]}
-  [[ $alias_value =~ (^|[^[:alnum:]_-])(add|stage|commit|rm)([^[:alnum:]_-]|$) ]] || continue
+  [[ $alias_value =~ (^|[^[:alnum:]_-])${verbs}([^[:alnum:]_-]|$) ]] || continue
   rest=$cmd
   while [[ $rest =~ $pre_re"$alias_name"$post_re ]]; do
     # Group 2 is longest-match, so in `git ap -A notes ap` the alias it matched is the last `ap` and
@@ -196,7 +201,7 @@ done < <(printf '%s\n' "$config")
 shopt -u nocasematch
 
 # Does this command stage, commit, or remove anything? If not, nothing to guard.
-matches 'git\b[^|;&]*\b(add|stage|commit|rm)\b' || exit 0
+matches 'git\b[^|;&]*\b'"$verbs"'\b' || exit 0
 
 # Defining an alias for a staging verb (#1130): a later `git <alias> -A` in this same call, as with
 # `git -c alias.ap=add ap -A`, runs before the alias is in any config the expansion above reads, and
@@ -204,17 +209,17 @@ matches 'git\b[^|;&]*\b(add|stage|commit|rm)\b' || exit 0
 # The section name is case-insensitive (`ALIAS.ap`), and `alias.<name>.command` defines one too.
 # The `alias|` branch is redundant with the bracketed one on purpose: it puts the literal `alias` in
 # grep's arguments, which is how the GREP_FAIL_ON=alias fail-closed case reaches this site.
-if matches '\b(alias|[Aa][Ll][Ii][Aa][Ss])\.[^[:space:]=|;&]+(=|[[:space:]])[^|;&]*\b(add|stage|commit|rm)\b'; then
+if matches '\b(alias|[Aa][Ll][Ii][Aa][Ss])\.[^[:space:]=|;&]+(=|[[:space:]])[^|;&]*\b'"$verbs"'\b'; then
   deny "Defining a git alias for add, stage, commit or rm hides staging from this hook. Run the git verb itself with explicit paths."
 fi
 
 # Per-machine Claude Code state — tracked siblings are fine, these are not.
-if matches 'git\b[^|;&]*\b(add|stage|commit|rm)\b[^|;&]*(settings\.local\.json|scheduled_tasks\.lock)'; then
+if matches 'git\b[^|;&]*\b'"$verbs"'\b[^|;&]*(settings\.local\.json|scheduled_tasks\.lock)'; then
   deny "settings.local.json and scheduled_tasks.lock are per-machine state and stay out of git. Stage the shared config (.claude/agents, .claude/commands, .claude/hooks, .claude/settings.json) instead."
 fi
 
 # Credential-shaped paths, mirroring the Read deny list in settings.json.
-if matches 'git\b[^|;&]*\b(add|stage|commit|rm)\b[^|;&]*(\.env([^[:alnum:]]|$)|\.env\.|\.key([^[:alnum:]]|$)|\.pem([^[:alnum:]]|$)|\.pfx([^[:alnum:]]|$)|id_rsa|\.smbcredentials|addon/[^[:space:]]*options\.json)'; then
+if matches 'git\b[^|;&]*\b'"$verbs"'\b[^|;&]*(\.env([^[:alnum:]]|$)|\.env\.|\.key([^[:alnum:]]|$)|\.pem([^[:alnum:]]|$)|\.pfx([^[:alnum:]]|$)|id_rsa|\.smbcredentials|addon/[^[:space:]]*options\.json)'; then
   deny "That path looks like a credential or secret (.env, key/cert, SMB credentials, add-on options). Do not commit it."
 fi
 
@@ -241,7 +246,7 @@ fi
 #   echo . | xargs git add                     → deny
 #   git add --pathspec-from-file=- <<'EOF' …   → deny
 #   git add --pathspec-from=- <<'EOF' …        → deny
-if matches '\bxargs\b[^|;&]*\bgit\b[^|;&]*\b(add|stage|commit|rm)\b|git\b[^|;&]*\b(add|stage|commit|rm)\b[^|;&]*--pathspec-fr'; then
+if matches '\bxargs\b[^|;&]*\bgit\b[^|;&]*\b'"$verbs"'\b|git\b[^|;&]*\b'"$verbs"'\b[^|;&]*--pathspec-fr'; then
   deny "Broad or indirect git staging: xargs and --pathspec-from-file stage paths this hook cannot see. Stage explicit paths instead."
 fi
 
