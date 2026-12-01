@@ -72,6 +72,10 @@ matches '\bgit\b' || exit 0
 # GREP_FAIL_ON=stage fail-closed case relies on.
 verbs='(add|stage|commit|rm)'
 
+# git_word_re is `git` as a whole command word followed by whitespace (#1150): not the tail of a name
+# like `.git` or `my-git`. The -C pass and the alias expansion below both build on it.
+git_word_re='(^|[^[:alnum:]_.-])git[[:space:]]'
+
 # split_global_options splits the text after `git` into the global options git reads before the
 # subcommand (g_prefix, leading whitespace included) and everything after them (g_rest), and sets
 # g_dir to the directory the `-C` options name, chained as git chains them: an absolute path
@@ -153,7 +157,7 @@ rest=$cmd
 # No `-C` anywhere means no target to read, and the pass below is quadratic in a command that holds
 # many `git` words, so every other command skips it.
 [[ $cmd == *-C* ]] || rest=
-while [[ $rest =~ (^|[^[:alnum:]_.-])git[[:space:]]+([^|;&]*) ]]; do
+while [[ $rest =~ ${git_word_re}[[:space:]]*([^|;&]*) ]]; do
   # The trailing space lets an option that ends the command still be peeled with its argument.
   split_global_options "${BASH_REMATCH[2]} "
   # Past the first `git` only, not past the whole match: `${rest#*"<match>"}` is quadratic in the
@@ -171,7 +175,7 @@ while [[ $rest =~ (^|[^[:alnum:]_.-])git[[:space:]]+([^|;&]*) ]]; do
 done
 # The alias as a whole word after `git` and any global options, then its arguments (group 3) up to
 # the next command separator. In variables because a bash regex with spaces cannot be inline.
-pre_re="(^|[^[:alnum:]_.-])git[[:space:]]([^|;&]*[[:space:]])?"
+pre_re="${git_word_re}([^|;&]*[[:space:]])?"
 post_re="([^[:alnum:]_.|;&-][^|;&]*)?([|;&]|$)"
 # On for the whole loop, so every [[ ]] in it ignores case: harmless for the entry and verb tests
 # (git config --list prints keys in lower case, and over-matching a verb only adds a deny), but
