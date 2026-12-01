@@ -1,0 +1,5 @@
+# A shell alias whose value holds a backslash and a newline (#1134): git config --list prints the
+# newline raw, so a line-by-line read sees only `!git add \`, while the shell joins the two lines
+# and runs `git add -A`.
+[alias]
+	nl = "!git add \\\n-A"

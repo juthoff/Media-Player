@@ -176,7 +176,22 @@ split_global_options() {
 # is the cwd's plus that of every existing -C target in the command, each read once. The union
 # applies to every use, which can only over-match an alias towards a deny. A -C target that is not
 # a directory is skipped: git cannot change into it either, so that call stages nothing.
-config=$(git config --list) || exit
+#
+# read_config prints the config git applies in directory $1 ("" for the cwd), one entry per line
+# with \001 between key and value (#1134). Read with -z, since --list prints a newline inside a value
+# raw and a value such as `!git add \` + newline + `-A` would otherwise be seen by its first line
+# alone: tr turns each record's NUL into the line end and every newline within it into \001, which
+# the loop below turns back. pipefail carries a failing git's status out of the pipeline.
+#
+#   read_config ''      → alias.nl\001!git add \\\001-A   (for `nl = "!git add \\\n-A"`)
+read_config() {
+  if [[ -n $1 ]]; then
+    git -C "$1" config --list -z
+  else
+    git config --list -z
+  fi | tr '\012\000' '\001\012'
+}
+config=$(read_config '') || exit
 seen_dirs=$'\n'
 rest=$cmd
 # No `-C` anywhere means no target to read, and the pass below is quadratic in a command that holds
@@ -197,7 +212,7 @@ while [[ $rest =~ ${git_word_re}[[:space:]]*(-[^|;&]*) ]]; do
   # taken to be the one the command runs in (`cd` is refused by block-cd.sh, so the two agree).
   if [[ -n $g_dir && -d $g_dir && $seen_dirs != *$'\n'"$g_dir"$'\n'* ]]; then
     seen_dirs+=$g_dir$'\n'
-    target_config=$(git -C "$g_dir" config --list) || exit
+    target_config=$(read_config "$g_dir") || exit
     config+=$'\n'$target_config
   fi
 done
@@ -210,6 +225,12 @@ post_re="([^[:alnum:]_.|;&-][^|;&]*)?([|;&]|$)"
 # anything added inside the loop inherits it. The grep checks below never see it.
 shopt -s nocasematch
 while IFS= read -r entry; do
+  # Back from read_config's records to key=value (#1134): the first \001 ends the key; in the value
+  # a backslash before a newline continues the line, so both go, as the shell joins them; any other
+  # newline becomes a space, which can only over-match an expansion towards a deny.
+  entry=${entry/$'\001'/=}
+  entry=${entry//\\$'\001'/}
+  entry=${entry//$'\001'/ }
   # A plain alias name is a config key, so letters, digits and `-` only: that keeps
   # `alias.sa.command=add` from reading as an alias named `sa.command` in the first branch.
   [[ $entry =~ ^alias\.([[:alnum:]-]+)=(.*)$ || $entry =~ ^alias\.([^=]+)\.command=(.*)$ ]] || continue
