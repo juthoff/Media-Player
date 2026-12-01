@@ -84,7 +84,7 @@ git_word_re='(^|[^[:alnum:]_.-])git[[:space:]]'
 # matches words, never the whitespace between them.
 # The options that take a separate argument are listed; any other `-…` word stands alone, so in
 # `git -p ap -A` the `ap` is not read as -p's argument. One layer of surrounding quotes and a
-# leading `~` are undone on a -C argument as the shell would; anything stranger (a quoted path with
+# leading `~`, `~+` or `~-` are undone on a -C argument as the shell would; anything stranger (a quoted path with
 # a space) is not modelled and simply names no existing directory.
 # Only a word followed by whitespace is peeled: the last word of a text with no trailing whitespace
 # stays in g_rest, as an option whose argument has not been typed yet.
@@ -129,8 +129,15 @@ split_global_options() {
     if [[ ${#arg} -ge 2 && ( $arg == \"*\" || $arg == \'*\' ) ]]; then
       arg=${arg:1:${#arg}-2}
     fi
+    # `~`, `~+` (the shell's PWD) and `~-` (its OLDPWD), alone or before a `/`, as bash expands
+    # them (#1148). The hook's own PWD and OLDPWD stand in for the shell's, as its cwd already does
+    # for a relative -C; an unset OLDPWD leaves `~-` as written, naming no directory.
     if [[ $arg == '~' || $arg == '~/'* ]]; then
       arg=${HOME-}${arg:1}
+    elif [[ $arg == '~+' || $arg == '~+/'* ]]; then
+      arg=$PWD${arg:2}
+    elif [[ ( $arg == '~-' || $arg == '~-/'* ) && -n ${OLDPWD-} ]]; then
+      arg=$OLDPWD${arg:2}
     fi
     # `git -C ''` is a no-op in git too.
     [[ -n $arg ]] || continue
