@@ -77,26 +77,43 @@ verbs='(add|stage|commit|rm)'
 git_word_re='(^|[^[:alnum:]_.-])git[[:space:]]'
 
 # split_global_options splits the text after `git` into the global options git reads before the
-# subcommand (g_prefix, leading whitespace included) and everything after them (g_rest), and sets
-# g_dir to the directory the `-C` options name, chained as git chains them: an absolute path
-# replaces, a relative one is appended (#1137). g_dir is "" when no -C names one.
+# subcommand (g_prefix) and everything after them (g_rest), and sets g_dir to the directory the
+# `-C` options name, chained as git chains them: an absolute path replaces, a relative one is
+# appended (#1137). g_dir is "" when no -C names one. Both halves come back with their words joined
+# by single spaces, g_prefix with a trailing one when it is not empty: every check downstream
+# matches words, never the whitespace between them.
 # The options that take a separate argument are listed; any other `-…` word stands alone, so in
 # `git -p ap -A` the `ap` is not read as -p's argument. One layer of surrounding quotes and a
 # leading `~` are undone on a -C argument as the shell would; anything stranger (a quoted path with
 # a space) is not modelled and simply names no existing directory.
+# Only a word followed by whitespace is peeled: the last word of a text with no trailing whitespace
+# stays in g_rest, as an option whose argument has not been typed yet.
 # Case-sensitive whatever the caller has set: `case` obeys nocasematch, and `-c` is not `-C`.
 #
-#   split_global_options '-C a -C b ap -A '  → g_prefix='-C a -C b ', g_rest='ap -A ', g_dir=a/b
-#   split_global_options 'ap -A notes '      → g_prefix='', g_rest='ap -A notes ', g_dir=''
+# The text is split into words once and walked by index (#1149): peeling by re-slicing the rest of
+# the text after every option was quadratic, and `git` followed by 30000 ` -x` ran out the deadline.
+#
+#   split_global_options '-C a -C b ap -A '  → g_prefix='-C a -C b ', g_rest='ap -A', g_dir=a/b
+#   split_global_options 'ap -A notes '      → g_prefix='', g_rest='ap -A notes', g_dir=''
 split_global_options() {
-  local was_nocase= word arg
+  local was_nocase= was_noglob= word arg i=0 n peelable
+  local -a words
+  local IFS=$' \t\n'
   shopt -q nocasematch && was_nocase=1
   shopt -u nocasematch
-  g_prefix= g_rest=$1 g_dir=
-  while [[ $g_rest =~ ^([[:space:]]*)(-[^[:space:]]*)[[:space:]]+ ]]; do
-    word=${BASH_REMATCH[2]}
-    g_prefix+=${BASH_REMATCH[0]}
-    g_rest=${g_rest:${#BASH_REMATCH[0]}}
+  [[ $- == *f* ]] && was_noglob=1
+  set -f
+  # shellcheck disable=SC2206 # split on whitespace on purpose; globbing is off for the assignment
+  words=($1)
+  [[ -n $was_noglob ]] || set +f
+  n=${#words[@]}
+  peelable=$n
+  [[ $1 =~ [[:space:]]$ ]] || peelable=$((n - 1))
+  g_prefix= g_dir=
+  while ((i < peelable)) && [[ ${words[i]} == -* ]]; do
+    word=${words[i]}
+    g_prefix+=$word' '
+    i=$((i + 1))
     # The options git's handle_options() reads with a separate argument. One missing here ends the
     # peel at its argument, so any -C after it is never read and its aliases are missed.
     case $word in
@@ -104,10 +121,10 @@ split_global_options() {
       *) continue ;;
     esac
     # An option at the very end has no argument word yet: nothing more to peel.
-    [[ $g_rest =~ ^([^[:space:]]+)[[:space:]]+ ]] || break
-    arg=${BASH_REMATCH[1]}
-    g_prefix+=${BASH_REMATCH[0]}
-    g_rest=${g_rest:${#BASH_REMATCH[0]}}
+    ((i < peelable)) || break
+    arg=${words[i]}
+    g_prefix+=$arg' '
+    i=$((i + 1))
     [[ $word == -C ]] || continue
     if [[ ${#arg} -ge 2 && ( $arg == \"*\" || $arg == \'*\' ) ]]; then
       arg=${arg:1:${#arg}-2}
@@ -123,6 +140,7 @@ split_global_options() {
       g_dir=$g_dir/$arg
     fi
   done
+  g_rest="${words[*]:i}"
   if [[ -n $was_nocase ]]; then
     shopt -s nocasematch
   fi
@@ -157,7 +175,10 @@ rest=$cmd
 # No `-C` anywhere means no target to read, and the pass below is quadratic in a command that holds
 # many `git` words, so every other command skips it.
 [[ $cmd == *-C* ]] || rest=
-while [[ $rest =~ ${git_word_re}[[:space:]]*([^|;&]*) ]]; do
+# Only a `git` whose next word starts with `-` can carry global options, so only that one is
+# matched (#1149): `git -C . git git …` otherwise re-captured the rest of the command once per
+# `git` word, which was quadratic. A `git` followed by anything else names no -C here either.
+while [[ $rest =~ ${git_word_re}[[:space:]]*(-[^|;&]*) ]]; do
   # The trailing space lets an option that ends the command still be peeled with its argument.
   split_global_options "${BASH_REMATCH[2]} "
   # Past the first `git` only, not past the whole match: `${rest#*"<match>"}` is quadratic in the

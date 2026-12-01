@@ -606,6 +606,8 @@
 {"expect":"deny","reason":"looks like a credential or secret","hook":"guard-local-only-staging","tool_name":"Bash","launch":"PROJECT_DIR/.claude/hooks/test/fixtures/fsize-limit-launcher.sh","pad":{"word":" x","count":50000},"tool_input":{"command":"git add .env"}}
 {"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","launch":"PROJECT_DIR/.claude/hooks/test/fixtures/fsize-limit-launcher.sh","pad":{"word":" x","count":50000},"tool_input":{"command":"git add -A"}}
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","launch":"PROJECT_DIR/.claude/hooks/test/fixtures/fsize-limit-launcher.sh","pad":{"word":" x","count":50000},"tool_input":{"command":"git add server/main.go"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","pad":{"word":" -x","count":30000},"tool_input":{"command":"git -C ."}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","pad":{"word":" git","count":20000},"tool_input":{"command":"git -C ."}}
 {"expect":"deny","reason":"block-scripts-data-reads.sh could not check this call","hook":"block-scripts-data-reads","tool_name":"Bash","launch":"PROJECT_DIR/.claude/hooks/test/fixtures/fsize-limit-launcher.sh","pad":{"word":" x","count":50000},"tool_input":{"command":"cat scripts/data.json"}}
 {"expect":"deny","reason":"no-shell-variables.sh could not check this call","hook":"no-shell-variables","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/perl-0ne-fails:STUB_PATH_TAIL"},"tool_input":{"command":"bash -c 'echo $HOME'"}}
 {"expect":"deny","hook":"no-shell-variables","tool_name":"Bash","tool_input":{"command":"bash -c 'echo a\nfor x in y; do :; done'"}}
