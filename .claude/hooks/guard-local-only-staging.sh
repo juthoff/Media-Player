@@ -246,6 +246,8 @@ post_re="([^[:alnum:]_.|;&-][^|;&]*)?([|;&]|$)"
 # (git config --list prints keys in lower case, and over-matching a verb only adds a deny), but
 # anything added inside the loop inherits it. The grep checks below never see it.
 shopt -s nocasematch
+# The plain names of every alias that stages, as a regex alternation (#1133).
+staging_aliases=
 while IFS= read -r entry; do
   # Back from read_config's records to key=value (#1134): the first \001 ends the key; in the value
   # a backslash before a newline continues the line, so both go, as the shell joins them; any other
@@ -259,6 +261,11 @@ while IFS= read -r entry; do
   alias_name=${BASH_REMATCH[1]}
   alias_value=${BASH_REMATCH[2]}
   [[ $alias_value =~ (^|[^[:alnum:]_-])${verbs}([^[:alnum:]_-]|$) ]] || continue
+  # Remembered for the alias-chain check below (#1133). Only a plain name, which is safe inside a
+  # regex alternation; a `.command` name can hold any character.
+  if [[ $alias_name =~ ^[[:alnum:]-]+$ ]]; then
+    staging_aliases+=${staging_aliases:+|}$alias_name
+  fi
   rest=$cmd
   while [[ $rest =~ $pre_re"$alias_name"$post_re ]]; do
     # Group 2 is longest-match, so in `git ap -A notes ap` the alias it matched is the last `ap` and
@@ -297,6 +304,19 @@ fi
 #   git -c includeIf.onbranch:main.path=f x    → deny
 if matches 'git\b[^|;&]*[[:space:]](-c[[:space:]]+|--config-env[=[:space:]][[:space:]]*)[Ii][Nn][Cc][Ll][Uu][Dd][Ee]([Ii][Ff]\.[^[:space:]=]*)?\.[Pp][Aa][Tt][Hh]'; then
   deny "Loading a git config include through -c or --config-env hides its aliases from this hook. Run the git verb itself with explicit paths."
+fi
+
+# An alias defined as another alias that stages (#1133): with `ap = add` in config, neither
+# `git config alias.x ap` nor `git -c alias.x=ap x -A` names a staging verb, and the expansion above
+# expands one level only. Refused at the definition, as the alias-definition check further down
+# refuses one whose value names a verb; any later mention of the alias in the same segment counts,
+# which can only over-match towards a deny.
+#
+#   (ap = add)  git -c alias.x=ap x -A       → deny
+#   (ap = add)  git config alias.st status   → no deny here
+if [[ -n $staging_aliases ]] &&
+  matches '\b(alias|[Aa][Ll][Ii][Aa][Ss])\.[^[:space:]=|;&]+(=|[[:space:]])[^|;&]*\b('"$staging_aliases"')\b'; then
+  deny "Defining a git alias as another alias that stages hides staging from this hook. Run the git verb itself with explicit paths."
 fi
 
 # Does this command stage, commit, or remove anything? If not, nothing to guard.

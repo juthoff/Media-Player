@@ -346,6 +346,9 @@
 {"expect":"deny","reason":"include","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git -c includeIf.onbranch:main.path=PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-staging-aliases ap -A"}}
 {"expect":"deny","reason":"include","hook":"guard-local-only-staging","tool_name":"Bash","env":{"F":"x"},"tool_input":{"command":"git --config-env=include.path=F ap -A"}}
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git -c core.quotepath=false status"}}
+{"expect":"deny","reason":"alias","hook":"guard-local-only-staging","tool_name":"Bash","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-staging-aliases","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git config alias.x ap"}}
+{"expect":"deny","reason":"alias","hook":"guard-local-only-staging","tool_name":"Bash","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-staging-aliases","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git -c alias.x=ap x -A"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-staging-aliases","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git config alias.st status"}}
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add -f server/main.go"}}
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add :/server/main.go"}}
 {"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add ./"}}
