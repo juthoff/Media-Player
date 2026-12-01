@@ -234,9 +234,19 @@ func runSelfCheck(ctx context.Context, binary string, args []string, rejectedErr
 // on ctx is what fired, as it was before the two were shared.
 //
 // logger is runChild's, as runSelfCheck's is.
+//
+// The check runs as a uid leased from childUIDs for runAs, as a real run does
+// (#1111); a wait for one that outlasts the deadline is a fourth shape, saying
+// so and wrapping both rejectedErr and ctx.Err().
 func runAndReportSelfCheck(ctx context.Context, binary, program string, argv []string, run string, rejectedErr error, logger *slog.Logger, runAs *Identity) error {
 	ctx, cancel := context.WithTimeout(ctx, selfCheckTimeout)
 	defer cancel()
+
+	leased, release, err := childUIDs.lease(ctx, runAs)
+	if err != nil {
+		return fmt.Errorf("%w (%s): waiting for a free child uid: %w", rejectedErr, binary, err)
+	}
+	defer release()
 
 	// childCmd, as every real exec in this package: an empty environment and
 	// the identity real runs get, so the check proves what they will need. A
@@ -244,7 +254,7 @@ func runAndReportSelfCheck(ctx context.Context, binary, program string, argv []s
 	// real target an empty environment unconditionally, and the identity
 	// applies to the trampoline, whose execve the real target inherits it
 	// through.
-	cmd := childCmd(ctx, program, argv, runAs)
+	cmd := childCmd(ctx, program, argv, leased)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
@@ -672,7 +682,15 @@ func runDescriptorSelfCheck(ctx context.Context, content []byte, build func(oper
 	ctx, cancel := context.WithTimeout(ctx, selfCheckTimeout)
 	defer cancel()
 
-	f, err := stageDescriptorCheckFile(content, runAs)
+	// A leased uid, as runAndReportSelfCheck's (#1111). A wait that outlasts
+	// the deadline is reported as a timeout: nothing answered in time.
+	leased, release, err := childUIDs.lease(ctx, runAs)
+	if err != nil {
+		return nil, nil, true, err
+	}
+	defer release()
+
+	f, err := stageDescriptorCheckFile(content, leased)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -690,7 +708,7 @@ func runDescriptorSelfCheck(ctx context.Context, content []byte, build func(oper
 	operand := attachDescriptor(&extraFiles, f)
 
 	program, argv := build(operand)
-	cmd := childCmd(ctx, program, argv, runAs)
+	cmd := childCmd(ctx, program, argv, leased)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf

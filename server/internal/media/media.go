@@ -518,10 +518,11 @@ func (p *Prober) Binary() string { return p.binary }
 // scanner's classifyProbeFailure tests ErrNotReadableByChild ahead of
 // fs.ErrPermission and depends on the double wrap, which is why every such
 // refusal goes through here rather than spelling it again. Called only with
-// p.runAs set.
-func (p *Prober) notReadableByChild(ctx context.Context, msg, path string, attrs ...any) error {
+// p.runAs set; child is the identity the refused run leased from it (#1111),
+// so the record names the uid that was actually judged, not the range's first.
+func (p *Prober) notReadableByChild(ctx context.Context, child Identity, msg, path string, attrs ...any) error {
 	fields := append([]any{"path", path}, attrs...)
-	fields = append(fields, "childUID", p.runAs.UID, "childGID", p.runAs.GID)
+	fields = append(fields, "childUID", child.UID, "childGID", child.GID)
 	p.logger.WarnContext(ctx, msg, fields...)
 	return fmt.Errorf("%w: %w", ErrNotReadableByChild, fs.ErrPermission)
 }
@@ -627,24 +628,37 @@ func (p *Prober) Probe(ctx context.Context, rootPath, relPath string) (Info, err
 	}
 	defer file.Close()
 
+	// The uid this probe's ffprobe runs as, leased before the readability check
+	// so that the check, the run and the re-fstat below all judge the uid the
+	// kernel will actually see (#1111). Held until Probe returns, and handed to
+	// checkProbeDescriptor below: a leased identity names one uid, so that check
+	// runs as the uid that just failed without asking the pool for another.
+	// Asking would wait behind every other run and, should that wait outlast the
+	// deadline, read as a broken /dev/fd and stop the whole root.
+	runAs, release, err := childUIDs.lease(ctx, p.runAs)
+	if err != nil {
+		return Info{}, fmt.Errorf("media: waiting for a free child uid: %w", err)
+	}
+	defer release()
+
 	// On the descriptor's own fstat rather than the name, for the reason
 	// openInRoot's last check gives. Ahead of the fork: once ffprobe runs, a
 	// refusal here would come back as ErrProbeDescriptorUnusable and cost the
 	// whole root rather than this file (#780).
-	if p.runAs != nil && !readableBy(stat, *p.runAs) {
-		return Info{}, p.notReadableByChild(ctx, "the file is not readable by the identity ffprobe runs as; it is kept and reported",
+	if runAs != nil && !readableBy(stat, *runAs) {
+		return Info{}, p.notReadableByChild(ctx, *runAs, "the file is not readable by the identity ffprobe runs as; it is kept and reported",
 			path, "mode", stat.Mode().Perm().String())
 	}
 
-	output, err := p.output(ctx, file, path)
+	output, err := p.output(ctx, file, path, runAs)
 	if err != nil {
 		// The check above is a moment before the fork, and the share is
 		// writable: a chmod in between fails ffprobe's re-open exactly as a
 		// broken /dev/fd does. Asked again of the same descriptor, so a mode
 		// that now denies the child is still this file's fault, not the root's.
-		if p.runAs != nil && errors.Is(err, ErrProbeDescriptorUnusable) {
-			if now, statErr := file.Stat(); statErr == nil && !readableBy(now, *p.runAs) {
-				return Info{}, p.notReadableByChild(ctx, "the file stopped being readable by the identity ffprobe runs as while it was probed; it is kept and reported",
+		if runAs != nil && errors.Is(err, ErrProbeDescriptorUnusable) {
+			if now, statErr := file.Stat(); statErr == nil && !readableBy(now, *runAs) {
+				return Info{}, p.notReadableByChild(ctx, *runAs, "the file stopped being readable by the identity ffprobe runs as while it was probed; it is kept and reported",
 					path, "mode", now.Mode().Perm().String())
 			}
 		}
@@ -659,9 +673,9 @@ func (p *Prober) Probe(ctx context.Context, rootPath, relPath string) (Info, err
 		// execs the way this probe did, through the trampoline under a memory
 		// limit, so a fault only that path has is not cleared by a direct run
 		// (#788).
-		if errors.Is(err, ErrProbeDescriptorUnusable) && checkProbeDescriptor(ctx, p.trampoline, p.binary, p.logger, p.runAs) == nil {
-			if p.runAs != nil {
-				return Info{}, p.notReadableByChild(ctx, "the identity ffprobe runs as could not open the file although the descriptor self-check passes; it is kept and reported",
+		if errors.Is(err, ErrProbeDescriptorUnusable) && checkProbeDescriptor(ctx, p.trampoline, p.binary, p.logger, runAs) == nil {
+			if runAs != nil {
+				return Info{}, p.notReadableByChild(ctx, *runAs, "the identity ffprobe runs as could not open the file although the descriptor self-check passes; it is kept and reported",
 					path)
 			}
 			p.logger.WarnContext(ctx, "ffprobe could not open the file although the descriptor self-check passes; it is kept and reported",
@@ -762,8 +776,10 @@ func (p *Prober) Probe(ctx context.Context, rootPath, relPath string) (Info, err
 // since ffprobe's own diagnostics now say /dev/fd/3, and that identifies
 // nothing in a scan of five thousand files. It must go no further than that
 // line: nothing returned from here may carry it.
-func (p *Prober) output(ctx context.Context, file *os.File, path string) (probeOutput, error) {
-	stdout, stderr, operand, runErr := p.run(ctx, file)
+//
+// runAs is the identity Probe leased for this run (#1111), handed to run.
+func (p *Prober) output(ctx context.Context, file *os.File, path string, runAs *Identity) (probeOutput, error) {
+	stdout, stderr, operand, runErr := p.run(ctx, file, runAs)
 
 	// The terminus for ffprobe's diagnostics: it glues its input argument —
 	// operand, not the file's own path — into every one of them, and errors

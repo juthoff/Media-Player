@@ -413,8 +413,10 @@
 // the child exits, and after every run the server kills and reaps each of its
 // children that is not a live leader runChild is tracking (#962). That makes
 // runChild the only way a child of the server may start, since anything else
-// is swept. What stays open is concurrent children reaching each other, since
-// all of them share one uid.
+// is swept. Concurrent children cannot reach each other once Identity.UIDCount
+// names a range: every run leases its own uid from childUIDs for its lifetime
+// (#1111). What stays open is a descendant that outlives its run under that
+// uid and meets the next run to lease it (#1112).
 //
 // The two binaries are given deliberately different input policies, and the
 // difference is a duty rather than an oversight. Both are held to

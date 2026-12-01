@@ -937,6 +937,10 @@ func (t *Thumbnailer) run(ctx context.Context, file *os.File, offset time.Durati
 // logger is the owner's, handed to runChild for the one diagnostic it can
 // raise, a skipped group kill (#1078).
 //
+// The child runs as a uid leased from childUIDs for runAs, held until runChild
+// returns (#1111). A ctx that ends while every uid of the range is leased
+// returns ctx.Err() with nothing started.
+//
 // A non-zero exit comes back in err uninterpreted, for the caller to classify
 // through ffmpegExit — except that a cancelled or expired ctx replaces it, so
 // the caller can tell a deadline from a verdict. Only on the failing path: a
@@ -947,6 +951,12 @@ func runFFmpeg(ctx context.Context, binary string, tr trampoline, runAs *Identit
 	stdout = &cappedBuffer{limit: stdoutLimit}
 	stderr = &cappedBuffer{limit: maxStderr}
 
+	leased, release, err := childUIDs.lease(ctx, runAs)
+	if err != nil {
+		return stdout, stderr, err
+	}
+	defer release()
+
 	var extraFiles []*os.File
 	operand := attachDescriptor(&extraFiles, file)
 
@@ -955,7 +965,7 @@ func runFFmpeg(ctx context.Context, binary string, tr trampoline, runAs *Identit
 	// one (ExtractMemoryLimit); one built with its MemoryLimit left at zero —
 	// every fake-backed test in this package — never takes it.
 	program, args := tr.builder(binary, buildArgs)(operand)
-	cmd := childCmd(ctx, program, args, runAs)
+	cmd := childCmd(ctx, program, args, leased)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	cmd.WaitDelay = waitDelay

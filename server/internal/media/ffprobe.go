@@ -395,7 +395,10 @@ type probeDisposition struct {
 // image in place with a raw execve rather than forking again. So the
 // descriptor this process handed the trampoline at fd 3 is the same open file
 // at fd 3 once the real ffprobe is running there.
-func (p *Prober) run(ctx context.Context, file *os.File) (stdout, stderr *cappedBuffer, operand string, err error) {
+//
+// runAs is the identity Probe leased from childUIDs for this run (#1111), not
+// p.runAs, which may name a whole range of uids.
+func (p *Prober) run(ctx context.Context, file *os.File, runAs *Identity) (stdout, stderr *cappedBuffer, operand string, err error) {
 	stdout = &cappedBuffer{limit: maxStdout}
 	stderr = &cappedBuffer{limit: maxStderr}
 
@@ -411,7 +414,7 @@ func (p *Prober) run(ctx context.Context, file *os.File) (stdout, stderr *capped
 	binary, args := p.trampoline.builder(p.binary, probeArgs)(operand)
 	// childCmd empties the environment and applies the configured identity:
 	// see its comment for why each.
-	cmd := childCmd(ctx, binary, args, p.runAs)
+	cmd := childCmd(ctx, binary, args, runAs)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	cmd.WaitDelay = waitDelay
