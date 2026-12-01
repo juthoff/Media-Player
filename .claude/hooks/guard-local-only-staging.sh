@@ -288,6 +288,17 @@ if matches 'git\b[^|;&]*--config-env[=[:space:]][[:space:]]*[Aa][Ll][Ii][Aa][Ss]
   deny "Defining a git alias through --config-env hides what it runs from this hook. Run the git verb itself with explicit paths."
 fi
 
+# A config file included through -c or --config-env (#1143): `git -c include.path=<file> zz -A`
+# runs an alias defined only in <file>, which the expansion never reads. Refused rather than read:
+# reading would mean replaying every use's -c options, and the include is never needed to stage.
+# Covers include.path and includeIf.<condition>.path, in any case.
+#
+#   git -c include.path=f zz -A                → deny
+#   git -c includeIf.onbranch:main.path=f x    → deny
+if matches 'git\b[^|;&]*[[:space:]](-c[[:space:]]+|--config-env[=[:space:]][[:space:]]*)[Ii][Nn][Cc][Ll][Uu][Dd][Ee]([Ii][Ff]\.[^[:space:]=]*)?\.[Pp][Aa][Tt][Hh]'; then
+  deny "Loading a git config include through -c or --config-env hides its aliases from this hook. Run the git verb itself with explicit paths."
+fi
+
 # Does this command stage, commit, or remove anything? If not, nothing to guard.
 matches 'git\b[^|;&]*\b'"$verbs"'\b' || exit 0
 
