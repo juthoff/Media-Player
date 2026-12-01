@@ -20,7 +20,8 @@
 # --pathspec-from-file), whose paths it cannot see. git aliases for a staging
 # verb are expanded before any of it is matched, and defining one is denied
 # (#1130). Aliases are read from the cwd and from every `git -C` target, since
-# git takes them from the directory it runs in (#1137).
+# git takes them from the directory it runs in (#1137), and from every
+# `--git-dir` it is pointed at (#1147).
 #
 # Line continuations are spliced before any of it is matched, so a path on the
 # line after `git add -f … \` is checked like one on the same line. The bodies of
@@ -79,7 +80,8 @@ git_word_re='(^|[^[:alnum:]_.-])git[[:space:]]'
 # split_global_options splits the text after `git` into the global options git reads before the
 # subcommand (g_prefix) and everything after them (g_rest), and sets g_dir to the directory the
 # `-C` options name, chained as git chains them: an absolute path replaces, a relative one is
-# appended (#1137). g_dir is "" when no -C names one. Both halves come back with their words joined
+# appended (#1137). g_dir is "" when no -C names one. g_git_dir is the last --git-dir, in either
+# form, relative to g_dir as git resolves it (#1147), or "". Both halves come back with their words joined
 # by single spaces, g_prefix with a trailing one when it is not empty: every check downstream
 # matches words, never the whitespace between them.
 # The options that take a separate argument are listed; any other `-…` word stands alone, so in
@@ -109,23 +111,26 @@ split_global_options() {
   n=${#words[@]}
   peelable=$n
   [[ $1 =~ [[:space:]]$ ]] || peelable=$((n - 1))
-  g_prefix= g_dir=
+  g_prefix= g_dir= g_git_dir=
   while ((i < peelable)) && [[ ${words[i]} == -* ]]; do
     word=${words[i]}
     g_prefix+=$word' '
     i=$((i + 1))
-    # The options git's handle_options() reads with a separate argument. One missing here ends the
-    # peel at its argument, so any -C after it is never read and its aliases are missed.
     case $word in
-      -C|-c|--config-env|--git-dir|--work-tree|--namespace|--attr-source) ;;
+      # --git-dir's attached form (#1147); its separate form is in the list below.
+      --git-dir=*) arg=${word#--git-dir=} ;;
+      # The options git's handle_options() reads with a separate argument. One missing here ends
+      # the peel at its argument, so any -C after it is never read and its aliases are missed.
+      -C|-c|--config-env|--git-dir|--work-tree|--namespace|--attr-source)
+        # An option at the very end has no argument word yet: nothing more to peel.
+        ((i < peelable)) || break
+        arg=${words[i]}
+        g_prefix+=$arg' '
+        i=$((i + 1))
+        ;;
       *) continue ;;
     esac
-    # An option at the very end has no argument word yet: nothing more to peel.
-    ((i < peelable)) || break
-    arg=${words[i]}
-    g_prefix+=$arg' '
-    i=$((i + 1))
-    [[ $word == -C ]] || continue
+    [[ $word == -C || $word == --git-dir* ]] || continue
     if [[ ${#arg} -ge 2 && ( $arg == \"*\" || $arg == \'*\' ) ]]; then
       arg=${arg:1:${#arg}-2}
     fi
@@ -141,13 +146,21 @@ split_global_options() {
     fi
     # `git -C ''` is a no-op in git too.
     [[ -n $arg ]] || continue
+    # git reads its config from the git dir (#1147). The last --git-dir wins, and git resolves a
+    # relative one after every -C, so the caller reads it from g_dir.
+    if [[ $word == --git-dir* ]]; then
+      g_git_dir=$arg
+      continue
+    fi
     if [[ $arg == /* || -z $g_dir ]]; then
       g_dir=$arg
     else
       g_dir=$g_dir/$arg
     fi
   done
-  g_rest="${words[*]:i}"
+  # Guarded, as an empty array is "unbound" under set -u before bash 4.4 (see read_config).
+  g_rest=
+  ((i >= n)) || g_rest="${words[*]:i}"
   if [[ -n $was_nocase ]]; then
     shopt -s nocasematch
   fi
@@ -184,19 +197,20 @@ split_global_options() {
 # the loop below turns back. pipefail carries a failing git's status out of the pipeline.
 #
 #   read_config ''      → alias.nl\001!git add \\\001-A   (for `nl = "!git add \\\n-A"`)
+#
+# $2, when set, is a --git-dir to read the config from instead (#1147), relative to $1 as git takes it.
 read_config() {
-  if [[ -n $1 ]]; then
-    git -C "$1" config --list -z
-  else
-    git config --list -z
-  fi | tr '\012\000' '\001\012'
+  local -a opts=()
+  [[ -z $1 ]] || opts+=(-C "$1")
+  [[ -z ${2-} ]] || opts+=(--git-dir="$2")
+  # The +-form, as an empty array is "unbound" under set -u before bash 4.4.
+  git ${opts[@]+"${opts[@]}"} config --list -z | tr '\012\000' '\001\012'
 }
 config=$(read_config '') || exit
-seen_dirs=$'\n'
+seen_targets=$'\n'
 rest=$cmd
-# No `-C` anywhere means no target to read, and the pass below is quadratic in a command that holds
-# many `git` words, so every other command skips it.
-[[ $cmd == *-C* ]] || rest=
+# No `-C` or `--git-dir` anywhere means no target to read, so every other command skips the pass.
+[[ $cmd == *-C* || $cmd == *--git-dir* ]] || rest=
 # Only a `git` whose next word starts with `-` can carry global options, so only that one is
 # matched (#1149): `git -C . git git …` otherwise re-captured the rest of the command once per
 # `git` word, which was quadratic. A `git` followed by anything else names no -C here either.
@@ -210,11 +224,19 @@ while [[ $rest =~ ${git_word_re}[[:space:]]*(-[^|;&]*) ]]; do
   rest=${rest#*git}
   # A relative g_dir, like the bare `git config --list` above, resolves against the hook's own cwd,
   # taken to be the one the command runs in (`cd` is refused by block-cd.sh, so the two agree).
-  if [[ -n $g_dir && -d $g_dir && $seen_dirs != *$'\n'"$g_dir"$'\n'* ]]; then
-    seen_dirs+=$g_dir$'\n'
-    target_config=$(read_config "$g_dir") || exit
-    config+=$'\n'$target_config
-  fi
+  # A --git-dir (#1147) names where that use reads its config instead, relative to g_dir: a
+  # directory, or a gitfile (`gitdir: <path>`) git follows, so anything that exists is read. One
+  # that does not exist is skipped, as a missing -C target is: git finds no repository there either.
+  # A file that is no gitfile fails `git config`, and the fail-closed trap denies a call git refuses.
+  [[ -n $g_dir || -n $g_git_dir ]] || continue
+  git_dir_path=$g_git_dir
+  [[ $g_git_dir == /* ]] || git_dir_path=${g_dir:-.}/$g_git_dir
+  [[ -d ${g_dir:-.} && ( -z $g_git_dir || -e $git_dir_path ) ]] || continue
+  seen_key=$g_dir$'\t'$g_git_dir
+  [[ $seen_targets != *$'\n'"$seen_key"$'\n'* ]] || continue
+  seen_targets+=$seen_key$'\n'
+  target_config=$(read_config "$g_dir" "$g_git_dir") || exit
+  config+=$'\n'$target_config
 done
 # The alias as a whole word after `git` and any global options, then its arguments (group 3) up to
 # the next command separator. In variables because a bash regex with spaces cannot be inline.
