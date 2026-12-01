@@ -35,6 +35,12 @@ type Identity struct {
 	UID uint32
 	// GID is the child's group id. The child gets no supplementary groups.
 	GID uint32
+	// UIDCount is how many consecutive uids, from UID on, children may run
+	// as (#1111): each run leases one of UID … UID+UIDCount-1 from the
+	// process-wide childUIDs pool, so two children running at once never share
+	// a uid. 0 or 1 means the single UID, shared by every run, as before. GID
+	// is shared across the range.
+	UIDCount uint32
 }
 
 // childCmd builds the *exec.Cmd for every child this package starts: an
