@@ -77,7 +77,13 @@
 // and at the uint32 maximum, are accepted; one without the other is one
 // problem naming both runtime.childUid and runtime.childGid; a negative or
 // past-uint32 value on either side is one problem naming that side alone.
-// Scenario 1 also checks Runtime.ChildUID and Runtime.ChildGID default to 0.
+// It carries the child-uid-count rows (#1153): a count of 4 or 0 beside a
+// configured pair is accepted, and a range ending exactly at 4294967294 is
+// accepted; a negative count, a count with no uid or gid, and a range ending
+// one past 4294967294 are each one problem naming runtime.childUidCount, and a
+// count beside an out-of-range uid adds nothing to that uid's own problem.
+// Scenario 1 also checks Runtime.ChildUID, Runtime.ChildGID and
+// Runtime.ChildUIDCount default to 0.
 //
 // Out of scope:
 //   - normalize, which is unexported and observable only through Load; its one
@@ -278,6 +284,11 @@ func TestConfig(t *testing.T) {
 		}
 		if got := cfg.Runtime.ChildGID; got != 0 {
 			t.Errorf("Runtime.ChildGID = %d, want 0 — no child identity unless one is configured", got)
+		}
+		// Zero means one uid (#1153): the count only widens a drop that is
+		// already configured.
+		if got := cfg.Runtime.ChildUIDCount; got != 0 {
+			t.Errorf("Runtime.ChildUIDCount = %d, want 0 — one child uid unless more are configured", got)
 		}
 
 		// The whole point of the defaults: `make run` passes no arguments, so a
@@ -1075,6 +1086,85 @@ func TestConfig(t *testing.T) {
 					c.Runtime.ChildGID = int(maxUint32 - 1)
 				},
 				wantProblems: 0,
+			},
+			{
+				// Issue #1153: the add-on's own range, 2001 through 2004.
+				name: "a child uid count beside a child uid and gid is accepted",
+				mutate: func(c *config.Config) {
+					c.Runtime.ChildUID = 2001
+					c.Runtime.ChildGID = 2001
+					c.Runtime.ChildUIDCount = 4
+				},
+				wantProblems: 0,
+			},
+			{
+				// Zero is the unset default and means one uid, so it is valid
+				// beside a configured pair as well as beside none.
+				name: "a zero child uid count beside a child uid and gid is accepted",
+				mutate: func(c *config.Config) {
+					c.Runtime.ChildUID = 2001
+					c.Runtime.ChildGID = 2001
+					c.Runtime.ChildUIDCount = 0
+				},
+				wantProblems: 0,
+			},
+			{
+				// runtime.childUidCount contains runtime.childUid as a substring,
+				// so only childGid can be checked as unwanted.
+				name: "a negative child uid count",
+				mutate: func(c *config.Config) {
+					c.Runtime.ChildUID = 2001
+					c.Runtime.ChildGID = 2001
+					c.Runtime.ChildUIDCount = -1
+				},
+				wantProblems: 1,
+				want:         []string{"runtime.childUidCount"},
+				unwanted:     []string{"runtime.childGid"},
+			},
+			{
+				// A count with no uid to start from means nothing; refusing it
+				// names the slip rather than silently running unconfined.
+				name:         "a child uid count with neither a child uid nor a child gid",
+				mutate:       func(c *config.Config) { c.Runtime.ChildUIDCount = 4 },
+				wantProblems: 1,
+				want:         []string{"runtime.childUidCount"},
+				unwanted:     []string{"runtime.childGid"},
+			},
+			{
+				// The last uid of the range is 4294967291+4-1 = 4294967294, the
+				// largest id Linux accepts.
+				name: "a child uid range ending exactly at the largest usable uid is accepted",
+				mutate: func(c *config.Config) {
+					c.Runtime.ChildUID = int(maxUint32 - 4)
+					c.Runtime.ChildGID = 2001
+					c.Runtime.ChildUIDCount = 4
+				},
+				wantProblems: 0,
+			},
+			{
+				// One more and the range ends at (uid_t)-1, which setuid refuses.
+				name: "a child uid range ending one past the largest usable uid",
+				mutate: func(c *config.Config) {
+					c.Runtime.ChildUID = int(maxUint32 - 4)
+					c.Runtime.ChildGID = 2001
+					c.Runtime.ChildUIDCount = 5
+				},
+				wantProblems: 1,
+				want:         []string{"runtime.childUidCount"},
+				unwanted:     []string{"runtime.childGid"},
+			},
+			{
+				// An out-of-range uid is reported once, under its own key: the
+				// range check starts only from a uid that is itself usable.
+				name: "a child uid count beside an out-of-range child uid adds no second problem",
+				mutate: func(c *config.Config) {
+					c.Runtime.ChildUID = int(maxUint32)
+					c.Runtime.ChildGID = 2001
+					c.Runtime.ChildUIDCount = 4
+				},
+				wantProblems: 1,
+				want:         []string{"exceeds"},
+				unwanted:     []string{"runtime.childUidCount", "runtime.childGid"},
 			},
 			{
 				name: "a library root with no name",

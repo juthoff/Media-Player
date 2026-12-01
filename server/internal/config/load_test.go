@@ -177,7 +177,14 @@
 //     file's pair, blank variables falling through, padded digits parsing; and
 //     per refusal, that the error names the variable and quotes a non-number,
 //     names both keys for a uid set alone in the file, and names
-//     runtime.childGid for a negative gid, with no configuration returned
+//     runtime.childGid for a negative gid, with no configuration returned.
+//     Its uid-count rows (#1153) check: config.EnvRuntimeChildUIDCount is
+//     MEDIAPLAYER_RUNTIME_CHILD_UID_COUNT; Runtime.ChildUIDCount is 0 on every
+//     row that sets none, read from runtime.childUidCount, from the variable,
+//     the variable over the file, a blank variable falling through, padded
+//     digits parsing; and that a non-number variable is refused naming it and
+//     quoting the value, and a count alone in the file or a negative count
+//     from the variable is refused naming runtime.childUidCount
 //  45. a raw U+0085, U+2028 or U+2029 anywhere in the file is refused (#718) —
 //     checks, per rune: that the error names the code point as U+XXXX and the
 //     1-based line, for the rune inside a JSON string as jq writes it (line 1),
@@ -2776,7 +2783,15 @@ libraries:
 			if got, want := config.EnvRuntimeChildGID, "MEDIAPLAYER_RUNTIME_CHILD_GID"; got != want {
 				t.Errorf("config.EnvRuntimeChildGID = %q, want %q", got, want)
 			}
+			if got, want := config.EnvRuntimeChildUIDCount, "MEDIAPLAYER_RUNTIME_CHILD_UID_COUNT"; got != want {
+				t.Errorf("config.EnvRuntimeChildUIDCount = %q, want %q", got, want)
+			}
 		})
+
+		// childRangeYAML is childIdentityYAML with runtime.childUidCount added,
+		// at a fourth distinct number, so the count cannot pass by being read
+		// into the uid, the gid or the memory limit (#1153).
+		const childRangeYAML = childIdentityYAML + "  childUidCount: 3\n"
 
 		tests := []struct {
 			// name is the subtest's name.
@@ -2787,6 +2802,8 @@ libraries:
 			env map[string]string
 			// wantUID and wantGID are the resolved Runtime.ChildUID and ChildGID.
 			wantUID, wantGID int
+			// wantCount is the resolved Runtime.ChildUIDCount.
+			wantCount int
 		}{
 			{
 				name: "nothing set leaves both at zero",
@@ -2847,11 +2864,61 @@ libraries:
 				wantUID: 3001,
 				wantGID: 3002,
 			},
+			{
+				name:      "the file sets a uid count beside the pair",
+				yaml:      childRangeYAML,
+				wantUID:   2001,
+				wantGID:   2002,
+				wantCount: 3,
+			},
+			{
+				name: "the environment sets a uid count beside the pair",
+				env: map[string]string{
+					config.EnvRuntimeChildUID:      "3001",
+					config.EnvRuntimeChildGID:      "3002",
+					config.EnvRuntimeChildUIDCount: "4",
+				},
+				wantUID:   3001,
+				wantGID:   3002,
+				wantCount: 4,
+			},
+			{
+				name: "the uid count variable beats the file",
+				yaml: childRangeYAML,
+				env: map[string]string{
+					config.EnvRuntimeChildUIDCount: "4",
+				},
+				wantUID:   2001,
+				wantGID:   2002,
+				wantCount: 4,
+			},
+			{
+				// An empty add-on form field must not boot-loop the server.
+				name: "a blank uid count variable falls through to the file",
+				yaml: childRangeYAML,
+				env: map[string]string{
+					config.EnvRuntimeChildUIDCount: "   ",
+				},
+				wantUID:   2001,
+				wantGID:   2002,
+				wantCount: 3,
+			},
+			{
+				name: "a whitespace-padded uid count still parses",
+				yaml: childIdentityYAML,
+				env: map[string]string{
+					config.EnvRuntimeChildUIDCount: " 4 ",
+				},
+				wantUID:   2001,
+				wantGID:   2002,
+				wantCount: 4,
+			},
 		}
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
-				// Attributes checked: Runtime.ChildUID and Runtime.ChildGID, and
-				// Runtime.MemoryLimitMiB untouched when the file set it too.
+				// Attributes checked: Runtime.ChildUID, Runtime.ChildGID and
+				// Runtime.ChildUIDCount, and Runtime.MemoryLimitMiB untouched when
+				// the file set it too.
 				t.Parallel()
 
 				var args []string
@@ -2867,6 +2934,9 @@ libraries:
 				}
 				if got := cfg.Runtime.ChildGID; got != tc.wantGID {
 					t.Errorf("Runtime.ChildGID = %d, want %d", got, tc.wantGID)
+				}
+				if got := cfg.Runtime.ChildUIDCount; got != tc.wantCount {
+					t.Errorf("Runtime.ChildUIDCount = %d, want %d", got, tc.wantCount)
 				}
 				if tc.yaml != "" && cfg.Runtime.MemoryLimitMiB != 512 {
 					t.Errorf("Runtime.MemoryLimitMiB = %d, want 512 — a child-identity key was read "+
@@ -2915,6 +2985,31 @@ libraries:
 					config.EnvRuntimeChildGID: "-1",
 				},
 				want: []string{"runtime.childGid"},
+			},
+			{
+				name: "a uid count variable that is not a whole number",
+				env: map[string]string{
+					config.EnvRuntimeChildUID:      "2001",
+					config.EnvRuntimeChildGID:      "2001",
+					config.EnvRuntimeChildUIDCount: "four",
+				},
+				want: []string{config.EnvRuntimeChildUIDCount, `"four"`},
+			},
+			{
+				// Validate's rule reaches Load: a count with no uid to start
+				// from means nothing.
+				name: "the file sets a uid count alone",
+				yaml: "runtime:\n  childUidCount: 4\n",
+				want: []string{"runtime.childUidCount"},
+			},
+			{
+				name: "the environment sets a negative uid count",
+				env: map[string]string{
+					config.EnvRuntimeChildUID:      "2001",
+					config.EnvRuntimeChildGID:      "2001",
+					config.EnvRuntimeChildUIDCount: "-1",
+				},
+				want: []string{"runtime.childUidCount"},
 			},
 		}
 		for _, tc := range refusals {

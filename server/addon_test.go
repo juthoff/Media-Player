@@ -74,7 +74,8 @@
 //     admin_token) carries just those, and a section with none set (admin,
 //     log, streaming) is left out whole; and for
 //     every case Runtime.ChildUID and Runtime.ChildGID are 2001, the
-//     mediachild account's ids, whatever the options say (#717)
+//     mediachild account's ids, whatever the options say (#717), and
+//     Runtime.ChildUIDCount is 4, the range of child uids (#1153)
 //  4. Dockerfile — checks: the only FROM is the aarch64 Debian bookworm Home
 //     Assistant base, pinned by its exact index digest (#716); some RUN
 //     installs ffmpeg and jq with apt-get, and no apt-get install names an
@@ -1077,6 +1078,12 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 				t.Errorf("Runtime.ChildGID = %s, want %s, the gid the Dockerfile gives %s\n%s",
 					got, want, addonChildUser, raw)
 			}
+			// #1153: the children run under a range of addonChildUIDCount uids
+			// starting at addonChildID, not one shared uid. Not an option either.
+			if got, want := cfg.Runtime.ChildUIDCount, addonChildUIDCount; got != want {
+				t.Errorf("Runtime.ChildUIDCount = %d, want %d, the uids the add-on's children "+
+					"run under\n%s", got, want, raw)
+			}
 		})
 	}
 }
@@ -1142,6 +1149,10 @@ const addonChildUser = "mediachild"
 // it and as options-to-config.jq hands it to the server in
 // runtime.childUid/childGid.
 const addonChildID = "2001"
+
+// addonChildUIDCount is how many consecutive uids, starting at addonChildID,
+// options-to-config.jq hands the server in runtime.childUidCount (#1153).
+const addonChildUIDCount = 4
 
 // addonBinary is the name of the server binary in the add-on build context,
 // the one COPY source `make addon-context` adds rather than deploy/addon/

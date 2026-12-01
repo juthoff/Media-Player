@@ -68,6 +68,10 @@
 //	                                                                  0 (the server's own) by default
 //	MEDIAPLAYER_RUNTIME_CHILD_GID                       (no flag)     gid ffprobe and ffmpeg run as,
 //	                                                                  0 (the server's own) by default
+//	MEDIAPLAYER_RUNTIME_CHILD_UID_COUNT                 (no flag)     consecutive uids, from the child
+//	                                                                  uid on, concurrent children
+//	                                                                  lease one each; 0 (one uid)
+//	                                                                  by default
 //	MEDIAPLAYER_SCAN_ON_STARTUP                         (no flag)     scan every root at boot,
 //	                                                                  false by default
 //

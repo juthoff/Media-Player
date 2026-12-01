@@ -608,6 +608,15 @@ type Runtime struct {
 	ChildUID int
 	// ChildGID is the group half of ChildUID's pair; see that field.
 	ChildGID int
+	// ChildUIDCount is how many consecutive uids, from ChildUID on, the
+	// children may run as (#1111): each run leases one of ChildUID …
+	// ChildUID+ChildUIDCount-1 for its lifetime, so two children running at
+	// once never share a uid and cannot signal or trace each other. ChildGID
+	// stays shared. Zero, the default, means the single uid ChildUID. Validate
+	// refuses it without a child identity, since it would mean nothing, and
+	// refuses a range that runs past the largest uid Linux accepts. The add-on
+	// fixes it at 4, uids 2001–2004.
+	ChildUIDCount int
 }
 
 // validateChildIdentity reports what is wrong with ChildUID and ChildGID. Each
@@ -617,6 +626,11 @@ type Runtime struct {
 // as a self-check failure at boot. Once both are in range, they must be set
 // together or not at all. The pair check waits for the range checks so one bad
 // value is reported once, under its own key.
+//
+// ChildUIDCount is checked last, and each of its faults is reported once under
+// runtime.childUidCount: a negative count, a count with no child identity to
+// count from, and a range whose last uid, ChildUID+ChildUIDCount-1, passes
+// (uid_t)-1's predecessor.
 func (r Runtime) validateChildIdentity() []error {
 	var problems []error
 	for _, id := range []struct {
@@ -637,6 +651,19 @@ func (r Runtime) validateChildIdentity() []error {
 	if len(problems) == 0 && (r.ChildUID == 0) != (r.ChildGID == 0) {
 		problems = append(problems, errors.New("runtime.childUid and runtime.childGid: set both "+
 			"or neither; a child with only one of them dropped keeps the other at root's"))
+	}
+	switch {
+	case r.ChildUIDCount < 0:
+		problems = append(problems, errors.New("runtime.childUidCount: must not be negative"))
+	case r.ChildUIDCount > 0 && r.ChildUID == 0 && r.ChildGID == 0:
+		problems = append(problems, errors.New("runtime.childUidCount: set without a child "+
+			"identity; it counts uids from that identity's own uid, so it means nothing alone"))
+	// Only from a ChildUID that is itself in range: one past it is already
+	// reported under runtime.childUid, and once is enough.
+	case r.ChildUIDCount > 0 && r.ChildUID > 0 && uint64(r.ChildUID) < math.MaxUint32 &&
+		uint64(r.ChildUID)+uint64(r.ChildUIDCount)-1 >= math.MaxUint32:
+		problems = append(problems, fmt.Errorf("runtime.childUidCount: %d uids from %d run past %d, "+
+			"the largest id Linux accepts", r.ChildUIDCount, r.ChildUID, uint64(math.MaxUint32-1)))
 	}
 	return problems
 }

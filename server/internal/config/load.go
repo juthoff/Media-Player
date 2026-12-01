@@ -120,6 +120,9 @@ const (
 	// EnvRuntimeChildGID overrides runtime.childGid, on EnvRuntimeChildUID's
 	// terms.
 	EnvRuntimeChildGID = "MEDIAPLAYER_RUNTIME_CHILD_GID"
+	// EnvRuntimeChildUIDCount overrides runtime.childUidCount, on
+	// EnvRuntimeChildUID's terms.
+	EnvRuntimeChildUIDCount = "MEDIAPLAYER_RUNTIME_CHILD_UID_COUNT"
 	// EnvScanOnStartup overrides scan.onStartup. No flag counterpart, for
 	// EnvRuntimeMemoryLimitMiB's reason. Its value is trimmed and parsed with
 	// strconv.ParseBool, so true, false, 1 and 0 work; a value that is blank
@@ -221,6 +224,8 @@ type file struct {
 		ChildUID *int `yaml:"childUid"`
 		// ChildGID overrides Runtime.ChildGID.
 		ChildGID *int `yaml:"childGid"`
+		// ChildUIDCount overrides Runtime.ChildUIDCount.
+		ChildUIDCount *int `yaml:"childUidCount"`
 	} `yaml:"runtime"`
 	// Libraries is the libraries: block. Nil means the document said nothing
 	// and the roots are left alone; an empty list means it said "none", which
@@ -475,6 +480,9 @@ func applyFile(cfg *Config, path string) error {
 		if doc.Runtime.ChildGID != nil {
 			cfg.Runtime.ChildGID = *doc.Runtime.ChildGID
 		}
+		if doc.Runtime.ChildUIDCount != nil {
+			cfg.Runtime.ChildUIDCount = *doc.Runtime.ChildUIDCount
+		}
 	}
 	if doc.Libraries != nil {
 		cfg.Libraries = make([]Library, 0, len(*doc.Libraries))
@@ -546,16 +554,17 @@ func checkLineBreaks(data []byte) error {
 
 // parseIntEnv parses v, the value of the whole-number variable name, as a
 // whole number: one of the three connection caps, EnvRuntimeChildUID,
-// EnvRuntimeChildGID or EnvRuntimeMemoryLimitMiB. set is false when v is blank
-// once trimmed: that falls through to the file or the default, on
-// EnvRuntimeMemoryLimitMiB's own reasoning — an operator leaving the field
-// blank on the add-on's options form must not boot-loop the server. Unlike the
-// memory limit, a cap's default is not its zero value, so falling through
-// keeps the shipped cap rather than lifting it. The returned error names the
-// variable and quotes v as given; unit, empty or " of MiB", follows "number"
-// in it, so each variable's message reads as it did before they shared this.
+// EnvRuntimeChildGID, EnvRuntimeChildUIDCount or EnvRuntimeMemoryLimitMiB. set
+// is false when v is blank once trimmed: that falls through to the file or the
+// default, on EnvRuntimeMemoryLimitMiB's own reasoning — an operator leaving
+// the field blank on the add-on's options form must not boot-loop the server.
+// Unlike the memory limit, a cap's default is not its zero value, so falling
+// through keeps the shipped cap rather than lifting it. The returned error
+// names the variable and quotes v as given; unit, empty or " of MiB", follows
+// "number" in it, so each variable's message reads as it did before they
+// shared this.
 //
-// One function for all six so their parsing cannot drift apart; for the caps
+// One function for all seven so their parsing cannot drift apart; for the caps
 // that is what load_test.go's connectionCaps table would otherwise have to
 // catch, and for the memory limit its own rows there pin the wording (#803).
 func parseIntEnv(name, v, unit string) (n int, set bool, err error) {
@@ -664,6 +673,7 @@ func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
 		{EnvHTTPMaxConnectionsPerAddressGroup, &cfg.HTTP.MaxConnectionsPerAddressGroup},
 		{EnvRuntimeChildUID, &cfg.Runtime.ChildUID},
 		{EnvRuntimeChildGID, &cfg.Runtime.ChildGID},
+		{EnvRuntimeChildUIDCount, &cfg.Runtime.ChildUIDCount},
 	} {
 		v, ok := lookupEnv(c.name)
 		if !ok {

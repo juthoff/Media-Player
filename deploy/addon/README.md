@@ -88,7 +88,8 @@ config.yaml  ──schema──►  HA add-on UI  ──user input──►  /da
 
 The add-on fixes three settings instead of offering them: the data directory is `/data`, the
 directory the Supervisor persists; the listen address is `:8080`; and the child identity,
-`runtime.childUid`/`childGid`, is `2001`, the `mediachild` account. An optional option left empty
+`runtime.childUid`/`childGid`, is `2001`, the `mediachild` account, with `runtime.childUidCount`
+`4`, so each concurrent child leases its own uid from 2001–2004 (#1111). An optional option left empty
 is omitted from the generated file, so the server's own default applies. A blank `log.level`, for
 example, would stop the server from starting. Every other server setting is an option, except three
 that are deliberately not offered. The parity table under "Design" lists each one
@@ -468,6 +469,7 @@ accepts has a row:
 | `admin.token` | `admin_token` | `password`, required |
 | `runtime.memoryLimitMiB` | `memory_limit_mib` | `int(0,)?`; the Go runtime's soft heap ceiling (`debug.SetMemoryLimit`, see `Runtime.MemoryLimitMiB`), not the address-space limit below; 0 is the same as unset; a value from 1 to 63 is applied but logs a boot warning, since it leaves the runtime collecting garbage near-continuously and is most likely a MiB/GiB slip |
 | `runtime.childUid`, `runtime.childGid` | fixed | `2001`, the `mediachild` account, never something an operator can clear |
+| `runtime.childUidCount` | fixed | `4`: each concurrent child leases one uid from 2001–2004, all sharing gid 2001 |
 | `libraries[].name`, `.type`, `.path` | `libraries[]` | one entry per root |
 | `libraries[].bareSeasonFolders` | `libraries[].bare_season_folders` | `bool?`; written only when true |
 | `libraries[].numberingOverrides` | **not offered** | decided not to offer ([#918](https://github.com/juthoff/Media-Player/issues/918)): run the server outside the add-on to use them |

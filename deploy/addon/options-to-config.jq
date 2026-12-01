@@ -13,7 +13,9 @@
 # Fixed by the add-on rather than offered as options: the data directory is /data, the directory the
 # Supervisor persists and backs up; the listen address is :8080, the port config.yaml maps; and
 # the ffprobe/ffmpeg children run as mediachild, uid and gid 2001, the account the Dockerfile
-# creates, so a decoder exploit cannot read /data (#717). Every other server setting is an option,
+# creates, so a decoder exploit cannot read /data (#717); with childUidCount 4 each concurrent child
+# leases its own uid from 2001–2004, sharing gid 2001, so two children never share a uid (#1111).
+# Every other server setting is an option,
 # except the three README.md's parity table names as not offered (#44).
 #
 # The whole-number options are tested against null, not with `//`: a connection cap of 0 means no
@@ -32,7 +34,7 @@ def setlist(key; value): if ((value // []) | length) > 0 then {(key): value} els
 def section(key): if length > 0 then {(key): .} else {} end;
 
 {
-  runtime: ({childUid: 2001, childGid: 2001} + setint("memoryLimitMiB"; .memory_limit_mib)),
+  runtime: ({childUid: 2001, childGid: 2001, childUidCount: 4} + setint("memoryLimitMiB"; .memory_limit_mib)),
   http: (
     {addr: ":8080"}
     + setint("maxConnections"; .max_connections)
