@@ -325,4 +325,16 @@ if matches '\bxargs\b[^|;&]*\bgit\b[^|;&]*\b'"$verbs"'\b|git\b[^|;&]*\b'"$verbs"
   deny "Broad or indirect git staging: xargs and --pathspec-from-file stage paths this hook cannot see. Stage explicit paths instead."
 fi
 
+# Paths built by a command substitution (#1129): `git add -f $(cat list.txt)` or its backtick form
+# stages whatever the inner command prints, which no pattern over the text can see either. The `$(`
+# sits on the git line even when the substitution runs over several lines, so line-by-line grep
+# still catches `git add -f $(` + newline + `echo .env)`. Quoted heredoc bodies were dropped first,
+# so a commit message that mentions the shape passes.
+#
+#   git add -f $(cat list.txt)    → deny
+#   git add -f `cat list.txt`     → deny
+if matches 'git\b[^|;&]*\b'"$verbs"'\b[^|;&]*(\$\(|`)'; then
+  deny "Staging paths built by a command substitution (\$(…) or backticks) hides them from this hook. Stage explicit paths instead."
+fi
+
 exit 0

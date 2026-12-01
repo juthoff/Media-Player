@@ -317,6 +317,10 @@
 {"expect":"deny","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit --pathspec-fr list.txt"},"reason":"Broad"}
 {"expect":"deny","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"echo .claude/settings.local.json | xargs git add -f"},"reason":"Broad"}
 {"expect":"deny","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"xargs git add -f <<'EOF'\n.claude/settings.local.json\nEOF"},"reason":"Broad"}
+{"expect":"deny","reason":"substitution","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add -f $(cat list.txt)"}}
+{"expect":"deny","reason":"substitution","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add -f `cat list.txt`"}}
+{"expect":"deny","reason":"substitution","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add -f $(\necho .claude/settings.local.json)"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\nfix: x\n\nRefuses git add -f $(cat list.txt).\nEOF"}}
 {"expect":"deny","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"xargs -0 git rm"},"reason":"Broad"}
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add docs/xargs.md"}}
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"xargs ls"}}
