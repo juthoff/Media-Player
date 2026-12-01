@@ -47,11 +47,60 @@ var sweep struct {
 	// cmd.Wait has reaped a leader, its pid can be handed to a new leader
 	// before the old run's untrack runs.
 	leaders map[int]*exec.Cmd
-	// reapMu serialises whole sweeps, so two finishing runs never both Wait
-	// the same orphan. Held outside mu: a Wait on an orphan stuck in
-	// uninterruptible sleep never holds up a Start, but it does hold up every
-	// other sweep, and with it every finishing run's return.
+	// reapMu serialises whole sweeps, so each orphan has one sweep killing and
+	// reaping it and no other sweep can reap a pid this one is still about to
+	// signal. Held outside mu, so a sweep never holds up a Start; a sweep holds
+	// it for at most sweepGrace of waiting, never across a blocking wait (#1113).
 	reapMu sync.Mutex
+	// logger is the one enableDescendantSweep was given, set with on and
+	// guarded by mu; killUIDLeftovers logs through it.
+	logger *slog.Logger
+}
+
+// killUIDTimeout bounds one kill helper run, start to reap. kill(-1) is a
+// single syscall; this only matters if the exec itself wedges.
+const killUIDTimeout = 5 * time.Second
+
+// childUIDBeforeRelease is childUIDs' beforeRelease on linux (#1112).
+var childUIDBeforeRelease = killUIDLeftovers
+
+// killUIDLeftovers kills every process still running under uid once the run
+// that leased it has finished, before the uid goes back to the pool (#1112).
+// A descendant that left its run's process group, at any depth and however
+// fast it forks, would otherwise still be there when the next run leases the
+// uid, and could ptrace or signal that run's child.
+//
+// It re-execs this binary as the kill helper (DispatchKillUID) under uid and
+// gid through childCmd and runChild: kill(-1, SIGKILL) as that uid reaches
+// exactly its processes, and the helper run's own sweep then reaps what the
+// kill re-parented here. It does nothing while the descendant sweep is off,
+// since without the subreaper nothing would reap them, and a test binary that
+// never turned the sweep on never execs a helper. A helper that fails is
+// logged at WARN and the uid is released anyway: holding it back would stall
+// every later run, and the sweep still catches what it can.
+func killUIDLeftovers(uid, gid uint32) {
+	sweep.mu.Lock()
+	on, logger := sweep.on, sweep.logger
+	sweep.mu.Unlock()
+	if !on {
+		return
+	}
+	// Background, not the finished run's context: release is deferred past that
+	// run, whose ctx may already be done, and a done ctx would kill the helper first.
+	ctx, cancel := context.WithTimeout(context.Background(), killUIDTimeout)
+	defer cancel()
+	// /proc/self/exe rather than a resolved path, for resolveTrampolineSelf's
+	// reason: an upgrade that replaces the binary in place leaves a resolved
+	// path pointing at a deleted inode. EnableDescendantSweep has already
+	// proved /proc is mounted.
+	//
+	// uid is used as is, never leased again: the finishing run's lease holds it
+	// until this returns, so no other run is under it when kill(-1) fires.
+	cmd := childCmd(ctx, "/proc/self/exe", []string{killUIDSentinel}, &Identity{UID: uid, GID: gid})
+	if err := runChild(ctx, cmd, logger); err != nil {
+		logger.WarnContext(ctx, "could not kill the processes left under a released child uid; the sweep still reaps what it can",
+			"uid", uid, "error", err)
+	}
 }
 
 // enableOnce makes EnableDescendantSweep's prctl happen at most once.
@@ -95,7 +144,9 @@ var killOrphan = func(pid int) {
 
 // reapIfExited reaps the orphan pid if it has exited, without waiting
 // (wait4 with WNOHANG on that pid alone, never P_ALL), and reports whether it
-// is gone. An ECHILD means something else already reaped it, which is gone too.
+// is gone. ECHILD, no such child, also counts as gone: nothing else in this
+// process reaps an orphan, so it is defensive, but a pid that is not our child
+// is one no later poll could ever reap either.
 var reapIfExited = func(pid int) bool {
 	var status syscall.WaitStatus
 	got, err := syscall.Wait4(pid, &status, syscall.WNOHANG, nil)
@@ -139,6 +190,7 @@ func enableDescendantSweep(logger *slog.Logger) bool {
 	}
 	sweep.mu.Lock()
 	sweep.on = true
+	sweep.logger = logger
 	sweep.mu.Unlock()
 	return true
 }
@@ -197,13 +249,15 @@ func untrack(cmd *exec.Cmd) {
 // helpers must not be run through runChild.
 func sweepDescendants(ctx context.Context, logger *slog.Logger) {
 	// INVARIANT: lock order is reapMu then sweep.mu (untrackedChildren takes mu
-	// inside it); never sweep while holding mu, and never hold mu across a Wait.
+	// inside it); never sweep while holding mu, and never hold mu across a reap.
 	sweep.reapMu.Lock()
 	defer sweep.reapMu.Unlock()
+	// One deadline for the whole sweep, not one per pass: a grace per pass would
+	// let stuck orphans cost a finishing run up to maxSweepPasses times sweepGrace.
 	deadline := time.Now().Add(sweepGrace)
-	// killed holds every orphan this sweep has sent SIGKILL to, reaped or not;
-	// pending the ones not yet reaped.
-	killed := map[int]bool{}
+	// pending holds the orphans this sweep has sent SIGKILL to and not yet
+	// reaped. A reaped one is dropped, so its pid, should a new orphan be given
+	// it within this sweep, is fresh again.
 	var pending []int
 	defer func() {
 		if len(pending) > 0 {
@@ -220,10 +274,11 @@ func sweepDescendants(ctx context.Context, logger *slog.Logger) {
 		}
 		fresh := 0
 		for _, pid := range orphans {
-			if killed[pid] {
+			// A killed orphan still listed is not fresh: else one stuck orphan would
+			// keep every pass going to maxSweepPasses and its false ERROR.
+			if slices.Contains(pending, pid) {
 				continue
 			}
-			killed[pid] = true
 			killOrphan(pid)
 			pending = append(pending, pid)
 			fresh++

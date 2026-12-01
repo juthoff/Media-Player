@@ -282,6 +282,9 @@ func applyMemoryLimit(logger *slog.Logger, memoryLimitMiB int) {
 // file — observable either.
 func main() {
 	memlimit.Dispatch(os.Args[1:])
+	// The per-uid kill helper (#1112), re-exec'd the same way the trampoline
+	// is; it never returns on that path either.
+	media.DispatchKillUID(os.Args[1:])
 	applyUmask()
 	descendantSweep = media.EnableDescendantSweep
 

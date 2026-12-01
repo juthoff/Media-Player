@@ -94,8 +94,15 @@ import (
 // package — nothing else sets Options.MemoryLimit, so Dispatch never
 // recognises what go test itself passes as a trampoline invocation and
 // returns immediately.
+//
+// DispatchKillUID does the same for the per-uid kill helper (#1112): a range
+// lease's release execs /proc/self/exe under the leased uid, which inside a
+// test is this binary, so killuid_linux_test.go's scenarios need it to answer
+// the helper's sentinel as mediaserver's main does. go test never passes that
+// sentinel alone, so it returns immediately for every other invocation.
 func TestMain(m *testing.M) {
 	memlimit.Dispatch(os.Args[1:])
+	media.DispatchKillUID(os.Args[1:])
 	if runtime.GOOS == "windows" {
 		fmt.Println("skipping internal/media: the scenarios need a POSIX shell")
 		os.Exit(0)

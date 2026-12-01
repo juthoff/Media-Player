@@ -93,6 +93,16 @@ with no supplementary groups.
   library file must be readable through the group or other bits. Owner bits for
   2001 alone no longer cover a run that leases 2002–2004. The image creates no
   accounts for 2002–2004, because setuid needs none.
-- What remains open is a descendant that outlives its run under its leased uid.
-  The sweep above catches it only up to its pass bound. Killing it with a
-  per-uid `kill(-1, SIGKILL)` before the uid is released is #1112.
+- **Nothing outlives its uid's lease** (#1112). Before a leased uid goes back to
+  the pool, the server re-execs itself as a kill helper under that uid, which
+  calls `kill(-1, SIGKILL)`. The kernel signals every process of that uid in one
+  call, so a `setsid` chain deeper than the sweep's pass bound, or a walker that
+  forks faster than the sweep kills, is gone before the next run can lease the
+  uid. The helper's own sweep then reaps what the kill re-parented. A helper
+  still running as root refuses to kill anything. The helper runs only for a
+  leased range: with a single shared uid it would kill sibling runs. The range
+  must therefore be dedicated to the children: a range covering a login account's
+  uid would kill that user's processes after every run. Each sweep
+  waits at most 100 ms for the orphans it killed and leaves one stuck in
+  uninterruptible sleep to the next sweep, so a wedged mount cannot stall every
+  later run (#1113).

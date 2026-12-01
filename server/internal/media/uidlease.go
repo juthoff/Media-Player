@@ -8,8 +8,14 @@ import (
 // childUIDs is the one pool every child of this process leases its uid from
 // (#1111). One pool rather than one per Prober or Thumbnailer: two pools over
 // the same range would hand the same uid to a probe and a thumbnail running at
-// once, which is exactly the sharing the range exists to prevent.
-var childUIDs = newUIDPool()
+// once, which is exactly the sharing the range exists to prevent. On linux it
+// kills whatever a run left under its uid before handing that uid on (#1112);
+// see childUIDBeforeRelease.
+var childUIDs = func() *uidPool {
+	p := newUIDPool()
+	p.beforeRelease = childUIDBeforeRelease
+	return p
+}()
 
 // uidPool hands out the uids of an Identity's range, one per lease, so no two
 // children running at the same time share a uid (#1111). A uid is either
@@ -23,6 +29,11 @@ type uidPool struct {
 	// freed is closed, and replaced, whenever a uid is released, waking every
 	// lease waiting for one; a waiter re-checks the range after it wakes.
 	freed chan struct{}
+	// beforeRelease, when set, runs on a range lease's release with the
+	// leased uid and gid, before that uid goes back to the pool, so it still
+	// belongs to the finished run alone (#1112). Set once, before any lease;
+	// nil for a pool built by newUIDPool.
+	beforeRelease func(uid, gid uint32)
 }
 
 // newUIDPool returns an empty pool.
@@ -42,7 +53,9 @@ func newUIDPool() *uidPool {
 // identity and a no-op release; the abandoned wait takes no uid.
 //
 // release is safe to call more than once: only the first call frees the uid,
-// so a stray second call cannot free a uid another lease has since taken.
+// so a stray second call cannot free a uid another lease has since taken. On a
+// range lease it runs p.beforeRelease first; a shared single uid never does,
+// since killing what runs under it would hit the runs still sharing it.
 func (p *uidPool) lease(ctx context.Context, runAs *Identity) (leased *Identity, release func(), err error) {
 	noop := func() {}
 	if runAs == nil {
@@ -66,7 +79,15 @@ func (p *uidPool) lease(ctx context.Context, runAs *Identity) (leased *Identity,
 			p.mu.Unlock()
 			// INVARIANT: UIDCount 1, so leasing this identity again returns at once;
 			// Probe relies on that to confirm its descriptor while holding this uid.
-			return &Identity{UID: uid, GID: runAs.GID, UIDCount: 1}, sync.OnceFunc(func() { p.release(uid) }), nil
+			gid := runAs.GID
+			return &Identity{UID: uid, GID: gid, UIDCount: 1}, sync.OnceFunc(func() {
+				// INVARIANT: the hook runs before p.release and outside mu, so uid is still
+				// leased (no new run is under it) and the hook's exec stalls no other lease.
+				if p.beforeRelease != nil {
+					p.beforeRelease(uid, gid)
+				}
+				p.release(uid)
+			}), nil
 		}
 		// Taken under mu: a release after Unlock closes this very channel, so no
 		// wakeup between the scan and the select is lost.

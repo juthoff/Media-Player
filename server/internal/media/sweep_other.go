@@ -15,3 +15,7 @@ func EnableDescendantSweep(_ *slog.Logger) {}
 // startTracked is cmd.Start: off linux nothing sweeps, so nothing is tracked,
 // and finishchild_other.go has no untrack or sweep to call.
 func startTracked(cmd *exec.Cmd) error { return cmd.Start() }
+
+// childUIDBeforeRelease is nil off linux: with no sweep to reap what a kill
+// helper re-parents, childUIDs releases a uid without killing anything (#1112).
+var childUIDBeforeRelease func(uid, gid uint32)

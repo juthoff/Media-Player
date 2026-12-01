@@ -415,8 +415,10 @@
 // runChild the only way a child of the server may start, since anything else
 // is swept. Concurrent children cannot reach each other once Identity.UIDCount
 // names a range: every run leases its own uid from childUIDs for its lifetime
-// (#1111). What stays open is a descendant that outlives its run under that
-// uid and meets the next run to lease it (#1112).
+// (#1111). Before a leased uid goes back to the pool, a kill helper re-exec'd
+// under it (DispatchKillUID) kills every process of that uid in one
+// kill(-1, SIGKILL), whatever the depth, so nothing a run left behind meets the
+// next run to lease it (#1112).
 //
 // The two binaries are given deliberately different input policies, and the
 // difference is a duty rather than an oversight. Both are held to

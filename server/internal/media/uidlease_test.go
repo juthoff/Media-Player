@@ -44,7 +44,27 @@
 //     that every lease succeeds
 //  9. the process-wide pool exists — checks: childUIDs is non-nil
 //
+// Scenarios 10 to 12 are the pool's beforeRelease hook (#1112), which the
+// process-wide pool on linux sets to killUIDLeftovers, so whatever a run left
+// under its uid is killed before another run can lease that uid. Each sets the
+// hook on a pool of its own built with newUIDPool.
+//
+//  10. a range lease's release calls the hook before the uid is free — a range
+//     of two, both leased, the hook blocked on a channel while the first is
+//     released. checks: the hook's calls (exactly one, with the leased UID and
+//     the range's GID), that a lease of the full range still times out with
+//     context.DeadlineExceeded while the hook has not returned, that release
+//     has not returned either, and, once the hook returns, that release
+//     returns and the next lease gets the freed UID
+//  11. a second release does not call the hook again — checks: the hook's
+//     call count after two calls of the same release (1)
+//  12. leases with nothing to free never call the hook — a nil runAs and
+//     UIDCount 0 and 1, each released twice. checks: the hook's call count (0)
+//
 // Out of scope:
+//   - What the hook does: killuid_linux_test.go.
+//   - A release whose hook panics: the hook the pool is built with logs its
+//     failures and returns.
 //   - How childCmd or any exec site uses a lease: nothing calls the pool yet.
 //   - Fairness among several waiters: the spec promises only that a waiter
 //     gets a freed uid, not which waiter gets it.
@@ -53,6 +73,7 @@ package media
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -396,5 +417,147 @@ func TestUIDPoolConcurrentHoldersDistinct(t *testing.T) {
 func TestChildUIDsIsSet(t *testing.T) {
 	if childUIDs == nil {
 		t.Fatal("childUIDs = nil, want the process-wide pool")
+	}
+}
+
+// hookCall is one call a pool made to its beforeRelease hook.
+type hookCall struct {
+	// uid is the uid the hook was called with.
+	uid uint32
+	// gid is the gid the hook was called with.
+	gid uint32
+}
+
+// hookRecorder records a pool's beforeRelease calls from whichever goroutine
+// releases.
+type hookRecorder struct {
+	// mu guards calls.
+	mu sync.Mutex
+	// calls is every call so far, in order.
+	calls []hookCall
+}
+
+// record appends one call.
+func (r *hookRecorder) record(uid, gid uint32) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, hookCall{uid: uid, gid: gid})
+}
+
+// recorded returns a copy of every call so far.
+func (r *hookRecorder) recorded() []hookCall {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]hookCall(nil), r.calls...)
+}
+
+// TestUIDPoolReleaseRunsTheHookFirst is scenario 10: the uid a run held is
+// not leasable again until the hook that kills its leftovers has returned.
+func TestUIDPoolReleaseRunsTheHookFirst(t *testing.T) {
+	p := newUIDPool()
+	rec := &hookRecorder{}
+	entered := make(chan struct{}, 1)
+	unblock := make(chan struct{})
+	p.beforeRelease = func(uid, gid uint32) {
+		rec.record(uid, gid)
+		// Non-blocking: the deferred releases below run the hook again once
+		// nobody reads entered, and must not hang on it.
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-unblock
+	}
+	runAs := &Identity{UID: 7000, GID: 7100, UIDCount: 2}
+	first, releaseFirst := mustLease(t, p, runAs)
+	_, releaseSecond := mustLease(t, p, runAs)
+	defer releaseSecond()
+
+	released := make(chan struct{})
+	go func() {
+		defer close(released)
+		releaseFirst()
+	}()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		close(unblock)
+		t.Fatal("release had not called beforeRelease 2s after it started, want it called once per range lease")
+	}
+
+	// The hook is still running: the uid it is cleaning up must not be handed
+	// out yet, or a new run could start under it before the old run's leftovers
+	// are dead.
+	expectFull(t, p, runAs)
+	select {
+	case <-released:
+		t.Error("release returned while beforeRelease was still running, want it to wait for the hook")
+	default:
+	}
+
+	close(unblock)
+	select {
+	case <-released:
+	case <-time.After(2 * time.Second):
+		t.Fatal("release had not returned 2s after beforeRelease did")
+	}
+	if got, want := rec.recorded(), []hookCall{{uid: first.UID, gid: 7100}}; !slices.Equal(got, want) {
+		t.Errorf("beforeRelease calls = %v, want %v: the leased uid and the range's gid, once", got, want)
+	}
+	leased, release := mustLease(t, p, runAs)
+	defer release()
+	if leased.UID != first.UID {
+		t.Errorf("lease after the hook returned UID = %d, want the freed %d", leased.UID, first.UID)
+	}
+}
+
+// TestUIDPoolSecondReleaseSkipsTheHook is scenario 11: a stray second release
+// must not run the kill again, which would by then reach whatever run has
+// leased the uid since.
+func TestUIDPoolSecondReleaseSkipsTheHook(t *testing.T) {
+	p := newUIDPool()
+	rec := &hookRecorder{}
+	p.beforeRelease = rec.record
+	_, release := mustLease(t, p, &Identity{UID: 7200, GID: 7200, UIDCount: 2})
+
+	release()
+	release()
+
+	if got := len(rec.recorded()); got != 1 {
+		t.Errorf("beforeRelease ran %d times after two calls of one release, want 1", got)
+	}
+}
+
+// TestUIDPoolSharedLeasesSkipTheHook is scenario 12: a uid every run shares,
+// or none at all, has no single run's leftovers to kill, and killing under a
+// shared uid would reach a concurrent sibling run.
+func TestUIDPoolSharedLeasesSkipTheHook(t *testing.T) {
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// runAs is the identity leased, nil for none.
+		runAs *Identity
+	}{
+		{name: "nil runAs", runAs: nil},
+		{name: "UIDCount 0", runAs: &Identity{UID: 7300, GID: 7300, UIDCount: 0}},
+		{name: "UIDCount 1", runAs: &Identity{UID: 7300, GID: 7300, UIDCount: 1}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := newUIDPool()
+			rec := &hookRecorder{}
+			p.beforeRelease = rec.record
+			_, release, err := p.lease(context.Background(), tt.runAs)
+			if err != nil {
+				t.Fatalf("lease error = %v, want nil", err)
+			}
+
+			release()
+			release()
+
+			if got := rec.recorded(); len(got) != 0 {
+				t.Errorf("beforeRelease calls = %v, want none", got)
+			}
+		})
 	}
 }

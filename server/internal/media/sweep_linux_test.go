@@ -891,3 +891,27 @@ func TestSweepDescendantsReapsAChainInOneSweep(t *testing.T) {
 		})
 	}
 }
+
+// TestSweepDescendantsKillsARecycledPid covers a pid reaped early in a sweep
+// and handed to a new orphan before a later pass of the same sweep: that orphan
+// is fresh and must be killed, not skipped as one this sweep already killed.
+func TestSweepDescendantsKillsARecycledPid(t *testing.T) {
+	// Attributes checked: killOrphan's calls.
+	//
+	// The fake lists 10 on its first call and, after 10 was reaped, 10 again
+	// on the second, the new orphan that inherited the pid; then nothing.
+	f := installOrphanFakes(t, func(call int, _ map[int]bool) ([]int, error) {
+		if call <= 2 {
+			return []int{10}, nil
+		}
+		return nil, nil
+	}, true)
+	logger, _ := warningRecorder()
+
+	sweepWithinBound(t, "a sweep that meets a recycled pid", logger)
+
+	if got := f.killed(); !slices.Equal(got, []int{10, 10}) {
+		t.Errorf("killOrphan calls = %v, want [10 10]: the pid was reaped, then belonged to a new "+
+			"orphan, which is fresh", got)
+	}
+}
