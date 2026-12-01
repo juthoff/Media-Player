@@ -53,7 +53,8 @@
 # After the cases, two lints run as counted cases: no hook source may recommend an unquoted
 # heredoc, and lint-deadlines.pl must accept .claude/settings.json (every fail-closed PreToolUse
 # hook's deadline at least 1 s below its timeout), ignore
-# fixtures/lint-ignored-without-fail-closed.json (a hook that does not source fail-closed.sh), and
+# fixtures/lint-ignored-without-fail-closed.json (a hook that does not source fail-closed.sh),
+# accept a 3.1 s deadline under a 4.1 s timeout (exactly 1 s, in decimals a double misreads), and
 # reject each settings-*.json fixture under fixtures/ with exit 1 and the offender line paired with
 # it below: a deadline at its timeout (default 4 s and explicit 25 s), a deadline less than 1 s
 # below its timeout (default 4 s under 4.01), a deadline at a timeout so large (1e17 s) that the
@@ -130,7 +131,7 @@ if [ -n "$bad" ]; then
   printf 'FAIL [lint] a hook recommends an unquoted heredoc:\n%s\n' "$bad"
 fi
 
-# Ten more: a fail-closed hook's deadline must sit at least 1 s below its settings.json timeout,
+# Eleven more: a fail-closed hook's deadline must sit at least 1 s below its settings.json timeout,
 # or Claude Code kills it first and the call goes through unchecked (#927, #930). lint-deadlines.pl
 # must accept the real settings.json, ignore a hook that does not source fail-closed.sh, and reject
 # each settings-*.json fixture, one per way of getting it wrong.
@@ -139,16 +140,27 @@ if ! lint_out=$("$here/lint-deadlines.pl" "$project_dir/.claude/settings.json" 2
   fail=$((fail + 1))
   printf 'FAIL [lint-deadlines] settings.json has a hook whose deadline is not at least 1 s below its timeout:\n%s\n' "$lint_out"
 fi
+
+# Runs lint-deadlines.pl on one fixture and requires exit 0 and no output.
+#
+#   expect_lint_clean settings-deadline-3.1-under-4.1.json
+expect_lint_clean() {
+  local fixture="$1" lint_out lint_status
+  total=$((total + 1))
+  lint_out=$("$here/lint-deadlines.pl" "$here/fixtures/$fixture" 2>&1)
+  lint_status=$?
+  if [ "$lint_status" -ne 0 ] || [ -n "$lint_out" ]; then
+    fail=$((fail + 1))
+    printf 'FAIL [lint-deadlines] fixtures/%s: expected exit 0 and no output, got exit %s:\n%s\n' \
+      "$fixture" "$lint_status" "$lint_out"
+  fi
+}
 # A hook without fail-closed.sh is not the lint's business, even with no timeout at all.
 # The fixture borrows fixtures/checks-hang.sh as that hook, so it must never name fail-closed.sh.
-total=$((total + 1))
-lint_out=$("$here/lint-deadlines.pl" "$here/fixtures/lint-ignored-without-fail-closed.json" 2>&1)
-lint_status=$?
-if [ "$lint_status" -ne 0 ] || [ -n "$lint_out" ]; then
-  fail=$((fail + 1))
-  printf 'FAIL [lint-deadlines] fixtures/lint-ignored-without-fail-closed.json: expected exit 0 and no output, got exit %s:\n%s\n' \
-    "$lint_status" "$lint_out"
-fi
+expect_lint_clean lint-ignored-without-fail-closed.json
+# Exactly 1 s of headroom in decimals a double cannot hold: 4.1 - 1 is 3.0999… as a float, so this
+# passes only because the lint compares whole microseconds (#1117).
+expect_lint_clean settings-deadline-3.1-under-4.1.json
 
 # Runs lint-deadlines.pl on one fixture and requires exit 1 and the expected offender line. Exactly
 # 1, not just non-zero: a missing or uncompilable lint also exits non-zero (127, 255). The message,
