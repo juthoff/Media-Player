@@ -303,10 +303,14 @@ fi
 #       argument, so an A in a bundle is always -A
 #   --all and its abbreviations --al, --a; --no-ignore-removal (the same as --all) down to
 #       --no-ignore-r, its shortest unambiguous prefix
-#   the pathspecs `.` and `:/` (the root), each as a whole word, so `:/server/main.go` passes
+#   the whole-tree pathspecs `.`, `./`, `:/`, `:/.`, `:(top)` and `*`, each as a whole word, so
+#       `:/server/main.go`, `./server/main.go` and `:(top)server/main.go` pass (#1136)
+#   any exclude pathspec, `:!x`, `:^x` or `:(exclude)x`: one with no positive pathspec beside it
+#       means everything else, and telling the two apart is not worth the pattern, so all of them
+#       are refused (#1136)
 # A word ends at anything a path does not continue with, not only whitespace: `git add -A;ls`,
 # `git add .&&…` and `git add -A>/dev/null` stage the tree as surely as `git add -A`.
-if matches 'git\b[^|;&]*\b(add|stage)\b[^|;&]*[[:space:]](-[[:alnum:]]*A[[:alnum:]]*|--al?l?|--no-ignore-r[[:alpha:]-]*|\.|:/)([^[:alnum:]_./~-]|$)'; then
+if matches 'git\b[^|;&]*\b(add|stage)\b[^|;&]*[[:space:]]((-[[:alnum:]]*A[[:alnum:]]*|--al?l?|--no-ignore-r[[:alpha:]-]*|\./?|:/\.?|:\(top\)|\*)([^[:alnum:]_./~-]|$)|:([!^]|\([^)]*exclude))'; then
   deny "Broad 'git add' sweeps in unrelated and local-only files. Stage explicit paths instead."
 fi
 
