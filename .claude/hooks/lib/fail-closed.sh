@@ -66,7 +66,8 @@ if [ "${HOOK_DEADLINE_WRAPPER_PID:-}" = "$PPID" ]; then
   esac
 fi
 if [ -z "$_fail_closed_wrapped" ]; then
-  # INVARIANT: the 4 s default is mirrored as $DEFAULT_DEADLINE in test/lint-deadlines.pl; change both.
+  # test/lint-deadlines.pl reads the default deadline from the next line; keep it the only default
+  # of the first argument in this file.
   "$_fail_closed_wrapper" "${1:-4}" "$0" || exit
   exit 0
 fi

@@ -12,8 +12,15 @@
 # offender when it has no timeout or a timeout that is not a number, when the argument is not a
 # number of at least 0.001 s (the floor lib/deadline.pl enforces), when a code line names
 # fail-closed.sh in any other form, or when the deadline is more than the timeout minus 1 s
-# (compared in whole microseconds, so 3.1 under 4.1 passes). Hooks that do not name fail-closed.sh
-# on a code line are not checked.
+# (compared in whole microseconds, so 3.1 under 4.1 passes). A hook is also an offender, and its
+# deadline goes unchecked, when it names fail-closed.sh on more than one code line, or when it
+# sources another lib/<name>.sh that names fail-closed.sh on a code line (followed one level, the
+# path resolved against the hook's own directory as at runtime) (#931). Hooks that do neither and
+# do not name fail-closed.sh on a code line are not checked. The default deadline is read from the
+# one `${1:-N}` in lib/fail-closed.sh, not mirrored here.
+#
+# .claude/settings.local.json is not linted: it is untracked and per-machine, so CI and other
+# clones never see it, and a check that depends on it would not be reproducible (#931).
 #
 # Usage: lint-deadlines.pl <settings.json>
 # Exit:  0 all clear · 1 one line per offender on stdout · other (die) the file could not be read
@@ -25,9 +32,6 @@ use warnings;
 use Cwd ();
 use File::Basename ();
 use JSON::PP ();
-
-# The deadline fail-closed.sh uses when a hook sources it without an argument.
-my $DEFAULT_DEADLINE = 4;
 
 # A plain decimal number of seconds, as lib/deadline.pl accepts it (no sign, no exponent).
 my $SECONDS = qr/\A[0-9]+(?:\.[0-9]+)?\z/;
@@ -66,6 +70,48 @@ sub slurp {
   return scalar <$fh>;
 }
 
+# The deadline fail-closed.sh uses when a hook sources it without an argument: the N of the one
+# `${1:-N}` in lib/fail-closed.sh, read rather than mirrored so the two cannot drift (#931 d).
+my $DEFAULT_DEADLINE = do {
+  my $lib = "$project_dir/.claude/hooks/lib/fail-closed.sh";
+  my @defaults = slurp($lib) =~ /\$\{1:-([^}]*)\}/g;
+  @defaults == 1 or die "expected exactly one \${1:-N} default in $lib, found " . @defaults . "\n";
+  $defaults[0];
+};
+
+# Returns the code lines of a shell script: every line whose first non-blank is not `#`.
+#
+#   code_lines("# x\n. a.sh\n")   # → ('. a.sh')
+sub code_lines {
+  my ($source) = @_;
+  return grep { /\S/ && !/\A[ \t]*#/ } split /\n/, $source;
+}
+
+# Returns the offenders a hook script is by how it gets fail-closed.sh, as opposed to its deadline
+# (#931): naming it on more than one code line, or sourcing another lib/<name>.sh (one level, the
+# path resolved against $script's directory) that names it on a code line. A library that does not
+# exist is left to bash.
+#
+#   source_offenders('lint-fail-closed-twice.sh', "…", '…/fixtures')
+#     # → ('lint-fail-closed-twice.sh: names fail-closed.sh on 2 code lines; source it once')
+sub source_offenders {
+  my ($name, $source, $dir) = @_;
+  my @code = code_lines($source);
+  my @offenders;
+  my $named = grep { /fail-closed\.sh/ } @code;
+  push @offenders, "$name: names fail-closed.sh on $named code lines; source it once" if $named > 1;
+  for my $line (@code) {
+    next unless $line =~ m{\A[ \t]*(?:\.|source)[ \t].*\blib/([A-Za-z0-9_.-]+)\.sh\b};
+    my $lib = $1;
+    next if $lib eq 'fail-closed';
+    my $path = "$dir/lib/$lib.sh";
+    next unless -f $path;
+    push @offenders, "$name: gets fail-closed.sh through lib/$lib.sh; source it directly from the hook"
+      if grep { /fail-closed\.sh/ } code_lines(slurp($path));
+  }
+  return @offenders;
+}
+
 # Returns the deadline a hook script runs under, or undef when it does not source fail-closed.sh.
 # A source argument that is not a valid number, or a non-canonical line, is returned as is, so the
 # caller reports it.
@@ -93,10 +139,17 @@ for my $group (@{ $settings->{hooks}{PreToolUse} // [] }) {
     # Assumes the command is a bare script path, as every settings.json hook is today; arguments or
     # an unbraced $CLAUDE_PROJECT_DIR make slurp die, so the lint fails loudly instead of skipping.
     (my $script = $hook->{command}) =~ s/\$\{CLAUDE_PROJECT_DIR\}/$project_dir/g;
-    my $deadline = hook_deadline(slurp($script));
+    my $source = slurp($script);
+    my $name = File::Basename::basename($script);
+    # Either one means the deadline below would be a guess, so the hook is reported, not checked.
+    my @source_offenders = source_offenders($name, $source, File::Basename::dirname($script));
+    if (@source_offenders) {
+      push @offenders, @source_offenders;
+      next;
+    }
+    my $deadline = hook_deadline($source);
     next unless defined $deadline;
 
-    my $name = File::Basename::basename($script);
     my $timeout = $hook->{timeout};
     if (!defined $timeout) {
       push @offenders, "$name: no timeout in settings, so its $deadline s deadline is unchecked";

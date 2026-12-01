@@ -59,8 +59,10 @@
 # it below: a deadline at its timeout (default 4 s and explicit 25 s), a deadline less than 1 s
 # below its timeout (default 4 s under 4.01), a deadline at a timeout so large (1e17 s) that the
 # microsecond headroom sum rounds away the 1 s, no timeout, a non-numeric timeout, a deadline under
-# the 0.001 s floor, and a source line not in the canonical form. The fixtures/lint-*.sh scripts are
-# text for the lint only; each exits 1 before its source line if run.
+# the 0.001 s floor, a source line not in the canonical form, fail-closed.sh named on two code lines,
+# and fail-closed.sh reached through another library (fixtures/lib/indirect-fail-closed.sh). The
+# fixtures/lint-*.sh scripts and fixtures/lib/ are text for the lint only; each exits 1 (or returns
+# 1) before its source line if run.
 #
 # Usage: .claude/hooks/test/run-cases.sh   (or `make test-hooks`)
 # Repo tooling, not a scratch script, so the no-loop rule for Claude's scratch scripts does not apply.
@@ -194,6 +196,10 @@ expect_lint_offender settings-deadline-sub-millisecond.json \
   "lint-deadline-sub-millisecond.sh: deadline '0.0000001' on its fail-closed.sh source line is not a number of at least 0.001 s"
 expect_lint_offender settings-source-trailing-comment.json \
   "lint-source-trailing-comment.sh: deadline '. \"\$(dirname \"\$0\")/lib/fail-closed.sh\" 2 # a trailing comment"
+expect_lint_offender settings-fail-closed-twice.json \
+  'lint-fail-closed-twice.sh: names fail-closed.sh on 2 code lines; source it once'
+expect_lint_offender settings-fail-closed-indirect.json \
+  'lint-fail-closed-indirect.sh: gets fail-closed.sh through lib/indirect-fail-closed.sh; source it directly from the hook'
 
 printf '%d/%d passed\n' "$((total - fail))" "$total"
 [ "$fail" -eq 0 ]

@@ -87,7 +87,9 @@ argument of the source line (`. …/lib/fail-closed.sh 25` in `guard-pr-merge.sh
 `ensure-gh-account.sh`): an argument rather than a variable, so nothing in Claude Code's environment
 can raise it. `make test-hooks` runs `hooks/test/lint-deadlines.pl`, which fails when a fail-closed
 hook in `settings.json` has no timeout or a deadline not at least 1 s below it, so a changed
-timeout cannot silently overtake its deadline (#927, #930). The cases lower the deadline with
+timeout cannot silently overtake its deadline (#927, #930). It also fails on a hook that names
+`fail-closed.sh` on more than one code line, or gets it through another `lib/*.sh`, since its
+deadline could then not be read (#931). The cases lower the deadline with
 `HOOK_DEADLINE_SECONDS`, which `deadline.pl` honours only when it is not larger than the hook's
 own deadline and denies otherwise, build oversized commands with a case's `pad` field, and start a
 hook through a command such as `fixtures/parent-pid-launcher.sh` with its `launch` field. The user-level
