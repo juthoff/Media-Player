@@ -96,6 +96,6 @@ while IFS= read -r seg; do
       fi
       ;;
   esac
-done <<< "$segments"
+done < <(printf '%s\n' "$segments")
 
 exit 0

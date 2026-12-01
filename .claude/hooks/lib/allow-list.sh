@@ -140,7 +140,7 @@ _allow_match() {
     case "$path" in
       "$dir"|"$dir"/*) return 0 ;;
     esac
-  done <<< "$entries"
+  done < <(printf '%s\n' "$entries")
   return 1
 }
 

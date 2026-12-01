@@ -11,7 +11,8 @@
 # Three checks, in order:
 #   1. An rg/grep/ugrep subcommand carrying --no-ignore*, --ignore-files=, --unrestricted or -u
 #      (alone or bundled, `-nuu`) is refused, also behind a wrapper such as `command`, `xargs` or
-#      `env`: those flags make the search read the ignored files.
+#      `env`, an opener such as `(`, `!` or `if`, a backslash or another letter case (`\rg`, `RG`):
+#      those flags make the search read the ignored files.
 #   2. Any token that is literally one of the globs (`.env`, `*.pem`, `id_rsa*`, ...) is refused —
 #      this is how `find . -name '*.pem' -exec cat {} +` and `cat .env` are caught.
 #   3. Any token whose basename matches a glob AND which exists on disk is refused — this is how
@@ -67,28 +68,38 @@ done < "$list"
 # ── 2. ignore-file bypass flags on a search subcommand ─────────────────────────────────────────
 # Split on the shell operators Claude Code itself recognises as subcommand separators.
 segments=$(printf '%s\n' "$cmd" | perl -pe 's/\|\||&&|\|&|;|\||&/\n/g')
+# One word before the command a segment runs: held in a variable because its `(` and `{` cannot
+# stand bare inside `[[ =~ ]]`.
+lead_re='^(([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*|([^[:space:]]*/)?(builtin|caffeinate|command|doas|env|exec|gtimeout|gxargs|nice|nohup|sudo|time|timeout|xargs)|if|elif|then|else|do|while|until|-[^[:space:]]*|[0-9][^[:space:]]*)[[:space:]]+|[({!]+[[:space:]]*)'
 while IFS= read -r seg; do
   seg="${seg#"${seg%%[![:space:]]*}"}"
   [ -z "$seg" ] && continue
   # Skip leading VAR=value assignments and the wrappers that run their arguments as a command
   # (#1120), with the option and numeric words they take: `command rg …`, `xargs -0 rg …`,
   # `nice -n 10 grep …`, `env -i X=1 rg …`. A wrapper's option argument that is neither (`xargs -I
-  # {}`) leaves that word as `first`, which can only miss, as before #1120.
-  while [[ "$seg" =~ ^([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*|([^[:space:]]*/)?(builtin|command|env|exec|nice|nohup|time|timeout|xargs)|-[^[:space:]]*|[0-9][^[:space:]]*)[[:space:]]+ ]]; do
+  # {}`) leaves that word as `first`, which can only miss, as before #1120. A subshell, group or
+  # negation opener (`(rg`, `{ rg`, `! rg`) and a compound keyword (`if rg`, `then rg`) go too.
+  while [[ "$seg" =~ $lead_re ]]; do
     seg="${seg#"${BASH_REMATCH[0]}"}"
   done
   first="${seg%%[[:space:]]*}"
   first="${first##*/}"
+  # `\rg` and `r\g` run rg, and so does `RG` on the case-insensitive file system macOS defaults to.
+  # nocasematch rather than a lowercasing fork per segment; step 3's globs need it off again.
+  first="${first//\\/}"
+  shopt -s nocasematch
   case "$first" in
     rg|grep|ugrep|ug|ugrep+|ug+)
       # -u alone or in a short-flag bundle (`-nuu`), unless a flag before it takes the rest of the
-      # word as its value (`-truby`, `-gutil.go`); --unrestricted is -u spelled out (#1120).
-      if match_status "$seg" grep_all -E -- '(^|[[:space:]])(--no-ignore[a-z-]*|--ignore-files=[^[:space:]]*|--unrestricted|-[^-tTgefmABCEjMdD[:space:]]*u[^[:space:]]*)([[:space:]]|$)'; then
+      # word as its value (`-truby`, `-gutil.go`); --unrestricted is -u spelled out (#1120). A `)`
+      # ends a flag as whitespace does: `(rg x . --no-ignore)`.
+      if match_status "$seg" grep_all -E -- '(^|[[:space:]])(--no-ignore[a-z-]*|--ignore-files=[^[:space:]]*|--unrestricted|-[^-tTgefmABCEjMdD[:space:]]*u[^[:space:]]*)([[:space:])]|$)'; then
         deny "Refusing '$first' with an ignore-file bypass flag: the search would read the secret files listed in .rgignore."
       fi
       ;;
   esac
-done <<< "$segments"
+  shopt -u nocasematch
+done < <(printf '%s\n' "$segments")
 
 # ── 3. tokens naming a secret file ─────────────────────────────────────────────────────────────
 # Strip quotes, then split on whitespace and on the characters that glue a path to something

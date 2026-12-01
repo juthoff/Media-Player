@@ -35,7 +35,7 @@ is_scratch_ts_command() {
   fi
   case "$text" in *'>'*) return 1 ;; esac
 
-  read -r -a toks <<< "$text"
+  read -r -a toks < <(printf '%s\n' "$text")
   [ "${#toks[@]}" -gt 0 ] || return 1
   set -- "${toks[@]}"
   # A failing git reads as "not a scratch tsc" rather than an empty root (#1104).

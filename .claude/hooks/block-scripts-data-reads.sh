@@ -35,7 +35,10 @@ shopt -s nocasematch
 . "$(dirname "$0")/lib/fail-closed.sh"
 
 input=$(cat)
-tool=$(jq -r '.tool_name // empty' <<< "$input")
+# INVARIANT (#1122): no here-string (`<<<`) in a hook. bash 5.1+ writes one above the pipe buffer
+# to a temp file, which fails on a full disk and denies every long command. jq reads a pipe, a loop
+# reads `< <(printf …)`; neither producer can fail on a string already in memory.
+tool=$(printf '%s' "$input" | jq -r '.tool_name // empty')
 root="${CLAUDE_PROJECT_DIR:-.}"
 
 allowed_ext_re='\.(sh|go|ts|tsx|js|mjs|cjs|md)$'
@@ -117,15 +120,15 @@ reason_dir() {
 
 case "$tool" in
   Read)
-    path=$(jq -r '.tool_input.file_path // empty' <<< "$input")
+    path=$(printf '%s' "$input" | jq -r '.tool_input.file_path // empty')
     [ -n "$path" ] && blocked_file "$path" && deny "$(reason_file "$path")"
     exit 0
     ;;
 
   Grep)
-    path=$(jq -r '.tool_input.path // empty' <<< "$input")
-    glob=$(jq -r '.tool_input.glob // empty' <<< "$input")
-    type=$(jq -r '.tool_input.type // empty' <<< "$input")
+    path=$(printf '%s' "$input" | jq -r '.tool_input.path // empty')
+    glob=$(printf '%s' "$input" | jq -r '.tool_input.glob // empty')
+    type=$(printf '%s' "$input" | jq -r '.tool_input.type // empty')
 
     if [ -n "$glob" ] && [[ "/$glob" == */scripts/* ]] && ! glob_allowed "$glob"; then
       deny "$(reason_file "$glob")"
@@ -148,7 +151,7 @@ case "$tool" in
   *) exit 0 ;;
 esac
 
-cmd=$(jq -r '.tool_input.command // empty' <<< "$input")
+cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty')
 [ -z "$cmd" ] && exit 0
 
 # ── 1. quoted strings, checked whole (file names containing spaces) ────────────────────────────
@@ -159,11 +162,11 @@ cmd=$(jq -r '.tool_input.command // empty' <<< "$input")
 # SIGPIPE, and pipefail keeps grep's own status.
 quoted_all=$(printf '%s\n' "$cmd" | grep -oE "'[^']*'|\"[^\"]*\"") || [ "$?" -eq 1 ]
 while IFS= read -r quoted; do
-  # The here-string of an empty capture yields one empty line; slicing it would be a bash error.
+  # An empty capture still prints one empty line; slicing it would be a bash error.
   [ -z "$quoted" ] && continue
   quoted="${quoted:1:${#quoted}-2}"
   [ -n "$quoted" ] && blocked_file "$quoted" && deny "$(reason_file "$quoted")"
-done <<< "$quoted_all"
+done < <(printf '%s\n' "$quoted_all")
 
 # ── 2. single tokens naming a data file ────────────────────────────────────────────────────────
 tokens=$(printf '%s' "$cmd" | tr -d '"'"'"'`' | tr ':=<>();$' '       ')
@@ -226,6 +229,6 @@ while IFS= read -r seg; do
   if [ -n "$target" ] && { [ "$filters" -eq 0 ] || [ "$filters_ok" -eq 0 ]; }; then
     deny "$(reason_dir "$target")"
   fi
-done <<< "$segments"
+done < <(printf '%s\n' "$segments")
 
 exit 0

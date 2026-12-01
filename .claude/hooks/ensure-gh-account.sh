@@ -51,7 +51,7 @@ while IFS= read -r seg; do
       [[ "$seg" =~ ^gh[[:space:]]+auth([[:space:]]|$) ]] || reaches_github=1
       ;;
   esac
-done <<< "$segments"
+done < <(printf '%s\n' "$segments")
 [ "$reaches_github" = 1 ] || exit 0
 
 token_cmd="${ENSURE_GH_ACCOUNT_TOKEN_CMD:-gh auth token}"

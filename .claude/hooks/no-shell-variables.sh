@@ -80,7 +80,7 @@ check() {
           deny "Refusing 'set -a': do not export variables."
         fi ;;
     esac
-  done <<< "$segments"
+  done < <(printf '%s\n' "$segments")
 }
 
 check "$cmd"
@@ -96,6 +96,6 @@ while IFS= read -r line; do
   [ -z "$line" ] && continue
   printf -v payload '%b' "$line"
   check "$payload"
-done <<< "$payloads"
+done < <(printf '%s\n' "$payloads")
 
 exit 0

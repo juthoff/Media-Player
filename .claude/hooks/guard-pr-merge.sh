@@ -54,6 +54,6 @@ while IFS=$'\t' read -r kind a b; do
 $(printf '%s\n' "$checks_out" | tail -n 15)"
   fi
   asked="${asked:+$asked, }${pr:-the PR of the current branch}"
-done <<< "$merges"
+done < <(printf '%s\n' "$merges")
 
 decide ask "Checks are green for $asked. Merging to main is irreversible and always needs a human confirmation for this specific merge."

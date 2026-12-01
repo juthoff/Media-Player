@@ -47,6 +47,6 @@ while IFS= read -r seg; do
   esac
   [[ "$seg" =~ ^[^[:space:]]+[[:space:]]+auth([[:space:]]|$) ]] && continue
   deny "Call .claude/bin/gh, not bare gh: the active gh account may not see this private repo, and gh answers its 404 with exit 0 — a silent wrong result. .claude/bin/gh takes the same arguments and pins the token to the owner of origin. Only gh auth stays bare."
-done <<< "$segments"
+done < <(printf '%s\n' "$segments")
 
 exit 0
