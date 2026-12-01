@@ -799,12 +799,14 @@ func newSubtitleConverter(ctx context.Context, logger *slog.Logger, cfg config.C
 // the three media constructors run their children as (#717), or nil when the
 // pair is unset and the children run as this server. config.Validate has
 // already held both to a uint32 and to being set together, so the conversion
-// cannot wrap and a half-set pair never reaches here.
+// cannot wrap and a half-set pair never reaches here. runtime.childUidCount
+// becomes the identity's UIDCount, the range each concurrent child leases its
+// own uid from (#1111); Validate holds UID+UIDCount-1 within a uint32 too.
 func childIdentity(rt config.Runtime) *media.Identity {
 	if rt.ChildUID == 0 && rt.ChildGID == 0 {
 		return nil
 	}
-	return &media.Identity{UID: uint32(rt.ChildUID), GID: uint32(rt.ChildGID)} //nolint:gosec // config.Validate holds both to a uint32, so neither conversion can wrap
+	return &media.Identity{UID: uint32(rt.ChildUID), GID: uint32(rt.ChildGID), UIDCount: uint32(rt.ChildUIDCount)} //nolint:gosec // config.Validate holds all three to a uint32, so no conversion can wrap
 }
 
 // warnAboutChildIdentity warns when the server runs as root on linux with no

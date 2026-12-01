@@ -14,7 +14,11 @@
 //  2. a configured pair becomes the identity — checks: the returned
 //     Identity's UID and GID for the add-on's 2001/2001, for a uid and gid that
 //     differ (so neither is read from the other), and for the uint32 maximum
-//     config.Validate still accepts
+//     config.Validate still accepts, each with UIDCount 0
+//  3. runtime.childUidCount becomes the identity's range (#1155) — checks: the
+//     returned Identity's UIDCount is the configured count of 4 beside the
+//     add-on's 2001/2001, and stays 0 when the count is unset, so the single
+//     shared uid of before is kept
 //
 // Out of scope:
 //   - A half-set, negative or oversized pair: config.Validate refuses each
@@ -34,7 +38,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/media"
 )
 
-// TestChildIdentity covers both scenarios in the file header.
+// TestChildIdentity covers every scenario in the file header.
 func TestChildIdentity(t *testing.T) {
 	t.Parallel()
 
@@ -50,23 +54,33 @@ func TestChildIdentity(t *testing.T) {
 		{
 			name: "the add-on's pair becomes the identity",
 			rt:   config.Runtime{ChildUID: 2001, ChildGID: 2001},
-			want: &media.Identity{UID: 2001, GID: 2001},
+			want: &media.Identity{UID: 2001, GID: 2001, UIDCount: 0},
 		},
 		{
 			name: "a uid and gid that differ are kept apart",
 			rt:   config.Runtime{ChildUID: 2001, ChildGID: 3002},
-			want: &media.Identity{UID: 2001, GID: 3002},
+			want: &media.Identity{UID: 2001, GID: 3002, UIDCount: 0},
 		},
 		{
 			name: "the largest id Validate accepts converts without wrapping",
 			rt:   config.Runtime{ChildUID: math.MaxUint32 - 1, ChildGID: math.MaxUint32 - 1},
-			want: &media.Identity{UID: math.MaxUint32 - 1, GID: math.MaxUint32 - 1},
+			want: &media.Identity{UID: math.MaxUint32 - 1, GID: math.MaxUint32 - 1, UIDCount: 0},
+		},
+		{
+			name: "a configured uid count becomes the identity's range",
+			rt:   config.Runtime{ChildUID: 2001, ChildGID: 2001, ChildUIDCount: 4},
+			want: &media.Identity{UID: 2001, GID: 2001, UIDCount: 4},
+		},
+		{
+			name: "an unset uid count keeps the single shared uid",
+			rt:   config.Runtime{ChildUID: 2001, ChildGID: 2001, ChildUIDCount: 0},
+			want: &media.Identity{UID: 2001, GID: 2001, UIDCount: 0},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// Attributes checked: whether the returned *media.Identity is nil,
-			// and otherwise its UID and GID.
+			// and otherwise its UID, GID and UIDCount.
 			t.Parallel()
 
 			got := childIdentity(tt.rt)

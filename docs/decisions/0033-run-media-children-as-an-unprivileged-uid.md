@@ -52,7 +52,8 @@ with no supplementary groups.
 
 ## Consequences
 
-- **Library files must be readable by uid 2001.** The child gets the file as an
+- **Library files must be readable by the children's uids** (2001–2004, see
+  below). The child gets the file as an
   open descriptor, but `ffmpeg` re-opens `/dev/fd/3`, and Linux checks that open
   against the inode's own mode for the child's uid. The probe checks that mode
   itself before it forks: a file that is not other-readable is reported against
@@ -81,6 +82,17 @@ with no supplementary groups.
   and no delegated cgroupfs. As a result, every child of the server must start
   through `internal/media`'s `runChild`. If the prctl fails, the server logs at ERROR
   and keeps the group kill alone.
-- What remains open is concurrent children: two that run at once share uid 2001,
-  so an exploited one can ptrace or `pidfd_getfd` the other while both are alive.
-  Closing that needs one uid per concurrent child, which is tracked as a follow-up.
+- **One uid per concurrent child** (#1111). `runtime.childUidCount` (the add-on
+  fixes it at 4) turns uid 2001 into the range 2001–2004. Every run, whether a
+  probe, a thumbnail, a subtitle conversion or a self-check, leases one free uid
+  from a single process-wide pool for its whole lifetime. When all four are in
+  use, the next run waits, and stops waiting if its context is cancelled. Two
+  children that run at once therefore never share a uid, so an exploited one
+  cannot ptrace, signal or `pidfd_getfd` the other. All of them keep gid 2001.
+  The probe judges a file's mode against the uid it actually leased, so a
+  library file must be readable through the group or other bits. Owner bits for
+  2001 alone no longer cover a run that leases 2002–2004. The image creates no
+  accounts for 2002–2004, because setuid needs none.
+- What remains open is a descendant that outlives its run under its leased uid.
+  The sweep above catches it only up to its pass bound. Killing it with a
+  per-uid `kill(-1, SIGKILL)` before the uid is released is #1112.
