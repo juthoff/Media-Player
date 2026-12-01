@@ -47,7 +47,7 @@ Every Bash command is checked by the hooks in `.claude/hooks/` before it runs. T
 `permissions.blockReadsOutsideWorkingDirectories` prompts on any command it cannot analyze, and
 because quoted text is where inline programs hide. The rules, each enforced by a named hook:
 
-- **No `cd`, `pushd` or `popd`** (`block-cd.sh`). Use `go -C server`, `git -C`, `npm -w` and
+- **No `cd`, `pushd`, `popd` or `env -C`/`--chdir`** (`block-cd.sh`). Use `go -C server`, `git -C`, `npm -w` and
   absolute paths.
 - **No shell variables, assignments or loops** (`no-shell-variables.sh`): no `$NAME`, `${…}`,
   `NAME=value` in command position, `for`/`while`/`until`, `export`/`read`/`let`/`mapfile`.

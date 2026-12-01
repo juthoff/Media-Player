@@ -1,6 +1,26 @@
 {"expect":"deny","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"cd server && ls"}}
 {"expect":"deny","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"(cd server; go test ./...)"}}
 {"expect":"deny","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"pushd server"}}
+{"expect":"deny","reason":"env","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"env -C server git ap ."}}
+{"expect":"deny","reason":"env","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"env --chdir=server git ap ."}}
+{"expect":"deny","reason":"env","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"env --ch server make"}}
+{"expect":"deny","reason":"env","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"ls; env -iC server git status"}}
+{"expect":"deny","reason":"env","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"env FOO=bar -u HOME -C server git status"}}
+{"expect":"pass","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"env git -C server status"}}
+{"expect":"pass","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"env -u HOME FOO=bar git -C server status"}}
+{"expect":"deny","reason":"env","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"env -P /usr/bin -C server git status"}}
+{"expect":"deny","reason":"env","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"env -iu FOO -C server git status"}}
+{"expect":"deny","reason":"env","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"env --u FOO -C server git status"}}
+{"expect":"deny","reason":"env","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"env --split-string=-Cserver git status"}}
+{"expect":"deny","reason":"env","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"env -S--chdir=server git status"}}
+{"expect":"deny","reason":"env","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"env -S -i\\\\_-Cserver git status"}}
+{"expect":"deny","reason":"env","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"/usr/bin/env -C server git status"}}
+{"expect":"deny","reason":"env","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"env env -C server git status"}}
+{"expect":"deny","reason":"env","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"env \\\n-C server git status"}}
+{"expect":"deny","reason":"env","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"env -\\-chdir=server git status"}}
+{"expect":"deny","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"\\cd server"}}
+{"expect":"deny","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"echo a\\\\\ncd server"}}
+{"expect":"pass","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"env -uCFLAGS make build"}}
 {"expect":"deny","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"popd"}}
 {"expect":"deny","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"git status && cd /x"}}
 {"expect":"deny","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"{ cd server; go vet ./...; }"}}
@@ -321,6 +341,9 @@
 {"expect":"deny","reason":"substitution","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add -f `cat list.txt`"}}
 {"expect":"deny","reason":"substitution","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add -f $(\necho .claude/settings.local.json)"}}
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\nfix: x\n\nRefuses git add -f $(cat list.txt).\nEOF"}}
+{"expect":"deny","reason":"brace","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add -f .claude/settings.loc{al,al}.json"}}
+{"expect":"deny","reason":"brace","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add -f .e{nv..nv}"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\nfix: x\n\nRefuses git add -f a{b,c}.\nEOF"}}
 {"expect":"deny","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"xargs -0 git rm"},"reason":"Broad"}
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add docs/xargs.md"}}
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"xargs ls"}}
@@ -345,12 +368,19 @@
 {"expect":"deny","reason":"include","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git -c include.path=PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-staging-aliases ap -A"}}
 {"expect":"deny","reason":"include","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git -c includeIf.onbranch:main.path=PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-staging-aliases ap -A"}}
 {"expect":"deny","reason":"include","hook":"guard-local-only-staging","tool_name":"Bash","env":{"F":"x"},"tool_input":{"command":"git --config-env=include.path=F ap -A"}}
+{"expect":"deny","reason":"include","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git config include.path PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-staging-aliases && git ap -A"}}
+{"expect":"deny","reason":"include","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git config set --file=x includeIf.onbranch:main.path f; git zz -A"}}
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git -c core.quotepath=false status"}}
 {"expect":"deny","reason":"alias","hook":"guard-local-only-staging","tool_name":"Bash","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-staging-aliases","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git config alias.x ap"}}
 {"expect":"deny","reason":"alias","hook":"guard-local-only-staging","tool_name":"Bash","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-staging-aliases","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git -c alias.x=ap x -A"}}
+{"expect":"deny","reason":"alias","hook":"guard-local-only-staging","tool_name":"Bash","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-staging-aliases","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git -c alias.x=AP x -A"}}
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-staging-aliases","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git config alias.st status"}}
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add -f server/main.go"}}
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add :/server/main.go"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add ./."}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add .//"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add :/./"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add .github/workflows/ci.yml"}}
 {"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add ./"}}
 {"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git stage :(top)"}}
 {"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add :/."}}

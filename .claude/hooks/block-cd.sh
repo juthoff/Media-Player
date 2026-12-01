@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# PreToolUse(Bash) hook — refuse every `cd`, `pushd` and `popd`.
+# PreToolUse(Bash) hook — refuse every `cd`, `pushd` and `popd`, and `env -C`/`--chdir` (#1145).
 #
 # Commands run from the repo root and point tools at their target with the tool's own directory
 # flag (`go -C server`, `git -C <dir>`, `npm -w <workspace>`, `npm --prefix <dir>`) or with
@@ -30,11 +30,55 @@ deny() {
   exit 0
 }
 
+# env_changes_dir reports whether the `env …` segment $1 changes directory before it runs its
+# command (#1145): `env -C <dir>` or `--chdir=<dir>` is a `cd` the staging guard and the
+# permission check never see. Only env's own options are read, up to its command word, so the
+# `-C` of `env git -C x` is git's and passes. `-u`/`--unset` (any abbreviation) and BSD's `-P`,
+# `-L` and `-U` take the next word, alone or ending a bundle (`-iu`); -C after flags that take no
+# argument (`-iC`) and any long option getopt would take for --chdir (`--c…`) count. The string
+# of -S/--split-string is read as more env arguments, so a C or `--c` in it counts too; and a
+# nested `env` as the command has its own options read the same way.
+#
+#   env_changes_dir 'env -C server git ap .'     → 0
+#   env_changes_dir 'env git -C server status'   → 1
+env_changes_dir() {
+  local -a words
+  local i=1 w split=
+  # shellcheck disable=SC2206 # split on whitespace on purpose; globbing is off (set -f above)
+  words=($1)
+  while ((i < ${#words[@]})); do
+    w=${words[i]}
+    i=$((i + 1))
+    if [[ -n $split ]]; then
+      split=
+      [[ $w == *C* || $w == *--c* ]] && return 0
+    fi
+    [[ $w =~ ^(-[0iv]*C|--c) || $w =~ ^(-[0iv]*S|--s[^=]*=).*(C|--c) ]] && return 0
+    if [[ $w =~ ^(-[0iv]*S|--s[^=]*)$ ]]; then
+      split=1
+      continue
+    fi
+    if [[ $w =~ ^(-[0iv]*[uPLU]|--u[^=]*)$ ]]; then
+      i=$((i + 1))
+      continue
+    fi
+    case $w in
+      --) return 1 ;;
+      -* | *=* | env | */env) ;;
+      *) return 1 ;;
+    esac
+  done
+  return 1
+}
+
 segments=$(printf '%s\n' "$cmd" \
   | "$(dirname "$0")/lib/strip-shell-text.pl" \
-  | perl -pe 's/\$\(/\n/g; s/[(){}`]/\n/g; s/\|\||&&|\|&|;|\||&/\n/g')
+  | perl -0pe 's/(?<!\\)((?:\\\\)*)\\\n/$1/g; s/\$\(/\n/g; s/[(){}`]/\n/g; s/\|\||&&|\|&|;|\||&/\n/g')
 
 while IFS= read -r seg; do
+  # Line continuations were spliced above, as bash does (`env \` + newline + `-C x`). Backslashes
+  # go here, as bash's quote removal drops them (`\cd`, `env -\-chdir=x`); can only add a deny.
+  seg=${seg//\\/}
   seg="${seg#"${seg%%[![:space:]]*}"}"
   [ -z "$seg" ] && continue
   # skip leading VAR=value assignments and the `builtin`/`command` wrappers
@@ -45,6 +89,11 @@ while IFS= read -r seg; do
   case "$first" in
     cd|pushd|popd)
       deny "Refusing '$first': do not change the working directory. Stay in the repo root and pass the directory to the tool instead — go -C server, git -C <dir>, npm -w <workspace>, npm --prefix <dir>, or absolute path arguments; or use the Read/Grep/Glob tools. Blocked segment: $seg"
+      ;;
+    env | */env)
+      if env_changes_dir "$seg"; then
+        deny "Refusing 'env -C/--chdir': it changes the working directory like cd. Stay in the repo root and pass the directory to the tool instead — git -C <dir>, go -C server, npm --prefix <dir>, or absolute path arguments. Blocked segment: $seg"
+      fi
       ;;
   esac
 done <<< "$segments"

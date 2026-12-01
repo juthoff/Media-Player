@@ -298,11 +298,14 @@ fi
 # A config file included through -c or --config-env (#1143): `git -c include.path=<file> zz -A`
 # runs an alias defined only in <file>, which the expansion never reads. Refused rather than read:
 # reading would mean replaying every use's -c options, and the include is never needed to stage.
-# Covers include.path and includeIf.<condition>.path, in any case.
+# Covers include.path and includeIf.<condition>.path, in any case. A `git config include.path f`
+# write counts too: the config was read before this call ran, so a `git zz -A` later in the same
+# call is not expanded either.
 #
 #   git -c include.path=f zz -A                → deny
 #   git -c includeIf.onbranch:main.path=f x    → deny
-if matches 'git\b[^|;&]*[[:space:]](-c[[:space:]]+|--config-env[=[:space:]][[:space:]]*)[Ii][Nn][Cc][Ll][Uu][Dd][Ee]([Ii][Ff]\.[^[:space:]=]*)?\.[Pp][Aa][Tt][Hh]'; then
+#   git config include.path f && git zz -A     → deny
+if matches 'git\b[^|;&]*[[:space:]=][Ii][Nn][Cc][Ll][Uu][Dd][Ee]([Ii][Ff]\.[^[:space:]=]*)?\.[Pp][Aa][Tt][Hh]([=[:space:]]|$)'; then
   deny "Loading a git config include through -c or --config-env hides its aliases from this hook. Run the git verb itself with explicit paths."
 fi
 
@@ -312,10 +315,13 @@ fi
 # refuses one whose value names a verb; any later mention of the alias in the same segment counts,
 # which can only over-match towards a deny.
 #
+# Matched ignoring case, as git looks the alias named in the value up (`alias.x=AP` runs `ap`).
+#
 #   (ap = add)  git -c alias.x=ap x -A       → deny
+#   (ap = add)  git -c alias.x=AP x -A       → deny
 #   (ap = add)  git config alias.st status   → no deny here
 if [[ -n $staging_aliases ]] &&
-  matches '\b(alias|[Aa][Ll][Ii][Aa][Ss])\.[^[:space:]=|;&]+(=|[[:space:]])[^|;&]*\b('"$staging_aliases"')\b'; then
+  match_status "$cmd" grep_all -i -E -e '\b(alias|[Aa][Ll][Ii][Aa][Ss])\.[^[:space:]=|;&]+(=|[[:space:]])[^|;&]*\b('"$staging_aliases"')\b'; then
   deny "Defining a git alias as another alias that stages hides staging from this hook. Run the git verb itself with explicit paths."
 fi
 
@@ -347,14 +353,15 @@ fi
 #       argument, so an A in a bundle is always -A
 #   --all and its abbreviations --al, --a; --no-ignore-removal (the same as --all) down to
 #       --no-ignore-r, its shortest unambiguous prefix
-#   the whole-tree pathspecs `.`, `./`, `:/`, `:/.`, `:(top)` and `*`, each as a whole word, so
-#       `:/server/main.go`, `./server/main.go` and `:(top)server/main.go` pass (#1136)
+#   the whole-tree pathspecs `.`, `:/` and either followed by only `.` and `/` (`./`, `./.`,
+#       `.//`, `:/.`, `:/./`), `:(top)` and `*`, each as a whole word, so `:/server/main.go`,
+#       `./server/main.go` and `:(top)server/main.go` pass (#1136)
 #   any exclude pathspec, `:!x`, `:^x` or `:(exclude)x`: one with no positive pathspec beside it
 #       means everything else, and telling the two apart is not worth the pattern, so all of them
 #       are refused (#1136)
 # A word ends at anything a path does not continue with, not only whitespace: `git add -A;ls`,
 # `git add .&&…` and `git add -A>/dev/null` stage the tree as surely as `git add -A`.
-if matches 'git\b[^|;&]*\b(add|stage)\b[^|;&]*[[:space:]]((-[[:alnum:]]*A[[:alnum:]]*|--al?l?|--no-ignore-r[[:alpha:]-]*|\./?|:/\.?|:\(top\)|\*)([^[:alnum:]_./~-]|$)|:([!^]|\([^)]*exclude))'; then
+if matches 'git\b[^|;&]*\b(add|stage)\b[^|;&]*[[:space:]]((-[[:alnum:]]*A[[:alnum:]]*|--al?l?|--no-ignore-r[[:alpha:]-]*|\.[./]*|:/[./]*|:\(top\)|\*)([^[:alnum:]_./~-]|$)|:([!^]|\([^)]*exclude))'; then
   deny "Broad 'git add' sweeps in unrelated and local-only files. Stage explicit paths instead."
 fi
 
@@ -377,12 +384,14 @@ fi
 # stages whatever the inner command prints, which no pattern over the text can see either. The `$(`
 # sits on the git line even when the substitution runs over several lines, so line-by-line grep
 # still catches `git add -f $(` + newline + `echo .env)`. Quoted heredoc bodies were dropped first,
-# so a commit message that mentions the shape passes.
+# so a commit message that mentions the shape passes. A brace expansion builds paths no pattern sees
+# the same way: `settings.loc{al,al}.json` is `settings.local.json` twice.
 #
 #   git add -f $(cat list.txt)    → deny
 #   git add -f `cat list.txt`     → deny
-if matches 'git\b[^|;&]*\b'"$verbs"'\b[^|;&]*(\$\(|`)'; then
-  deny "Staging paths built by a command substitution (\$(…) or backticks) hides them from this hook. Stage explicit paths instead."
+#   git add -f .e{nv,nv}          → deny
+if matches 'git\b[^|;&]*\b'"$verbs"'\b[^|;&]*(\$\(|`|\{[^{}[:space:]]*(,|\.\.)[^{}[:space:]]*\})'; then
+  deny "Staging paths built by a command substitution (\$(…) or backticks) or a brace expansion ({a,b}) hides them from this hook. Stage explicit paths instead."
 fi
 
 exit 0
