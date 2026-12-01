@@ -9,8 +9,9 @@
 # Bash is not gated by those rules, which is what this hook is for.
 #
 # Three checks, in order:
-#   1. An rg/grep/ugrep subcommand carrying --no-ignore*, --ignore-files= or -u/-uu is refused:
-#      those flags make the search read the ignored files.
+#   1. An rg/grep/ugrep subcommand carrying --no-ignore*, --ignore-files=, --unrestricted or -u
+#      (alone or bundled, `-nuu`) is refused, also behind a wrapper such as `command`, `xargs` or
+#      `env`: those flags make the search read the ignored files.
 #   2. Any token that is literally one of the globs (`.env`, `*.pem`, `id_rsa*`, ...) is refused —
 #      this is how `find . -name '*.pem' -exec cat {} +` and `cat .env` are caught.
 #   3. Any token whose basename matches a glob AND which exists on disk is refused — this is how
@@ -69,15 +70,20 @@ segments=$(printf '%s\n' "$cmd" | perl -pe 's/\|\||&&|\|&|;|\||&/\n/g')
 while IFS= read -r seg; do
   seg="${seg#"${seg%%[![:space:]]*}"}"
   [ -z "$seg" ] && continue
-  # skip leading VAR=value assignments
-  while [[ "$seg" =~ ^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+ ]]; do
+  # Skip leading VAR=value assignments and the wrappers that run their arguments as a command
+  # (#1120), with the option and numeric words they take: `command rg …`, `xargs -0 rg …`,
+  # `nice -n 10 grep …`, `env -i X=1 rg …`. A wrapper's option argument that is neither (`xargs -I
+  # {}`) leaves that word as `first`, which can only miss, as before #1120.
+  while [[ "$seg" =~ ^([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*|([^[:space:]]*/)?(builtin|command|env|exec|nice|nohup|time|timeout|xargs)|-[^[:space:]]*|[0-9][^[:space:]]*)[[:space:]]+ ]]; do
     seg="${seg#"${BASH_REMATCH[0]}"}"
   done
   first="${seg%%[[:space:]]*}"
   first="${first##*/}"
   case "$first" in
     rg|grep|ugrep|ug|ugrep+|ug+)
-      if match_status "$seg" grep_all -E -- '(^|[[:space:]])(--no-ignore[a-z-]*|--ignore-files=[^[:space:]]*|-u+)([[:space:]]|$)'; then
+      # -u alone or in a short-flag bundle (`-nuu`), unless a flag before it takes the rest of the
+      # word as its value (`-truby`, `-gutil.go`); --unrestricted is -u spelled out (#1120).
+      if match_status "$seg" grep_all -E -- '(^|[[:space:]])(--no-ignore[a-z-]*|--ignore-files=[^[:space:]]*|--unrestricted|-[^-tTgefmABCEjMdD[:space:]]*u[^[:space:]]*)([[:space:]]|$)'; then
         deny "Refusing '$first' with an ignore-file bypass flag: the search would read the secret files listed in .rgignore."
       fi
       ;;

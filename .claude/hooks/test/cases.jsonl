@@ -301,6 +301,20 @@
 {"expect":"deny","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"find . -name '*.pem' -exec cat {} +"}}
 {"expect":"deny","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg --no-ignore signingKey ."}}
 {"expect":"deny","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"grep -rn -uu secret server"}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg -nuu signingKey ."}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg -iu signingKey ."}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg --unrestricted signingKey ."}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"command rg --no-ignore signingKey ."}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"ls | xargs -0 rg --no-ignore signingKey"}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"env -i LC_ALL=C rg -uu signingKey ."}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"exec rg --no-ignore-vcs signingKey ."}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"nice -n 10 grep -ru secret server"}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"time rg -nuu signingKey ."}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"time command /opt/homebrew/bin/rg --no-ignore signingKey ."}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg -truby signingKey ."}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg -n -gutil.go signingKey server"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"command rg -n signingKey server"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"xargs rg -n -e unrestricted server"}}
 {"expect":"deny","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"git status; cat id_ed25519*"}}
 {"expect":"deny","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"find ~/.ssh -name id_rsa*"}}
 {"expect":"deny","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"cat PROJECT_DIR/.rgignore; ls server/.env.*"}}
