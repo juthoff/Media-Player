@@ -275,6 +275,19 @@ while IFS= read -r entry; do
 done < <(printf '%s\n' "$config")
 shopt -u nocasematch
 
+# Config this call sets that the alias expansion above cannot read. These run before the verb gate
+# below, since a call that uses such an alias names no staging verb at all (`ap -A`).
+#
+# An alias defined through --config-env (#1146): its value lives only in an environment variable,
+# so neither the expansion nor the alias-definition check further down can tell what it runs.
+# Refused whatever the variable holds, in both option forms and with the section in any case.
+#
+#   git --config-env=alias.ap=V ap -A    → deny
+#   git --config-env=core.editor=E x     → no deny here
+if matches 'git\b[^|;&]*--config-env[=[:space:]][[:space:]]*[Aa][Ll][Ii][Aa][Ss]\.'; then
+  deny "Defining a git alias through --config-env hides what it runs from this hook. Run the git verb itself with explicit paths."
+fi
+
 # Does this command stage, commit, or remove anything? If not, nothing to guard.
 matches 'git\b[^|;&]*\b'"$verbs"'\b' || exit 0
 

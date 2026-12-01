@@ -339,6 +339,9 @@
 {"expect":"deny","reason":"credential","hook":"guard-local-only-staging","tool_name":"Bash","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-staging-aliases","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git ap .env"}}
 {"expect":"deny","reason":"alias","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git config alias.ap add"}}
 {"expect":"deny","reason":"alias","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git -c alias.ap=add ap -A"}}
+{"expect":"deny","reason":"alias","hook":"guard-local-only-staging","tool_name":"Bash","env":{"V":"add"},"tool_input":{"command":"git --config-env=alias.ap=V ap -A"}}
+{"expect":"deny","reason":"alias","hook":"guard-local-only-staging","tool_name":"Bash","env":{"V":"add"},"tool_input":{"command":"git --config-env ALIAS.ap=V ap -A"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git --config-env=core.editor=EDITOR status"}}
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add -f server/main.go"}}
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add :/server/main.go"}}
 {"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git add ./"}}
