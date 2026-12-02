@@ -140,7 +140,7 @@ func stubKillVerify(t *testing.T, helperErr error, live func(uid uint32) bool, l
 		calls.helper = append(calls.helper, [2]uint32{uid, gid})
 		return helperErr
 	}
-	uidHasLiveProcess = func(uid uint32) (bool, error) {
+	uidHasLiveProcess = func(uid uint32, _ time.Time) (bool, error) {
 		calls.scanned = append(calls.scanned, uid)
 		if liveErr != nil {
 			return false, liveErr
@@ -462,7 +462,7 @@ func TestUIDHasLiveProcessScansProc(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// Attributes checked: found and err.
-			found, err := uidHasLiveProcess(tt.uid)
+			found, err := uidHasLiveProcess(tt.uid, time.Now().Add(time.Minute))
 			if err != nil {
 				t.Fatalf("uidHasLiveProcess(%d) error = %v, want nil: /proc is mounted and listable", tt.uid, err)
 			}

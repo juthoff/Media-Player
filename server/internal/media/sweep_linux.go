@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -177,43 +178,85 @@ var killAndSweepUID = func(ctx context.Context, uid, gid uint32, logger *slog.Lo
 //
 // It refuses to scan at all while /proc hides other uids' processes
 // (procHidesOtherUIDs, #1224): such a scan would report every uid clean.
-var uidHasLiveProcess = func(uid uint32) (bool, error) {
+//
+// The scan is bounded (#1225): it checks deadline before every entry, not just
+// between passes, and returns errUIDScanDeadline once it has passed, so a uid
+// holding tens of thousands of processes cannot hold a release for a whole pass.
+// It reads /proc in batches of procReadBatch entries rather than listing it
+// whole, so the listing never sits in memory all at once.
+var uidHasLiveProcess = func(uid uint32, deadline time.Time) (bool, error) {
 	if hidden, err := procHidesUIDs(); err != nil {
 		return false, err
 	} else if hidden {
 		return false, errProcHidesUIDs
 	}
-	entries, err := os.ReadDir("/proc")
+	if !time.Now().Before(deadline) {
+		return false, errUIDScanDeadline
+	}
+	dir, err := os.Open("/proc")
 	if err != nil {
 		return false, err
 	}
-	for _, e := range entries {
-		if _, err := strconv.Atoi(e.Name()); err != nil {
-			continue
+	defer func() { _ = dir.Close() }()
+	for {
+		entries, readErr := dir.ReadDir(procReadBatch)
+		for _, e := range entries {
+			if !time.Now().Before(deadline) {
+				return false, errUIDScanDeadline
+			}
+			if live, err := procEntryHoldsUID(e.Name(), uid); err != nil || live {
+				return live, err
+			}
 		}
-		raw, err := os.ReadFile(filepath.Join("/proc", e.Name(), "status"))
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
-			continue
+		if errors.Is(readErr, io.EOF) {
+			return false, nil
 		}
-		if err != nil {
-			return false, err
-		}
-		matches, zombie := parseUIDStatus(raw, uid)
-		if !matches {
-			continue
-		}
-		if !zombie {
-			return true, nil
-		}
-		tasks, err := os.ReadDir(filepath.Join("/proc", e.Name(), "task"))
-		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ESRCH) {
-			return false, err
-		}
-		if len(tasks) > 1 {
-			return true, nil
+		if readErr != nil {
+			return false, readErr
 		}
 	}
-	return false, nil
+}
+
+// procReadBatch is how many /proc entries uidHasLiveProcess reads at a time.
+const procReadBatch = 256
+
+// errUIDScanDeadline is what uidHasLiveProcess returns when its deadline passes
+// before it has looked at every process: the scan cannot say the uid is clean,
+// and a release treats it as a failed run (#1225).
+var errUIDScanDeadline = errors.New("the scan of /proc for a released uid ran out of time")
+
+// uidScanTimeout is the total time waitUIDEmpty gives every scan of one release
+// together, polls included (#1225). Far above the time a pass takes on a Pi with
+// a few hundred processes, well short of what a uid forking toward pid_max would
+// otherwise cost. A var only so a test can shorten it.
+var uidScanTimeout = time.Second
+
+// procEntryHoldsUID reports whether the /proc entry name, a pid directory or
+// not, is a live process holding uid, by the rules uidHasLiveProcess states. An
+// entry that is not a pid, or that exits while it is read, holds nothing.
+func procEntryHoldsUID(name string, uid uint32) (bool, error) {
+	if _, err := strconv.Atoi(name); err != nil {
+		return false, nil
+	}
+	raw, err := os.ReadFile(filepath.Join("/proc", name, "status"))
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	matches, zombie := parseUIDStatus(raw, uid)
+	if !matches {
+		return false, nil
+	}
+	if !zombie {
+		return true, nil
+	}
+	tasks, err := os.ReadDir(filepath.Join("/proc", name, "task"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ESRCH) {
+		return false, err
+	}
+	return len(tasks) > 1, nil
 }
 
 // errProcHidesUIDs is what uidHasLiveProcess returns while /proc is mounted
@@ -300,12 +343,20 @@ func parseUIDStatus(status []byte, uid uint32) (matches, zombie bool) {
 
 // waitUIDEmpty scans /proc for a live process of uid, and while it finds one
 // scans again every reapPollInterval until sweepGrace has passed: a process the
-// helper just killed can take a moment to leave /proc. It reports whether one
+// kill just made can take a moment to leave /proc. It reports whether one
 // was still there at the end, or the scan's error.
+//
+// Two deadlines (#1225): sweepGrace ends the polling, checked between passes,
+// and uidScanTimeout, started with the call, is handed to every scan, which
+// gives up mid-pass with errUIDScanDeadline once it has passed. So the whole
+// wait is bounded however many processes the uid holds, and a scan that ran out
+// of time is an error, never a clean verdict.
 func waitUIDEmpty(uid uint32) (bool, error) {
-	deadline := time.Now().Add(sweepGrace)
+	start := time.Now()
+	deadline := start.Add(sweepGrace)
+	scanDeadline := start.Add(uidScanTimeout)
 	for {
-		live, err := uidHasLiveProcess(uid)
+		live, err := uidHasLiveProcess(uid, scanDeadline)
 		if err != nil || !live || !time.Now().Before(deadline) {
 			return live, err
 		}

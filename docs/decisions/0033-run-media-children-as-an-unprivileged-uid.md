@@ -163,7 +163,15 @@ with no supplementary groups.
   the option from the `/proc` mount in `/proc/self/mountinfo`, logs an ERROR at
   startup, and refuses to report any uid clean, so each one ends up quarantined
   until `/proc` is remounted. (`hidepid=1` only refuses the status reads, which
-  already fail the scan.) Release retries it up to three runs and
+  already fail the scan.) The scan is bounded too (#1225): it reads `/proc` in
+  batches rather than listing it whole, and gives up with an error, which is a
+  failed run, once one second has passed since the release began checking, even
+  in the middle of a pass, so a uid holding thousands of processes cannot hold a
+  release for a whole listing. What this does not bound is how many processes a
+  child uid can hold: a `RLIMIT_NPROC` set from the server would need
+  `CAP_SYS_RESOURCE`, which a root container without it lacks (`prlimit` on a
+  child that has dropped its uid fails with EPERM), so the cap has to be set by
+  the child itself before it execs, and is tracked separately. Release retries it up to three runs and
   then quarantines the uid with an ERROR log. A quarantined uid is never leased. A later lease that finds no other uid
   free runs the kill on it once more and takes it only if that run succeeds
   (#1206). That run is bounded by the lease's own context, so it ends with the

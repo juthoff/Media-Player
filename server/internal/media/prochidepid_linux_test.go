@@ -36,6 +36,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // mountinfoWith returns two mountinfo lines around a /proc mount whose
@@ -107,10 +108,6 @@ func replaceMountinfo(t *testing.T, raw string, err error) {
 	readMountinfo = func() ([]byte, error) { return []byte(raw), err }
 }
 
-// unusedUID is a uid no process of the test host holds, so a scan that does go
-// ahead reports it clean.
-const unusedUID = 4294967290
-
 // TestUIDHasLiveProcessRefusesAHiddenProc covers scenario 2 in the file header.
 func TestUIDHasLiveProcessRefusesAHiddenProc(t *testing.T) {
 	tests := []struct {
@@ -134,7 +131,7 @@ func TestUIDHasLiveProcessRefusesAHiddenProc(t *testing.T) {
 			// mount reports an unused uid clean.
 			replaceMountinfo(t, tc.mountinfo, tc.readErr)
 
-			live, err := uidHasLiveProcess(unusedUID)
+			live, err := uidHasLiveProcess(unheldUID, time.Now().Add(time.Minute))
 
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("uidHasLiveProcess() error = %v, want an error: %v", err, tc.wantErr)
@@ -143,7 +140,7 @@ func TestUIDHasLiveProcessRefusesAHiddenProc(t *testing.T) {
 				t.Errorf("uidHasLiveProcess() error = %v, want it to wrap errProcHidesUIDs: %v", err, tc.wantHidden)
 			}
 			if live {
-				t.Errorf("uidHasLiveProcess() = true for uid %d, which nothing holds", uint32(unusedUID))
+				t.Errorf("uidHasLiveProcess() = true for uid %d, which nothing holds", unheldUID)
 			}
 		})
 	}
