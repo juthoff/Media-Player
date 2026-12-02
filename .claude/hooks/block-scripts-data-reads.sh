@@ -20,7 +20,9 @@
 #         a file inside a scripts folder with a disallowed extension → deny (`cat`, `head`,
 #         `git show HEAD:...`). An rg/grep/ugrep segment searching a scripts folder → deny unless
 #         -t/--type (or -g/--glob/--include, which the quote and glob hooks refuse anyway) limit it
-#         to the allowed extensions. Listing a scripts folder (`ls`, `git ls-files`) and running a
+#         to the allowed extensions. The command word is found behind what introduces it
+#         (`command rg`, `timeout -s KILL 5 rg`, `env -u HOME rg`, `(rg …)`, `! rg`, `if rg`) with
+#         lib/lead-words.sh, shared with block-sensitive-paths.sh (#1199). Listing a scripts folder (`ls`, `git ls-files`) and running a
 #         .sh in it still pass.
 # Glob is not checked (it lists names only); Edit and Write are out of scope.
 #
@@ -33,6 +35,8 @@ set -f
 shopt -s nocasematch
 # shellcheck source=lib/fail-closed.sh
 . "$(dirname "$0")/lib/fail-closed.sh"
+# shellcheck source=lib/lead-words.sh
+. "$(dirname "$0")/lib/lead-words.sh"
 
 input=$(cat)
 # INVARIANT (#1122): no here-string (`<<<`) in a hook. bash 5.1+ writes one above the pipe buffer
@@ -182,8 +186,11 @@ segments=$(printf '%s\n' "$cmd" | perl -pe 's/\|\||&&|\|&|;|\||&/\n/g')
 while IFS= read -r seg; do
   seg="${seg#"${seg%%[![:space:]]*}"}"
   [ -z "$seg" ] && continue
-  first="${seg%%[[:space:]]*}"
-  first="${first##*/}"
+  # The command word behind its wrappers, openers and keywords (#1199): `command rg …`,
+  # `(rg …`, `timeout 5 rg …`; lib/lead-words.sh has the list. nocasematch is on for this hook.
+  strip_lead_words "$seg"
+  seg="$lead_rest"
+  first="$lead_first"
   case "$first" in
     rg|grep|egrep|ugrep|ug) ;;
     *) continue ;;
@@ -196,6 +203,10 @@ while IFS= read -r seg; do
   expect=""
   # shellcheck disable=SC2086  # word splitting is the point; globbing is off (set -f)
   for w in $words; do
+    # A `)` closing a subshell is glued to the last word: `(rg foo server/scripts)`.
+    while [[ "$w" == *")" ]]; do
+      w="${w%")"}"
+    done
     if [ -n "$expect" ]; then
       filters=$((filters + 1))
       if [ "$expect" = glob ]; then

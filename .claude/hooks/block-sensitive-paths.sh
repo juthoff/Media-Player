@@ -11,8 +11,10 @@
 # Three checks, in order:
 #   1. An rg/grep/ugrep subcommand carrying --no-ignore*, --ignore-files=, --unrestricted or -u
 #      (alone or bundled, `-nuu`) is refused, also behind a wrapper such as `command`, `xargs` or
-#      `env`, an opener such as `(`, `!` or `if`, a backslash or another letter case (`\rg`, `RG`):
-#      those flags make the search read the ignored files.
+#      `env` together with the options that take an argument (`timeout -s KILL 5 rg`, `env -u HOME
+#      rg`, `xargs -I % rg`, `sudo -u u rg`), an opener such as `(`, `!` or `if`, a backslash or
+#      another letter case (`\rg`, `RG`): those flags make the search read the ignored files.
+#      lib/lead-words.sh walks the words in front of the command and lists what it models.
 #   2. Any token that is literally one of the globs (`.env`, `*.pem`, `id_rsa*`, ...) is refused —
 #      this is how `find . -name '*.pem' -exec cat {} +` and `cat .env` are caught.
 #   3. Any token whose basename matches a glob AND which exists on disk is refused — this is how
@@ -34,6 +36,8 @@ set -f
 . "$(dirname "$0")/lib/fail-closed.sh"
 # shellcheck source=lib/match-status.sh
 . "$(dirname "$0")/lib/match-status.sh"
+# shellcheck source=lib/lead-words.sh
+. "$(dirname "$0")/lib/lead-words.sh"
 
 cmd=$(jq -r '.tool_input.command // empty')
 [ -z "$cmd" ] && exit 0
@@ -68,25 +72,17 @@ done < "$list"
 # ── 2. ignore-file bypass flags on a search subcommand ─────────────────────────────────────────
 # Split on the shell operators Claude Code itself recognises as subcommand separators.
 segments=$(printf '%s\n' "$cmd" | perl -pe 's/\|\||&&|\|&|;|\||&/\n/g')
-# One word before the command a segment runs: held in a variable because its `(` and `{` cannot
-# stand bare inside `[[ =~ ]]`.
-lead_re='^(([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*|([^[:space:]]*/)?(builtin|caffeinate|command|doas|env|exec|gtimeout|gxargs|nice|nohup|sudo|time|timeout|xargs)|if|elif|then|else|do|while|until|-[^[:space:]]*|[0-9][^[:space:]]*)[[:space:]]+|[({!]+[[:space:]]*)'
 while IFS= read -r seg; do
   seg="${seg#"${seg%%[![:space:]]*}"}"
   [ -z "$seg" ] && continue
-  # Skip leading VAR=value assignments and the wrappers that run their arguments as a command
-  # (#1120), with the option and numeric words they take: `command rg …`, `xargs -0 rg …`,
-  # `nice -n 10 grep …`, `env -i X=1 rg …`. A wrapper's option argument that is neither (`xargs -I
-  # {}`) leaves that word as `first`, which can only miss, as before #1120. A subshell, group or
-  # negation opener (`(rg`, `{ rg`, `! rg`) and a compound keyword (`if rg`, `then rg`) go too.
-  while [[ "$seg" =~ $lead_re ]]; do
-    seg="${seg#"${BASH_REMATCH[0]}"}"
-  done
-  first="${seg%%[[:space:]]*}"
-  first="${first##*/}"
+  # Skip leading VAR=value assignments, the wrappers that run their arguments as a command (#1120)
+  # and the openers and keywords before a command (`(rg`, `! rg`, `if rg`); lib/lead-words.sh has
+  # the list and its limits. `first` is the command word left, backslashes and directory dropped.
+  strip_lead_words "$seg"
+  seg="$lead_rest"
+  first="$lead_first"
   # `\rg` and `r\g` run rg, and so does `RG` on the case-insensitive file system macOS defaults to.
   # nocasematch rather than a lowercasing fork per segment; step 3's globs need it off again.
-  first="${first//\\/}"
   shopt -s nocasematch
   case "$first" in
     rg|grep|ugrep|ug|ugrep+|ug+)

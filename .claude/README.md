@@ -95,13 +95,21 @@ own deadline and denies otherwise, build oversized commands with a case's `pad` 
 hook through a command such as `fixtures/parent-pid-launcher.sh` with its `launch` field. The user-level
 `~/.claude/hooks/deny-outside-paths.sh` is not part of this repository.
 
+Shell helpers a hook sources besides `fail-closed.sh` (never through one another, and none is
+registered in `settings.json`):
+
+| Lib | Used by | |
+|---|---|---|
+| `lib/match-status.sh` | the grep and perl match steps | `match_status` and `grep_all`: tell "no match" (status 1) from a failed step (more), and end the hook on the latter. |
+| `lib/lead-words.sh` | `block-sensitive-paths.sh`, `block-scripts-data-reads.sh`, `block-cd.sh` | `strip_lead_words`: a word-walk over the assignments, wrappers (with the options of each that take an argument), openers and keywords in front of a segment's command, naming that command (#1197); a caller can name wrappers to stop at instead of peel, which `block-cd.sh` uses for `env` (#1190). |
+
 ### `PreToolUse(Bash)`, in registration order
 
 | Hook | Direction | |
 |---|---|---|
-| `block-sensitive-paths.sh` | deny | A command that names a credential path — any token matching a glob in `.rgignore`, or an existing file one matches — and `rg`/`grep` run with `--no-ignore`, `-u` or `--ignore-files=`, which would bypass that file. |
-| `block-scripts-data-reads.sh` | deny | Reading a data file under any `scripts/` path component (also for Read and Grep). Code (`.sh .go .ts .tsx .js .mjs .cjs`) and `.md` pass; `rg` over such a directory must be narrowed with `-t go`/`-t ts`. |
-| `block-cd.sh` | deny | `cd`, `pushd` or `popd` in command position, including after `{` and inside `$(…)`, and `env -C`/`--chdir` among env's own options (#1145). Heredoc bodies and quoted strings are stripped first, so a commit message that says "cd" passes. |
+| `block-sensitive-paths.sh` | deny | A command that names a credential path — any token matching a glob in `.rgignore`, or an existing file one matches — and `rg`/`grep` run with `--no-ignore`, `-u` or `--ignore-files=`, which would bypass that file, also behind a wrapper and the options it takes arguments for (`timeout -s KILL 5 rg`, `env -u HOME rg`, `xargs -I % rg`, #1197). |
+| `block-scripts-data-reads.sh` | deny | Reading a data file under any `scripts/` path component (also for Read and Grep). Code (`.sh .go .ts .tsx .js .mjs .cjs`) and `.md` pass; `rg` over such a directory must be narrowed with `-t go`/`-t ts`, also behind a wrapper, an opener or a keyword (`command rg`, `(rg …)`, `timeout 5 rg`, #1199). |
+| `block-cd.sh` | deny | `cd`, `pushd` or `popd` in command position, including after `{` and inside `$(…)`, and `env -C`/`--chdir` among env's own options (#1145), also behind `exec`, `time`, `nohup`, `xargs`, `nice`, `timeout`, `sudo` and their options (#1190). Heredoc bodies and quoted strings are stripped first, so a commit message that says "cd" passes. |
 | `no-shell-variables.sh` | deny | `$NAME` and `${…}` outside single quotes, assignments in command position, `export`/`read`/`let`/`mapfile`/`set -a`, loops (also after `then`/`else`), env prefixes whose value is a path, and the same checks again on the payload of `bash -c`. |
 | `block-inline-code.sh` | deny | Inline programs no other hook can see into: interpreter eval flags (`node -e`, `python -c`, `perl -e`, `bash -c`, …), an interpreter reading its program from stdin, `eval`, `source`, awk's `system`/`getline`/pipes/`print >`, sed's `e`/`w` commands. Rules in `lib/inline-code-check.pl`. |
 | `block-prompt-shapes.sh` | deny | Shapes that make `blockReadsOutsideWorkingDirectories` prompt: a redirect or `tee` anywhere but `/dev/*` or under `/private/tmp/claude-<uid>/`, `sed` other than a print-only `sed -n`, `awk`, `nvm`, `find -exec`/`-delete`, a heredoc with an unquoted delimiter (`<<EOF`; `<<'EOF'` passes), `$?` outside a heredoc body, `git grep` behind any global options, an `rg`/`grep` word anchored with `^` or `$`, a script under `hooks/` run by hand (directly or as `bash <hook>`; `test/run-cases.sh` passes), a `/dev/fd/N` path and a numbered input redirect (`3< file`). Rules in `lib/prompt-shape-check.pl`; `lib/strip-shell-text.pl --mark-unquoted-heredoc` keeps the unquoted delimiters visible to it. |

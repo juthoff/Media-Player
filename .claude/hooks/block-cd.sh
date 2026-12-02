@@ -12,7 +12,11 @@
 # message mentioning "cd" is not mistaken for a command. The rest is split on the operators Claude
 # Code recognises as subcommand separators — `;`, `&`, `|`, `&&`, `||`, `|&` — and additionally on
 # `{`, `}`, `(`, `)` and `$(`, so `{ cd x; }`, `(cd x && make)` and `$(cd x; pwd)` all unwrap into a
-# segment whose first word is `cd`.
+# segment whose first word is `cd`. The command word is found behind what introduces it with
+# lib/lead-words.sh (#1190): assignments, `builtin`, `command`, `exec`, `time`, `nohup`, `xargs`,
+# `nice`, `timeout`, `sudo` with their options, and keywords such as `then`; so `exec env -C server
+# git status` and `time cd server` are refused too. The walk stops at an `env` without consuming
+# it, because env_changes_dir reads env's own options.
 #
 # Lexical guard only: never allows, only denies. Project hooks also fire for subagent tool calls.
 #
@@ -20,6 +24,8 @@ set -euo pipefail
 set -f
 # shellcheck source=lib/fail-closed.sh
 . "$(dirname "$0")/lib/fail-closed.sh"
+# shellcheck source=lib/lead-words.sh
+. "$(dirname "$0")/lib/lead-words.sh"
 
 cmd=$(jq -r '.tool_input.command // empty')
 [ -z "$cmd" ] && exit 0
@@ -81,16 +87,18 @@ while IFS= read -r seg; do
   seg=${seg//\\/}
   seg="${seg#"${seg%%[![:space:]]*}"}"
   [ -z "$seg" ] && continue
-  # skip leading VAR=value assignments and the `builtin`/`command` wrappers
-  while [[ "$seg" =~ ^([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*|builtin|command)[[:space:]]+ ]]; do
-    seg="${seg#"${BASH_REMATCH[0]}"}"
-  done
-  first="${seg%%[[:space:]]*}"
+  # Skip what introduces the command (#1190): VAR=value assignments, wrappers with their options
+  # (`builtin`, `command`, `exec`, `time`, `nohup`, `xargs`, `nice`, `timeout`, …) and keywords
+  # (`then`, `do`). The walk stops AT an `env`, which it does not peel, so env_changes_dir reads the
+  # segment from there: `exec env -C server git status`. lib/lead-words.sh has the list.
+  strip_lead_words "$seg" env
+  seg="$lead_rest"
+  first="$lead_first"
   case "$first" in
     cd|pushd|popd)
       deny "Refusing '$first': do not change the working directory. Stay in the repo root and pass the directory to the tool instead — go -C server, git -C <dir>, npm -w <workspace>, npm --prefix <dir>, or absolute path arguments; or use the Read/Grep/Glob tools. Blocked segment: $seg"
       ;;
-    env | */env)
+    [Ee][Nn][Vv] | [Gg][Ee][Nn][Vv])
       if env_changes_dir "$seg"; then
         deny "Refusing 'env -C/--chdir': it changes the working directory like cd. Stay in the repo root and pass the directory to the tool instead — git -C <dir>, go -C server, npm --prefix <dir>, or absolute path arguments. Blocked segment: $seg"
       fi

@@ -21,6 +21,21 @@
 {"expect":"deny","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"\\cd server"}}
 {"expect":"deny","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"echo a\\\\\ncd server"}}
 {"expect":"pass","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"env -uCFLAGS make build"}}
+{"expect":"deny","reason":"env -C","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"exec env -C server git status"}}
+{"expect":"deny","reason":"env -C","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"time env -C server git status"}}
+{"expect":"deny","reason":"env -C","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"nohup env -C server git status"}}
+{"expect":"deny","reason":"env -C","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"xargs env -C server git status"}}
+{"expect":"deny","reason":"env -C","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"nice -n 5 env --chdir=server git status"}}
+{"expect":"deny","reason":"env -C","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"timeout -s KILL 5 env -C server git status"}}
+{"expect":"deny","reason":"env -C","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"sudo -u u env -C server git status"}}
+{"expect":"deny","reason":"env -C","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"ls | xargs -I % env -C server git status"}}
+{"expect":"deny","reason":"env -C","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"command exec time /usr/bin/env -C server git status"}}
+{"expect":"deny","reason":"Refusing 'cd'","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"time cd server"}}
+{"expect":"deny","reason":"Refusing 'cd'","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"if cd server; then ls; fi"}}
+{"expect":"pass","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"rg env -C 3 foo server"}}
+{"expect":"pass","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"exec env git -C server status"}}
+{"expect":"pass","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"xargs env -u HOME git status"}}
+{"expect":"pass","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"timeout 5 ls server"}}
 {"expect":"deny","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"popd"}}
 {"expect":"deny","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"git status && cd /x"}}
 {"expect":"deny","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"{ cd server; go vet ./...; }"}}
@@ -272,6 +287,19 @@
 {"expect":"deny","hook":"block-scripts-data-reads","tool_name":"Bash","tool_input":{"command":"head -n 3 'server/scripts/Library - Export - Titles.csv'"}}
 {"expect":"deny","hook":"block-scripts-data-reads","tool_name":"Bash","tool_input":{"command":"rg -n foo server/scripts"}}
 {"expect":"deny","hook":"block-scripts-data-reads","tool_name":"Bash","tool_input":{"command":"git status && cat PROJECT_DIR/server/scripts/missing-software.numbers"}}
+{"expect":"deny","reason":"Refusing to search the scripts folder","hook":"block-scripts-data-reads","tool_name":"Bash","tool_input":{"command":"command rg foo server/scripts"}}
+{"expect":"deny","reason":"Refusing to search the scripts folder","hook":"block-scripts-data-reads","tool_name":"Bash","tool_input":{"command":"(rg foo server/scripts)"}}
+{"expect":"deny","reason":"Refusing to search the scripts folder","hook":"block-scripts-data-reads","tool_name":"Bash","tool_input":{"command":"{ rg foo server/scripts; }"}}
+{"expect":"deny","reason":"Refusing to search the scripts folder","hook":"block-scripts-data-reads","tool_name":"Bash","tool_input":{"command":"! rg foo server/scripts"}}
+{"expect":"deny","reason":"Refusing to search the scripts folder","hook":"block-scripts-data-reads","tool_name":"Bash","tool_input":{"command":"timeout -s KILL 5 rg foo server/scripts"}}
+{"expect":"deny","reason":"Refusing to search the scripts folder","hook":"block-scripts-data-reads","tool_name":"Bash","tool_input":{"command":"env -u HOME rg foo server/scripts"}}
+{"expect":"deny","reason":"Refusing to search the scripts folder","hook":"block-scripts-data-reads","tool_name":"Bash","tool_input":{"command":"ls | xargs -I % grep -r foo server/scripts"}}
+{"expect":"deny","reason":"Refusing to search the scripts folder","hook":"block-scripts-data-reads","tool_name":"Bash","tool_input":{"command":"time nice -n 5 /opt/homebrew/bin/rg foo server/scripts"}}
+{"expect":"deny","reason":"Refusing to search the scripts folder","hook":"block-scripts-data-reads","tool_name":"Bash","tool_input":{"command":"if rg foo server/scripts; then :; fi"}}
+{"expect":"pass","hook":"block-scripts-data-reads","tool_name":"Bash","tool_input":{"command":"command rg -n -t go foo server/scripts"}}
+{"expect":"pass","hook":"block-scripts-data-reads","tool_name":"Bash","tool_input":{"command":"(rg -n -t go foo server/scripts)"}}
+{"expect":"pass","hook":"block-scripts-data-reads","tool_name":"Bash","tool_input":{"command":"timeout 5 ls server/scripts"}}
+{"expect":"pass","hook":"block-scripts-data-reads","tool_name":"Bash","tool_input":{"command":"rg env -C 3 foo server"}}
 {"expect":"pass","hook":"block-scripts-data-reads","tool_name":"Read","tool_input":{"file_path":"PROJECT_DIR/server/scripts/create-schema.sh"}}
 {"expect":"pass","hook":"block-scripts-data-reads","tool_name":"Read","tool_input":{"file_path":"PROJECT_DIR/server/scripts/seed.go"}}
 {"expect":"pass","hook":"block-scripts-data-reads","tool_name":"Read","tool_input":{"file_path":"PROJECT_DIR/web/scripts/convert.ts"}}
@@ -328,6 +356,24 @@
 {"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"sudo rg --no-ignore signingKey ."}}
 {"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"gtimeout 5 rg --no-ignore signingKey ."}}
 {"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"caffeinate -i rg --no-ignore signingKey ."}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"timeout -s KILL 5 rg --no-ignore signingKey ."}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"timeout --signal KILL 5 rg --no-ignore signingKey ."}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"timeout -k 2 -s KILL 5 rg -uu signingKey ."}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"env -u HOME rg --no-ignore signingKey ."}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"env -i -u HOME X=1 rg --no-ignore signingKey ."}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"exec -a x rg --no-ignore signingKey ."}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"xargs -I % rg --no-ignore signingKey ."}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"ls | xargs -0 -n 1 -P 4 rg --no-ignore signingKey"}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"sudo -u u rg --no-ignore signingKey ."}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"stdbuf -o L rg --no-ignore signingKey ."}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"nice -n 10 grep --no-ignore signingKey ."}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"sudo -u u env -u HOME timeout -s KILL 5 rg --no-ignore signingKey ."}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"TIMEOUT -s KILL 5 rg --no-ignore signingKey ."}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg env -C 3 foo server"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"timeout 5 ls server"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"timeout -s KILL 5 rg -n signingKey server"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"xargs -I % echo rg --no-ignore %"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"env -u HOME git status"}}
 {"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"if rg -n signingKey server; then :; fi"}}
 {"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"(rg -n signingKey server)"}}
 {"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"! RG -n signingKey server"}}
