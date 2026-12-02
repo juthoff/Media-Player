@@ -75,6 +75,14 @@ jobs:
       - name: make check-generated
         run: make check-generated
 
+      # The media tests that skip themselves unless the process is root (the
+      # child-uid, readability and descriptor-confirmation scenarios, #1162).
+      # Still this non-container runner: `go test -exec sudo` builds as
+      # `runner` and runs only the test binary as root. After the gate and
+      # ffmpeg, so a failure here never hides the gate's own verdict.
+      - name: make test-root
+        run: make test-root
+
   # Runs the Go suite under the race detector (#699). `make test` forces
   # CGO_ENABLED=0, so -race can never run there; `make test-race` opts cgo back
   # in on its own recipe line, which is why nothing here sets CGO_ENABLED. The

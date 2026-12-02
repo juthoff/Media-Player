@@ -100,7 +100,7 @@ GO_LDFLAGS    := -X main.version=$(VERSION)
 # No target here writes a file of its own name; build and test only aggregate.
 .PHONY: help generate check-generated build build-server build-web build-linux-arm64 build-linux-amd64 \
         addon-context addon-manifest addon-image addon-publish addon-tag-push addon-push addon-push-measure addon-push-release image-context image \
-        test test-server test-race test-playback test-web test-hooks typecheck-web lint-web lint-contract storybook-web \
+        test test-server test-race test-root test-playback test-web test-hooks typecheck-web lint-web lint-contract storybook-web \
         check-binaries fmt fmt-check vet lint-go audit tidy run clean
 
 # Prints one line per target, read from the `## name: summary` comments below.
@@ -393,6 +393,19 @@ test-race:
 # pruned-byte floods) run several times slower under the detector and take the
 # package past go test's 10m default; test-server keeps that default as its guard.
 	CGO_ENABLED=1 $(GO) test -C $(SERVER_DIR) -race -count=1 -timeout 30m ./...
+
+# The media tests that need uid 0 (#1162): the child-uid, readability and
+# descriptor-confirmation scenarios skip themselves for any other user, and CI
+# runs as the non-root `runner`, so `make test` never exercised them there.
+# `go test -exec sudo` compiles the test binary as the invoking user, so the
+# build cache and module cache stay that user's, and runs only the binary as
+# root, from the package directory like a plain `go test`. Linux-only in effect:
+# the guards skip everywhere else, and the sudo prompt makes it a host target,
+# kept out of `test`. Tests that skip under root (permission-denied cases)
+# skip here and run in `make test`, so the two runs cover each other.
+## test-root: run the internal/media tests as root so the root-only cases run (linux, needs sudo)
+test-root:
+	$(GO) test -C $(SERVER_DIR) -exec sudo -count=1 ./internal/media
 
 # Plays a title from the development container in headless Google Chrome
 # (#902): builds the image for this machine's platform, generates a clip with

@@ -165,6 +165,16 @@
 //     `server/golangci-lint.sum`, so a golangci-lint bump (`make lint-go` runs
 //     inside `make test` from the pinned tool modfile) changes the cache key
 //     instead of restoring a stale module cache
+//  18. The root-only media tests (issue #1162), in two parts:
+//     18a. The step — checks: the job that runs `make test` also runs `make
+//     test-root`, at a higher step index, after a step whose `run` contains
+//     both `apt-get install` and `ffmpeg`, so the tests that skip themselves
+//     under a non-root user run on every push as root, on the hosted runner
+//     and not in a container (scenario 7 still holds)
+//     18b. The recipe — checks: the Makefile's test-root recipe has a line
+//     whose fields contain `test`, `-exec`, `sudo`, `-count=1` and
+//     `./internal/media`, so go test builds the test binary as the runner user
+//     and only the binary runs as root, in the package directory
 //
 // Scenarios 7, 8 and 9 run through checkWorkflowRunsOnGitHubHostedUbuntu,
 // checkWorkflowGrantsReadOnlyContents, checkWorkflowPinsActionsToCommitSHAs
@@ -937,6 +947,56 @@ func TestCIWorkflowRunsTheRaceSuiteBesideTheGate(t *testing.T) {
 		t.Errorf("job %s runs both `make test` and `make test-race`; the race run belongs in a "+
 			"separate job so the gate's wall-clock time is unchanged", raceJob)
 	}
+}
+
+// TestCIWorkflowRunsTheRootOnlyMediaTests pins scenario 18a: the gate job runs
+// `make test-root` after `make test` and after ffmpeg is installed, so the
+// media tests that skip under a non-root user run instead of skipping.
+func TestCIWorkflowRunsTheRootOnlyMediaTests(t *testing.T) {
+	t.Parallel()
+
+	wf := loadCIWorkflow(t)
+	rootJob, root := workflowRunStep(t, wf, ciWorkflowPath, "make test-root")
+	testJob, makeTest := ciMakeTestStep(t, wf)
+
+	// Attributes checked: the two steps share a job, `make test-root` comes
+	// later, and an ffmpeg install precedes it
+	if rootJob != testJob {
+		t.Fatalf("`make test-root` runs in job %s, want the gate's job %s, which already has the "+
+			"toolchain and ffmpeg", rootJob, testJob)
+	}
+	if root <= makeTest {
+		t.Errorf("job %s: `make test-root` at step %d runs before `make test` at step %d; the gate reports first",
+			rootJob, root, makeTest)
+	}
+	ffmpeg := slices.ContainsFunc(wf.Jobs[rootJob].Steps[:root], func(step workflowStep) bool {
+		run := strings.TrimSpace(step.Run)
+		return strings.Contains(run, "apt-get install") && strings.Contains(run, "ffmpeg")
+	})
+	if !ffmpeg {
+		t.Errorf("job %s has no ffmpeg install before `make test-root` at step %d; without it the "+
+			"root-only media tests skip", rootJob, root)
+	}
+}
+
+// TestMakeTestRootRunsTheMediaPackageUnderSudo pins scenario 18b: the target
+// compiles as the invoking user and runs only the test binary as root.
+func TestMakeTestRootRunsTheMediaPackageUnderSudo(t *testing.T) {
+	t.Parallel()
+
+	recipe, ok := makefileRecipe(readRepoFile(t, "Makefile", ""), "test-root")
+	if !ok {
+		t.Fatal("the Makefile has no test-root: rule")
+	}
+	// Attributes checked: some recipe line's fields contain every wanted word
+	want := []string{"test", "-exec", "sudo", "-count=1", "./internal/media"}
+	for _, line := range recipe {
+		fields := strings.Fields(line)
+		if !slices.ContainsFunc(want, func(w string) bool { return !slices.Contains(fields, w) }) {
+			return
+		}
+	}
+	t.Errorf("no test-root recipe line has all of %q as fields: %q", want, recipe)
 }
 
 // TestCIWorkflowCrossBuildsLinuxArm64 pins scenario 15: CI runs `make

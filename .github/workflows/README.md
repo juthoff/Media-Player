@@ -15,14 +15,14 @@ GitHub renders a README in `.github/` on the repository's front page instead of 
 
 | Path | |
 |---|---|
-| [`ci.yml`](ci.yml) | The `CI` workflow: a `test` job that prepares a runner and runs `make test` and then `make check-generated`, and beside it a `race` job that runs `make test-race`, an `addon-image` job that runs `make addon-image`, an `image` job that runs `make image` and a `playback` job that runs `make test-playback`. |
+| [`ci.yml`](ci.yml) | The `CI` workflow: a `test` job that prepares a runner and runs `make test`, then `make check-generated`, then `make test-root`, and beside it a `race` job that runs `make test-race`, an `addon-image` job that runs `make addon-image`, an `image` job that runs `make image` and a `playback` job that runs `make test-playback`. |
 | [`audit.yml`](audit.yml) | The `Audit` workflow: one `audit` job that runs `make audit` (npm audit and the pinned govulncheck) every Monday and on manual dispatch. |
 | [`publish-addon.yml`](publish-addon.yml) | The `Publish add-on` workflow, run when a `v*` tag is pushed: a read-only `build` job that runs `make addon-image` and uploads the saved image with its digest, then a `publish` job that verifies and loads it, logs in to ghcr.io and runs `make addon-tag-push`, which refuses a version already published; `build` first refuses a tag not on `main` (#776, #954, #1051, #955). |
 
 ## How it works
 
 ```
-push / pull_request ─┬─► test:        checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► apt ffmpeg ─► npm ci ─► make test ─► make check-generated
+push / pull_request ─┬─► test:        checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► apt ffmpeg ─► npm ci ─► make test ─► make check-generated ─► make test-root
                      ├─► race:        checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► apt ffmpeg ─► npm ci ─► make test-race
                      ├─► addon-image: checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► make addon-image
                      ├─► image:       checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► buildx ─► make image
@@ -91,6 +91,15 @@ and nothing in the workflow sets `continue-on-error`.
   user. Several media and scanner tests skip under `os.Geteuid() == 0`, because root can read a
   file whose permission bits forbid it. A container job running as root would report green with
   those tests skipped (the concern raised on #16).
+- **The root-only tests run as root through `sudo`, still not in a container.** The skip above
+  has a mirror image: the child-uid, readability and descriptor-confirmation tests in
+  `server/internal/media/` need uid 0 and skip for the `runner` user, so on CI they would never
+  run. `make test-root` is `go test -exec sudo ./internal/media`: go test compiles as `runner`, so
+  the build and module caches stay `runner`'s, and only the finished test binary runs as root, in
+  the package directory (#1162). It is a step of the `test` job after `make check-generated`,
+  not a job of its own, because that job already has the toolchain and ffmpeg, and the gate has
+  reported by then. The tests that skip under root skip in this run and run in `make test`, so the
+  two runs together skip nothing.
 - **Nothing in the environment overrides the Makefile.** No `CGO_ENABLED` is set: the Makefile
   forces it off itself, and the cgo-free build is what the arm64 add-on depends on
   ([0003](../../docs/decisions/0003-write-the-server-in-go.md)).

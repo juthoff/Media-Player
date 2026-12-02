@@ -64,6 +64,7 @@ make build-server       # -trimpath, into bin/mediaserver
 make build-linux-arm64  # GOOS=linux GOARCH=arm64, into bin/mediaserver-linux-arm64
 make test-server        # go test -C server -count=1 ./...
 make test-race          # the same suite under -race — host-only, the one target that needs cgo
+make test-root          # internal/media under sudo, so the root-only cases run — linux, needs passwordless sudo
 make vet fmt fmt-check  # go vet, gofmt -w, gofmt -l
 make lint-go            # golangci-lint, pinned by golangci-lint.mod, configured by ../.golangci.yml
 make audit              # npm audit + govulncheck (pinned by govulncheck.mod) — opt-in, needs the network
