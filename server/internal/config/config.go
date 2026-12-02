@@ -600,11 +600,17 @@ type Runtime struct {
 	// the other, because a child with root's gid and another uid still reads
 	// whatever root's group can.
 	//
-	// Setting them takes privilege. A server that is not root cannot switch to
-	// them, not even to its own uid and gid, because the switch also empties the
-	// supplementary groups and setgroups needs CAP_SETGID; so the media
-	// constructors' startup self-checks fail and the server refuses to boot
-	// rather than probing nothing.
+	// Setting them takes privilege. A server needs CAP_SETUID and CAP_SETGID to
+	// switch to them, which root has and an unprivileged account does not, not
+	// even to its own uid and gid, because the switch also empties the
+	// supplementary groups and setgroups needs CAP_SETGID; without them the
+	// media constructors' startup self-checks fail and the server refuses to
+	// boot rather than probing nothing.
+	//
+	// The uids must also be ones the server does not run as: cmd/mediaserver
+	// refuses to boot when its own uid is ChildUID or, with ChildUIDCount, any
+	// uid of the range (#1170). Validate cannot, because it never sees the
+	// process, only the configuration.
 	ChildUID int
 	// ChildGID is the group half of ChildUID's pair; see that field.
 	ChildGID int

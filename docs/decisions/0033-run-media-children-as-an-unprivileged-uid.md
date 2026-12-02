@@ -92,7 +92,12 @@ with no supplementary groups.
   The probe judges a file's mode against the uid it actually leased, so a
   library file must be readable through the group or other bits. Owner bits for
   2001 alone no longer cover a run that leases 2002–2004. The image creates no
-  accounts for 2002–2004, because setuid needs none.
+  accounts for 2002–2004, because setuid needs none. The range must be
+  dedicated to the children: the server refuses to boot when its own effective
+  uid is in it (#1170), since a child leased that uid would run, and be killed
+  by the helper below, as the server itself. The check lives in
+  `cmd/mediaserver`, not in `config.Validate`, because only the process knows
+  its uid.
 - **Nothing outlives its uid's lease** (#1112). Before a leased uid goes back to
   the pool, the server re-execs itself as a kill helper under that uid, which
   calls `kill(-1, SIGKILL)`. The kernel signals every process of that uid in one

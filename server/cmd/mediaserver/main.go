@@ -325,6 +325,11 @@ func run(
 	if err != nil {
 		return err
 	}
+	// Before anything starts a child, and before the logger and the sweep below
+	// install process-global state a refused boot would leave behind.
+	if err := refuseServerUIDInChildRange(cfg.Runtime, os.Geteuid()); err != nil {
+		return err
+	}
 
 	// Deliberately not installed as slog's process-wide default. run is built to
 	// be called from a test, and slog.SetDefault is global state that parallel
@@ -810,6 +815,36 @@ func childIdentity(rt config.Runtime) *media.Identity {
 		return nil
 	}
 	return &media.Identity{UID: uint32(rt.ChildUID), GID: uint32(rt.ChildGID), UIDCount: uint32(rt.ChildUIDCount)} //nolint:gosec // config.Validate holds all three to a uint32, so no conversion can wrap
+}
+
+// errChildRangeHoldsServerUID is the sentinel refuseServerUIDInChildRange
+// wraps, so a test and a caller can tell this refusal from any other boot error.
+var errChildRangeHoldsServerUID = errors.New("the server's own uid is in the child uid range")
+
+// refuseServerUIDInChildRange refuses a configuration whose child uids include
+// euid, the server's own effective uid (#1170). The range is ChildUID through
+// ChildUID+ChildUIDCount-1, one uid when the count is unset, and a child leased
+// the server's own uid would run, with its kill helper, as the server: the
+// helper's kill of that uid's processes would end the server, and a decoder
+// exploit would hold the admin token and the signing key. euid is os.Geteuid(),
+// a parameter so a test that is not that uid can drive every branch.
+//
+// A root server and a server with no child identity are never refused: uid 0 is
+// below any range, since an identity needs both ids non-zero. config.Validate
+// has already held the range within a uint32, so the arithmetic below cannot
+// wrap in an int64. It is main's check rather than Validate's because Validate
+// is a pure function of the configuration and knows nothing of the process.
+func refuseServerUIDInChildRange(rt config.Runtime, euid int) error {
+	if childIdentity(rt) == nil || euid <= 0 {
+		return nil
+	}
+	count := max(rt.ChildUIDCount, 1)
+	if int64(euid) < int64(rt.ChildUID) || int64(euid) > int64(rt.ChildUID)+int64(count)-1 {
+		return nil
+	}
+	return fmt.Errorf("runtime.childUid: the server's own uid %d is in the child uid range %d through %d; "+
+		"a media child would run as the server itself, so give the children uids of their own: %w",
+		euid, rt.ChildUID, int64(rt.ChildUID)+int64(count)-1, errChildRangeHoldsServerUID)
 }
 
 // warnAboutChildIdentity warns when the server runs as root on linux with no
