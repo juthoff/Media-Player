@@ -29,6 +29,18 @@
 # the closest command for a misspelt verb, so `git stge -A` stages without naming a verb (#1135). A
 # value already in a config file is not detected.
 #
+# The absolute repository root as a pathspec (the project dir, the cwd's repository, and the
+# repository of every `git -C` target), alone or followed by only `.` and `/`, is the whole tree and
+# is denied like `.` (#1188).
+#
+# A forced add (-f, --force or an abbreviation, bundled or not) beside the pathspec `.claude`,
+# `.claude/` or `:/.claude` is denied, as that stages settings.local.json past .gitignore (#1187).
+# Only those three spellings: -f with another directory or a path under .claude is not denied.
+#
+# Plumbing that stages paths from stdin is refused outright, as xargs and --pathspec-from-file are
+# (#1128): `git update-index --stdin` and `--index-info`, and `git apply --cached`. `update-index`
+# and `apply` join the staging verbs, so aliases for them are expanded and defined-alias checks apply.
+#
 # An alias whose value is another alias that stages (`aq = ap`, `ap = add`) is resolved to a fixed
 # point, in at most ten passes; a chain longer than that, or an alias that refers to itself, is
 # denied (#1189).
@@ -109,7 +121,7 @@ fi
 # verbs is the staging verb alternation every check below interpolates (#1138), so a change to the
 # set is made once. The expanded pattern still hands grep the literal `stage`, which the
 # GREP_FAIL_ON=stage fail-closed case relies on.
-verbs='(add|stage|commit|rm)'
+verbs='(add|stage|commit|rm|update-index|apply)'
 
 # git_word_re is `git` as a whole command word followed by whitespace (#1150): not the tail of a name
 # like `.git` or `my-git`. The -C pass and the alias expansion below both build on it.
@@ -251,6 +263,11 @@ read_config() {
 }
 config=$(read_config '') || exit
 seen_targets=$'\n'
+# repo_roots lists the repository roots a pathspec could name as the whole tree, one per line: the
+# project dir, the cwd's repository and (added in the loop below) that of every -C target (#1188).
+repo_roots=${CLAUDE_PROJECT_DIR-}$'\n'
+cwd_top=$(git rev-parse --show-toplevel 2>/dev/null) || cwd_top=
+[[ -z $cwd_top ]] || repo_roots+=$cwd_top$'\n'
 rest=$cmd
 # No `-C` or `--git-dir` anywhere means no target to read, so every other command skips the pass.
 [[ $cmd == *-C* || $cmd == *--git-dir* ]] || rest=
@@ -280,6 +297,10 @@ while [[ $rest =~ ${git_word_re}[[:space:]]*(-[^|;&]*) ]]; do
   seen_targets+=$seen_key$'\n'
   target_config=$(read_config "$g_dir" "$g_git_dir") || exit
   config+=$'\n'$target_config
+  # The root of that target's repository, for the absolute-root pathspec check below (#1188). A
+  # directory outside any repository has none, which is no failure.
+  target_top=$(git -C "${g_dir:-.}" rev-parse --show-toplevel 2>/dev/null) || target_top=
+  [[ -z $target_top ]] || repo_roots+=$target_top$'\n'
 done
 # The alias as a whole word after `git` and any global options, then its arguments (group 3) up to
 # the next command separator. In variables because a bash regex with spaces cannot be inline.
@@ -438,6 +459,21 @@ if matches '\b(alias|[Aa][Ll][Ii][Aa][Ss])\.[^[:space:]=|;&]+(=|[[:space:]])[^|;
   deny "Defining a git alias for add, stage, commit or rm hides staging from this hook. Run the git verb itself with explicit paths."
 fi
 
+# Plumbing that stages paths read from stdin (#1128), the same indirection as xargs and
+# --pathspec-from-file: `git update-index --stdin` or `--index-info` (with the unambiguous
+# abbreviations --std and --index-i), and `git apply --cached` (down to --ca), whose patch names the
+# files. Policy: the refuse-indirect-staging rule (#1126) reaches into plumbing, so these are denied
+# outright, whatever the stdin holds. Other update-index and apply uses (--refresh, --chmod,
+# --check, --stat, a plain apply) pass. Not covered: `git apply --index` and `--3way`, which also
+# write the index, and an abbreviation shorter than the ones named.
+#
+#   git update-index --add --stdin <<'EOF' …   → deny
+#   git apply --cached p.patch                 → deny
+#   git update-index --refresh                 → no deny
+if matches 'git\b[^|;&]*\bupdate-index\b[^|;&]*[[:space:]]--(std(i(n)?)?|index-i(n(f(o)?)?)?)([[:space:]=]|[|;&]|$)|git\b[^|;&]*\bapply\b[^|;&]*[[:space:]]--ca(c(h(e(d)?)?)?)?([[:space:]=]|[|;&]|$)'; then
+  deny "Plumbing that stages paths from stdin (git update-index --stdin or --index-info, git apply --cached) hides them from this hook. Stage explicit paths with git add instead."
+fi
+
 # Per-machine Claude Code state — tracked siblings are fine, these are not.
 if matches 'git\b[^|;&]*\b'"$verbs"'\b[^|;&]*(settings\.local\.json|scheduled_tasks\.lock)'; then
   deny "settings.local.json and scheduled_tasks.lock are per-machine state and stay out of git. Stage the shared config (.claude/agents, .claude/commands, .claude/hooks, .claude/settings.json) instead."
@@ -463,6 +499,41 @@ fi
 # `git add .&&…` and `git add -A>/dev/null` stage the tree as surely as `git add -A`.
 if matches 'git\b[^|;&]*\b(add|stage)\b[^|;&]*[[:space:]]((-[[:alnum:]]*A[[:alnum:]]*|--al?l?|--no-ignore-r[[:alpha:]-]*|\.[./]*|:/[./]*|:\(top\)|\*)([^[:alnum:]_./~-]|$)|:([!^]|\([^)]*exclude))'; then
   deny "Broad 'git add' sweeps in unrelated and local-only files. Stage explicit paths instead."
+fi
+
+# The absolute repository root as a pathspec is the whole tree, as `.` is (#1188): the root alone,
+# or followed by only `.` and `/`. The roots are the project dir, the cwd's repository and each -C
+# target's, escaped for the regex. A path under the root (`<root>/server/x.go`) and a sibling that
+# merely begins with the root's name (`<root>-old`) are not matched.
+#
+#   git add /abs/repo         → deny
+#   git add /abs/repo/        → deny
+#   git add /abs/repo/x.go    → no deny
+while IFS= read -r root; do
+  [[ -n $root && $root == /* ]] || continue
+  root=${root%/}
+  [[ -n $root ]] || continue
+  root_re=$(printf '%s' "$root" | perl -pe 's/([^\w\/-])/\\$1/g')
+  if matches 'git\b[^|;&]*\b(add|stage)\b[^|;&]*[[:space:]]'"$root_re"'(/[./]*)?([^[:alnum:]_./~-]|$)'; then
+    deny "Broad 'git add' of the absolute repository root sweeps in unrelated and local-only files. Stage explicit paths instead."
+  fi
+done < <(printf '%s' "$repo_roots")
+
+# A forced add of the .claude directory (#1187): `git add -f .claude` lists and stages
+# .claude/settings.local.json, a path the check above never sees. Denied when a force flag (-f, a
+# bundle holding f such as -nf, --force or an abbreviation down to --f) sits beside exactly `.claude`,
+# `.claude/` or `:/.claude`, in either order. Deliberately narrow: `-f` with another directory, or
+# with a path under .claude (`.claude/hooks/x.sh`), passes, and so does an unforced `git add .claude`
+# (settings.local.json is in .gitignore, which only -f overrides).
+#
+#   git add -f .claude                → deny
+#   git add .claude -f                → deny
+#   git add -f .claude/hooks/x.sh     → no deny
+force_re='(-[[:alnum:]]*f[[:alnum:]]*|--fo?r?c?e?)'
+claude_re='(\.claude|:/\.claude)/?'
+if matches 'git\b[^|;&]*\b(add|stage)\b[^|;&]*[[:space:]]'"$force_re"'[[:space:]]([^|;&]*[[:space:]])?'"$claude_re"'([^[:alnum:]_./~-]|$)' ||
+  matches 'git\b[^|;&]*\b(add|stage)\b[^|;&]*[[:space:]]'"$claude_re"'[[:space:]]([^|;&]*[[:space:]])?'"$force_re"'([[:space:]]|$)'; then
+  deny "A forced git add of the .claude directory stages settings.local.json. Stage the shared config files by explicit path instead."
 fi
 
 # Indirect staging (#1126): under xargs, or with --pathspec-from-file, the paths arrive on stdin or
