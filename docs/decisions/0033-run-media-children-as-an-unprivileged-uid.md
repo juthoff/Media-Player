@@ -136,8 +136,15 @@ with no supplementary groups.
   uid would kill that user's processes after every run. A leftover can make the
   helper fail on purpose: kill it, ptrace it or exhaust pids. So a helper that
   fails to start, times out, is killed or exits non-zero is not success (#1168).
-  Release retries it up to three runs and then quarantines the uid with an ERROR
-  log. A quarantined uid is never leased. A later lease that finds no other uid
+  Nor is an exit 0 taken at its word (#1205): a leftover under the same uid can
+  ptrace or seize the helper and force a zero exit, or make it skip `kill(-1)`.
+  So after a zero exit the server, which no leftover can reach, scans `/proc` for
+  any live process holding the uid as its real, effective, saved or
+  filesystem uid (a zombie leader whose other threads still run counts as
+  live), polling for at most the sweep's 100 ms grace so a process the
+  helper just killed can leave `/proc`. A survivor, or a `/proc` that cannot be
+  read, is a failed run like any other. Release retries it up to three runs and
+  then quarantines the uid with an ERROR log. A quarantined uid is never leased. A later lease that finds no other uid
   free runs the helper on it once more and takes it only if that run succeeds.
   When every uid of the range is quarantined, a lease fails at once with
   `ErrUIDRangeQuarantined` instead of waiting out its context. `cgroup.kill` was

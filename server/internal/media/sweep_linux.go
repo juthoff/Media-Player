@@ -100,6 +100,13 @@ func logQuarantinedUID(uid uint32) {
 // failed (#1168): a leftover can make the helper fail on purpose, by killing
 // it, ptracing it or exhausting pids, so the pool retries and then quarantines
 // the uid rather than handing it to the next run with the leftover alive.
+//
+// A helper that exits 0 is not taken at its word (#1205): a leftover under the
+// same uid can ptrace or seize the helper and force a zero exit, or make it
+// skip kill(-1). So this process, which no leftover can reach, scans /proc
+// afterwards and reports the uid clean only if no live process holds it, with
+// the same WARN and failed verdict as a failed helper otherwise. A scan that
+// cannot read /proc fails closed.
 func killUIDLeftovers(uid, gid uint32) bool {
 	sweep.mu.Lock()
 	on, logger := sweep.on, sweep.logger
@@ -111,20 +118,121 @@ func killUIDLeftovers(uid, gid uint32) bool {
 	// run, whose ctx may already be done, and a done ctx would kill the helper first.
 	ctx, cancel := context.WithTimeout(context.Background(), killUIDTimeout)
 	defer cancel()
-	// /proc/self/exe rather than a resolved path, for resolveTrampolineSelf's
-	// reason: an upgrade that replaces the binary in place leaves a resolved
-	// path pointing at a deleted inode. EnableDescendantSweep has already
-	// proved /proc is mounted.
-	//
-	// uid is used as is, never leased again: the finishing run's lease holds it
-	// until this returns, so no other run is under it when kill(-1) fires.
-	cmd := childCmd(ctx, "/proc/self/exe", []string{killUIDSentinel}, &Identity{UID: uid, GID: gid})
-	if err := runChild(ctx, cmd, logger); err != nil {
+	if err := runKillHelper(ctx, uid, gid, logger); err != nil {
 		logger.WarnContext(ctx, "could not kill the processes left under a released child uid; the pool retries it and then quarantines the uid",
 			"uid", uid, "error", err)
 		return false
 	}
+	// The helper's exit status is only a claim, see the doc comment (#1205).
+	live, err := waitUIDEmpty(uid)
+	if err != nil {
+		logger.WarnContext(ctx, "could not check that a released child uid is empty; the pool retries it and then quarantines the uid",
+			"uid", uid, "error", err)
+		return false
+	}
+	if live {
+		logger.WarnContext(ctx, "the kill helper exited 0 but a process still runs under a released child uid; the pool retries it and then quarantines the uid",
+			"uid", uid)
+		return false
+	}
 	return true
+}
+
+// runKillHelper runs the kill helper under uid and gid and returns runChild's
+// result. A var only so a test can make the helper falsely succeed (#1205).
+//
+// /proc/self/exe rather than a resolved path, for resolveTrampolineSelf's
+// reason: an upgrade that replaces the binary in place leaves a resolved path
+// pointing at a deleted inode. EnableDescendantSweep has already proved /proc
+// is mounted.
+//
+// uid is used as is, never leased again: the finishing run's lease holds it
+// until this returns, so no other run is under it when kill(-1) fires.
+var runKillHelper = func(ctx context.Context, uid, gid uint32, logger *slog.Logger) error {
+	cmd := childCmd(ctx, "/proc/self/exe", []string{killUIDSentinel}, &Identity{UID: uid, GID: gid})
+	return runChild(ctx, cmd, logger)
+}
+
+// uidHasLiveProcess reports whether any process that is not a zombie holds uid
+// as its real, effective, saved or filesystem uid, read from every
+// /proc/<pid>/status. A process that exits while it is read is skipped; any
+// other read error, such as a hidepid=1 mount refusing it, fails the scan
+// rather than hiding the process. A zombie status only means the thread group
+// leader is dead: a leader that exited alone leaves its other threads running,
+// so a zombie with more threads than itself counts as live. A var only so a
+// test can replace it (#1205).
+var uidHasLiveProcess = func(uid uint32) (bool, error) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return false, err
+	}
+	for _, e := range entries {
+		if _, err := strconv.Atoi(e.Name()); err != nil {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join("/proc", e.Name(), "status"))
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		matches, zombie := parseUIDStatus(raw, uid)
+		if !matches {
+			continue
+		}
+		if !zombie {
+			return true, nil
+		}
+		tasks, err := os.ReadDir(filepath.Join("/proc", e.Name(), "task"))
+		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ESRCH) {
+			return false, err
+		}
+		if len(tasks) > 1 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// parseUIDStatus reads one /proc/<pid>/status body and reports whether any of
+// its four Uid: fields (real, effective, saved, filesystem) is uid, and whether
+// its State: line says zombie. A body with no well-formed Uid: line matches
+// nothing.
+func parseUIDStatus(status []byte, uid uint32) (matches, zombie bool) {
+	want := strconv.FormatUint(uint64(uid), 10)
+	for line := range strings.Lines(string(status)) {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		switch fields[0] {
+		case "State:":
+			zombie = strings.HasPrefix(fields[1], "Z")
+		case "Uid:":
+			for _, f := range fields[1:] {
+				if f == want {
+					matches = true
+				}
+			}
+		}
+	}
+	return matches, zombie
+}
+
+// waitUIDEmpty scans /proc for a live process of uid, and while it finds one
+// scans again every reapPollInterval until sweepGrace has passed: a process the
+// helper just killed can take a moment to leave /proc. It reports whether one
+// was still there at the end, or the scan's error.
+func waitUIDEmpty(uid uint32) (bool, error) {
+	deadline := time.Now().Add(sweepGrace)
+	for {
+		live, err := uidHasLiveProcess(uid)
+		if err != nil || !live || !time.Now().Before(deadline) {
+			return live, err
+		}
+		time.Sleep(reapPollInterval)
+	}
 }
 
 // enableOnce makes EnableDescendantSweep's prctl happen at most once.
