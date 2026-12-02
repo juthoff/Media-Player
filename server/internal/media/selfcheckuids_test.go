@@ -230,6 +230,16 @@ func TestNewProvesEveryUIDOfTheRange(t *testing.T) {
 			}
 			binary := filepath.Join(binDir, "ffprobe")
 			runLog := filepath.Join(binDir, "runs.log")
+			// Created here, world-writable, and not by the fake's first run: that run is
+			// uid 2001, so under the usual 022 umask it would own a 0644 file the other
+			// uids of the range cannot append to, and their runs would vanish from the
+			// log (#1234). An explicit Chmod, as WriteFile's mode is cut by the umask.
+			if err := os.WriteFile(runLog, nil, 0o666); err != nil {
+				t.Fatalf("creating the run log %s: %v", runLog, err)
+			}
+			if err := os.Chmod(runLog, 0o666); err != nil {
+				t.Fatalf("chmod 0666 on %s: %v", runLog, err)
+			}
 			// Single-quoted paths: t.TempDir and LookPath put no apostrophe in one.
 			script := "#!/bin/sh\n" +
 				"uid=\"$('" + id + "' -u)\"\n" +
@@ -249,7 +259,7 @@ func TestNewProvesEveryUIDOfTheRange(t *testing.T) {
 			}
 			seen := strings.Split(strings.TrimSpace(string(raw)), "\n")
 			if !slices.Equal(seen, tc.wantUIDs) {
-				t.Errorf("the fake ran as uids %v, want %v", seen, tc.wantUIDs)
+				t.Errorf("the fake ran as uids %v, want %v (New() = %v)", seen, tc.wantUIDs, err)
 			}
 			if tc.failUID == 0 {
 				if err != nil {

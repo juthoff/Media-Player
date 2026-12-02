@@ -192,7 +192,11 @@ func TestProbeRefusesAFileTheChildCannotRead(t *testing.T) {
 // stopped letting the child read it between the pre-fork check and the child's
 // open. The pre-fork refusal logs a different line, so finding this one is what
 // proves scenario 4 took the post-fork branch.
-const raceWarning = "stopped being readable by the identity ffprobe runs as"
+//
+// It follows media.go's wording, which names every uid of the range since the
+// pool (#1161): the old text, "by the identity ffprobe runs as", matched nothing
+// and failed this test whenever it ran as root on linux (#1234).
+const raceWarning = "stopped being readable by every uid of the range ffprobe runs as"
 
 // openToTheChild makes dir and its parent — the per-test directory t.TempDir
 // creates 0700 — traversable by every uid, so a child under unreadableChild
