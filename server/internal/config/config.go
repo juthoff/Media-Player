@@ -608,8 +608,8 @@ type Runtime struct {
 	// boot rather than probing nothing.
 	//
 	// The uids must also be ones the server does not run as: cmd/mediaserver
-	// refuses to boot when its own uid is ChildUID or, with ChildUIDCount, any
-	// uid of the range (#1170). Validate cannot, because it never sees the
+	// refuses to boot when any of its real, effective or saved uids is ChildUID
+	// or, with ChildUIDCount, any uid of the range (#1170, #1207). Validate cannot, because it never sees the
 	// process, only the configuration.
 	ChildUID int
 	// ChildGID is the group half of ChildUID's pair; see that field.

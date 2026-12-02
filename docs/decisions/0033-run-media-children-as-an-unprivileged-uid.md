@@ -101,8 +101,9 @@ with no supplementary groups.
   `uid_map` covering 2001 alone for one, then refuses to start naming 2003
   instead of failing mid-scan. The image creates no
   accounts for 2002–2004, because setuid needs none. The range must be
-  dedicated to the children: the server refuses to boot when its own effective
-  uid is in it (#1170), since a child leased that uid would run, and be killed
+  dedicated to the children: the server refuses to boot when its own real,
+  effective or saved uid is in it (#1170, #1207; kill(2) matches a target by
+  its real or saved uid too), since a child leased that uid would run, and be killed
   by the helper below, as the server itself. The check lives in
   `cmd/mediaserver`, not in `config.Validate`, because only the process knows
   its uid.
