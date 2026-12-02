@@ -42,6 +42,11 @@ Every hook reads the tool call as JSON on stdin (with `jq`), decides, and answer
 `permissionDecision` — or, for the Stop hook, with `{"decision":"block"}`. Order matters only in that
 the first decision wins; the deny-only hooks are independent of one another.
 
+The perl in `hooks/lib/` needs **perl 5.10 or newer**: it uses the defined-or operator `//`
+(`HeredocScan.pm`, `drop-quoted-heredoc-bodies.pl`, `deadline.pl`, `inline-code-check.pl` and
+`prompt-shape-check.pl`), which perl 5.8 reads as the start of a match. macOS and every current Linux
+ship a newer perl, so the floor is stated rather than removed (#1211).
+
 A hook that exits non-zero is a non-blocking error to Claude Code: the call goes on to the normal
 permission flow as if the hook had not run. Every hook that can deny or ask therefore runs under
 `set -euo pipefail` and sources `hooks/lib/fail-closed.sh` right after it: an `EXIT` trap that turns
