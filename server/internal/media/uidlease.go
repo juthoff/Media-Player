@@ -52,6 +52,11 @@ type uidPool struct {
 	// now is the clock the retry rate limit reads; a field only so a test can
 	// drive it. newUIDPool sets it to time.Now.
 	now func() time.Time
+	// after returns a channel that receives once d has passed, as time.After
+	// does; lease waits on it so a quarantined uid becoming due wakes a waiting
+	// lease (#1228). A field only so a test can fire it by hand beside a fake now.
+	// newUIDPool sets it to time.After.
+	after func(d time.Duration) <-chan time.Time
 	// lastTried maps each quarantined uid to when its before-release hook last
 	// failed on it, whether in a release or in a lease's retry. A lease retries
 	// it only quarantineRetryInterval after that (#1206). A uid with no entry is
@@ -90,6 +95,7 @@ func newUIDPool() *uidPool {
 		quarantined: map[uint32]uint32{},
 		lastTried:   map[uint32]time.Time{},
 		now:         time.Now,
+		after:       time.After,
 		freed:       make(chan struct{}),
 	}
 }
@@ -114,7 +120,11 @@ func newUIDPool() *uidPool {
 // not per lease (#1206). The hook runs under ctx and stops with it, and lease
 // returns ctx.Err() without running any when ctx is already done. When every uid
 // of the range is quarantined and none has recovered or is due, lease returns
-// ErrUIDRangeQuarantined rather than waiting. The hook runs outside p.mu.
+// ErrUIDRangeQuarantined rather than waiting. A lease that waits while some uids
+// are leased and the rest quarantined but not yet due also wakes when the first
+// of those becomes due, through p.after, and retries it then, so it does not
+// wait out its context past a moment a retry was allowed (#1228). The hook runs
+// outside p.mu.
 //
 // release is safe to call more than once: only the first call frees the uid,
 // so a stray second call cannot free a uid another lease has since taken. On a
@@ -136,6 +146,10 @@ func (p *uidPool) lease(ctx context.Context, runAs *Identity) (leased *Identity,
 		p.mu.Lock()
 		var claim uint32
 		claimed, quarantined := false, 0
+		// nextDue is the shortest time until a quarantined uid this call may still
+		// retry becomes due, and haveDue whether there is one (#1228).
+		var nextDue time.Duration
+		haveDue := false
 		// Walked in uint64 so a range ending at the top of uint32 cannot wrap
 		// the loop variable; config.Validate already refuses a range past
 		// 4294967294. Lowest free first, so a server running one child at a
@@ -144,8 +158,12 @@ func (p *uidPool) lease(ctx context.Context, runAs *Identity) (leased *Identity,
 			uid := uint32(u) //nolint:gosec // u stays within UID … UID+UIDCount-1, which a caller holds to a uint32
 			if _, isQuarantined := p.quarantined[uid]; isQuarantined {
 				quarantined++
-				if _, done := retried[uid]; !done && !claimed && p.retryDue(uid) {
-					claim, claimed = uid, true
+				if _, done := retried[uid]; !done && !claimed {
+					if p.retryDue(uid) {
+						claim, claimed = uid, true
+					} else if d := p.untilDue(uid); !haveDue || d < nextDue {
+						nextDue, haveDue = d, true
+					}
 				}
 				continue
 			}
@@ -198,12 +216,21 @@ func (p *uidPool) lease(ctx context.Context, runAs *Identity) (leased *Identity,
 		// Taken under mu: a release after Unlock closes this very channel, so no
 		// wakeup between the scan and the select is lost.
 		wait := p.freed
+		// A quarantined uid not yet due wakes this wait when it becomes due, since
+		// nothing else would: no release or quarantine need happen, and the lease
+		// would wait out its context although a retry is allowed by then (#1228).
+		// Nil, which blocks for ever, when there is none.
+		var due <-chan time.Time
+		if haveDue {
+			due = p.after(nextDue)
+		}
 		p.mu.Unlock()
 		// A channel rather than sync.Cond, so the wait can also end on ctx.
 		select {
 		case <-ctx.Done():
 			return nil, noop, ctx.Err()
 		case <-wait:
+		case <-due:
 		}
 	}
 }
@@ -247,6 +274,17 @@ func (p *uidPool) release(uid uint32) {
 func (p *uidPool) retryDue(uid uint32) bool {
 	tried, ok := p.lastTried[uid]
 	return !ok || p.now().Sub(tried) >= quarantineRetryInterval
+}
+
+// untilDue returns how long until the quarantined uid is due for a retry: the
+// rest of quarantineRetryInterval since its last failed run, never negative. The
+// caller holds p.mu.
+func (p *uidPool) untilDue(uid uint32) time.Duration {
+	tried, ok := p.lastTried[uid]
+	if !ok {
+		return 0
+	}
+	return max(quarantineRetryInterval-p.now().Sub(tried), 0)
 }
 
 // quarantine takes a leased uid out of circulation until a hook run on it

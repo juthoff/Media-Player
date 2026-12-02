@@ -134,6 +134,14 @@
 //     ctx still live, and ended before release; the hook always failing.
 //     checks: the hook's call count (maxReleaseAttempts), each call's ctx error
 //     (nil) and that the uid is quarantined
+//  24. a waiting lease wakes when a quarantined uid's retry becomes due (#1228)
+//     — the pool's after seam replaced by one the test fires, the fake clock
+//     moved, a range of two with the first quarantined and the second held.
+//     Rows: a lease waiting for a uid, then the timer fired past the interval;
+//     a lease woken by a plain release with nothing quarantined. checks: the
+//     wait the pool asked for (the time left until due), the leased UID (the
+//     quarantined one, retried), no error, and that no timer is requested when
+//     nothing is quarantined
 //
 // Out of scope:
 //   - What the hook does: killuid_linux_test.go.
@@ -1182,6 +1190,112 @@ func TestUIDPoolRateLimitsEachQuarantinedUIDOnItsOwn(t *testing.T) {
 			}
 		})
 	}
+}
+
+// fakeTimer is one wait a pool asked its after seam for, which a test fires by
+// hand.
+type fakeTimer struct {
+	// d is how long the pool asked to wait.
+	d time.Duration
+	// fire is the channel the pool waits on; a send wakes it.
+	fire chan time.Time
+}
+
+// installFakeTimers replaces p.after with one that hands every request to the
+// returned channel instead of waiting, so a test sees how long the pool asked
+// for and fires it when it chooses.
+func installFakeTimers(p *uidPool) <-chan fakeTimer {
+	requested := make(chan fakeTimer, 16)
+	p.after = func(d time.Duration) <-chan time.Time {
+		fire := make(chan time.Time, 1)
+		requested <- fakeTimer{d: d, fire: fire}
+		return fire
+	}
+	return requested
+}
+
+// leaseInBackground starts p.lease(ctx, quarantineRange) in a goroutine and
+// returns the channel its result arrives on.
+func leaseInBackground(ctx context.Context, p *uidPool) <-chan leaseResult {
+	done := make(chan leaseResult, 1)
+	go func() {
+		leased, release, err := p.lease(ctx, &quarantineRange)
+		done <- leaseResult{leased, release, err}
+	}()
+	return done
+}
+
+// TestUIDPoolWakesAWaitingLeaseWhenARetryBecomesDue is scenario 24: a lease
+// waiting with one uid leased and the other quarantined but not yet due arms a
+// timer for the moment the quarantined uid becomes due, and when it fires
+// retries that uid and takes it, rather than waiting out its context (#1228).
+func TestUIDPoolWakesAWaitingLeaseWhenARetryBecomesDue(t *testing.T) {
+	t.Run("the timer wakes the lease, which retries and takes the uid", func(t *testing.T) {
+		// Attributes checked: the wait the pool asked for, the uid leased and the
+		// error.
+		p := newUIDPool()
+		clock := installFakeClock(p)
+		timers := installFakeTimers(p)
+		rec := &hookRecorder{ok: func(n int) bool { return n >= maxReleaseAttempts }}
+		p.beforeRelease = rec.record
+		first, _, releaseFirst, _ := leaseBoth(t, p)
+		releaseFirst() // fails every attempt: first is quarantined, second stays leased
+		clock.advance(10 * time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+
+		done := leaseInBackground(ctx, p)
+
+		var timer fakeTimer
+		select {
+		case timer = <-timers:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the waiting lease armed no timer for the quarantined uid becoming due")
+		}
+		if want := quarantineRetryInterval - 10*time.Second; timer.d != want {
+			t.Errorf("timer asked to wait %v, want %v: the time left until the uid is due", timer.d, want)
+		}
+		clock.advance(pastRetryInterval)
+		timer.fire <- clock.now()
+		select {
+		case got := <-done:
+			if got.err != nil {
+				t.Fatalf("lease error = %v, want nil: the retry succeeds once the uid is due", got.err)
+			}
+			defer got.release()
+			if got.leased.UID != first.UID {
+				t.Errorf("leased uid %d, want the retried uid %d", got.leased.UID, first.UID)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the lease did not wake when its timer fired")
+		}
+	})
+
+	t.Run("no timer is armed while nothing is quarantined", func(t *testing.T) {
+		// Attributes checked: that a plain release wakes the lease and no timer
+		// was requested.
+		p := newUIDPool()
+		timers := installFakeTimers(p)
+		_, _, releaseFirst, _ := leaseBoth(t, p)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+
+		done := leaseInBackground(ctx, p)
+		releaseFirst()
+
+		select {
+		case got := <-done:
+			if got.err != nil {
+				t.Fatalf("lease error = %v, want nil after a release", got.err)
+			}
+			got.release()
+		case <-time.After(5 * time.Second):
+			t.Fatal("the lease did not wake on a release")
+		}
+		if len(timers) != 0 {
+			t.Errorf("%d timers requested, want none: no uid was quarantined", len(timers))
+		}
+	})
 }
 
 // TestUIDPoolRetryOutcomeUpdatesTheRateLimit is scenario 22: a successful
