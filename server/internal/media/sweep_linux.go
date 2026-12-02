@@ -193,7 +193,7 @@ var uidHasLiveProcess = func(uid uint32, deadline time.Time) (bool, error) {
 	if !time.Now().Before(deadline) {
 		return false, errUIDScanDeadline
 	}
-	dir, err := os.Open("/proc")
+	dir, err := os.Open(procRoot)
 	if err != nil {
 		return false, err
 	}
@@ -217,6 +217,11 @@ var uidHasLiveProcess = func(uid uint32, deadline time.Time) (bool, error) {
 	}
 }
 
+// procRoot is the directory uidHasLiveProcess scans for pid directories. A var
+// only so a test can point it at a fake tree (#1226); the mount check
+// (readMountinfo) still reads the real mountinfo.
+var procRoot = "/proc"
+
 // procReadBatch is how many /proc entries uidHasLiveProcess reads at a time.
 const procReadBatch = 256
 
@@ -238,7 +243,7 @@ func procEntryHoldsUID(name string, uid uint32) (bool, error) {
 	if _, err := strconv.Atoi(name); err != nil {
 		return false, nil
 	}
-	raw, err := os.ReadFile(filepath.Join("/proc", name, "status"))
+	raw, err := os.ReadFile(filepath.Join(procRoot, name, "status"))
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 		return false, nil
 	}
@@ -252,7 +257,7 @@ func procEntryHoldsUID(name string, uid uint32) (bool, error) {
 	if !zombie {
 		return true, nil
 	}
-	tasks, err := os.ReadDir(filepath.Join("/proc", name, "task"))
+	tasks, err := os.ReadDir(filepath.Join(procRoot, name, "task"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ESRCH) {
 		return false, err
 	}

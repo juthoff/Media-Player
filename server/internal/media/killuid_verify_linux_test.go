@@ -60,6 +60,16 @@
 //     line naming the uid was logged. Whether the helper runs at all for a ctx
 //     already done is the implementation's choice; the rows pin only that a
 //     ctx's end is not reported as a helper fault
+//  7. the scan's two hardening branches (#1226) — the real uidHasLiveProcess
+//     over a fake /proc tree in t.TempDir, through the procRoot seam, whose
+//     entries hold a status file and a task directory. Rows: a zombie thread
+//     group leader whose task directory holds other threads (live); a zombie
+//     with only its own task (not live); a zombie with no task directory (not
+//     live: it exited while read); a status that cannot be read for a reason
+//     other than not existing (an error, fail closed); a zombie whose task
+//     directory cannot be listed for such a reason (an error); an entry with no
+//     status (skipped); an entry that is not a pid (skipped). checks: the live
+//     verdict and whether err is nil
 //
 // Out of scope:
 //   - A process that leaves /proc partway through the re-poll: the spec allows
@@ -74,9 +84,11 @@ package media
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -542,5 +554,135 @@ func TestReleaseQuarantinesAUIDASleeperStillHolds(t *testing.T) {
 	if !strings.Contains(logged(), "level=WARN") {
 		t.Errorf("no WARN line after a release that left sleeper %d alive under uid %d; log: %s",
 			sleeper.Process.Pid, leased.UID, logged())
+	}
+}
+
+// fakeProcEntry is one entry of a fake /proc tree for scenario 7.
+type fakeProcEntry struct {
+	// name is the directory's name under the fake root: a pid, or any other name.
+	name string
+	// status is the body of the entry's status file; empty with statusDir unset
+	// writes no status file at all.
+	status string
+	// statusDir makes status a directory, so reading it fails with EISDIR, an
+	// error that is neither ErrNotExist nor ESRCH.
+	statusDir bool
+	// tasks is the names of the thread directories under task/; nil writes no
+	// task directory.
+	tasks []string
+	// taskFile makes task a regular file, so listing it fails with ENOTDIR.
+	taskFile bool
+}
+
+// zombieStatus is a /proc/<pid>/status body of a zombie holding uid.
+func zombieStatus(uid uint32) string {
+	return fmt.Sprintf("Name:\tx\nState:\tZ (zombie)\nUid:\t%[1]d\t%[1]d\t%[1]d\t%[1]d\n", uid)
+}
+
+// writeFakeProc builds entries under a new temporary directory and returns it.
+func writeFakeProc(t *testing.T, entries []fakeProcEntry) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, e := range entries {
+		dir := filepath.Join(root, e.name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("creating %s: %v", dir, err)
+		}
+		switch {
+		case e.statusDir:
+			if err := os.Mkdir(filepath.Join(dir, "status"), 0o755); err != nil {
+				t.Fatalf("creating the status directory: %v", err)
+			}
+		case e.status != "":
+			if err := os.WriteFile(filepath.Join(dir, "status"), []byte(e.status), 0o644); err != nil {
+				t.Fatalf("writing the status file: %v", err)
+			}
+		}
+		switch {
+		case e.taskFile:
+			if err := os.WriteFile(filepath.Join(dir, "task"), nil, 0o644); err != nil {
+				t.Fatalf("writing the task file: %v", err)
+			}
+		case e.tasks != nil:
+			for _, task := range e.tasks {
+				if err := os.MkdirAll(filepath.Join(dir, "task", task), 0o755); err != nil {
+					t.Fatalf("creating a task directory: %v", err)
+				}
+			}
+		}
+	}
+	return root
+}
+
+// TestUIDHasLiveProcessHardeningBranches covers scenario 7 in the file header.
+func TestUIDHasLiveProcessHardeningBranches(t *testing.T) {
+	const uid = 61060
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+		// entries is the fake /proc tree.
+		entries []fakeProcEntry
+		// wantLive is the verdict the scan must reach.
+		wantLive bool
+		// wantErr is whether the scan must fail.
+		wantErr bool
+	}{
+		{
+			name:     "a zombie leader whose other threads still run is live",
+			entries:  []fakeProcEntry{{name: "100", status: zombieStatus(uid), tasks: []string{"100", "101"}}},
+			wantLive: true,
+		},
+		{
+			name:    "a zombie with only its own task is not live",
+			entries: []fakeProcEntry{{name: "100", status: zombieStatus(uid), tasks: []string{"100"}}},
+		},
+		{
+			name:    "a zombie that left no task directory is not live",
+			entries: []fakeProcEntry{{name: "100", status: zombieStatus(uid)}},
+		},
+		{
+			name:    "a status that cannot be read fails the scan closed",
+			entries: []fakeProcEntry{{name: "100", statusDir: true}},
+			wantErr: true,
+		},
+		{
+			name:    "a task directory that cannot be listed fails the scan closed",
+			entries: []fakeProcEntry{{name: "100", status: zombieStatus(uid), taskFile: true}},
+			wantErr: true,
+		},
+		{
+			name: "a status that cannot be read fails the scan even beside a clean entry",
+			entries: []fakeProcEntry{
+				{name: "99", status: "Name:\tx\nState:\tS (sleeping)\nUid:\t1\t1\t1\t1\n"},
+				{name: "100", statusDir: true},
+			},
+			wantErr: true,
+		},
+		{
+			name:    "an entry with no status is skipped as a process that exited",
+			entries: []fakeProcEntry{{name: "100"}},
+		},
+		{
+			name:    "an entry that is not a pid is skipped",
+			entries: []fakeProcEntry{{name: "sys", statusDir: true}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Attributes checked: the verdict and the error.
+			origRoot := procRoot
+			t.Cleanup(func() { procRoot = origRoot })
+			procRoot = writeFakeProc(t, tt.entries)
+			replaceMountinfo(t, mountinfoWith("rw"), nil)
+
+			live, err := uidHasLiveProcess(uid, time.Now().Add(time.Minute))
+
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("uidHasLiveProcess() error = %v, want an error: %v", err, tt.wantErr)
+			}
+			if live != tt.wantLive {
+				t.Errorf("uidHasLiveProcess() = %v, want %v", live, tt.wantLive)
+			}
+		})
 	}
 }
