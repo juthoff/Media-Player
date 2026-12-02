@@ -434,11 +434,15 @@
 // taken as success. A failed release retries the helper up to
 // maxReleaseAttempts runs and then quarantines the uid: no lease takes it, and
 // a later lease that finds nothing else free runs the helper on it once more
-// and takes it only if that run succeeds. A range whose every uid is
-// quarantined fails its lease at once with ErrUIDRangeQuarantined instead of
-// waiting (#1168). Single-uid leases never run the helper. cgroup.kill and
-// pidfd were not chosen: the add-on has no delegated cgroupfs, and a pidfd
-// needs the pid of the very process that must not be missed (ADR 0033).
+// and takes it only if that run succeeds. That retry runs under the lease's own
+// context, so it stops with the caller's deadline, and a quarantined uid is
+// retried at most once per quarantineRetryInterval (#1206). A range whose every
+// uid is quarantined, or not yet due, fails its lease at once with
+// ErrUIDRangeQuarantined instead of waiting (#1168), which a scan reads as a
+// fault of the machine and stops the root on. Single-uid leases never run the
+// helper. cgroup.kill and pidfd were not chosen: the add-on has no delegated
+// cgroupfs, and a pidfd needs the pid of the very process that must not be
+// missed (ADR 0033).
 //
 // The two binaries are given deliberately different input policies, and the
 // difference is a duty rather than an oversight. Both are held to

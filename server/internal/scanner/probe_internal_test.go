@@ -68,8 +68,18 @@
 //     failure internal/media reports classifies into one of the cases above,
 //     but the safe default it encodes is what a future internal/media error
 //     value would land on, and "safe" here means "does not delete a title".
+//  8. media.ErrUIDRangeQuarantined classifies as abortRoot, with no report
+//     reason (#1206) — checks: the disposition and reason returned, for the
+//     bare sentinel and for the value Probe wraps it in ("media: waiting for a
+//     free child uid: %w"). Every uid of the range quarantined is the machine's
+//     fault and fails every file of the root alike; before #1206 it fell to the
+//     default arm and filed one unreadable-file report per file.
 //
-// Out of scope: none. Every arm of the switch is asserted on directly.
+// Out of scope: none. Every arm of the switch is asserted on directly. A
+// scan-level test of the quarantined range: a Scanner probes through a
+// concrete *media.Prober, and nothing outside internal/media can quarantine
+// its uid pool, so the classification here is the whole of what this package
+// decides.
 package scanner
 
 import (
@@ -105,6 +115,42 @@ func TestClassifyProbeFailureAbortsRootOnMachineFault(t *testing.T) {
 			t.Errorf("classifyProbeFailure(%v, ...) reason = %q, want empty: abortRoot carries no "+
 				"report entry", err, reason)
 		}
+	}
+}
+
+// TestClassifyProbeFailureAbortsRootOnAQuarantinedUIDRange covers scenario 8
+// in the file header.
+func TestClassifyProbeFailureAbortsRootOnAQuarantinedUIDRange(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// err is the probe failure classified.
+		err error
+	}{
+		{name: "the bare sentinel aborts the root", err: media.ErrUIDRangeQuarantined},
+		{
+			name: "the wrapped error Probe returns aborts the root",
+			err:  fmt.Errorf("media: waiting for a free child uid: %w", media.ErrUIDRangeQuarantined),
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the disposition and the reason.
+			t.Parallel()
+
+			disposition, reason := classifyProbeFailure(tc.err, "/library/Filme/Beispiel.mp4")
+			if disposition != abortRoot {
+				t.Errorf("classifyProbeFailure(%v, ...) disposition = %d, want abortRoot (%d): every child "+
+					"uid quarantined fails every file of the root alike, and reading it per file files "+
+					"one report entry per title", tc.err, disposition, abortRoot)
+			}
+			if reason != "" {
+				t.Errorf("classifyProbeFailure(%v, ...) reason = %q, want empty: abortRoot carries no "+
+					"report entry", tc.err, reason)
+			}
+		})
 	}
 }
 

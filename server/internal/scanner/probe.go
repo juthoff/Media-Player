@@ -220,6 +220,14 @@ func classifyProbeFailure(err error, path string) (disposition, string) {
 		// file rather than the library.
 		return keepFile, ReasonProbeTimedOut
 
+	case errors.Is(err, media.ErrUIDRangeQuarantined):
+		// Every child uid of the configured range is quarantined: the kill helper
+		// cannot clear what finished runs left under them, so no probe can be
+		// given a uid and every remaining file in the root would fail the same
+		// way. A fact about the machine, not the file, so it stops the root
+		// instead of filing one unreadable-file report per file (#1206).
+		return abortRoot, ""
+
 	case errors.Is(err, media.ErrMalformedOutput), errors.Is(err, media.ErrProbeInterrupted),
 		errors.Is(err, media.ErrProbeMemoryLimitFailed):
 		// This ffprobe is not the one the package was written against, the

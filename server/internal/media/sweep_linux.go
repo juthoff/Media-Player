@@ -107,20 +107,34 @@ func logQuarantinedUID(uid uint32) {
 // afterwards and reports the uid clean only if no live process holds it, with
 // the same WARN and failed verdict as a failed helper otherwise. A scan that
 // cannot read /proc fails closed.
-func killUIDLeftovers(uid, gid uint32) bool {
+//
+// parent bounds the run (#1206): the helper's timeout is derived from it, so a
+// lease retrying a quarantined uid under a caller's deadline never outlasts that
+// deadline. A parent that ends before the helper succeeds reports the uid not
+// clean, without a WARN: the helper did not fail, the caller stopped waiting.
+// A release passes context.Background(), since the run it follows may already
+// have a done ctx, and a done ctx would kill the helper first.
+func killUIDLeftovers(parent context.Context, uid, gid uint32) bool {
 	sweep.mu.Lock()
 	on, logger := sweep.on, sweep.logger
 	sweep.mu.Unlock()
 	if !on {
 		return true
 	}
-	// Background, not the finished run's context: release is deferred past that
-	// run, whose ctx may already be done, and a done ctx would kill the helper first.
-	ctx, cancel := context.WithTimeout(context.Background(), killUIDTimeout)
+	if parent.Err() != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(parent, killUIDTimeout)
 	defer cancel()
 	if err := runKillHelper(ctx, uid, gid, logger); err != nil {
+		if parent.Err() != nil {
+			return false
+		}
 		logger.WarnContext(ctx, "could not kill the processes left under a released child uid; the pool retries it and then quarantines the uid",
 			"uid", uid, "error", err)
+		return false
+	}
+	if parent.Err() != nil {
 		return false
 	}
 	// The helper's exit status is only a claim, see the doc comment (#1205).

@@ -4,7 +4,16 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 )
+
+// quarantineRetryInterval is how long a quarantined uid is left alone after its
+// last helper run failed before a lease may run the helper on it again (#1206).
+// Without it every lease of a range with no free uid ran the helper on each
+// quarantined uid, up to UIDCount x killUIDTimeout per file of a scan, for a
+// uid whose leftover was defeating the helper on purpose. A lease that finds
+// every uid quarantined and none due fails at once with ErrUIDRangeQuarantined.
+const quarantineRetryInterval = 30 * time.Second
 
 // maxReleaseAttempts is how many times a range lease's release runs the
 // before-release hook, one run after another, before it gives up and
@@ -14,8 +23,9 @@ import (
 const maxReleaseAttempts = 3
 
 // ErrUIDRangeQuarantined is what a lease returns when every uid of the range is
-// quarantined and its helper still fails (#1168): no run can safely be given a
-// uid, so waiting for one would only last until the caller's context ends.
+// quarantined and each is either still failing its helper or not yet due for a
+// retry (#1168, #1206): no run can safely be given a uid, so waiting for one
+// would only last until the caller's context ends.
 var ErrUIDRangeQuarantined = errors.New("media: every child uid of the range is quarantined: the kill helper cannot clear what a finished run left under it")
 
 // childUIDs is the one pool every child of this process leases its uid from
@@ -37,8 +47,16 @@ var childUIDs = func() *uidPool {
 // or quarantined; leases of different ranges share the pool safely as long as
 // the ranges themselves do not overlap.
 type uidPool struct {
-	// mu guards leased, quarantined and freed.
+	// mu guards leased, quarantined, lastTried and freed.
 	mu sync.Mutex
+	// now is the clock the retry rate limit reads; a field only so a test can
+	// drive it. newUIDPool sets it to time.Now.
+	now func() time.Time
+	// lastTried maps each quarantined uid to when its before-release hook last
+	// failed on it, whether in a release or in a lease's retry. A lease retries
+	// it only quarantineRetryInterval after that (#1206). A uid with no entry is
+	// due.
+	lastTried map[uint32]time.Time
 	// leased holds every uid currently out on a lease, including a quarantined
 	// uid a lease has claimed to retry its helper.
 	leased map[uint32]struct{}
@@ -55,8 +73,10 @@ type uidPool struct {
 	// belongs to the finished run alone (#1112). It reports whether the uid is
 	// clean, nothing of the run left under it; false makes release retry, up to
 	// maxReleaseAttempts runs, and then quarantine the uid (#1168). Set once,
-	// before any lease; nil for a pool built by newUIDPool.
-	beforeRelease func(uid, gid uint32) bool
+	// before any lease; nil for a pool built by newUIDPool. ctx bounds the run: a
+	// release passes context.Background(), a lease's retry the caller's ctx
+	// (#1206).
+	beforeRelease func(ctx context.Context, uid, gid uint32) bool
 	// onQuarantine, when set, is told each uid that has just been quarantined,
 	// after the pool's lock is released; not told again when a lease's retry of it
 	// fails. Set once, before any lease.
@@ -68,6 +88,8 @@ func newUIDPool() *uidPool {
 	return &uidPool{
 		leased:      map[uint32]struct{}{},
 		quarantined: map[uint32]uint32{},
+		lastTried:   map[uint32]time.Time{},
+		now:         time.Now,
 		freed:       make(chan struct{}),
 	}
 }
@@ -84,11 +106,15 @@ func newUIDPool() *uidPool {
 // identity and a no-op release; the abandoned wait takes no uid.
 //
 // A quarantined uid is never taken as free. When no uid is free, lease runs the
-// before-release hook once on each quarantined uid of the range, lowest first
-// and at most once per call, and takes the first whose run succeeds: that run is
-// what returns a uid to the pool. When every uid of the range is quarantined and
-// none has recovered, lease returns ErrUIDRangeQuarantined rather than waiting.
-// The hook runs outside p.mu.
+// before-release hook once on each quarantined uid of the range that is due,
+// lowest first and at most once per call, and takes the first whose run
+// succeeds: that run is what returns a uid to the pool. A uid is due once
+// quarantineRetryInterval has passed since its hook last failed on it, so a
+// range of uids a leftover keeps defeating costs a retry per uid per interval,
+// not per lease (#1206). The hook runs under ctx and stops with it, and lease
+// returns ctx.Err() without running any when ctx is already done. When every uid
+// of the range is quarantined and none has recovered or is due, lease returns
+// ErrUIDRangeQuarantined rather than waiting. The hook runs outside p.mu.
 //
 // release is safe to call more than once: only the first call frees the uid,
 // so a stray second call cannot free a uid another lease has since taken. On a
@@ -118,7 +144,7 @@ func (p *uidPool) lease(ctx context.Context, runAs *Identity) (leased *Identity,
 			uid := uint32(u) //nolint:gosec // u stays within UID … UID+UIDCount-1, which a caller holds to a uint32
 			if _, isQuarantined := p.quarantined[uid]; isQuarantined {
 				quarantined++
-				if _, done := retried[uid]; !done && !claimed {
+				if _, done := retried[uid]; !done && !claimed && p.retryDue(uid) {
 					claim, claimed = uid, true
 				}
 				continue
@@ -133,19 +159,36 @@ func (p *uidPool) lease(ctx context.Context, runAs *Identity) (leased *Identity,
 			return &Identity{UID: uid, GID: runAs.GID, UIDCount: 1}, p.releaser(uid, runAs.GID), nil
 		}
 		if claimed {
+			// Before the claim, so a caller that has stopped waiting touches
+			// nothing and costs no helper run (#1206).
+			if err := ctx.Err(); err != nil {
+				p.mu.Unlock()
+				return nil, noop, err
+			}
 			// Held as leased while its hook runs, so no other lease takes it and
 			// none retries it at the same time.
 			gid := p.quarantined[claim]
+			tried := p.lastTried[claim]
 			delete(p.quarantined, claim)
 			p.leased[claim] = struct{}{}
 			p.mu.Unlock()
 			retried[claim] = struct{}{}
 			// INVARIANT: outside mu, like release's hook run, so a slow helper stalls
 			// no other lease.
-			if p.beforeRelease(claim, gid) {
+			if p.beforeRelease(ctx, claim, gid) {
+				p.mu.Lock()
+				delete(p.lastTried, claim)
+				p.mu.Unlock()
 				return &Identity{UID: claim, GID: runAs.GID, UIDCount: 1}, p.releaser(claim, runAs.GID), nil
 			}
-			p.quarantine(claim, gid, false)
+			if err := ctx.Err(); err != nil {
+				// The caller stopped waiting mid-run: that says nothing of the uid,
+				// so it goes back with its old last-try time rather than a new one
+				// that would hold it back for another interval.
+				p.quarantine(claim, gid, false, tried)
+				return nil, noop, err
+			}
+			p.quarantine(claim, gid, false, p.now())
 			continue
 		}
 		if quarantined == int(runAs.UIDCount) {
@@ -175,13 +218,13 @@ func (p *uidPool) releaser(uid, gid uint32) func() {
 		if p.beforeRelease != nil {
 			clean := false
 			for range maxReleaseAttempts {
-				if p.beforeRelease(uid, gid) {
+				if p.beforeRelease(context.Background(), uid, gid) {
 					clean = true
 					break
 				}
 			}
 			if !clean {
-				p.quarantine(uid, gid, true)
+				p.quarantine(uid, gid, true, p.now())
 				return
 			}
 		}
@@ -198,15 +241,25 @@ func (p *uidPool) release(uid uint32) {
 	p.freed = make(chan struct{})
 }
 
+// retryDue reports whether a lease may run the hook on the quarantined uid: its
+// last failed run is at least quarantineRetryInterval old, or there is none
+// (#1206). The caller holds p.mu.
+func (p *uidPool) retryDue(uid uint32) bool {
+	tried, ok := p.lastTried[uid]
+	return !ok || p.now().Sub(tried) >= quarantineRetryInterval
+}
+
 // quarantine takes a leased uid out of circulation until a hook run on it
 // succeeds (#1168), and wakes every waiting lease, which may now find that its
 // whole range is quarantined. gid is the gid its next helper run uses. announce
 // is whether onQuarantine is told: true when a release quarantines the uid,
-// false when a lease's failed retry puts a uid back, which is not news.
-func (p *uidPool) quarantine(uid, gid uint32, announce bool) {
+// false when a lease's failed retry puts a uid back, which is not news. tried is
+// when the hook last failed on it, which starts its retry interval (#1206).
+func (p *uidPool) quarantine(uid, gid uint32, announce bool, tried time.Time) {
 	p.mu.Lock()
 	delete(p.leased, uid)
 	p.quarantined[uid] = gid
+	p.lastTried[uid] = tried
 	close(p.freed)
 	p.freed = make(chan struct{})
 	p.mu.Unlock()

@@ -49,11 +49,13 @@
 //     sweep on, a pool of its own with killUIDLeftovers as its hook, both uids of
 //     {61020, 61020, 2} leased, a leader that starts a setsid'd killer which,
 //     once armed, loops kill -9 -1 under its uid, killing every helper started
-//     there. checks: that the released uid is in the pool's quarantine, that a
-//     lease with the other uid held times out with context.DeadlineExceeded
-//     (never takes the quarantined uid), and, once the killer is gone, that the
-//     next lease returns the quarantined UID. Not run here off linux or off
-//     root; it compiles for every linux target
+//     there, the pool's clock a fakeClock moved past quarantineRetryInterval
+//     before each later lease so it retries the helper (#1206). checks: that
+//     the released uid is in the pool's quarantine, that a lease with the other
+//     uid held times out with context.DeadlineExceeded (never takes the
+//     quarantined uid), and, once the killer is gone, that the next lease
+//     returns the quarantined UID. Not run here off linux or off root; it
+//     compiles for every linux target
 //
 // Out of scope:
 //   - The helper as root, or a failing kill: killuid_test.go's killUIDExit
@@ -378,6 +380,7 @@ func TestReleaseQuarantinesAUIDWhoseHelperIsKilled(t *testing.T) {
 	// A pool of its own, so the quarantine this scenario provokes never reaches
 	// the process-wide childUIDs.
 	p := newUIDPool()
+	clock := installFakeClock(p)
 	p.beforeRelease = killUIDLeftovers
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
@@ -411,7 +414,10 @@ func TestReleaseQuarantinesAUIDWhoseHelperIsKilled(t *testing.T) {
 			"held out of the pool (#1168); log: %s", leased.UID, logged())
 	}
 	// The other uid is held and the leftover is still killing every helper, so
-	// the lease cannot be given the quarantined uid and must wait.
+	// the lease cannot be given the quarantined uid and must wait. The clock is
+	// moved past the retry interval first, so the lease does retry the helper
+	// (#1206) rather than skipping a uid quarantined a moment ago.
+	clock.advance(pastRetryInterval)
 	shortCtx, shortCancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer shortCancel()
 	if got, _, err := p.lease(shortCtx, runAs); !errors.Is(err, context.DeadlineExceeded) {
@@ -425,6 +431,8 @@ func TestReleaseQuarantinesAUIDWhoseHelperIsKilled(t *testing.T) {
 		var status syscall.WaitStatus
 		_, _ = syscall.Wait4(proc.pid, &status, 0, nil)
 	}
+	// The failed retry above re-armed the uid; due again only past the interval.
+	clock.advance(pastRetryInterval)
 	got, releaseGot, err := p.lease(ctx, runAs)
 	if err != nil {
 		t.Fatalf("lease after the leftover is gone = %v, want the recovered uid %d; log: %s", err, leased.UID, logged())

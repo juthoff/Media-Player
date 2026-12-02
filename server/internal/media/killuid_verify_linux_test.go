@@ -49,6 +49,17 @@
 //     checks: that the sleeper is live under the uid before release, that the
 //     released uid is in p.quarantined, and that a WARN line was logged. Not
 //     run here off linux or off root; it compiles for every linux target
+//  6. a ctx that ends stops killUIDLeftovers without blaming the helper
+//     (#1206) — sweep on, runKillHelper replaced by one that waits for its ctx
+//     and returns ctx.Err(), uidHasLiveProcess reporting nothing. Rows: a ctx
+//     already cancelled, a deadline passing while the helper runs. checks: the
+//     return (false: a run that did not finish proves nothing), that it
+//     returned within a second (the helper's ctx is derived from the one given,
+//     not from Background with killUIDTimeout), that any helper call ran under
+//     a done ctx, that uidHasLiveProcess was not consulted, and that no WARN
+//     line naming the uid was logged. Whether the helper runs at all for a ctx
+//     already done is the implementation's choice; the rows pin only that a
+//     ctx's end is not reported as a helper fault
 //
 // Out of scope:
 //   - A process that leaves /proc partway through the re-poll: the spec allows
@@ -226,7 +237,7 @@ func TestKillUIDLeftoversVerifiesTheUIDIsEmpty(t *testing.T) {
 			shortenSweepGrace(t)
 			calls := stubKillVerify(t, tt.helperErr, tt.live, tt.scanErr)
 
-			if got := killUIDLeftovers(uid, gid); got != tt.want {
+			if got := killUIDLeftovers(t.Context(), uid, gid); got != tt.want {
 				t.Errorf("killUIDLeftovers(%d, %d) = %v, want %v; helper calls %v, scans %v; log: %s",
 					uid, gid, got, tt.want, calls.helper, calls.scanned, logged())
 			}
@@ -250,6 +261,87 @@ func TestKillUIDLeftoversVerifiesTheUIDIsEmpty(t *testing.T) {
 			warned := strings.Contains(logged(), "level=WARN") && strings.Contains(logged(), "uid=61040")
 			if warned != tt.wantWarn {
 				t.Errorf("WARN line naming uid %d logged = %v, want %v; log: %s", uid, warned, tt.wantWarn, logged())
+			}
+		})
+	}
+}
+
+// TestKillUIDLeftoversStopsWithItsContext covers scenario 6 in the file
+// header. Not parallel: it swaps package variables.
+func TestKillUIDLeftoversStopsWithItsContext(t *testing.T) {
+	const uid, gid uint32 = 61040, 61099
+
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+		// ctx returns the context killUIDLeftovers is given.
+		ctx func(t *testing.T) context.Context
+	}{
+		{
+			name: "a ctx already cancelled",
+			ctx: func(*testing.T) context.Context {
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				return ctx
+			},
+		},
+		{
+			name: "a deadline passing while the helper runs",
+			ctx: func(t *testing.T) context.Context {
+				ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+				t.Cleanup(cancel)
+				return ctx
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Attributes checked: the return, the elapsed time, the ctx error each
+			// helper call saw on return, whether uidHasLiveProcess was consulted,
+			// and the WARN line.
+			logger, logged := warningRecorder()
+			sweepOnWithoutSubreaper(t, logger)
+			shortenSweepGrace(t)
+			calls := stubKillVerify(t, nil, nil, nil)
+			// helperCtxErrs holds, per helper call, its ctx's error once the
+			// helper stopped waiting on it.
+			var helperCtxErrs []error
+			// A helper that never finishes on its own: only its ctx ends it, as
+			// runChild ends a child whose ctx is done.
+			runKillHelper = func(ctx context.Context, u, g uint32, _ *slog.Logger) error {
+				calls.helper = append(calls.helper, [2]uint32{u, g})
+				<-ctx.Done()
+				helperCtxErrs = append(helperCtxErrs, ctx.Err())
+				return ctx.Err()
+			}
+
+			start := time.Now()
+			got := killUIDLeftovers(tt.ctx(t), uid, gid)
+			took := time.Since(start)
+
+			if got {
+				t.Errorf("killUIDLeftovers(done ctx, %d, %d) = true, want false: a helper run cut short proves "+
+					"nothing about the uid; log: %s", uid, gid, logged())
+			}
+			if took > time.Second {
+				t.Errorf("killUIDLeftovers took %v, want it back within a second: the helper's ctx must come "+
+					"from the one given, not from Background with killUIDTimeout (%v)", took, killUIDTimeout)
+			}
+			if len(calls.helper) > 1 {
+				t.Errorf("runKillHelper ran %d times, want at most 1", len(calls.helper))
+			}
+			for i, err := range helperCtxErrs {
+				if err == nil {
+					t.Errorf("helper call %d returned with its ctx not done, want it ended by the given ctx", i)
+				}
+			}
+			if len(calls.scanned) != 0 {
+				t.Errorf("uidHasLiveProcess consulted %d times, want none: a helper run cut short is not "+
+					"followed by a scan that could vouch for the uid", len(calls.scanned))
+			}
+			if strings.Contains(logged(), "level=WARN") && strings.Contains(logged(), "uid=61040") {
+				t.Errorf("a WARN line naming uid %d was logged, want none: the caller's ctx ending is not a "+
+					"helper fault; log: %s", uid, logged())
 			}
 		})
 	}

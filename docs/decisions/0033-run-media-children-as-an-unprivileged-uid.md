@@ -145,9 +145,16 @@ with no supplementary groups.
   helper just killed can leave `/proc`. A survivor, or a `/proc` that cannot be
   read, is a failed run like any other. Release retries it up to three runs and
   then quarantines the uid with an ERROR log. A quarantined uid is never leased. A later lease that finds no other uid
-  free runs the helper on it once more and takes it only if that run succeeds.
-  When every uid of the range is quarantined, a lease fails at once with
-  `ErrUIDRangeQuarantined` instead of waiting out its context. `cgroup.kill` was
+  free runs the helper on it once more and takes it only if that run succeeds
+  (#1206). That run is bounded by the lease's own context, so it ends with the
+  caller's deadline, and a lease whose context is already done runs none. A
+  quarantined uid is retried at most once per 30 seconds, counted from its last
+  failed run, so a leftover that keeps defeating the helper costs one retry per
+  uid per interval, not one per file of a scan. When every uid of the range is
+  quarantined, or none is yet due, a lease fails at once with
+  `ErrUIDRangeQuarantined` instead of waiting out its context, and a scan reads
+  that as a fault of the machine and stops the root rather than filing one
+  unreadable-file report per file. `cgroup.kill` was
   not chosen because the add-on has no delegated cgroupfs, and a pidfd cannot
   signal processes the server never had a pid for. Each sweep
   waits at most 100 ms for the orphans it killed and leaves one stuck in
