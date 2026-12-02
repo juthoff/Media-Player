@@ -1154,6 +1154,54 @@ func TestConfig(t *testing.T) {
 				unwanted:     []string{"runtime.childGid"},
 			},
 			{
+				// Issue #1208: the cap itself is allowed, so a range of exactly
+				// the maximum is usable.
+				name: "a child uid count at the cap is accepted",
+				mutate: func(c *config.Config) {
+					c.Runtime.ChildUID = 2001
+					c.Runtime.ChildGID = 2001
+					c.Runtime.ChildUIDCount = 64
+				},
+				wantProblems: 0,
+			},
+			{
+				// Issue #1208: one past the cap is refused by name.
+				name: "a child uid count one above the cap",
+				mutate: func(c *config.Config) {
+					c.Runtime.ChildUID = 2001
+					c.Runtime.ChildGID = 2001
+					c.Runtime.ChildUIDCount = 65
+				},
+				wantProblems: 1,
+				want:         []string{"runtime.childUidCount", "64"},
+				unwanted:     []string{"runtime.childGid"},
+			},
+			{
+				// Issue #1208: a typo such as 200000000 must fail validation, not
+				// allocate gigabytes or fork millions of processes at boot.
+				name: "an absurd child uid count",
+				mutate: func(c *config.Config) {
+					c.Runtime.ChildUID = 2001
+					c.Runtime.ChildGID = 2001
+					c.Runtime.ChildUIDCount = 200000000
+				},
+				wantProblems: 1,
+				want:         []string{"runtime.childUidCount", "64"},
+				unwanted:     []string{"runtime.childGid"},
+			},
+			{
+				// Issue #1208: a count that is both above the cap and past the top
+				// of the uid space is one problem, not two.
+				name: "a child uid count above the cap that also runs past the largest uid",
+				mutate: func(c *config.Config) {
+					c.Runtime.ChildUID = int(maxUint32 - 4)
+					c.Runtime.ChildGID = 2001
+					c.Runtime.ChildUIDCount = 65
+				},
+				wantProblems: 1,
+				want:         []string{"runtime.childUidCount"},
+			},
+			{
 				// An out-of-range uid is reported once, under its own key: the
 				// range check starts only from a uid that is itself usable.
 				name: "a child uid count beside an out-of-range child uid adds no second problem",

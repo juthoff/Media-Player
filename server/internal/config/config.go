@@ -619,11 +619,19 @@ type Runtime struct {
 	// ChildUID+ChildUIDCount-1 for its lifetime, so two children running at
 	// once never share a uid and cannot signal or trace each other. ChildGID
 	// stays shared. Zero, the default, means the single uid ChildUID. Validate
-	// refuses it without a child identity, since it would mean nothing, and
+	// refuses it without a child identity, since it would mean nothing, refuses
+	// a count above 64 (#1208), and
 	// refuses a range that runs past the largest uid Linux accepts. The add-on
 	// fixes it at 4, uids 2001–2004.
 	ChildUIDCount int
 }
+
+// maxChildUIDCount is the largest Runtime.ChildUIDCount Validate accepts
+// (#1208). The pool's self-check allocates and probes once per uid, and a
+// readability probe loops the whole range per file, so an unbounded count turns
+// a typo such as 200000000 into gigabytes or millions of forks at boot. 64 is
+// far above the add-on's 4 and any realistic number of concurrent probes.
+const maxChildUIDCount = 64
 
 // validateChildIdentity reports what is wrong with ChildUID and ChildGID. Each
 // must fit a uint32, the width of a Linux uid_t and gid_t, short of its
@@ -635,8 +643,8 @@ type Runtime struct {
 //
 // ChildUIDCount is checked last, and each of its faults is reported once under
 // runtime.childUidCount: a negative count, a count with no child identity to
-// count from, and a range whose last uid, ChildUID+ChildUIDCount-1, passes
-// (uid_t)-1's predecessor.
+// count from, a count above maxChildUIDCount, and a range whose last uid,
+// ChildUID+ChildUIDCount-1, passes (uid_t)-1's predecessor.
 func (r Runtime) validateChildIdentity() []error {
 	var problems []error
 	for _, id := range []struct {
@@ -664,6 +672,12 @@ func (r Runtime) validateChildIdentity() []error {
 	case r.ChildUIDCount > 0 && r.ChildUID == 0 && r.ChildGID == 0:
 		problems = append(problems, errors.New("runtime.childUidCount: set without a child "+
 			"identity; it counts uids from that identity's own uid, so it means nothing alone"))
+	// Before the range-end check, so a count that is both too large and past the
+	// top of the uid space is one problem, not two (#1208).
+	case r.ChildUIDCount > maxChildUIDCount:
+		problems = append(problems, fmt.Errorf("runtime.childUidCount: %d exceeds %d, the most child uids "+
+			"this server leases from; a larger value is almost certainly a typo and would allocate "+
+			"and fork per uid at boot", r.ChildUIDCount, maxChildUIDCount))
 	// Only from a ChildUID that is itself in range: one past it is already
 	// reported under runtime.childUid, and once is enough.
 	case r.ChildUIDCount > 0 && r.ChildUID > 0 && uint64(r.ChildUID) < math.MaxUint32 &&
