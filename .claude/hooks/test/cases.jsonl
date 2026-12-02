@@ -854,3 +854,46 @@
 {"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"grep -rn k notes.txt"}}
 {"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"grep k with-secret"}}
 {"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"rg -n k with-secret"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"GIT add -A"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"Git add -A"}}
+{"expect":"deny","reason":"credential","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"GIT add -f server/.env"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"g\\it add -A"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git ad\\d -A"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"echo x && G\\IT add -A"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"GIT add server/main.go"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"g\\it add server/main.go"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","launch":"PROJECT_DIR/.claude/hooks/test/fixtures/cwd-outside-repo-launcher.sh","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-aliases-in-repos","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git -\\C PROJECT_DIR ap -A"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","launch":"PROJECT_DIR/.claude/hooks/test/fixtures/cwd-outside-repo-launcher.sh","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-aliases-in-repos","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git --git-dir=PROJECT_DIR/.g\\it ap -A"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","launch":"PROJECT_DIR/.claude/hooks/test/fixtures/cwd-outside-repo-launcher.sh","env":{"HOME":"PROJECT_DIR","GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-aliases-in-repos","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git --git-dir=~/.git ap -A"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","launch":"PROJECT_DIR/.claude/hooks/test/fixtures/cwd-outside-repo-launcher.sh","env":{"HOME":"PROJECT_DIR","GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-aliases-in-repos","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git --git-dir ~/.git ap -A"}}
+{"expect":"deny","reason":"environment","hook":"guard-local-only-staging","tool_name":"Bash","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-staging-aliases","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"GIT_DIR=.git git ap -A"}}
+{"expect":"deny","reason":"environment","hook":"guard-local-only-staging","tool_name":"Bash","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-staging-aliases","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"env GIT_DIR=PROJECT_DIR/.git git ap -A"}}
+{"expect":"deny","reason":"environment","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"GIT_CONFIG_GLOBAL=other git ap -A"}}
+{"expect":"deny","reason":"environment","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"GIT_CONFIG_SYSTEM=other git ap -A"}}
+{"expect":"deny","reason":"environment","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"GIT_CONFIG=other git ap -A"}}
+{"expect":"deny","reason":"environment","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.ap GIT_CONFIG_VALUE_0=add git ap -A"}}
+{"expect":"deny","reason":"environment","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"GIT_COMMON_DIR=sub git ap -A"}}
+{"expect":"deny","reason":"environment","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"XDG_CONFIG_HOME=sub git ap -A"}}
+{"expect":"deny","reason":"environment","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"HOME=sub git ap -A"}}
+{"expect":"deny","reason":"environment","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"echo x && GIT_DIR=.git git status"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"GIT_DIR=.git echo hi"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"GIT_PAGER=cat git status"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"GIT_DIR=.git; git status"}}
+{"expect":"deny","reason":"autocorrect","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git -c help.autocorrect=immediate stge -A"}}
+{"expect":"deny","reason":"autocorrect","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git -c help.autocorrect=1 comit -m x"}}
+{"expect":"deny","reason":"autocorrect","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git config help.autocorrect immediate"}}
+{"expect":"deny","reason":"autocorrect","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git config --global help.autocorrect always"}}
+{"expect":"deny","reason":"autocorrect","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git -c HELP.AutoCorrect=immediate ad -A"}}
+{"expect":"deny","reason":"autocorrect","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git --config-env=help.autocorrect=V ad -A"}}
+{"expect":"deny","reason":"autocorrect","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git -C server -c help.autocorrect=immediate ad -A"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git -c help.format=web status"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git status && echo help.autocorrect"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-alias-chains","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git aq -A"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-alias-chains","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git AQ -A"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-alias-chains","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git ar"}}
+{"expect":"deny","reason":"credential","hook":"guard-local-only-staging","tool_name":"Bash","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-alias-chains","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git aq server/.env"}}
+{"expect":"deny","reason":"alias","hook":"guard-local-only-staging","tool_name":"Bash","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-alias-chains","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git config alias.x aq"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-alias-chains","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git aq server/main.go"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-alias-chains","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git cyc1 -A"}}
+{"expect":"deny","reason":"alias chain","hook":"guard-local-only-staging","tool_name":"Bash","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-alias-chains","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git selfstage -A"}}
+{"expect":"deny","reason":"alias chain","hook":"guard-local-only-staging","tool_name":"Bash","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-alias-chain-deep","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git d14 -A"}}

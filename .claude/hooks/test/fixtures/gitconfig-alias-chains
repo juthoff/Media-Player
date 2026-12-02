@@ -1,0 +1,7 @@
+[alias]
+	ap = add
+	aq = ap
+	ar = aq -A
+	cyc1 = cyc2
+	cyc2 = cyc1
+	selfstage = selfstage add
