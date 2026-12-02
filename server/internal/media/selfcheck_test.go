@@ -91,7 +91,7 @@
 //     real decoder is asked what it makes of four zero bytes behind /dev/fd/3
 //  15. checkProbeDescriptor execs through an armed trampoline — checks: err,
 //     and the argv the trampoline's program recorded, element by element,
-//     against memlimit.Args(limit, binary, probeArgs(probeDescriptorPath)). The
+//     against memlimit.Args(limit, 0, binary, probeArgs(probeDescriptorPath)). The
 //     program is a fake standing in for tr.self and binary does not exist, so
 //     a check that exec'd binary directly fails to start, and one that wrapped
 //     any argv but probeArgs around the staged operand fails the comparison
@@ -599,7 +599,7 @@ func TestVerifyProbeDescriptorRunsProbeArgsUnmodified(t *testing.T) {
 // the file header.
 func TestCheckProbeDescriptorExecsThroughAnArmedTrampoline(t *testing.T) {
 	// Attributes checked: err, and the argv the stand-in for tr.self recorded,
-	// element by element, against memlimit.Args(limit, binary,
+	// element by element, against memlimit.Args(limit, 0, binary,
 	// probeArgs(probeDescriptorPath)). The stand-in exits 0 without exec'ing
 	// anything, so the check passing at all proves it was the program run.
 	t.Parallel()
@@ -616,9 +616,9 @@ func TestCheckProbeDescriptorExecsThroughAnArmedTrampoline(t *testing.T) {
 	}
 
 	got := recordedSelfCheckArgv(t, argvPath)
-	want := memlimit.Args(limit, binary, probeArgs(probeDescriptorPath))
+	want := memlimit.Args(limit, 0, binary, probeArgs(probeDescriptorPath))
 	if !slices.Equal(got, want) {
-		t.Errorf("the trampoline ran with argv\n\t%q\nwant memlimit.Args(limit, binary, "+
+		t.Errorf("the trampoline ran with argv\n\t%q\nwant memlimit.Args(limit, 0, binary, "+
 			"probeArgs(probeDescriptorPath))\n\t%q — the confirmation must exec exactly as the "+
 			"probe it confirms did (#788)", got, want)
 	}

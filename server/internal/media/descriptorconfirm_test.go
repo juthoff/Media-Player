@@ -385,7 +385,7 @@ func stageRecoveringFake(t *testing.T, dir string) (binary, invocations string) 
 }
 
 // stageFdDroppingTrampoline writes a stand-in trampoline into dir that drops
-// memlimit.Args' sentinel and limit, closes fd 3 and execs the real binary
+// memlimit.Args' sentinel, limit and process cap, closes fd 3 and execs the real binary
 // with its arguments — a trampoline that loses the descriptor the probe was
 // handed, which the direct exec Probe confirmed with before #788 never does.
 // It returns the script's path.
@@ -394,7 +394,7 @@ func stageFdDroppingTrampoline(t *testing.T, dir string) string {
 
 	self := filepath.Join(dir, "trampoline")
 	script := "#!/bin/sh\n" +
-		"shift 2\n" +
+		"shift 3\n" +
 		"exec 3<&-\n" +
 		"exec \"$@\"\n"
 	fakeexec.WriteScript(t, self, []byte(script))
@@ -417,7 +417,7 @@ func stageOnceOnlyTrampoline(t *testing.T, dir string) string {
 		"\texit 71\n" +
 		"fi\n" +
 		": > '" + marker + "'\n" +
-		"shift 2\n" +
+		"shift 3\n" +
 		"exec \"$@\"\n"
 	fakeexec.WriteScript(t, self, []byte(script))
 	return self

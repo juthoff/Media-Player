@@ -9,11 +9,13 @@
 //
 // Scenarios:
 //  1. wrap on a trampoline with no limit hands back the binary and args
-//     untouched, whether or not self is set — checks: the returned program
-//     equals binary, and the returned argv equals args element for element
-//  2. wrap with a limit routes the exec through self with memlimit's own argv —
+//     untouched, whether or not self is set, and whether or not a process cap
+//     is set — checks: the returned program equals binary, and the returned
+//     argv equals args element for element
+//  2. wrap with a limit routes the exec through self with memlimit's own argv,
+//     carrying the trampoline's RLIMIT_NPROC cap, 0 when none is set (#1237) —
 //     checks: the returned program equals self, and the returned argv equals
-//     memlimit.Args(limit, binary, args) element for element
+//     memlimit.Args(limit, nproc, binary, args) element for element
 //  3. failed with no limit is false for every code, memlimit's own failure
 //     codes included, because no trampoline ran to produce one — checks: the
 //     returned bool for 0, 1, 70 and 71
@@ -21,15 +23,17 @@
 //     bool is true for 70 and 71, false for 0 and 1, and equals
 //     memlimit.Failed of the same code
 //  5. armed reports whether a limit is set, reading only the limit as wrap
-//     does: false for the zero value and for a self with no limit, true for a
-//     one-byte limit, a 512 MiB limit, and a limit with an empty self —
-//     checks: the returned bool
+//     does: false for the zero value, for a self with no limit and for a
+//     process cap with no limit, true for a one-byte limit, a 512 MiB limit,
+//     and a limit with an empty self — checks: the returned bool
 //  6. builder returns a closure that execs exactly as wrap would on the argv
 //     buildArgs makes for the operand: the binary and that argv untouched for
-//     the zero value and for a self with no limit, self with memlimit's own
-//     argv for a 512 MiB and a one-byte limit — checks: the returned program
-//     equals binary or self, and the returned argv equals buildArgs(operand)
-//     or memlimit.Args(limit, binary, buildArgs(operand)) element for element
+//     the zero value, for a self with no limit and for a process cap with no
+//     limit, self with memlimit's own argv for a 512 MiB and a one-byte limit,
+//     with and without a process cap — checks: the returned program equals
+//     binary or self, and the returned argv equals buildArgs(operand) or
+//     memlimit.Args(limit, nproc, binary, buildArgs(operand)) element for
+//     element
 //  7. the closure builder returns calls buildArgs with exactly the operand it
 //     was given, once per call and never cached — checks: the operand
 //     buildArgs received, and the number of buildArgs calls after one closure
@@ -83,16 +87,28 @@ func TestTrampolineWrap(t *testing.T) {
 			wantArgv:    args,
 		},
 		{
+			name:        "a process cap with no limit still execs the binary directly",
+			tr:          trampoline{self: self, limit: 0, nproc: childProcessCap},
+			wantProgram: binary,
+			wantArgv:    args,
+		},
+		{
 			name:        "a limit execs self with memlimit's trampoline argv",
 			tr:          trampoline{self: self, limit: 512 << 20},
 			wantProgram: self,
-			wantArgv:    memlimit.Args(512<<20, binary, args),
+			wantArgv:    memlimit.Args(512<<20, 0, binary, args),
 		},
 		{
 			name:        "a one-byte limit is still a limit",
 			tr:          trampoline{self: self, limit: 1},
 			wantProgram: self,
-			wantArgv:    memlimit.Args(1, binary, args),
+			wantArgv:    memlimit.Args(1, 0, binary, args),
+		},
+		{
+			name:        "a limit with a process cap carries the cap in memlimit's argv",
+			tr:          trampoline{self: self, limit: 512 << 20, nproc: childProcessCap},
+			wantProgram: self,
+			wantArgv:    memlimit.Args(512<<20, childProcessCap, binary, args),
 		},
 	}
 	for _, tc := range tests {
@@ -171,6 +187,7 @@ func TestTrampolineArmed(t *testing.T) {
 	}{
 		{name: "the zero value is not armed", tr: trampoline{}, want: false},
 		{name: "a self with no limit is not armed", tr: trampoline{self: self, limit: 0}, want: false},
+		{name: "a process cap with no limit is not armed", tr: trampoline{self: self, nproc: childProcessCap}, want: false},
 		{name: "a one-byte limit is still a limit", tr: trampoline{self: self, limit: 1}, want: true},
 		{name: "a 512 MiB limit is armed", tr: trampoline{self: self, limit: 512 << 20}, want: true},
 		{name: "a limit with an empty self is armed, reading only the limit as wrap does", tr: trampoline{limit: 512 << 20}, want: true},
@@ -229,16 +246,28 @@ func TestTrampolineBuilder(t *testing.T) {
 			wantArgv:    buildArgs(operand),
 		},
 		{
+			name:        "a process cap with no limit still execs the binary directly",
+			tr:          trampoline{self: self, limit: 0, nproc: childProcessCap},
+			wantProgram: binary,
+			wantArgv:    buildArgs(operand),
+		},
+		{
 			name:        "a limit execs self with memlimit's trampoline argv",
 			tr:          trampoline{self: self, limit: 512 << 20},
 			wantProgram: self,
-			wantArgv:    memlimit.Args(512<<20, binary, buildArgs(operand)),
+			wantArgv:    memlimit.Args(512<<20, 0, binary, buildArgs(operand)),
 		},
 		{
 			name:        "a one-byte limit is still a limit",
 			tr:          trampoline{self: self, limit: 1},
 			wantProgram: self,
-			wantArgv:    memlimit.Args(1, binary, buildArgs(operand)),
+			wantArgv:    memlimit.Args(1, 0, binary, buildArgs(operand)),
+		},
+		{
+			name:        "a limit with a process cap carries the cap in memlimit's argv",
+			tr:          trampoline{self: self, limit: 512 << 20, nproc: childProcessCap},
+			wantProgram: self,
+			wantArgv:    memlimit.Args(512<<20, childProcessCap, binary, buildArgs(operand)),
 		},
 	}
 	for _, tc := range tests {

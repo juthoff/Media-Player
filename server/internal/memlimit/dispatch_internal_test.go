@@ -37,6 +37,17 @@
 //     SlicePtrFromStrings refuses, which is what distinguishes this case from
 //     scenario 6 rather than merely repeating it
 //
+//  9. an unparseable RLIMIT_NPROC field fails closed exactly as an unparseable
+//     limit does (#1237), table-driven over a word, a negative number and a
+//     value past uint64 — checks: the subprocess's exit code is exactly
+//     exitSetrlimitFailed, not 0 and not exitExecFailed. An argv built by Args
+//     with only its nproc element overwritten, so a Dispatch that read the cap
+//     from any other position, or did not parse it, would take that field for
+//     the binary and fail the exec with exitExecFailed instead — or ignore it
+//     and run /bin/echo, exiting 0. Unlike scenarios 6 and 7 the bad value
+//     holds no NUL, so it crosses the exec and no helper child is needed. Runs
+//     on every platform: the parse is fatal off linux too, as the limit's is
+//
 // Out of scope:
 //   - Dispatch's error branch after syscall.SlicePtrFromStrings(nil).
 //     Unreachable rather than untested: SlicePtrFromStrings returns an error
@@ -117,9 +128,9 @@ func TestDispatchUnconvertibleArgvHelper(t *testing.T) {
 
 	switch mode {
 	case modeNULInBinary:
-		Dispatch(Args(limit, "/bin/echo\x00truncated", nil))
+		Dispatch(Args(limit, 0, "/bin/echo\x00truncated", nil))
 	case modeNULInArg:
-		Dispatch(Args(limit, "/bin/echo", []string{"nul\x00inside"}))
+		Dispatch(Args(limit, 0, "/bin/echo", []string{"nul\x00inside"}))
 	default:
 		t.Fatalf("%s=%q, want one of %q or %q", helperEnv, mode, modeNULInBinary, modeNULInArg)
 	}
@@ -195,6 +206,62 @@ func TestDispatchFailsClosedOnUnconvertibleArgv(t *testing.T) {
 			if !Failed(exitErr.ExitCode()) {
 				t.Errorf("Failed(%d) = false, want true: Dispatch's own failures must be distinguishable from the target's",
 					exitErr.ExitCode())
+			}
+		})
+	}
+}
+
+// TestDispatchFailsClosedOnUnparseableNproc covers scenario 9.
+func TestDispatchFailsClosedOnUnparseableNproc(t *testing.T) {
+	t.Parallel()
+
+	echo, err := exec.LookPath("echo")
+	if err != nil {
+		t.Skip("skipping: no echo on PATH")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable() = %v", err)
+	}
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// nproc is written over the RLIMIT_NPROC element of an Args argv.
+		nproc string
+	}{
+		{name: "a word", nproc: "not-a-number"},
+		{name: "a negative number", nproc: "-1"},
+		{name: "a value past uint64", nproc: "18446744073709551616"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the subprocess's exit code, exactly
+			// exitSetrlimitFailed.
+			t.Parallel()
+
+			// Built from Args and then overwritten, as
+			// TestDispatchFailsClosedOnUnparseableLimit does for the limit:
+			// index 2 is where Args puts the cap, after the sentinel and limit.
+			argv := Args(64<<20, 512, echo, []string{"reached"})
+			argv[2] = tc.nproc
+
+			ctx, cancel := context.WithTimeout(t.Context(), helperTimeout)
+			defer cancel()
+			out, err := exec.CommandContext(ctx, self, argv...).CombinedOutput()
+
+			if err == nil {
+				t.Fatalf("subprocess exited 0, want exitSetrlimitFailed (%d) for nproc %q; output: %s",
+					exitSetrlimitFailed, tc.nproc, out)
+			}
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) {
+				t.Fatalf("subprocess error = %v, want an *exec.ExitError; output: %s", err, out)
+			}
+			if got := exitErr.ExitCode(); got != exitSetrlimitFailed {
+				t.Errorf("subprocess exit code = %d, want exitSetrlimitFailed (%d) for nproc %q — "+
+					"an unparseable cap must fail as an unparseable limit does; output: %s",
+					got, exitSetrlimitFailed, tc.nproc, out)
 			}
 		})
 	}

@@ -71,6 +71,19 @@
 // is degraded. Every child the shipped configuration starts goes through the
 // trampoline.
 //
+// # A process cap, for pool-uid children only
+//
+// On linux, Dispatch also lowers RLIMIT_NPROC, soft and hard, to the nproc
+// Args encoded (#1237), so a target running under one of internal/media's pool
+// uids cannot fork toward pid_max and leave the release scan of that uid more
+// processes than it can check. The server cannot set it for the child: prlimit
+// on a process that has dropped to another uid needs CAP_SYS_RESOURCE, which a
+// default root container lacks. A zero nproc leaves the limit alone, and
+// internal/media passes one only for a child it runs under a configured
+// identity: RLIMIT_NPROC counts every task of the real uid, so on a child
+// sharing the server's own uid it would count everything else that user runs.
+// The same children that go without no_new_privs go without the cap.
+//
 // # Two callers, one seam
 //
 // cmd/mediaserver's main calls Dispatch as its first statement, before
@@ -161,8 +174,9 @@ import (
 const sentinel = "__mediaserver_memlimit_trampoline__"
 
 // exitSetrlimitFailed and exitExecFailed are the statuses Dispatch exits with
-// when the trampoline itself cannot do its job — an unparseable limit, a
-// ceiling the kernel would not apply, or a target that could not be started.
+// when the trampoline itself cannot do its job — an unparseable limit or cap,
+// a ceiling or process cap the kernel would not apply, or a target that could
+// not be started.
 // Both are ordinary, positive exit codes, on purpose: a signal-shaped failure
 // here would abort the whole scan root over what may be nothing but a stale
 // binary path, and a positive one at least reaches internal/media as
@@ -207,7 +221,7 @@ func Failed(exitCode int) bool {
 // binary and args directly, so that the process started is the trampoline
 // rather than the real target:
 //
-//	cmd := exec.CommandContext(ctx, self, memlimit.Args(limitBytes, binary, args)...)
+//	cmd := exec.CommandContext(ctx, self, memlimit.Args(limitBytes, nproc, binary, args)...)
 //
 // self must be the calling program's own executable, and must itself call
 // Dispatch with the arguments it was started with. On linux that is
@@ -225,9 +239,13 @@ func Failed(exitCode int) bool {
 // inside a zero-byte address space — and Args does not itself validate that,
 // because the zero case belongs to whoever decides whether the trampoline is
 // used at all; see internal/media's Options.MemoryLimit.
-func Args(limitBytes uint64, binary string, args []string) []string {
-	out := make([]string, 0, 3+len(args))
-	out = append(out, sentinel, strconv.FormatUint(limitBytes, 10), binary)
+//
+// nproc is the RLIMIT_NPROC cap, soft and hard, Dispatch applies on linux
+// before the exec; zero leaves RLIMIT_NPROC as inherited. See "A process cap,
+// for pool-uid children only" in the package comment for who should pass one.
+func Args(limitBytes, nproc uint64, binary string, args []string) []string {
+	out := make([]string, 0, 4+len(args))
+	out = append(out, sentinel, strconv.FormatUint(limitBytes, 10), strconv.FormatUint(nproc, 10), binary)
 	return append(out, args...)
 }
 
@@ -263,6 +281,9 @@ func Args(limitBytes uint64, binary string, args []string) []string {
 // RLIM_INFINITY is ^uint64(0) (syscall.Rlimit's Cur and Max are both
 // uint64), so an unbounded curSoft or curHard sorts above any requested
 // value and these unsigned compares need no special case for it.
+//
+// setNprocCap clamps RLIMIT_NPROC through it too (#1237): both reasons hold
+// unchanged for that limit, so read RLIMIT_AS above as whichever limit was read.
 func clampRequestedLimit(requested, curSoft, curHard uint64) (soft, hard uint64) {
 	soft, hard = requested, requested
 	if curHard < hard {
@@ -281,10 +302,11 @@ func clampRequestedLimit(requested, curSoft, curHard uint64) (soft, hard uint64)
 // equivalent — and, if it is a trampoline invocation built by Args, applies
 // the encoded RLIMIT_AS ceiling to the current process (on linux only; see
 // the package comment) and replaces the process image with the real target.
-// It never returns on that path: either the exec succeeds, in which case
-// this process is no longer running Go code, or it fails, in which case
-// Dispatch exits with exitSetrlimitFailed or exitExecFailed — see Failed for
-// what a caller must do with those.
+// A nonzero nproc in the invocation also lowers RLIMIT_NPROC on linux (see
+// setNprocCap). It never returns on that path: either the exec succeeds, in
+// which case this process is no longer running Go code, or it fails, in which
+// case Dispatch exits with exitSetrlimitFailed or exitExecFailed — see Failed
+// for what a caller must do with those.
 //
 // The ceiling actually applied is the lower of limitBytes and whatever this
 // process already runs under — a unit file's LimitAS=, a container's own
@@ -314,7 +336,7 @@ func clampRequestedLimit(requested, curSoft, curHard uint64) (soft, hard uint64)
 // world-readable does not leak it, and nothing in this package's own
 // argv — a limit, a resolved path, the file being probed — is a secret.
 func Dispatch(args []string) {
-	if len(args) < 3 || args[0] != sentinel {
+	if len(args) < 4 || args[0] != sentinel {
 		return
 	}
 	// INVARIANT: nothing below may print. fds 1 and 2 are the parent's exec.Cmd
@@ -326,11 +348,15 @@ func Dispatch(args []string) {
 	if err != nil {
 		os.Exit(exitSetrlimitFailed)
 	}
-	binary := args[2]
+	nproc, err := strconv.ParseUint(args[2], 10, 64)
+	if err != nil {
+		os.Exit(exitSetrlimitFailed)
+	}
+	binary := args[3]
 	// argv[0] is the program name. Unlike exec.Command, the raw exec below
 	// prepends nothing, so the target has to repeat at the head of its own
-	// argv — which args[2:] already is, since args[2] is binary itself.
-	execArgs := args[2:]
+	// argv — which args[3:] already is, since args[3] is binary itself.
+	execArgs := args[3:]
 
 	// Every conversion syscall.Exec would otherwise do internally happens
 	// here, before the limit is applied, and nothing below this point may
@@ -364,6 +390,12 @@ func Dispatch(args []string) {
 		// not the execLock gap the package comment describes; it closes nothing
 		// there.
 		runtime.LockOSThread()
+		// The process cap first (#1237): it allocates nothing either, but the
+		// order keeps every Setrlimit ahead of the one that leaves the runtime
+		// over its own budget.
+		if nproc > 0 && setNprocCap(nproc) != nil {
+			os.Exit(exitSetrlimitFailed)
+		}
 		// Max as well as Cur: rlimits survive exec, so lowering the hard limit
 		// too denies the exec'd target the right to raise its own ceiling back.
 		rlim := syscall.Rlimit{Cur: limitBytes, Max: limitBytes}

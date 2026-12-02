@@ -25,10 +25,10 @@
 //
 //  1. an argv Args did not build is left alone — checks: Dispatch returns
 //     rather than exiting or exec'ing, for an empty argv, a too-short one, and
-//     one padded to three elements — the length Dispatch requires before it
-//     compares args[0] against the sentinel at all — whose first element
-//     merely resembles the sentinel, proving that comparison is exact rather
-//     than a prefix match
+//     one padded to four elements — the length Dispatch requires before it
+//     compares args[0] against the sentinel at all (sentinel, limit, nproc,
+//     binary) — whose first element merely resembles the sentinel, proving
+//     that comparison is exact rather than a prefix match
 //
 //  2. a trampoline invocation reaches its real target with its arguments
 //     intact — checks: a subprocess built from Args exec's into /bin/echo and
@@ -51,6 +51,15 @@
 //     included, without staging a real pre-existing rlimit — see the point
 //     this closes below.
 //
+//  8. Args lays its argv out as the sentinel, the decimal RLIMIT_AS limit, the
+//     decimal RLIMIT_NPROC cap, the binary and then the binary's own arguments
+//     (#1237), table-driven over a cap with arguments, a zero cap (leave
+//     RLIMIT_NPROC alone) and no arguments at all — checks: argv's length,
+//     every element after the first, element for element, and that the first
+//     is the same sentinel whatever the values, so it is a constant and not
+//     one of them. Scenarios 9 and 10 (dispatch_internal_test.go,
+//     nproc_test.go) prove Dispatch reads the cap from where Args puts it.
+//
 // Out of scope:
 //   - RLIMIT_AS actually bounding anything. See the package comment and
 //     internal/media/memorylimit_test.go, above.
@@ -70,6 +79,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -105,13 +115,14 @@ func TestDispatchIgnoresNonTrampolineArgs(t *testing.T) {
 		nil,
 		{},
 		{"too", "short"},
-		// Padded to three elements — the length Dispatch requires before it
-		// ever compares args[0] against its sentinel — so this case actually
-		// reaches, and exercises, that comparison. Shorter than three, the
-		// length check alone would return first and this case would prove
-		// nothing about the sentinel comparison being exact rather than a
-		// prefix match, which is what it exists to cover.
-		{"__mediaserver_memlimit_trampoline__not_quite", "134217728", "/bin/echo"},
+		// Padded to four elements — the length Dispatch requires before it
+		// ever compares args[0] against its sentinel (sentinel, limit, nproc,
+		// binary) — so this case actually reaches, and exercises, that
+		// comparison. Shorter than four, the length check alone would return
+		// first and this case would prove nothing about the sentinel comparison
+		// being exact rather than a prefix match, which is what it exists to
+		// cover.
+		{"__mediaserver_memlimit_trampoline__not_quite", "134217728", "0", "/bin/echo"},
 	} {
 		memlimit.Dispatch(args)
 	}
@@ -137,7 +148,7 @@ func TestDispatchReachesRealTarget(t *testing.T) {
 	defer cancel()
 	// The ceiling only has to admit a dynamically linked echo; what it bounds is
 	// not what this asserts (see the file comment), so it is not a measured value.
-	argv := memlimit.Args(64<<20, echo, []string{"trampoline", "worked"})
+	argv := memlimit.Args(64<<20, 0, echo, []string{"trampoline", "worked"})
 	out, err := exec.CommandContext(ctx, self, argv...).Output()
 	if err != nil {
 		t.Fatalf("subprocess = %v", err)
@@ -168,7 +179,7 @@ func TestDispatchFailsClosedOnUnparseableLimit(t *testing.T) {
 		t.Fatalf("os.Executable() = %v", err)
 	}
 
-	argv := memlimit.Args(64<<20, echo, nil)
+	argv := memlimit.Args(64<<20, 0, echo, nil)
 	argv[1] = "not-a-number"
 
 	ctx, cancel := context.WithTimeout(t.Context(), subprocessTimeout)
@@ -201,7 +212,7 @@ func TestDispatchFailsClosedOnUnstartableTarget(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), subprocessTimeout)
 	defer cancel()
-	argv := memlimit.Args(64<<20, "/nonexistent/binary-memlimit-test", nil)
+	argv := memlimit.Args(64<<20, 0, "/nonexistent/binary-memlimit-test", nil)
 	err = exec.CommandContext(ctx, self, argv...).Run()
 	var exitErr *exec.ExitError
 	if err == nil {
@@ -212,5 +223,76 @@ func TestDispatchFailsClosedOnUnstartableTarget(t *testing.T) {
 	}
 	if !memlimit.Failed(exitErr.ExitCode()) {
 		t.Errorf("subprocess exit code = %d, want one memlimit.Failed recognises", exitErr.ExitCode())
+	}
+}
+
+// TestArgsLayout covers scenario 8.
+func TestArgsLayout(t *testing.T) {
+	t.Parallel()
+
+	// sentinel is what Args puts first for one arbitrary set of values; every
+	// row must lead with the same string, which is what makes it a marker
+	// Dispatch can recognise rather than one of the values.
+	sentinel := memlimit.Args(1, 1, "/bin/true", nil)[0]
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// limit is the RLIMIT_AS ceiling handed to Args.
+		limit uint64
+		// nproc is the RLIMIT_NPROC cap handed to Args.
+		nproc uint64
+		// binary is the target path handed to Args.
+		binary string
+		// args is the target's own argv handed to Args.
+		args []string
+		// wantTail is every element Args must return after the sentinel.
+		wantTail []string
+	}{
+		{
+			name:     "a process cap and arguments follow the limit in that order",
+			limit:    512 << 20,
+			nproc:    1024,
+			binary:   "/usr/bin/ffprobe",
+			args:     []string{"-v", "error", "/dev/fd/3"},
+			wantTail: []string{"536870912", "1024", "/usr/bin/ffprobe", "-v", "error", "/dev/fd/3"},
+		},
+		{
+			name:     "a zero process cap is encoded as 0, not dropped",
+			limit:    64 << 20,
+			nproc:    0,
+			binary:   "/bin/cat",
+			args:     []string{"/proc/self/limits"},
+			wantTail: []string{"67108864", "0", "/bin/cat", "/proc/self/limits"},
+		},
+		{
+			name:     "no arguments leaves the binary last",
+			limit:    1,
+			nproc:    18446744073709551615,
+			binary:   "/bin/echo",
+			args:     nil,
+			wantTail: []string{"1", "18446744073709551615", "/bin/echo"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: len(argv), argv[0] against the sentinel, and
+			// argv[1:] element for element.
+			t.Parallel()
+
+			argv := memlimit.Args(tc.limit, tc.nproc, tc.binary, tc.args)
+
+			if len(argv) != len(tc.wantTail)+1 {
+				t.Fatalf("Args(%d, %d, %q, %q) = %q (%d elements), want %d elements",
+					tc.limit, tc.nproc, tc.binary, tc.args, argv, len(argv), len(tc.wantTail)+1)
+			}
+			if argv[0] != sentinel {
+				t.Errorf("Args(...)[0] = %q, want the sentinel %q every invocation starts with", argv[0], sentinel)
+			}
+			if !slices.Equal(argv[1:], tc.wantTail) {
+				t.Errorf("Args(%d, %d, %q, %q)[1:] = %q, want %q: limit, then nproc, then binary and its args",
+					tc.limit, tc.nproc, tc.binary, tc.args, argv[1:], tc.wantTail)
+			}
+		})
 	}
 }

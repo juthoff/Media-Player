@@ -561,6 +561,15 @@
 // reports the degraded state. resolveTrampolineSelf is the mechanism and says
 // why it degrades instead of failing.
 //
+// The same trampoline caps how many tasks a child run under a configured
+// identity may hold (#1237): with a RunAs set, it lowers RLIMIT_NPROC to
+// childProcessCap, soft and hard, before the exec, so a leftover forking toward
+// pid_max stops there and a release's /proc scan of the uid stays short. A
+// child the trampoline does not wrap, by the withdrawal above or a zero
+// MemoryLimit, gets no cap, and neither does a child with no RunAs, which
+// shares the server's uid and with it every task that uid runs. ADR 0033 is
+// where the cap is decided.
+//
 // internal/memlimit's ceiling narrows what #204 first raised for the
 // extraction child and what #206's -max_streams could only narrow, in turn,
 // for the probe child — it does not close either completely. A file whose real

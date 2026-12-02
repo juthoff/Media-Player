@@ -89,8 +89,18 @@ func resolveTrampolineSelf(limitBytes uint64, logger *slog.Logger, subsystem str
 // limitBytes: a resolution that degraded zeroes tr, and every
 // verify*MemoryCeiling refuses a zero trampoline outright, so gating on what
 // was asked for would fail construction instead of degrading.
-func armTrampolineSelf(limitBytes uint64, logger *slog.Logger, subsystem string, skipCheck bool, verify func(trampoline) error) (trampoline, error) {
+//
+// capProcesses, set by a constructor whose options carry a RunAs, gives an
+// armed trampoline childProcessCap as its nproc (#1237), before verify runs, so
+// the self-check execs exactly the argv every real run will.
+//
+// INVARIANT: RunAs never covers the server's own uids (cmd/mediaserver's
+// refuseServerUIDInChildRange); otherwise the cap would count the server's tasks.
+func armTrampolineSelf(limitBytes uint64, logger *slog.Logger, subsystem string, capProcesses, skipCheck bool, verify func(trampoline) error) (trampoline, error) {
 	tr := resolveTrampolineSelf(limitBytes, logger, subsystem)
+	if capProcesses && tr.armed() {
+		tr.nproc = childProcessCap
+	}
 	if skipCheck || !tr.armed() {
 		return tr, nil
 	}

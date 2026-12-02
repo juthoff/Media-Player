@@ -167,11 +167,17 @@ with no supplementary groups.
   batches rather than listing it whole, and gives up with an error, which is a
   failed run, once one second has passed since the release began checking, even
   in the middle of a pass, so a uid holding thousands of processes cannot hold a
-  release for a whole listing. What this does not bound is how many processes a
-  child uid can hold: a `RLIMIT_NPROC` set from the server would need
-  `CAP_SYS_RESOURCE`, which a root container without it lacks (`prlimit` on a
-  child that has dropped its uid fails with EPERM), so the cap has to be set by
-  the child itself before it execs, and is tracked separately. Release retries it up to three runs and
+  release for a whole listing. How many processes a child uid can hold is
+  bounded as well (#1237): the `internal/memlimit` trampoline, already running
+  as the pool uid, lowers its own `RLIMIT_NPROC` to 1024, soft and hard, before
+  it execs `ffprobe` or `ffmpeg`, so the child and everything it forks stop at
+  1024 tasks of that uid, threads included. The server cannot set it for the
+  child: `prlimit` on a process that has dropped its uid needs
+  `CAP_SYS_RESOURCE`, which a default root container lacks. A child started
+  without the trampoline (no memory limit, a non-linux host, a trampoline that
+  degraded) gets no cap, the same children that go without `no_new_privs`, and
+  a child running as the server's own uid gets none either, since the limit
+  counts every task of the real uid. Release retries it up to three runs and
   then quarantines the uid with an ERROR log. A quarantined uid is never leased. A later lease that finds no other uid
   free runs the kill on it once more and takes it only if that run succeeds
   (#1206). That run is bounded by the lease's own context, so it ends with the

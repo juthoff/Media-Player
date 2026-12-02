@@ -15,8 +15,9 @@ import "github.com/juthoff/Media-Player/server/internal/memlimit"
 // runSelfCheck is the one deliberate exception, and its comment says why.
 //
 // Prober, Thumbnailer and SubtitleConverter each hold one in their trampoline
-// field, exactly as resolveTrampolineSelf returned it at construction, so self
-// and limit cannot be set apart from each other.
+// field, exactly as armTrampolineSelf returned it at construction:
+// resolveTrampolineSelf sets self and limit together, and armTrampolineSelf
+// adds nproc only to an armed one, so none of the three can be set apart.
 //
 // The zero value means a direct exec and no trampoline failure codes: a Prober,
 // Thumbnailer or SubtitleConverter built with its MemoryLimit left at zero, or
@@ -29,7 +30,21 @@ type trampoline struct {
 	// limit is the RLIMIT_AS ceiling in bytes memlimit.Dispatch applies before
 	// exec'ing the real binary. Zero disables the trampoline entirely.
 	limit uint64
+	// nproc is the RLIMIT_NPROC cap memlimit.Dispatch applies with the
+	// ceiling: childProcessCap for a child run under a configured identity,
+	// zero otherwise (armTrampolineSelf, #1237). Ignored when limit is zero.
+	nproc uint64
 }
+
+// childProcessCap is the RLIMIT_NPROC cap, soft and hard, every trampolined
+// child run under a pool uid gets (#1237), so a leftover that forks toward
+// pid_max is stopped at this many tasks of its uid, threads included. ffmpeg's
+// own threads stay far below it on the 4-core Pi the add-on ships to.
+//
+// INVARIANT: counted per uid, not per child: with Identity.UIDCount 0 or 1 every
+// concurrent child shares one uid and with it these 1024 tasks.
+// ADR 0033 states this value; changing it amends that decision.
+const childProcessCap uint64 = 1024
 
 // armed reports whether t routes a child through the trampoline at all: true
 // exactly when t.limit is nonzero, whatever t.self holds. It is the one
@@ -61,7 +76,7 @@ func (t trampoline) wrap(binary string, args []string) (program string, argv []s
 	if !t.armed() {
 		return binary, args
 	}
-	return t.self, memlimit.Args(t.limit, binary, args)
+	return t.self, memlimit.Args(t.limit, t.nproc, binary, args)
 }
 
 // builder returns the program-and-argv builder an exec site hands its
@@ -88,10 +103,10 @@ func (t trampoline) builder(binary string, buildArgs func(operand string) []stri
 }
 
 // failed reports whether exitCode is the trampoline's own failure — the
-// ceiling could not be applied, or the real binary could not be exec'd —
-// rather than the real binary's answer. memlimit.Dispatch exits positive on
-// purpose for both, so read as an ordinary non-zero exit it would blame the
-// file being probed or extracted for a fact about the machine.
+// ceiling or process cap could not be applied, or the real binary could not
+// be exec'd — rather than the real binary's answer. memlimit.Dispatch exits
+// positive on purpose for both, so read as an ordinary non-zero exit it would
+// blame the file being probed or extracted for a fact about the machine.
 //
 // Always false when t is not armed: no trampoline ran, so every exit code is
 // the real binary's own, even one that happens to equal Dispatch's.

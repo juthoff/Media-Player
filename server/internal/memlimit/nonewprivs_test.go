@@ -49,7 +49,7 @@ func TestDispatchSetsNoNewPrivs(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), subprocessTimeout)
 	defer cancel()
 	// As in TestDispatchReachesRealTarget, the ceiling only has to admit cat.
-	argv := memlimit.Args(64<<20, cat, []string{"/proc/self/status"})
+	argv := memlimit.Args(64<<20, 0, cat, []string{"/proc/self/status"})
 	out, err := exec.CommandContext(ctx, self, argv...).Output()
 	if err != nil {
 		t.Fatalf("subprocess = %v", err)

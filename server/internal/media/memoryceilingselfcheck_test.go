@@ -36,7 +36,7 @@
 //     gets exec'd
 //  2. runTrampolineSelfCheck reaches binary through Dispatch with args
 //     intact — checks: the fake's own recorded argv against args unmodified,
-//     proving the sentinel and limit Dispatch strips off do not leak into
+//     proving the sentinel, limit and cap Dispatch strips off do not leak into
 //     what the real target sees
 //  3. runTrampolineSelfCheck accepts a binary that exits cleanly through the
 //     trampoline — checks: the returned error is nil
@@ -182,7 +182,7 @@ func TestRunTrampolineSelfCheckGoesThroughSelf(t *testing.T) {
 func TestRunTrampolineSelfCheckReachesBinaryWithArgsIntact(t *testing.T) {
 	// Attributes checked: scenario 2. The fake's own recorded argv, compared
 	// element by element against the args this call was given — proof
-	// Dispatch's sentinel and encoded limit are stripped off before the real
+	// Dispatch's sentinel, encoded limit and process cap are stripped off before the real
 	// target ever sees them, and nothing else is added or dropped along the
 	// way.
 	t.Parallel()
