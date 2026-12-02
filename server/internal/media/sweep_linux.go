@@ -57,8 +57,8 @@ var sweep struct {
 	logger *slog.Logger
 }
 
-// killUIDTimeout bounds one kill helper run, start to reap. kill(-1) is a
-// single syscall; this only matters if the exec itself wedges.
+// killUIDTimeout bounds one kill run, kill and sweep. kill(-1) is a single
+// syscall; this is a backstop.
 const killUIDTimeout = 5 * time.Second
 
 // childUIDBeforeRelease is childUIDs' beforeRelease on linux (#1112).
@@ -88,25 +88,23 @@ func logQuarantinedUID(uid uint32) {
 // fast it forks, would otherwise still be there when the next run leases the
 // uid, and could ptrace or signal that run's child.
 //
-// It re-execs this binary as the kill helper (DispatchKillUID) under uid and
-// gid through childCmd and runChild: kill(-1, SIGKILL) as that uid reaches
-// exactly its processes, and the helper run's own sweep then reaps what the
-// kill re-parented here. It does nothing, and reports success, while the
-// descendant sweep is off, since without the subreaper nothing would reap
-// them, and a test binary that never turned the sweep on never execs a helper.
+// It kills from a thread of this process that has become uid and gid
+// (killUIDInThread, #1223): kill(-1, SIGKILL) as that uid reaches exactly its
+// processes, with no helper process for a leftover to ptrace, seize or kill, and
+// a sweep then reaps what the kill re-parented here. It does nothing, and
+// reports success, while the descendant sweep is off, since without the
+// subreaper nothing would reap them.
 //
-// It reports whether the uid is clean. A helper that could not be started,
-// timed out, was killed or exited non-zero is logged at WARN and reported as
-// failed (#1168): a leftover can make the helper fail on purpose, by killing
-// it, ptracing it or exhausting pids, so the pool retries and then quarantines
-// the uid rather than handing it to the next run with the leftover alive.
+// It reports whether the uid is clean. A kill that could not be made, such as
+// a server that is not root, is logged at WARN and reported as failed (#1168),
+// so the pool retries and then quarantines the uid rather than handing it to
+// the next run with the leftover alive.
 //
-// A helper that exits 0 is not taken at its word (#1205): a leftover under the
-// same uid can ptrace or seize the helper and force a zero exit, or make it
-// skip kill(-1). So this process, which no leftover can reach, scans /proc
+// A kill that succeeds is still checked (#1205): this process scans /proc
 // afterwards and reports the uid clean only if no live process holds it, with
-// the same WARN and failed verdict as a failed helper otherwise. A scan that
-// cannot read /proc fails closed.
+// the same WARN and failed verdict otherwise. The scan lists then reads, so it
+// is defence in depth, not the proof: the kill is. A scan that cannot read
+// /proc fails closed.
 //
 // parent bounds the run (#1206): the helper's timeout is derived from it, so a
 // lease retrying a quarantined uid under a caller's deadline never outlasts that
@@ -152,19 +150,20 @@ func killUIDLeftovers(parent context.Context, uid, gid uint32) bool {
 	return true
 }
 
-// runKillHelper runs the kill helper under uid and gid and returns runChild's
-// result. A var only so a test can make the helper falsely succeed (#1205).
-//
-// /proc/self/exe rather than a resolved path, for resolveTrampolineSelf's
-// reason: an upgrade that replaces the binary in place leaves a resolved path
-// pointing at a deleted inode. EnableDescendantSweep has already proved /proc
-// is mounted.
+// runKillHelper kills every process of uid from a thread of this process that
+// has become uid and gid (killUIDInThread, #1223), then sweeps what the kill
+// re-parented here, which the helper process's own sweep used to reap. Its name
+// is from the helper process it replaced. A var only so a test can make the
+// kill falsely succeed (#1205).
 //
 // uid is used as is, never leased again: the finishing run's lease holds it
 // until this returns, so no other run is under it when kill(-1) fires.
 var runKillHelper = func(ctx context.Context, uid, gid uint32, logger *slog.Logger) error {
-	cmd := childCmd(ctx, "/proc/self/exe", []string{killUIDSentinel}, &Identity{UID: uid, GID: gid})
-	return runChild(ctx, cmd, logger)
+	if err := killUIDInThread(ctx, uid, gid); err != nil {
+		return err
+	}
+	sweepDescendants(ctx, logger)
+	return nil
 }
 
 // uidHasLiveProcess reports whether any process that is not a zombie holds uid

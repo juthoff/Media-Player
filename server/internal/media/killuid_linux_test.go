@@ -10,17 +10,30 @@
 // every process of the uid in one call, whatever the depth; the helper run's
 // own sweep then reaps what the kill re-parented here.
 //
-// Package media, not media_test: childUIDs, the sweep state, childCmd and
-// runChild are unexported. TestMain (media_test.go) answers the helper's
-// sentinel, which is what makes /proc/self/exe a kill helper inside a test.
+// #1223 makes that kill atomic: a same-uid leftover could seize the helper
+// process, and one that keeps forking and exiting slips past the /proc scan
+// that checks the helper's word. So runKillHelper instead runs
+// killUIDInThread, which drops one locked OS thread of this process alone to
+// the uid with raw setresgid and setresuid, calls kill(-1, SIGKILL) there
+// through killUIDExit's guard, lets that thread die, and restores the dumpable
+// bit the uid change cleared; runKillHelper then runs sweepDescendants to reap
+// what the kill re-parented here. No helper process is left for a leftover to
+// kill or ptrace.
 //
-// Scenarios 2, 3 and 5 are root only, since only root starts a child under
-// another uid; CI's test job runs as an unprivileged user, so they run on a
-// root linux host or container. Neither is parallel: scenario 2 turns the
-// sweep on, whose isolation argument is sweep_linux_test.go's header, and both
-// lease from the process-wide childUIDs, which uidleasecallers_test.go swaps
-// in its own non-parallel tests. Their fakes are staged before the sweep is
-// on, so fakeexec's own children are gone by then.
+// Package media, not media_test: childUIDs, the sweep state, childCmd,
+// runChild and killUIDInThread are unexported. TestMain (media_test.go)
+// answers the helper's sentinel, which is what makes /proc/self/exe a kill
+// helper inside a test.
+//
+// Scenarios 2, 3 and 5, and scenario 6's rows marked root only, are root only,
+// since only root starts a child under another uid; CI's test job runs as an
+// unprivileged user, so they run on a root linux host or container. None is
+// parallel: scenarios 2 and 5 turn the sweep on, whose isolation argument is
+// sweep_linux_test.go's header, scenarios 2 and 3 lease from the process-wide
+// childUIDs, which uidleasecallers_test.go swaps in its own non-parallel
+// tests, and scenario 6 changes a thread's credentials and reads every
+// thread's. Their fakes are staged before the sweep is on, so fakeexec's own
+// children are gone by then.
 //
 // Scenarios:
 //  1. the process-wide pool carries the hook on linux — checks:
@@ -45,17 +58,39 @@
 //     sleeper is killed and reaped at cleanup
 //  4. holdsCapabilities reads /proc/self/status through readProcSelfStatus
 //     (#1169) — checks: the verdict for this process (false unprivileged) and for a replaced reader returning a zero and a non-zero CapEff
-//  5. a uid whose helper a leftover kills is quarantined (#1168; root only) —
-//     sweep on, a pool of its own with killUIDLeftovers as its hook, both uids of
-//     {61020, 61020, 2} leased, a leader that starts a setsid'd killer which,
-//     once armed, loops kill -9 -1 under its uid, killing every helper started
-//     there, the pool's clock a fakeClock moved past quarantineRetryInterval
-//     before each later lease so it retries the helper (#1206). checks: that
-//     the released uid is in the pool's quarantine, that a lease with the other
-//     uid held times out with context.DeadlineExceeded (never takes the
-//     quarantined uid), and, once the killer is gone, that the next lease
-//     returns the quarantined UID. Not run here off linux or off root; it
-//     compiles for every linux target
+//  5. a leftover that loops kill -9 -1 under its uid no longer defeats the
+//     release (#1223; root only; before #1223 it killed every helper and got
+//     the uid quarantined, #1168) — a pool of its own with killUIDLeftovers as
+//     its hook, both uids of {61020, 61020, 2} leased, a killer under the
+//     first, orphaned to init by a setsid'd launcher before the sweep is
+//     turned on so that no sweep can reach it (a runChild leader's own sweep
+//     would kill it as an orphan first), which, once armed and firing, loops
+//     kill -9 -1 under its uid. Skipped where this process is the killer's
+//     parent, as pid 1 of a container without --init is. checks: that the released uid is not in the pool's
+//     quarantine, that no live process of the uid is left (the killer itself
+//     was killed), and that a lease with the other uid held returns the
+//     released UID within a short deadline. Not run here off linux or off
+//     root; it compiles for every linux target
+//  6. killUIDInThread kills exactly the uid's processes from a thread of this
+//     process, and leaves this process as it found it (#1223) — a table, every
+//     row with a sleeper canary under this process's own uid and, as root, a
+//     setsid'd sleeper bystander under 61051. Rows: a leftover under 61050
+//     that forks its next generation and exits, over and over, so its pid
+//     never stays put (root only); 61050 with nothing left under it, kill's
+//     ESRCH (root only); uid 0 (any user: the uid 0 refusal must come before
+//     any setresuid); 61050 from an unprivileged caller, whose setresgid fails
+//     (non-root only). checks: the returned error (nil, or non-nil for uid 0
+//     and the unprivileged caller), that no live process of the uid is left
+//     after a nil return and, since one /proc scan can miss every generation
+//     of the hopper, that its ready file, which each generation rewrites, is
+//     not written again within killGateWindow of being removed after the
+//     kill, that the canary and the bystander are still live
+//     (the kill reached only uid X, and nothing at all when refused), that
+//     PR_GET_DUMPABLE reads the same before and after, and that within
+//     grandchildDeadline every thread in /proc/self/task shows the Uid and Gid
+//     lines this process had before (the thread that changed uid died rather
+//     than going back to the runtime's pool). That the call returns at all
+//     shows the caller survived its own kill(-1)
 //
 // Out of scope:
 //   - The helper as root, or a failing kill: killuid_test.go's killUIDExit
@@ -65,6 +100,11 @@
 //     log.
 //   - The helper's 5 s timeout: a kill(-1) returns at once, and holding the
 //     helper up would need a seam the spec does not have.
+//   - A leftover that tgkills the locked thread while it holds the uid: the
+//     window is one kill(-1) syscall, and the plan accepts the server restart
+//     it would cost (ADR 0033); no unit test can aim a signal into it.
+//   - killUIDInThread's kill(-1) failing for a reason other than ESRCH: only a
+//     kernel fault produces one; killUIDExit's table maps it.
 //   - A concurrent sibling run under another uid of the range surviving the
 //     kill: kill(-1) as a non-root uid reaches only that uid's processes,
 //     which is the kernel's rule, not this package's.
@@ -76,6 +116,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -331,56 +372,43 @@ func TestReleaseKillsAChainDeeperThanTheSweep(t *testing.T) {
 	}
 }
 
-// TestReleaseQuarantinesAUIDWhoseHelperIsKilled covers scenario 5 in the file
-// header.
-func TestReleaseQuarantinesAUIDWhoseHelperIsKilled(t *testing.T) {
-	// Attributes checked: the uid's presence in the pool's quarantine after
-	// release, the error of a lease that must not take it, and the UID of the
-	// lease that takes it once the leftover is gone.
+// TestReleaseKillsALeftoverThatKillsEveryProcessOfItsUID covers scenario 5 in
+// the file header.
+func TestReleaseKillsALeftoverThatKillsEveryProcessOfItsUID(t *testing.T) {
+	// Attributes checked: the uid's absence from the pool's quarantine after
+	// release, the live processes of the uid after release, and the UID of the
+	// next lease with the other uid held.
 	requireRootOnLinuxForKillUID(t)
-	setsid := lookPathOrSkip(t, "setsid")
 	sleep := lookPathOrSkip(t, "sleep")
 	runAs := &Identity{UID: 61020, GID: 61020, UIDCount: 2}
 
 	dir := killFakeDir(t)
 	killer := filepath.Join(dir, "killer")
-	leader := filepath.Join(dir, "leader")
+	launcher := filepath.Join(dir, "launcher")
 	ready := filepath.Join(dir, "ready")
 	armed := filepath.Join(dir, "armed")
-	// The killer waits for the armed file, so it cannot kill the leader or its
-	// own run, then signals every process of its uid in a loop: whatever starts
-	// under the uid afterwards, the helper included, dies at once. kill(-1)
-	// never signals its caller.
+	firing := filepath.Join(dir, "firing")
+	// The killer waits for the armed file, writes the firing file, then
+	// signals every process of its uid in a loop: whatever starts under the uid
+	// afterwards dies at once, as a kill helper process did before #1223.
+	// kill(-1) never signals its caller's thread group, and the server's leader
+	// thread stays root, so the thread kill is out of its reach.
 	fakeexec.WriteScript(t, killer, []byte("#!/bin/sh\n"+
-		": > '"+ready+"'\n"+
+		"echo $$ > '"+ready+".tmp'\n"+
+		"mv '"+ready+".tmp' '"+ready+"'\n"+
 		"while [ ! -e '"+armed+"' ]; do\n"+
 		"\t'"+sleep+"' 0.05\n"+
 		"done\n"+
+		": > '"+firing+"'\n"+
 		"while :; do\n"+
 		"\tkill -9 -1\n"+
 		"done\n"))
-	fakeexec.WriteScript(t, leader, []byte("#!/bin/sh\n"+
-		"'"+setsid+"' '"+killer+"' </dev/null >/dev/null 2>&1 &\n"+
-		"i=0\n"+
-		"while [ ! -e '"+ready+"' ]; do\n"+
-		"\ti=$((i + 1))\n"+
-		"\t[ \"$i\" -gt 600 ] && exit 1\n"+
-		"\t'"+sleep+"' 0.05\n"+
-		"done\n"+
-		"exit 0\n"))
 	killLeftoversAtCleanup(t, runAs.UID)
 	killLeftoversAtCleanup(t, runAs.UID+1)
 
-	logger, logged := warningRecorder()
-	if !enableDescendantSweep(logger) {
-		t.Fatalf("enableDescendantSweep() = false, want true; log: %s", logged())
-	}
-	t.Cleanup(func() { disableDescendantSweep(t) })
-
-	// A pool of its own, so the quarantine this scenario provokes never reaches
-	// the process-wide childUIDs.
+	// A pool of its own, so a quarantine a regression would provoke never
+	// reaches the process-wide childUIDs.
 	p := newUIDPool()
-	clock := installFakeClock(p)
 	p.beforeRelease = killUIDLeftovers
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
@@ -394,14 +422,58 @@ func TestReleaseQuarantinesAUIDWhoseHelperIsKilled(t *testing.T) {
 	}
 	defer releaseOther()
 
-	if err := runChild(ctx, childCmd(ctx, leader, nil, leased), logger); err != nil {
-		t.Fatalf("runChild(leader) = %v, want nil: the leader exits 0 once the killer is running; log: %s", err, logged())
+	// The killer must be out of the descendant sweep's reach, or the sweep
+	// that follows any kill would take it and the scenario would prove nothing
+	// about the kill: a launcher started directly, before the sweep is on,
+	// backgrounds it and exits, so it is orphaned while this process is not yet
+	// a subreaper and goes to init. A runChild leader would not do: with the
+	// sweep on, its run's own sweep kills the orphaned killer at once. It
+	// stands for a leftover of the leased uid's last run all the same.
+	fakeexec.WriteScript(t, launcher, []byte("#!/bin/sh\n"+
+		"'"+killer+"' </dev/null >/dev/null 2>&1 &\n"+
+		"exit 0\n"))
+	launch := exec.Command(launcher)
+	launch.SysProcAttr = &syscall.SysProcAttr{
+		Setsid:     true,
+		Credential: &syscall.Credential{Uid: leased.UID, Gid: leased.GID},
 	}
-	if live := liveOnly(processesOfUID(t, leased.UID)); len(live) == 0 {
-		t.Fatalf("no live process of uid %d after the leader's run, want the killer; log: %s", leased.UID, logged())
+	if err := launch.Run(); err != nil {
+		t.Fatalf("running the killer's launcher under uid %d: %v", leased.UID, err)
 	}
+	if !waitUntil(func() bool { _, err := os.Stat(ready); return err == nil }) {
+		t.Fatalf("the killer under uid %d wrote no ready file within %v", leased.UID, grandchildDeadline)
+	}
+	// The killer writes its own pid, through a rename, so the file is whole.
+	raw, err := os.ReadFile(ready)
+	if err != nil {
+		t.Fatalf("reading the killer's ready file: %v", err)
+	}
+	killerPID, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Fatalf("the killer's ready file %q holds no pid: %v", raw, err)
+	}
+	if !isLiveUnder(t, leased.UID, killerPID) {
+		t.Fatalf("the killer %d is not live under uid %d once ready, want it running", killerPID, leased.UID)
+	}
+	if ppid := parentOf(t, killerPID); ppid == os.Getpid() {
+		t.Skipf("skipping: this process (pid %d) is the orphaned killer's parent, as pid 1 of a container "+
+			"is, so the descendant sweep would kill the killer and the scenario would prove nothing; run "+
+			"under an init, such as docker run --init", os.Getpid())
+	}
+
+	logger, logged := warningRecorder()
+	if !enableDescendantSweep(logger) {
+		t.Fatalf("enableDescendantSweep() = false, want true; log: %s", logged())
+	}
+	t.Cleanup(func() { disableDescendantSweep(t) })
 	if err := os.WriteFile(armed, nil, 0o644); err != nil {
 		t.Fatalf("arming the killer: %v", err)
+	}
+	// Released only once the killer is in its loop: released earlier, a kill
+	// helper process would get its kill(-1) in first and the scenario would
+	// prove nothing about a leftover that defeats one.
+	if !waitUntil(func() bool { _, err := os.Stat(firing); return err == nil }) {
+		t.Fatalf("the killer under uid %d wrote no firing file within %v of being armed", leased.UID, grandchildDeadline)
 	}
 
 	release()
@@ -409,37 +481,28 @@ func TestReleaseQuarantinesAUIDWhoseHelperIsKilled(t *testing.T) {
 	p.mu.Lock()
 	_, quarantined := p.quarantined[leased.UID]
 	p.mu.Unlock()
-	if !quarantined {
-		t.Fatalf("uid %d is not quarantined after a release whose helper the leftover kills, want it "+
-			"held out of the pool (#1168); log: %s", leased.UID, logged())
+	if quarantined {
+		t.Errorf("uid %d is quarantined after a release whose leftover loops kill -9 -1, want it back in "+
+			"the pool: the kill runs on a thread of this process, which the leftover cannot kill (#1223); "+
+			"log: %s", leased.UID, logged())
 	}
-	// The other uid is held and the leftover is still killing every helper, so
-	// the lease cannot be given the quarantined uid and must wait. The clock is
-	// moved past the retry interval first, so the lease does retry the helper
-	// (#1206) rather than skipping a uid quarantined a moment ago.
-	clock.advance(pastRetryInterval)
-	shortCtx, shortCancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer shortCancel()
-	if got, _, err := p.lease(shortCtx, runAs); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("lease while the leftover still defeats the helper = %+v, %v, want context.DeadlineExceeded: "+
-			"the quarantined uid %d must not be leased; log: %s", got, err, leased.UID, logged())
+	if live := liveOnly(processesOfUID(t, leased.UID)); len(live) != 0 {
+		t.Errorf("live processes of uid %d after release = %v, want none: the killer is itself a process of "+
+			"the uid, so the release's kill(-1) must take it (#1223); log: %s", leased.UID, live, logged())
 	}
 
-	// Clear the leftover; the next helper run succeeds and the uid recovers.
-	for _, proc := range processesOfUID(t, leased.UID) {
-		_ = syscall.Kill(proc.pid, syscall.SIGKILL)
-		var status syscall.WaitStatus
-		_, _ = syscall.Wait4(proc.pid, &status, 0, nil)
-	}
-	// The failed retry above re-armed the uid; due again only past the interval.
-	clock.advance(pastRetryInterval)
-	got, releaseGot, err := p.lease(ctx, runAs)
+	// The other uid is held, so the only uid this lease can take is the one
+	// just released; it must not have to wait for it.
+	shortCtx, shortCancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer shortCancel()
+	got, releaseGot, err := p.lease(shortCtx, runAs)
 	if err != nil {
-		t.Fatalf("lease after the leftover is gone = %v, want the recovered uid %d; log: %s", err, leased.UID, logged())
+		t.Fatalf("lease with uid %d held after the release = %v, want the released uid %d at once; log: %s",
+			other.UID, err, leased.UID, logged())
 	}
 	defer releaseGot()
 	if got.UID != leased.UID {
-		t.Errorf("lease after the leftover is gone UID = %d, want %d (the other uid %d is still held)",
+		t.Errorf("lease after the release UID = %d, want %d (the other uid %d is still held)",
 			got.UID, leased.UID, other.UID)
 	}
 }
@@ -506,5 +569,315 @@ func TestReleaseRunsNoHelperWhileTheSweepIsOff(t *testing.T) {
 		t.Errorf("live processes of uid %d %v after release = %v, want the sleeper still running: "+
 			"with the descendant sweep off nothing would reap what a helper's kill re-parents here, "+
 			"so the release must run no helper", leased.UID, killGateWindow, live)
+	}
+}
+
+// prGetDumpable is prctl's PR_GET_DUMPABLE option. The syscall package does
+// not export it.
+const prGetDumpable = 3
+
+// inThreadUID is the uid scenario 6 kills under.
+const inThreadUID uint32 = 61050
+
+// inThreadBystanderUID is the uid of scenario 6's bystander, which no row's
+// kill may reach.
+const inThreadBystanderUID uint32 = 61051
+
+// readDumpable returns this process's dumpable bit, prctl(PR_GET_DUMPABLE).
+// The bit belongs to the mm, so any thread reads the same value.
+func readDumpable(t *testing.T) uintptr {
+	t.Helper()
+
+	v, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, prGetDumpable, 0, 0)
+	if errno != 0 {
+		t.Fatalf("prctl(PR_GET_DUMPABLE): %v", errno)
+	}
+	return v
+}
+
+// credLines returns the Uid: and Gid: lines of one /proc status body, trimmed
+// and joined, so two threads compare equal only if all eight ids do.
+func credLines(status []byte) string {
+	var uids, gids string
+	for line := range strings.Lines(string(status)) {
+		switch {
+		case strings.HasPrefix(line, "Uid:"):
+			uids = strings.TrimSpace(line)
+		case strings.HasPrefix(line, "Gid:"):
+			gids = strings.TrimSpace(line)
+		}
+	}
+	return uids + " | " + gids
+}
+
+// selfCredLines returns credLines of /proc/self/status, the thread group
+// leader's credentials.
+func selfCredLines(t *testing.T) string {
+	t.Helper()
+
+	raw, err := os.ReadFile(procSelfStatus)
+	if err != nil {
+		t.Fatalf("reading %s: %v", procSelfStatus, err)
+	}
+	return credLines(raw)
+}
+
+// threadsWithOtherCreds returns, for every thread of this process whose
+// /proc/self/task/<tid>/status credLines differ from want, its tid mapped to
+// those lines. A thread that exits while it is read is skipped.
+func threadsWithOtherCreds(t *testing.T, want string) map[string]string {
+	t.Helper()
+
+	tasks, err := os.ReadDir(taskDir)
+	if err != nil {
+		t.Fatalf("listing %s: %v", taskDir, err)
+	}
+	odd := map[string]string{}
+	for _, task := range tasks {
+		raw, err := os.ReadFile(filepath.Join(taskDir, task.Name(), "status"))
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("reading the status of thread %s: %v", task.Name(), err)
+		}
+		if got := credLines(raw); got != want {
+			odd[task.Name()] = got
+		}
+	}
+	return odd
+}
+
+// waitUntil calls cond every 20ms until it reports true or grandchildDeadline
+// has passed, and returns its last answer.
+func waitUntil(cond func() bool) bool {
+	deadline := time.Now().Add(grandchildDeadline)
+	for {
+		if cond() {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// parentOf returns the PPid of pid from /proc/<pid>/status.
+func parentOf(t *testing.T, pid int) int {
+	t.Helper()
+
+	raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "status"))
+	if err != nil {
+		t.Fatalf("reading the status of %d: %v", pid, err)
+	}
+	for line := range strings.Lines(string(raw)) {
+		if value, found := strings.CutPrefix(line, "PPid:"); found {
+			ppid, err := strconv.Atoi(strings.TrimSpace(value))
+			if err != nil {
+				t.Fatalf("the PPid line of %d, %q: %v", pid, line, err)
+			}
+			return ppid
+		}
+	}
+	t.Fatalf("no PPid line in the status of %d", pid)
+	return 0
+}
+
+// isLiveUnder reports whether pid is a live, non-zombie process of uid.
+func isLiveUnder(t *testing.T, uid uint32, pid int) bool {
+	t.Helper()
+
+	return slices.ContainsFunc(liveOnly(processesOfUID(t, uid)), func(p uidProcess) bool { return p.pid == pid })
+}
+
+// startSleeperAs starts sleep 300 in a session of its own, under cred, or
+// under this process's own credentials for a nil cred, kills and reaps it at
+// cleanup, and returns its pid.
+func startSleeperAs(t *testing.T, sleep string, cred *syscall.Credential) int {
+	t.Helper()
+
+	cmd := exec.Command(sleep, "300")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Credential: cred}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting a sleeper under %+v: %v", cred, err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	return cmd.Process.Pid
+}
+
+// startForkHopper leaves, under uid, a leftover that starts its next
+// generation in the background and exits, over and over, so no pid of it
+// lives longer than one fork and an exec: the shape that slips between a
+// /proc scan's listing and its reads (#1223). Every generation rewrites the
+// ready file, whose path it returns, so a removed ready file that comes back
+// proves a generation survived where a single scan could miss it. It returns
+// once the ready file exists and a scan has listed a live process of the uid;
+// a single scan can miss every generation, so it scans until one does. At
+// cleanup a kill(-1) under the uid stops it, whatever the code under test did,
+// and every process of the uid is then killed and reaped.
+func startForkHopper(t *testing.T, uid uint32) string {
+	t.Helper()
+
+	sh := lookPathOrSkip(t, "sh")
+	dir := killFakeDir(t)
+	hopper := filepath.Join(dir, "hopper")
+	ready := filepath.Join(dir, "ready")
+	// No apostrophe in any path: t.TempDir puts none there.
+	fakeexec.WriteScript(t, hopper, []byte("#!/bin/sh\n"+
+		": > '"+ready+"'\n"+
+		"'"+hopper+"' </dev/null >/dev/null 2>&1 &\n"+
+		"exit 0\n"))
+	cred := &syscall.Credential{Uid: uid, Gid: uid}
+	// Registered first so it runs last, once the kill below has stopped the
+	// hopping and only reaping is left.
+	killLeftoversAtCleanup(t, uid)
+	t.Cleanup(func() {
+		stop := exec.Command(sh, "-c", "kill -9 -1")
+		stop.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Credential: cred}
+		_ = stop.Run()
+	})
+
+	first := exec.Command(hopper)
+	first.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Credential: cred}
+	if err := first.Start(); err != nil {
+		t.Fatalf("starting the hopper under uid %d: %v", uid, err)
+	}
+	// The first generation exits as soon as it has started the second.
+	_ = first.Wait()
+	if !waitUntil(func() bool { _, err := os.Stat(ready); return err == nil }) {
+		t.Fatalf("the hopper under uid %d wrote no ready file within %v", uid, grandchildDeadline)
+	}
+	if !waitUntil(func() bool { return len(liveOnly(processesOfUID(t, uid))) > 0 }) {
+		t.Fatalf("no scan within %v listed a live process of uid %d after the hopper started, want a "+
+			"generation of it: without one this row proves nothing about the kill", grandchildDeadline, uid)
+	}
+	return ready
+}
+
+// TestKillUIDInThread covers scenario 6 in the file header. Not parallel: it
+// changes a thread's credentials and reads every thread's.
+func TestKillUIDInThread(t *testing.T) {
+	if _, err := os.Stat(taskDir); err != nil {
+		t.Skipf("skipping: no %s (%v)", taskDir, err)
+	}
+	root := os.Geteuid() == 0
+
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+		// uid is the uid, and the gid, killUIDInThread is given.
+		uid uint32
+		// rootOnly skips the row off root: only root starts a leftover under
+		// another uid or can change a thread's uid at all.
+		rootOnly bool
+		// unprivilegedOnly skips the row as root, where the uid change succeeds.
+		unprivilegedOnly bool
+		// leftover is whether a fork-and-exit hopper runs under uid first.
+		leftover bool
+		// wantErr is whether killUIDInThread must return an error.
+		wantErr bool
+	}{
+		{
+			name:     "a leftover that forks and exits over and over under the uid is killed",
+			uid:      inThreadUID,
+			rootOnly: true,
+			leftover: true,
+		},
+		{
+			name:     "a uid with nothing left under it is success",
+			uid:      inThreadUID,
+			rootOnly: true,
+		},
+		{
+			name:    "uid 0 is refused and kills nothing",
+			uid:     0,
+			wantErr: true,
+		},
+		{
+			name:             "a caller that cannot change its uid fails closed",
+			uid:              inThreadUID,
+			unprivilegedOnly: true,
+			wantErr:          true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Attributes checked: the returned error, the live processes of the
+			// uid, the canary's and the bystander's liveness, PR_GET_DUMPABLE
+			// before and after, and every thread's Uid and Gid lines.
+			if tt.rootOnly {
+				requireRootOnLinuxForKillUID(t)
+			}
+			if tt.unprivilegedOnly && root {
+				t.Skip("skipping: as root the uid change succeeds, so there is no failure to fail closed on")
+			}
+			sleep := lookPathOrSkip(t, "sleep")
+
+			// The canary shares this process's uid: a kill(-1) that ran as that
+			// uid, or as root, would take it. The bystander is a second leased
+			// uid's process, which only a kill beyond uid X reaches.
+			canary := startSleeperAs(t, sleep, nil)
+			var bystander int
+			if root {
+				killLeftoversAtCleanup(t, inThreadBystanderUID)
+				bystander = startSleeperAs(t, sleep, &syscall.Credential{Uid: inThreadBystanderUID, Gid: inThreadBystanderUID})
+			}
+			var ready string
+			if tt.leftover {
+				ready = startForkHopper(t, tt.uid)
+			}
+			wantCreds := selfCredLines(t)
+			dumpableBefore := readDumpable(t)
+
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			err := killUIDInThread(ctx, tt.uid, tt.uid)
+
+			if (err != nil) != tt.wantErr {
+				t.Errorf("killUIDInThread(%d, %d) = %v, want an error: %v", tt.uid, tt.uid, err, tt.wantErr)
+			}
+			if err == nil && tt.uid != 0 {
+				if !waitUntil(func() bool { return len(liveOnly(processesOfUID(t, tt.uid))) == 0 }) {
+					t.Errorf("live processes of uid %d %v after killUIDInThread returned nil = %v, want none: "+
+						"kill(-1) as the uid reaches every one of them in one call, however fast they fork",
+						tt.uid, grandchildDeadline, liveOnly(processesOfUID(t, tt.uid)))
+				}
+			}
+			// A scan can miss a hopper that survived, so the hopper's own ready
+			// file is the proof: removed after the kill, any generation still
+			// running writes it again within milliseconds.
+			if tt.leftover && err == nil {
+				if rmErr := os.Remove(ready); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+					t.Fatalf("removing the hopper's ready file: %v", rmErr)
+				}
+				time.Sleep(killGateWindow)
+				if _, statErr := os.Stat(ready); statErr == nil {
+					t.Errorf("the hopper under uid %d wrote its ready file again %v after killUIDInThread returned "+
+						"nil, want it gone: a generation survived the kill", tt.uid, killGateWindow)
+				}
+			}
+			if !isLiveUnder(t, uint32(os.Getuid()), canary) {
+				t.Errorf("the canary %d under this process's own uid %d is gone after killUIDInThread(%d), want it "+
+					"alive: the kill must reach only uid %d, and nothing when it refuses", canary, os.Getuid(), tt.uid, tt.uid)
+			}
+			if root && !isLiveUnder(t, inThreadBystanderUID, bystander) {
+				t.Errorf("the bystander %d under uid %d is gone after killUIDInThread(%d), want it alive: a "+
+					"second leased uid's processes are out of the kill's reach", bystander, inThreadBystanderUID, tt.uid)
+			}
+			if after := readDumpable(t); after != dumpableBefore {
+				t.Errorf("PR_GET_DUMPABLE after killUIDInThread(%d) = %d, want %d as before: the uid change "+
+					"clears the bit for the whole process, so the caller must restore it", tt.uid, after, dumpableBefore)
+			}
+			var odd map[string]string
+			if !waitUntil(func() bool { odd = threadsWithOtherCreds(t, wantCreds); return len(odd) == 0 }) {
+				t.Errorf("threads with credentials other than this process's %q %v after killUIDInThread(%d) = %v, "+
+					"want none: the thread that changed uid must die, never go back to the runtime",
+					wantCreds, grandchildDeadline, tt.uid, odd)
+			}
+		})
 	}
 }

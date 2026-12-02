@@ -421,17 +421,19 @@
 // runChild the only way a child of the server may start, since anything else
 // is swept. Concurrent children cannot reach each other once Identity.UIDCount
 // names a range: every run leases its own uid from childUIDs for its lifetime
-// (#1111). Before a leased uid goes back to the pool, a kill helper re-exec'd
-// under it (DispatchKillUID) kills every process of that uid in one
-// kill(-1, SIGKILL), whatever the depth, so nothing a run left behind meets the
-// next run to lease it (#1112). The helper refuses, killing nothing, when it
-// runs as root or holds any effective capability, which a non-root server's
-// ambient CAP_KILL would otherwise let kill(-1) reach the whole pid namespace
-// with (#1169).
+// (#1111). Before a leased uid goes back to the pool, a thread of the server
+// itself that has become that uid alone (killUIDInThread) kills every process
+// of it in one kill(-1, SIGKILL), whatever the depth, so nothing a run left
+// behind meets the next run to lease it (#1112, #1223). There is no helper
+// process for a leftover to ptrace, seize or kill: the uid change makes the
+// process non-dumpable, and the thread ends with the kill. The kill refuses,
+// signalling nothing, for uid 0 or when the thread still holds an effective
+// capability, which a non-root server's ambient CAP_KILL would otherwise let
+// kill(-1) reach the whole pid namespace with (#1169). The re-exec'd
+// DispatchKillUID helper is no longer started.
 //
-// A leftover under a leased uid can make that helper fail on purpose, by
-// killing it, ptracing it or exhausting pids, so a helper that fails is not
-// taken as success. A failed release retries the helper up to
+// A kill that cannot be made, such as one from a server that is not root, is
+// not taken as success. A failed release retries the kill up to
 // maxReleaseAttempts runs and then quarantines the uid: no lease takes it, and
 // a later lease that finds nothing else free runs the helper on it once more
 // and takes it only if that run succeeds. That retry runs under the lease's own

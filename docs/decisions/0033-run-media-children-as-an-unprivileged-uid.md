@@ -120,12 +120,26 @@ with no supplementary groups.
   else, such as the Pi 4's four cores. If a stage's concurrency is raised above
   four, or the stages start to overlap, the add-on's count has to rise with it.
 - **Nothing outlives its uid's lease** (#1112). Before a leased uid goes back to
-  the pool, the server re-execs itself as a kill helper under that uid, which
-  calls `kill(-1, SIGKILL)`. The kernel signals every process of that uid in one
+  the pool, a thread of the server itself becomes that uid and calls
+  `kill(-1, SIGKILL)` (#1223; before it, a re-exec'd helper process did). The
+  thread is locked to its OS thread, switches with raw `setresgid` and
+  `setresuid` on that thread alone, never `syscall.Setresuid`, which changes every
+  thread, and is never unlocked, so Go ends it with the kill. The kernel signals every process of that uid in one
   call, so a `setsid` chain deeper than the sweep's pass bound, or a walker that
   forks faster than the sweep kills, is gone before the next run can lease the
-  uid. The helper's own sweep then reaps what the kill re-parented. A helper
-  still running as root refuses to kill anything, and so does one holding any
+  uid. A sweep then reaps what the kill re-parented. The uid change makes the
+  process non-dumpable (restored afterwards), so a leftover cannot ptrace the
+  thread, and there is no helper process to seize. One window is accepted: while
+  the thread holds the uid, a leftover can `tgkill` that one thread, and SIGKILL
+  to any thread ends the server, so an exploited child can at worst force a
+  supervisor restart during one `kill(-1)` call. So can a process outside the
+  server's pid namespace that shares the uid number, so the range must not
+  collide with a uid used on the host or by another container. The thread
+  clears the dumpable bit itself before it switches (the uid change would only
+  do it under `fs.suid_dumpable=0`), drops its supplementary groups, and the bit
+  is restored only once the thread has left `/proc`; kills run one at a time
+  because the bit is process-wide. A thread that would be root,
+  or that still holds any
   effective capability (`CapEff` in `/proc/self/status`, unreadable counting as
   held; #1169): a non-root server with ambient `CAP_SETUID`, `CAP_SETGID` or
   `CAP_KILL` would pass them across a non-root to non-root setuid and exec, and
@@ -133,12 +147,10 @@ with no supplementary groups.
   deployments run as root, whose setuid drops every capability. The helper runs only for a
   leased range: with a single shared uid it would kill sibling runs. The range
   must therefore be dedicated to the children: a range covering a login account's
-  uid would kill that user's processes after every run. A leftover can make the
-  helper fail on purpose: kill it, ptrace it or exhaust pids. So a helper that
-  fails to start, times out, is killed or exits non-zero is not success (#1168).
-  Nor is an exit 0 taken at its word (#1205): a leftover under the same uid can
-  ptrace or seize the helper and force a zero exit, or make it skip `kill(-1)`.
-  So after a zero exit the server, which no leftover can reach, scans `/proc` for
+  uid would kill that user's processes after every run. A kill that cannot be
+  made, such as from a server that is not root, is not success (#1168).
+  Nor is a success taken at its word (#1205, from when a helper process could be
+  ptraced or seized into a false zero exit): after the kill the server scans `/proc` for
   any live process holding the uid as its real, effective, saved or
   filesystem uid (a zombie leader whose other threads still run counts as
   live), polling for at most the sweep's 100 ms grace so a process the
