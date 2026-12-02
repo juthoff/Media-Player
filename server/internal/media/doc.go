@@ -429,13 +429,14 @@
 // process non-dumpable, and the thread ends with the kill. The kill refuses,
 // signalling nothing, for uid 0 or when the thread still holds an effective
 // capability, which a non-root server's ambient CAP_KILL would otherwise let
-// kill(-1) reach the whole pid namespace with (#1169). The re-exec'd
-// DispatchKillUID helper is no longer started.
+// kill(-1) reach the whole pid namespace with (#1169). An earlier version
+// re-exec'd the server as a helper process for this kill; that helper, its entry
+// point and its sentinel are gone (#1223, #1233).
 //
 // A kill that cannot be made, such as one from a server that is not root, is
 // not taken as success. A failed release retries the kill up to
 // maxReleaseAttempts runs and then quarantines the uid: no lease takes it, and
-// a later lease that finds nothing else free runs the helper on it once more
+// a later lease that finds nothing else free runs the kill on it once more
 // and takes it only if that run succeeds. That retry runs under the lease's own
 // context, so it stops with the caller's deadline, and a quarantined uid is
 // retried at most once per quarantineRetryInterval (#1206). A range whose every

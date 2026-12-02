@@ -282,9 +282,6 @@ func applyMemoryLimit(logger *slog.Logger, memoryLimitMiB int) {
 // file — observable either.
 func main() {
 	memlimit.Dispatch(os.Args[1:])
-	// The per-uid kill helper (#1112), re-exec'd the same way the trampoline
-	// is; it never returns on that path either.
-	media.DispatchKillUID(os.Args[1:])
 	applyUmask()
 	descendantSweep = media.EnableDescendantSweep
 
@@ -827,7 +824,7 @@ var errChildRangeHoldsServerUID = errors.New("the server's own uid is in the chi
 // too, so a setuid install could keep the server out of the range by euid
 // alone. The range is ChildUID through ChildUID+ChildUIDCount-1, one uid when
 // the count is unset, and a child leased a uid the server holds would run, with
-// its kill helper, as the server: a decoder exploit in that child could signal
+// the thread that kills a released uid's leftovers, as the server: a decoder exploit in that child could signal
 // the server, and would hold the admin token and the signing key. uids is
 // currentServerUIDs(), a parameter so a test that is not that uid can drive
 // every branch. The first match in the order real, effective, saved is named.

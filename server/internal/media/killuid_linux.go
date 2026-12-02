@@ -14,7 +14,9 @@ import (
 	"time"
 )
 
-// procSelfStatus is where the kernel reports this process's capability sets.
+// procSelfStatus is where the kernel reports the whole process's status, its
+// Uid and Gid lines among them. Only the tests read it, to check that the kill
+// thread's credentials never leak into the process's other threads.
 const procSelfStatus = "/proc/self/status"
 
 // procThreadStatus is the same report for the calling thread alone. A thread
@@ -38,14 +40,6 @@ const killUIDThreadAttempts = 8
 // leader, whose credentials every signal to the process is checked against. The
 // goroutine changed nothing before reporting it.
 var errKillUIDMainThread = errors.New("the kill goroutine ran on the main thread")
-
-// readProcSelfStatus is the reader holdsCapabilities hands capabilitiesHeld. A
-// var only so a test can replace it.
-var readProcSelfStatus = func() ([]byte, error) { return os.ReadFile(procSelfStatus) }
-
-// holdsCapabilities reports whether this process has any effective capability,
-// read from /proc/self/status, refusing when it cannot tell (#1169).
-func holdsCapabilities() bool { return capabilitiesHeld(readProcSelfStatus) }
 
 // holdsThreadCapabilities reports whether the calling thread has any effective
 // capability, read from /proc/thread-self/status and refusing when it cannot tell.

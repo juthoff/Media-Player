@@ -1,46 +1,38 @@
 //go:build unix
 
-// Tests for the per-uid kill helper's entry points (#1112): the internal argv
-// mode a run's uid lease execs, under that run's uid, just before the uid goes
-// back to childUIDs, so kill(-1, SIGKILL) reaches every process the run left
-// under that uid however deep its setsid'd chain, where the descendant sweep
-// stops at maxSweepPasses.
+// Tests for the per-uid kill's guard (#1112, #1223): the decision, given the
+// calling thread's euid and capabilities, whether kill(-1, SIGKILL) may run just
+// before a leased uid goes back to childUIDs, so the kill reaches every process
+// the run left under that uid however deep its setsid'd chain, where the
+// descendant sweep stops at maxSweepPasses.
 //
-// killUIDExit is the helper's whole decision, given its euid and a kill seam;
-// DispatchKillUID is what main and this package's TestMain call with
-// os.Args[1:], and it must leave every other invocation alone. What the helper
-// does to real processes is killuid_linux_test.go's.
+// killUIDExit is that whole decision, given an euid, a capability flag and a
+// kill seam. What the kill does to real processes is killuid_linux_test.go's.
 //
-// Package media, not media_test: killUIDExit and killUIDSentinel are
-// unexported.
+// Package media, not media_test: killUIDExit is unexported.
 //
 // Scenarios:
 //  1. killUIDExit decides from the euid and kill's answer — a table over a
 //     recording kill. checks, per case: the exit code, and kill's calls (pid
 //     and signal, in order):
-//     a. euid 0 → 72, kill never called: a helper still running as root must
+//     a. euid 0 → 72, kill never called: a thread still running as root must
 //     never kill(-1), which would signal every process on the host
 //     b. euid 2001, kill answers nil → 0, kill called once with (-1, SIGKILL)
 //     c. euid 2001, kill answers ESRCH (nothing left under the uid) → 0, one
 //     call
 //     d. euid 2001, kill answers EPERM → 71, one call
-//  2. DispatchKillUID leaves every other invocation alone — args nil, empty,
-//     ["x"] and [sentinel, "extra"]. checks: that the call returns, so the
-//     test binary is still running (an os.Exit inside a test fails the run
-//     with "unexpected call to os.Exit"). Root only: as root a mis-dispatch
-//     reaches killUIDExit's refusal and exits 72 without signalling anything,
-//     where under any other uid it would kill(-1) every process of the
-//     developer's own login
-//  3. capabilitiesHeld reports whether the process has any effective capability
-//     (#1169) — a table over an injected reader of /proc/self/status. checks:
+//  3. capabilitiesHeld reports whether the thread has any effective capability
+//     (#1169) — a table over an injected reader of a status file. checks:
 //     the verdict for a zero CapEff (false), a non-zero one, a status with no
 //     CapEff line, empty and malformed values, and a read error (all true:
-//     fail closed). killUIDExit's table (scenario 1) adds that a helper told it
+//     fail closed). killUIDExit's table (scenario 1) adds that a caller told it
 //     holds capabilities exits 72 without calling kill
 //
+// Scenario 2, DispatchKillUID leaving other invocations alone, is gone with
+// DispatchKillUID (#1233); the numbering is kept so the references to
+// scenarios 3 onward in other files still hold.
+//
 // Out of scope:
-//   - DispatchKillUID with exactly [sentinel]: it exits the process by design;
-//     killuid_linux_test.go drives it through a real exec.
 //   - Which exit code each errno other than ESRCH maps to beyond EPERM: the
 //     spec names one non-zero code for every other error, and EPERM stands for
 //     them.
@@ -48,7 +40,6 @@ package media
 
 import (
 	"errors"
-	"os"
 	"slices"
 	"syscall"
 	"testing"
@@ -176,38 +167,6 @@ func TestCapabilitiesHeld(t *testing.T) {
 				t.Errorf("capabilitiesHeld(%q, %v) = %v, want %v: only a CapEff of zero proves the "+
 					"helper holds nothing, and a status it cannot read or parse must refuse", tc.status, tc.readErr, got, tc.want)
 			}
-		})
-	}
-}
-
-// TestDispatchKillUIDIgnoresOtherInvocations covers scenario 2 in the file
-// header.
-func TestDispatchKillUIDIgnoresOtherInvocations(t *testing.T) {
-	if os.Geteuid() != 0 {
-		t.Skip("skipping: only as root does a mis-dispatch stop at killUIDExit's refusal; under any " +
-			"other uid it would kill(-1) every process of this user, the test runner included")
-	}
-	t.Parallel()
-
-	tests := []struct {
-		// name is the subtest's name.
-		name string
-		// args is what DispatchKillUID is handed as os.Args[1:].
-		args []string
-	}{
-		{name: "nil args", args: nil},
-		{name: "no args", args: []string{}},
-		{name: "another argument", args: []string{"x"}},
-		{name: "the sentinel followed by more", args: []string{killUIDSentinel, "extra"}},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			// Attributes checked: that DispatchKillUID returns. An os.Exit here
-			// ends the test binary, which go test reports as a failure.
-			t.Parallel()
-
-			DispatchKillUID(tc.args)
 		})
 	}
 }

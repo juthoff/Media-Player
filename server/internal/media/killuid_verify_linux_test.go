@@ -11,7 +11,7 @@
 // parseUIDStatus is the scan's pure parser of one /proc/<pid>/status body.
 //
 // Package media, not media_test: killUIDLeftovers, the sweep state and the
-// runKillHelper and uidHasLiveProcess seams are unexported. Scenarios 1 to 3
+// killAndSweepUID and uidHasLiveProcess seams are unexported. Scenarios 1 to 3
 // and 6 run unprivileged: they replace both seams and set sweep.on under
 // sweep.mu without the subreaper prctl, since with the seams replaced no child
 // is started. They swap package variables, so none is parallel;
@@ -20,17 +20,17 @@
 //
 // Scenarios:
 //  1. killUIDLeftovers' verdict from the helper and the scan — sweep on (or
-//     off), runKillHelper returning nil or an error, uidHasLiveProcess
+//     off), killAndSweepUID returning nil or an error, uidHasLiveProcess
 //     reporting a live process, none, or an error. Rows: helper clean but a
 //     process still holds the uid (false), helper clean and no process holds
 //     it (true), the scan failing (false, fail closed), the helper failing
 //     (false, scan never consulted), sweep off (true, neither seam consulted).
-//     checks: the return, runKillHelper's calls and their uid and gid,
+//     checks: the return, killAndSweepUID's calls and their uid and gid,
 //     uidHasLiveProcess's calls and their uid, and whether a WARN line naming
 //     the uid was logged
 //  2. a uid the helper reports clean but a process still holds is quarantined
 //     — sweep on, a pool of its own with killUIDLeftovers as its hook, both
-//     uids of {61040, 61040, 2} leased, runKillHelper returning nil and
+//     uids of {61040, 61040, 2} leased, killAndSweepUID returning nil and
 //     uidHasLiveProcess reporting the first uid live. checks: that the
 //     released uid is in p.quarantined and the other uid is not
 //  3. parseUIDStatus — one /proc/<pid>/status body per row: the uid as the
@@ -44,13 +44,13 @@
 //  5. a sleeper left under the uid while the helper kills nothing is
 //     quarantined (root only) — sweep on, a pool of its own with
 //     killUIDLeftovers as its hook, both uids of {61030, 61030, 2} leased, a
-//     sleep started setsid'd under the first one, runKillHelper replaced by one
+//     sleep started setsid'd under the first one, killAndSweepUID replaced by one
 //     that returns nil without killing anything, the real uidHasLiveProcess.
 //     checks: that the sleeper is live under the uid before release, that the
 //     released uid is in p.quarantined, and that a WARN line was logged. Not
 //     run here off linux or off root; it compiles for every linux target
 //  6. a ctx that ends stops killUIDLeftovers without blaming the helper
-//     (#1206) — sweep on, runKillHelper replaced by one that waits for its ctx
+//     (#1206) — sweep on, killAndSweepUID replaced by one that waits for its ctx
 //     and returns ctx.Err(), uidHasLiveProcess reporting nothing. Rows: a ctx
 //     already cancelled, a deadline passing while the helper runs. checks: the
 //     return (false: a run that did not finish proves nothing), that it
@@ -94,7 +94,7 @@ const verifyGrace = 10 * time.Millisecond
 
 // killVerifyCalls records what killUIDLeftovers asked the two seams.
 type killVerifyCalls struct {
-	// helper holds the uid and gid of each runKillHelper call.
+	// helper holds the uid and gid of each killAndSweepUID call.
 	helper [][2]uint32
 	// scanned holds the uid of each uidHasLiveProcess call.
 	scanned []uint32
@@ -102,7 +102,7 @@ type killVerifyCalls struct {
 
 // sweepOnWithoutSubreaper sets sweep.on and sweep.logger under sweep.mu, as
 // enableDescendantSweep does once its prctl and children read succeed, and
-// restores both at cleanup. No subreaper: with runKillHelper replaced no child
+// restores both at cleanup. No subreaper: with killAndSweepUID replaced no child
 // starts, so nothing is re-parented here for a sweep to reap.
 func sweepOnWithoutSubreaper(t *testing.T, logger *slog.Logger) {
 	t.Helper()
@@ -127,16 +127,16 @@ func shortenSweepGrace(t *testing.T) {
 	t.Cleanup(func() { sweepGrace = orig })
 }
 
-// stubKillVerify replaces runKillHelper with one returning helperErr and
+// stubKillVerify replaces killAndSweepUID with one returning helperErr and
 // uidHasLiveProcess with one returning live(uid) and liveErr, restores both at
 // cleanup, and returns what they were asked. A nil live reports no process.
 func stubKillVerify(t *testing.T, helperErr error, live func(uid uint32) bool, liveErr error) *killVerifyCalls {
 	t.Helper()
 
 	calls := &killVerifyCalls{}
-	origHelper, origScan := runKillHelper, uidHasLiveProcess
-	t.Cleanup(func() { runKillHelper, uidHasLiveProcess = origHelper, origScan })
-	runKillHelper = func(_ context.Context, uid, gid uint32, _ *slog.Logger) error {
+	origHelper, origScan := killAndSweepUID, uidHasLiveProcess
+	t.Cleanup(func() { killAndSweepUID, uidHasLiveProcess = origHelper, origScan })
+	killAndSweepUID = func(_ context.Context, uid, gid uint32, _ *slog.Logger) error {
 		calls.helper = append(calls.helper, [2]uint32{uid, gid})
 		return helperErr
 	}
@@ -162,7 +162,7 @@ func TestKillUIDLeftoversVerifiesTheUIDIsEmpty(t *testing.T) {
 		name string
 		// sweepOn is whether the descendant sweep is on.
 		sweepOn bool
-		// helperErr is what runKillHelper returns.
+		// helperErr is what killAndSweepUID returns.
 		helperErr error
 		// live is what uidHasLiveProcess reports for a uid; nil reports none.
 		live func(uint32) bool
@@ -170,7 +170,7 @@ func TestKillUIDLeftoversVerifiesTheUIDIsEmpty(t *testing.T) {
 		scanErr error
 		// want is killUIDLeftovers' return.
 		want bool
-		// wantHelperCalls is how many times runKillHelper must run.
+		// wantHelperCalls is how many times killAndSweepUID must run.
 		wantHelperCalls int
 		// wantScanned is whether uidHasLiveProcess must be consulted at all.
 		wantScanned bool
@@ -220,7 +220,7 @@ func TestKillUIDLeftoversVerifiesTheUIDIsEmpty(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Attributes checked: the return, runKillHelper's calls with their uid
+			// Attributes checked: the return, killAndSweepUID's calls with their uid
 			// and gid, uidHasLiveProcess's calls with their uid, and the WARN line.
 			logger, logged := warningRecorder()
 			if tt.sweepOn {
@@ -242,11 +242,11 @@ func TestKillUIDLeftoversVerifiesTheUIDIsEmpty(t *testing.T) {
 					uid, gid, got, tt.want, calls.helper, calls.scanned, logged())
 			}
 			if got := len(calls.helper); got != tt.wantHelperCalls {
-				t.Errorf("runKillHelper ran %d times, want %d", got, tt.wantHelperCalls)
+				t.Errorf("killAndSweepUID ran %d times, want %d", got, tt.wantHelperCalls)
 			}
 			for _, c := range calls.helper {
 				if c != [2]uint32{uid, gid} {
-					t.Errorf("runKillHelper called with uid, gid %v, want [%d %d]", c, uid, gid)
+					t.Errorf("killAndSweepUID called with uid, gid %v, want [%d %d]", c, uid, gid)
 				}
 			}
 			if scanned := len(calls.scanned) > 0; scanned != tt.wantScanned {
@@ -308,7 +308,7 @@ func TestKillUIDLeftoversStopsWithItsContext(t *testing.T) {
 			var helperCtxErrs []error
 			// A helper that never finishes on its own: only its ctx ends it, as
 			// runChild ends a child whose ctx is done.
-			runKillHelper = func(ctx context.Context, u, g uint32, _ *slog.Logger) error {
+			killAndSweepUID = func(ctx context.Context, u, g uint32, _ *slog.Logger) error {
 				calls.helper = append(calls.helper, [2]uint32{u, g})
 				<-ctx.Done()
 				helperCtxErrs = append(helperCtxErrs, ctx.Err())
@@ -328,7 +328,7 @@ func TestKillUIDLeftoversStopsWithItsContext(t *testing.T) {
 					"from the one given, not from Background with killUIDTimeout (%v)", took, killUIDTimeout)
 			}
 			if len(calls.helper) > 1 {
-				t.Errorf("runKillHelper ran %d times, want at most 1", len(calls.helper))
+				t.Errorf("killAndSweepUID ran %d times, want at most 1", len(calls.helper))
 			}
 			for i, err := range helperCtxErrs {
 				if err == nil {
@@ -526,9 +526,9 @@ func TestReleaseQuarantinesAUIDASleeperStillHolds(t *testing.T) {
 
 	sweepOnWithoutSubreaper(t, logger)
 	shortenSweepGrace(t)
-	origHelper := runKillHelper
-	t.Cleanup(func() { runKillHelper = origHelper })
-	runKillHelper = func(context.Context, uint32, uint32, *slog.Logger) error { return nil }
+	origHelper := killAndSweepUID
+	t.Cleanup(func() { killAndSweepUID = origHelper })
+	killAndSweepUID = func(context.Context, uint32, uint32, *slog.Logger) error { return nil }
 
 	release()
 

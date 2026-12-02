@@ -104,7 +104,7 @@ with no supplementary groups.
   dedicated to the children: the server refuses to boot when its own real,
   effective or saved uid is in it (#1170, #1207; kill(2) matches a target by
   its real or saved uid too), since a child leased that uid would run, and be killed
-  by the helper below, as the server itself. The check lives in
+  by the kill below, as the server itself. The check lives in
   `cmd/mediaserver`, not in `config.Validate`, because only the process knows
   its uid.
 
@@ -116,13 +116,14 @@ with no supplementary groups.
   at `defaultProbeConcurrency` = 2 (thumbnails and conversions run at
   `defaultThumbnailConcurrency` = 1), and the boot self-checks run one at a
   time before the scanner exists. Four is that peak plus two spare uids, so a
-  uid quarantined by a failing kill helper (#1168) does not queue the next
+  uid quarantined by a failing kill (#1168) does not queue the next
   probe, even with a second one out. The number is not derived from anything
   else, such as the Pi 4's four cores. If a stage's concurrency is raised above
   four, or the stages start to overlap, the add-on's count has to rise with it.
 - **Nothing outlives its uid's lease** (#1112). Before a leased uid goes back to
   the pool, a thread of the server itself becomes that uid and calls
-  `kill(-1, SIGKILL)` (#1223; before it, a re-exec'd helper process did). The
+  `kill(-1, SIGKILL)` (#1223; before it, a re-exec'd helper process did, and
+  #1233 removed that helper's entry point, sentinel and test hooks). The
   thread is locked to its OS thread, switches with raw `setresgid` and
   `setresuid` on that thread alone, never `syscall.Setresuid`, which changes every
   thread, and is never unlocked, so Go ends it with the kill. The kernel signals every process of that uid in one
@@ -145,7 +146,7 @@ with no supplementary groups.
   held; #1169): a non-root server with ambient `CAP_SETUID`, `CAP_SETGID` or
   `CAP_KILL` would pass them across a non-root to non-root setuid and exec, and
   `kill(-1)` would then hit every process of the pid namespace. Both shipped
-  deployments run as root, whose setuid drops every capability. The helper runs only for a
+  deployments run as root, whose setuid drops every capability. The kill runs only for a
   leased range: with a single shared uid it would kill sibling runs. The range
   must therefore be dedicated to the children: a range covering a login account's
   uid would kill that user's processes after every run. A kill that cannot be
@@ -155,14 +156,14 @@ with no supplementary groups.
   any live process holding the uid as its real, effective, saved or
   filesystem uid (a zombie leader whose other threads still run counts as
   live), polling for at most the sweep's 100 ms grace so a process the
-  helper just killed can leave `/proc`. A survivor, or a `/proc` that cannot be
+  kill just made can leave `/proc`. A survivor, or a `/proc` that cannot be
   read, is a failed run like any other. Release retries it up to three runs and
   then quarantines the uid with an ERROR log. A quarantined uid is never leased. A later lease that finds no other uid
-  free runs the helper on it once more and takes it only if that run succeeds
+  free runs the kill on it once more and takes it only if that run succeeds
   (#1206). That run is bounded by the lease's own context, so it ends with the
   caller's deadline, and a lease whose context is already done runs none. A
   quarantined uid is retried at most once per 30 seconds, counted from its last
-  failed run, so a leftover that keeps defeating the helper costs one retry per
+  failed run, so a leftover that keeps defeating the kill costs one retry per
   uid per interval, not one per file of a scan. When every uid of the range is
   quarantined, or none is yet due, a lease fails at once with
   `ErrUIDRangeQuarantined` instead of waiting out its context, and a scan reads

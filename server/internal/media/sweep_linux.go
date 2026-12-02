@@ -106,12 +106,12 @@ func logQuarantinedUID(uid uint32) {
 // is defence in depth, not the proof: the kill is. A scan that cannot read
 // /proc fails closed.
 //
-// parent bounds the run (#1206): the helper's timeout is derived from it, so a
+// parent bounds the run (#1206): the kill's timeout is derived from it, so a
 // lease retrying a quarantined uid under a caller's deadline never outlasts that
-// deadline. A parent that ends before the helper succeeds reports the uid not
-// clean, without a WARN: the helper did not fail, the caller stopped waiting.
+// deadline. A parent that ends before the kill succeeds reports the uid not
+// clean, without a WARN: the kill did not fail, the caller stopped waiting.
 // A release passes context.Background(), since the run it follows may already
-// have a done ctx, and a done ctx would kill the helper first.
+// have a done ctx, and a done ctx would stop the kill first.
 func killUIDLeftovers(parent context.Context, uid, gid uint32) bool {
 	sweep.mu.Lock()
 	on, logger := sweep.on, sweep.logger
@@ -124,7 +124,7 @@ func killUIDLeftovers(parent context.Context, uid, gid uint32) bool {
 	}
 	ctx, cancel := context.WithTimeout(parent, killUIDTimeout)
 	defer cancel()
-	if err := runKillHelper(ctx, uid, gid, logger); err != nil {
+	if err := killAndSweepUID(ctx, uid, gid, logger); err != nil {
 		if parent.Err() != nil {
 			return false
 		}
@@ -135,7 +135,7 @@ func killUIDLeftovers(parent context.Context, uid, gid uint32) bool {
 	if parent.Err() != nil {
 		return false
 	}
-	// The helper's exit status is only a claim, see the doc comment (#1205).
+	// The kill's success is only a claim, see the doc comment (#1205).
 	live, err := waitUIDEmpty(uid)
 	if err != nil {
 		logger.WarnContext(ctx, "could not check that a released child uid is empty; the pool retries it and then quarantines the uid",
@@ -150,15 +150,15 @@ func killUIDLeftovers(parent context.Context, uid, gid uint32) bool {
 	return true
 }
 
-// runKillHelper kills every process of uid from a thread of this process that
+// killAndSweepUID kills every process of uid from a thread of this process that
 // has become uid and gid (killUIDInThread, #1223), then sweeps what the kill
-// re-parented here, which the helper process's own sweep used to reap. Its name
-// is from the helper process it replaced. A var only so a test can make the
-// kill falsely succeed (#1205).
+// re-parented here. It was runKillHelper while a re-exec'd helper process did
+// the kill (#1233). A var only so a test can make the kill falsely succeed
+// (#1205).
 //
 // uid is used as is, never leased again: the finishing run's lease holds it
 // until this returns, so no other run is under it when kill(-1) fires.
-var runKillHelper = func(ctx context.Context, uid, gid uint32, logger *slog.Logger) error {
+var killAndSweepUID = func(ctx context.Context, uid, gid uint32, logger *slog.Logger) error {
 	if err := killUIDInThread(ctx, uid, gid); err != nil {
 		return err
 	}

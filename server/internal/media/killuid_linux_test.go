@@ -4,26 +4,18 @@
 // uid (#1112). The descendant sweep (sweep_linux_test.go) kills one generation
 // of setsid'd orphans per pass and stops at maxSweepPasses, so a chain deeper
 // than that outlives the run. On linux the process-wide childUIDs pool runs
-// killUIDLeftovers before a leased uid goes back: while the sweep is on, it
-// execs this binary (/proc/self/exe) in its kill-helper mode under that uid,
-// through childCmd and runChild, and the helper's kill(-1, SIGKILL) reaches
-// every process of the uid in one call, whatever the depth; the helper run's
-// own sweep then reaps what the kill re-parented here.
-//
-// #1223 makes that kill atomic: a same-uid leftover could seize the helper
-// process, and one that keeps forking and exiting slips past the /proc scan
-// that checks the helper's word. So runKillHelper instead runs
-// killUIDInThread, which drops one locked OS thread of this process alone to
-// the uid with raw setresgid and setresuid, calls kill(-1, SIGKILL) there
-// through killUIDExit's guard, lets that thread die, and restores the dumpable
-// bit the uid change cleared; runKillHelper then runs sweepDescendants to reap
-// what the kill re-parented here. No helper process is left for a leftover to
-// kill or ptrace.
+// killUIDLeftovers before a leased uid goes back: while the sweep is on,
+// killAndSweepUID runs killUIDInThread (#1223), which drops one locked OS thread
+// of this process alone to the uid with raw setresgid and setresuid, calls
+// kill(-1, SIGKILL) there through killUIDExit's guard, lets that thread die, and
+// restores the dumpable bit the uid change cleared, so the kill reaches every
+// process of the uid in one call, whatever the depth. killAndSweepUID then runs
+// sweepDescendants to reap what the kill re-parented here. No helper process
+// exists for a leftover to kill or ptrace; the re-exec helper this file's first
+// version tested is gone (#1233).
 //
 // Package media, not media_test: childUIDs, the sweep state, childCmd,
-// runChild and killUIDInThread are unexported. TestMain (media_test.go)
-// answers the helper's sentinel, which is what makes /proc/self/exe a kill
-// helper inside a test.
+// runChild and killUIDInThread are unexported.
 //
 // Scenarios 2, 3 and 5, and scenario 6's rows marked root only, are root only,
 // since only root starts a child under another uid; CI's test job runs as an
@@ -56,8 +48,9 @@
 //     sleeper and exits once it has left the session. checks: that the
 //     sleeper is still alive killGateWindow after release returned. The
 //     sleeper is killed and reaped at cleanup
-//  4. holdsCapabilities reads /proc/self/status through readProcSelfStatus
-//     (#1169) — checks: the verdict for this process (false unprivileged) and for a replaced reader returning a zero and a non-zero CapEff
+//  4. (retired with the process-wide holdsCapabilities, #1233: the thread's own
+//     capabilities are read by holdsThreadCapabilities, which scenario 6 and
+//     killuid_test.go's capabilitiesHeld table cover)
 //  5. a leftover that loops kill -9 -1 under its uid no longer defeats the
 //     release (#1223; root only; before #1223 it killed every helper and got
 //     the uid quarantined, #1168) — a pool of its own with killUIDLeftovers as
@@ -93,13 +86,12 @@
 //     shows the caller survived its own kill(-1)
 //
 // Out of scope:
-//   - The helper as root, or a failing kill: killuid_test.go's killUIDExit
-//     table. A helper whose exec fails is logged at WARN and reported
-//     as failed to the pool (uidlease_test.go's scenarios 13 to 17 cover what
-//     the pool does with that); scenarios 2 and 5's failure messages carry the
-//     log.
-//   - The helper's 5 s timeout: a kill(-1) returns at once, and holding the
-//     helper up would need a seam the spec does not have.
+//   - A thread that is root, or a failing kill: killuid_test.go's killUIDExit
+//     table. A kill that fails is logged at WARN and reported as failed to the
+//     pool (uidlease_test.go's scenarios 13 to 17 cover what the pool does with
+//     that); scenarios 2 and 5's failure messages carry the log.
+//   - The kill's 5 s timeout: a kill(-1) returns at once, and holding it up
+//     would need a seam the spec does not have.
 //   - A leftover that tgkills the locked thread while it holds the uid: the
 //     window is one kill(-1) syscall, and the plan accepts the server restart
 //     it would cost (ADR 0033); no unit test can aim a signal into it.
@@ -260,31 +252,6 @@ func TestChildUIDsCarriesTheKillHook(t *testing.T) {
 	if childUIDs.beforeRelease == nil {
 		t.Fatal("childUIDs.beforeRelease = nil, want killUIDLeftovers: without it a released uid " +
 			"goes back with whatever its run left running under it (#1112)")
-	}
-}
-
-// TestHoldsCapabilitiesReadsProcSelfStatus covers scenario 4 in the file
-// header. Not parallel: it swaps the package-level reader.
-func TestHoldsCapabilitiesReadsProcSelfStatus(t *testing.T) {
-	// Attributes checked: the verdict through the real seam and through a
-	// replaced one.
-	if _, err := os.Stat(procSelfStatus); err != nil {
-		t.Skipf("skipping: no %s (%v)", procSelfStatus, err)
-	}
-	if os.Geteuid() != 0 && holdsCapabilities() {
-		t.Error("holdsCapabilities() = true for an unprivileged test binary, want false: " +
-			"its /proc/self/status shows a CapEff of zero")
-	}
-
-	orig := readProcSelfStatus
-	t.Cleanup(func() { readProcSelfStatus = orig })
-	readProcSelfStatus = func() ([]byte, error) { return []byte("CapEff:\t0000000000000000\n"), nil }
-	if holdsCapabilities() {
-		t.Error("holdsCapabilities() = true with a CapEff of zero from the reader, want false")
-	}
-	readProcSelfStatus = func() ([]byte, error) { return []byte("CapEff:\t0000000000000001\n"), nil }
-	if !holdsCapabilities() {
-		t.Error("holdsCapabilities() = false with a non-zero CapEff from the reader, want true")
 	}
 }
 

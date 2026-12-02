@@ -1,9 +1,9 @@
 // Tests for the boot refusal of a child uid range that holds one of the
 // server's own uids (#1170, #1207).
 //
-// The per-uid kill helper (#1112) ends a lease by killing every process of the
-// leased uid. Were that uid the server's own, the helper, and any media child,
-// would run as the server itself, so the helper's kill would take the server
+// The per-uid kill (#1112, #1223) ends a lease by killing every process of the
+// leased uid. Were that uid the server's own, the killing thread, and any media
+// child, would run as the server itself, so the kill would take the server
 // down and a decoder exploit would own the process holding the admin token.
 // kill(2) matches a target by its real or saved uid as well as its effective
 // one (#1207), so a server whose real or saved uid is in the range is just as
