@@ -29,7 +29,12 @@ Two things under here are per-machine and must never be committed — see **Loca
 | `scheduled_tasks.lock` | **Local-only.** Runtime state. Gitignored. |
 
 The repository root also carries `.rgignore`: the credential globs that `block-sensitive-paths.sh`
-refuses on a command line and that `rg` skips on its own.
+refuses on a command line and that `rg` skips on its own. `grep` and `ugrep` do not read it, which
+is why that hook also refuses their recursive searches over a tree holding a listed path. Its
+fixture project roots live under `hooks/test/fixtures/`: `anchored/` (a root-anchored glob) and
+`grep-tree/` (a `*.secret` glob and a `private/` directory, with `with-secret/`, `nested/deep/` and
+`holder/private/` holding matches and `clean/` holding none), used through a case's `env` setting
+`CLAUDE_PROJECT_DIR`.
 
 ## How the hooks work
 
@@ -107,7 +112,7 @@ registered in `settings.json`):
 
 | Hook | Direction | |
 |---|---|---|
-| `block-sensitive-paths.sh` | deny | A command that names a credential path — any token matching a glob in `.rgignore`, or an existing file one matches — and `rg`/`grep` run with `--no-ignore`, `-u` or `--ignore-files=`, which would bypass that file, also behind a wrapper and the options it takes arguments for (`timeout -s KILL 5 rg`, `env -u HOME rg`, `xargs -I % rg`, #1197). |
+| `block-sensitive-paths.sh` | deny | A command that names a credential path — any token matching a glob in `.rgignore`, or an existing file one matches — and `rg`/`grep` run with `--no-ignore`, `-u` or `--ignore-files=`, which would bypass that file, also behind a wrapper and the options it takes arguments for (`timeout -s KILL 5 rg`, `env -u HOME rg`, `xargs -I % rg`, #1197), also when the flag sits on a backslash-newline continuation line (#1196) or inside `$(…)` or backticks, and with `RIPGREP_CONFIG_PATH=` in front of the command, bare or after `env` (#1198). `ls \| xargs rg k` is accepted: a flag read from a file name is only known at run time. An `rg -g`/`--glob`/`--iglob` whose value matches an `.rgignore` glob or directory by basename (`-g options.json`) is refused too, since a glob overrides every ignore rule (#1194); `!`-negated globs pass. A recursive `grep`, `egrep`, `fgrep`, `rgrep`, `ugrep` or `ug` (`-r`, `-R`, `--recursive`, `-d recurse`) over a directory holding a path `.rgignore` lists, or over the project root when it names no path, is refused unless an `--exclude`, `--exclude-dir` or `--exclude-from` flag is present, because only `rg` reads `.rgignore` (#1195). The check lists the tree with `find`, so it depends on what is on disk; `Bash(grep:*)` in `settings.json` is unchanged. |
 | `block-scripts-data-reads.sh` | deny | Reading a data file under any `scripts/` path component (also for Read and Grep). Code (`.sh .go .ts .tsx .js .mjs .cjs`) and `.md` pass; `rg` over such a directory must be narrowed with `-t go`/`-t ts`, also behind a wrapper, an opener or a keyword (`command rg`, `(rg …)`, `timeout 5 rg`, #1199). |
 | `block-cd.sh` | deny | `cd`, `pushd` or `popd` in command position, including after `{` and inside `$(…)`, and `env -C`/`--chdir` among env's own options (#1145), also behind `exec`, `time`, `nohup`, `xargs`, `nice`, `timeout`, `sudo` and their options (#1190). Heredoc bodies and quoted strings are stripped first, so a commit message that says "cd" passes. |
 | `no-shell-variables.sh` | deny | `$NAME` and `${…}` outside single quotes, assignments in command position, `export`/`read`/`let`/`mapfile`/`set -a`, loops (also after `then`/`else`), env prefixes whose value is a path, and the same checks again on the payload of `bash -c`. |

@@ -1,0 +1,1 @@
+fixture content that no .rgignore entry matches

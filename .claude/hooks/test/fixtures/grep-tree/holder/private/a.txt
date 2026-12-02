@@ -1,0 +1,1 @@
+fixture content in a listed directory

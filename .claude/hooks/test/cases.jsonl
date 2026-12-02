@@ -795,3 +795,62 @@
 {"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg --ignore-files=x foo server"}}
 {"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg -n x-uu server"}}
 {"expect":"deny","reason":"Do not use sed or awk","hook":"deny-sed-awk","tool_name":"Bash","tool_input":{"command":"git status\nsed -n 1p f"}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg k \\\n--no-ignore ."}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg -n \\\n  -t go \\\n  -uu k ."}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg -n \\\n  -t go k server"}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"echo a \\\\\nrg --no-ignore k ."}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"echo $(rg --no-ignore k .)"}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"echo `rg --no-ignore k .`"}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"x=$(timeout 5 rg -uu k .)"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"echo $(rg -n k server)"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"echo `git status`"}}
+{"expect":"deny","reason":"RIPGREP_CONFIG_PATH","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"RIPGREP_CONFIG_PATH=rgcfg rg k ."}}
+{"expect":"deny","reason":"RIPGREP_CONFIG_PATH","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"env RIPGREP_CONFIG_PATH=rgcfg rg k ."}}
+{"expect":"deny","reason":"RIPGREP_CONFIG_PATH","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"FOO=1 RIPGREP_CONFIG_PATH=rgcfg grep -rn k server"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"FOO=1 rg k ."}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg RIPGREP_CONFIG_PATH=x server"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"ls server | xargs rg k"}}
+{"expect":"deny","reason":"--glob","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg -g options.json k deploy"}}
+{"expect":"deny","reason":"--glob","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg -goptions.json k deploy"}}
+{"expect":"deny","reason":"--glob","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg --glob=options.json k deploy"}}
+{"expect":"deny","reason":"--glob","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg --glob options.json k deploy"}}
+{"expect":"deny","reason":"--glob","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg --iglob options.json k deploy"}}
+{"expect":"deny","reason":"--glob","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg --iglob=OPTIONS.JSON k deploy"}}
+{"expect":"deny","reason":"--glob","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg -ng options.json k deploy"}}
+{"expect":"deny","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg -g .env k ."}}
+{"expect":"deny","reason":"--glob","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg -g .env.local k ."}}
+{"expect":"deny","reason":"--glob","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg -g deploy/addon/options.json k ."}}
+{"expect":"deny","reason":"--glob","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg -g secrets k ."}}
+{"expect":"deny","reason":"--glob","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg --glob=secrets/** k ."}}
+{"expect":"deny","reason":"--glob","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg -g *.json k deploy"}}
+{"expect":"deny","reason":"--glob","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"timeout 5 rg -g options.json k deploy"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg -g *.go k server"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg --glob=*.go k server"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg -g !options.json k deploy"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg --glob=!*.pem k ."}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg -g *.go -g !secrets k ."}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg -t go -n k server"}}
+{"expect":"deny","reason":"recursive","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"grep -rn k with-secret"}}
+{"expect":"deny","reason":"recursive","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"grep -r k ."}}
+{"expect":"deny","reason":"recursive","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"grep -rn k"}}
+{"expect":"deny","reason":"recursive","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"grep -R k nested"}}
+{"expect":"deny","reason":"recursive","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"grep --recursive k with-secret"}}
+{"expect":"deny","reason":"recursive","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"grep --dereference-recursive k with-secret"}}
+{"expect":"deny","reason":"recursive","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"grep -d recurse k with-secret"}}
+{"expect":"deny","reason":"recursive","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"grep -ir k holder"}}
+{"expect":"deny","reason":"recursive","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"ugrep -r k with-secret"}}
+{"expect":"deny","reason":"recursive","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"ug -R k ."}}
+{"expect":"deny","reason":"recursive","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"ugrep -3 k with-secret"}}
+{"expect":"deny","reason":"recursive","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"timeout 5 grep -rn k with-secret"}}
+{"expect":"deny","reason":"recursive","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"rgrep k with-secret"}}
+{"expect":"deny","reason":"recursive","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"grep -rn k PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree/with-secret"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"grep -rn --exclude-dir=with-secret --exclude-dir=nested --exclude-dir=holder k ."}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"grep -rn --exclude=token.secret k with-secret"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"grep -rn --exclude-from=ignorelist k ."}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"ugrep -r --exclude-dir=with-secret k ."}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"grep -rn k clean"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"ugrep -r k clean"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"grep -n k notes.txt"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"grep -rn k notes.txt"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"grep k with-secret"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","env":{"CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-tree"},"tool_input":{"command":"rg -n k with-secret"}}

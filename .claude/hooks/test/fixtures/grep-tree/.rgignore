@@ -1,0 +1,5 @@
+# Fixture for the block-sensitive-paths cases on a recursive grep or ugrep (#1195): a project root
+# whose secret list holds one file glob and one directory. with-secret/ and nested/ each hold a
+# *.secret file, holder/ holds a private/ directory, clean/ holds neither.
+*.secret
+private/
