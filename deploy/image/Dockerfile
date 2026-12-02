@@ -37,9 +37,13 @@ COPY --chmod=0755 mediaserver-linux-${TARGETARCH} /usr/bin/mediaserver
 # containers. The listen address matches EXPOSE.
 ENV MEDIAPLAYER_DATA_DIR=/data
 ENV MEDIAPLAYER_HTTP_ADDR=:8080
-# The mediachild account above. A mounted library must be readable by uid 2001, as on the Pi.
+# The mediachild account above, and the range of uids the children lease from, as on the Pi
+# (#1111, #1160): 2001-2004, all sharing gid 2001, so two children running at once never share a
+# uid. Only 2001 has an account; setuid needs none for the rest. A mounted library must be readable
+# by every uid of the range, which in practice means through its group or other bits.
 ENV MEDIAPLAYER_RUNTIME_CHILD_UID=2001
 ENV MEDIAPLAYER_RUNTIME_CHILD_GID=2001
+ENV MEDIAPLAYER_RUNTIME_CHILD_UID_COUNT=4
 EXPOSE 8080
 
 CMD ["/usr/bin/mediaserver"]

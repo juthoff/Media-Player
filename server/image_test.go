@@ -53,6 +53,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -310,6 +311,11 @@ func TestImageDockerfileBuildsTheMultiArchImage(t *testing.T) {
 		// untrusted media as root.
 		{key: "MEDIAPLAYER_RUNTIME_CHILD_UID", want: addonChildID},
 		{key: "MEDIAPLAYER_RUNTIME_CHILD_GID", want: addonChildID},
+		// #1160: the range, not a single uid, as the add-on's
+		// options-to-config.jq sets it (#1111), so two children running at once
+		// never share a uid in this image either. The image creates no
+		// accounts for 2002-2004: setuid needs none (ADR 0033).
+		{key: "MEDIAPLAYER_RUNTIME_CHILD_UID_COUNT", want: strconv.Itoa(addonChildUIDCount)},
 	}
 	for _, tt := range envs {
 		t.Run("ENV sets "+tt.key, func(t *testing.T) {

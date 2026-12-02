@@ -40,8 +40,11 @@ docker buildx build --platform linux/amd64 --load -t mediaplayer:dev bin/image  
 ### Running it
 
 The image sets `MEDIAPLAYER_DATA_DIR=/data`, `MEDIAPLAYER_HTTP_ADDR=:8080`, and
-`MEDIAPLAYER_RUNTIME_CHILD_UID`/`_GID=2001`, so `ffprobe` and `ffmpeg` run as `mediachild` the way
-they do in the add-on. A mounted library must therefore be readable by uid 2001. Everything else
+`MEDIAPLAYER_RUNTIME_CHILD_UID`/`_GID=2001` and `MEDIAPLAYER_RUNTIME_CHILD_UID_COUNT=4`, so
+`ffprobe` and `ffmpeg` run as `mediachild` the way they do in the add-on, each concurrent child
+leasing its own uid from 2001–2004 and sharing gid 2001 (#1160). Only 2001 has an account in the
+image; `setuid` needs none for the others. A mounted library must therefore be readable by every uid
+of that range, through its group or other bits: the owner bits of one uid cover only that uid. Everything else
 comes from `MEDIAPLAYER_*` variables (root [`README.md`](../../README.md#configuration)) or from a
 mounted configuration file. The library roots can only be given in the file:
 

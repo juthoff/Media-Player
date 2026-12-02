@@ -15,6 +15,9 @@
 # the ffprobe/ffmpeg children run as mediachild, uid and gid 2001, the account the Dockerfile
 # creates, so a decoder exploit cannot read /data (#717); with childUidCount 4 each concurrent child
 # leases its own uid from 2001–2004, sharing gid 2001, so two children never share a uid (#1111).
+# The 4 is the peak number of concurrent children (the scanner's two probes, never overlapping its
+# one thumbnail or conversion) plus two spare uids for a quarantined one (#1159, ADR 0033, "Why
+# four"); raise it with any stage's concurrency, or runs queue in the lease pool.
 # Every other server setting is an option,
 # except the three README.md's parity table names as not offered (#44).
 #

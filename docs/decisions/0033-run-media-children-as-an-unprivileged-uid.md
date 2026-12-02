@@ -106,6 +106,19 @@ with no supplementary groups.
   by the helper below, as the server itself. The check lives in
   `cmd/mediaserver`, not in `config.Validate`, because only the process knows
   its uid.
+
+  **Why four** (#1159). The count must be at least the peak number of
+  concurrent children, or a run queues in the pool for a uid it does not need
+  to wait for. Today that peak is two. One scan runs at a time and its roots
+  run in turn; within a root the probe, thumbnail and subtitle-conversion
+  stages run one after another, never together. The probe stage is the widest,
+  at `defaultProbeConcurrency` = 2 (thumbnails and conversions run at
+  `defaultThumbnailConcurrency` = 1), and the boot self-checks run one at a
+  time before the scanner exists. Four is that peak plus two spare uids, so a
+  uid quarantined by a failing kill helper (#1168) does not queue the next
+  probe, even with a second one out. The number is not derived from anything
+  else, such as the Pi 4's four cores. If a stage's concurrency is raised above
+  four, or the stages start to overlap, the add-on's count has to rise with it.
 - **Nothing outlives its uid's lease** (#1112). Before a leased uid goes back to
   the pool, the server re-execs itself as a kill helper under that uid, which
   calls `kill(-1, SIGKILL)`. The kernel signals every process of that uid in one
