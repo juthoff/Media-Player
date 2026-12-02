@@ -932,3 +932,30 @@
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git apply --stat p.patch"}}
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git update-index --refresh"}}
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git update-index --chmod=+x server/x.sh"}}
+{"expect":"deny","reason":"Refusing 'cd'","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"echo \"<<'EOF'\"\ncd /\nEOF"}}
+{"expect":"deny","reason":"Refusing 'cd'","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"true # <<'EOF'\ncd /\nEOF"}}
+{"expect":"deny","reason":"Refusing 'cd'","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"cat <<'EOF'\ncd /"}}
+{"expect":"deny","reason":"Refusing 'cd'","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"echo $((1<<E))\ncd /\nE"}}
+{"expect":"deny","reason":"Refusing 'cd'","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"echo ${x:-<<E}\ncd /\nE"}}
+{"expect":"deny","reason":"Refusing 'cd'","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"echo $(cat <<'E')\ncd /\nE"}}
+{"expect":"deny","reason":"Refusing 'cd'","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"cat <<'E'\r\nx\nE\r\ncd /"}}
+{"expect":"deny","reason":"Refusing 'cd'","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"echo $\\\n'x\\'<<E'\ncd /\nE"}}
+{"expect":"deny","reason":"Refusing 'cd'","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"echo $'x\\'<<E'\ncd /\nE"}}
+{"expect":"pass","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\nfix: do not cd / here\n\nIt isn't (a) test # either.\nEOF\ngit status"}}
+{"expect":"deny","hook":"no-shell-variables","tool_name":"Bash","tool_input":{"command":"echo \"<<'EOF'\"\nd=x\nEOF"}}
+{"expect":"deny","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"echo \"<<'EOF'\"\nls /tmp/foo\nEOF"}}
+{"expect":"deny","hook":"block-inline-code","tool_name":"Bash","tool_input":{"command":"echo \"<<'EOF'\"\nnode -e 1\nEOF"}}
+{"expect":"deny","hook":"deny-bare-parens","tool_name":"Bash","tool_input":{"command":"echo \"<<'EOF'\"\ngrep -e foo( x\nEOF"}}
+{"expect":"deny","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"echo \"<<'EOF'\"\nawk 1 f\nEOF"}}
+{"expect":"deny","hook":"require-gh-shim","tool_name":"Bash","tool_input":{"command":"echo \"<<'EOF'\"\ngh pr list\nEOF"}}
+{"expect":"deny","hook":"guard-pr-merge","tool_name":"Bash","env":{"GUARD_PR_MERGE_CHECKS_CMD":"false"},"tool_input":{"command":"echo \"<<'EOF'\"\ngh pr merge 12 --merge\nEOF"}}
+{"expect":"deny","hook":"ensure-gh-account","tool_name":"Bash","env":{"ENSURE_GH_ACCOUNT_TOKEN_CMD":"false"},"tool_input":{"command":"echo \"<<'EOF'\"\ngh issue list\nEOF"}}
+{"expect":"deny","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"cat <<'EOF' #\nit's\nEOF\ncd server; echo 'x'"}}
+{"expect":"deny","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"(cat <<'EOF'\nit's\nEOF\n)\n; cd x; echo 'y'"}}
+{"expect":"pass","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"(git commit -F - <<'EOF'\nfix: it's fine\nEOF\n); echo 'x'"}}
+{"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\nfix: tidy\n\nThe old guard denied `rg --no-ignore` and `grep -rn foo .` in a body.\nEOF"}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\nfix: tidy\nEOF\nrg --no-ignore k ."}}
+{"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"echo <<'EOF' $(rg --no-ignore k .)\nbody\nEOF"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-alias-shadow","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git commit -m x"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-alias-shadow","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git add server/main.go"}}
+{"expect":"deny","reason":"Broad","hook":"guard-local-only-staging","tool_name":"Bash","env":{"GIT_CONFIG_GLOBAL":"PROJECT_DIR/.claude/hooks/test/fixtures/gitconfig-alias-shadow","GIT_CONFIG_NOSYSTEM":"1"},"tool_input":{"command":"git add -A"}}

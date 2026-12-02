@@ -1,0 +1,4 @@
+[alias]
+	commit = commit -v
+	add = add -p
+	rm = rm -r

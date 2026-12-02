@@ -17,7 +17,9 @@
 #      lib/lead-words.sh walks the words in front of the command and lists what it models. A
 #      backslash-newline continuation is joined first, so a flag on the next line is seen (#1196),
 #      and `$(` and a backtick start a segment of their own, so `echo $(rg --no-ignore k .)` is seen
-#      (#1198). `RIPGREP_CONFIG_PATH=` in front of rg/grep/ugrep, bare or after `env`, is refused too:
+#      (#1198). The bodies of quoted heredocs are dropped first, so backticked text in a commit
+#      message is not a command; one after the closing delimiter is still checked (#1140).
+#      `RIPGREP_CONFIG_PATH=` in front of rg/grep/ugrep, bare or after `env`, is refused too:
 #      the config file it names can hold --no-ignore. NOT caught, and accepted: `ls | xargs rg k`
 #      with a file named --no-ignore among the arguments; what xargs passes is only known at run
 #      time, and banning `xargs rg` outright would stop a legitimate pipeline for a case that needs
@@ -34,7 +36,8 @@
 #      directories among the arguments, or the project root when no argument names an existing
 #      path. Any exclude flag counts; what it names is not checked. A tree is searched with find,
 #      so a deep one costs time against the hook's deadline, and the hit depends on what is on disk.
-#      `--ignore-files` does not count as an exclude: ugrep reads .gitignore with it, not .rgignore.#   2. Any token that is literally one of the globs (`.env`, `*.pem`, `id_rsa*`, ...) is refused —
+#      `--ignore-files` does not count as an exclude: ugrep reads .gitignore with it, not .rgignore.
+#   2. Any token that is literally one of the globs (`.env`, `*.pem`, `id_rsa*`, ...) is refused —
 #      this is how `find . -name '*.pem' -exec cat {} +` and `cat .env` are caught.
 #   3. Any token whose basename matches a glob AND which exists on disk is refused — this is how
 #      `cat server/config.yaml`, `cat deploy/addon/options.json`, `git show HEAD:.env` and
@@ -220,7 +223,14 @@ grep_tree_refused() {
 # is one segment (#1196). Only an odd run of backslashes continues; an even run is a literal
 # backslash and a real line break, which stays a separator. Then split on the shell operators Claude
 # Code itself recognises as subcommand separators.
-segments=$(printf '%s\n' "$cmd" | perl -0pe 's/(?<!\\)((?:\\\\)*)\\\n/$1 /g; s/\$\(|`/\n/g; s/\|\||&&|\|&|;|\||&/\n/g')
+#
+# The bodies of quoted heredocs are dropped before the split (lib/drop-quoted-heredoc-bodies.pl): a
+# body is data, so a commit message quoting `rg --no-ignore` in backticks, which the split would turn
+# into a segment of its own, is not a search. A real command after the closing delimiter stays and is
+# checked. On any shape the scanner does not model it keeps the text whole, which can only add a deny.
+# Step 3 still reads the whole command, body included.
+cmd_seg=$(printf '%s' "$cmd" | "$(dirname "$0")/lib/drop-quoted-heredoc-bodies.pl")
+segments=$(printf '%s\n' "$cmd_seg" | perl -0pe's/(?<!\\)((?:\\\\)*)\\\n/$1 /g; s/\$\(|`/\n/g; s/\|\||&&|\|&|;|\||&/\n/g')
 while IFS= read -r seg; do
   seg="${seg#"${seg%%[![:space:]]*}"}"
   [ -z "$seg" ] && continue

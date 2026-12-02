@@ -43,7 +43,8 @@
 #
 # An alias whose value is another alias that stages (`aq = ap`, `ap = add`) is resolved to a fixed
 # point, in at most ten passes; a chain longer than that, or an alias that refers to itself, is
-# denied (#1189).
+# denied (#1189). An alias named like a verb the guard knows (`commit = commit -v`) shadows a
+# built-in, which git ignores, so it is skipped and never counts toward the cap (#1140).
 #
 # Line continuations are spliced before any of it is matched, so a path on the
 # line after `git add -f … \` is checked like one on the same line. The bodies of
@@ -326,6 +327,18 @@ parse_alias_entry() {
   alias_value=${BASH_REMATCH[2]}
 }
 
+# is_builtin_verb succeeds when $1 names one of the verbs the guard knows ($verbs). git ignores an
+# alias that shadows a built-in command, so `alias.commit = commit -v` never runs: counting it would
+# put the verb into the staging set, re-match its own expansion and hit the pass cap on every
+# `git commit` (#1140). nocasematch is on here, so `COMMIT` is skipped too. A recursive alias that
+# does not shadow a verb still reaches the pass cap and is denied.
+#
+#   is_builtin_verb commit   → true
+#   is_builtin_verb ap       → false
+is_builtin_verb() {
+  [[ $1 =~ ^${verbs}$ ]]
+}
+
 # Alias chains (#1189): `aq = ap` with `ap = add` runs add, though aq's value names no verb. The set
 # of aliases that stage is grown to a fixed point, an alias joining when its value names a verb or
 # an alias already in the set, and the expansion below is repeated on what it appended until nothing
@@ -347,6 +360,7 @@ while ((alias_grew)); do
   fi
   while IFS= read -r entry; do
     parse_alias_entry "$entry" || continue
+    is_builtin_verb "$alias_name" && continue
     [[ $staging_set != *$'\n'"$alias_name"$'\n'* ]] || continue
     if [[ $alias_value =~ (^|[^[:alnum:]_-])${verbs}([^[:alnum:]_-]|$) ]] ||
       [[ -n $staging_aliases && $alias_value =~ (^|[^[:alnum:]_-])($staging_aliases)([^[:alnum:]_-]|$) ]]; then
@@ -369,6 +383,7 @@ while [[ -n $scan ]]; do
   appended=
   while IFS= read -r entry; do
     parse_alias_entry "$entry" || continue
+    is_builtin_verb "$alias_name" && continue
     [[ $staging_set == *$'\n'"$alias_name"$'\n'* ]] || continue
     rest=$scan
     while [[ $rest =~ $pre_re"$alias_name"$post_re ]]; do

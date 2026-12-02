@@ -8,7 +8,8 @@
 # makes relative path arguments unresolvable for permissions.blockReadsOutsideWorkingDirectories,
 # so a pre-approved tool chained behind it prompts anyway.
 #
-# Heredoc bodies and quoted strings are dropped first (lib/strip-shell-text.pl), so a commit
+# Heredoc bodies and quoted strings are dropped first (lib/strip-shell-text.pl, whose heredoc
+# scanner keeps every line it is unsure of, #1140), so a commit
 # message mentioning "cd" is not mistaken for a command. The rest is split on the operators Claude
 # Code recognises as subcommand separators — `;`, `&`, `|`, `&&`, `||`, `|&` — and additionally on
 # `{`, `}`, `(`, `)` and `$(`, so `{ cd x; }`, `(cd x && make)` and `$(cd x; pwd)` all unwrap into a
