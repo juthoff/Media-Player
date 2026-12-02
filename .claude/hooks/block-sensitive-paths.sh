@@ -31,10 +31,15 @@
 #      only excludes files and passes. See glob_value_refused for how a value is matched.
 #      A recursive grep, egrep, fgrep, rgrep, ugrep or ug (-r, -R, a bundle holding one,
 #      --recursive, `-d recurse`; for ugrep also -1 to -99) over a directory that holds a path
-#      .rgignore lists is refused unless an --exclude, --exclude-dir or --exclude-from flag is
-#      present (#1195): unlike rg, they never read .rgignore. The directories are the existing
-#      directories among the arguments, or the project root when no argument names an existing
-#      path. Any exclude flag counts; what it names is not checked. A tree is searched with find,
+#      .rgignore lists is refused unless --exclude, --exclude-dir and --exclude-from globs leave
+#      out every such path (#1195, #1209): unlike rg, they never read .rgignore. The directories
+#      are the existing directories among the arguments, or the project root when no argument
+#      names an existing path. A file hit is left out by a name glob, any hit by a directory glob
+#      matching a directory on its way. Matching is case-sensitive; --exclude-from covers nothing
+#      (its file is not read), and neither does a glob holding a slash or a --exclude-dir value
+#      ending in one. Any --include, --include-dir or --glob/-g cancels every exclude, and a word
+#      that is the value of an option such as -e or -f, or follows `--`, is not an exclude. Not
+#      covered, and tracked: `grep -R` through a symlink and `grep -r k /`. A tree is searched with find,
 #      so a deep one costs time against the hook's deadline, and the hit depends on what is on disk.
 #      `--ignore-files` does not count as an exclude: ugrep reads .gitignore with it, not .rgignore.
 #   2. Any token that is literally one of the globs (`.env`, `*.pem`, `id_rsa*`, ...) is refused —
@@ -125,25 +130,72 @@ glob_value_refused() {
   return 1
 }
 
+# grep_exclude_add records one exclude value for grep_tree_refused (#1209): kind $1 is 1 for
+# --exclude (a file glob) and 2 for --exclude-dir (a directory glob). Any other kind adds nothing:
+# --exclude-from is deliberately not read, since its file can change between the hook and grep, and
+# ugrep treats a `!` line in it as a re-include; so it covers nothing. A value ending in a slash
+# adds nothing either, because BSD grep, unlike GNU grep, does not drop the slash and then matches
+# no directory. Fills the ex_files and ex_dirs arrays that grep_tree_refused declares local, which
+# bash's dynamic scoping lets this function see.
+grep_exclude_add() {
+  case "$1" in
+    1) ex_files+=("$2") ;;
+    2) case "$2" in */) ;; *) ex_dirs+=("$2") ;; esac ;;
+  esac
+}
+
+# grep_hit_excluded succeeds when the --exclude and --exclude-dir globs collected by
+# grep_tree_refused leave the find hit $1, found under search start $2, out of the search (#1209).
+# A file hit is out when its name matches an exclude glob; any hit is out when a directory component
+# between the start and the hit, the hit itself when it is a directory, matches an exclude-dir glob.
+# A glob is matched against one name, so one holding a slash matches nothing, which keeps the hit
+# and so denies. The start itself is never excluded: GNU grep ignores --exclude-dir for `.`.
+grep_hit_excluded() {
+  local rel="${1#"${2%/}"/}" name p
+  local -a parts
+  [ "$rel" = "$1" ] && return 1
+  if [ ! -d "$1" ]; then
+    name="${rel##*/}"
+    for p in ${ex_files[@]+"${ex_files[@]}"}; do
+      # shellcheck disable=SC2254  # unquoted on purpose: $p is a glob pattern
+      case "$name" in $p) return 0 ;; esac
+    done
+  fi
+  IFS=/ read -r -a parts <<<"$rel"
+  [ -d "$1" ] || unset 'parts[${#parts[@]}-1]'
+  # ${a[@]+...}: bash 3.2, macOS's, treats an empty array as unset under `set -u`.
+  for name in ${parts[@]+"${parts[@]}"}; do
+    for p in ${ex_dirs[@]+"${ex_dirs[@]}"}; do
+      # shellcheck disable=SC2254
+      case "$name" in $p) return 0 ;; esac
+    done
+  done
+  return 1
+}
+
 # grep_tree_refused succeeds when the grep/egrep/fgrep/rgrep/ugrep/ug segment $1 (command word
 # first, the second argument true for rgrep, which always recurses) searches recursively over a
-# directory holding a path that .rgignore lists, with no --exclude, --exclude-dir or --exclude-from
-# among its flags (#1195). Unlike rg, grep and ugrep never read .rgignore, so such a search reads
-# the listed files. Sets grep_tree_hit to the first path found. The directories are the non-flag
+# directory holding a path that .rgignore lists, unless its --exclude and --exclude-dir globs leave
+# every such path out (#1195, #1209). Unlike rg, grep and ugrep never read
+# .rgignore, so such a search reads the listed files. Sets grep_tree_hit to the first path found that
+# no exclude covers. The directories are the non-flag
 # words that are existing directories, relative to the project root or the working directory; a
 # recursive search that names no existing path at all searches the project root. Recursion is -r,
 # -R or a bundle holding one, --recursive and its abbreviations, --dereference-recursive,
-# `-d recurse`, and for ugrep and ug also the depth flags -1 to -99. An exclude flag is taken to cover the match whatever it
-# names: it is the caller's statement that the listed paths are left out. Listed globs are matched
+# `-d recurse`, and for ugrep and ug also the depth flags -1 to -99. Listed globs are matched
 # with find: a glob without a slash by name, an anchored one by path under the project root (`**/`
 # becomes `*`), a directory by name.
 grep_tree_refused() {
-  local words w n=0 recursive=0 excluded=0 any_path=0 expect_d=0 ugfam=0 starts= s g d pat hits
-  local -a fexpr=()
+  local words w n=0 recursive=0 any_path=0 expect_d=0 expect_ex=0 dashdash=0 includes=0 ugfam=0 starts= s g d pat hits hit
+  local -a fexpr=() ex_files=() ex_dirs=()
   recursive="${2:-0}"
   case "$lead_first" in
     ugrep | ug | ugrep+ | ug+) ugfam=1 ;;
   esac
+  # The caller turned nocasematch on to spot `RG`. grep's flags and globs are case-sensitive: `-d`
+  # is not `-D`, and --exclude=OPTIONS.JSON does not cover options.json. The caller turns it off
+  # again after this call, so it is not restored.
+  shopt -u nocasematch
   words=$(printf '%s' "$1" | tr -d '"'"'"'`')
   # shellcheck disable=SC2086  # word splitting is the point; globbing is off (set -f)
   for w in $words; do
@@ -154,10 +206,46 @@ grep_tree_refused() {
       [ "$w" = recurse ] && recursive=1
       continue
     fi
+    if [ "$expect_ex" -ne 0 ]; then
+      grep_exclude_add "$expect_ex" "$w"
+      expect_ex=0
+      continue
+    fi
+    # After `--` every word is an operand, a dash-led one included.
+    if [ "$dashdash" -eq 1 ]; then
+      case "$w" in -*) w="./$w" ;; esac
+    fi
+    # An option that takes a value swallows the next word, so `-e --exclude=x` is a pattern, not an
+    # exclude. A bundle ending in such a letter (`-ne`) takes it too; a recursion letter in the
+    # bundle still counts.
+    case "$w" in
+      -e | -f | -m | -A | -B | -C | -D | --regexp | --file | --max-count | --context | --label | --after-context | --before-context | -[!-]*[efmABCD])
+        case "$w" in -[!-]*[rR]*) recursive=1 ;; esac
+        expect_ex=9
+        continue
+        ;;
+      # An include (or ugrep glob) can re-admit what an exclude left out: the last rule wins in BSD
+      # and GNU grep. Any of them cancels every exclude.
+      --include | --include-dir | --glob | -g)
+        includes=1
+        expect_ex=9
+        continue
+        ;;
+      --include=* | --include-dir=* | --glob=* | -g?*)
+        includes=1
+        continue
+        ;;
+      --) dashdash=1; continue ;;
+    esac
     case "$w" in
       -d) expect_d=1 ;;
       -drecurse | --directories=recurse | --rec* | --dereference-r*) recursive=1 ;;
-      --exclude | --exclude=* | --exclude-dir | --exclude-dir=* | --exclude-from | --exclude-from=*) excluded=1 ;;
+      --exclude) expect_ex=1 ;;
+      --exclude-dir) expect_ex=2 ;;
+      --exclude-from) expect_ex=9 ;;
+      --exclude=*) grep_exclude_add 1 "${w#*=}" ;;
+      --exclude-dir=*) grep_exclude_add 2 "${w#*=}" ;;
+      --exclude-from=*) ;;
       -[rR]* | -[!-]*[rR]*) recursive=1 ;;
       -[0-9] | -[0-9][0-9]) [ "$ugfam" -eq 1 ] && recursive=1 ;;
       -*) ;;
@@ -183,7 +271,11 @@ grep_tree_refused() {
         ;;
     esac
   done
-  [ "$recursive" -eq 1 ] && [ "$excluded" -eq 0 ] || return 1
+  [ "$recursive" -eq 1 ] || return 1
+  if [ "$includes" -eq 1 ]; then
+    ex_files=()
+    ex_dirs=()
+  fi
   if [ -z "$starts" ] && [ "$any_path" -eq 0 ]; then
     starts="${root%/}"
   fi
@@ -210,10 +302,14 @@ grep_tree_refused() {
     # find exits 1 when it met a directory it could not read; anything higher is a crash and ends
     # the hook, so the fail-closed trap denies.
     hits=$(find "$s" -name .git -prune -o \( "${fexpr[@]}" \) -print 2>/dev/null) || [ "$?" -eq 1 ]
-    if [ -n "$hits" ]; then
-      grep_tree_hit="${hits%%$'\n'*}"
-      return 0
-    fi
+    # A hit the excludes leave out is harmless; the first one they leave in is the refusal.
+    while IFS= read -r hit; do
+      [ -z "$hit" ] && continue
+      if ! grep_hit_excluded "$hit" "$s"; then
+        grep_tree_hit="$hit"
+        return 0
+      fi
+    done <<<"$hits"
   done
   return 1
 }
@@ -291,12 +387,12 @@ while IFS= read -r seg; do
   case "$first" in
     grep | egrep | fgrep | ugrep | ug | ugrep+ | ug+)
       if grep_tree_refused "$seg" 0; then
-        deny "Refusing a recursive '$first' over a tree holding '$grep_tree_hit', which .rgignore lists: grep and ugrep do not read .rgignore. Use rg, or pass --exclude-dir or --exclude for the listed paths."
+        deny "Refusing a recursive '$first' over a tree holding '$grep_tree_hit', which .rgignore lists: grep and ugrep do not read .rgignore. Use rg, or pass --exclude-dir or --exclude globs that cover every listed path."
       fi
       ;;
     rgrep)
       if grep_tree_refused "$seg" 1; then
-        deny "Refusing a recursive 'rgrep' over a tree holding '$grep_tree_hit', which .rgignore lists: grep does not read .rgignore. Use rg, or pass --exclude-dir or --exclude for the listed paths."
+        deny "Refusing a recursive 'rgrep' over a tree holding '$grep_tree_hit', which .rgignore lists: grep does not read .rgignore. Use rg, or pass --exclude-dir or --exclude globs that cover every listed path."
       fi
       ;;
   esac
