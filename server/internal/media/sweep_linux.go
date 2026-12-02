@@ -174,7 +174,15 @@ var killAndSweepUID = func(ctx context.Context, uid, gid uint32, logger *slog.Lo
 // leader is dead: a leader that exited alone leaves its other threads running,
 // so a zombie with more threads than itself counts as live. A var only so a
 // test can replace it (#1205).
+//
+// It refuses to scan at all while /proc hides other uids' processes
+// (procHidesOtherUIDs, #1224): such a scan would report every uid clean.
 var uidHasLiveProcess = func(uid uint32) (bool, error) {
+	if hidden, err := procHidesUIDs(); err != nil {
+		return false, err
+	} else if hidden {
+		return false, errProcHidesUIDs
+	}
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return false, err
@@ -206,6 +214,63 @@ var uidHasLiveProcess = func(uid uint32) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// errProcHidesUIDs is what uidHasLiveProcess returns while /proc is mounted
+// hidepid=2 (invisible) or hidepid=4 (ptraceable), which hide the processes of
+// other uids from the scan: it could not tell a clean uid from a busy one, so it
+// reports neither (#1224).
+var errProcHidesUIDs = errors.New("/proc is mounted with hidepid=2 or 4, so a scan cannot see the processes of other uids")
+
+// mountinfoPath is where the kernel lists this process's mounts and their
+// superblock options.
+const mountinfoPath = "/proc/self/mountinfo"
+
+// readMountinfo reads mountinfoPath. A var only so a test can replace it (#1224).
+var readMountinfo = func() ([]byte, error) { return os.ReadFile(mountinfoPath) }
+
+// procHidesUIDs reports whether the /proc mount hides other uids' processes,
+// read through readMountinfo. A mountinfo that cannot be read is an error, so
+// the scan fails closed rather than assuming /proc is plain.
+func procHidesUIDs() (bool, error) {
+	raw, err := readMountinfo()
+	if err != nil {
+		return false, fmt.Errorf("reading %s: %w", mountinfoPath, err)
+	}
+	return procHidesOtherUIDs(raw), nil
+}
+
+// procHidesOtherUIDs reports whether the last proc filesystem mounted at /proc
+// in mountinfo carries a hidepid superblock option of 2 or invisible, or 4 or
+// ptraceable. hidepid=1 (noaccess) hides nothing from the listing: it refuses
+// the status reads, which uidHasLiveProcess already fails closed on. The option
+// is a superblock one, so it is read from the fields after the " - " separator
+// (fstype, source, super options), never from the per-mount options before it. A
+// line that does not parse is skipped, and a later /proc mount over an earlier
+// one decides.
+func procHidesOtherUIDs(mountinfo []byte) bool {
+	hidden := false
+	for line := range strings.Lines(string(mountinfo)) {
+		before, after, found := strings.Cut(strings.TrimSpace(line), " - ")
+		if !found {
+			continue
+		}
+		head := strings.Fields(before)
+		tail := strings.Fields(after)
+		// head: mount id, parent id, major:minor, root, mount point, options...;
+		// tail: fstype, source, super options.
+		if len(head) < 5 || head[4] != "/proc" || len(tail) < 3 || tail[0] != "proc" {
+			continue
+		}
+		hidden = false
+		for opt := range strings.SplitSeq(tail[2], ",") {
+			switch opt {
+			case "hidepid=2", "hidepid=invisible", "hidepid=4", "hidepid=ptraceable":
+				hidden = true
+			}
+		}
+	}
+	return hidden
 }
 
 // parseUIDStatus reads one /proc/<pid>/status body and reports whether any of
@@ -332,6 +397,17 @@ func enableDescendantSweep(logger *slog.Logger) bool {
 		logger.Error("could not list the server's children; media child descendants that leave their process group are not swept",
 			"error", err)
 		return false
+	}
+	// Said once, at startup (#1224): the sweep still works, but every release
+	// check would fail on a /proc that hides other uids, so every child uid ends
+	// up quarantined and the range is refused. Better the operator learns why now
+	// than from the first scan.
+	if hidden, err := procHidesUIDs(); err != nil {
+		logger.Error("could not read the server's mounts; a /proc that hides other uids (hidepid=2) would go unnoticed",
+			"error", err)
+	} else if hidden {
+		logger.Error("/proc is mounted with hidepid=2 or 4, so the server cannot see the processes of other uids: no released child uid can be proven empty and every one will be quarantined; mount /proc without hidepid or with hidepid=0 or 1",
+			"mountinfo", mountinfoPath)
 	}
 	sweep.mu.Lock()
 	sweep.on = true

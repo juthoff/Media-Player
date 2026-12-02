@@ -157,7 +157,13 @@ with no supplementary groups.
   filesystem uid (a zombie leader whose other threads still run counts as
   live), polling for at most the sweep's 100 ms grace so a process the
   kill just made can leave `/proc`. A survivor, or a `/proc` that cannot be
-  read, is a failed run like any other. Release retries it up to three runs and
+  read, is a failed run like any other. So is every scan while `/proc` is
+  mounted `hidepid=2` (invisible) or `hidepid=4` (ptraceable), which hide other
+  uids' processes and would make every uid look clean (#1224): the server reads
+  the option from the `/proc` mount in `/proc/self/mountinfo`, logs an ERROR at
+  startup, and refuses to report any uid clean, so each one ends up quarantined
+  until `/proc` is remounted. (`hidepid=1` only refuses the status reads, which
+  already fail the scan.) Release retries it up to three runs and
   then quarantines the uid with an ERROR log. A quarantined uid is never leased. A later lease that finds no other uid
   free runs the kill on it once more and takes it only if that run succeeds
   (#1206). That run is bounded by the lease's own context, so it ends with the
