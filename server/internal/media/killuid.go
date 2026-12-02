@@ -5,6 +5,8 @@ package media
 import (
 	"errors"
 	"os"
+	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -17,8 +19,8 @@ const killUIDSentinel = "__mediaserver_kill_uid__"
 
 // exitKillUIDFailed and exitKillUIDRefused are the helper's failure statuses:
 // kill(-1) failed for a reason other than finding nothing to kill, or the
-// helper was still running as root, or with a real uid other than its
-// effective one, and refused to kill(-1) at all. Next to memlimit's 70 and 71
+// helper was still running as root, with a real uid other than its effective
+// one, or with an effective capability, and refused to kill(-1) at all. Next to memlimit's 70 and 71
 // in the sysexits range; killuid only ever reports to killUIDLeftovers' log
 // line, never to a probe's verdict.
 const (
@@ -47,20 +49,49 @@ func DispatchKillUID(args []string) {
 	if os.Getuid() != os.Geteuid() {
 		os.Exit(exitKillUIDRefused)
 	}
-	os.Exit(killUIDExit(os.Geteuid(), syscall.Kill))
+	os.Exit(killUIDExit(os.Geteuid(), holdsCapabilities(), syscall.Kill))
 }
 
 // killUIDExit is DispatchKillUID's body after the argv check, returning the
 // exit status rather than exiting. euid 0 is refused without calling kill:
 // kill(-1) as root would signal every process on the machine, so a helper the
-// credential switch somehow left as root must do nothing at all. ESRCH, no
-// other process of the uid, is success.
-func killUIDExit(euid int, kill func(pid int, sig syscall.Signal) error) int {
-	if euid == 0 {
+// credential switch somehow left as root must do nothing at all. So is a helper
+// that holds an effective capability (capsHeld, #1169): a non-root server with
+// ambient CAP_SETUID, CAP_SETGID or CAP_KILL would pass them across a non-root
+// to non-root setuid and exec, and kill(-1) with CAP_KILL signals every process
+// of the pid namespace. Both shipped deployments run as root, whose setuid
+// drops every capability, so a helper holding any was started some other way.
+// ESRCH, no other process of the uid, is success.
+func killUIDExit(euid int, capsHeld bool, kill func(pid int, sig syscall.Signal) error) int {
+	if euid == 0 || capsHeld {
 		return exitKillUIDRefused
 	}
 	if err := kill(-1, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return exitKillUIDFailed
 	}
 	return 0
+}
+
+// capEffPrefix starts the line of /proc/self/status that holds the effective
+// capability set, as a hex mask.
+const capEffPrefix = "CapEff:"
+
+// capabilitiesHeld reports whether the status file read returns shows any
+// effective capability (#1169). It fails closed: a status that cannot be read,
+// has no CapEff line, or has a CapEff that is not a 64-bit hex mask reports a
+// capability held, since only a CapEff of zero proves the helper holds none.
+func capabilitiesHeld(read func() ([]byte, error)) bool {
+	raw, err := read()
+	if err != nil {
+		return true
+	}
+	for line := range strings.Lines(string(raw)) {
+		value, found := strings.CutPrefix(line, capEffPrefix)
+		if !found {
+			continue
+		}
+		mask, err := strconv.ParseUint(strings.TrimSpace(value), 16, 64)
+		return err != nil || mask != 0
+	}
+	return true
 }

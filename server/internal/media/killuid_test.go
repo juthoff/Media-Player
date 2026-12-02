@@ -31,6 +31,12 @@
 //     reaches killUIDExit's refusal and exits 72 without signalling anything,
 //     where under any other uid it would kill(-1) every process of the
 //     developer's own login
+//  3. capabilitiesHeld reports whether the process has any effective capability
+//     (#1169) — a table over an injected reader of /proc/self/status. checks:
+//     the verdict for a zero CapEff (false), a non-zero one, a status with no
+//     CapEff line, empty and malformed values, and a read error (all true:
+//     fail closed). killUIDExit's table (scenario 1) adds that a helper told it
+//     holds capabilities exits 72 without calling kill
 //
 // Out of scope:
 //   - DispatchKillUID with exactly [sentinel]: it exits the process by design;
@@ -41,6 +47,7 @@
 package media
 
 import (
+	"errors"
 	"os"
 	"slices"
 	"syscall"
@@ -64,6 +71,9 @@ func TestKillUIDExit(t *testing.T) {
 		name string
 		// euid is the effective uid killUIDExit is told it runs as.
 		euid int
+		// capsHeld is whether killUIDExit is told the process holds an effective
+		// capability.
+		capsHeld bool
 		// killErr is what the kill seam answers.
 		killErr error
 		// wantExit is the exit code killUIDExit must return.
@@ -96,6 +106,12 @@ func TestKillUIDExit(t *testing.T) {
 			wantExit:  71,
 			wantCalls: []killCall{{pid: -1, sig: syscall.SIGKILL}},
 		},
+		{
+			name:     "a helper holding an effective capability refuses and kills nothing",
+			euid:     2001,
+			capsHeld: true,
+			wantExit: 72,
+		},
 	}
 
 	for _, tc := range tests {
@@ -109,7 +125,7 @@ func TestKillUIDExit(t *testing.T) {
 				return tc.killErr
 			}
 
-			got := killUIDExit(tc.euid, kill)
+			got := killUIDExit(tc.euid, tc.capsHeld, kill)
 
 			if got != tc.wantExit {
 				t.Errorf("killUIDExit(%d) = %d, want %d", tc.euid, got, tc.wantExit)
@@ -117,6 +133,48 @@ func TestKillUIDExit(t *testing.T) {
 			if !slices.Equal(calls, tc.wantCalls) {
 				t.Errorf("killUIDExit(%d) called kill with %v, want %v: kill(-1, SIGKILL) once under a "+
 					"child uid, and never as root, where -1 is every process on the host", tc.euid, calls, tc.wantCalls)
+			}
+		})
+	}
+}
+
+// TestCapabilitiesHeld covers scenario 3 in the file header.
+func TestCapabilitiesHeld(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+		// status is what the injected reader returns.
+		status string
+		// readErr is the error the injected reader returns.
+		readErr error
+		// want is whether capabilitiesHeld must report a capability.
+		want bool
+	}{
+		{name: "no capabilities", status: "Name:\tx\nCapInh:\t0000000000000000\nCapEff:\t0000000000000000\nCapBnd:\t000001ffffffffff\n", want: false},
+		{name: "a full set", status: "CapEff:\t000001ffffffffff\n", want: true},
+		{name: "one capability", status: "Name:\tx\nCapEff:\t0000000000000020\nCapAmb:\t0000000000000000\n", want: true},
+		{name: "a capability only in another set", status: "CapPrm:\t0000000000000020\nCapEff:\t0000000000000000\nCapBnd:\t0000000000000020\n", want: false},
+		{name: "the line is missing", status: "Name:\tx\nCapPrm:\t0000000000000000\n", want: true},
+		{name: "an empty file", status: "", want: true},
+		{name: "a malformed value", status: "CapEff:\tnot-hex\n", want: true},
+		{name: "an empty value", status: "CapEff:\t\n", want: true},
+		{name: "a value too long for 64 bits", status: "CapEff:\t10000000000000000\n", want: true},
+		{name: "a read error", readErr: errors.New("no /proc"), want: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the verdict; every failure to learn the set is a
+			// capability held.
+			t.Parallel()
+
+			got := capabilitiesHeld(func() ([]byte, error) { return []byte(tc.status), tc.readErr })
+
+			if got != tc.want {
+				t.Errorf("capabilitiesHeld(%q, %v) = %v, want %v: only a CapEff of zero proves the "+
+					"helper holds nothing, and a status it cannot read or parse must refuse", tc.status, tc.readErr, got, tc.want)
 			}
 		})
 	}

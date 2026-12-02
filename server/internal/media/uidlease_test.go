@@ -61,6 +61,31 @@
 //  12. leases with nothing to free never call the hook — a nil runAs and
 //     UIDCount 0 and 1, each released twice. checks: the hook's call count (0)
 //
+// Scenarios 13 to 17 are what a failing hook does (#1168): the hook reports
+// whether it cleaned the uid, a failure is retried, and a uid whose helper
+// keeps failing is quarantined, so a leftover that defeats the helper never
+// meets a later run. Each uses a hookRecorder whose ok decides every call.
+//
+//  13. a failing hook is retried up to maxReleaseAttempts runs — 0, 1 and 2
+//     failures then a success. checks: the hook's call count (failures + 1) and
+//     that the released uid is leasable again
+//  14. a hook that fails maxReleaseAttempts times quarantines the uid — a range
+//     of two, both leased, the first released, the hook always failing. checks:
+//     the hook's call count (maxReleaseAttempts), onQuarantine's calls (the
+//     uid once), and that a lease, the other uid being held, times out with
+//     context.DeadlineExceeded after exactly one more hook run (its retry of
+//     the quarantined uid, which fails)
+//  15. a lease with a free uid runs no helper — a range of three, the first
+//     uid quarantined, the second released cleanly. checks: the leased UID (the
+//     second) and the hook's call count (no retry)
+//  16. recovery — a range of two, the first uid quarantined, the helper then
+//     succeeding. checks: that the next lease returns the quarantined UID after
+//     one retry, and that releasing it runs the hook once more
+//  17. every uid quarantined fails fast — both uids quarantined, the helper
+//     still failing. checks: the error (errors.Is ErrUIDRangeQuarantined), a
+//     nil identity, a callable release, that it returned within a second, and
+//     the hook's call count (each release's attempts plus one retry per uid)
+//
 // Out of scope:
 //   - What the hook does: killuid_linux_test.go.
 //   - A release whose hook panics: the hook the pool is built with logs its
@@ -74,6 +99,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -435,13 +461,19 @@ type hookRecorder struct {
 	mu sync.Mutex
 	// calls is every call so far, in order.
 	calls []hookCall
+	// ok, when set, decides from a call's zero-based index whether the hook
+	// succeeds on it; nil means every call succeeds. Set before any lease.
+	ok func(n int) bool
 }
 
-// record appends one call.
-func (r *hookRecorder) record(uid, gid uint32) {
+// record appends one call and reports whether the hook succeeded: true unless
+// ok says otherwise for this call's zero-based index.
+func (r *hookRecorder) record(uid, gid uint32) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	n := len(r.calls)
 	r.calls = append(r.calls, hookCall{uid: uid, gid: gid})
+	return r.ok == nil || r.ok(n)
 }
 
 // recorded returns a copy of every call so far.
@@ -458,7 +490,7 @@ func TestUIDPoolReleaseRunsTheHookFirst(t *testing.T) {
 	rec := &hookRecorder{}
 	entered := make(chan struct{}, 1)
 	unblock := make(chan struct{})
-	p.beforeRelease = func(uid, gid uint32) {
+	p.beforeRelease = func(uid, gid uint32) bool {
 		rec.record(uid, gid)
 		// Non-blocking: the deferred releases below run the hook again once
 		// nobody reads entered, and must not hang on it.
@@ -467,6 +499,7 @@ func TestUIDPoolReleaseRunsTheHookFirst(t *testing.T) {
 		default:
 		}
 		<-unblock
+		return true
 	}
 	runAs := &Identity{UID: 7000, GID: 7100, UIDCount: 2}
 	first, releaseFirst := mustLease(t, p, runAs)
@@ -559,5 +592,163 @@ func TestUIDPoolSharedLeasesSkipTheHook(t *testing.T) {
 				t.Errorf("beforeRelease calls = %v, want none", got)
 			}
 		})
+	}
+}
+
+// quarantineRange is the two-uid range scenarios 13 to 17 lease from.
+var quarantineRange = Identity{UID: 7400, GID: 7400, UIDCount: 2}
+
+// failAlways is a hookRecorder.ok under which the hook never succeeds.
+func failAlways(int) bool { return false }
+
+// leaseBoth leases both uids of quarantineRange from p and returns them in
+// order.
+func leaseBoth(t *testing.T, p *uidPool) (first, second *Identity, releaseFirst, releaseSecond func()) {
+	t.Helper()
+	first, releaseFirst = mustLease(t, p, &quarantineRange)
+	second, releaseSecond = mustLease(t, p, &quarantineRange)
+	return first, second, releaseFirst, releaseSecond
+}
+
+// TestUIDPoolReleaseRetriesTheHook is scenario 13: a hook that fails is run
+// again, up to maxReleaseAttempts runs in all, and the uid goes back to the
+// pool as soon as one succeeds.
+func TestUIDPoolReleaseRetriesTheHook(t *testing.T) {
+	for failures := range maxReleaseAttempts {
+		t.Run(strconv.Itoa(failures)+" failures then success", func(t *testing.T) {
+			p := newUIDPool()
+			rec := &hookRecorder{ok: func(n int) bool { return n >= failures }}
+			p.beforeRelease = rec.record
+			first, _, releaseFirst, releaseSecond := leaseBoth(t, p)
+			defer releaseSecond()
+
+			releaseFirst()
+
+			if got := len(rec.recorded()); got != failures+1 {
+				t.Errorf("hook ran %d times, want %d: one run per failure, then the one that succeeded", got, failures+1)
+			}
+			leased, release := mustLease(t, p, &quarantineRange)
+			defer release()
+			if leased.UID != first.UID {
+				t.Errorf("lease after a successful retry UID = %d, want the released %d", leased.UID, first.UID)
+			}
+		})
+	}
+}
+
+// TestUIDPoolNeverLeasesAQuarantinedUID is scenario 14: a hook that fails
+// maxReleaseAttempts times quarantines the uid (and says so through
+// onQuarantine), and with the other uid held a lease finds it still failing its
+// helper and waits rather than taking it.
+func TestUIDPoolNeverLeasesAQuarantinedUID(t *testing.T) {
+	p := newUIDPool()
+	rec := &hookRecorder{ok: failAlways}
+	p.beforeRelease = rec.record
+	var quarantined []uint32
+	p.onQuarantine = func(uid uint32) { quarantined = append(quarantined, uid) }
+	first, _, releaseFirst, releaseSecond := leaseBoth(t, p)
+	defer releaseSecond()
+
+	releaseFirst()
+
+	if got := len(rec.recorded()); got != maxReleaseAttempts {
+		t.Errorf("hook ran %d times for the release, want maxReleaseAttempts = %d", got, maxReleaseAttempts)
+	}
+	if !slices.Equal(quarantined, []uint32{first.UID}) {
+		t.Errorf("onQuarantine calls = %v, want exactly [%d]", quarantined, first.UID)
+	}
+	expectFull(t, p, &quarantineRange)
+	if got, want := len(rec.recorded()), maxReleaseAttempts+1; got != want {
+		t.Errorf("hook ran %d times after the lease, want %d: the lease retries the quarantined uid once", got, want)
+	}
+}
+
+// TestUIDPoolPrefersAFreeUIDToARetry is scenario 15: a quarantined uid is
+// retried only when no free uid is left, so a lease with a free uid runs no
+// helper.
+func TestUIDPoolPrefersAFreeUIDToARetry(t *testing.T) {
+	p := newUIDPool()
+	// The first maxReleaseAttempts runs fail, which quarantines the first uid
+	// released; every later run succeeds.
+	rec := &hookRecorder{ok: func(n int) bool { return n >= maxReleaseAttempts }}
+	p.beforeRelease = rec.record
+	runAs := &Identity{UID: 7500, GID: 7500, UIDCount: 3}
+	first, releaseFirst := mustLease(t, p, runAs)
+	second, releaseSecond := mustLease(t, p, runAs)
+	_, releaseThird := mustLease(t, p, runAs)
+	defer releaseThird()
+
+	releaseFirst()
+	releaseSecond()
+	leased, release := mustLease(t, p, runAs)
+	defer release()
+
+	if leased.UID != second.UID {
+		t.Errorf("lease UID = %d, want the cleanly released %d and not the quarantined %d", leased.UID, second.UID, first.UID)
+	}
+	if got, want := len(rec.recorded()), maxReleaseAttempts+1; got != want {
+		t.Errorf("hook ran %d times, want %d: the lease had a free uid and must not retry the quarantined one", got, want)
+	}
+}
+
+// TestUIDPoolRetriesAQuarantinedUIDWhenNoneIsFree is scenario 16: the recovery
+// path. A quarantined uid returns to the pool through the first helper run that
+// succeeds, run by the next lease that finds nothing else free.
+func TestUIDPoolRetriesAQuarantinedUIDWhenNoneIsFree(t *testing.T) {
+	p := newUIDPool()
+	rec := &hookRecorder{ok: func(n int) bool { return n >= maxReleaseAttempts }}
+	p.beforeRelease = rec.record
+	first, _, releaseFirst, releaseSecond := leaseBoth(t, p)
+	defer releaseSecond()
+
+	releaseFirst()
+
+	leased, release := mustLease(t, p, &quarantineRange)
+	if leased.UID != first.UID {
+		t.Errorf("lease after the helper recovered UID = %d, want the quarantined %d", leased.UID, first.UID)
+	}
+	if got, want := len(rec.recorded()), maxReleaseAttempts+1; got != want {
+		t.Errorf("hook ran %d times, want %d: %d failing releases and the lease's one successful retry",
+			got, want, maxReleaseAttempts)
+	}
+	release()
+	if got, want := len(rec.recorded()), maxReleaseAttempts+2; got != want {
+		t.Errorf("hook ran %d times after the recovered lease was released, want %d: a recovered uid is "+
+			"cleaned on release like any other", got, want)
+	}
+}
+
+// TestUIDPoolFailsFastWhenEveryUIDIsQuarantined is scenario 17: a range whose
+// every uid is quarantined and still failing returns ErrUIDRangeQuarantined at
+// once, where waiting would last until ctx ends.
+func TestUIDPoolFailsFastWhenEveryUIDIsQuarantined(t *testing.T) {
+	p := newUIDPool()
+	rec := &hookRecorder{ok: failAlways}
+	p.beforeRelease = rec.record
+	_, _, releaseFirst, releaseSecond := leaseBoth(t, p)
+	releaseFirst()
+	releaseSecond()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	leased, release, err := p.lease(ctx, &quarantineRange)
+
+	if !errors.Is(err, ErrUIDRangeQuarantined) {
+		t.Errorf("lease error = %v, want ErrUIDRangeQuarantined", err)
+	}
+	if leased != nil {
+		t.Errorf("lease identity = %+v, want nil", *leased)
+	}
+	if release == nil {
+		t.Fatal("lease release = nil, want a no-op func")
+	}
+	release()
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("lease took %v, want it to fail fast rather than wait for ctx", took)
+	}
+	if got, want := len(rec.recorded()), 2*maxReleaseAttempts+2; got != want {
+		t.Errorf("hook ran %d times, want %d: %d per release and one retry per quarantined uid",
+			got, want, maxReleaseAttempts)
 	}
 }

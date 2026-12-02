@@ -64,6 +64,24 @@ const killUIDTimeout = 5 * time.Second
 // childUIDBeforeRelease is childUIDs' beforeRelease on linux (#1112).
 var childUIDBeforeRelease = killUIDLeftovers
 
+// childUIDOnQuarantine is childUIDs' onQuarantine on linux (#1168).
+var childUIDOnQuarantine = logQuarantinedUID
+
+// logQuarantinedUID logs at ERROR that uid is out of the pool: its kill helper
+// failed maxReleaseAttempts times running, so whatever its last run left under
+// it may still be alive (#1168). The pool only calls it after a hook that ran,
+// which needs the sweep, so sweep.logger is set.
+func logQuarantinedUID(uid uint32) {
+	sweep.mu.Lock()
+	logger := sweep.logger
+	sweep.mu.Unlock()
+	if logger == nil {
+		return
+	}
+	logger.Error("quarantined a child uid: its kill helper keeps failing, so a leftover process may be alive under it; it is not leased again until a helper run succeeds",
+		"uid", uid, "attempts", maxReleaseAttempts)
+}
+
 // killUIDLeftovers kills every process still running under uid once the run
 // that leased it has finished, before the uid goes back to the pool (#1112).
 // A descendant that left its run's process group, at any depth and however
@@ -73,17 +91,21 @@ var childUIDBeforeRelease = killUIDLeftovers
 // It re-execs this binary as the kill helper (DispatchKillUID) under uid and
 // gid through childCmd and runChild: kill(-1, SIGKILL) as that uid reaches
 // exactly its processes, and the helper run's own sweep then reaps what the
-// kill re-parented here. It does nothing while the descendant sweep is off,
-// since without the subreaper nothing would reap them, and a test binary that
-// never turned the sweep on never execs a helper. A helper that fails is
-// logged at WARN and the uid is released anyway: holding it back would stall
-// every later run, and the sweep still catches what it can.
-func killUIDLeftovers(uid, gid uint32) {
+// kill re-parented here. It does nothing, and reports success, while the
+// descendant sweep is off, since without the subreaper nothing would reap
+// them, and a test binary that never turned the sweep on never execs a helper.
+//
+// It reports whether the uid is clean. A helper that could not be started,
+// timed out, was killed or exited non-zero is logged at WARN and reported as
+// failed (#1168): a leftover can make the helper fail on purpose, by killing
+// it, ptracing it or exhausting pids, so the pool retries and then quarantines
+// the uid rather than handing it to the next run with the leftover alive.
+func killUIDLeftovers(uid, gid uint32) bool {
 	sweep.mu.Lock()
 	on, logger := sweep.on, sweep.logger
 	sweep.mu.Unlock()
 	if !on {
-		return
+		return true
 	}
 	// Background, not the finished run's context: release is deferred past that
 	// run, whose ctx may already be done, and a done ctx would kill the helper first.
@@ -98,9 +120,11 @@ func killUIDLeftovers(uid, gid uint32) {
 	// until this returns, so no other run is under it when kill(-1) fires.
 	cmd := childCmd(ctx, "/proc/self/exe", []string{killUIDSentinel}, &Identity{UID: uid, GID: gid})
 	if err := runChild(ctx, cmd, logger); err != nil {
-		logger.WarnContext(ctx, "could not kill the processes left under a released child uid; the sweep still reaps what it can",
+		logger.WarnContext(ctx, "could not kill the processes left under a released child uid; the pool retries it and then quarantines the uid",
 			"uid", uid, "error", err)
+		return false
 	}
+	return true
 }
 
 // enableOnce makes EnableDescendantSweep's prctl happen at most once.

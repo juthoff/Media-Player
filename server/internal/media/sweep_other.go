@@ -18,4 +18,8 @@ func startTracked(cmd *exec.Cmd) error { return cmd.Start() }
 
 // childUIDBeforeRelease is nil off linux: with no sweep to reap what a kill
 // helper re-parents, childUIDs releases a uid without killing anything (#1112).
-var childUIDBeforeRelease func(uid, gid uint32)
+var childUIDBeforeRelease func(uid, gid uint32) bool
+
+// childUIDOnQuarantine is nil off linux: with no hook, nothing is quarantined
+// (#1168).
+var childUIDOnQuarantine func(uid uint32)

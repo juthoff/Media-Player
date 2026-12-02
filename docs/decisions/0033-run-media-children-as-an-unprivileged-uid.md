@@ -99,10 +99,24 @@ with no supplementary groups.
   call, so a `setsid` chain deeper than the sweep's pass bound, or a walker that
   forks faster than the sweep kills, is gone before the next run can lease the
   uid. The helper's own sweep then reaps what the kill re-parented. A helper
-  still running as root refuses to kill anything. The helper runs only for a
+  still running as root refuses to kill anything, and so does one holding any
+  effective capability (`CapEff` in `/proc/self/status`, unreadable counting as
+  held; #1169): a non-root server with ambient `CAP_SETUID`, `CAP_SETGID` or
+  `CAP_KILL` would pass them across a non-root to non-root setuid and exec, and
+  `kill(-1)` would then hit every process of the pid namespace. Both shipped
+  deployments run as root, whose setuid drops every capability. The helper runs only for a
   leased range: with a single shared uid it would kill sibling runs. The range
   must therefore be dedicated to the children: a range covering a login account's
-  uid would kill that user's processes after every run. Each sweep
+  uid would kill that user's processes after every run. A leftover can make the
+  helper fail on purpose: kill it, ptrace it or exhaust pids. So a helper that
+  fails to start, times out, is killed or exits non-zero is not success (#1168).
+  Release retries it up to three runs and then quarantines the uid with an ERROR
+  log. A quarantined uid is never leased. A later lease that finds no other uid
+  free runs the helper on it once more and takes it only if that run succeeds.
+  When every uid of the range is quarantined, a lease fails at once with
+  `ErrUIDRangeQuarantined` instead of waiting out its context. `cgroup.kill` was
+  not chosen because the add-on has no delegated cgroupfs, and a pidfd cannot
+  signal processes the server never had a pid for. Each sweep
   waits at most 100 ms for the orphans it killed and leaves one stuck in
   uninterruptible sleep to the next sweep, so a wedged mount cannot stall every
   later run (#1113).

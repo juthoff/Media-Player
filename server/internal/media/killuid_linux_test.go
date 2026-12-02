@@ -14,7 +14,7 @@
 // runChild are unexported. TestMain (media_test.go) answers the helper's
 // sentinel, which is what makes /proc/self/exe a kill helper inside a test.
 //
-// Scenarios 2 and 3 are root only, since only root starts a child under
+// Scenarios 2, 3 and 5 are root only, since only root starts a child under
 // another uid; CI's test job runs as an unprivileged user, so they run on a
 // root linux host or container. Neither is parallel: scenario 2 turns the
 // sweep on, whose isolation argument is sweep_linux_test.go's header, and both
@@ -43,11 +43,24 @@
 //     sleeper and exits once it has left the session. checks: that the
 //     sleeper is still alive killGateWindow after release returned. The
 //     sleeper is killed and reaped at cleanup
+//  4. holdsCapabilities reads /proc/self/status through readProcSelfStatus
+//     (#1169) — checks: the verdict for this process (false unprivileged) and for a replaced reader returning a zero and a non-zero CapEff
+//  5. a uid whose helper a leftover kills is quarantined (#1168; root only) —
+//     sweep on, a pool of its own with killUIDLeftovers as its hook, both uids of
+//     {61020, 61020, 2} leased, a leader that starts a setsid'd killer which,
+//     once armed, loops kill -9 -1 under its uid, killing every helper started
+//     there. checks: that the released uid is in the pool's quarantine, that a
+//     lease with the other uid held times out with context.DeadlineExceeded
+//     (never takes the quarantined uid), and, once the killer is gone, that the
+//     next lease returns the quarantined UID. Not run here off linux or off
+//     root; it compiles for every linux target
 //
 // Out of scope:
 //   - The helper as root, or a failing kill: killuid_test.go's killUIDExit
-//     table. A helper whose exec fails only logs at WARN; scenario 2's
-//     failure message carries the log.
+//     table. A helper whose exec fails is logged at WARN and reported
+//     as failed to the pool (uidlease_test.go's scenarios 13 to 17 cover what
+//     the pool does with that); scenarios 2 and 5's failure messages carry the
+//     log.
 //   - The helper's 5 s timeout: a kill(-1) returns at once, and holding the
 //     helper up would need a seam the spec does not have.
 //   - A concurrent sibling run under another uid of the range surviving the
@@ -57,6 +70,7 @@ package media
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -206,6 +220,31 @@ func TestChildUIDsCarriesTheKillHook(t *testing.T) {
 	}
 }
 
+// TestHoldsCapabilitiesReadsProcSelfStatus covers scenario 4 in the file
+// header. Not parallel: it swaps the package-level reader.
+func TestHoldsCapabilitiesReadsProcSelfStatus(t *testing.T) {
+	// Attributes checked: the verdict through the real seam and through a
+	// replaced one.
+	if _, err := os.Stat(procSelfStatus); err != nil {
+		t.Skipf("skipping: no %s (%v)", procSelfStatus, err)
+	}
+	if os.Geteuid() != 0 && holdsCapabilities() {
+		t.Error("holdsCapabilities() = true for an unprivileged test binary, want false: " +
+			"its /proc/self/status shows a CapEff of zero")
+	}
+
+	orig := readProcSelfStatus
+	t.Cleanup(func() { readProcSelfStatus = orig })
+	readProcSelfStatus = func() ([]byte, error) { return []byte("CapEff:\t0000000000000000\n"), nil }
+	if holdsCapabilities() {
+		t.Error("holdsCapabilities() = true with a CapEff of zero from the reader, want false")
+	}
+	readProcSelfStatus = func() ([]byte, error) { return []byte("CapEff:\t0000000000000001\n"), nil }
+	if !holdsCapabilities() {
+		t.Error("holdsCapabilities() = false with a non-zero CapEff from the reader, want true")
+	}
+}
+
 // TestReleaseKillsAChainDeeperThanTheSweep covers scenario 2 in the file
 // header.
 func TestReleaseKillsAChainDeeperThanTheSweep(t *testing.T) {
@@ -287,6 +326,113 @@ func TestReleaseKillsAChainDeeperThanTheSweep(t *testing.T) {
 				grandchildDeadline, left[:min(len(left), 5)], logged())
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestReleaseQuarantinesAUIDWhoseHelperIsKilled covers scenario 5 in the file
+// header.
+func TestReleaseQuarantinesAUIDWhoseHelperIsKilled(t *testing.T) {
+	// Attributes checked: the uid's presence in the pool's quarantine after
+	// release, the error of a lease that must not take it, and the UID of the
+	// lease that takes it once the leftover is gone.
+	requireRootOnLinuxForKillUID(t)
+	setsid := lookPathOrSkip(t, "setsid")
+	sleep := lookPathOrSkip(t, "sleep")
+	runAs := &Identity{UID: 61020, GID: 61020, UIDCount: 2}
+
+	dir := killFakeDir(t)
+	killer := filepath.Join(dir, "killer")
+	leader := filepath.Join(dir, "leader")
+	ready := filepath.Join(dir, "ready")
+	armed := filepath.Join(dir, "armed")
+	// The killer waits for the armed file, so it cannot kill the leader or its
+	// own run, then signals every process of its uid in a loop: whatever starts
+	// under the uid afterwards, the helper included, dies at once. kill(-1)
+	// never signals its caller.
+	fakeexec.WriteScript(t, killer, []byte("#!/bin/sh\n"+
+		": > '"+ready+"'\n"+
+		"while [ ! -e '"+armed+"' ]; do\n"+
+		"\t'"+sleep+"' 0.05\n"+
+		"done\n"+
+		"while :; do\n"+
+		"\tkill -9 -1\n"+
+		"done\n"))
+	fakeexec.WriteScript(t, leader, []byte("#!/bin/sh\n"+
+		"'"+setsid+"' '"+killer+"' </dev/null >/dev/null 2>&1 &\n"+
+		"i=0\n"+
+		"while [ ! -e '"+ready+"' ]; do\n"+
+		"\ti=$((i + 1))\n"+
+		"\t[ \"$i\" -gt 600 ] && exit 1\n"+
+		"\t'"+sleep+"' 0.05\n"+
+		"done\n"+
+		"exit 0\n"))
+	killLeftoversAtCleanup(t, runAs.UID)
+	killLeftoversAtCleanup(t, runAs.UID+1)
+
+	logger, logged := warningRecorder()
+	if !enableDescendantSweep(logger) {
+		t.Fatalf("enableDescendantSweep() = false, want true; log: %s", logged())
+	}
+	t.Cleanup(func() { disableDescendantSweep(t) })
+
+	// A pool of its own, so the quarantine this scenario provokes never reaches
+	// the process-wide childUIDs.
+	p := newUIDPool()
+	p.beforeRelease = killUIDLeftovers
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	leased, release, err := p.lease(ctx, runAs)
+	if err != nil {
+		t.Fatalf("lease(%+v) = %v, want a uid of the range", *runAs, err)
+	}
+	other, releaseOther, err := p.lease(ctx, runAs)
+	if err != nil {
+		t.Fatalf("second lease(%+v) = %v, want the other uid of the range", *runAs, err)
+	}
+	defer releaseOther()
+
+	if err := runChild(ctx, childCmd(ctx, leader, nil, leased), logger); err != nil {
+		t.Fatalf("runChild(leader) = %v, want nil: the leader exits 0 once the killer is running; log: %s", err, logged())
+	}
+	if live := liveOnly(processesOfUID(t, leased.UID)); len(live) == 0 {
+		t.Fatalf("no live process of uid %d after the leader's run, want the killer; log: %s", leased.UID, logged())
+	}
+	if err := os.WriteFile(armed, nil, 0o644); err != nil {
+		t.Fatalf("arming the killer: %v", err)
+	}
+
+	release()
+
+	p.mu.Lock()
+	_, quarantined := p.quarantined[leased.UID]
+	p.mu.Unlock()
+	if !quarantined {
+		t.Fatalf("uid %d is not quarantined after a release whose helper the leftover kills, want it "+
+			"held out of the pool (#1168); log: %s", leased.UID, logged())
+	}
+	// The other uid is held and the leftover is still killing every helper, so
+	// the lease cannot be given the quarantined uid and must wait.
+	shortCtx, shortCancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer shortCancel()
+	if got, _, err := p.lease(shortCtx, runAs); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("lease while the leftover still defeats the helper = %+v, %v, want context.DeadlineExceeded: "+
+			"the quarantined uid %d must not be leased; log: %s", got, err, leased.UID, logged())
+	}
+
+	// Clear the leftover; the next helper run succeeds and the uid recovers.
+	for _, proc := range processesOfUID(t, leased.UID) {
+		_ = syscall.Kill(proc.pid, syscall.SIGKILL)
+		var status syscall.WaitStatus
+		_, _ = syscall.Wait4(proc.pid, &status, 0, nil)
+	}
+	got, releaseGot, err := p.lease(ctx, runAs)
+	if err != nil {
+		t.Fatalf("lease after the leftover is gone = %v, want the recovered uid %d; log: %s", err, leased.UID, logged())
+	}
+	defer releaseGot()
+	if got.UID != leased.UID {
+		t.Errorf("lease after the leftover is gone UID = %d, want %d (the other uid %d is still held)",
+			got.UID, leased.UID, other.UID)
 	}
 }
 

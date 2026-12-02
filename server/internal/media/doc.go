@@ -418,7 +418,21 @@
 // (#1111). Before a leased uid goes back to the pool, a kill helper re-exec'd
 // under it (DispatchKillUID) kills every process of that uid in one
 // kill(-1, SIGKILL), whatever the depth, so nothing a run left behind meets the
-// next run to lease it (#1112).
+// next run to lease it (#1112). The helper refuses, killing nothing, when it
+// runs as root or holds any effective capability, which a non-root server's
+// ambient CAP_KILL would otherwise let kill(-1) reach the whole pid namespace
+// with (#1169).
+//
+// A leftover under a leased uid can make that helper fail on purpose, by
+// killing it, ptracing it or exhausting pids, so a helper that fails is not
+// taken as success. A failed release retries the helper up to
+// maxReleaseAttempts runs and then quarantines the uid: no lease takes it, and
+// a later lease that finds nothing else free runs the helper on it once more
+// and takes it only if that run succeeds. A range whose every uid is
+// quarantined fails its lease at once with ErrUIDRangeQuarantined instead of
+// waiting (#1168). Single-uid leases never run the helper. cgroup.kill and
+// pidfd were not chosen: the add-on has no delegated cgroupfs, and a pidfd
+// needs the pid of the very process that must not be missed (ADR 0033).
 //
 // The two binaries are given deliberately different input policies, and the
 // difference is a duty rather than an oversight. Both are held to
