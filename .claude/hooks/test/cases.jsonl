@@ -943,6 +943,21 @@
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git apply --stat p.patch"}}
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git update-index --refresh"}}
 {"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git update-index --chmod=+x server/x.sh"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git stash apply -- .env"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git stash apply stash@{1} -- settings.local.json"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git log --grep apply -- .env"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git log --grep update-index -- id_rsa"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git apply x.env.patch"}}
+{"expect":"pass","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git -C server apply --check x.env.patch"}}
+{"expect":"deny","reason":"credential","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git apply --index x.env.patch"}}
+{"expect":"deny","reason":"credential","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git -c core.x=y apply --3way x.env.patch"}}
+{"expect":"deny","reason":"credential","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git apply --3 x.env.patch"}}
+{"expect":"deny","reason":"credential","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git apply -3v x.env.patch"}}
+{"expect":"deny","reason":"credential","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git update-index --add .env"}}
+{"expect":"deny","reason":"credential","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git -C server update-index --add config/prod.pem"}}
+{"expect":"deny","reason":"settings.local.json","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git update-index --add --cacheinfo 100644,0000000000000000000000000000000000000000,.claude/settings.local.json"}}
+{"expect":"deny","reason":"Plumbing","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git apply --ca x.env.patch"}}
+{"expect":"deny","reason":"Plumbing","hook":"guard-local-only-staging","tool_name":"Bash","tool_input":{"command":"git -c core.x=y -C server update-index --stdin"}}
 {"expect":"deny","reason":"Refusing 'cd'","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"echo \"<<'EOF'\"\ncd /\nEOF"}}
 {"expect":"deny","reason":"Refusing 'cd'","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"true # <<'EOF'\ncd /\nEOF"}}
 {"expect":"deny","reason":"Refusing 'cd'","hook":"block-cd","tool_name":"Bash","tool_input":{"command":"cat <<'EOF'\ncd /"}}

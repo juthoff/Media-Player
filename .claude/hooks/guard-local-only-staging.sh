@@ -40,6 +40,8 @@
 # Plumbing that stages paths from stdin is refused outright, as xargs and --pathspec-from-file are
 # (#1128): `git update-index --stdin` and `--index-info`, and `git apply --cached`. `update-index`
 # and `apply` join the staging verbs, so aliases for them are expanded and defined-alias checks apply.
+# Both count only in the git subcommand position, and apply only with --cached, --index or --3way, so
+# `git stash apply -- .env` and a plain `git apply x.env.patch` are judged as what they are (#1210).
 #
 # An alias whose value is another alias that stages (`aq = ap`, `ap = add`) is resolved to a fixed
 # point, in at most ten passes; a chain longer than that, or an alias that refers to itself, is
@@ -123,6 +125,20 @@ fi
 # set is made once. The expanded pattern still hands grep the literal `stage`, which the
 # GREP_FAIL_ON=stage fail-closed case relies on.
 verbs='(add|stage|commit|rm|update-index|apply)'
+
+# git_staging_re is `git` up to and including the staging verb, for the checks that look at what the
+# verb is given (#1210). add, stage, commit and rm match as any word after git, as they always did.
+# update-index and apply match only in the subcommand position, after git and its global options, so
+# `git stash apply -- .env` and `git log --grep apply` are no staging at all; and apply only when it
+# also carries a flag that writes the index (--cached, --index, --3way, -3, or an abbreviation git
+# accepts), since a plain `git apply x.env.patch` changes the working tree alone. Wrapped in a group
+# by every user, as it is an alternation. The literal `stage` stays in it, which the
+# GREP_FAIL_ON=stage fail-closed case relies on.
+#
+# git_opts_re is the global options between `git` and its subcommand: -C, -c and the other options
+# that take a separate argument, which split_global_options below also lists, and any other -word.
+git_opts_re='([[:space:]]+(-C|-c|--config-env|--git-dir|--work-tree|--namespace|--attr-source)[[:space:]]+[^[:space:]|;&]+|[[:space:]]+-[^[:space:]|;&]*)*'
+git_staging_re='git\b[^|;&]*\b(add|stage|commit|rm)\b|git'"$git_opts_re"'[[:space:]]+(update-index\b|apply\b[^|;&]*[[:space:]](--(ca(c(h(e(d)?)?)?)?|ind(e(x)?)?|3(w(a(y)?)?)?)|-[^-[:space:]]*3[^[:space:]]*)([[:space:]=]|[|;&]|$))'
 
 # git_word_re is `git` as a whole command word followed by whitespace (#1150): not the tail of a name
 # like `.git` or `my-git`. The -C pass and the alias expansion below both build on it.
@@ -462,7 +478,7 @@ if [[ -n $staging_aliases ]] &&
 fi
 
 # Does this command stage, commit, or remove anything? If not, nothing to guard.
-matches 'git\b[^|;&]*\b'"$verbs"'\b' || exit 0
+matches '('"$git_staging_re"')' || exit 0
 
 # Defining an alias for a staging verb (#1130): a later `git <alias> -A` in this same call, as with
 # `git -c alias.ap=add ap -A`, runs before the alias is in any config the expansion above reads, and
@@ -490,12 +506,12 @@ if matches 'git\b[^|;&]*\bupdate-index\b[^|;&]*[[:space:]]--(std(i(n)?)?|index-i
 fi
 
 # Per-machine Claude Code state — tracked siblings are fine, these are not.
-if matches 'git\b[^|;&]*\b'"$verbs"'\b[^|;&]*(settings\.local\.json|scheduled_tasks\.lock)'; then
+if matches '('"$git_staging_re"')[^|;&]*(settings\.local\.json|scheduled_tasks\.lock)'; then
   deny "settings.local.json and scheduled_tasks.lock are per-machine state and stay out of git. Stage the shared config (.claude/agents, .claude/commands, .claude/hooks, .claude/settings.json) instead."
 fi
 
 # Credential-shaped paths, mirroring the Read deny list in settings.json.
-if matches 'git\b[^|;&]*\b'"$verbs"'\b[^|;&]*(\.env([^[:alnum:]]|$)|\.env\.|\.key([^[:alnum:]]|$)|\.pem([^[:alnum:]]|$)|\.pfx([^[:alnum:]]|$)|id_rsa|\.smbcredentials|addon/[^[:space:]]*options\.json)'; then
+if matches '('"$git_staging_re"')[^|;&]*(\.env([^[:alnum:]]|$)|\.env\.|\.key([^[:alnum:]]|$)|\.pem([^[:alnum:]]|$)|\.pfx([^[:alnum:]]|$)|id_rsa|\.smbcredentials|addon/[^[:space:]]*options\.json)'; then
   deny "That path looks like a credential or secret (.env, key/cert, SMB credentials, add-on options). Do not commit it."
 fi
 
@@ -562,7 +578,7 @@ fi
 #   echo . | xargs git add                     → deny
 #   git add --pathspec-from-file=- <<'EOF' …   → deny
 #   git add --pathspec-from=- <<'EOF' …        → deny
-if matches '\bxargs\b[^|;&]*\bgit\b[^|;&]*\b'"$verbs"'\b|git\b[^|;&]*\b'"$verbs"'\b[^|;&]*--pathspec-fr'; then
+if matches '\bxargs\b[^|;&]*('"$git_staging_re"')|('"$git_staging_re"')[^|;&]*--pathspec-fr'; then
   deny "Broad or indirect git staging: xargs and --pathspec-from-file stage paths this hook cannot see. Stage explicit paths instead."
 fi
 
@@ -576,7 +592,7 @@ fi
 #   git add -f $(cat list.txt)    → deny
 #   git add -f `cat list.txt`     → deny
 #   git add -f .e{nv,nv}          → deny
-if matches 'git\b[^|;&]*\b'"$verbs"'\b[^|;&]*(\$\(|`|\{[^{}[:space:]]*(,|\.\.)[^{}[:space:]]*\})'; then
+if matches '('"$git_staging_re"')[^|;&]*(\$\(|`|\{[^{}[:space:]]*(,|\.\.)[^{}[:space:]]*\})'; then
   deny "Staging paths built by a command substitution (\$(…) or backticks) or a brace expansion ({a,b}) hides them from this hook. Stage explicit paths instead."
 fi
 
