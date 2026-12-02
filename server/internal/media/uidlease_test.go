@@ -142,6 +142,15 @@
 //     wait the pool asked for (the time left until due), the leased UID (the
 //     quarantined one, retried), no error, and that no timer is requested when
 //     nothing is quarantined
+//  25. a retry a caller cancels mid-run is rate-limited on its own (#1229) —
+//     a range of two, the first quarantined, the second held, the fake clock
+//     past quarantineRetryInterval, the helper blocking until its ctx ends and
+//     every lease under a 50 ms deadline. checks, per lease: the error
+//     (context.DeadlineExceeded) and the helper runs started so far: 1 for the
+//     first lease, still 1 a second later, 2 once cancelledRetryInterval has
+//     passed since the first run began (though the uid's last failed try is
+//     long past: it is not held back for another quarantineRetryInterval), and
+//     still 2 a second after that; and that the uid stays quarantined
 //
 // Out of scope:
 //   - What the hook does: killuid_linux_test.go.
@@ -1296,6 +1305,75 @@ func TestUIDPoolWakesAWaitingLeaseWhenARetryBecomesDue(t *testing.T) {
 			t.Errorf("%d timers requested, want none: no uid was quarantined", len(timers))
 		}
 	})
+}
+
+// TestUIDPoolRateLimitsRetriesACallerCancelsMidRun is scenario 25: a retry the
+// caller's ctx cuts short keeps the uid's old last-try time, so it is not held
+// back for another quarantineRetryInterval, but it still starts the helper at
+// most once per cancelledRetryInterval, so a caller that always cancels cannot
+// start it on one uid once per lease (#1229).
+func TestUIDPoolRateLimitsRetriesACallerCancelsMidRun(t *testing.T) {
+	// Attributes checked, per lease: the error and the number of retries the
+	// helper has been started for.
+	p := newUIDPool()
+	clock := installFakeClock(p)
+	installFakeTimers(p)
+	var retrying atomic.Bool
+	var started atomic.Int32
+	p.beforeRelease = func(ctx context.Context, _, _ uint32) bool {
+		if !retrying.Load() {
+			return false // the release's own attempts fail, which quarantines the uid
+		}
+		started.Add(1)
+		<-ctx.Done() // a retry runs until the caller gives up
+		return false
+	}
+	_, _, releaseFirst, releaseSecond := leaseBoth(t, p)
+	// Retrying is switched off first: a release runs the hook under a ctx that
+	// never ends, which a blocking hook would never leave.
+	defer func() {
+		retrying.Store(false)
+		releaseSecond()
+	}()
+	releaseFirst()
+	retrying.Store(true)
+	clock.advance(pastRetryInterval)
+
+	steps := []struct {
+		// name is the subtest name.
+		name string
+		// advance is how far the clock moves before the lease.
+		advance time.Duration
+		// wantStarted is how many retries have started once the lease returns.
+		wantStarted int32
+	}{
+		{name: "the first retry starts the helper", advance: 0, wantStarted: 1},
+		{name: "a lease right after starts nothing", advance: time.Second, wantStarted: 1},
+		{name: "a lease past the cancelled-retry interval starts it again, though the uid's last try is long past", advance: cancelledRetryInterval, wantStarted: 2},
+		{name: "and right after starts nothing again", advance: time.Second, wantStarted: 2},
+	}
+	for _, step := range steps {
+		t.Run(step.name, func(t *testing.T) {
+			clock.advance(step.advance)
+			ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			defer cancel()
+
+			leased, release, err := p.lease(ctx, &quarantineRange)
+			if release != nil {
+				release()
+			}
+
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("lease error = %v (identity %+v), want context.DeadlineExceeded: the caller gave up", err, leased)
+			}
+			if got := started.Load(); got != step.wantStarted {
+				t.Errorf("helper retries started = %d, want %d", got, step.wantStarted)
+			}
+		})
+	}
+	if got := quarantinedUIDs(p); len(got) != 1 {
+		t.Errorf("quarantined uids = %v, want the one uid still out of the pool", got)
+	}
 }
 
 // TestUIDPoolRetryOutcomeUpdatesTheRateLimit is scenario 22: a successful
