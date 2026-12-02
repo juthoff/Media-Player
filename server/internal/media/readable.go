@@ -2,6 +2,7 @@ package media
 
 import (
 	"io/fs"
+	"math"
 	"syscall"
 )
 
@@ -47,4 +48,32 @@ func readableBy(info fs.FileInfo, id Identity) bool {
 	default:
 		return perm&0o004 != 0
 	}
+}
+
+// readableByEveryUID reports whether readableBy holds for every uid of the
+// range id names: UID … UID+UIDCount-1 with id.GID, or the single uid UID when
+// UIDCount is 0 or 1 (#1158).
+//
+// Probe judges against the whole range rather than the uid it happened to lease
+// (#1111). Leasing is lowest-free-first, so a quiet scan always runs as the
+// range's first uid and a busy one as a later one; a verdict that followed the
+// leased uid would report the same 0600 file readable in one scan and unreadable
+// in the next. A file only some uids can read is therefore refused for all runs.
+//
+// The loop runs in uint64 so that a range ending at the top of the uint32 space
+// neither wraps back to uid 0 (always readable) nor loops forever; a uid past
+// math.MaxUint32 is not a uid, and the range is cut off there.
+//
+// Example: a 0600 file owned by 2001 is readable by Identity{UID: 2001,
+// GID: 2001, UIDCount: 1} and not by the same identity with UIDCount: 4, since
+// 2002 falls through to the other bits.
+func readableByEveryUID(info fs.FileInfo, id Identity) bool {
+	count := max(uint64(id.UIDCount), 1)
+	for u := uint64(id.UID); u < uint64(id.UID)+count && u <= math.MaxUint32; u++ {
+		one := Identity{UID: uint32(u), GID: id.GID, UIDCount: 1}
+		if !readableBy(info, one) {
+			return false
+		}
+	}
+	return true
 }

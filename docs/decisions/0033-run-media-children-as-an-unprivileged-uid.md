@@ -89,9 +89,17 @@ with no supplementary groups.
   use, the next run waits, and stops waiting if its context is cancelled. Two
   children that run at once therefore never share a uid, so an exploited one
   cannot ptrace, signal or `pidfd_getfd` the other. All of them keep gid 2001.
-  The probe judges a file's mode against the uid it actually leased, so a
-  library file must be readable through the group or other bits. Owner bits for
-  2001 alone no longer cover a run that leases 2002–2004. The image creates no
+  The probe judges a file's mode against every uid of the range, not the one it
+  happened to lease (#1158), so a library file must be readable through the
+  group or other bits. Owner bits for 2001 alone do not cover a run that leases
+  2002–2004, and because leasing is lowest-free-first a verdict that followed
+  the lease would pass such a file for a quiet scan, which always gets 2001,
+  and refuse it under concurrency: a flaky scan report. The startup
+  self-checks prove every uid of the range the same way (#1161): each runs once
+  per uid, pinned to it, rather than leasing the lowest free uid and so only
+  ever proving 2001. A host that cannot run a child as 2003, a user-namespace
+  `uid_map` covering 2001 alone for one, then refuses to start naming 2003
+  instead of failing mid-scan. The image creates no
   accounts for 2002–2004, because setuid needs none. The range must be
   dedicated to the children: the server refuses to boot when its own effective
   uid is in it (#1170), since a child leased that uid would run, and be killed

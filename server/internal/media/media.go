@@ -26,8 +26,8 @@ import (
 // /dev/fd/N, and on linux opening that path re-checks the inode's own mode
 // against the child's identity, the descriptor this process already holds
 // notwithstanding. So Probe checks a library file's mode against this
-// identity before it forks, and refuses one the identity cannot read with
-// ErrNotReadableByChild: a fact about that file, which the scanner reports
+// identity before it forks, for every uid of its range (#1158), and refuses one
+// the identity cannot read with ErrNotReadableByChild: a fact about that file, which the scanner reports
 // against it, rather than the unusable descriptor ffprobe would otherwise
 // report and the scanner would stop the whole root for (#780).
 type Identity struct {
@@ -519,7 +519,8 @@ func (p *Prober) Binary() string { return p.binary }
 // fs.ErrPermission and depends on the double wrap, which is why every such
 // refusal goes through here rather than spelling it again. Called only with
 // p.runAs set; child is the identity the refused run leased from it (#1111),
-// so the record names the uid that was actually judged, not the range's first.
+// so the record names the uid the refused run held; the verdict itself covers
+// every uid of the range (#1158).
 func (p *Prober) notReadableByChild(ctx context.Context, child Identity, msg, path string, attrs ...any) error {
 	fields := append([]any{"path", path}, attrs...)
 	fields = append(fields, "childUID", child.UID, "childGID", child.GID)
@@ -628,9 +629,7 @@ func (p *Prober) Probe(ctx context.Context, rootPath, relPath string) (Info, err
 	}
 	defer file.Close()
 
-	// The uid this probe's ffprobe runs as, leased before the readability check
-	// so that the check, the run and the re-fstat below all judge the uid the
-	// kernel will actually see (#1111). Held until Probe returns, and handed to
+	// The uid this probe's ffprobe runs as (#1111). Held until Probe returns, and handed to
 	// checkProbeDescriptor below: a leased identity names one uid, so that check
 	// runs as the uid that just failed without asking the pool for another.
 	// Asking would wait behind every other run and, should that wait outlast the
@@ -645,8 +644,14 @@ func (p *Prober) Probe(ctx context.Context, rootPath, relPath string) (Info, err
 	// openInRoot's last check gives. Ahead of the fork: once ffprobe runs, a
 	// refusal here would come back as ErrProbeDescriptorUnusable and cost the
 	// whole root rather than this file (#780).
-	if runAs != nil && !readableBy(stat, *runAs) {
-		return Info{}, p.notReadableByChild(ctx, *runAs, "the file is not readable by the identity ffprobe runs as; it is kept and reported",
+	//
+	// Judged against every uid of the configured range, not the leased one
+	// (#1158): leasing is lowest-free-first, so a verdict that followed the lease
+	// would pass a 0600 file for the quiet scan that always gets the first uid
+	// and refuse it under concurrency. p.runAs is the range; runAs is one uid of
+	// it and only names the uid the log record reports.
+	if runAs != nil && !readableByEveryUID(stat, *p.runAs) {
+		return Info{}, p.notReadableByChild(ctx, *runAs, "the file is not readable by every uid of the range ffprobe runs as (group or other read bits are needed); it is kept and reported",
 			path, "mode", stat.Mode().Perm().String())
 	}
 
@@ -657,8 +662,8 @@ func (p *Prober) Probe(ctx context.Context, rootPath, relPath string) (Info, err
 		// broken /dev/fd does. Asked again of the same descriptor, so a mode
 		// that now denies the child is still this file's fault, not the root's.
 		if runAs != nil && errors.Is(err, ErrProbeDescriptorUnusable) {
-			if now, statErr := file.Stat(); statErr == nil && !readableBy(now, *runAs) {
-				return Info{}, p.notReadableByChild(ctx, *runAs, "the file stopped being readable by the identity ffprobe runs as while it was probed; it is kept and reported",
+			if now, statErr := file.Stat(); statErr == nil && !readableByEveryUID(now, *p.runAs) {
+				return Info{}, p.notReadableByChild(ctx, *runAs, "the file stopped being readable by every uid of the range ffprobe runs as while it was probed; it is kept and reported",
 					path, "mode", now.Mode().Perm().String())
 			}
 		}

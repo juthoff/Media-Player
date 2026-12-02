@@ -18,6 +18,14 @@
 // descriptor check, as checkProbeDescriptor, to confirm a descriptor failure
 // is the machine's before it stops a root over it (#784) — through the
 // memory-limit trampoline when its probes go through it (#788).
+//
+// Every check also runs as the child identity, and where that identity names a
+// range of uids it runs once per uid of it (eachChildUID, #1161): the pool would
+// lease the lowest free uid to a boot-time check every time, so only that uid
+// would ever be proved to run a child, and a host that refuses another would
+// fail mid-scan instead of at boot. A run is tens of milliseconds, so the cost
+// is the range's size times the checks a constructor runs, paid once per
+// start.
 
 package media
 
@@ -29,6 +37,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"strconv"
@@ -92,6 +101,52 @@ const (
 	selfCheckSource = "color=c=black:s=64x64:d=0.2"
 )
 
+// childUIDIdentities returns the identity each uid of runAs's range runs a
+// self-check as (#1161): one {UID: u, GID: runAs.GID, UIDCount: 1} per uid of
+// UID … UID+UIDCount-1, in order. An identity naming a single uid (UIDCount 0 or
+// 1) and a nil one come back as themselves, a list of one, so a deployment
+// without a range runs each check exactly once as before.
+//
+// A UIDCount 1 identity passes through childUIDs.lease at once, neither waiting
+// for a free uid nor running the pool's before-release hook (uidlease.go), which
+// is what lets a check be pinned to one uid the pool would not hand out next.
+// The loop runs in uint64 so a range ending at the top of the uint32 space does
+// not wrap; Validate holds the range inside it, but this does not assume that.
+func childUIDIdentities(runAs *Identity) []*Identity {
+	if runAs == nil || runAs.UIDCount <= 1 {
+		return []*Identity{runAs}
+	}
+	ids := make([]*Identity, 0, runAs.UIDCount)
+	for u := uint64(runAs.UID); u < uint64(runAs.UID)+uint64(runAs.UIDCount) && u <= math.MaxUint32; u++ {
+		ids = append(ids, &Identity{UID: uint32(u), GID: runAs.GID, UIDCount: 1})
+	}
+	return ids
+}
+
+// eachChildUID runs check once for every identity childUIDIdentities returns for
+// runAs and stops at the first error, so a startup self-check proves that every
+// uid of the child range can run a child rather than only the first one the pool
+// would lease (#1161). For a single uid or no identity that is one run, and its
+// error comes back as it is. For a range the error is wrapped with the uid that
+// failed, so an operator reads which uid of the range the host will not run.
+//
+// Only the checks that start a child under the identity go through it: every
+// self-check does, since proving the identity is what each of them adds to the
+// binary's own argv, descriptor or ceiling question. None is purely about the
+// binary, so none is kept single.
+func eachChildUID(runAs *Identity, check func(id *Identity) error) error {
+	ids := childUIDIdentities(runAs)
+	for _, id := range ids {
+		if err := check(id); err != nil {
+			if len(ids) == 1 {
+				return err
+			}
+			return fmt.Errorf("child uid %d of the range %d–%d: %w", id.UID, ids[0].UID, ids[len(ids)-1].UID, err)
+		}
+	}
+	return nil
+}
+
 // verifyProbeArgv proves that binary — the ffprobe New just resolved —
 // accepts probeArgs' own resource bounds: -max_pixels, -max_alloc and
 // -max_streams, the three flags #206 added. It runs exactly those three,
@@ -111,11 +166,15 @@ const (
 // have to satisfy either.
 //
 // runAs, like every self-check's, is the identity real probes will run as, so
-// a configured identity this server cannot switch to fails here, at boot.
+// a configured identity this server cannot switch to fails here, at boot. When
+// runAs names a range the check runs once per uid of it, as every self-check
+// does, and a failure names the uid (eachChildUID, #1161).
 // logger, like every self-check's, is the constructor's own: it is told when
 // the run's process-group kill had to be skipped (#1078, #1085).
 func verifyProbeArgv(ctx context.Context, binary string, logger *slog.Logger, runAs *Identity) error {
-	return runSelfCheck(ctx, binary, probeArgvSelfCheckArgs(), ErrProbeArgvRejected, logger, runAs)
+	return eachChildUID(runAs, func(id *Identity) error {
+		return runSelfCheck(ctx, binary, probeArgvSelfCheckArgs(), ErrProbeArgvRejected, logger, id)
+	})
 }
 
 // probeArgvSelfCheckArgs builds the argv verifyProbeArgv runs directly and
@@ -153,7 +212,9 @@ func probeArgvSelfCheckArgs() []string {
 // for it regardless of which flag triggers the failure, so there is no
 // reason to hide that from this check.
 func verifyExtractArgv(ctx context.Context, binary string, logger *slog.Logger, runAs *Identity) error {
-	return runSelfCheck(ctx, binary, extractArgvSelfCheckArgs(), ErrExtractArgvRejected, logger, runAs)
+	return eachChildUID(runAs, func(id *Identity) error {
+		return runSelfCheck(ctx, binary, extractArgvSelfCheckArgs(), ErrExtractArgvRejected, logger, id)
+	})
 }
 
 // extractArgvSelfCheckArgs is probeArgvSelfCheckArgs' counterpart for
@@ -299,6 +360,16 @@ const convertCheckContent = "1\n00:00:00,000 --> 00:00:01,000\nself-check\n"
 // answers any argv with exit 0 construct a converter, as it constructs a
 // Thumbnailer.
 func verifyConvertArgv(ctx context.Context, binary string, logger *slog.Logger, runAs *Identity) error {
+	return eachChildUID(runAs, func(id *Identity) error {
+		return verifyConvertArgvAs(ctx, binary, logger, id)
+	})
+}
+
+// verifyConvertArgvAs is verifyConvertArgv for one identity, naming a single uid
+// or none: the check eachChildUID runs once per uid of a range (#1161).
+// Everything verifyConvertArgv's comment says about what it runs and rejects
+// describes this function.
+func verifyConvertArgvAs(ctx context.Context, binary string, logger *slog.Logger, runAs *Identity) error {
 	// The zero trampoline: a direct exec, as for the extraction side. The
 	// ceiling is verifyConvertMemoryCeiling's to prove.
 	build := trampoline{}.builder(binary, func(operand string) []string {
@@ -332,7 +403,9 @@ func verifyConvertArgv(ctx context.Context, binary string, logger *slog.Logger, 
 // at all, not which argv it is given. An error wraps
 // ErrConvertMemoryCeilingUnusable.
 func verifyConvertMemoryCeiling(ctx context.Context, tr trampoline, binary string, logger *slog.Logger, runAs *Identity) error {
-	return runTrampolineSelfCheck(ctx, tr, binary, extractArgvSelfCheckArgs(), ErrConvertMemoryCeilingUnusable, logger, runAs)
+	return eachChildUID(runAs, func(id *Identity) error {
+		return runTrampolineSelfCheck(ctx, tr, binary, extractArgvSelfCheckArgs(), ErrConvertMemoryCeilingUnusable, logger, id)
+	})
 }
 
 // verifyProbeMemoryCeiling proves that the resolved ffprobe can still start
@@ -352,14 +425,18 @@ func verifyConvertMemoryCeiling(ctx context.Context, tr trampoline, binary strin
 // is nothing this check would prove, and runTrampolineSelfCheck rejects one
 // outright.
 func verifyProbeMemoryCeiling(ctx context.Context, tr trampoline, binary string, logger *slog.Logger, runAs *Identity) error {
-	return runTrampolineSelfCheck(ctx, tr, binary, probeArgvSelfCheckArgs(), ErrProbeMemoryCeilingUnusable, logger, runAs)
+	return eachChildUID(runAs, func(id *Identity) error {
+		return runTrampolineSelfCheck(ctx, tr, binary, probeArgvSelfCheckArgs(), ErrProbeMemoryCeilingUnusable, logger, id)
+	})
 }
 
 // verifyExtractMemoryCeiling is verifyProbeMemoryCeiling's counterpart for
 // the ffmpeg NewThumbnailer resolves, run when ThumbnailOptions.MemoryLimit
 // is nonzero. An error wraps ErrExtractMemoryCeilingUnusable.
 func verifyExtractMemoryCeiling(ctx context.Context, tr trampoline, binary string, logger *slog.Logger, runAs *Identity) error {
-	return runTrampolineSelfCheck(ctx, tr, binary, extractArgvSelfCheckArgs(), ErrExtractMemoryCeilingUnusable, logger, runAs)
+	return eachChildUID(runAs, func(id *Identity) error {
+		return runTrampolineSelfCheck(ctx, tr, binary, extractArgvSelfCheckArgs(), ErrExtractMemoryCeilingUnusable, logger, id)
+	})
 }
 
 // runTrampolineSelfCheck is runSelfCheck's counterpart for a check that must
@@ -471,6 +548,16 @@ func stageDescriptorCheckFile(content []byte, runAs *Identity) (*os.File, error)
 // A child that never reached an exit status returns nil as well, unlogged:
 // verifyProbeArgv has already run as the same identity and refuses that case.
 func verifyProbeDescriptor(ctx context.Context, binary string, logger *slog.Logger, runAs *Identity) error {
+	return eachChildUID(runAs, func(id *Identity) error {
+		return verifyProbeDescriptorAs(ctx, binary, logger, id)
+	})
+}
+
+// verifyProbeDescriptorAs is verifyProbeDescriptor for one identity, naming a
+// single uid or none: the check eachChildUID runs once per uid of a range
+// (#1161). Everything verifyProbeDescriptor's comment says about what it runs,
+// rejects and lets through describes this function.
+func verifyProbeDescriptorAs(ctx context.Context, binary string, logger *slog.Logger, runAs *Identity) error {
 	err := checkProbeDescriptor(ctx, trampoline{}, binary, logger, runAs)
 	switch {
 	case errors.Is(err, errDescriptorCheckNotStaged):
@@ -590,6 +677,16 @@ func checkProbeDescriptor(ctx context.Context, tr trampoline, binary string, log
 // at all — returns nil and lets NewThumbnailer proceed; a staging failure is
 // logged first, on the same rule verifyProbeDescriptor documents.
 func verifyExtractDescriptor(ctx context.Context, binary string, logger *slog.Logger, runAs *Identity) error {
+	return eachChildUID(runAs, func(id *Identity) error {
+		return verifyExtractDescriptorAs(ctx, binary, logger, id)
+	})
+}
+
+// verifyExtractDescriptorAs is verifyExtractDescriptor for one identity, naming
+// a single uid or none: the check eachChildUID runs once per uid of a range
+// (#1161). Everything verifyExtractDescriptor's comment says about what it runs,
+// rejects and lets through describes this function.
+func verifyExtractDescriptorAs(ctx context.Context, binary string, logger *slog.Logger, runAs *Identity) error {
 	// The zero trampoline: a direct exec, as verifyProbeDescriptor's. The
 	// ceiling is verifyExtractMemoryCeiling's to prove.
 	build := trampoline{}.builder(binary, func(operand string) []string { return thumbnailArgs(0, 0, operand) })

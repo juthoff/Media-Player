@@ -5,8 +5,9 @@
 // uidlease_test.go pins the pool itself; this file pins its callers. A runAs
 // whose UIDCount is above 1 names a range, and each child must run as one uid
 // of it that no other running child holds: Probe takes its lease before the
-// pre-fork readableBy check, judges that check against the leased uid, and
-// holds the lease until it returns; runFFmpeg (Thumbnailer,
+// pre-fork readability check and holds it until it returns. The check itself
+// does not follow the lease: it judges every uid of the range (#1158), so the
+// verdict on a file never depends on which uid a run happened to get; runFFmpeg (Thumbnailer,
 // SubtitleConverter), runAndReportSelfCheck (behind runSelfCheck and
 // runTrampolineSelfCheck) and runDescriptorSelfCheck lease right before
 // childCmd and release once their child is done.
@@ -31,12 +32,14 @@
 // (swapChildUIDs) and so none calls t.Parallel: the swap is process-wide.
 //
 // Scenarios:
-//  1. Probe judges readability against the leased uid — a 0600 file owned by
-//     this process, a runAs range {euid-1, euid}. checks: with an empty pool
-//     the error unwraps to ErrNotReadableByChild (euid-1 is leased), and the
-//     pool hands euid-1 out again afterwards; with euid-1 held by the test,
-//     the error does not unwrap to ErrNotReadableByChild (euid is leased and
-//     owns the file). Skipped for euid 0 or 1, where euid-1 is root or wraps
+//  1. Probe judges readability against every uid of the range, not the leased
+//     one (#1158) — a file owned by this process, a runAs range {euid-1,
+//     euid}, run once with the pool empty (euid-1 is leased) and once with
+//     euid-1 held by the test (euid, the owner, is leased). checks: a 0600
+//     file makes the error unwrap to ErrNotReadableByChild in both runs; a
+//     0644 file, and a 0640 file whose group is the runAs GID, do not; with
+//     an empty pool the pool hands euid-1 out again afterwards. Skipped for
+//     euid 0 or 1, where euid-1 is root or wraps
 //  2. every caller waits for a free uid — Probe, Extract, ConvertSidecar,
 //     runSelfCheck, runTrampolineSelfCheck and runDescriptorSelfCheck with
 //     every uid of the range held by the test and a short deadline. checks,
@@ -237,30 +240,39 @@ func leaseCallers() []leaseCaller {
 	}
 }
 
-// TestProbeJudgesReadabilityAgainstTheLeasedUID covers scenario 1 in the file
-// header.
-func TestProbeJudgesReadabilityAgainstTheLeasedUID(t *testing.T) {
+// TestProbeJudgesReadabilityAgainstEveryUIDOfTheRange covers scenario 1 in the
+// file header.
+func TestProbeJudgesReadabilityAgainstEveryUIDOfTheRange(t *testing.T) {
 	euid := os.Geteuid()
 	if euid < 2 {
 		t.Skipf("euid %d: the range below it would start at root or wrap, and root reads any mode", euid)
 	}
-	runAs := &Identity{UID: uint32(euid - 1), GID: leaseRange.GID, UIDCount: 2}
+	egid := uint32(os.Getegid())
 
 	tests := []struct {
 		// name is the subtest's name.
 		name string
+		// mode is the file's mode; the file is owned by this process (euid).
+		mode os.FileMode
+		// gid is the runAs GID: egid makes the range's other uid a group member.
+		gid uint32
 		// holdFirst is whether the test holds euid-1, so Probe must lease euid.
 		holdFirst bool
 		// wantNotReadable is whether Probe must refuse the file as unreadable.
 		wantNotReadable bool
 	}{
-		{name: "leasing the uid below the owner refuses a 0600 file", wantNotReadable: true},
-		{name: "leasing the owner's uid does not refuse it", holdFirst: true},
+		{name: "a 0600 file is refused when the uid below the owner is leased", mode: 0o600, gid: leaseRange.GID, wantNotReadable: true},
+		{name: "a 0600 file is refused when the owner's own uid is leased", mode: 0o600, gid: leaseRange.GID, holdFirst: true, wantNotReadable: true},
+		{name: "a 0644 file is not refused when the uid below the owner is leased", mode: 0o644, gid: leaseRange.GID},
+		{name: "a 0644 file is not refused when the owner's own uid is leased", mode: 0o644, gid: leaseRange.GID, holdFirst: true},
+		{name: "a 0640 file in the range's group is not refused when the uid below the owner is leased", mode: 0o640, gid: egid},
+		{name: "a 0640 file in the range's group is not refused when the owner's own uid is leased", mode: 0o640, gid: egid, holdFirst: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			// Attributes checked: whether the error unwraps to
 			// ErrNotReadableByChild, and the uid the pool hands out afterwards.
+			runAs := &Identity{UID: uint32(euid - 1), GID: tc.gid, UIDCount: 2}
 			pool := swapChildUIDs(t)
 			if tc.holdFirst {
 				held, release := mustLease(t, pool, runAs)
@@ -269,7 +281,10 @@ func TestProbeJudgesReadabilityAgainstTheLeasedUID(t *testing.T) {
 					t.Fatalf("the test leased UID %d, want %d", held.UID, runAs.UID)
 				}
 			}
-			root := stageExecSiteRoot(t) // 0600, owned by this process
+			root := stageExecSiteRoot(t) // owned by this process
+			if err := os.Chmod(filepath.Join(root, "film.mp4"), tc.mode); err != nil {
+				t.Fatalf("chmod %v: %v", tc.mode, err)
+			}
 			binary, _ := exitingBinary(t, "ffprobe", probeDocument, "", 0)
 			p, err := NewForTest(Options{Binary: binary, Logger: discardLogger(), RunAs: runAs})
 			if err != nil {
@@ -280,8 +295,9 @@ func TestProbeJudgesReadabilityAgainstTheLeasedUID(t *testing.T) {
 
 			if got := errors.Is(err, ErrNotReadableByChild); got != tc.wantNotReadable {
 				t.Errorf("Probe() = %v; unwraps to ErrNotReadableByChild = %v, want %v: the file is "+
-					"0600 and owned by uid %d, and the verdict must be the leased uid's, not runAs.UID %d's",
-					err, got, tc.wantNotReadable, euid, runAs.UID)
+					"%#o and owned by uid %d, and the verdict must hold for every uid of the range "+
+					"%d..%d, not the leased one",
+					err, got, tc.wantNotReadable, tc.mode, euid, runAs.UID, runAs.UID+1)
 			}
 			if !tc.holdFirst {
 				leased, release := mustLease(t, pool, runAs)

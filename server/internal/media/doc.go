@@ -396,7 +396,13 @@
 // checks that mode itself before it forks, and refuses a file the identity
 // cannot read with ErrNotReadableByChild, so one unreadable file is reported
 // as itself rather than as the machine fault ErrProbeDescriptorUnusable
-// describes (#780).
+// describes (#780). Where Identity.UIDCount names a range, the check holds for
+// every uid of it, not for the uid the run leased: leasing is lowest-free-first,
+// so a verdict that followed the lease would pass an owner-only file in a quiet
+// scan and refuse it under concurrency (#1158). The construction self-checks
+// prove the range the same way: each runs once per uid of it, pinned to that uid
+// by a single-uid identity, so a host that cannot run a child as the range's
+// third uid fails at boot naming it instead of mid-scan (#1161).
 //
 // Each child also leads a process group of its own, and the whole group is
 // killed once the leader exits, cancelled or not (runChild), so a process an

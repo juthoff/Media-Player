@@ -31,6 +31,11 @@
 //     checks: the result for Sys() nil, even at mode 0000 (true): with no
 //     ownership to compare there is nothing to refuse on, and the child's own
 //     open still decides
+//  6. readableByEveryUID judges a whole uid range (#1158) — checks: a single
+//     uid, UIDCount 0 and UIDCount 1 agree with readableBy; a range where only
+//     one uid (the first or the last) can read is refused; group or other bits
+//     that admit every uid pass; uid 0 inside a range does not excuse the rest;
+//     a range at the top of the uint32 space does not wrap to uid 0
 //
 // Out of scope:
 //   - Supplementary groups and ACLs: childCmd gives the child no supplementary
@@ -164,6 +169,106 @@ func TestReadableBy(t *testing.T) {
 
 			if got := readableBy(tc.info, tc.id); got != tc.want {
 				t.Errorf("readableBy(mode %#o, owner %+v, id %+v) = %t, want %t",
+					tc.info.Mode().Perm(), tc.info.Sys(), tc.id, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestReadableByEveryUID covers scenario 6 in the file header.
+func TestReadableByEveryUID(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+		// info is the file as fstat'd.
+		info fs.FileInfo
+		// id is the configured range asked about.
+		id Identity
+		// want is whether every uid of the range may read the file.
+		want bool
+	}{
+		{
+			name: "a single uid that owns the file reads it",
+			info: stubFileInfo{mode: 0o600, sys: ownedBy(2001, 9999)},
+			id:   Identity{UID: 2001, GID: 3001, UIDCount: 1},
+			want: true,
+		},
+		{
+			name: "UIDCount 0 is the single uid, so the owner reads a 0600 file",
+			info: stubFileInfo{mode: 0o600, sys: ownedBy(2001, 9999)},
+			id:   Identity{UID: 2001, GID: 3001, UIDCount: 0},
+			want: true,
+		},
+		{
+			name: "UIDCount 0 refuses what the single uid cannot read",
+			info: stubFileInfo{mode: 0o600, sys: ownedBy(9999, 9999)},
+			id:   Identity{UID: 2001, GID: 3001, UIDCount: 0},
+			want: false,
+		},
+		{
+			name: "UIDCount 1 refuses what the single uid cannot read",
+			info: stubFileInfo{mode: 0o600, sys: ownedBy(9999, 9999)},
+			id:   Identity{UID: 2001, GID: 3001, UIDCount: 1},
+			want: false,
+		},
+		{
+			name: "a range where only the owner uid can read refuses",
+			info: stubFileInfo{mode: 0o600, sys: ownedBy(2001, 9999)},
+			id:   Identity{UID: 2001, GID: 3001, UIDCount: 4},
+			want: false,
+		},
+		{
+			name: "a range whose last uid is the only one that can read refuses",
+			info: stubFileInfo{mode: 0o600, sys: ownedBy(2004, 9999)},
+			id:   Identity{UID: 2001, GID: 3001, UIDCount: 4},
+			want: false,
+		},
+		{
+			name: "a range reads a file through the group bits",
+			info: stubFileInfo{mode: 0o640, sys: ownedBy(9999, 3001)},
+			id:   Identity{UID: 2001, GID: 3001, UIDCount: 4},
+			want: true,
+		},
+		{
+			name: "a range reads a file through the other bits",
+			info: stubFileInfo{mode: 0o604, sys: ownedBy(2001, 9999)},
+			id:   Identity{UID: 2001, GID: 3001, UIDCount: 4},
+			want: true,
+		},
+		{
+			name: "a range containing uid 0 still judges its other uids",
+			info: stubFileInfo{mode: 0o000, sys: ownedBy(9999, 9999)},
+			id:   Identity{UID: 0, GID: 0, UIDCount: 2},
+			want: false,
+		},
+		{
+			name: "uid 0 alone reads any mode",
+			info: stubFileInfo{mode: 0o000, sys: ownedBy(9999, 9999)},
+			id:   Identity{UID: 0, GID: 0, UIDCount: 1},
+			want: true,
+		},
+		{
+			name: "a range at the top of the uid space does not wrap to uid 0",
+			info: stubFileInfo{mode: 0o000, sys: ownedBy(9999, 9999)},
+			id:   Identity{UID: 4294967295, GID: 1, UIDCount: 3},
+			want: false,
+		},
+		{
+			name: "a FileInfo with no ownership is readable across a range",
+			info: stubFileInfo{mode: 0o000, sys: nil},
+			id:   Identity{UID: 2001, GID: 3001, UIDCount: 4},
+			want: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: readableByEveryUID's return.
+			t.Parallel()
+
+			if got := readableByEveryUID(tc.info, tc.id); got != tc.want {
+				t.Errorf("readableByEveryUID(mode %#o, owner %+v, id %+v) = %t, want %t",
 					tc.info.Mode().Perm(), tc.info.Sys(), tc.id, got, tc.want)
 			}
 		})
