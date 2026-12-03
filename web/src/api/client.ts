@@ -188,7 +188,7 @@ const DELTA_SECONDS = /^\d+$/;
  * @returns The delay in seconds, or undefined for a missing header or any other
  *   form (an HTTP-date included), which a caller then backs off by itself.
  */
-function retryAfterSeconds(value: string | null): number | undefined {
+function parseRetryAfter(value: string | null): number | undefined {
   const trimmed = value?.trim();
   if (trimmed === undefined || !DELTA_SECONDS.test(trimmed)) {
     return undefined;
@@ -393,7 +393,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
         await errorCode(response),
         // The contract declares `Retry-After` on `TooManyRequests` only.
         response.status === 429
-          ? retryAfterSeconds(response.headers.get("Retry-After"))
+          ? parseRetryAfter(response.headers.get("Retry-After"))
           : undefined,
       );
     },
