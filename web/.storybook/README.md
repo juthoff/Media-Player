@@ -8,8 +8,8 @@ isolation. It is a development tool only; nothing in it ships.
 
 | Path | |
 |---|---|
-| `main.ts` | Framework `@storybook/react-vite`, the story glob `../src/**/*.stories.tsx`, the a11y addon, telemetry off. |
-| `preview.ts` | Workshop-wide parameters: the a11y check, reporting without failing. No decorators. |
+| `main.ts` | Framework `@storybook/react-vite`, the story glob `../src/**/*.stories.tsx`, the a11y and Vitest addons, telemetry off. |
+| `preview.ts` | Workshop-wide parameters: the a11y check, failing a story on any violation (`test: "error"`). No decorators. |
 
 The stories themselves live beside their components in `src/`, as `*.stories.tsx`.
 
@@ -31,6 +31,24 @@ Vite 8 and React plugin; nothing here repeats that config. Each stories file als
 `*.stories.test.tsx` that renders every story under Vitest through `composeStories`, which is how
 `make test` notices a story that stopped rendering.
 
+### Stories as browser tests
+
+`make test-stories` runs every story as a test in headless Chromium (#647), through
+`@storybook/addon-vitest` and `../vitest.storybook.config.ts`. Each story is rendered, its play
+function run, and the a11y addon fails it on any axe violation. The plugin applies `preview.ts`
+itself, so the browser run sees the same parameters as the workshop. CI's `stories` job runs it on
+every push.
+
+It needs Playwright's Chromium, once per machine and again after a `playwright` bump:
+
+```sh
+npm -w web exec -- playwright install chromium   # into Playwright's own cache, outside the repo
+make test-stories                                # or: npm -w web run test:stories
+```
+
+A story that legitimately breaks an a11y rule opts out with
+`parameters: { a11y: { test: "off" } }` and a comment saying why.
+
 ## Design
 
 - **Storybook, chosen in #645** over Ladle (stale, and bundles its own older Vite) and React Cosmos
@@ -41,14 +59,20 @@ Vite 8 and React plugin; nothing here repeats that config. Each stories file als
   Stories pass a fixture path that is not `/stream/`-shaped.
 - **Bound to `127.0.0.1`.** The workshop serves the source tree; the LAN has no business reaching it.
 - **Telemetry off.** A self-hosted, LAN-only project sends nothing off the machine.
-- **No decorators in `preview.ts`.** `composeStories` in the tests does not load this file, so a
-  decorator would make the workshop and the tests render different trees. Adding one means adding a
-  Vitest setup file that calls `setProjectAnnotations` with it.
+- **No decorators in `preview.ts`.** `composeStories` in the jsdom tests does not load this file,
+  so a decorator would make the workshop and those tests render different trees. The browser run
+  does load it.
+- **Browser tests out of `make test`.** A separate config, not a project in `vite.config.ts`: the
+  root `vitest.config.mts` loads that file for every root-level run (editors, pre-stop checks), which
+  would then all need Chromium. The gate keeps working on a machine with no browser installed, and
+  CI gates on a11y in its own job.
+- **Playwright's bundled Chromium**, unlike the playback check's Google Chrome
+  ([`../e2e/README.md`](../e2e/README.md)): stories play no media, so its missing H.264 decoder
+  does not matter, and the version follows the pinned `playwright` package.
 - **Never embedded.** `storybook-static/` is gitignored and is not copied into
   `server/internal/webui/dist`; `make build` does not build it.
 
 ## Not covered here
 
-The app's build and embed into the server binary: [`../README.md`](../README.md). Running stories as
-browser-mode tests (`@storybook/addon-vitest`) is not set up; it needs Playwright browsers on the host
-and in CI.
+The app's build and embed into the server binary: [`../README.md`](../README.md). The CI job:
+[`../../.github/workflows/README.md`](../../.github/workflows/README.md).

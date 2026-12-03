@@ -1,10 +1,11 @@
 /**
  * Settings applied to every story in the workshop.
  *
- * Kept free of decorators on purpose: `composeStories` in the `*.stories.test.tsx`
- * files does not load this file, so a decorator added here would make the
- * workshop and the tests render different trees. Add one only together with a
- * Vitest setup file that calls `setProjectAnnotations` with this preview.
+ * Kept free of decorators on purpose: `composeStories` in the jsdom
+ * `*.stories.test.tsx` files does not load this file, so a decorator added
+ * here would make the workshop and those tests render different trees. The
+ * browser run (`make test-stories`) does load it: addon-vitest applies it
+ * itself.
  *
  * @example
  * ```ts
@@ -18,9 +19,10 @@ import type { Preview } from "@storybook/react-vite";
 const preview: Preview = {
   parameters: {
     a11y: {
-      // "todo" reports violations in the a11y panel without failing the story;
-      // nothing runs stories as tests yet (addon-vitest is a follow-up).
-      test: "todo",
+      // "error" fails a story on any axe violation when `make test-stories`
+      // runs it in a browser (#647); the workshop's a11y panel shows the same
+      // findings. A story that legitimately breaks a rule opts out by itself.
+      test: "error",
     },
   },
 };

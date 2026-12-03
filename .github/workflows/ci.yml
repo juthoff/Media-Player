@@ -2,8 +2,9 @@
 # followed by `make check-generated` (the generated trees match the contract),
 # and beside it runs `make test-race` (the Go suite under the race detector),
 # builds the add-on image with `make addon-image` and the multi-arch
-# development image with `make image`, and plays a title from that image in
-# headless Chrome with `make test-playback`.
+# development image with `make image`, plays a title from that image in
+# headless Chrome with `make test-playback`, and runs every Storybook story
+# with its a11y check in headless Chromium with `make test-stories`.
 #
 # The workflow only prepares a runner on which every part of the gate actually
 # runs, then hands over to the Makefile. What the gate checks is defined there,
@@ -252,3 +253,32 @@ jobs:
 
       - name: make test-playback
         run: make test-playback
+
+  # Runs every Storybook story as a test in headless Chromium, exactly as
+  # `make test-stories` does locally (#647), with the a11y addon failing a story
+  # on any violation. Its own job, beside the gate, because it needs a browser:
+  # Playwright's Chromium, downloaded here with its system libraries. Unlike the
+  # playback job it plays no media, so the bundled Chromium's missing H.264
+  # decoder does not matter.
+  stories:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install npm workspaces
+        run: npm ci
+
+      # The version comes from the playwright package npm ci just installed.
+      - name: Install Playwright Chromium
+        run: npm -w web exec -- playwright install --with-deps chromium
+
+      - name: make test-stories
+        run: make test-stories

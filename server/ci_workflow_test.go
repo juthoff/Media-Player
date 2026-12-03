@@ -196,6 +196,19 @@
 //     index.html when server/internal/webui/dist/index.html is absent (and is
 //     not make's own "No rule to make target"), and exits zero when it is
 //     present
+//  20. The Storybook stories as browser tests (issue #647), in four parts:
+//     20a. Job — checks: some step's trimmed `run` is exactly
+//     `make test-stories`, and the job holding it has the id `stories`
+//     20b. Prerequisites — checks: in that job, at a lower step index, a step
+//     whose `uses` starts with `actions/setup-node@`, a step whose trimmed
+//     `run` is `npm ci`, and a step whose `run` contains `playwright install`
+//     and `chromium`
+//     20c. Separation — checks: the job that runs `make test-stories` is not
+//     the job that runs `make test`
+//     20d. Out of the gate — checks: the Makefile has a test-stories rule, the
+//     test rule's prerequisites do not include it, `make -n test-stories`
+//     prints `test:stories`, and web/vite.config.ts contains neither
+//     `storybookTest` nor `browser:`
 //
 // Scenarios 7, 8 and 9 run through checkWorkflowRunsOnGitHubHostedUbuntu,
 // checkWorkflowGrantsReadOnlyContents, checkWorkflowPinsActionsToCommitSHAs
@@ -1423,6 +1436,130 @@ func TestMakeCheckWebUIEmbeddedFailsWithoutTheBundle(t *testing.T) {
 					"what is missing:\n%s", ciCheckWebUIEmbedded, out)
 			}
 		})
+	}
+}
+
+// ciStoriesJobID is the id of the job issue #647 adds to run every Storybook
+// story as a browser test.
+const ciStoriesJobID = "stories"
+
+// ciTestStories is the Makefile target that runs the stories in a browser.
+const ciTestStories = "test-stories"
+
+// ciMakeTestStoriesStep finds the step of the CI workflow whose trimmed `run`
+// is exactly `make test-stories`, failing the test if no job has one, and
+// returns its job id and step index.
+func ciMakeTestStoriesStep(t *testing.T, wf workflow) (string, int) {
+	t.Helper()
+
+	return workflowRunStep(t, wf, ciWorkflowPath, "make "+ciTestStories)
+}
+
+// TestCIWorkflowRunsMakeTestStories pins scenario 20a: the workflow runs the
+// story browser tests, in a job named for them.
+func TestCIWorkflowRunsMakeTestStories(t *testing.T) {
+	t.Parallel()
+
+	// Attributes checked: some step's trimmed Run equals `make test-stories`,
+	// and its job id is `stories`
+	jobID, _ := ciMakeTestStoriesStep(t, loadCIWorkflow(t))
+	if jobID != ciStoriesJobID {
+		t.Errorf("`make %s` runs in job %s, want job %s", ciTestStories, jobID, ciStoriesJobID)
+	}
+}
+
+// TestCIWorkflowPreparesTheRunnerBeforeMakeTestStories pins scenario 20b:
+// Node, the workspace dependencies and Playwright's Chromium are all in place
+// before the job runs `make test-stories`.
+func TestCIWorkflowPreparesTheRunnerBeforeMakeTestStories(t *testing.T) {
+	t.Parallel()
+
+	wf := loadCIWorkflow(t)
+	jobID, stories := ciMakeTestStoriesStep(t, wf)
+	steps := wf.Jobs[jobID].Steps
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// matches reports whether a step is the prerequisite.
+		matches func(step workflowStep) bool
+	}{
+		{
+			name:    "setup-node installs the Node toolchain",
+			matches: func(step workflowStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-node@") },
+		},
+		{
+			name:    "npm ci installs the workspace dependencies",
+			matches: func(step workflowStep) bool { return strings.TrimSpace(step.Run) == "npm ci" },
+		},
+		{
+			name: "playwright installs Chromium",
+			matches: func(step workflowStep) bool {
+				return strings.Contains(step.Run, "playwright install") && strings.Contains(step.Run, "chromium")
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Attributes checked: whether a step before `make test-stories` in
+			// its job matches the prerequisite.
+			if !slices.ContainsFunc(steps[:stories], tt.matches) {
+				t.Errorf("job %s has no such step before `make %s` at step %d", jobID, ciTestStories, stories)
+			}
+		})
+	}
+}
+
+// TestCIWorkflowRunsTheStoriesBesideTheGate pins scenario 20c: `make
+// test-stories` runs in its own job, so the gate never needs a browser.
+func TestCIWorkflowRunsTheStoriesBesideTheGate(t *testing.T) {
+	t.Parallel()
+
+	wf := loadCIWorkflow(t)
+	storiesJob, _ := ciMakeTestStoriesStep(t, wf)
+	testJob, _ := ciMakeTestStep(t, wf)
+
+	// Attributes checked: the job ids of the two steps differ
+	if storiesJob == testJob {
+		t.Errorf("job %s runs both `make test` and `make %s`; the story browser tests belong in a "+
+			"separate job so the gate needs no browser", storiesJob, ciTestStories)
+	}
+}
+
+// TestMakeTestStoriesStaysOutOfTheGate pins scenario 20d: the target runs the
+// web workspace's test:stories script, `make test` does not depend on it, and
+// the default Vitest config the gate and every root-level run load holds no
+// browser project.
+func TestMakeTestStoriesStaysOutOfTheGate(t *testing.T) {
+	t.Parallel()
+
+	makefile := readRepoFile(t, "Makefile", "")
+
+	// Attributes checked: the rule exists, and test's prerequisites exclude it
+	if _, ok := makefilePrereqs(makefile, ciTestStories); !ok {
+		t.Fatalf("the Makefile has no %s: rule; issue #647 adds it to run every story in a browser",
+			ciTestStories)
+	}
+	testPrereqs, ok := makefilePrereqs(makefile, "test")
+	if !ok {
+		t.Fatal("the Makefile has no test: rule")
+	}
+	if slices.Contains(testPrereqs, ciTestStories) {
+		t.Errorf("test: depends on %s; the gate must keep working without a browser installed", ciTestStories)
+	}
+
+	// Attributes checked: some line of the dry run names the test:stories script
+	if out := makeDryRun(t, ciTestStories); !strings.Contains(out, "test:stories") {
+		t.Errorf("make -n %s does not run the web workspace's test:stories script:\n%s", ciTestStories, out)
+	}
+
+	// Attributes checked: web/vite.config.ts's text has no storybookTest and no browser block
+	viteConfig := readRepoFile(t, "web/vite.config.ts", "")
+	for _, word := range []string{"storybookTest", "browser:"} {
+		if strings.Contains(viteConfig, word) {
+			t.Errorf("web/vite.config.ts contains %q; the default `vitest run` must stay browser-free, so the "+
+				"story browser tests live in web/vitest.storybook.config.ts", word)
+		}
 	}
 }
 

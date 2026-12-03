@@ -100,7 +100,7 @@ GO_LDFLAGS    := -X main.version=$(VERSION)
 # No target here writes a file of its own name; build and test only aggregate.
 .PHONY: help generate check-generated check-webui-embedded build build-server build-web build-linux-arm64 build-linux-amd64 \
         addon-context addon-manifest addon-image addon-publish addon-tag-push addon-push addon-push-measure addon-push-release image-context image \
-        test test-server test-race test-root test-playback test-web test-hooks typecheck-web lint-web lint-contract storybook-web \
+        test test-server test-race test-root test-playback test-web test-hooks test-stories typecheck-web lint-web lint-contract storybook-web \
         check-binaries fmt fmt-check vet lint-go audit tidy run clean
 
 # Prints one line per target, read from the `## name: summary` comments below.
@@ -514,6 +514,17 @@ test-web:
 ## storybook-web: serve the component workshop on 127.0.0.1:6006
 storybook-web:
 	$(NPM) -w web run storybook
+
+# Every Storybook story as a test in headless Chromium (#647): each story is
+# rendered, its play function run, and the a11y addon fails it on any axe
+# violation (`a11y.test: "error"`). web/vitest.storybook.config.ts keeps this
+# out of web/vite.config.ts, so `make test` and `npm -w web run test` never
+# need a browser; CI's stories job runs it on every push. Needs Playwright's
+# Chromium once per machine: `npm -w web exec -- playwright install chromium`
+# (web/.storybook/README.md). Fails rather than skips, like storybook-web.
+## test-stories: run every Storybook story as a browser test with a11y checks (needs Chromium)
+test-stories:
+	$(NPM) -w web run test:stories
 
 # The Claude Code hooks under .claude/hooks are guards on what the agent may run;
 # a guard that silently stopped guarding is worse than none, so they have a

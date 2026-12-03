@@ -15,7 +15,7 @@ GitHub renders a README in `.github/` on the repository's front page instead of 
 
 | Path | |
 |---|---|
-| [`ci.yml`](ci.yml) | The `CI` workflow: a `test` job that prepares a runner and runs `make test`, then `make check-generated`, then `make test-root`, then `make check-webui-embedded`, and beside it a `race` job that runs `make test-race`, an `addon-image` job that runs `make addon-image`, an `image` job that runs `make image` and a `playback` job that runs `make test-playback`. |
+| [`ci.yml`](ci.yml) | The `CI` workflow: a `test` job that prepares a runner and runs `make test`, then `make check-generated`, then `make test-root`, then `make check-webui-embedded`, and beside it a `race` job that runs `make test-race`, an `addon-image` job that runs `make addon-image`, an `image` job that runs `make image`, a `playback` job that runs `make test-playback` and a `stories` job that installs Playwright's Chromium and runs `make test-stories`. |
 | [`audit.yml`](audit.yml) | The `Audit` workflow: one `audit` job that runs `make audit` (npm audit and the pinned govulncheck) every Monday and on manual dispatch. |
 | [`publish-addon.yml`](publish-addon.yml) | The `Publish add-on` workflow, run when a `v*` tag is pushed: a read-only `build` job that runs `make addon-image` and uploads the saved image with its digest, then a `publish` job that verifies and loads it, logs in to ghcr.io and runs `make addon-tag-push`, which refuses a version already published; `build` first refuses a tag not on `main` (#776, #954, #1051, #955). |
 
@@ -26,7 +26,8 @@ push / pull_request ─┬─► test:        checkout ─► setup-go (server/g
                      ├─► race:        checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► apt ffmpeg ─► npm ci ─► make test-race
                      ├─► addon-image: checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► make addon-image
                      ├─► image:       checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► buildx ─► make image
-                     └─► playback:    checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► make test-playback
+                     ├─► playback:    checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► make test-playback
+                     └─► stories:     checkout ─► setup-node 22 ─► npm ci ─► playwright install --with-deps chromium ─► make test-stories
 
 schedule (Mon) / workflow_dispatch ─► audit: checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► make audit
 
@@ -35,9 +36,12 @@ push of tag v* ─► build:   checkout (full history) ─► refuse unless an a
                      └─► publish: checkout ─► download artifact ─► sha256sum -c ─► docker load ─► docker login ghcr.io ─► make addon-tag-push TAG=<tag>
 ```
 
-The five `ci.yml` jobs run in parallel, so neither the race run, the image builds nor the playback check
-slows the gate down. `playback` plays a generated clip from the development image in headless Google
-Chrome ([#902](https://github.com/juthoff/Media-Player/issues/902),
+The six `ci.yml` jobs run in parallel, so neither the race run, the image builds, the playback check
+nor the story browser tests slow the gate down. `stories` runs every Storybook story in headless
+Chromium with the a11y addon failing on any violation ([#647](https://github.com/juthoff/Media-Player/issues/647),
+[`web/.storybook/README.md`](../../web/.storybook/README.md)); it downloads Playwright's own Chromium
+and its system libraries, since stories play no media and need no Chrome codecs.
+`playback` plays a generated clip from the development image in headless Google Chrome ([#902](https://github.com/juthoff/Media-Player/issues/902),
 [`tools/README.md`](../../tools/README.md#how-playback-checksh-works)). The runner image already ships
 Chrome and Docker Compose v2, so the job installs no browser.
 `image` builds the development image ([`deploy/image/README.md`](../../deploy/image/README.md)) for `linux/arm64` and

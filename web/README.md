@@ -14,11 +14,12 @@ come. The client is M5.
 
 | Path | |
 |---|---|
-| `package.json` | `@media-player/web`. Scripts `dev`, `build`, `test`, `test:playback`, `typecheck`, `lint`, `storybook`, `build-storybook`; every version pinned exactly. |
+| `package.json` | `@media-player/web`. Scripts `dev`, `build`, `test`, `test:playback`, `test:stories`, `typecheck`, `lint`, `storybook`, `build-storybook`; every version pinned exactly. |
 | `index.html` | Vite's entry document: the `#root` div and the module script that loads `src/main.tsx`. |
 | `vite.config.ts` | One file for both tools: the React plugin for `vite build`, the jsdom environment for Vitest. The root `vitest.config.mts` names `web` as a project, so a Vitest run started at the repository root loads this file too rather than testing without a DOM. |
 | `tsconfig.json` | Type-check only (`noEmit`). The same strictness as `packages/api-client`, plus the DOM lib and JSX. |
 | `vitest.e2e.config.ts` | The browser playback check's own Vitest config: Node, and only `e2e/**/*.e2e.ts`, so `test` never needs Docker or a browser. |
+| `vitest.storybook.config.ts` | Every Storybook story as a test in headless Chromium with a11y failing (`make test-stories`, #647); kept apart so `test` never needs a browser. See [`.storybook/README.md`](.storybook/README.md). |
 | `src/` | The components. See [`src/README.md`](src/README.md). |
 | `e2e/` | The one test that watches a title play in real Chrome against the dev container (`make test-playback`). See [`e2e/README.md`](e2e/README.md). |
 | `.storybook/` | The component workshop's config. See [`.storybook/README.md`](.storybook/README.md). |

@@ -21,7 +21,9 @@ import { defineMain } from "@storybook/react-vite/node";
 export default defineMain({
   framework: "@storybook/react-vite",
   stories: ["../src/**/*.stories.tsx"],
-  addons: ["@storybook/addon-a11y"],
+  // addon-vitest runs every story as a browser test (#647; see
+  // vitest.storybook.config.ts and `make test-stories`).
+  addons: ["@storybook/addon-a11y", "@storybook/addon-vitest"],
   core: {
     // Storybook otherwise reports usage to its maintainers on every run; a
     // self-hosted, LAN-only project sends nothing off the machine.

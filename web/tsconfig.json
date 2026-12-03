@@ -43,6 +43,7 @@
     "e2e",
     "vite.config.ts",
     "vitest.e2e.config.ts",
+    "vitest.storybook.config.ts",
     ".storybook/main.ts",
     ".storybook/preview.ts"
   ]
