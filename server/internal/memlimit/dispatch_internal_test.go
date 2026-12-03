@@ -149,9 +149,12 @@ const helperTimeout = 10 * time.Second
 // otherwise (-1 for a child a signal killed). Any other error, such as a child
 // that never started, fails t at once, naming err and out. It is the one copy
 // of the run, errors.As, ExitCode sequence the subprocess scenarios in this
-// file and memlimit_test.go share (#1254); memlimit_test.go reaches it as
-// ExitCodeOf through export_test.go. A caller passes nil for out when it did
-// not capture output.
+// file, nproc_linux_internal_test.go, taskbudget_internal_test.go and
+// memlimit_test.go share (#1254, #1260); memlimit_test.go reaches it as
+// ExitCodeOf through export_test.go. TestDispatchSoftCapHelper alone keeps its
+// own copy, because it relays a child that never started as an exit code
+// rather than failing. A caller passes nil for out when it did not capture
+// output.
 func exitCodeOf(t testing.TB, err error, out []byte) int {
 	t.Helper()
 

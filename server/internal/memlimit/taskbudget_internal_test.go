@@ -69,7 +69,6 @@ package memlimit
 import (
 	"bytes"
 	"context"
-	"errors"
 	"math"
 	"os"
 	"os/exec"
@@ -248,16 +247,12 @@ func TestDispatchRefusesExhaustedTaskBudget(t *testing.T) {
 	cmd.Stderr = &stderr
 	err = cmd.Run()
 
-	if err == nil {
+	got := exitCodeOf(t, err, stderr.Bytes())
+	if got == 0 {
 		t.Fatalf("subprocess exited 0, want exitProcessBudgetExhausted (%d): a cap of 2 leaves the target no "+
 			"room under a uid already holding this test process, so cat must not run; stdout:\n%s",
 			exitProcessBudgetExhausted, stdout.Bytes())
 	}
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
-		t.Fatalf("subprocess error = %v, want an *exec.ExitError; stderr: %s", err, stderr.Bytes())
-	}
-	got := exitErr.ExitCode()
 	if got != exitProcessBudgetExhausted {
 		t.Errorf("subprocess exit code = %d, want exitProcessBudgetExhausted (%d) for a cap that leaves "+
 			"the uid no room; stderr: %s", got, exitProcessBudgetExhausted, stderr.Bytes())

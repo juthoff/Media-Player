@@ -196,6 +196,10 @@ func TestDispatchSoftCapHelper(t *testing.T) {
 	if err == nil {
 		os.Exit(0)
 	}
+	// Not exitCodeOf (#1260): a trampoline that never started, usually a fork
+	// refused under the staged soft cap, is an outcome the parent retries on,
+	// so it has to cross as exitSoftCapHelperStartFailed. exitCodeOf would fail
+	// the helper instead, and its exit 1 would no longer say what happened.
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		os.Exit(exitErr.ExitCode())
@@ -233,14 +237,7 @@ func TestDispatchRefusesAgainstInheritedSoftCap(t *testing.T) {
 		err := cmd.Run()
 		cancel()
 
-		code := 0
-		if err != nil {
-			var exitErr *exec.ExitError
-			if !errors.As(err, &exitErr) {
-				t.Fatalf("helper error = %v, want an *exec.ExitError; stderr: %s", err, stderr.Bytes())
-			}
-			code = exitErr.ExitCode()
-		}
+		code := exitCodeOf(t, err, stderr.Bytes())
 		switch code {
 		case exitProcessBudgetExhausted:
 			if stdout.Len() != 0 {
