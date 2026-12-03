@@ -43,13 +43,11 @@ func checkTaskBudget(nproc uint64) {
 // collapse into the one target task at execve.
 //
 // An entry that cannot be read or parsed is skipped rather than failing the
-// count: a process that exited mid-listing, or one /proc's hidepid hides.
-// hidepid gates on ptrace access, not on uid, so it does hide a process of the
-// reader's own uid once that process has made itself non-dumpable
-// (PR_SET_DUMPABLE 0): under hidepid=1 or above a leftover can keep its tasks
-// out of this count on purpose. Skipping can only undercount, so Dispatch
-// falls back to exec'ing as it did before #1249 and never refuses a budget
-// that was not spent. An unlistable /proc counts 0 for the same reason.
+// count: a process that exited mid-listing, or one /proc's hidepid hides —
+// including, under hidepid=1 or above, a non-dumpable leftover of the reader's
+// own uid, a gap ADR 0033 accepts (#1256). Skipping can only undercount, so
+// Dispatch falls back to exec'ing as it did before #1249 and never refuses a
+// budget that was not spent. An unlistable /proc counts 0 for the same reason.
 //
 // Tasks of uid outside this pid namespace are invisible here; ADR 0033
 // requires the child range not to collide with a uid used elsewhere.

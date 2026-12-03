@@ -186,7 +186,21 @@ with no supplementary groups.
   the target, it exits 72 without exec'ing. `memlimit.Failed` recognises that
   code, so a probe stops the scan root and an extraction is logged, both as
   facts about the machine, not about the file. A pool uid is proven empty
-  before reuse and always passes. Release retries it up to three runs and
+  before reuse and always passes. The count has one accepted gap (#1256): it
+  cannot see a task `/proc` hides from it. `hidepid` gates on ptrace access,
+  not on uid, so under `hidepid=1` or above a leftover of the trampoline's own
+  uid that has made itself non-dumpable (`PR_SET_DUMPABLE` 0) is unlisted
+  (`hidepid=2`, `4`) or unreadable (`hidepid=1`), and its tasks escape the
+  count. Counting it another way is not possible from the trampoline: a
+  non-dumpable process's `/proc/<pid>` is owned by root, so not even a stat
+  attributes it to the uid, and refusing on every unreadable entry would refuse
+  over root's and every other uid's processes too. So the trampoline then
+  execs as it did before #1249, and a target that finds no room fails with
+  `EAGAIN` and exits as if refusing the file. Nothing is worse than before
+  the check, the default Docker `/proc` the add-on runs under carries no
+  `hidepid`, and with more than one child uid the release scan already
+  refuses to report any uid clean under `hidepid=2` or `4` (#1224). Release
+  retries it up to three runs and
   then quarantines the uid with an ERROR log. A quarantined uid is never leased. A later lease that finds no other uid
   free runs the kill on it once more and takes it only if that run succeeds
   (#1206). That run is bounded by the lease's own context, so it ends with the
