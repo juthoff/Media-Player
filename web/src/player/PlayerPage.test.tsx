@@ -157,12 +157,13 @@ function onlyVideo(container: HTMLElement): HTMLVideoElement {
 }
 
 /**
- * The fake clients' `claimPairing`: the player never pairs, so a call fails the test.
+ * The fake clients' `claimPairing` and `startPairing`: the player never pairs,
+ * so a call fails the test.
  *
  * @returns A rejection naming the unexpected call.
  */
 function playerNeverPairs(): Promise<never> {
-  return Promise.reject(new Error("the player must not call claimPairing"));
+  return Promise.reject(new Error("the player must not pair"));
 }
 
 /**
@@ -189,6 +190,7 @@ function resolvingClient(): {
       .fn<ApiClient["getSubtitle"]>()
       .mockRejectedValue(new Error("MOVIE has no subtitle tracks")),
     claimPairing: playerNeverPairs,
+    startPairing: playerNeverPairs,
   };
   return { client, createStreamUrl };
 }
@@ -486,6 +488,7 @@ describe("PlayerPage", () => {
         .fn<ApiClient["getSubtitle"]>()
         .mockRejectedValue(new Error("MOVIE has no subtitle tracks")),
       claimPairing: playerNeverPairs,
+      startPairing: playerNeverPairs,
     };
 
     render(<PlayerPage client={client} item={ITEM} />);
@@ -619,6 +622,7 @@ describe("PlayerPage subtitles", () => {
         .mockResolvedValue(stream(FIRST_URL)),
       getSubtitle,
       claimPairing: playerNeverPairs,
+      startPairing: playerNeverPairs,
     };
 
     const { container } = render(<PlayerPage client={client} item={ITEM} />);
@@ -670,6 +674,7 @@ describe("PlayerPage subtitles", () => {
         ),
       getSubtitle,
       claimPairing: playerNeverPairs,
+      startPairing: playerNeverPairs,
     };
     /** The `src` of the one `<track>`, or null when there is none. */
     const trackSrc = (root: HTMLElement): string | null =>
@@ -732,6 +737,7 @@ describe("PlayerPage audio", () => {
         .fn<ApiClient["getSubtitle"]>()
         .mockRejectedValue(new Error("DUBBED_MOVIE has no subtitle tracks")),
       claimPairing: playerNeverPairs,
+      startPairing: playerNeverPairs,
     };
     const { container } = render(<PlayerPage client={client} item={ITEM} />);
     await waitFor(() => expect(videoSrc(container)).toBe(FIRST_URL));

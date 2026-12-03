@@ -167,6 +167,21 @@ export interface ApiClient {
    * @param signal - Aborts the request.
    */
   claimPairing(deviceCode: string, signal?: AbortSignal): Promise<ClaimResult>;
+  /**
+   * `startPairing`: opens a pairing attempt for this browser under the name an
+   * approver will see. Unauthenticated, like `claimPairing`: it sends no
+   * `Authorization` header and a 401 does not call `onUnauthorized`. The
+   * answer's `deviceCode` is a credential until it is claimed or expires: hand
+   * it to `pollForToken`, and never log it or put it in a URL. A 429 (the
+   * server's per-address pairing limit) carries `retryAfterSeconds`.
+   *
+   * @param deviceName - The name to show on the approval screen.
+   * @param signal - Aborts the request.
+   */
+  startPairing(
+    deviceName: string,
+    signal?: AbortSignal,
+  ): Promise<components["schemas"]["PairingSession"]>;
 }
 
 /** The `getSubtitle` route; checked against the contract's `paths` so a rename fails `tsc`. */
@@ -177,6 +192,12 @@ const CLAIM_PATH = "/api/v1/pairing/claim" satisfies keyof paths;
 
 /** The `claimPairing` operation as the generated types declare it. */
 type ClaimOperation = paths[typeof CLAIM_PATH]["post"];
+
+/** The `startPairing` route; checked against the contract's `paths` so a rename fails `tsc`. */
+const START_PATH = "/api/v1/pairing" satisfies keyof paths;
+
+/** The `startPairing` operation as the generated types declare it. */
+type StartOperation = paths[typeof START_PATH]["post"];
 
 /** A `Retry-After` value in delta-seconds: digits only, as RFC 9110 writes it. */
 const DELTA_SECONDS = /^\d+$/;
@@ -264,6 +285,23 @@ async function errorCode(response: Response): Promise<string> {
 }
 
 /**
+ * Turns an error answer into the {@link ApiError} a method rejects with.
+ *
+ * @param response - A non-2xx response, body unread.
+ * @returns The error, carrying the `Retry-After` delay on a 429 only, the one
+ *   status the contract declares that header on (`TooManyRequests`).
+ */
+async function apiError(response: Response): Promise<ApiError> {
+  return new ApiError(
+    response.status,
+    await errorCode(response),
+    response.status === 429
+      ? parseRetryAfter(response.headers.get("Retry-After"))
+      : undefined,
+  );
+}
+
+/**
  * Builds the same-origin client the web app reaches the server through.
  *
  * Every request sends the device token as `Authorization: Bearer`, never in
@@ -343,6 +381,32 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     return (await response.json()) as OkBody<P>;
   }
 
+  /**
+   * Sends one unauthenticated JSON `POST`, for the pairing operations a device
+   * calls before it holds a token: no `Authorization` header, and no
+   * `onUnauthorized` on a 401, since there is no token to drop.
+   *
+   * @param path - The same-origin contract path.
+   * @param body - The request body, sent as JSON.
+   * @param signal - Aborts the request when the caller loses interest.
+   * @returns The response, whatever its status, body unread.
+   */
+  function postUnauthenticated(
+    path: string,
+    body: unknown,
+    signal: AbortSignal | undefined,
+  ): Promise<Response> {
+    return options.fetch(base + path, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
+  }
+
   return {
     getMovie: (id, signal) => get("/api/v1/movies/{id}", { id }, signal),
     getEpisode: (id, signal) => get("/api/v1/episodes/{id}", { id }, signal),
@@ -369,15 +433,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       const body: ClaimOperation["requestBody"]["content"]["application/json"] =
         { deviceCode };
       // No token: pairing is how a device gets one, so this bypasses `send`.
-      const response = await options.fetch(base + CLAIM_PATH, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify(body),
-        signal,
-      });
+      const response = await postUnauthenticated(CLAIM_PATH, body, signal);
       if (response.status === 200) {
         const token =
           (await response.json()) as ClaimOperation["responses"][200]["content"]["application/json"];
@@ -388,14 +444,16 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
           (await response.json()) as ClaimOperation["responses"][202]["content"]["application/json"];
         return { status: "pending", pending };
       }
-      throw new ApiError(
-        response.status,
-        await errorCode(response),
-        // The contract declares `Retry-After` on `TooManyRequests` only.
-        response.status === 429
-          ? parseRetryAfter(response.headers.get("Retry-After"))
-          : undefined,
-      );
+      throw await apiError(response);
+    },
+    startPairing: async (deviceName, signal) => {
+      const body: StartOperation["requestBody"]["content"]["application/json"] =
+        { deviceName };
+      const response = await postUnauthenticated(START_PATH, body, signal);
+      if (response.status !== 201) {
+        throw await apiError(response);
+      }
+      return (await response.json()) as StartOperation["responses"][201]["content"]["application/json"];
     },
   };
 }

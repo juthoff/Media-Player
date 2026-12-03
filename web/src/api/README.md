@@ -7,8 +7,8 @@ device token that authorises it. Everything in `web/` that reaches `/api/v1` goe
 
 | Path | |
 |---|---|
-| `client.ts` | `createApiClient({ fetch, getToken, onUnauthorized, base })`: `getMovie`, `getEpisode`, `createStreamUrl`, `getSubtitle` (WebVTT as text) and the unauthenticated `claimPairing`, typed from `@media-player/api-client`. A non-2xx answer becomes `ApiError { status, code, retryAfterSeconds? }`. |
-| `client.test.ts` | Paths and id encoding, the Bearer header (never the URL), the `Accept` type, error mapping, 401 handling, `claimPairing`'s body, missing token header and `Retry-After`, and nothing written to the console. |
+| `client.ts` | `createApiClient({ fetch, getToken, onUnauthorized, base })`: `getMovie`, `getEpisode`, `createStreamUrl`, `getSubtitle` (WebVTT as text) and the unauthenticated `startPairing` and `claimPairing`, typed from `@media-player/api-client`. A non-2xx answer becomes `ApiError { status, code, retryAfterSeconds? }`. |
+| `client.test.ts` | Paths and id encoding, the Bearer header (never the URL), the `Accept` type, error mapping, 401 handling, `startPairing`'s and `claimPairing`'s bodies, missing token header and `Retry-After`, and nothing written to the console. |
 | `documentBase.ts` | `documentBase(pathname)`: the page's directory without its trailing slash, the `base` `App` passes to the client. |
 | `documentBase.test.ts` | The root, a file at the root, the Ingress prefix with and without `index.html`, and leading slashes collapsed so no base starts with `//` (which would send the token to another host). |
 | `pairing.ts` | `pollForToken`: polls `claimPairing` until the token arrives, capped and backed off (#361). |
@@ -45,7 +45,7 @@ followed by `tsc` finds every caller a contract change breaks.
   `..` or the empty string is refused with `ApiError` 400 before any request, because
   `encodeURIComponent` leaves dots alone and a dot segment would send the token to another route.
 - **Every URL takes the page's base.** Behind Home Assistant Ingress the page is served under
-  `/api/hassio_ingress/<token>/`, which the proxy strips. `send`, `claimPairing` and the `url` of
+  `/api/hassio_ingress/<token>/`, which the proxy strips. `send`, the pairing calls and the `url` of
   every stream grant are all prefixed with `base`, which `App` reads from `location.pathname` through
   `documentBase`. It is never read from a header
   ([ADR 0032](../../../docs/decisions/0032-resolve-client-urls-against-the-page-directory.md)). On
@@ -58,9 +58,10 @@ followed by `tsc` finds every caller a contract change breaks.
   the contract's `paths` with `satisfies`, since `get` admits only JSON answers.
 - **Network failures and aborts are not wrapped.** They reject with what `fetch` gave, so a caller
   can tell an abort from a refusal.
-- **`claimPairing` sends no token.** A device that is pairing has none, so it skips `send`: no
-  `Authorization` header, and a 401 does not call `onUnauthorized`. The `deviceCode` goes in the
-  body, never the URL.
+- **`startPairing` and `claimPairing` send no token.** A device that is pairing has none, so both
+  skip `send` for `postUnauthenticated`: no `Authorization` header, and a 401 does not call
+  `onUnauthorized`. The device name and the `deviceCode` go in the body, never the URL. Both map an
+  error answer through `apiError`, which reads `Retry-After` on a 429 only.
 - **The pairing poll spends the rate limit sparingly.** All three pairing operations share one
   per-address budget on the server, so one tab polling carelessly can deny pairing to the rest of
   the household (#361). `pollForToken` therefore treats a `404` as final, since the contract says it
@@ -73,5 +74,6 @@ followed by `tsc` finds every caller a contract change breaks.
 
 ## Not covered here
 
-The pairing screen (`startPairing`, showing the user code, calling `pollForToken`) is not built yet.
+The pairing screen (calling `startPairing`, showing the user code, running `pollForToken`) is not
+built yet.
 The player that uses `createStreamUrl` is in [`../player/README.md`](../player/README.md).
