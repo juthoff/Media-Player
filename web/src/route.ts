@@ -37,3 +37,25 @@ export function parsePlayRoute(hash: string): PlaybackItem | null {
   // `%2e%2e` decodes to `..`: a dot segment would retarget the API request.
   return id === "." || id === ".." ? null : { type, id };
 }
+
+/** The admin screen's hash, matched exactly. */
+const ADMIN_PAIRING_ROUTE = "#/admin/pairing";
+
+/**
+ * Whether a URL hash opens the admin screen that issues pairing codes (#1007).
+ *
+ * Matched exactly, with no parameters: nothing the screen handles (the admin
+ * token, the issued code) may ever travel in the URL.
+ *
+ * @param hash - `window.location.hash`, including the leading `#`.
+ * @returns True only for `#/admin/pairing`.
+ *
+ * @example
+ * ```ts
+ * isAdminPairingRoute("#/admin/pairing");  // true
+ * isAdminPairingRoute("#/admin/pairing/"); // false
+ * ```
+ */
+export function isAdminPairingRoute(hash: string): boolean {
+  return hash === ADMIN_PAIRING_ROUTE;
+}

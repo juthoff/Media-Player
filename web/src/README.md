@@ -8,12 +8,13 @@ The React components Vite bundles into `web/dist`. `index.html` loads `main.tsx`
 | Path | |
 |---|---|
 | `main.tsx` | Entry point. Mounts `App` into `#root` inside `StrictMode`. |
-| `App.tsx` | The application shell: the heading, then the pairing screen while no device token is stored, else the player page when the hash is `#/play/{movie\|episode}/{id}`. Builds the API client. |
-| `App.test.tsx` | The heading, the pairing screen without a token, a pairing that leads to playback, the shell alone without a play hash, playing with the stored token, and unpairing on a 401. |
+| `App.tsx` | The application shell: the heading, then the admin screen when the hash is `#/admin/pairing`, else the pairing screen while no device token is stored, else the player page when the hash is `#/play/{movie\|episode}/{id}`. Builds the API client. |
+| `App.test.tsx` | The heading, the pairing screen without a token, a pairing that leads to playback, the admin screen paired or not and an issue through it, the shell alone without a play hash, playing with the stored token, and unpairing on a 401. |
 | `App.stories.tsx` | The shell's workshop story. |
 | `App.stories.test.tsx` | Renders every App story and checks the heading. |
-| `route.ts` | `parsePlayRoute(hash)`: the item a `#/play/...` hash names, or null. |
-| `route.test.ts` | Valid movie and episode routes, and every malformed shape. |
+| `route.ts` | `parsePlayRoute(hash)`: the item a `#/play/...` hash names, or null. `isAdminPairingRoute(hash)`: whether it is exactly `#/admin/pairing`. |
+| `route.test.ts` | Valid movie and episode routes, every malformed shape, and the admin route matched exactly. |
+| `admin/` | The operator's screen that issues pairing codes. See [`admin/README.md`](admin/README.md). |
 | `api/` | The typed API client and the device token. See [`api/README.md`](api/README.md). |
 | `player/` | The player page, its playback state and the `<video>` component the subtitle and audio menus (#610) build on. |
 | `pairing/` | The device-pairing screen. See [`pairing/README.md`](pairing/README.md). |
@@ -23,6 +24,7 @@ The React components Vite bundles into `web/dist`. `index.html` loads `main.tsx`
 
 ```
 index.html ──► main.tsx ──createRoot──► <App/> ──#/play/{type}/{id}──► player/<PlayerPage/> ──► <Player/>
+                                           ├── #/admin/pairing ──► admin/<AdminPairingPage/>
                                            ├── no device token ──► pairing/<PairingPage/>
                                            └── api/createApiClient(fetch, readDeviceToken)
 ```

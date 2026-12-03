@@ -32,6 +32,20 @@
  *    the `Device name` textbox, the video's `src`, and the `Authorization`
  *    header of the pairing calls (none) and of the movie request (the new
  *    token).
+ * 9. `#/admin/pairing` shows the operator's pairing screen outside the device
+ *    gate (#1007), unpaired and paired alike: the field labelled
+ *    `Admin token`, the absence of the button `Pair this device`, the number
+ *    of `<video>` elements, and the number of `fetch` calls.
+ * 10. A `hashchange` to `#/admin/pairing` on an unpaired browser swaps the
+ *     device pairing screen for the admin one: the `Admin token` field and the
+ *     absence of `Pair this device`.
+ * 11. Issuing a code through the app sends the typed admin token, never the
+ *     stored device token: the URL, method, `Authorization` header and JSON
+ *     body of the one `fetch` call, the `<code>` element's `textContent`, and
+ *     the stored value under `DEVICE_TOKEN_KEY` (unchanged).
+ * 12. A 401 on the admin route judges the admin token and does not unpair this
+ *     browser: the `alert` role's text and the stored value under
+ *     `DEVICE_TOKEN_KEY` (unchanged).
  *
  * The document path is reset to `/` and real timers restored after each test
  * as well.
@@ -114,6 +128,15 @@ const USER_CODE = "KRPD-9F4T";
 
 /** The device token the stubbed server's `claimPairing` issues. */
 const ISSUED_TOKEN = "tok-9";
+
+/** The hash of the operator's pairing screen. */
+const ADMIN_PAIRING_HASH = "#/admin/pairing";
+
+/** The admin token the operator types in the app tests; a fixture, never a real one. */
+const ADMIN_TOKEN = "admin-token-app-test";
+
+/** The made-up device code the stubbed server's `issuePairing` answers. */
+const ISSUED_DEVICE_CODE = "FAKEappTestCode0";
 
 afterEach(() => {
   // Vitest globals are off, so Testing Library cannot register its auto-cleanup;
@@ -372,5 +395,125 @@ describe("App", () => {
       "/api/v1/movies/1",
       `Bearer ${ISSUED_TOKEN}`,
     ]);
+  });
+
+  describe("admin pairing route", () => {
+    it.each([
+      { label: "no device token is stored", seeded: null },
+      { label: "a device token is stored", seeded: SEEDED_TOKEN },
+    ])(
+      "shows the admin pairing screen, and sends nothing, when $label",
+      ({ seeded }) => {
+        // Asserts: field labelled Admin token; absence of Pair this device; video count; fetch call count.
+        const fetchMock = vi.fn<typeof fetch>(fakeServer);
+        vi.stubGlobal("fetch", fetchMock);
+        if (seeded !== null) {
+          localStorage.setItem(DEVICE_TOKEN_KEY, seeded);
+        }
+        window.location.hash = ADMIN_PAIRING_HASH;
+
+        const { container } = render(<App />);
+
+        expect(screen.getByLabelText("Admin token")).not.toBeNull();
+        expect(
+          screen.queryByRole("button", { name: "Pair this device" }),
+        ).toBeNull();
+        expect(container.querySelectorAll("video").length).toBe(0);
+        expect(fetchMock).not.toHaveBeenCalled();
+      },
+    );
+
+    it("swaps the device pairing screen for the admin one when the hash changes to it", () => {
+      // Asserts: Pair this device before the change; Admin token field and absence of Pair this device after it.
+      vi.stubGlobal("fetch", vi.fn<typeof fetch>(fakeServer));
+      render(<App />);
+      expect(
+        screen.getByRole("button", { name: "Pair this device" }),
+      ).not.toBeNull();
+
+      act(() => {
+        window.location.hash = ADMIN_PAIRING_HASH;
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+      });
+
+      expect(screen.getByLabelText("Admin token")).not.toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Pair this device" }),
+      ).toBeNull();
+    });
+
+    it("issues a code with the typed admin token and never sends the stored device token", async () => {
+      // Asserts: URL, method, Authorization and JSON body of the one fetch call; <code> textContent; stored device token.
+      const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+        if (
+          urlOf(input) === "/api/v1/admin/pairing" &&
+          init?.method === "POST"
+        ) {
+          return jsonResponse(201, {
+            deviceCode: ISSUED_DEVICE_CODE,
+            expiresAt: new Date(Date.now() + 600_000).toISOString(),
+            device: { id: "device-admin-1", name: "Kitchen iPad" },
+          });
+        }
+        return fakeServer(input, init);
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      localStorage.setItem(DEVICE_TOKEN_KEY, SEEDED_TOKEN);
+      window.location.hash = ADMIN_PAIRING_HASH;
+      const { container } = render(<App />);
+
+      fireEvent.change(screen.getByLabelText("Admin token"), {
+        target: { value: ADMIN_TOKEN },
+      });
+      fireEvent.change(screen.getByRole("textbox", { name: "Device name" }), {
+        target: { value: "Kitchen iPad" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Issue code" }));
+
+      await waitFor(() =>
+        expect(container.querySelector("code")?.textContent).toBe(
+          "FAKE appT estC ode0",
+        ),
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [input, init] = fetchMock.mock.calls[0] ?? [];
+      expect(input === undefined ? "" : urlOf(input)).toBe(
+        "/api/v1/admin/pairing",
+      );
+      expect(init?.method).toBe("POST");
+      expect(new Headers(init?.headers).get("Authorization")).toBe(
+        `Bearer ${ADMIN_TOKEN}`,
+      );
+      expect(JSON.parse(String(init?.body))).toEqual({
+        deviceName: "Kitchen iPad",
+      });
+      expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBe(SEEDED_TOKEN);
+    });
+
+    it("keeps the stored device token when the admin route answers 401", async () => {
+      // Asserts: alert textContent; stored device token.
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async () =>
+          jsonResponse(401, { code: "unauthorized", message: "bad token" }),
+        ),
+      );
+      localStorage.setItem(DEVICE_TOKEN_KEY, SEEDED_TOKEN);
+      window.location.hash = ADMIN_PAIRING_HASH;
+      render(<App />);
+
+      fireEvent.change(screen.getByLabelText("Admin token"), {
+        target: { value: "admin-typo" },
+      });
+      fireEvent.change(screen.getByRole("textbox", { name: "Device name" }), {
+        target: { value: "Kitchen iPad" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Issue code" }));
+
+      expect((await screen.findByRole("alert")).textContent).toBe(
+        "The admin token was not accepted.",
+      );
+      expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBe(SEEDED_TOKEN);
+    });
   });
 });

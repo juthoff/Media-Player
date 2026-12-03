@@ -80,4 +80,6 @@ screen in place of every route while it is false; `route.ts` knows nothing of pa
 
 ## Not covered here
 
-The API calls and the poll's retry rules are in [`../api/README.md`](../api/README.md).
+The API calls and the poll's retry rules are in [`../api/README.md`](../api/README.md). The
+operator's screen that issues the codes this screen accepts is in
+[`../admin/README.md`](../admin/README.md).

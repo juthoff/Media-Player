@@ -1,11 +1,12 @@
 import { type ReactElement, useEffect, useMemo, useState } from "react";
 
+import { AdminPairingPage } from "./admin/AdminPairingPage";
 import { type ApiClient, createApiClient } from "./api/client";
 import { clearDeviceToken, readDeviceToken } from "./api/deviceToken";
 import { documentBase } from "./api/documentBase";
 import { PairingPage } from "./pairing/PairingPage";
 import { PlayerPage } from "./player/PlayerPage";
-import { parsePlayRoute } from "./route";
+import { isAdminPairingRoute, parsePlayRoute } from "./route";
 
 /**
  * Builds the client the app talks to the server with: the browser's `fetch`,
@@ -54,6 +55,10 @@ function useHash(): string {
  * revoked mid-session does not bring the pairing screen back: the player
  * shows its own "unpaired" message instead.
  *
+ * `#/admin/pairing` opens the operator's screen for issuing pairing codes
+ * (#1007), paired or not: it authorises with the admin token the operator
+ * types, never with the device token, so it sits outside the gate.
+ *
  * @example
  * ```tsx
  * <StrictMode>
@@ -66,7 +71,16 @@ export function App(): ReactElement {
   const client = useMemo(browserClient, []);
   // Read once: pairing flips it, and nothing else does (see the doc comment).
   const [paired, setPaired] = useState(() => readDeviceToken() !== null);
-  const item = parsePlayRoute(useHash());
+  const hash = useHash();
+  if (isAdminPairingRoute(hash)) {
+    return (
+      <main>
+        <h1>Media Player</h1>
+        <AdminPairingPage client={client} />
+      </main>
+    );
+  }
+  const item = parsePlayRoute(hash);
   if (!paired) {
     return (
       <main>
