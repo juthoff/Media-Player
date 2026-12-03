@@ -39,6 +39,15 @@
 //     was given, once per call and never cached — checks: the operand
 //     buildArgs received, and the number of buildArgs calls after one closure
 //     call (1) and after a second (2)
+//  8. failure turns a trampoline failure code into the error a caller returns
+//     (#1257): nil for every code when not armed (70, 71 and 72 included) and
+//     for 0, 1 and 73 when armed; the caller's sentinel itself for 70 and 71;
+//     and for 72, a spent task budget, an error that wraps the sentinel and
+//     names the process budget and its cap — for a local sentinel,
+//     ErrProbeMemoryLimitFailed and ErrExtractMemoryLimitFailed, and for a cap
+//     other than childProcessCap — checks: err == nil, err == sentinel, or
+//     errors.Is(err, sentinel) with err != sentinel and err.Error() containing
+//     "process budget" and t.nproc in decimal
 //
 // Out of scope:
 //   - What Dispatch does with the argv wrap builds: internal/memlimit's own
@@ -46,7 +55,10 @@
 package media
 
 import (
+	"errors"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/juthoff/Media-Player/server/internal/memlimit"
@@ -169,6 +181,117 @@ func TestTrampolineFailed(t *testing.T) {
 			if tc.tr.limit > 0 && got != memlimit.Failed(tc.exitCode) {
 				t.Errorf("%+v.failed(%d) = %t, but memlimit.Failed(%d) = %t — with a limit the "+
 					"two must agree", tc.tr, tc.exitCode, got, tc.exitCode, memlimit.Failed(tc.exitCode))
+			}
+		})
+	}
+}
+
+// failureShape is the kind of error trampoline.failure must return for one row
+// of TestTrampolineFailure.
+type failureShape int
+
+const (
+	// noFailure is a nil error: the exit code is the real binary's own.
+	noFailure failureShape = iota
+	// bareSentinel is the caller's sentinel itself, identical by ==, as every
+	// trampoline failure was before #1257 and every one but the spent task
+	// budget still is.
+	bareSentinel
+	// budgetExhausted is an error that wraps the caller's sentinel and names
+	// the process budget and its cap (#1257).
+	budgetExhausted
+)
+
+// TestTrampolineFailure covers scenario 8 in the file header.
+func TestTrampolineFailure(t *testing.T) {
+	t.Parallel()
+
+	// errLocal stands in for a caller's own sentinel, so failure is seen to
+	// wrap whatever it is handed rather than one of this package's two.
+	errLocal := errors.New("local trampoline sentinel")
+	// self stands in for this process's own executable.
+	const self = "/proc/self/exe"
+	// armed is a trampoline as armTrampolineSelf returns it for a child run
+	// under a configured identity.
+	armed := trampoline{self: self, limit: 512 << 20, nproc: childProcessCap}
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// tr is the trampoline under test.
+		tr trampoline
+		// exitCode is the child's exit status handed to failure.
+		exitCode int
+		// sentinel is the error handed to failure.
+		sentinel error
+		// want is the kind of error failure must return.
+		want failureShape
+	}{
+		{name: "not armed, setrlimit code is the binary's own", tr: trampoline{}, exitCode: 70, sentinel: errLocal, want: noFailure},
+		{name: "not armed, exec code is the binary's own", tr: trampoline{}, exitCode: 71, sentinel: errLocal, want: noFailure},
+		{name: "not armed, task budget code is the binary's own", tr: trampoline{}, exitCode: 72, sentinel: errLocal, want: noFailure},
+		{name: "armed, success", tr: armed, exitCode: 0, sentinel: errLocal, want: noFailure},
+		{name: "armed, ordinary refusal", tr: armed, exitCode: 1, sentinel: errLocal, want: noFailure},
+		{name: "armed, code past Dispatch's own", tr: armed, exitCode: 73, sentinel: errLocal, want: noFailure},
+		{name: "armed, setrlimit failure is the bare sentinel", tr: armed, exitCode: 70, sentinel: errLocal, want: bareSentinel},
+		{name: "armed, exec failure is the bare sentinel", tr: armed, exitCode: 71, sentinel: errLocal, want: bareSentinel},
+		{name: "armed, spent task budget wraps a caller's sentinel", tr: armed, exitCode: 72, sentinel: errLocal, want: budgetExhausted},
+		{name: "armed, spent task budget wraps the probe sentinel", tr: armed, exitCode: 72, sentinel: ErrProbeMemoryLimitFailed, want: budgetExhausted},
+		{name: "armed, spent task budget wraps the extract sentinel", tr: armed, exitCode: 72, sentinel: ErrExtractMemoryLimitFailed, want: budgetExhausted},
+		{
+			name:     "armed, spent task budget names the trampoline's own cap",
+			tr:       trampoline{self: self, limit: 512 << 20, nproc: 4096},
+			exitCode: 72,
+			sentinel: errLocal,
+			want:     budgetExhausted,
+		},
+		{
+			// Dispatch never checks a budget without a cap, so it cannot have
+			// exited 72 here: no budget is named for a code it did not produce.
+			name:     "armed with no process cap, 72 is the bare sentinel",
+			tr:       trampoline{self: self, limit: 512 << 20},
+			exitCode: 72,
+			sentinel: errLocal,
+			want:     bareSentinel,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: err == nil, err == tc.sentinel, or
+			// errors.Is(err, tc.sentinel) with err != tc.sentinel and err.Error()
+			// containing "process budget" and tc.tr.nproc in decimal.
+			t.Parallel()
+
+			err := tc.tr.failure(tc.exitCode, tc.sentinel)
+
+			switch tc.want {
+			case noFailure:
+				if err != nil {
+					t.Errorf("%+v.failure(%d, %v) = %v, want nil: the code is the real binary's own",
+						tc.tr, tc.exitCode, tc.sentinel, err)
+				}
+			case bareSentinel:
+				if err != tc.sentinel {
+					t.Errorf("%+v.failure(%d, %v) = %v, want the sentinel itself, unwrapped",
+						tc.tr, tc.exitCode, tc.sentinel, err)
+				}
+			case budgetExhausted:
+				if !errors.Is(err, tc.sentinel) {
+					t.Fatalf("%+v.failure(%d, %v) = %v, want it to unwrap to the sentinel: callers "+
+						"classify every trampoline failure by it", tc.tr, tc.exitCode, tc.sentinel, err)
+				}
+				if err == tc.sentinel {
+					t.Errorf("%+v.failure(%d, %v) is the bare sentinel, want it wrapped with the "+
+						"exhausted process budget", tc.tr, tc.exitCode, tc.sentinel)
+				}
+				if !strings.Contains(err.Error(), "process budget") {
+					t.Errorf("%+v.failure(%d, %v) = %q, want it to name the exhausted process budget",
+						tc.tr, tc.exitCode, tc.sentinel, err)
+				}
+				if wantCap := strconv.FormatUint(tc.tr.nproc, 10); !strings.Contains(err.Error(), wantCap) {
+					t.Errorf("%+v.failure(%d, %v) = %q, want it to name the cap %s",
+						tc.tr, tc.exitCode, tc.sentinel, err, wantCap)
+				}
 			}
 		})
 	}

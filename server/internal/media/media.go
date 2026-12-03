@@ -825,8 +825,8 @@ func (p *Prober) output(ctx context.Context, file *os.File, path string, runAs *
 		// Options.MemoryLimit left at zero — every caller before #212, and
 		// every fake-backed test in this package today — never reaches
 		// ffprobe's own exit codes through this branch at all.
-		if p.trampoline.failed(exitErr.ExitCode()) {
-			return probeOutput{}, ErrProbeMemoryLimitFailed
+		if failure := p.trampoline.failure(exitErr.ExitCode(), ErrProbeMemoryLimitFailed); failure != nil {
+			return probeOutput{}, failure
 		}
 		probeErr := &ProbeError{ExitCode: exitErr.ExitCode()}
 		if decodeErr == nil && output.Error != nil {

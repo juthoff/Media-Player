@@ -267,6 +267,20 @@ func Failed(exitCode int) bool {
 	return false
 }
 
+// ProcessBudgetExhausted reports whether exitCode is the one Dispatch exits
+// with when the process cap it was about to apply left the target no room among
+// the tasks its real uid already holds (#1249), rather than any other of
+// Failed's codes. It implies Failed, and like Failed it only means that when the
+// child really ran through the trampoline.
+//
+// A caller that already classified the exit as Failed asks this to say which
+// machine fact it hit (#1257): a spent task budget points an operator at
+// leftover processes of the child uid, where a refused ceiling or an
+// unstartable binary points at the deployment.
+func ProcessBudgetExhausted(exitCode int) bool {
+	return exitCode == exitProcessBudgetExhausted
+}
+
 // Args builds the argv a caller passes to exec.CommandContext in place of
 // binary and args directly, so that the process started is the trampoline
 // rather than the real target:

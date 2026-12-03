@@ -77,6 +77,11 @@ var (
 	// a caller must classify this rather than treat it as a value no
 	// deployment produces. A caller leaving the limit zero never runs the
 	// trampoline and never sees it.
+	//
+	// A spent process budget comes back wrapped rather than bare, its message
+	// naming the budget and the cap it was spent against (#1257), so an operator
+	// can tell leftover tasks of the child uid from a deployment fault; match it
+	// with errors.Is, never ==.
 	ErrProbeMemoryLimitFailed = errors.New("media: the memory-limit trampoline could not run ffprobe")
 
 	// ErrProbeMemoryCeiling reports that ffprobe ran under Options.MemoryLimit
@@ -260,6 +265,8 @@ var (
 	// cmd/mediaserver does through ExtractMemoryLimit. It costs the file its
 	// picture and nothing more, where its probe-side counterpart stops the
 	// scan root: an extraction that never happened leaves the title indexed.
+	// A spent process budget comes back wrapped, naming the budget, exactly as
+	// for ErrProbeMemoryLimitFailed (#1257); match it with errors.Is.
 	ErrExtractMemoryLimitFailed = errors.New("media: the memory-limit trampoline could not run ffmpeg")
 
 	// ErrExtractArgvRejected is ErrProbeArgvRejected's counterpart for

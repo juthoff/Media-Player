@@ -585,8 +585,9 @@ func verifyProbeDescriptorAs(ctx context.Context, binary string, logger *slog.Lo
 // tr.wrap exactly as the probe it confirms did, so a fault only the trampoline
 // path has — fd 3 lost across its execve, the #218 class — fails the check too
 // rather than being cleared by a direct run that never crosses it (#788). An
-// exit code tr.failed recognises is Dispatch's own failure, not ffprobe's
-// answer, and wraps errDescriptorCheckNotStarted. verifyProbeDescriptor passes
+// exit code tr.failure reports is Dispatch's own failure, not ffprobe's
+// answer, and wraps errDescriptorCheckNotStarted, naming a spent task budget
+// when that was the failure (#1257). verifyProbeDescriptor passes
 // the zero trampoline: New's check stays direct, and the trampoline is
 // verifyProbeMemoryCeiling's to prove.
 //
@@ -621,9 +622,8 @@ func checkProbeDescriptor(ctx context.Context, tr trampoline, binary string, log
 	// Nor did one the trampoline failed to hand over: Dispatch exits positive
 	// on purpose, and read as a plain non-zero exit below it would clear the
 	// machine without ffprobe ever having run.
-	if tr.failed(exitErr.ExitCode()) {
-		return fmt.Errorf("%w: the memory-limit trampoline could not run %s: %w",
-			errDescriptorCheckNotStarted, binary, runErr)
+	if failure := tr.failure(exitErr.ExitCode(), errDescriptorCheckNotStarted); failure != nil {
+		return fmt.Errorf("%w: the memory-limit trampoline could not run %s: %w", failure, binary, runErr)
 	}
 	var out probeOutput
 	if json.Unmarshal(stdout, &out) == nil && out.Error != nil {

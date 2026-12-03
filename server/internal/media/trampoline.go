@@ -1,6 +1,10 @@
 package media
 
-import "github.com/juthoff/Media-Player/server/internal/memlimit"
+import (
+	"fmt"
+
+	"github.com/juthoff/Media-Player/server/internal/memlimit"
+)
 
 // trampoline is the one place this package decides whether a child —
 // an ffprobe or ffmpeg run, or a self-check standing in for one — is exec'd
@@ -117,4 +121,31 @@ func (t trampoline) builder(binary string, buildArgs func(operand string) []stri
 // the real binary's own, even one that happens to equal Dispatch's.
 func (t trampoline) failed(exitCode int) bool {
 	return t.armed() && memlimit.Failed(exitCode)
+}
+
+// failure turns an exit code failed recognises into the error a caller
+// returns for it, and returns nil for every other code: sentinel itself
+// (ErrProbeMemoryLimitFailed or ErrExtractMemoryLimitFailed) for a ceiling or
+// cap that could not be applied or a binary that could not be exec'd, and for
+// a spent task budget (#1249) sentinel wrapped with a message naming the
+// budget and t.nproc, so an operator can tell leftover tasks of the child uid
+// from a deployment fault (#1257). errors.Is(err, sentinel) holds either way,
+// so every caller that classifies on the sentinel is unaffected; nothing
+// should compare it with ==.
+//
+// The budget is named only when t carries a process cap: Dispatch checks no
+// budget without one, so a 72 then cannot be the spent budget's, and the bare
+// sentinel makes no claim about it.
+func (t trampoline) failure(exitCode int, sentinel error) error {
+	if !t.failed(exitCode) {
+		return nil
+	}
+	if t.nproc > 0 && memlimit.ProcessBudgetExhausted(exitCode) {
+		// t.nproc is the cap asked for. Dispatch checks the budget against it
+		// clamped to the inherited soft RLIMIT_NPROC (memlimit's nprocSoftCap),
+		// which may be lower, so the message says "requested".
+		return fmt.Errorf("%w: the child uid's process budget is spent: other tasks of that uid "+
+			"leave the binary too little room under its requested RLIMIT_NPROC cap of %d", sentinel, t.nproc)
+	}
+	return sentinel
 }

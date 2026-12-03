@@ -96,6 +96,15 @@
 //     a check that exec'd binary directly fails to start, and one that wrapped
 //     any argv but probeArgs around the staged operand fails the comparison
 //     (#788, #837)
+//  16. checkProbeDescriptor names a spent task budget when its trampoline
+//     stand-in exits 72 (#1257) — table-driven over a trampoline armed with
+//     childProcessCap exiting 72 and 71, and one armed with no process cap
+//     exiting 72. checks: errors.Is(err, errDescriptorCheckNotStarted) for
+//     every row, since no ffprobe ran to clear the machine; and whether
+//     err.Error() contains "process budget" and childProcessCap in decimal
+//     (1024) — only for 72 under the cap. Falsified by a check that dropped
+//     trampoline.failure's wrapper for the bare sentinel, and by one that
+//     named the budget for any trampoline failure
 //
 // Out of scope:
 //   - runDescriptorSelfCheck's staging failures, and the two callers' handling
@@ -124,6 +133,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -621,6 +631,58 @@ func TestCheckProbeDescriptorExecsThroughAnArmedTrampoline(t *testing.T) {
 		t.Errorf("the trampoline ran with argv\n\t%q\nwant memlimit.Args(limit, 0, binary, "+
 			"probeArgs(probeDescriptorPath))\n\t%q — the confirmation must exec exactly as the "+
 			"probe it confirms did (#788)", got, want)
+	}
+}
+
+// TestCheckProbeDescriptorNamesASpentProcessBudget covers scenario 16 in the
+// file header.
+func TestCheckProbeDescriptorNamesASpentProcessBudget(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// nproc is the process cap the trampoline carries: childProcessCap as
+		// a Prober built with a RunAs has it, 0 as one built without.
+		nproc uint64
+		// exit is the status the stand-in for tr.self exits with.
+		exit int
+		// wantBudget is whether the error must name the spent process budget
+		// and its cap.
+		wantBudget bool
+	}{
+		{name: "a spent task budget names the process budget", nproc: childProcessCap, exit: 72, wantBudget: true},
+		{name: "a binary the trampoline could not exec names no budget", nproc: childProcessCap, exit: 71, wantBudget: false},
+		{name: "a 72 under a trampoline with no process cap names no budget", nproc: 0, exit: 72, wantBudget: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: errors.Is(err, errDescriptorCheckNotStarted),
+			// and whether err.Error() contains "process budget" and
+			// childProcessCap in decimal.
+			t.Parallel()
+
+			self, _ := exitingBinary(t, "trampoline", "", "", tc.exit)
+			// Never created: the stand-in exits before exec'ing anything.
+			binary := filepath.Join(t.TempDir(), "ffprobe")
+			tr := trampoline{self: self, limit: 64 << 20, nproc: tc.nproc}
+
+			err := checkProbeDescriptor(t.Context(), tr, binary, discardLogger(), nil)
+
+			if !errors.Is(err, errDescriptorCheckNotStarted) {
+				t.Fatalf("checkProbeDescriptor() = %v, want it to unwrap to errDescriptorCheckNotStarted: "+
+					"the trampoline never ran ffprobe, so nothing cleared the machine (#788)", err)
+			}
+			wantCap := strconv.FormatUint(childProcessCap, 10)
+			if got := strings.Contains(err.Error(), "process budget"); got != tc.wantBudget {
+				t.Errorf("checkProbeDescriptor() = %q; names the process budget = %t, want %t: only "+
+					"Dispatch's exit 72 under a process cap is a spent budget (#1257)", err, got, tc.wantBudget)
+			}
+			if tc.wantBudget && !strings.Contains(err.Error(), wantCap) {
+				t.Errorf("checkProbeDescriptor() = %q, want it to name the cap %s the budget was "+
+					"spent against", err, wantCap)
+			}
+		})
 	}
 }
 

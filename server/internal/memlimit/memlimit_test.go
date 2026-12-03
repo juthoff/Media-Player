@@ -71,6 +71,13 @@
 //     Run against the literal codes rather than the unexported constants, so a
 //     constant renumbered by mistake fails here instead of moving with it
 //
+//  22. ProcessBudgetExhausted singles out the one Failed code that means the
+//     uid's task budget was already spent (#1257), table-driven over 0, 1,
+//     69, 70, 71, 72 and 73 — checks: the returned bool, true for 72 alone,
+//     false for the two other codes Failed recognises (70, 71), for success,
+//     an ordinary refusal and the codes either side of the range. Literal
+//     codes, as scenario 13, so a renumbered constant fails here too
+//
 // Out of scope:
 //   - RLIMIT_AS actually bounding anything. See the package comment and
 //     internal/media/memorylimit_test.go, above.
@@ -257,6 +264,38 @@ func TestFailed(t *testing.T) {
 
 			if got := memlimit.Failed(tc.exitCode); got != tc.want {
 				t.Errorf("Failed(%d) = %t, want %t", tc.exitCode, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestProcessBudgetExhausted covers scenario 22.
+func TestProcessBudgetExhausted(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// exitCode is the child's exit status handed to ProcessBudgetExhausted.
+		exitCode int
+		// want is what ProcessBudgetExhausted must return.
+		want bool
+	}{
+		{name: "success is not a spent budget", exitCode: 0, want: false},
+		{name: "an ordinary refusal is not a spent budget", exitCode: 1, want: false},
+		{name: "the code below Dispatch's range is not a spent budget", exitCode: 69, want: false},
+		{name: "a refused limit, cap or argv is Dispatch's but not a spent budget", exitCode: 70, want: false},
+		{name: "a target that could not be started is Dispatch's but not a spent budget", exitCode: 71, want: false},
+		{name: "a task budget already spent is the spent budget", exitCode: 72, want: true},
+		{name: "the code above Dispatch's range is not a spent budget", exitCode: 73, want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the returned bool.
+			t.Parallel()
+
+			if got := memlimit.ProcessBudgetExhausted(tc.exitCode); got != tc.want {
+				t.Errorf("ProcessBudgetExhausted(%d) = %t, want %t", tc.exitCode, got, tc.want)
 			}
 		})
 	}

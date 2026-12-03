@@ -995,8 +995,10 @@ func runFFmpeg(ctx context.Context, binary string, tr trampoline, runAs *Identit
 // is a signal, which is not a verdict on the rule ProbeError states: blaming a
 // title for the Pi running out of memory would be wrong. When the trampoline is
 // in play an ordinary positive exit is not automatically one either — see
-// Prober.output's identical check — so tr.failed is asked first, which is only
-// ever true when a limit was actually configured. What is left is ffmpeg having
+// Prober.output's identical check — so tr.failure is asked first, which only
+// ever reports one when a limit was actually configured, and comes back as
+// ErrExtractMemoryLimitFailed, wrapped with the budget's name when the child
+// uid's process budget was spent (#1257). What is left is ffmpeg having
 // run and refused the file, an *ExtractError carrying the status and nothing
 // else.
 func ffmpegExit(err error, tr trampoline) error {
@@ -1007,8 +1009,8 @@ func ffmpegExit(err error, tr trampoline) error {
 	if exitErr.ExitCode() < 0 {
 		return ErrExtractInterrupted
 	}
-	if tr.failed(exitErr.ExitCode()) {
-		return ErrExtractMemoryLimitFailed
+	if failure := tr.failure(exitErr.ExitCode(), ErrExtractMemoryLimitFailed); failure != nil {
+		return failure
 	}
 	return &ExtractError{ExitCode: exitErr.ExitCode()}
 }
