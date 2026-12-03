@@ -61,10 +61,22 @@
 //     checks, for a plain GET / and one with that tag in If-None-Match: the
 //     status code, the body, whether the fallback ran, and whether any ETag
 //     header is present
+//  15. every response the bundle answers itself carries the security headers,
+//     with a framing policy that lets the same origin (Home Assistant Ingress)
+//     frame the client, and the fallback's responses carry none of them —
+//     checks, for GET /, GET /index.html, a hashed asset, HEAD / and a 304
+//     revalidation of /: the status code, whether the fallback ran, and
+//     Content-Security-Policy, X-Frame-Options and Referrer-Policy each equal
+//     to its pinned value; for GET /: that X-Frame-Options is not DENY, that
+//     the CSP's frame-ancestors is exactly 'self', that its media-src holds
+//     blob: and that its img-src holds data: and blob:; for a missing file and
+//     a dotfile: whether the fallback ran and whether any of the three headers
+//     is present
 //
 // The content types in scenario 7 are pinned as literals rather than read back
 // from the production table, so a changed entry fails here instead of being
-// mirrored silently. Only the .png row asks mime.TypeByExtension, because the
+// mirrored silently. The security headers of scenario 15 are pinned the same
+// way. Only the .png row asks mime.TypeByExtension, because the
 // claim it checks is that an extension outside the table is left to the
 // standard library.
 //
@@ -83,7 +95,9 @@ import (
 	"mime"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -106,7 +120,48 @@ const (
 	// noCache is the Cache-Control everything without a hash in its name is
 	// served with, so a new build reaches the browser on its next load.
 	noCache = "no-cache"
+	// wantCSP is the Content-Security-Policy every response the bundle answers
+	// must carry, pinned here rather than read back from production code.
+	wantCSP = "default-src 'self'; script-src 'self'; style-src 'self'; " +
+		"img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; " +
+		"worker-src 'self'; object-src 'none'; base-uri 'self'; " +
+		"form-action 'self'; frame-ancestors 'self'"
+	// wantFrameOptions is the X-Frame-Options every response the bundle answers
+	// must carry: SAMEORIGIN, so the Ingress panel on the same origin can frame
+	// the client.
+	wantFrameOptions = "SAMEORIGIN"
+	// wantReferrerPolicy is the Referrer-Policy every response the bundle
+	// answers must carry.
+	wantReferrerPolicy = "no-referrer"
 )
+
+// securityHeaders lists the headers scenario 15 pins, each with the value a
+// response the bundle answers must carry.
+var securityHeaders = []struct {
+	// name is the header's canonical name.
+	name string
+	// want is the exact value the header must hold.
+	want string
+}{
+	{name: "Content-Security-Policy", want: wantCSP},
+	{name: "X-Frame-Options", want: wantFrameOptions},
+	{name: "Referrer-Policy", want: wantReferrerPolicy},
+}
+
+// cspDirectives splits a Content-Security-Policy into its directives, keyed by
+// the lowercased directive name, each mapped to its source list in order. An
+// empty directive between semicolons is skipped, as the CSP grammar allows.
+func cspDirectives(policy string) map[string][]string {
+	directives := map[string][]string{}
+	for directive := range strings.SplitSeq(policy, ";") {
+		fields := strings.Fields(directive)
+		if len(fields) == 0 {
+			continue
+		}
+		directives[strings.ToLower(fields[0])] = fields[1:]
+	}
+	return directives
+}
 
 // fixture returns a bundle shaped like Vite's output, plus the files a
 // handler must refuse to serve even though they are in it.
@@ -685,6 +740,149 @@ func TestHandler(t *testing.T) {
 				}
 				if ui.closed != 1 {
 					t.Errorf("GET %s closed %d opened files, want 1 — a refused file must not leak", tc.target, ui.closed)
+				}
+			})
+		}
+	})
+
+	t.Run("every response the bundle answers carries the security headers", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name   string
+			method string
+			target string
+			// ifNoneMatch, when set, is sent as If-None-Match.
+			ifNoneMatch string
+			wantStatus  int
+		}{
+			{name: "GET /", method: http.MethodGet, target: "/", wantStatus: http.StatusOK},
+			{name: "GET /index.html", method: http.MethodGet, target: "/index.html", wantStatus: http.StatusOK},
+			{name: "a hashed asset", method: http.MethodGet, target: "/assets/index-abc.js", wantStatus: http.StatusOK},
+			{name: "HEAD /", method: http.MethodHead, target: "/", wantStatus: http.StatusOK},
+			{
+				name:        "a 304 revalidation of /",
+				method:      http.MethodGet,
+				target:      "/",
+				ifNoneMatch: wantETag(),
+				wantStatus:  http.StatusNotModified,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the status code, whether the fallback ran,
+				// and Content-Security-Policy, X-Frame-Options and
+				// Referrer-Policy each holding exactly its pinned value.
+				t.Parallel()
+
+				r := httptest.NewRequest(tc.method, tc.target, nil)
+				if tc.ifNoneMatch != "" {
+					r.Header.Set("If-None-Match", tc.ifNoneMatch)
+				}
+				rec, fallback := serve(t, r)
+
+				if rec.Code != tc.wantStatus {
+					t.Fatalf("%s %s = %d, want %d", tc.method, tc.target, rec.Code, tc.wantStatus)
+				}
+				if fallback.called {
+					t.Errorf("%s %s ran the fallback, want the bundle to answer it", tc.method, tc.target)
+				}
+				for _, header := range securityHeaders {
+					// Values rather than Get, so a duplicated header fails too.
+					if got := rec.Header().Values(header.name); len(got) != 1 || got[0] != header.want {
+						t.Errorf("%s %s: %s = %q, want exactly [%q]", tc.method, tc.target, header.name, got, header.want)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("the framing policy lets the same origin frame the client", func(t *testing.T) {
+		// Attributes checked: X-Frame-Options is not DENY, and the
+		// Content-Security-Policy's frame-ancestors directive is exactly 'self'.
+		t.Parallel()
+
+		rec, _ := serve(t, httptest.NewRequest(http.MethodGet, "/", nil))
+
+		// The Home Assistant Ingress panel frames the client from the same
+		// origin; DENY or frame-ancestors 'none' would leave it blank.
+		if got := rec.Header().Get("X-Frame-Options"); strings.EqualFold(got, "DENY") {
+			t.Errorf("GET /: X-Frame-Options = %q, want a value that allows the same origin", got)
+		}
+		policy := rec.Header().Get("Content-Security-Policy")
+		got, ok := cspDirectives(policy)["frame-ancestors"]
+		if !ok {
+			t.Fatalf("GET /: Content-Security-Policy %q has no frame-ancestors directive", policy)
+		}
+		if want := []string{"'self'"}; !slices.Equal(got, want) {
+			t.Errorf("GET /: frame-ancestors = %q, want exactly %q", got, want)
+		}
+	})
+
+	t.Run("the CSP admits blob: media and data: and blob: images", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name      string
+			directive string
+			source    string
+		}{
+			// Subtitle tracks are handed to the video element as blob: URLs
+			// (ADR 0025).
+			{name: "media-src holds blob:", directive: "media-src", source: "blob:"},
+			{name: "img-src holds data:", directive: "img-src", source: "data:"},
+			{name: "img-src holds blob:", directive: "img-src", source: "blob:"},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the Content-Security-Policy directive's
+				// source list.
+				t.Parallel()
+
+				rec, _ := serve(t, httptest.NewRequest(http.MethodGet, "/", nil))
+
+				policy := rec.Header().Get("Content-Security-Policy")
+				sources, ok := cspDirectives(policy)[tc.directive]
+				if !ok {
+					t.Fatalf("GET /: Content-Security-Policy %q has no %s directive", policy, tc.directive)
+				}
+				if !slices.Contains(sources, tc.source) {
+					t.Errorf("GET /: %s = %q, want it to hold %q", tc.directive, sources, tc.source)
+				}
+			})
+		}
+	})
+
+	t.Run("a request the fallback answers carries none of the security headers", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name   string
+			target string
+		}{
+			{name: "a missing file", target: "/nope.js"},
+			{name: "a dotfile the bundle holds", target: "/.gitkeep"},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: whether the fallback ran, and whether
+				// Content-Security-Policy, X-Frame-Options or Referrer-Policy is
+				// present at all.
+				t.Parallel()
+
+				rec, fallback := serve(t, httptest.NewRequest(http.MethodGet, tc.target, nil))
+
+				if !fallback.called {
+					t.Fatalf("GET %s did not run the fallback (status %d, body %q)", tc.target, rec.Code, rec.Body)
+				}
+				for _, header := range securityHeaders {
+					// Values rather than Get, so a header set to "" counts too.
+					if got := rec.Header().Values(header.name); len(got) != 0 {
+						t.Errorf("GET %s: %s = %q, want the header left to the fallback", tc.target, header.name, got)
+					}
 				}
 			})
 		}

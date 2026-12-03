@@ -22,6 +22,10 @@
 // the URL fragment (#/play/…), which a browser never sends. Every deep link is
 // therefore a request for "/". Which paths may reach Handler at all is decided
 // by internal/api, which owns the routing table.
+//
+// Every file Handler serves carries a Content-Security-Policy, X-Frame-Options
+// and Referrer-Policy (#721): the client holds a device token in localStorage,
+// so script injection and framing by a foreign site are what the headers close.
 package webui
 
 import (
@@ -58,6 +62,34 @@ const cacheImmutable = "public, max-age=31536000, immutable"
 // new build's index.html, which names the new assets, is picked up on the next
 // load.
 const cacheRevalidate = "no-cache"
+
+// contentSecurityPolicy is the Content-Security-Policy every file of the bundle
+// is served with (#721). The device token lives in localStorage (ADR 0026), so
+// any script injected into the page could read it; the policy admits only the
+// client's own origin. 'self' covers the API and the stream route, which share
+// it. blob: in media-src admits the subtitle tracks the player builds from
+// fetched text (ADR 0025), and img-src admits data: and blob: images. React's
+// style props go through the CSSOM, which style-src does not block, so no
+// 'unsafe-inline' is needed; an inline <style> element or style="" attribute in
+// the HTML shell, or a CSS-in-JS library that injects <style> tags, would be
+// blocked. frame-ancestors 'self' rather than 'none': under
+// Home Assistant Ingress the panel that frames the client shares its origin,
+// and on the direct port a foreign site still cannot frame it, with no
+// per-request Ingress detection (which ADR 0029 rejected).
+const contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self'; " +
+	"img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; " +
+	"object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+
+// frameOptions is the X-Frame-Options every file is served with: the
+// same-origin framing rule of contentSecurityPolicy's frame-ancestors, for a
+// browser that predates it.
+const frameOptions = "SAMEORIGIN"
+
+// referrerPolicy is the Referrer-Policy every file is served with. Nothing the
+// client requests or links to needs to know which page asked, so no URL of the
+// client, with whatever its fragment or a future query carries, leaves in a
+// Referer header.
+const referrerPolicy = "no-referrer"
 
 // contentTypes pins the Content-Type of the extensions a browser enforces under
 // nosniff, keyed by path.Ext. mime.TypeByExtension is not used for them: on
@@ -132,6 +164,11 @@ func Handler(ui fs.FS, notFound http.Handler) http.Handler {
 
 		header := w.Header()
 		header.Set("X-Content-Type-Options", "nosniff")
+		// After open, so a miss answered by notFound carries none of these, and
+		// before ServeContent, so a 304 keeps them too.
+		header.Set("Content-Security-Policy", contentSecurityPolicy)
+		header.Set("X-Frame-Options", frameOptions)
+		header.Set("Referrer-Policy", referrerPolicy)
 		// Any other extension is left unset on purpose: ServeContent fills in a
 		// Content-Type only when none has been set, so it must come first.
 		if contentType, ok := contentTypes[path.Ext(name)]; ok {
