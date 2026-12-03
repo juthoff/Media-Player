@@ -1,7 +1,9 @@
 // Tests for the two argv conversions Dispatch performs before it applies any
 // ceiling — syscall.BytePtrFromString on the target path, and
-// syscall.SlicePtrFromStrings on the target's own argv — and for what Dispatch
-// does when either refuses.
+// syscall.SlicePtrFromStrings on the target's own argv — for what Dispatch
+// does when either refuses or the nproc field will not parse, and for what it
+// does with an argv that opens with its sentinel but stops short of the four
+// fields an invocation carries.
 //
 // Package memlimit, not memlimit_test, for the same reason
 // clamp_internal_test.go is: the assertion needs a name only this package has.
@@ -22,6 +24,15 @@
 // argv itself, in code, from Args — which is why these two scenarios spawn a
 // helper test by name and steer it with an environment variable rather than
 // passing the argv across, as memlimit_test.go's own scenarios can.
+//
+// Scenario 12 goes through the same helper child for a different reason. Its
+// truncated argvs hold no NUL and could cross an exec, but handed to this test
+// binary directly they reach TestMain's own Dispatch — and a Dispatch that
+// falls through on them, which is the very regression scenario 12 exists to
+// catch, would return into m.Run and run this whole suite again inside the
+// child, whose own subprocesses would do the same: a fork bomb rather than a
+// failed assertion. Built inside the helper instead, a fall-through reaches the
+// helper's own os.Exit(exitHelperFellThrough) and stops there.
 //
 // Scenarios:
 //
@@ -47,6 +58,17 @@
 //     and run /bin/echo, exiting 0. Unlike scenarios 6 and 7 the bad value
 //     holds no NUL, so it crosses the exec and no helper child is needed. Runs
 //     on every platform: the parse is fatal off linux too, as the limit's is
+//
+//  12. an argv that starts with the exact sentinel but carries fewer than the
+//     four fields an invocation needs fails closed rather than falling through
+//     to the normal program (#1248), table-driven over the sentinel alone, the
+//     sentinel and limit, and the sentinel, limit and nproc — each a prefix of
+//     a real Args argv — checks: the subprocess's exit code is exactly
+//     exitSetrlimitFailed, not 0 and not exitExecFailed, and that Failed
+//     recognises it. A Dispatch that only compared the sentinel once four
+//     fields were present would return here, which the helper reports as
+//     exitHelperFellThrough. Runs on every platform: the length check sits
+//     before the linux-only block
 //
 // Out of scope:
 //   - Dispatch's error branch after syscall.SlicePtrFromStrings(nil).
@@ -76,22 +98,34 @@ import (
 	"time"
 )
 
-// helperEnv names the environment variable that turns
-// TestDispatchUnconvertibleArgvHelper from an inert skip into the trampoline
-// child a scenario below is measuring, and helperName is the -test.run pattern
-// that selects it. Anchored, so it cannot also match the parent test that
-// spawns it.
+// helperEnv names the environment variable that turns TestDispatchArgvHelper
+// from an inert skip into the trampoline child a scenario below is measuring,
+// and helperName is the -test.run pattern that selects it. Anchored, so it
+// cannot also match the parent test that spawns it.
 const (
-	helperEnv  = "MEMLIMIT_UNCONVERTIBLE_ARGV"
-	helperName = "^TestDispatchUnconvertibleArgvHelper$"
+	helperEnv  = "MEMLIMIT_ARGV_HELPER"
+	helperName = "^TestDispatchArgvHelper$"
 )
 
-// The two argv shapes the helper knows how to build. Neither can be passed to
-// it directly — that is the whole reason the helper exists — so each is a name
-// the child resolves into a real argv on its own side of the fork.
+// The argv shapes the helper knows how to build. None is passed to it directly
+// — a NUL byte cannot cross the exec, and a truncated sentinel argv that
+// crossed it would land in TestMain's own Dispatch, where a fall-through
+// re-runs the suite — so each is a name the child resolves into a real argv on
+// its own side of the fork.
 const (
+	// modeNULInBinary is scenario 6: a target path holding a NUL byte.
 	modeNULInBinary = "nul-in-binary"
-	modeNULInArg    = "nul-in-arg"
+	// modeNULInArg is scenario 7: an argument after the target holding a NUL
+	// byte.
+	modeNULInArg = "nul-in-arg"
+	// modeSentinelOnly is scenario 12's one-field argv: the sentinel alone.
+	modeSentinelOnly = "sentinel-only"
+	// modeSentinelLimit is scenario 12's two-field argv: the sentinel and the
+	// limit.
+	modeSentinelLimit = "sentinel-limit"
+	// modeSentinelLimitNproc is scenario 12's three-field argv: the sentinel,
+	// the limit and the nproc cap, stopping just short of the binary.
+	modeSentinelLimitNproc = "sentinel-limit-nproc"
 )
 
 // exitHelperFellThrough is what the helper exits with if Dispatch returns
@@ -104,26 +138,28 @@ const (
 const exitHelperFellThrough = 99
 
 // helperTimeout bounds each subprocess below. Every one of them should exit
-// almost immediately — the conversion fails before any syscall is attempted —
-// so this is generous only to survive a loaded CI host, and short enough that a
-// child which somehow fell through into the test suite fails the run instead of
-// hanging it.
+// almost immediately — the conversion or the argv check fails before any
+// syscall is attempted — so this is generous only to survive a loaded CI host,
+// and short enough that a child which somehow fell through into the test suite
+// fails the run instead of hanging it.
 const helperTimeout = 10 * time.Second
 
-// TestDispatchUnconvertibleArgvHelper is the child half of scenarios 6 and 7,
-// not a scenario of its own: it runs only in a subprocess a scenario spawned,
-// and skips immediately otherwise. It builds — inside the child, since a NUL
-// byte cannot cross an exec boundary — an argv whose target path or whose
-// trailing argument holds a NUL, and hands it to the real Dispatch.
-func TestDispatchUnconvertibleArgvHelper(t *testing.T) {
+// TestDispatchArgvHelper is the child half of scenarios 6, 7 and 12, not a
+// scenario of its own: it runs only in a subprocess a scenario spawned, and
+// skips immediately otherwise. It builds, inside the child, the argv its mode
+// names — one whose target path or trailing argument holds a NUL, which cannot
+// cross an exec boundary, or a sentinel-led prefix of a real Args argv, which
+// must not reach TestMain's Dispatch — and hands it to the real Dispatch.
+func TestDispatchArgvHelper(t *testing.T) {
 	mode := os.Getenv(helperEnv)
 	if mode == "" {
-		t.Skip("helper process for TestDispatchFailsClosedOnUnconvertibleArgv; not a scenario on its own")
+		t.Skip("helper process for TestDispatchFailsClosedOnUnconvertibleArgv and " +
+			"TestDispatchFailsClosedOnShortTrampolineArgv; not a scenario on its own")
 	}
 
-	// The ceiling is never applied on either path — both conversions run before
-	// any Setrlimit — so this value is not a measured one; it only has to be
-	// something Args encodes and ParseUint accepts.
+	// The ceiling is never applied on any path — the conversions and the argv
+	// check all run before any Setrlimit — so this value is not a measured one;
+	// it only has to be something Args encodes and ParseUint accepts.
 	const limit = 64 << 20
 
 	switch mode {
@@ -131,12 +167,19 @@ func TestDispatchUnconvertibleArgvHelper(t *testing.T) {
 		Dispatch(Args(limit, 0, "/bin/echo\x00truncated", nil))
 	case modeNULInArg:
 		Dispatch(Args(limit, 0, "/bin/echo", []string{"nul\x00inside"}))
+	case modeSentinelOnly:
+		Dispatch(Args(limit, 0, "/bin/echo", nil)[:1])
+	case modeSentinelLimit:
+		Dispatch(Args(limit, 0, "/bin/echo", nil)[:2])
+	case modeSentinelLimitNproc:
+		Dispatch(Args(limit, 0, "/bin/echo", nil)[:3])
 	default:
-		t.Fatalf("%s=%q, want one of %q or %q", helperEnv, mode, modeNULInBinary, modeNULInArg)
+		t.Fatalf("%s=%q, want one of %q, %q, %q, %q or %q", helperEnv, mode,
+			modeNULInBinary, modeNULInArg, modeSentinelOnly, modeSentinelLimit, modeSentinelLimitNproc)
 	}
 
-	// Unreachable for a correct Dispatch: both argv shapes above are trampoline
-	// invocations, and Dispatch never returns from one. Exiting rather than
+	// Unreachable for a correct Dispatch: every argv shape above opens with the
+	// sentinel, and Dispatch never returns from one. Exiting rather than
 	// returning is what keeps a regression from reaching m.Run and re-running
 	// this whole suite — with helperEnv still set — inside the child.
 	os.Exit(exitHelperFellThrough)
@@ -262,6 +305,72 @@ func TestDispatchFailsClosedOnUnparseableNproc(t *testing.T) {
 				t.Errorf("subprocess exit code = %d, want exitSetrlimitFailed (%d) for nproc %q — "+
 					"an unparseable cap must fail as an unparseable limit does; output: %s",
 					got, exitSetrlimitFailed, tc.nproc, out)
+			}
+		})
+	}
+}
+
+// TestDispatchFailsClosedOnShortTrampolineArgv covers scenario 12.
+func TestDispatchFailsClosedOnShortTrampolineArgv(t *testing.T) {
+	t.Parallel()
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable() = %v", err)
+	}
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// mode selects the truncated argv the helper child builds and hands to
+		// Dispatch.
+		mode string
+	}{
+		{name: "the sentinel alone", mode: modeSentinelOnly},
+		{name: "the sentinel and a limit", mode: modeSentinelLimit},
+		{name: "the sentinel, a limit and an nproc cap but no binary", mode: modeSentinelLimitNproc},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the subprocess's exit code (exactly
+			// exitSetrlimitFailed, so neither 0 nor exitExecFailed), and that
+			// Failed recognises it.
+			t.Parallel()
+
+			ctx, cancel := context.WithTimeout(t.Context(), helperTimeout)
+			defer cancel()
+
+			cmd := exec.CommandContext(ctx, self, "-test.run="+helperName)
+			cmd.Env = append(os.Environ(), helperEnv+"="+tc.mode)
+			// Captured rather than discarded, as in scenarios 6 and 7: Dispatch
+			// writes nothing on any path, so anything here is the helper's own
+			// diagnostics or a Dispatch that broke that promise.
+			out, err := cmd.CombinedOutput()
+
+			if err == nil {
+				t.Fatalf("subprocess exited 0, want exitSetrlimitFailed (%d) for a sentinel argv short of four fields; output: %s",
+					exitSetrlimitFailed, out)
+			}
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) {
+				t.Fatalf("subprocess error = %v, want an *exec.ExitError; output: %s", err, out)
+			}
+			got := exitErr.ExitCode()
+			if got == exitHelperFellThrough {
+				t.Fatalf("Dispatch returned from a sentinel argv short of four fields instead of exiting "+
+					"exitSetrlimitFailed (%d); output: %s", exitSetrlimitFailed, out)
+			}
+			if got == exitExecFailed {
+				t.Errorf("subprocess exit code = exitExecFailed (%d), want exitSetrlimitFailed (%d): "+
+					"a short argv must fail on its shape, not on an exec of whatever field came last; output: %s",
+					got, exitSetrlimitFailed, out)
+			} else if got != exitSetrlimitFailed {
+				t.Errorf("subprocess exit code = %d, want exitSetrlimitFailed (%d); output: %s",
+					got, exitSetrlimitFailed, out)
+			}
+			if !Failed(got) {
+				t.Errorf("Failed(%d) = false, want true: a short trampoline argv must fail as Dispatch's own failure",
+					got)
 			}
 		})
 	}

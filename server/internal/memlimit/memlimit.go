@@ -174,9 +174,10 @@ import (
 const sentinel = "__mediaserver_memlimit_trampoline__"
 
 // exitSetrlimitFailed and exitExecFailed are the statuses Dispatch exits with
-// when the trampoline itself cannot do its job — an unparseable limit or cap,
-// a ceiling or process cap the kernel would not apply, or a target that could
-// not be started.
+// when the trampoline itself cannot do its job — a sentinel argv too short to
+// carry a limit, a cap and a binary, an unparseable limit or cap, a ceiling or
+// process cap the kernel would not apply, or a target that could not be
+// started.
 // Both are ordinary, positive exit codes, on purpose: a signal-shaped failure
 // here would abort the whole scan root over what may be nothing but a stale
 // binary path, and a positive one at least reaches internal/media as
@@ -321,10 +322,13 @@ func clampRequestedLimit(requested, curSoft, curHard uint64) (soft, hard uint64)
 // So a caller cannot assume the child got exactly what Args encoded; it can
 // assume the child got no more than that.
 //
-// When args is not a trampoline invocation, Dispatch returns immediately and
-// does nothing, which is what makes it safe to call unconditionally as the
-// first statement of main or TestMain regardless of how the program was
-// actually started.
+// When args is not a trampoline invocation — it is empty, or its first element
+// is not exactly the sentinel — Dispatch returns immediately and does nothing,
+// which is what makes it safe to call unconditionally as the first statement
+// of main or TestMain regardless of how the program was actually started. An
+// argv that does open with the sentinel but is too short to carry a limit, a
+// cap and a binary exits exitSetrlimitFailed instead of returning, the same
+// status an unparseable limit or cap gets.
 //
 // Dispatch writes nothing to stdout or stderr on any path — those file
 // descriptors are inherited from the parent's exec.Cmd, the same pipe
@@ -336,12 +340,19 @@ func clampRequestedLimit(requested, curSoft, curHard uint64) (soft, hard uint64)
 // world-readable does not leak it, and nothing in this package's own
 // argv — a limit, a resolved path, the file being probed — is a secret.
 func Dispatch(args []string) {
-	if len(args) < 4 || args[0] != sentinel {
+	if len(args) == 0 || args[0] != sentinel {
 		return
 	}
 	// INVARIANT: nothing below may print. fds 1 and 2 are the parent's exec.Cmd
 	// pipes, read as ffprobe's own JSON and diagnostics — a debug line here
 	// corrupts a probe rather than explaining it.
+	// A sentinel argv too short to carry a limit, a cap and a binary is a
+	// trampoline invocation gone wrong, not an ordinary one (#1248): falling
+	// through would run the program itself, whose own refusal a caller would
+	// read as the target's verdict on the file rather than as Failed.
+	if len(args) < 4 {
+		os.Exit(exitSetrlimitFailed)
+	}
 	// Fatal even off linux, where no ceiling would ever be applied: an argv
 	// this package did not build is not one to exec blindly.
 	limitBytes, err := strconv.ParseUint(args[1], 10, 64)

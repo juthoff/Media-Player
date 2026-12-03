@@ -24,11 +24,14 @@
 // Scenarios:
 //
 //  1. an argv Args did not build is left alone — checks: Dispatch returns
-//     rather than exiting or exec'ing, for an empty argv, a too-short one, and
-//     one padded to four elements — the length Dispatch requires before it
-//     compares args[0] against the sentinel at all (sentinel, limit, nproc,
-//     binary) — whose first element merely resembles the sentinel, proving
-//     that comparison is exact rather than a prefix match
+//     rather than exiting or exec'ing, for a nil and an empty argv, a short
+//     one that opens with an ordinary word, and two whose first element merely
+//     resembles the sentinel — one element alone and one at the full four
+//     (sentinel, limit, nproc, binary) — proving the comparison against
+//     args[0] is exact rather than a prefix match whatever the argv's length.
+//     The one-element near-miss also pins that exactness below four elements,
+//     where a sentinel-led argv must fail closed instead (scenario 12,
+//     dispatch_internal_test.go)
 //
 //  2. a trampoline invocation reaches its real target with its arguments
 //     intact — checks: a subprocess built from Args exec's into /bin/echo and
@@ -115,13 +118,15 @@ func TestDispatchIgnoresNonTrampolineArgs(t *testing.T) {
 		nil,
 		{},
 		{"too", "short"},
-		// Padded to four elements — the length Dispatch requires before it
-		// ever compares args[0] against its sentinel (sentinel, limit, nproc,
-		// binary) — so this case actually reaches, and exercises, that
-		// comparison. Shorter than four, the length check alone would return
-		// first and this case would prove nothing about the sentinel comparison
-		// being exact rather than a prefix match, which is what it exists to
-		// cover.
+		// A near-miss sentinel on its own. A sentinel-led argv this short fails
+		// closed (scenario 12), so this is what proves that only the exact
+		// sentinel does: a prefix match here would exit 70 and take the test
+		// binary down with it.
+		{"__mediaserver_memlimit_trampoline__not_quite"},
+		// The same near-miss at the full four elements an invocation carries
+		// (sentinel, limit, nproc, binary), every field after the first well
+		// formed, so nothing but the inexact sentinel stands between this argv
+		// and an exec of /bin/echo.
 		{"__mediaserver_memlimit_trampoline__not_quite", "134217728", "0", "/bin/echo"},
 	} {
 		memlimit.Dispatch(args)
