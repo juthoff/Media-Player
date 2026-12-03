@@ -42,7 +42,11 @@ type trampoline struct {
 // own threads stay far below it on the 4-core Pi the add-on ships to.
 //
 // INVARIANT: counted per uid, not per child: with Identity.UIDCount 0 or 1 every
-// concurrent child shares one uid and with it these 1024 tasks.
+// concurrent child shares one uid and with it these 1024 tasks. When leftovers
+// hold so many that a new child would have no room, the trampoline refuses to
+// exec it, and failed reports that as the trampoline's own failure (#1249).
+// So this cap must stay far above memlimit's 32-task reserve, or every child
+// would be refused.
 // ADR 0033 states this value; changing it amends that decision.
 const childProcessCap uint64 = 1024
 
@@ -103,8 +107,9 @@ func (t trampoline) builder(binary string, buildArgs func(operand string) []stri
 }
 
 // failed reports whether exitCode is the trampoline's own failure — the
-// ceiling or process cap could not be applied, or the real binary could not
-// be exec'd — rather than the real binary's answer. memlimit.Dispatch exits
+// ceiling or process cap could not be applied, the cap left the real binary
+// no room among its uid's tasks (#1249), or the real binary could not be
+// exec'd — rather than the real binary's answer. memlimit.Dispatch exits
 // positive on purpose for both, so read as an ordinary non-zero exit it would
 // blame the file being probed or extracted for a fact about the machine.
 //

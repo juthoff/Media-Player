@@ -84,6 +84,17 @@
 // sharing the server's own uid it would count everything else that user runs.
 // The same children that go without no_new_privs go without the cap.
 //
+// Before lowering the cap, Dispatch checks that it leaves room for the target
+// (#1249). When every child shares one uid, a child an exploited file took over
+// can leave detached tasks behind that hold most of the cap, and every later
+// target would then fail its first thread or fork with EAGAIN and exit as if
+// it were refusing the file. So Dispatch counts, from /proc, the tasks other
+// processes of its real uid already hold. If the cap leaves fewer than
+// targetTaskReserve, it exits with exitProcessBudgetExhausted, which Failed
+// recognises, instead of exec'ing. A pool uid is proven empty before reuse
+// and always passes. A root trampoline skips the check, as the kernel skips
+// the limit.
+//
 // # Two callers, one seam
 //
 // cmd/mediaserver's main calls Dispatch as its first statement, before
@@ -202,6 +213,17 @@ const (
 	exitExecFailed      = 71
 )
 
+// exitProcessBudgetExhausted is the status Dispatch exits with, on linux, when
+// the process cap it is about to apply leaves the target fewer than
+// targetTaskReserve tasks because other processes of the same real uid already
+// hold the rest (#1249) — a leftover of an earlier child, when every child
+// shares one uid. Exec'ing anyway would start a target whose first thread or
+// fork fails with EAGAIN, and whose positive exit would blame the file. It is
+// a fact about the machine, so Failed recognises it like the two above.
+// 72 is clear of ffmpeg's codes on the same reckoning: an AVERROR(errno) would
+// need errno 184, and an FFERRTAG lands on 8 or in 134–191.
+const exitProcessBudgetExhausted = 72
+
 // Failed reports whether exitCode is one Dispatch's own failure paths
 // produce, as opposed to one the real target — ffprobe or ffmpeg — exited
 // with on its own account.
@@ -214,8 +236,15 @@ const (
 // checks Failed and, when it matches, reports a fact about the machine — the
 // same disposition an unreadable trampoline binary or a wedged mount already
 // gets — rather than dropping the title the file would otherwise have become.
+//
+// An exhausted task budget (exitProcessBudgetExhausted) is one of those codes
+// too: the target was never exec'd, because the machine had no room for it.
 func Failed(exitCode int) bool {
-	return exitCode == exitSetrlimitFailed || exitCode == exitExecFailed
+	switch exitCode {
+	case exitSetrlimitFailed, exitExecFailed, exitProcessBudgetExhausted:
+		return true
+	}
+	return false
 }
 
 // Args builds the argv a caller passes to exec.CommandContext in place of
@@ -304,10 +333,11 @@ func clampRequestedLimit(requested, curSoft, curHard uint64) (soft, hard uint64)
 // the encoded RLIMIT_AS ceiling to the current process (on linux only; see
 // the package comment) and replaces the process image with the real target.
 // A nonzero nproc in the invocation also lowers RLIMIT_NPROC on linux (see
-// setNprocCap). It never returns on that path: either the exec succeeds, in
-// which case this process is no longer running Go code, or it fails, in which
-// case Dispatch exits with exitSetrlimitFailed or exitExecFailed — see Failed
-// for what a caller must do with those.
+// setNprocCap), after checking that the cap leaves the target room
+// (budgetExhausted). It never returns on that path: either the exec succeeds,
+// in which case this process is no longer running Go code, or it does not, in
+// which case Dispatch exits with exitSetrlimitFailed, exitExecFailed or
+// exitProcessBudgetExhausted — see Failed for what a caller must do with those.
 //
 // The ceiling actually applied is the lower of limitBytes and whatever this
 // process already runs under — a unit file's LimitAS=, a container's own
@@ -401,7 +431,29 @@ func Dispatch(args []string) {
 		// not the execLock gap the package comment describes; it closes nothing
 		// there.
 		runtime.LockOSThread()
-		// The process cap first (#1237): it allocates nothing either, but the
+		// The task budget before the cap (#1249): with every child sharing one
+		// uid, a leftover may already hold most of the cap, and a target exec'd
+		// into what is left fails its first thread or fork with EAGAIN and
+		// exits as if refusing the file. Counted before setNprocCap lowers the
+		// limit, so the /proc scan can still start a thread if the runtime
+		// wants one, and before the RLIMIT_AS ceiling, since it allocates.
+		// Root is skipped because the kernel does not enforce RLIMIT_NPROC on
+		// the initial namespace's root (nor on CAP_SYS_RESOURCE/CAP_SYS_ADMIN,
+		// which a pool uid has dropped, so this check does not ask).
+		if nproc > 0 && syscall.Getuid() != 0 {
+			uid := uint32(syscall.Getuid()) //nolint:gosec // a uid is a 32-bit value the kernel hands back as int
+			if budgetExhausted(nprocSoftCap(nproc), countUIDTasks(uid, os.Getpid())) {
+				os.Exit(exitProcessBudgetExhausted)
+			}
+			// The scan leaves a few KB of garbage per pid, enough on a crowded
+			// /proc to start a GC cycle that could still be running, and mapping
+			// memory, once the RLIMIT_AS ceiling below is in force, where a
+			// failed mmap is a fatal runtime error on stderr rather than an
+			// exit Failed knows. Finish any such cycle while the ceiling is
+			// still the inherited one; nothing after this allocates.
+			runtime.GC()
+		}
+		// The process cap next (#1237): it allocates nothing either, but the
 		// order keeps every Setrlimit ahead of the one that leaves the runtime
 		// over its own budget.
 		if nproc > 0 && setNprocCap(nproc) != nil {

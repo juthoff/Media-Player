@@ -18,10 +18,11 @@
 //     memlimit.Args(limit, nproc, binary, args) element for element
 //  3. failed with no limit is false for every code, memlimit's own failure
 //     codes included, because no trampoline ran to produce one — checks: the
-//     returned bool for 0, 1, 70 and 71
+//     returned bool for 0, 1, 70, 71 and 72
 //  4. failed with a limit agrees with memlimit.Failed — checks: the returned
-//     bool is true for 70 and 71, false for 0 and 1, and equals
-//     memlimit.Failed of the same code
+//     bool is true for 70, 71 and 72 (a pool uid whose task budget was already
+//     spent, #1249), false for 0, 1 and 73, and equals memlimit.Failed of the
+//     same code
 //  5. armed reports whether a limit is set, reading only the limit as wrap
 //     does: false for the zero value, for a self with no limit and for a
 //     process cap with no limit, true for a one-byte limit, a 512 MiB limit,
@@ -146,10 +147,13 @@ func TestTrampolineFailed(t *testing.T) {
 		{name: "no limit, ordinary refusal", tr: trampoline{self: "/proc/self/exe"}, exitCode: 1, want: false},
 		{name: "no limit, setrlimit code is the binary's own", tr: trampoline{self: "/proc/self/exe"}, exitCode: 70, want: false},
 		{name: "no limit, exec code is the binary's own", tr: trampoline{}, exitCode: 71, want: false},
+		{name: "no limit, task budget code is the binary's own", tr: trampoline{self: "/proc/self/exe", nproc: childProcessCap}, exitCode: 72, want: false},
 		{name: "limit, success", tr: trampoline{self: "/proc/self/exe", limit: 512 << 20}, exitCode: 0, want: false},
 		{name: "limit, ordinary refusal", tr: trampoline{self: "/proc/self/exe", limit: 512 << 20}, exitCode: 1, want: false},
 		{name: "limit, setrlimit failure", tr: trampoline{self: "/proc/self/exe", limit: 512 << 20}, exitCode: 70, want: true},
 		{name: "limit, exec failure", tr: trampoline{self: "/proc/self/exe", limit: 512 << 20}, exitCode: 71, want: true},
+		{name: "limit, task budget exhausted", tr: trampoline{self: "/proc/self/exe", limit: 512 << 20, nproc: childProcessCap}, exitCode: 72, want: true},
+		{name: "limit, code past Dispatch's own", tr: trampoline{self: "/proc/self/exe", limit: 512 << 20, nproc: childProcessCap}, exitCode: 73, want: false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

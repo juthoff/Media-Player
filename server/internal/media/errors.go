@@ -62,10 +62,11 @@ var (
 
 	// ErrProbeMemoryLimitFailed reports that internal/memlimit's trampoline
 	// could not run ffprobe at all — the RLIMIT_AS ceiling could not be
-	// applied, or the resolved ffprobe binary could not be started — rather
-	// than that ffprobe ran and refused the file.
+	// applied, the child uid's process budget was already spent by other
+	// tasks of that uid (#1249), or the resolved ffprobe binary could not be
+	// started — rather than that ffprobe ran and refused the file.
 	//
-	// The exit status memlimit.Dispatch leaves behind on either failure is an
+	// The exit status memlimit.Dispatch leaves behind on any of these is an
 	// ordinary positive one, the same shape a real refusal takes, on purpose:
 	// see that package's comment for why a signal there would be worse. Probe
 	// tells the two apart with memlimit.Failed before ever building a

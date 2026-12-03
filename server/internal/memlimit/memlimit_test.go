@@ -63,6 +63,14 @@
 //     one of them. Scenarios 9 and 10 (dispatch_internal_test.go,
 //     nproc_test.go) prove Dispatch reads the cap from where Args puts it.
 //
+//  13. Failed recognises exactly Dispatch's own exit codes, table-driven over
+//     0, 1, 69, 70, 71, 72 and 73 — checks: the returned bool, true for 70
+//     (the limit, cap or argv was refused), 71 (the target could not be
+//     started) and 72 (the uid's task budget was already spent, #1249), false
+//     for success, an ordinary refusal and the codes either side of the range.
+//     Run against the literal codes rather than the unexported constants, so a
+//     constant renumbered by mistake fails here instead of moving with it
+//
 // Out of scope:
 //   - RLIMIT_AS actually bounding anything. See the package comment and
 //     internal/media/memorylimit_test.go, above.
@@ -228,6 +236,38 @@ func TestDispatchFailsClosedOnUnstartableTarget(t *testing.T) {
 	}
 	if !memlimit.Failed(exitErr.ExitCode()) {
 		t.Errorf("subprocess exit code = %d, want one memlimit.Failed recognises", exitErr.ExitCode())
+	}
+}
+
+// TestFailed covers scenario 13.
+func TestFailed(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// exitCode is the child's exit status handed to Failed.
+		exitCode int
+		// want is what Failed must return.
+		want bool
+	}{
+		{name: "success is the target's own", exitCode: 0, want: false},
+		{name: "an ordinary refusal is the target's own", exitCode: 1, want: false},
+		{name: "the code below Dispatch's range is the target's own", exitCode: 69, want: false},
+		{name: "a refused limit, cap or argv is Dispatch's", exitCode: 70, want: true},
+		{name: "a target that could not be started is Dispatch's", exitCode: 71, want: true},
+		{name: "a task budget already spent is Dispatch's", exitCode: 72, want: true},
+		{name: "the code above Dispatch's range is the target's own", exitCode: 73, want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the returned bool.
+			t.Parallel()
+
+			if got := memlimit.Failed(tc.exitCode); got != tc.want {
+				t.Errorf("Failed(%d) = %t, want %t", tc.exitCode, got, tc.want)
+			}
+		})
 	}
 }
 

@@ -177,7 +177,16 @@ with no supplementary groups.
   without the trampoline (no memory limit, a non-linux host, a trampoline that
   degraded) gets no cap, the same children that go without `no_new_privs`, and
   a child running as the server's own uid gets none either, since the limit
-  counts every task of the real uid. Release retries it up to three runs and
+  counts every task of the real uid. With `childUidCount` 0 or 1 every child
+  shares one uid and so one budget, and no release kill runs, so a leftover of
+  an exploited child can hold most of the 1024. A later `ffmpeg` would then
+  fail its first thread or fork with `EAGAIN` and exit as if refusing the file.
+  So before lowering the cap, the trampoline counts the tasks other processes
+  of its real uid hold in `/proc` (#1249). If fewer than 32 would be left for
+  the target, it exits 72 without exec'ing. `memlimit.Failed` recognises that
+  code, so a probe stops the scan root and an extraction is logged, both as
+  facts about the machine, not about the file. A pool uid is proven empty
+  before reuse and always passes. Release retries it up to three runs and
   then quarantines the uid with an ERROR log. A quarantined uid is never leased. A later lease that finds no other uid
   free runs the kill on it once more and takes it only if that run succeeds
   (#1206). That run is bounded by the lease's own context, so it ends with the
