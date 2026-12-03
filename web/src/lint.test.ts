@@ -21,10 +21,11 @@
  *      web/src/App.tsx is the root `.prettierrc.json`
  *   5. a useEffect reading a prop with an empty deps array — checks: a message
  *      with ruleId `react-hooks/exhaustive-deps` at severity 2 (error)
- *   6. useMemo given a function reference — checks: no message with ruleId
- *      `react-hooks/use-memo`, and every `react-hooks/` ruleId reported is one
- *      of the two classic rules; the resolved config's `react-hooks/` rule
- *      keys are exactly those two (the React Compiler rules are not enabled)
+ *   6. useMemo given a function reference — checks: a message with ruleId
+ *      `react-hooks/use-memo` at severity 2; the resolved config holds
+ *      rules-of-hooks, exhaustive-deps, use-memo, set-state-in-effect and refs
+ *      at severity 2, and every `react-hooks/` rule at 2 or off, never a
+ *      warning (the plugin's v7 `recommended` set, #651)
  *   7. build output — checks: `isPathIgnored` is true for web/dist/assets/x.js
  *   8. Prettier with the root `.prettierignore` passed as the lint scripts
  *      pass it — checks: `getFileInfo(...).ignored` is true for web/README.md
@@ -171,14 +172,14 @@ describe("eslint.config.mjs", () => {
   });
 
   /**
-   * Scenario 6: only the two classic hooks rules are on. The plugin's v7
-   * `recommended` set, which adds the React Compiler rules such as
-   * `use-memo`, was deliberately not adopted; a non-inline useMemo callback
-   * is what `use-memo` would flag.
+   * Scenario 6: the plugin's v7 `recommended` set is adopted (#651), React
+   * Compiler rules included, every one at error level. A non-inline useMemo
+   * callback is what `use-memo` flags.
    */
-  it("does not enable the React Compiler rules", async () => {
-    // Attributes checked: ruleId of every react-hooks message, resolved
-    // config rule keys under react-hooks/
+  it("enables the React Compiler rules as errors", async () => {
+    // Attributes checked: ruleId and severity of the use-memo message,
+    // resolved config severity of the compiler rules and of every
+    // react-hooks/ rule
     const code = [
       'import { useMemo } from "react";',
       "",
@@ -194,29 +195,37 @@ describe("eslint.config.mjs", () => {
       "",
     ].join("\n");
     const messages = await lintProbe(code);
-    const hooksRules = messages
-      .map((m) => m.ruleId)
-      .filter((id) => id?.startsWith("react-hooks/") === true);
-    expect(hooksRules).not.toContain("react-hooks/use-memo");
-    for (const id of hooksRules) {
-      expect([
-        "react-hooks/rules-of-hooks",
-        "react-hooks/exhaustive-deps",
-      ]).toContain(id);
-    }
+    expect(messages).toContainEqual(
+      expect.objectContaining({ ruleId: "react-hooks/use-memo", severity: 2 }),
+    );
 
-    // The resolved config for a web source names no other react-hooks rule,
-    // whether or not the probe above would have tripped it.
+    // The resolved config for a web source turns on the compiler rules the
+    // issue names, and holds every react-hooks rule at error level: a warning
+    // would pass `make test` unnoticed.
     const config = (await newESLint().calculateConfigForFile(probePath)) as {
       rules?: Record<string, unknown>;
     };
-    const configured = Object.keys(config.rules ?? {})
-      .filter((id) => id.startsWith("react-hooks/"))
-      .sort();
-    expect(configured).toEqual([
-      "react-hooks/exhaustive-deps",
+    const hooksRules = Object.entries(config.rules ?? {}).filter(([id]) =>
+      id.startsWith("react-hooks/"),
+    );
+    const severity = new Map(
+      hooksRules.map(([id, setting]) => [
+        id,
+        Array.isArray(setting) ? setting[0] : setting,
+      ]),
+    );
+    for (const id of [
       "react-hooks/rules-of-hooks",
-    ]);
+      "react-hooks/exhaustive-deps",
+      "react-hooks/use-memo",
+      "react-hooks/set-state-in-effect",
+      "react-hooks/refs",
+    ]) {
+      expect(severity.get(id), id).toBe(2);
+    }
+    for (const [id, level] of severity) {
+      expect([0, 2], id).toContain(level);
+    }
   });
 
   /**

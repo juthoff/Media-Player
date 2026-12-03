@@ -207,7 +207,15 @@ function playableUrl(stream: components["schemas"]["StreamUrl"]): string {
  */
 export function usePlayback(client: ApiClient, item: PlaybackItem): Playback {
   const { type, id } = item;
-  const [state, setState] = useState<PlaybackState>({ status: "loading" });
+  // The item the stored state belongs to. A state stored for another item is
+  // stale, so the hook answers `loading` for the new one until its load
+  // stores something: derived in render, never set from the load effect.
+  const key = `${type}/${id}`;
+  const [stored, setStored] = useState<{ key: string; state: PlaybackState }>(
+    () => ({ key, state: { status: "loading" } }),
+  );
+  const state: PlaybackState =
+    stored.key === key ? stored.state : { status: "loading" };
   // The handlers read the state through a ref so they keep a stable identity.
   const stateRef = useRef<PlaybackState>(state);
   // True from a renewal until the renewed URL's metadata loads: the loop guard.
@@ -218,14 +226,17 @@ export function usePlayback(client: ApiClient, item: PlaybackItem): Playback {
   const controllerRef = useRef<AbortController | null>(null);
 
   /**
-   * Sets the state and its ref together.
+   * Sets the state, for the current item, and its ref together.
    *
    * @param next - The new state.
    */
-  const update = useCallback((next: PlaybackState): void => {
-    stateRef.current = next;
-    setState(next);
-  }, []);
+  const update = useCallback(
+    (next: PlaybackState): void => {
+      stateRef.current = next;
+      setStored({ key, state: next });
+    },
+    [key],
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -233,7 +244,9 @@ export function usePlayback(client: ApiClient, item: PlaybackItem): Playback {
     controllerRef.current = controller;
     renewedSinceLoad.current = false;
     lastRenewalAt.current = null;
-    update({ status: "loading" });
+    // The rendered state is already `loading` for a new item (derived above);
+    // only the handlers' ref still holds the previous item's.
+    stateRef.current = { status: "loading" };
 
     const loaded: Promise<LoadedTitle> =
       type === "movie"

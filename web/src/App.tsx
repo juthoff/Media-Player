@@ -1,4 +1,4 @@
-import { type ReactElement, useEffect, useMemo, useState } from "react";
+import { type ReactElement, useEffect, useState } from "react";
 
 import { AdminPairingPage } from "./admin/AdminPairingPage";
 import { type ApiClient, createApiClient } from "./api/client";
@@ -67,8 +67,10 @@ function useHash(): string {
  * ```
  */
 export function App(): ReactElement {
-  // INVARIANT: one client for the app's life; usePlayback restarts its load on a new client.
-  const client = useMemo(browserClient, []);
+  // INVARIANT: one client for the app's life; usePlayback restarts its load on
+  // a new client. A lazy state initialiser is what guarantees one: React runs
+  // it once and never discards it, where useMemo is only a cache.
+  const [client] = useState(browserClient);
   // Read once: pairing flips it, and nothing else does (see the doc comment).
   const [paired, setPaired] = useState(() => readDeviceToken() !== null);
   const hash = useHash();

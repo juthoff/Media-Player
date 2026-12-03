@@ -27,8 +27,10 @@ come. The client is M5.
 `lint` runs ESLint and then `prettier --check` over the workspace. Neither tool has a config here:
 the root `eslint.config.mjs` and `.prettierrc.json` serve every workspace, and the script passes the
 root `.prettierignore` explicitly because Prettier only looks for one in its working directory.
-ESLint applies the JavaScript and typescript-eslint recommended sets plus the two classic React
-hooks rules (`rules-of-hooks`, `exhaustive-deps`), both as errors; style is Prettier's alone.
+ESLint applies the JavaScript and typescript-eslint recommended sets plus eslint-plugin-react-hooks'
+v7 `recommended` set, the React Compiler rules (`use-memo`, `set-state-in-effect`, `refs`, …)
+included, every one raised to an error (#651); style is Prettier's alone. One file-scoped exception,
+`set-state-in-effect` off for `src/player/Player.tsx`, waits on #1272.
 Markdown is not formatted. `npm run format` at the root rewrites everything `lint` would reject.
 
 `typescript`, `eslint` and `prettier` are not dependencies here. It is pinned once at the workspace root, so `web/` and

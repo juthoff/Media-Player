@@ -21,6 +21,19 @@ import globals from "globals";
 import tseslint from "typescript-eslint";
 
 /**
+ * The react-hooks plugin's v7 `recommended` rules (#651): the two classic
+ * hooks rules and the React Compiler rules (use-memo, set-state-in-effect,
+ * refs, …). Every rule the preset sets to `warn` is raised to `error`, so the
+ * gate fails on it: a warning would pass `make test` unnoticed. Rules the
+ * preset turns off stay off.
+ */
+const reactHooksRules = Object.fromEntries(
+  Object.entries(reactHooks.configs.flat.recommended.rules).map(
+    ([id, level]) => [id, level === "warn" || level === 1 ? "error" : level],
+  ),
+);
+
+/**
  * The config array, applied in order: ignores, the language-level recommended
  * sets, the React hooks rules for the PWA, and Prettier's opt-outs last.
  */
@@ -38,18 +51,18 @@ export default defineConfig(
   tseslint.configs.recommended,
   {
     files: ["web/**/*.{ts,tsx}"],
-    plugins: { "react-hooks": reactHooks },
+    plugins: reactHooks.configs.flat.recommended.plugins,
     languageOptions: { globals: globals.browser },
-    // The two classic hooks rules only, both as errors so the gate fails on
-    // them (a warning would pass `make test` unnoticed). The plugin's own
-    // `recommended` set in v7 also turns on the React Compiler rules
-    // (set-state-in-effect, use-memo, …), which flag existing code in ways
-    // that need a behaviour change, not a lint fix — adopting them is its own
-    // issue.
-    rules: {
-      "react-hooks/rules-of-hooks": "error",
-      "react-hooks/exhaustive-deps": "error",
-    },
+    rules: reactHooksRules,
+  },
+  {
+    // Player hides its audio menu when applying the viewer's choice to the
+    // browser's audioTracks shows the list no longer lines up, so the state
+    // change follows from the effect's own result: fixing it is a behaviour
+    // change, tracked in #1272. Off for this one file until then; remove this
+    // block with that fix.
+    files: ["web/src/player/Player.tsx"],
+    rules: { "react-hooks/set-state-in-effect": "off" },
   },
   prettier,
 );
