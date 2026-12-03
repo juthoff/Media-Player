@@ -76,9 +76,9 @@
 //     only from inside its loop over the strings it was given, and the argument
 //     at that call site is the nil literal written into Dispatch itself. No
 //     input exists for a scenario to supply.
-//   - Dispatch's whole runtime.GOOS == "linux" block — Getrlimit, the
-//     clampRequestedLimit call, Setrlimit and its exitSetrlimitFailed exit,
-//     the raw execve and its exitExecFailed exit.
+//   - Dispatch's whole runtime.GOOS == "linux" block — setClampedLimit's
+//     Getrlimit, clamp and Setrlimit and its exitSetrlimitFailed exit, the raw
+//     execve and its exitExecFailed exit.
 //     runtime.GOOS is a compile-time constant, so on a darwin host that block
 //     is dead code in the binary under test and no argv can enter it. See the
 //     package comment for why the gate is there at all (Setrlimit returns

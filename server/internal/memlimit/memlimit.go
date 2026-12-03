@@ -304,24 +304,26 @@ func Args(limitBytes, nproc uint64, binary string, args []string) []string {
 	return append(out, args...)
 }
 
-// clampRequestedLimit narrows a requested RLIMIT_AS ceiling to whatever this
-// process already runs under, returning the (soft, hard) pair Dispatch's
+// clampRequestedLimit narrows a requested limit on one resource to whatever
+// this process already runs under for it, returning the (soft, hard) pair the
 // Setrlimit should actually be asked to set — never requested itself
-// unclamped, when curSoft or curHard already reads tighter.
+// unclamped, when curSoft or curHard already reads tighter. clampedRlimit is
+// its one caller outside tests: Dispatch's RLIMIT_AS ceiling and setNprocCap's
+// RLIMIT_NPROC cap both go through it (#1250).
 //
 // curSoft and curHard are this process's own Cur and Max, exactly as
-// syscall.Getrlimit(RLIMIT_AS, ...) already read them; requested is the
-// ceiling limitBytes encoded, unclamped. The two clamp for different
-// reasons. hard is bounded by curHard because an unprivileged process may
-// lower RLIMIT_AS but never raise it again, so asking to raise the hard
-// limit would fail the whole trampoline with EPERM the moment this process
-// already runs under a stricter ceiling — a unit file's LimitAS=, a
-// container's --memory-swap, or a future cgroup limit of exactly the kind
-// the package comment says may arrive later. soft is bounded by curSoft on a
-// different reason: an operator who already runs this process under a
-// tighter Cur (a unit file's LimitAS= with no matching hard limit, say) made
-// that ceiling deliberately, and Setrlimit would otherwise happily raise it
-// back to requested without complaint, since raising Cur below Max needs no
+// syscall.Getrlimit already read them for the resource; requested is the
+// limit Args encoded, unclamped. The two clamp for different reasons. hard is
+// bounded by curHard because an unprivileged process may lower a hard limit
+// but never raise it again, so asking to raise it would fail the whole
+// trampoline with EPERM the moment this process already runs under a
+// stricter one — for RLIMIT_AS a unit file's LimitAS=, a container's
+// --memory-swap, or a future cgroup limit of exactly the kind the package
+// comment says may arrive later. soft is bounded by curSoft on a different
+// reason: an operator who already runs this process under a tighter Cur (a
+// unit file's LimitAS= with no matching hard limit, say) made that limit
+// deliberately, and Setrlimit would otherwise happily raise it back to
+// requested without complaint, since raising Cur below Max needs no
 // privilege at all — this is the bug #212's review caught and fixed, and the
 // reason this arithmetic is pulled out into its own tested function rather
 // than left inline in Dispatch.
@@ -336,9 +338,6 @@ func Args(limitBytes, nproc uint64, binary string, args []string) []string {
 // RLIM_INFINITY is ^uint64(0) (syscall.Rlimit's Cur and Max are both
 // uint64), so an unbounded curSoft or curHard sorts above any requested
 // value and these unsigned compares need no special case for it.
-//
-// setNprocCap clamps RLIMIT_NPROC through it too (#1237): both reasons hold
-// unchanged for that limit, so read RLIMIT_AS above as whichever limit was read.
 func clampRequestedLimit(requested, curSoft, curHard uint64) (soft, hard uint64) {
 	soft, hard = requested, requested
 	if curHard < hard {
@@ -351,6 +350,34 @@ func clampRequestedLimit(requested, curSoft, curHard uint64) (soft, hard uint64)
 		soft = hard
 	}
 	return soft, hard
+}
+
+// clampedRlimit returns the limit setClampedLimit asks the kernel for:
+// requested as soft and hard, each narrowed by clampRequestedLimit to what
+// this process already runs under for resource. Max as well as Cur, because
+// rlimits survive exec: lowering the hard limit too denies the exec'd target
+// the right to raise its own limit back. A Getrlimit error leaves requested
+// unclamped rather than failing: the Setrlimit that follows then either
+// succeeds or returns EPERM, which the caller already treats as a failure.
+//
+// Raw Getrlimit on a stack value, allocating nothing, so Dispatch can call it
+// on its no-allocation path.
+func clampedRlimit(resource int, requested uint64) syscall.Rlimit {
+	rlim := syscall.Rlimit{Cur: requested, Max: requested}
+	var current syscall.Rlimit
+	if syscall.Getrlimit(resource, &current) == nil {
+		rlim.Cur, rlim.Max = clampRequestedLimit(requested, current.Cur, current.Max)
+	}
+	return rlim
+}
+
+// setClampedLimit lowers this process's limit on resource to requested, soft
+// and hard, clamped to what it already runs under (clampedRlimit): the one
+// Getrlimit, clamp, Setrlimit sequence Dispatch's RLIMIT_AS ceiling and
+// setNprocCap's RLIMIT_NPROC cap share (#1250). Allocates nothing.
+func setClampedLimit(resource int, requested uint64) error {
+	rlim := clampedRlimit(resource, requested)
+	return syscall.Setrlimit(resource, &rlim)
 }
 
 // Dispatch inspects args — a caller passes os.Args[1:] or the test
@@ -485,24 +512,15 @@ func Dispatch(args []string) {
 		if nproc > 0 && setNprocCap(nproc) != nil {
 			os.Exit(exitSetrlimitFailed)
 		}
-		// Max as well as Cur: rlimits survive exec, so lowering the hard limit
-		// too denies the exec'd target the right to raise its own ceiling back.
-		rlim := syscall.Rlimit{Cur: limitBytes, Max: limitBytes}
-		// Never raise an existing hard limit: an unprivileged process may
-		// lower RLIMIT_AS but never raise it again, so doing so
-		// unconditionally would fail with EPERM the moment this process
-		// already runs under a stricter ceiling — a unit file's LimitAS=, a
-		// container's --memory-swap, or a future cgroup limit of exactly the
-		// kind this package's own comment says may arrive later. Getrlimit
-		// first and clamp rather than assume nothing tighter is already set.
-		var current syscall.Rlimit
-		// A Getrlimit error leaves rlim unclamped rather than failing here: the
-		// Setrlimit below then either succeeds or returns EPERM, which already
-		// exits exitSetrlimitFailed.
-		if syscall.Getrlimit(syscall.RLIMIT_AS, &current) == nil {
-			rlim.Cur, rlim.Max = clampRequestedLimit(limitBytes, current.Cur, current.Max)
-		}
-		if err := syscall.Setrlimit(syscall.RLIMIT_AS, &rlim); err != nil {
+		// The ceiling, soft and hard, never raising an existing hard limit: an
+		// unprivileged process may lower RLIMIT_AS but never raise it again, so
+		// asking for limitBytes unconditionally would fail with EPERM the
+		// moment this process already runs under a stricter ceiling — a unit
+		// file's LimitAS=, a container's --memory-swap, or a future cgroup limit
+		// of exactly the kind this package's own comment says may arrive later.
+		// setClampedLimit reads the current limit first and clamps
+		// (clampRequestedLimit) rather than assume nothing tighter is set.
+		if setClampedLimit(syscall.RLIMIT_AS, limitBytes) != nil {
 			os.Exit(exitSetrlimitFailed)
 		}
 		// From here on, nothing may run that could allocate: raw execve

@@ -74,8 +74,8 @@
 // Out of scope:
 //   - RLIMIT_AS actually bounding anything. See the package comment and
 //     internal/media/memorylimit_test.go, above.
-//   - Dispatch's own Getrlimit call, and Setrlimit actually applying what
-//     clampRequestedLimit computed: reproducing a pre-existing rlimit to
+//   - Setrlimit actually applying the RLIMIT_AS ceiling setClampedLimit
+//     computed: reproducing a pre-existing rlimit to
 //     drive that end to end requires a limit already in place before the
 //     test binary starts, which is a fact about the test runner's own
 //     environment rather than something a scenario here can stage (verified

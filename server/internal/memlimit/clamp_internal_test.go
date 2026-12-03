@@ -1,10 +1,11 @@
-// Tests for clampRequestedLimit: the arithmetic Dispatch's Getrlimit clamp
+// Tests for clampRequestedLimit, the arithmetic clampedRlimit's Getrlimit clamp
 // runs against a real syscall.Rlimit, pulled out on its own so it can be
 // driven directly rather than only by staging a real pre-existing rlimit on
-// the test runner itself.
+// the test runner itself, and for clampedRlimit itself against this process's
+// own limit (scenario 6).
 //
-// Package memlimit, not memlimit_test: clampRequestedLimit is unexported, and
-// no exported entry point exercises it in isolation from a real Getrlimit —
+// Package memlimit, not memlimit_test: both are unexported, and no exported
+// entry point exercises clampRequestedLimit in isolation from a real Getrlimit —
 // memlimit_test.go's own "Out of scope" note is why that file cannot cover
 // this. #212's review caught a real bug here (the clamp could silently raise
 // an operator's tighter pre-existing soft RLIMIT_AS back up to the requested
@@ -33,9 +34,21 @@
 //     yields 512 MiB applied — checks: the returned pair equals requested
 //     unchanged, since curSoft here is looser than requested rather than
 //     tighter and neither clamp should touch it
+//  6. clampedRlimit(RLIMIT_AS, n), the one Getrlimit-then-clamp sequence
+//     Dispatch's RLIMIT_AS ceiling and setNprocCap share (#1250), is exactly
+//     clampRequestedLimit(n, own soft, own hard) for this process's own
+//     RLIMIT_AS, table-driven over a cap of 1, at and below the own soft
+//     limit, at the own hard limit and unlimited — checks: the returned Cur
+//     and Max. Read-only, so it runs on every GOOS: darwin answers Getrlimit
+//     for RLIMIT_AS even though it refuses Setrlimit. The RLIMIT_NPROC side is
+//     pinned on linux through nprocSoftCap (nproc_linux_internal_test.go)
 package memlimit
 
-import "testing"
+import (
+	"math"
+	"syscall"
+	"testing"
+)
 
 // TestClampRequestedLimit covers all four scenarios above in one table: each
 // case names its own tighter-soft, tighter-hard, or neither/both shape, and
@@ -90,6 +103,46 @@ func TestClampRequestedLimit(t *testing.T) {
 			if gotSoft != tc.wantSoft || gotHard != tc.wantHard {
 				t.Errorf("clampRequestedLimit(%d, %d, %d) = (%d, %d), want (%d, %d)",
 					tc.requested, tc.curSoft, tc.curHard, gotSoft, gotHard, tc.wantSoft, tc.wantHard)
+			}
+		})
+	}
+}
+
+// TestClampedRlimit covers scenario 6.
+func TestClampedRlimit(t *testing.T) {
+	t.Parallel()
+
+	var own syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_AS, &own); err != nil {
+		t.Fatalf("Getrlimit(RLIMIT_AS) = %v", err)
+	}
+
+	type row struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// requested is the limit handed to clampedRlimit.
+		requested uint64
+	}
+	tests := []row{
+		{name: "a limit of 1 is kept", requested: 1},
+		{name: "a limit at the own soft limit", requested: own.Cur},
+		{name: "a limit at the own hard limit", requested: own.Max},
+		{name: "an unlimited request", requested: math.MaxUint64},
+	}
+	if own.Cur >= 2 {
+		tests = append(tests, row{name: "a limit one below the own soft limit", requested: own.Cur - 1})
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the returned Cur and Max.
+			t.Parallel()
+
+			wantSoft, wantHard := clampRequestedLimit(tc.requested, own.Cur, own.Max)
+			got := clampedRlimit(syscall.RLIMIT_AS, tc.requested)
+			if got.Cur != wantSoft || got.Max != wantHard {
+				t.Errorf("clampedRlimit(RLIMIT_AS, %d) = {%d %d}, want {%d %d} under this process's own "+
+					"RLIMIT_AS %d %d (soft hard)", tc.requested, got.Cur, got.Max, wantSoft, wantHard, own.Cur, own.Max)
 			}
 		})
 	}
