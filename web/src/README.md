@@ -16,6 +16,7 @@ The React components Vite bundles into `web/dist`. `index.html` loads `main.tsx`
 | `route.test.ts` | Valid movie and episode routes, and every malformed shape. |
 | `api/` | The typed API client and the device token. See [`api/README.md`](api/README.md). |
 | `player/` | The player page, its playback state and the `<video>` component the subtitle and audio menus (#610) build on. |
+| `pairing/` | The device-pairing screen. See [`pairing/README.md`](pairing/README.md). |
 | `ui/` | Shared primitives: `IsolatedText`, which every untrusted server string is rendered through. See [`ui/README.md`](ui/README.md). |
 
 ## How it works
