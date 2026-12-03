@@ -184,6 +184,26 @@ import (
 // safety property rests on never firing for an ordinary argv.
 const sentinel = "__mediaserver_memlimit_trampoline__"
 
+// The positions of the trampoline argv's fixed header, shared by Args, which
+// writes it, and Dispatch, which reads it back (#1252): a layout change made on
+// one side only would hand Dispatch a limit as a binary path, or the reverse.
+// The target's own argv follows the header, from argBinary on, since the binary
+// is also the target's argv[0].
+const (
+	// argSentinel is where sentinel sits, marking a trampoline invocation.
+	argSentinel = iota
+	// argLimit is where the RLIMIT_AS ceiling sits, in decimal bytes.
+	argLimit
+	// argNproc is where the RLIMIT_NPROC cap sits, in decimal; 0 means none.
+	argNproc
+	// argBinary is where the resolved target binary sits, and where the
+	// target's own argv starts.
+	argBinary
+	// argvHeaderLen is how many elements the header holds: the shortest argv
+	// Dispatch accepts as a trampoline invocation.
+	argvHeaderLen
+)
+
 // exitSetrlimitFailed and exitExecFailed are the statuses Dispatch exits with
 // when the trampoline itself cannot do its job — a sentinel argv too short to
 // carry a limit, a cap and a binary, an unparseable limit or cap, a ceiling or
@@ -274,8 +294,13 @@ func Failed(exitCode int) bool {
 // before the exec; zero leaves RLIMIT_NPROC as inherited. See "A process cap,
 // for pool-uid children only" in the package comment for who should pass one.
 func Args(limitBytes, nproc uint64, binary string, args []string) []string {
-	out := make([]string, 0, 4+len(args))
-	out = append(out, sentinel, strconv.FormatUint(limitBytes, 10), strconv.FormatUint(nproc, 10), binary)
+	var header [argvHeaderLen]string
+	header[argSentinel] = sentinel
+	header[argLimit] = strconv.FormatUint(limitBytes, 10)
+	header[argNproc] = strconv.FormatUint(nproc, 10)
+	header[argBinary] = binary
+	out := make([]string, 0, argvHeaderLen+len(args))
+	out = append(out, header[:]...)
 	return append(out, args...)
 }
 
@@ -370,7 +395,7 @@ func clampRequestedLimit(requested, curSoft, curHard uint64) (soft, hard uint64)
 // world-readable does not leak it, and nothing in this package's own
 // argv — a limit, a resolved path, the file being probed — is a secret.
 func Dispatch(args []string) {
-	if len(args) == 0 || args[0] != sentinel {
+	if len(args) == 0 || args[argSentinel] != sentinel {
 		return
 	}
 	// INVARIANT: nothing below may print. fds 1 and 2 are the parent's exec.Cmd
@@ -380,24 +405,25 @@ func Dispatch(args []string) {
 	// trampoline invocation gone wrong, not an ordinary one (#1248): falling
 	// through would run the program itself, whose own refusal a caller would
 	// read as the target's verdict on the file rather than as Failed.
-	if len(args) < 4 {
+	if len(args) < argvHeaderLen {
 		os.Exit(exitSetrlimitFailed)
 	}
 	// Fatal even off linux, where no ceiling would ever be applied: an argv
 	// this package did not build is not one to exec blindly.
-	limitBytes, err := strconv.ParseUint(args[1], 10, 64)
+	limitBytes, err := strconv.ParseUint(args[argLimit], 10, 64)
 	if err != nil {
 		os.Exit(exitSetrlimitFailed)
 	}
-	nproc, err := strconv.ParseUint(args[2], 10, 64)
+	nproc, err := strconv.ParseUint(args[argNproc], 10, 64)
 	if err != nil {
 		os.Exit(exitSetrlimitFailed)
 	}
-	binary := args[3]
+	binary := args[argBinary]
 	// argv[0] is the program name. Unlike exec.Command, the raw exec below
 	// prepends nothing, so the target has to repeat at the head of its own
-	// argv — which args[3:] already is, since args[3] is binary itself.
-	execArgs := args[3:]
+	// argv — which args[argBinary:] already is, since args[argBinary] is binary
+	// itself.
+	execArgs := args[argBinary:]
 
 	// Every conversion syscall.Exec would otherwise do internally happens
 	// here, before the limit is applied, and nothing below this point may
