@@ -287,6 +287,8 @@ function fakeClient(): FakeClient {
         Promise.reject(new Error("usePlayback must not call claimPairing")),
       startPairing: () =>
         Promise.reject(new Error("usePlayback must not call startPairing")),
+      issuePairing: () =>
+        Promise.reject(new Error("usePlayback must not call issuePairing")),
     },
     getMovie,
     getEpisode,

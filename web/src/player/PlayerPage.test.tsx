@@ -157,7 +157,7 @@ function onlyVideo(container: HTMLElement): HTMLVideoElement {
 }
 
 /**
- * The fake clients' `claimPairing` and `startPairing`: the player never pairs,
+ * The fake clients' pairing calls: the player never pairs,
  * so a call fails the test.
  *
  * @returns A rejection naming the unexpected call.
@@ -191,6 +191,7 @@ function resolvingClient(): {
       .mockRejectedValue(new Error("MOVIE has no subtitle tracks")),
     claimPairing: playerNeverPairs,
     startPairing: playerNeverPairs,
+    issuePairing: playerNeverPairs,
   };
   return { client, createStreamUrl };
 }
@@ -489,6 +490,7 @@ describe("PlayerPage", () => {
         .mockRejectedValue(new Error("MOVIE has no subtitle tracks")),
       claimPairing: playerNeverPairs,
       startPairing: playerNeverPairs,
+      issuePairing: playerNeverPairs,
     };
 
     render(<PlayerPage client={client} item={ITEM} />);
@@ -623,6 +625,7 @@ describe("PlayerPage subtitles", () => {
       getSubtitle,
       claimPairing: playerNeverPairs,
       startPairing: playerNeverPairs,
+      issuePairing: playerNeverPairs,
     };
 
     const { container } = render(<PlayerPage client={client} item={ITEM} />);
@@ -675,6 +678,7 @@ describe("PlayerPage subtitles", () => {
       getSubtitle,
       claimPairing: playerNeverPairs,
       startPairing: playerNeverPairs,
+      issuePairing: playerNeverPairs,
     };
     /** The `src` of the one `<track>`, or null when there is none. */
     const trackSrc = (root: HTMLElement): string | null =>
@@ -738,6 +742,7 @@ describe("PlayerPage audio", () => {
         .mockRejectedValue(new Error("DUBBED_MOVIE has no subtitle tracks")),
       claimPairing: playerNeverPairs,
       startPairing: playerNeverPairs,
+      issuePairing: playerNeverPairs,
     };
     const { container } = render(<PlayerPage client={client} item={ITEM} />);
     await waitFor(() => expect(videoSrc(container)).toBe(FIRST_URL));

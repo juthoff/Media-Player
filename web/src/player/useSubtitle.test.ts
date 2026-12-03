@@ -181,6 +181,7 @@ function fakeClient(): FakeClient {
       getSubtitle,
       claimPairing: vi.fn<ApiClient["claimPairing"]>(unexpected),
       startPairing: vi.fn<ApiClient["startPairing"]>(unexpected),
+      issuePairing: vi.fn<ApiClient["issuePairing"]>(unexpected),
     },
     getSubtitle,
     answers,

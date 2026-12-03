@@ -89,6 +89,30 @@
  *     object `fetch` rejected with, not an `ApiError`.
  * 29. `startPairing` takes the `base` prefix: the fetched URL with `base` set
  *     to an Ingress prefix.
+ * 30. `issuePairing` posts the device name behind the admin token: the fetched
+ *     URL, the request `method`, the JSON-decoded request body, the
+ *     `Content-Type` and `Accept` request headers, an `Authorization` header of
+ *     `Bearer <admin token>` even when `getToken` holds a different device
+ *     token or none, and the number of calls to `getToken` (zero).
+ * 31. `issuePairing` resolves a 201 with the `IssuedPairing` verbatim: the
+ *     resolved `deviceCode`, `expiresAt` and `device`.
+ * 32. `issuePairing` maps a refusal to an `ApiError`: class, `status` and `code`
+ *     for a 400, 401, 403, 421, 500 and a 200 (not the contract's 201); a
+ *     non-JSON body maps to `unknown`; on a 401 and a 403 the number of calls to
+ *     `onUnauthorized` is zero, so a wrong admin token never forgets this
+ *     device's own pairing.
+ * 33. `issuePairing` refuses an empty admin token locally: the rejection's
+ *     class, `status` and `code`, and the number of calls to `fetch`,
+ *     `getToken` and `onUnauthorized`.
+ * 34. `issuePairing` keeps the admin token out of the URL, web storage and the
+ *     console: the fetched URL, every `localStorage` and `sessionStorage`
+ *     value and every `Storage.setItem` call, and the number of calls to every
+ *     console method, across issued and refused answers.
+ * 35. `issuePairing` forwards the caller's abort signal and lets an abort
+ *     through: the `signal` of the fetch init, and the rejection is the very
+ *     object `fetch` rejected with, not an `ApiError`.
+ * 36. `issuePairing` takes the `base` prefix: the fetched URL with `base` set
+ *     to an Ingress prefix.
  *
  * Out of scope: the response body's shape (the server is trusted to answer per
  * the contract; the generated types describe it), and retries, which the
@@ -1175,6 +1199,255 @@ describe("createApiClient startPairing", () => {
   });
 });
 
+/** An approved pairing attempt as `issuePairing` answers it. */
+type IssuedPairing = components["schemas"]["IssuedPairing"];
+
+/** The operator's admin token; distinct from {@link TOKEN} so a mix-up shows. */
+const ADMIN_TOKEN = "admin-token-9c4e71b2";
+
+/** The approved attempt the fake server answers `issuePairing` with. */
+const ISSUED_PAIRING: IssuedPairing = {
+  deviceCode: DEVICE_CODE,
+  expiresAt: "2026-11-14T12:10:00Z",
+  device: { id: "device-2", name: DEVICE_NAME, pairedAt: null },
+};
+
+/**
+ * Lists every value held in `localStorage` and `sessionStorage`.
+ *
+ * @returns The stored values, in no particular order.
+ */
+function storedValues(): string[] {
+  const values: string[] = [];
+  for (const storage of [localStorage, sessionStorage]) {
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index);
+      if (key !== null) {
+        values.push(key, storage.getItem(key) ?? "");
+      }
+    }
+  }
+  return values;
+}
+
+describe("createApiClient issuePairing", () => {
+  afterEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("posts the device name as JSON behind the admin token, not the held device token, and never reads the device token", async () => {
+    // Asserts: fetched URL, method, decoded body, Content-Type, Accept, Authorization is the admin token, getToken call count.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(201, ISSUED_PAIRING),
+    );
+    const getToken = vi.fn(() => TOKEN);
+    const client = createApiClient({ fetch: fetchMock, getToken });
+
+    await client.issuePairing(DEVICE_NAME, ADMIN_TOKEN);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const request = seenRequest(fetchMock, 0);
+    expect(request.url).toBe("/api/v1/admin/pairing");
+    expect(request.method).toBe("POST");
+    expect(JSON.parse(String(request.body))).toEqual({
+      deviceName: DEVICE_NAME,
+    });
+    expect(request.headers.get("Content-Type")).toBe("application/json");
+    expect(request.headers.get("Accept")).toBe("application/json");
+    expect(request.headers.get("Authorization")).toBe(`Bearer ${ADMIN_TOKEN}`);
+    expect(getToken).not.toHaveBeenCalled();
+  });
+
+  it("sends the admin token when this browser holds no device token", async () => {
+    // Asserts: fetch call count, Authorization is the admin token, number of onUnauthorized calls.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(201, ISSUED_PAIRING),
+    );
+    const onUnauthorized = vi.fn();
+    const client = createApiClient({
+      fetch: fetchMock,
+      getToken: () => null,
+      onUnauthorized,
+    });
+
+    await client.issuePairing(DEVICE_NAME, ADMIN_TOKEN);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(seenRequest(fetchMock, 0).headers.get("Authorization")).toBe(
+      `Bearer ${ADMIN_TOKEN}`,
+    );
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it("resolves a 201 with the issued pairing verbatim", async () => {
+    // Asserts: resolved deviceCode, expiresAt and device equal the body's.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(201, ISSUED_PAIRING),
+    );
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+
+    const issued = await client.issuePairing(DEVICE_NAME, ADMIN_TOKEN);
+
+    expect(issued).toEqual(ISSUED_PAIRING);
+  });
+
+  it.each([
+    { status: 400, code: "invalid_request" },
+    { status: 401, code: "unauthorized" },
+    { status: 403, code: "forbidden" },
+    { status: 421, code: "misdirected_request" },
+    { status: 500, code: "internal" },
+    // Only the contract's 201 opens an attempt; another 2xx is not an issued pairing.
+    { status: 200, code: "unexpected" },
+  ])(
+    "rejects a $status with an ApiError carrying the status and code without calling onUnauthorized",
+    async ({ status, code }) => {
+      // Asserts: error class, status, code, message not repeating the server text, number of onUnauthorized calls.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(status, { code, message: SERVER_MESSAGE }),
+      );
+      const onUnauthorized = vi.fn();
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => TOKEN,
+        onUnauthorized,
+      });
+
+      const error = await rejectionOf(
+        client.issuePairing(DEVICE_NAME, ADMIN_TOKEN),
+      );
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(status);
+      expect((error as ApiError).code).toBe(code);
+      expect((error as ApiError).message).not.toContain(SERVER_MESSAGE);
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    },
+  );
+
+  it("maps an error response with a non-JSON body to the code unknown", async () => {
+    // Asserts: error class, status 502, code "unknown".
+    const fetchMock = vi.fn<typeof fetch>(
+      async () => new Response("<html>Bad Gateway</html>", { status: 502 }),
+    );
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+
+    const error = await rejectionOf(
+      client.issuePairing(DEVICE_NAME, ADMIN_TOKEN),
+    );
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(502);
+    expect((error as ApiError).code).toBe("unknown");
+  });
+
+  it("refuses an empty admin token as unauthorized without fetching, reading the device token or reporting the device as unpaired", async () => {
+    // Asserts: error class, status 401, code unauthorized; fetch, getToken and onUnauthorized call counts are zero.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(201, ISSUED_PAIRING),
+    );
+    const getToken = vi.fn(() => TOKEN);
+    const onUnauthorized = vi.fn();
+    const client = createApiClient({
+      fetch: fetchMock,
+      getToken,
+      onUnauthorized,
+    });
+
+    const error = await rejectionOf(client.issuePairing(DEVICE_NAME, ""));
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(401);
+    expect((error as ApiError).code).toBe("unauthorized");
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(getToken).not.toHaveBeenCalled();
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it("keeps the admin token out of the URL, web storage and the console on issued and refused answers", async () => {
+    // Asserts: fetched URLs, stored localStorage/sessionStorage keys and values, Storage.setItem calls, total console calls.
+    localStorage.clear();
+    sessionStorage.clear();
+    const consoleSpies = CONSOLE_METHODS.map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => undefined),
+    );
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    const responses = [
+      jsonResponse(201, ISSUED_PAIRING),
+      jsonResponse(401, { code: "unauthorized", message: SERVER_MESSAGE }),
+      jsonResponse(403, { code: "forbidden", message: SERVER_MESSAGE }),
+      new Response("not json", { status: 500 }),
+    ];
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      const next = responses.shift();
+      if (next === undefined) {
+        throw new TypeError("Failed to fetch");
+      }
+      return next;
+    });
+    const client = createApiClient({
+      fetch: fetchMock,
+      getToken: () => TOKEN,
+      onUnauthorized: () => undefined,
+    });
+
+    await client.issuePairing(DEVICE_NAME, ADMIN_TOKEN);
+    await rejectionOf(client.issuePairing(DEVICE_NAME, ADMIN_TOKEN));
+    await rejectionOf(client.issuePairing(DEVICE_NAME, ADMIN_TOKEN));
+    await rejectionOf(client.issuePairing(DEVICE_NAME, ADMIN_TOKEN));
+    await rejectionOf(client.issuePairing(DEVICE_NAME, ADMIN_TOKEN));
+
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+    for (let index = 0; index < 5; index += 1) {
+      expect(seenRequest(fetchMock, index).url).not.toContain(ADMIN_TOKEN);
+    }
+    expect(
+      storedValues().filter((value) => value.includes(ADMIN_TOKEN)),
+    ).toEqual([]);
+    expect(
+      setItem.mock.calls.filter((args) =>
+        args.some((arg) => String(arg).includes(ADMIN_TOKEN)),
+      ),
+    ).toEqual([]);
+    expect(consoleSpies.flatMap((spy) => spy.mock.calls)).toEqual([]);
+  });
+
+  it("forwards the caller's abort signal to fetch", async () => {
+    // Asserts: the signal of the fetch init is the caller's signal.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(201, ISSUED_PAIRING),
+    );
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+    const controller = new AbortController();
+
+    await client.issuePairing(DEVICE_NAME, ADMIN_TOKEN, controller.signal);
+
+    expect(seenRequest(fetchMock, 0).signal).toBe(controller.signal);
+  });
+
+  it("lets fetch's abort error through as the same object, not an ApiError", async () => {
+    // Asserts: the rejection is the identical object fetch rejected with; not an ApiError.
+    const failure = new DOMException(
+      "The operation was aborted.",
+      "AbortError",
+    );
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      throw failure;
+    });
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+    const controller = new AbortController();
+    controller.abort();
+
+    const error = await rejectionOf(
+      client.issuePairing(DEVICE_NAME, ADMIN_TOKEN, controller.signal),
+    );
+
+    expect(error).toBe(failure);
+    expect(error).not.toBeInstanceOf(ApiError);
+  });
+});
+
 /** The prefix Home Assistant Ingress serves the app under, as `documentBase` derives it. */
 const INGRESS_BASE = "/api/hassio_ingress/abc";
 
@@ -1246,6 +1519,24 @@ describe("createApiClient with a base", () => {
 
     expect(seenRequest(fetchMock, 0).url).toBe(
       `${INGRESS_BASE}/api/v1/pairing`,
+    );
+  });
+
+  it("prefixes the issuePairing path with the base", async () => {
+    // Asserts: fetched URL.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(201, ISSUED_PAIRING),
+    );
+    const client = createApiClient({
+      base: INGRESS_BASE,
+      fetch: fetchMock,
+      getToken: () => TOKEN,
+    });
+
+    await client.issuePairing(DEVICE_NAME, ADMIN_TOKEN);
+
+    expect(seenRequest(fetchMock, 0).url).toBe(
+      `${INGRESS_BASE}/api/v1/admin/pairing`,
     );
   });
 

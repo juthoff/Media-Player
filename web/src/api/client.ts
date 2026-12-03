@@ -182,6 +182,26 @@ export interface ApiClient {
     deviceName: string,
     signal?: AbortSignal,
   ): Promise<components["schemas"]["PairingSession"]>;
+  /**
+   * `issuePairing`: an operator pairs another device without the approval
+   * round trip, for when a flood holds every `startPairing` slot (#362). The
+   * bearer is `adminToken`, never this browser's device token: `getToken` is
+   * not read, and a 401 or 403 does not call `onUnauthorized`, because it
+   * judges the admin token and must not unpair this browser. The admin token
+   * is sent on this one request and kept nowhere. The answer's `deviceCode` is
+   * a credential until the new device claims it or it expires: show it, never
+   * log it or put it in a URL.
+   *
+   * @param deviceName - The new device's name.
+   * @param adminToken - The server's admin token, as the operator typed it; an
+   *   empty one is refused with a 401 `ApiError` before any request.
+   * @param signal - Aborts the request.
+   */
+  issuePairing(
+    deviceName: string,
+    adminToken: string,
+    signal?: AbortSignal,
+  ): Promise<components["schemas"]["IssuedPairing"]>;
 }
 
 /** The `getSubtitle` route; checked against the contract's `paths` so a rename fails `tsc`. */
@@ -198,6 +218,12 @@ const START_PATH = "/api/v1/pairing" satisfies keyof paths;
 
 /** The `startPairing` operation as the generated types declare it. */
 type StartOperation = paths[typeof START_PATH]["post"];
+
+/** The `issuePairing` route; checked against the contract's `paths` so a rename fails `tsc`. */
+const ISSUE_PATH = "/api/v1/admin/pairing" satisfies keyof paths;
+
+/** The `issuePairing` operation as the generated types declare it. */
+type IssueOperation = paths[typeof ISSUE_PATH]["post"];
 
 /** A `Retry-After` value in delta-seconds: digits only, as RFC 9110 writes it. */
 const DELTA_SECONDS = /^\d+$/;
@@ -382,26 +408,34 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
   }
 
   /**
-   * Sends one unauthenticated JSON `POST`, for the pairing operations a device
-   * calls before it holds a token: no `Authorization` header, and no
-   * `onUnauthorized` on a 401, since there is no token to drop.
+   * Sends one JSON `POST` that never touches the device token: for the pairing
+   * operations, which a device calls before it holds one, and for the admin
+   * operation, which carries the operator's token instead. `getToken` is not
+   * read and a 401 never calls `onUnauthorized`, since no device token is at
+   * stake.
    *
    * @param path - The same-origin contract path.
    * @param body - The request body, sent as JSON.
    * @param signal - Aborts the request when the caller loses interest.
+   * @param bearer - The token to send as `Authorization: Bearer`; none when omitted.
    * @returns The response, whatever its status, body unread.
    */
-  function postUnauthenticated(
+  function postJson(
     path: string,
     body: unknown,
     signal: AbortSignal | undefined,
+    bearer?: string,
   ): Promise<Response> {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    };
+    if (bearer !== undefined) {
+      headers.Authorization = `Bearer ${bearer}`;
+    }
     return options.fetch(base + path, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
+      headers,
       body: JSON.stringify(body),
       signal,
     });
@@ -433,7 +467,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       const body: ClaimOperation["requestBody"]["content"]["application/json"] =
         { deviceCode };
       // No token: pairing is how a device gets one, so this bypasses `send`.
-      const response = await postUnauthenticated(CLAIM_PATH, body, signal);
+      const response = await postJson(CLAIM_PATH, body, signal);
       if (response.status === 200) {
         const token =
           (await response.json()) as ClaimOperation["responses"][200]["content"]["application/json"];
@@ -449,11 +483,28 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     startPairing: async (deviceName, signal) => {
       const body: StartOperation["requestBody"]["content"]["application/json"] =
         { deviceName };
-      const response = await postUnauthenticated(START_PATH, body, signal);
+      const response = await postJson(START_PATH, body, signal);
       if (response.status !== 201) {
         throw await apiError(response);
       }
       return (await response.json()) as StartOperation["responses"][201]["content"]["application/json"];
+    },
+    issuePairing: async (deviceName, adminToken, signal) => {
+      // Refused here, as `send` refuses a missing device token: an empty bearer
+      // can only earn a 401. onUnauthorized is not called, since this device's
+      // own token is not what is missing.
+      if (adminToken === "") {
+        throw new ApiError(401, "unauthorized");
+      }
+      const body: IssueOperation["requestBody"]["content"]["application/json"] =
+        { deviceName };
+      const response = await postJson(ISSUE_PATH, body, signal, adminToken);
+      if (response.status !== 201) {
+        // A 401 or 403 judges the admin token, not this device's, so it is not
+        // passed to onUnauthorized: a typo must not unpair the operator's browser.
+        throw await apiError(response);
+      }
+      return (await response.json()) as IssueOperation["responses"][201]["content"]["application/json"];
     },
   };
 }
