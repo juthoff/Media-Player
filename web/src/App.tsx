@@ -3,6 +3,7 @@ import { type ReactElement, useEffect, useMemo, useState } from "react";
 import { type ApiClient, createApiClient } from "./api/client";
 import { clearDeviceToken, readDeviceToken } from "./api/deviceToken";
 import { documentBase } from "./api/documentBase";
+import { PairingPage } from "./pairing/PairingPage";
 import { PlayerPage } from "./player/PlayerPage";
 import { parsePlayRoute } from "./route";
 
@@ -46,8 +47,12 @@ function useHash(): string {
 /**
  * The application shell: the top-level component `main.tsx` mounts.
  *
- * A hash of the form `#/play/{movie|episode}/{id}` opens the player page for
- * that title; any other hash shows the shell alone until the library pages land.
+ * A browser that holds no device token sees the pairing screen in place of
+ * every route until it is paired (#1005). Once paired, a hash of the form
+ * `#/play/{movie|episode}/{id}` opens the player page for that title; any
+ * other hash shows the shell alone until the library pages land. A token
+ * revoked mid-session does not bring the pairing screen back: the player
+ * shows its own "unpaired" message instead.
  *
  * @example
  * ```tsx
@@ -59,7 +64,17 @@ function useHash(): string {
 export function App(): ReactElement {
   // INVARIANT: one client for the app's life; usePlayback restarts its load on a new client.
   const client = useMemo(browserClient, []);
+  // Read once: pairing flips it, and nothing else does (see the doc comment).
+  const [paired, setPaired] = useState(() => readDeviceToken() !== null);
   const item = parsePlayRoute(useHash());
+  if (!paired) {
+    return (
+      <main>
+        <h1>Media Player</h1>
+        <PairingPage client={client} onPaired={() => setPaired(true)} />
+      </main>
+    );
+  }
   return (
     <main>
       <h1>Media Player</h1>

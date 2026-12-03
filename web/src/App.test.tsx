@@ -21,11 +21,30 @@
  * 6. Served under a Home Assistant Ingress prefix, every request and the
  *    stream URL take that prefix (#762, ADR 0032): the URL of every `fetch`
  *    call and the video's `src`.
+ * 7. Without a stored device token the app shows the pairing screen in place
+ *    of the routes, even on a play hash (#1005): the level-1 heading's text,
+ *    the textbox named `Device name`, the number of `<video>` elements, and
+ *    the number of `fetch` calls.
+ * 8. An approved pairing stores its token and opens the routes (#1005): with
+ *    `fetch` answering `startPairing` and `claimPairing` and the poll's
+ *    one-second wait run on Vitest's fake `setTimeout`, the user code shown
+ *    while waiting, the stored value under `DEVICE_TOKEN_KEY`, the absence of
+ *    the `Device name` textbox, the video's `src`, and the `Authorization`
+ *    header of the pairing calls (none) and of the movie request (the new
+ *    token).
  *
- * The document path is reset to `/` after each test as well.
+ * The document path is reset to `/` and real timers restored after each test
+ * as well.
  */
 import type { components } from "@media-player/api-client";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
@@ -90,10 +109,17 @@ const SECOND_STREAM: StreamUrl = {
   expiresAt: "2026-08-14T22:15:00Z",
 };
 
+/** The user code the stubbed server's `startPairing` answers. */
+const USER_CODE = "KRPD-9F4T";
+
+/** The device token the stubbed server's `claimPairing` issues. */
+const ISSUED_TOKEN = "tok-9";
+
 afterEach(() => {
   // Vitest globals are off, so Testing Library cannot register its auto-cleanup;
-  // see web/src/README.md "How it works".
+  // see web/src/README.md "How it works". Unmounting also ends any pairing poll.
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   window.location.hash = "";
@@ -149,6 +175,30 @@ const fakeServer: typeof fetch = async (input) => {
     return jsonResponse(200, SECOND_STREAM);
   }
   return jsonResponse(404, { code: "not_found", message: "no such route" });
+};
+
+/**
+ * {@link fakeServer} that also pairs: `startPairing` opens a ten-minute attempt
+ * polled every second, and `claimPairing` approves it at once with
+ * {@link ISSUED_TOKEN}.
+ */
+const pairingServer: typeof fetch = async (input, init) => {
+  const url = urlOf(input);
+  if (url === "/api/v1/pairing" && init?.method === "POST") {
+    return jsonResponse(201, {
+      userCode: USER_CODE,
+      deviceCode: "dc-app-test",
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      pollIntervalSeconds: 1,
+    });
+  }
+  if (url === "/api/v1/pairing/claim" && init?.method === "POST") {
+    return jsonResponse(200, {
+      token: ISSUED_TOKEN,
+      device: { id: "device-9", name: "Web browser" },
+    });
+  }
+  return fakeServer(input, init);
 };
 
 describe("App", () => {
@@ -266,6 +316,61 @@ describe("App", () => {
     expect(fetchMock.mock.calls.map(([input]) => urlOf(input))).toEqual([
       `${INGRESS_PREFIX}/api/v1/movies/1`,
       `${INGRESS_PREFIX}/api/v1/items/movie/1/stream-url`,
+    ]);
+  });
+
+  it("shows the pairing screen in place of the player, and sends nothing, when no device token is stored", () => {
+    // Asserts: level-1 heading text; textbox named Device name; video count; fetch call count.
+    const fetchMock = vi.fn<typeof fetch>(pairingServer);
+    vi.stubGlobal("fetch", fetchMock);
+    window.location.hash = PLAY_HASH;
+
+    const { container } = render(<App />);
+
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
+      "Media Player",
+    );
+    expect(screen.getByRole("textbox", { name: "Device name" })).not.toBeNull();
+    expect(container.querySelectorAll("video").length).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("stores the token an approved pairing issues and then plays the route", async () => {
+    // Asserts: user code while waiting; stored token; Device name textbox absent; video src; Authorization of the pairing and movie requests.
+    // Only the timer pollForToken sleeps on is faked; the clock stays real so the attempt's expiry is ahead of it.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const fetchMock = vi.fn<typeof fetch>(pairingServer);
+    vi.stubGlobal("fetch", fetchMock);
+    window.location.hash = PLAY_HASH;
+    const { container } = render(<App />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Pair this device" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByText(USER_CODE).textContent).toBe(USER_CODE);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    vi.useRealTimers();
+
+    expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBe(ISSUED_TOKEN);
+    await waitFor(() =>
+      expect(container.querySelector("video")?.getAttribute("src")).toBe(
+        STREAM.url,
+      ),
+    );
+    expect(screen.queryByRole("textbox", { name: "Device name" })).toBeNull();
+    const authorizationByUrl = fetchMock.mock.calls.map(([input, init]) => [
+      urlOf(input),
+      new Headers(init?.headers).get("Authorization"),
+    ]);
+    expect(authorizationByUrl).toContainEqual(["/api/v1/pairing", null]);
+    expect(authorizationByUrl).toContainEqual(["/api/v1/pairing/claim", null]);
+    expect(authorizationByUrl).toContainEqual([
+      "/api/v1/movies/1",
+      `Bearer ${ISSUED_TOKEN}`,
     ]);
   });
 });

@@ -12,6 +12,10 @@ instead of the app.
 | `PairingView.test.tsx` | The name field and its limits, submitting, the user code and the isolated name, each end state's own message and its "Start over", the retry delay, paired, and nothing stored or fetched. |
 | `PairingView.stories.tsx` | One story per state. |
 | `PairingView.stories.test.tsx` | Renders every story and checks what each one promises. |
+| `PairingPage.tsx` | `PairingPage({ client, onPaired })`: the container that runs one attempt, `startPairing` → `pollForToken` → `writeDeviceToken` → `onPaired()`, one per tab (#1005). |
+| `PairingPage.test.tsx` | The prefilled name, the trimmed name sent once, the code shown and the poll's options, the token stored before `onPaired`, each ending, Start over, abort on unmount, the per-tab lock, and StrictMode. |
+| `deviceName.ts` | `guessDeviceName(userAgent)`: "Safari on iPhone" and the like, the name field's starting value. |
+| `deviceName.test.ts` | Real user agents of each browser and platform, the unknown cases, and the length bound. |
 
 ## How it works
 
@@ -24,8 +28,17 @@ naming ──Pair──► naming (starting) ──startPairing──► waiting
 ```
 
 `PairingView` draws one state and reports what the user did through three callbacks. It holds
-no state of its own and calls no API: the container that owns the attempt passes the state in and
-decides what each callback does.
+no state of its own and calls no API. `PairingPage` owns the attempt: it starts one when the user
+presses Pair, never on mount, shows the user code while `pollForToken` runs, stores the token
+with `writeDeviceToken` and only then calls `onPaired`.
+
+```
+App ── no stored token ──► <PairingPage onPaired={() => setPaired(true)}> ──► <PairingView state=…>
+ └──── token stored ──────► the routes (#/play/…)
+```
+
+`App` keeps `paired` in state, read once from `readDeviceToken()` at mount, and shows the pairing
+screen in place of every route while it is false; `route.ts` knows nothing of pairing.
 
 ## Design
 
@@ -37,6 +50,15 @@ decides what each callback does.
   call for different actions, so they read differently.
 - **No automatic restart.** All pairing operations share one per-address budget on the server
   (#361), so only the user starts a new attempt, with "Start over".
+- **One attempt per tab.** A module-level lock in `PairingPage.tsx` lets a second page start only
+  once the first attempt has ended. It is released in `finally` and also the moment the attempt is
+  aborted, so a page that unmounts mid-request frees the tab without waiting for the request. There
+  is no cross-tab lock.
+- **Abort on unmount, start on a click.** The attempt's `AbortController` is aborted in the effect
+  cleanup, and a late answer is ignored, so nothing is stored after the page is gone. Nothing starts
+  in an effect, so StrictMode's simulated remount starts nothing twice.
+- **The pairing gate is not the revocation path.** A token revoked mid-session leaves `paired`
+  true; the player shows its own "unpaired" message, as before.
 - **The name is the user's to choose.** It is what the approver sees, so the field is prefilled
   with a guess and capped at the contract's 64 characters; a blank name cannot be submitted. On the
   waiting screen it is rendered through [`IsolatedText`](../ui/README.md).

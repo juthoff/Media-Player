@@ -79,6 +79,6 @@ followed by `tsc` finds every caller a contract change breaks.
 
 ## Not covered here
 
-The pairing screen (calling `startPairing`, showing the user code, running `pollForToken`) is not
-built yet.
+The pairing screen that calls `startPairing`, shows the user code and runs `pollForToken` is in
+[`../pairing/README.md`](../pairing/README.md).
 The player that uses `createStreamUrl` is in [`../player/README.md`](../player/README.md).

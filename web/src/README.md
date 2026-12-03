@@ -8,8 +8,8 @@ The React components Vite bundles into `web/dist`. `index.html` loads `main.tsx`
 | Path | |
 |---|---|
 | `main.tsx` | Entry point. Mounts `App` into `#root` inside `StrictMode`. |
-| `App.tsx` | The application shell: the heading, plus the player page when the hash is `#/play/{movie\|episode}/{id}`. Builds the API client. |
-| `App.test.tsx` | The heading, the shell alone without a play hash, playing with the stored token, and unpairing on a 401. |
+| `App.tsx` | The application shell: the heading, then the pairing screen while no device token is stored, else the player page when the hash is `#/play/{movie\|episode}/{id}`. Builds the API client. |
+| `App.test.tsx` | The heading, the pairing screen without a token, a pairing that leads to playback, the shell alone without a play hash, playing with the stored token, and unpairing on a 401. |
 | `App.stories.tsx` | The shell's workshop story. |
 | `App.stories.test.tsx` | Renders every App story and checks the heading. |
 | `route.ts` | `parsePlayRoute(hash)`: the item a `#/play/...` hash names, or null. |
@@ -23,6 +23,7 @@ The React components Vite bundles into `web/dist`. `index.html` loads `main.tsx`
 
 ```
 index.html ──► main.tsx ──createRoot──► <App/> ──#/play/{type}/{id}──► player/<PlayerPage/> ──► <Player/>
+                                           ├── no device token ──► pairing/<PairingPage/>
                                            └── api/createApiClient(fetch, readDeviceToken)
 ```
 
