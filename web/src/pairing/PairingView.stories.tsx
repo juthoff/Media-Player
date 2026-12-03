@@ -1,6 +1,7 @@
 /**
  * Storybook stories for {@link PairingView}, one per state the pairing screen
- * shows: naming the device, starting, waiting for approval (with a
+ * shows: naming the device, starting, a code from an administrator (typed,
+ * being checked, rejected), waiting for approval (with a
  * left-to-right and a right-to-left name), the four end states, and paired.
  *
  * The view is stateless, so every story is a fixture state; typing and the
@@ -16,21 +17,31 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { fn } from "storybook/test";
 
-import { PairingView } from "./PairingView";
+import { PairingView, type PairingViewState } from "./PairingView";
+
+/** The naming state every naming story starts from: a guessed name, no code. */
+const NAMING = {
+  status: "naming",
+  deviceName: "Living room iPad",
+  starting: false,
+  issuedCode: "",
+  claiming: false,
+} as const satisfies PairingViewState;
+
+/** A made-up issued code for the code stories; never a real one. */
+const FIXTURE_CODE = "dc-fixture-7Kq2";
 
 /** Shared meta: every story renders {@link PairingView} with its own state. */
 const meta = {
   title: "PairingView",
   component: PairingView,
   args: {
-    state: {
-      status: "naming",
-      deviceName: "Living room iPad",
-      starting: false,
-    },
+    state: NAMING,
     onDeviceNameChange: fn(),
     onPair: fn(),
     onStartOver: fn(),
+    onIssuedCodeChange: fn(),
+    onClaimCode: fn(),
   },
 } satisfies Meta<typeof PairingView>;
 
@@ -44,8 +55,23 @@ export const Naming: Story = {};
 
 /** `startPairing` in flight: the button is disabled. */
 export const Starting: Story = {
+  args: { state: { ...NAMING, starting: true } },
+};
+
+/** A code from an administrator typed in, ready to use. */
+export const HaveACode: Story = {
+  args: { state: { ...NAMING, issuedCode: FIXTURE_CODE } },
+};
+
+/** `claimPairing` checking the code: both buttons are disabled. */
+export const Claiming: Story = {
+  args: { state: { ...NAMING, issuedCode: FIXTURE_CODE, claiming: true } },
+};
+
+/** The server did not accept the code, which stays in the field. */
+export const CodeRejected: Story = {
   args: {
-    state: { status: "naming", deviceName: "Living room iPad", starting: true },
+    state: { ...NAMING, issuedCode: FIXTURE_CODE, codeError: "rejected" },
   },
 };
 

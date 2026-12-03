@@ -1,6 +1,6 @@
 import { type ReactElement, useEffect, useRef, useState } from "react";
 
-import { ApiError, type ApiClient } from "../api/client";
+import { ApiError, type ApiClient, type ClaimResult } from "../api/client";
 import { writeDeviceToken } from "../api/deviceToken";
 import {
   type PollOptions,
@@ -16,11 +16,11 @@ import { PairingView, type PairingViewState } from "./PairingView";
  * without waiting for the request it cancels to settle, so a page that
  * unmounts mid-request frees the tab even if that request never answers.
  *
- * INVARIANT: at most one attempt per tab. Every pairing operation draws on
- * one per-address budget on the server (#361), so two pages pairing at once
- * in the same tab would only spend it twice. Module state, because two
- * mounted pages share nothing else; no cross-tab lock, which the issue does
- * not ask for.
+ * INVARIANT: at most one attempt per tab, whether it pairs by name or with an
+ * issued code. Every pairing operation draws on one per-address budget on the
+ * server (#361), so two pages pairing at once in the same tab would only spend
+ * it twice. Module state, because two mounted pages share nothing else; no
+ * cross-tab lock, which the issue does not ask for.
  */
 let runningAttempt: AbortController | null = null;
 
@@ -48,13 +48,32 @@ export interface PairingPageProps {
   poll?: (options: PollOptions) => Promise<PollOutcome>;
 }
 
+/** The naming state's own fields, without the two fields the page keeps apart. */
+type NamingPhase = Omit<
+  Extract<PairingViewState, { status: "naming" }>,
+  "deviceName" | "issuedCode"
+>;
+
+/**
+ * Where the page is. The name and the issued code live in their own state, so
+ * they survive every phase and Start over finds them as the user left them.
+ */
+type Phase = NamingPhase | Exclude<PairingViewState, { status: "naming" }>;
+
+/** The form, idle, with no error. */
+const IDLE: NamingPhase = {
+  status: "naming",
+  starting: false,
+  claiming: false,
+};
+
 /**
  * The end state a finished poll leads to, or `paired` for an approval.
  *
  * @param outcome - How the poll ended.
- * @returns The state to show.
+ * @returns The phase to show.
  */
-function endState(outcome: PollOutcome["outcome"]): PairingViewState {
+function endPhase(outcome: PollOutcome["outcome"]): Phase {
   switch (outcome) {
     case "approved":
       return { status: "paired" };
@@ -68,16 +87,39 @@ function endState(outcome: PollOutcome["outcome"]): PairingViewState {
 }
 
 /**
- * Runs one device pairing for a browser that holds no token (#1005): it
- * names the device, calls `startPairing`, shows the user code while
- * `pollForToken` waits for approval, stores the token, then calls `onPaired`.
- * Everything it shows is drawn by {@link PairingView}.
+ * Whether a failed claim of an issued code means the server will never accept
+ * it: a 4xx other than the rate limit (unknown, expired, already claimed, or
+ * malformed). A 429, a 5xx or a network failure says nothing about the code,
+ * so the same code may work later.
  *
- * An attempt starts only when the user presses Pair, never on mount, and a
- * second page in the same tab cannot start one while another runs. The
- * attempt's `AbortController` is aborted when the page unmounts, which ends
- * the request or poll in flight and releases the tab's lock; a late answer is
- * then ignored, so nothing is stored after the page is gone.
+ * @param error - What `claimPairing` rejected with.
+ * @returns The `codeError` to show.
+ */
+function claimError(error: unknown): "rejected" | "failed" {
+  return error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 429
+    ? "rejected"
+    : "failed";
+}
+
+/**
+ * Runs one device pairing for a browser that holds no token, by either of two
+ * routes. By name (#1005): `startPairing`, the user code shown while
+ * `pollForToken` waits for approval. With an issued code (#1008): the code an
+ * administrator got from `issuePairing`, claimed once with `claimPairing`.
+ * Both end by storing the token and only then calling `onPaired`. Everything
+ * it shows is drawn by {@link PairingView}.
+ *
+ * An attempt starts only when the user presses a button, never on mount, and
+ * a second attempt in the same tab cannot start while one runs. The attempt's
+ * `AbortController` is aborted when the page unmounts, which ends the request
+ * or poll in flight and releases the tab's lock; a late answer is then
+ * ignored, so nothing is stored after the page is gone.
+ *
+ * The issued code is a credential until it is claimed, so it is held in this
+ * component's state only: never in the URL, storage or a log.
  *
  * @example
  * ```tsx
@@ -93,11 +135,8 @@ export function PairingPage({
   const [deviceName, setDeviceName] = useState(
     () => defaultDeviceName ?? guessDeviceName(navigator.userAgent),
   );
-  const [state, setState] = useState<PairingViewState>({
-    status: "naming",
-    deviceName,
-    starting: false,
-  });
+  const [issuedCode, setIssuedCode] = useState("");
+  const [phase, setPhase] = useState<Phase>(IDLE);
   /** The running attempt's controller, aborted on unmount; null when idle. */
   const attempt = useRef<AbortController | null>(null);
 
@@ -106,33 +145,72 @@ export function PairingPage({
   useEffect(() => () => attempt.current?.abort(), []);
 
   /**
-   * Shows `next` unless the attempt behind it was aborted, so a late answer
-   * after unmount changes nothing.
+   * Takes the tab's lock for a new attempt.
    *
-   * @param signal - The attempt's signal.
-   * @param next - The state to show.
+   * @returns The attempt's controller, or null when another attempt holds the
+   *   lock, in which case the press does nothing.
    */
-  const show = (signal: AbortSignal, next: PairingViewState): void => {
-    if (!signal.aborted) {
-      setState(next);
-    }
-  };
-
-  /** Runs one attempt from `startPairing` to its end, holding the tab's lock throughout. */
-  const pair = async (): Promise<void> => {
+  const begin = (): AbortController | null => {
     if (runningAttempt !== null) {
-      return;
+      return null;
     }
     const controller = new AbortController();
     runningAttempt = controller;
     attempt.current = controller;
-    const { signal } = controller;
-    signal.addEventListener("abort", () => release(controller), {
+    controller.signal.addEventListener("abort", () => release(controller), {
       once: true,
     });
+    return controller;
+  };
+
+  /**
+   * Ends an attempt: frees the tab's lock and forgets the controller, each
+   * only if this attempt still holds it.
+   *
+   * @param controller - The attempt that ended.
+   */
+  const end = (controller: AbortController): void => {
+    release(controller);
+    if (attempt.current === controller) {
+      attempt.current = null;
+    }
+  };
+
+  /**
+   * Shows `next` unless the attempt behind it was aborted, so a late answer
+   * after unmount changes nothing.
+   *
+   * @param signal - The attempt's signal.
+   * @param next - The phase to show.
+   */
+  const show = (signal: AbortSignal, next: Phase): void => {
+    if (!signal.aborted) {
+      setPhase(next);
+    }
+  };
+
+  /**
+   * Stores the token, then tells the app. In that order: App reads the token
+   * back as soon as `onPaired` runs.
+   *
+   * @param token - The device token the server issued.
+   */
+  const paired = (token: string): void => {
+    writeDeviceToken(token);
+    setPhase({ status: "paired" });
+    onPaired();
+  };
+
+  /** Runs one attempt by name, from `startPairing` to its end. */
+  const pair = async (): Promise<void> => {
+    const controller = begin();
+    if (controller === null) {
+      return;
+    }
+    const { signal } = controller;
     const name = deviceName.trim();
     try {
-      setState({ status: "naming", deviceName, starting: true });
+      setPhase({ ...IDLE, starting: true });
       let session;
       try {
         session = await client.startPairing(name, signal);
@@ -169,38 +247,82 @@ export function PairingPage({
         return;
       }
       if (result.outcome === "approved") {
-        // Stored first: App reads it back as soon as onPaired runs.
-        writeDeviceToken(result.token.token);
-        setState(endState(result.outcome));
-        onPaired();
+        paired(result.token.token);
         return;
       }
-      setState(endState(result.outcome));
+      setPhase(endPhase(result.outcome));
     } finally {
-      release(controller);
-      if (attempt.current === controller) {
-        attempt.current = null;
-      }
+      end(controller);
     }
   };
 
-  // Both handlers abort any attempt still running before going back to the
-  // form. The view offers neither while one runs (the field is read-only while
-  // starting, and Start over appears only at an end), so this is a guard: an
-  // attempt the user has left must not pair the device behind the form, or
-  // hold the tab's lock against the next Pair.
+  /** Claims the issued code once; an error keeps the code in the field. */
+  const claim = async (): Promise<void> => {
+    const controller = begin();
+    if (controller === null) {
+      return;
+    }
+    const { signal } = controller;
+    try {
+      setPhase({ ...IDLE, claiming: true });
+      let result: ClaimResult;
+      try {
+        // No whitespace can be part of a code (the contract's alphabet is
+        // A-Z, a-z, 0-9, _ and -), and the admin screen shows it in groups.
+        result = await client.claimPairing(
+          issuedCode.replace(/\s+/g, ""),
+          signal,
+        );
+      } catch (error) {
+        show(signal, { ...IDLE, codeError: claimError(error) });
+        return;
+      }
+      if (signal.aborted) {
+        return;
+      }
+      if (result.status === "approved") {
+        paired(result.token.token);
+        return;
+      }
+      // An issued code is approved when it is issued; one that is still
+      // pending came from a device's own attempt, not from an administrator.
+      setPhase({ ...IDLE, codeError: "rejected" });
+    } finally {
+      end(controller);
+    }
+  };
+
+  const viewState: PairingViewState =
+    phase.status === "naming" ? { ...phase, deviceName, issuedCode } : phase;
+
+  // The edit and Start over handlers abort any attempt still running before
+  // going back to the form. The view offers none of them while one runs (the
+  // fields are read-only while a request is in flight, and Start over appears
+  // only at an end), so this is a guard: an attempt the user has left must not
+  // pair the device behind the form, or hold the tab's lock against the next.
   return (
     <PairingView
-      state={state}
+      state={viewState}
       onDeviceNameChange={(name) => {
         attempt.current?.abort();
         setDeviceName(name);
-        setState({ status: "naming", deviceName: name, starting: false });
+        // The name has nothing to do with the code, so the code's error stays.
+        setPhase((previous) =>
+          previous.status === "naming"
+            ? { ...IDLE, codeError: previous.codeError }
+            : IDLE,
+        );
+      }}
+      onIssuedCodeChange={(code) => {
+        attempt.current?.abort();
+        setIssuedCode(code);
+        setPhase(IDLE);
       }}
       onPair={() => void pair()}
+      onClaimCode={() => void claim()}
       onStartOver={() => {
         attempt.current?.abort();
-        setState({ status: "naming", deviceName, starting: false });
+        setPhase(IDLE);
       }}
     />
   );

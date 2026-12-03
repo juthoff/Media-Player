@@ -1,19 +1,19 @@
 # Device pairing
 
 The screens a browser goes through to get a device token: naming itself, showing the code an
-approver confirms, and what happens when the attempt ends. A browser without a token sees this
-instead of the app.
+approver confirms, and what happens when the attempt ends, or, instead, entering a code an
+administrator issued for it. A browser without a token sees this instead of the app.
 
 ## What's in here
 
 | Path | |
 |---|---|
-| `PairingView.tsx` | `PairingView({ state, onDeviceNameChange, onPair, onStartOver })`: the stateless screen, one rendering per `PairingViewState` (#1004). |
-| `PairingView.test.tsx` | The name field and its limits, submitting, the user code and the isolated name, each end state's own message and its "Start over", the retry delay, paired, and nothing stored or fetched. |
-| `PairingView.stories.tsx` | One story per state. |
+| `PairingView.tsx` | `PairingView({ state, onDeviceNameChange, onPair, onStartOver, onIssuedCodeChange, onClaimCode })`: the stateless screen, one rendering per `PairingViewState` (#1004), with the issued-code form (#1008). |
+| `PairingView.test.tsx` | The name field and its limits, submitting, the issued-code field, its button and its two errors, the user code and the isolated name, each end state's own message and its "Start over", the retry delay, paired, and nothing stored or fetched. |
+| `PairingView.stories.tsx` | One story per state, including a typed, a checking and a rejected issued code. |
 | `PairingView.stories.test.tsx` | Renders every story and checks what each one promises. |
-| `PairingPage.tsx` | `PairingPage({ client, onPaired })`: the container that runs one attempt, `startPairing` → `pollForToken` → `writeDeviceToken` → `onPaired()`, one per tab (#1005). |
-| `PairingPage.test.tsx` | The prefilled name, the trimmed name sent once, the code shown and the poll's options, the token stored before `onPaired`, each ending, Start over, abort on unmount, the per-tab lock, and StrictMode. |
+| `PairingPage.tsx` | `PairingPage({ client, onPaired })`: the container that runs one attempt, `startPairing` → `pollForToken` (#1005) or `claimPairing` with an issued code (#1008), then `writeDeviceToken` → `onPaired()`, one per tab. |
+| `PairingPage.test.tsx` | The prefilled name, the trimmed name sent once, the code shown and the poll's options, the token stored before `onPaired`, each ending, Start over, abort on unmount, the per-tab lock, StrictMode, and the issued code: claimed once, each answer's error, never persisted. |
 | `deviceName.ts` | `guessDeviceName(userAgent)`: "Safari on iPhone" and the like, the name field's starting value. |
 | `deviceName.test.ts` | Real user agents of each browser and platform, the unknown cases, and the length bound. |
 
@@ -27,7 +27,13 @@ naming ──Pair──► naming (starting) ──startPairing──► waiting
    └───────────────── Start over ◄─────────────────────└─ server keeps failing ──► gave-up
 ```
 
-`PairingView` draws one state and reports what the user did through three callbacks. It holds
+```
+naming ──Use code──► naming (claiming) ──claimPairing──► approved ──► paired
+                            ├─ pending, or a 4xx but 429 ──► naming, "not accepted"
+                            └─ 429, 5xx, network ─────────► naming, "could not check"
+```
+
+`PairingView` draws one state and reports what the user did through its callbacks. It holds
 no state of its own and calls no API. `PairingPage` owns the attempt: it starts one when the user
 presses Pair, never on mount, shows the user code while `pollForToken` runs, stores the token
 with `writeDeviceToken` and only then calls `onPaired`.
@@ -50,8 +56,17 @@ screen in place of every route while it is false; `route.ts` knows nothing of pa
   call for different actions, so they read differently.
 - **No automatic restart.** All pairing operations share one per-address budget on the server
   (#361), so only the user starts a new attempt, with "Start over".
-- **One attempt per tab.** A module-level lock in `PairingPage.tsx` lets a second page start only
-  once the first attempt has ended. It is released in `finally` and also the moment the attempt is
+- **An issued code is its own route, not a step of the attempt** (#1008). An administrator's
+  `issuePairing` approves the code when it issues it, so one `claimPairing` either returns the token
+  or never will: no poll. A code still `pending` came from some device's own attempt, so it counts as
+  rejected. A rejected code stays in the field to be corrected; a `failed` one (rate limit, server
+  error, network) may work as it is. The code is a credential until claimed: it lives in the page's
+  state only, and its field is neither autocompleted, spell-checked nor auto-capitalised (it is
+  case-sensitive). Whitespace is removed before the claim, since no code contains any and the admin
+  screen shows codes in groups of four.
+- **One attempt per tab.** A module-level lock in `PairingPage.tsx`, shared by Pair and Use code,
+  lets a second attempt start only once the first has ended. While one runs, both fields are
+  read-only and both buttons disabled. It is released in `finally` and also the moment the attempt is
   aborted, so a page that unmounts mid-request frees the tab without waiting for the request. There
   is no cross-tab lock.
 - **Abort on unmount, start on a click.** The attempt's `AbortController` is aborted in the effect

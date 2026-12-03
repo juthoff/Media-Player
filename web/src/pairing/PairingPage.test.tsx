@@ -42,6 +42,37 @@
  * 10. Under `StrictMode` a full pairing still starts and polls once:
  *     `startPairing` and `poll` call counts, `onPaired`'s call count and the
  *     stored token.
+ * 11. Typing a code from an administrator (#1008) shows it and sends nothing:
+ *     the `Code from an administrator` field's `value`, the call counts of
+ *     `claimPairing`, `startPairing` and `poll` (0), and that the code is in
+ *     neither `localStorage`, `sessionStorage` nor `location.href`.
+ * 12. Use code claims once with the trimmed code: `claimPairing`'s call count
+ *     and arguments (the trimmed code and an `AbortSignal`), `Use code`'s and
+ *     `Pair this device`'s `disabled` and the code field's `readOnly` while it
+ *     is in flight, the call count after a second click, and the call counts
+ *     of `startPairing` and `poll` (0).
+ * 13. An approved claim stores its token before telling the app: the value
+ *     under `media-player.device-token` read inside `onPaired`, `onPaired`'s
+ *     call count, the text `This device is paired`, and the call counts of
+ *     `startPairing` and `poll` (0).
+ * 14. A pending answer, a `404` and a `400` reject the code: the text `That
+ *     code was not accepted.`, the field's `value`, `onPaired`'s call count,
+ *     the stored token (none), and the code's absence from web storage and
+ *     `location.href`.
+ * 15. A `500`, a `503`, a `429` and a network `TypeError` fail the check: the
+ *     text `Could not check the code. Try again.`, the absence of the
+ *     rejection text, the field's `value`, `onPaired`'s call count and the
+ *     stored token (none).
+ * 16. Editing the code after an error clears it, and the new code can be
+ *     used: the absence of the error text, the field's `value`, and
+ *     `claimPairing`'s call count and last code argument.
+ * 17. Unmounting mid-claim aborts it and ignores a late approval: the
+ *     `aborted` flag of the signal given to `claimPairing`, then the stored
+ *     token, `onPaired`'s call count and `console.error`'s call count.
+ * 18. A claim shares the tab's one-attempt lock with Pair: with two pages
+ *     mounted, `claimPairing`'s call count while the first page's Pair is in
+ *     flight, `startPairing`'s call count while the first page's claim is in
+ *     flight, and again after that claim is rejected.
  *
  * The per-tab lock is module state, so every test unmounts all it rendered in
  * `afterEach`, which aborts and releases any attempt left in flight.
@@ -100,6 +131,21 @@ const ISSUED: DeviceToken = {
 /** An iPhone Safari user agent, for the prefill that guesses. */
 const IPHONE_UA =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
+
+/** A device code an administrator issued through `issuePairing`. */
+const ISSUED_CODE = "dc-issued-7Rk3wPz9";
+
+/** The token an approved claim of {@link ISSUED_CODE} carries. */
+const CLAIMED: DeviceToken = {
+  token: "tok-c",
+  device: { id: "device-c", name: DEVICE_NAME },
+};
+
+/** The message a code the server turned down shows. */
+const CODE_REJECTED = "That code was not accepted.";
+
+/** The message a code that could not be checked shows. */
+const CODE_FAILED = "Could not check the code. Try again.";
 
 /** The message each poll end state shows. */
 const END_MESSAGES = {
@@ -272,6 +318,76 @@ function pairButton(scope?: HTMLElement): HTMLButtonElement {
   return queries.getByRole("button", {
     name: "Pair this device",
   }) as HTMLButtonElement;
+}
+
+/**
+ * Returns the field for a code from an administrator, within `scope` when given.
+ *
+ * @param scope - The element to search in; the whole document when omitted.
+ * @returns The textbox labelled `Code from an administrator`.
+ */
+function codeField(scope?: HTMLElement): HTMLInputElement {
+  const queries = scope === undefined ? screen : within(scope);
+  return queries.getByRole("textbox", {
+    name: "Code from an administrator",
+  }) as HTMLInputElement;
+}
+
+/**
+ * Returns the Use code button, within `scope` when given.
+ *
+ * @param scope - The element to search in; the whole document when omitted.
+ * @returns The button named `Use code`.
+ */
+function codeButton(scope?: HTMLElement): HTMLButtonElement {
+  const queries = scope === undefined ? screen : within(scope);
+  return queries.getByRole("button", { name: "Use code" }) as HTMLButtonElement;
+}
+
+/**
+ * Makes every later `claimPairing` call record a fresh deferred and return its
+ * promise, in place of the fixed pending answer.
+ *
+ * @param fake - The fakes whose `claimPairing` to replace.
+ * @returns The list the deferreds are appended to, in call order.
+ */
+function deferClaims(fake: Fakes): Deferred<ClaimResult>[] {
+  const claims: Deferred<ClaimResult>[] = [];
+  fake.claimPairing.mockImplementation(() => {
+    const next = deferred<ClaimResult>();
+    claims.push(next);
+    return next.promise;
+  });
+  return claims;
+}
+
+/**
+ * Types `code` into the code field and presses Use code, within `scope` when
+ * given.
+ *
+ * @param code - The code to type.
+ * @param scope - The page's container; the whole document when omitted.
+ */
+function typeAndUseCode(code: string, scope?: HTMLElement): void {
+  fireEvent.change(codeField(scope), { target: { value: code } });
+  fireEvent.click(codeButton(scope));
+}
+
+/**
+ * Fails the test if `code` is held anywhere outside the page's own state: a
+ * value in `localStorage` or `sessionStorage`, or the page's URL.
+ *
+ * @param code - The code that must not leak.
+ */
+function expectCodeNotPersisted(code: string): void {
+  for (const storage of [localStorage, sessionStorage]) {
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i) ?? "";
+      expect(key).not.toContain(code);
+      expect(storage.getItem(key) ?? "").not.toContain(code);
+    }
+  }
+  expect(location.href).not.toContain(code);
 }
 
 /**
@@ -632,6 +748,245 @@ describe("PairingPage", () => {
         expect(shared.startPairing).toHaveBeenCalledTimes(2);
       },
     );
+  });
+
+  describe("code from an administrator", () => {
+    /** One answer to a claim of an issued code, and how to give it. */
+    interface CodeAnswer {
+      /** The answer, for the test title. */
+      label: string;
+      /** Settles the claim's deferred with that answer. */
+      answer: (claim: Deferred<ClaimResult>) => void;
+    }
+
+    /** Answers that mean the code is not an approved issued code. */
+    const REJECTIONS: CodeAnswer[] = [
+      {
+        label: "a pending answer",
+        answer: (claim) => claim.resolve(CLAIM_PENDING),
+      },
+      {
+        label: "a 404",
+        answer: (claim) => claim.reject(new ApiError(404, "not_found")),
+      },
+      {
+        label: "a 400",
+        answer: (claim) => claim.reject(new ApiError(400, "bad_request")),
+      },
+    ];
+
+    /** Answers that mean the code could not be checked. */
+    const FAILURES: CodeAnswer[] = [
+      {
+        label: "a 500",
+        answer: (claim) => claim.reject(new ApiError(500, "internal")),
+      },
+      {
+        label: "a 503",
+        answer: (claim) => claim.reject(new ApiError(503, "unavailable")),
+      },
+      {
+        label: "a 429",
+        answer: (claim) => claim.reject(new ApiError(429, "rate_limited", 30)),
+      },
+      {
+        label: "a network TypeError",
+        answer: (claim) => claim.reject(new TypeError("Failed to fetch")),
+      },
+    ];
+
+    it("shows a typed code and sends nothing, keeping the code out of storage and the URL", () => {
+      // Asserts: code field value; claimPairing, startPairing and poll call counts; the code absent from web storage and location.href.
+      const { fake } = renderPage();
+
+      fireEvent.change(codeField(), { target: { value: ISSUED_CODE } });
+
+      expect(codeField().value).toBe(ISSUED_CODE);
+      expect(fake.claimPairing).not.toHaveBeenCalled();
+      expect(fake.startPairing).not.toHaveBeenCalled();
+      expect(fake.poll).not.toHaveBeenCalled();
+      expectCodeNotPersisted(ISSUED_CODE);
+    });
+
+    it("claims once with the trimmed code and locks Use code, Pair and the field while it is in flight", () => {
+      // Asserts: claimPairing call count and arguments; Use code and Pair disabled, code field readOnly while claiming; call count after a second click; startPairing and poll call counts.
+      const { fake } = renderPage();
+      deferClaims(fake);
+
+      typeAndUseCode(`  ${ISSUED_CODE}  `);
+
+      expect(fake.claimPairing).toHaveBeenCalledTimes(1);
+      expect(fake.claimPairing.mock.calls[0]?.[0]).toBe(ISSUED_CODE);
+      expect(fake.claimPairing.mock.calls[0]?.[1]).toBeInstanceOf(AbortSignal);
+      expect(codeButton().disabled).toBe(true);
+      expect(pairButton().disabled).toBe(true);
+      expect(codeField().readOnly).toBe(true);
+
+      fireEvent.click(codeButton());
+      expect(fake.claimPairing).toHaveBeenCalledTimes(1);
+      expect(fake.startPairing).not.toHaveBeenCalled();
+      expect(fake.poll).not.toHaveBeenCalled();
+    });
+
+    it("stores the claimed token before it calls onPaired, once, without starting or polling", async () => {
+      // Asserts: stored token as read inside onPaired; onPaired call count; text This device is paired; startPairing and poll call counts.
+      const seen: (string | null)[] = [];
+      const onPaired = vi.fn<() => void>(() => {
+        seen.push(localStorage.getItem(DEVICE_TOKEN_KEY));
+      });
+      const { fake } = renderPage(fakes(), onPaired);
+      const claims = deferClaims(fake);
+
+      typeAndUseCode(ISSUED_CODE);
+      await act(async () => {
+        nth(claims, 0).resolve({ status: "approved", token: CLAIMED });
+      });
+
+      expect(onPaired).toHaveBeenCalledTimes(1);
+      expect(seen).toEqual(["tok-c"]);
+      expect(screen.getByText(/This device is paired/)).not.toBeNull();
+      expect(fake.startPairing).not.toHaveBeenCalled();
+      expect(fake.poll).not.toHaveBeenCalled();
+    });
+
+    it.each(REJECTIONS)(
+      "says the code was not accepted after $label, keeps it in the field and stores nothing",
+      async ({ answer }) => {
+        // Asserts: text That code was not accepted.; code field value; onPaired call count; stored token; the code absent from web storage and location.href.
+        const { fake, onPaired } = renderPage();
+        const claims = deferClaims(fake);
+
+        typeAndUseCode(ISSUED_CODE);
+        await act(async () => {
+          answer(nth(claims, 0));
+        });
+
+        expect(screen.getByText(CODE_REJECTED)).not.toBeNull();
+        expect(codeField().value).toBe(ISSUED_CODE);
+        expect(onPaired).not.toHaveBeenCalled();
+        expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBeNull();
+        expectCodeNotPersisted(ISSUED_CODE);
+      },
+    );
+
+    it.each(FAILURES)(
+      "says the code could not be checked after $label and keeps it in the field",
+      async ({ answer }) => {
+        // Asserts: text Could not check the code. Try again.; absence of the rejection text; code field value; onPaired call count; stored token.
+        const { fake, onPaired } = renderPage();
+        const claims = deferClaims(fake);
+
+        typeAndUseCode(ISSUED_CODE);
+        await act(async () => {
+          answer(nth(claims, 0));
+        });
+
+        expect(screen.getByText(CODE_FAILED)).not.toBeNull();
+        expect(screen.queryByText(CODE_REJECTED)).toBeNull();
+        expect(codeField().value).toBe(ISSUED_CODE);
+        expect(onPaired).not.toHaveBeenCalled();
+        expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBeNull();
+      },
+    );
+
+    it("claims a code typed in groups of four without its spaces", () => {
+      // Asserts: claimPairing's code argument.
+      const { fake } = renderPage();
+      deferClaims(fake);
+
+      typeAndUseCode("dc-i ssue d-7K");
+
+      expect(fake.claimPairing.mock.calls[0]?.[0]).toBe("dc-issued-7K");
+    });
+
+    it("keeps the code's error when only the name is edited", async () => {
+      // Asserts: the rejection text after an edit of the name field; code field value.
+      const { fake } = renderPage();
+      const claims = deferClaims(fake);
+      typeAndUseCode(ISSUED_CODE);
+      await act(async () => {
+        nth(claims, 0).reject(new ApiError(404, "not_found"));
+      });
+
+      fireEvent.change(nameField(), { target: { value: "Kitchen" } });
+
+      expect(screen.getByText(CODE_REJECTED)).not.toBeNull();
+      expect(codeField().value).toBe(ISSUED_CODE);
+    });
+
+    it("clears the error on the next edit, and the edited code can be used", async () => {
+      // Asserts: absence of the rejection text after the edit; code field value; claimPairing call count and last code argument.
+      const { fake } = renderPage();
+      const claims = deferClaims(fake);
+      typeAndUseCode(ISSUED_CODE);
+      await act(async () => {
+        nth(claims, 0).reject(new ApiError(404, "not_found"));
+      });
+      expect(screen.getByText(CODE_REJECTED)).not.toBeNull();
+
+      fireEvent.change(codeField(), { target: { value: "dc-other" } });
+
+      expect(screen.queryByText(CODE_REJECTED)).toBeNull();
+      expect(codeField().value).toBe("dc-other");
+      fireEvent.click(codeButton());
+      expect(fake.claimPairing).toHaveBeenCalledTimes(2);
+      expect(fake.claimPairing.mock.calls[1]?.[0]).toBe("dc-other");
+    });
+
+    it("aborts the claim on unmount and stores nothing when it is approved late", async () => {
+      // Asserts: aborted flag of claimPairing's signal; stored token, onPaired call count and console.error call count after the late approval.
+      const consoleError = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => undefined);
+      const { fake, onPaired, unmount } = renderPage();
+      const claims = deferClaims(fake);
+      typeAndUseCode(ISSUED_CODE);
+      const signal = fake.claimPairing.mock.calls[0]?.[1];
+
+      unmount();
+      await act(async () => {
+        nth(claims, 0).resolve({ status: "approved", token: CLAIMED });
+      });
+
+      expect(signal?.aborted).toBe(true);
+      expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBeNull();
+      expect(onPaired).not.toHaveBeenCalled();
+      expect(consoleError).not.toHaveBeenCalled();
+    });
+
+    it("claims nothing on a second page while the first page's Pair is in flight", () => {
+      // Asserts: shared claimPairing call count after Use code on the second page.
+      const shared = fakes();
+      deferClaims(shared);
+      const first = renderPage(shared);
+      const second = renderPage(shared);
+
+      fireEvent.click(pairButton(first.container));
+      typeAndUseCode(ISSUED_CODE, second.container);
+
+      expect(shared.startPairing).toHaveBeenCalledTimes(1);
+      expect(shared.claimPairing).not.toHaveBeenCalled();
+    });
+
+    it("starts nothing on a second page while the first page's claim is in flight, and starts once it is rejected", async () => {
+      // Asserts: shared startPairing call count after Pair on the second page, before and after the first page's claim is rejected.
+      const shared = fakes();
+      const claims = deferClaims(shared);
+      const first = renderPage(shared);
+      const second = renderPage(shared);
+
+      typeAndUseCode(ISSUED_CODE, first.container);
+      expect(shared.claimPairing).toHaveBeenCalledTimes(1);
+      fireEvent.click(pairButton(second.container));
+      expect(shared.startPairing).not.toHaveBeenCalled();
+
+      await act(async () => {
+        nth(claims, 0).reject(new ApiError(404, "not_found"));
+      });
+      fireEvent.click(pairButton(second.container));
+
+      expect(shared.startPairing).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe("StrictMode", () => {

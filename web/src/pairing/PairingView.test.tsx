@@ -1,7 +1,7 @@
 /**
  * Tests for `PairingView`, the stateless view of a device pairing: it renders
  * the one `PairingViewState` it is given and reports the viewer's actions
- * through its three callbacks.
+ * through its five callbacks.
  *
  * Scenarios and the attributes each one checks:
  * 1. Naming shows the device name in a bounded, labelled field: the textbox
@@ -42,6 +42,34 @@
  * 15. The view is stateless: per state, after rendering and pressing every
  *     button, `localStorage.length`, `sessionStorage.length` and the number of
  *     calls to a stubbed `fetch` are all 0.
+ * 16. Naming offers a code from an administrator in its own form below the
+ *     name form (#1008): the textbox named `Code from an administrator`, its
+ *     `value` (the state's `issuedCode`), its `autocomplete`, `spellcheck`,
+ *     `autocapitalize` and `autocorrect` attributes (`off`, `false`, `none`,
+ *     `off`: the code is case-sensitive), its `maxLength` (320), its
+ *     `aria-invalid` (`false`), its `form` (not the name field's, and after
+ *     it in document order), and the button named `Use code`.
+ * 17. Typing a code reports the field's new value: `onIssuedCodeChange` call
+ *     count and argument, for a code and for a cleared field, and the call
+ *     counts of `onClaimCode`, `onDeviceNameChange` and `onPair` (0).
+ * 18. Clicking `Use code` claims once without navigating and without pairing:
+ *     `onClaimCode` and `onPair` call counts and the `defaultPrevented` flag of
+ *     every `submit` reaching `document`.
+ * 19. Submitting the code form (Enter) claims once without navigating:
+ *     `onClaimCode` call count and the return value of dispatching `submit`.
+ * 20. `Use code` is disabled for an empty or blank code, while claiming and
+ *     while starting, and then claims nothing: the button's `disabled` flag,
+ *     and `onClaimCode` call count after a click and after a form submit.
+ * 21. The code field is read-only while claiming, and editable otherwise: its
+ *     `readOnly` flag.
+ * 22. `Pair this device` is disabled while claiming and pairs nothing: the
+ *     button's `disabled` flag and `onPair` call count after a click and a
+ *     submit of the name form.
+ * 23. A rejected code and a failed check each show their own message and keep
+ *     the code in the field: the text `That code was not accepted.` or
+ *     `Could not check the code. Try again.`, the absence of the other, and
+ *     the field's `value`, its `aria-invalid` (`true`) and its accessible
+ *     description (the message); with no `codeError`, neither message.
  *
  * Out of scope: how the states follow one another and the API calls behind
  * them (the pairing hook that drives this view), the wording of a
@@ -81,10 +109,56 @@ type EndStatus = keyof typeof END_STATE_MESSAGES;
 /** The end states, in the order their messages are checked. */
 const END_STATUSES: EndStatus[] = ["refused", "expired", "gave-up", "failed"];
 
+/** A code an administrator issued through `issuePairing`, as pasted into the field. */
+const ISSUED_CODE = "dc-issued-7Rk3wPz9";
+
+/** The message a code the server turned down shows. */
+const CODE_REJECTED = "That code was not accepted.";
+
+/** The message a code that could not be checked shows. */
+const CODE_FAILED = "Could not check the code. Try again.";
+
+/** The naming state, the only one that offers the code field. */
+type NamingState = Extract<PairingViewState, { status: "naming" }>;
+
+/**
+ * Builds a naming state with a usable name, an empty code and nothing in
+ * flight, changed by `overrides`.
+ *
+ * @param overrides - The fields that differ from those defaults.
+ * @returns The state.
+ */
+function naming(overrides: Partial<NamingState> = {}): NamingState {
+  return {
+    status: "naming",
+    deviceName: "Living room iPad",
+    starting: false,
+    issuedCode: "",
+    claiming: false,
+    ...overrides,
+  };
+}
+
 /** One of every state the view can be given, for the checks that span them all. */
 const EVERY_STATE: PairingViewState[] = [
-  { status: "naming", deviceName: "Living room iPad", starting: false },
-  { status: "naming", deviceName: "Living room iPad", starting: true },
+  {
+    status: "naming",
+    deviceName: "Living room iPad",
+    starting: false,
+    issuedCode: "",
+    claiming: false,
+  },
+  {
+    status: "naming",
+    deviceName: "Living room iPad",
+    starting: true,
+    issuedCode: "",
+    claiming: false,
+  },
+  naming({ issuedCode: ISSUED_CODE }),
+  naming({ issuedCode: ISSUED_CODE, claiming: true }),
+  naming({ issuedCode: ISSUED_CODE, codeError: "rejected" }),
+  naming({ issuedCode: ISSUED_CODE, codeError: "failed" }),
   { status: "waiting", deviceName: "Living room iPad", userCode: USER_CODE },
   { status: "refused" },
   { status: "expired" },
@@ -94,7 +168,7 @@ const EVERY_STATE: PairingViewState[] = [
   { status: "paired" },
 ];
 
-/** The three callbacks a render was given, each a mock to count calls on. */
+/** The five callbacks a render was given, each a mock to count calls on. */
 interface Callbacks {
   /** Mock for `onDeviceNameChange`. */
   onDeviceNameChange: Mock<(name: string) => void>;
@@ -102,6 +176,10 @@ interface Callbacks {
   onPair: Mock<() => void>;
   /** Mock for `onStartOver`. */
   onStartOver: Mock<() => void>;
+  /** Mock for `onIssuedCodeChange`. */
+  onIssuedCodeChange: Mock<(code: string) => void>;
+  /** Mock for `onClaimCode`. */
+  onClaimCode: Mock<() => void>;
 }
 
 afterEach(() => {
@@ -127,9 +205,43 @@ function renderView(state: PairingViewState): {
     onDeviceNameChange: vi.fn<(name: string) => void>(),
     onPair: vi.fn<() => void>(),
     onStartOver: vi.fn<() => void>(),
+    onIssuedCodeChange: vi.fn<(code: string) => void>(),
+    onClaimCode: vi.fn<() => void>(),
   };
   const { container } = render(<PairingView state={state} {...callbacks} />);
   return { container, ...callbacks };
+}
+
+/**
+ * Returns the field for a code from an administrator by its accessible name.
+ *
+ * @returns The textbox labelled `Code from an administrator`.
+ */
+function codeField(): HTMLInputElement {
+  return screen.getByRole("textbox", {
+    name: "Code from an administrator",
+  }) as HTMLInputElement;
+}
+
+/**
+ * Returns the button that claims the code by its accessible name.
+ *
+ * @returns The button named `Use code`.
+ */
+function codeButton(): HTMLButtonElement {
+  return screen.getByRole("button", { name: "Use code" }) as HTMLButtonElement;
+}
+
+/**
+ * Returns the form the code field belongs to, failing the test when the field
+ * is not inside one.
+ *
+ * @returns The code field's form.
+ */
+function codeForm(): HTMLFormElement {
+  const form = codeField().form;
+  expect(form).not.toBeNull();
+  return form as HTMLFormElement;
 }
 
 /**
@@ -209,6 +321,8 @@ describe("PairingView", () => {
         status: "naming",
         deviceName: "Living room iPad",
         starting: false,
+        issuedCode: "",
+        claiming: false,
       });
 
       expect(nameField().value).toBe("Living room iPad");
@@ -225,6 +339,8 @@ describe("PairingView", () => {
         status: "naming",
         deviceName: "Living room iPad",
         starting: false,
+        issuedCode: "",
+        claiming: false,
       });
 
       fireEvent.change(nameField(), { target: { value: typed } });
@@ -241,6 +357,8 @@ describe("PairingView", () => {
         status: "naming",
         deviceName: "Living room iPad",
         starting: false,
+        issuedCode: "",
+        claiming: false,
       });
 
       fireEvent.click(pairButton());
@@ -255,6 +373,8 @@ describe("PairingView", () => {
         status: "naming",
         deviceName: "Living room iPad",
         starting: false,
+        issuedCode: "",
+        claiming: false,
       });
 
       // jsdom does not implement implicit submission on Enter, so the submit
@@ -271,6 +391,8 @@ describe("PairingView", () => {
         status: "naming",
         deviceName: "Living room iPad",
         starting: true,
+        issuedCode: "",
+        claiming: false,
       });
       expect(nameField().readOnly).toBe(true);
       cleanup();
@@ -279,6 +401,8 @@ describe("PairingView", () => {
         status: "naming",
         deviceName: "Living room iPad",
         starting: false,
+        issuedCode: "",
+        claiming: false,
       });
       expect(nameField().readOnly).toBe(false);
     });
@@ -303,6 +427,8 @@ describe("PairingView", () => {
           status: "naming",
           deviceName,
           starting,
+          issuedCode: "",
+          claiming: false,
         });
 
         expect(pairButton().disabled).toBe(true);
@@ -316,9 +442,162 @@ describe("PairingView", () => {
 
     it("enables Pair this device for a name with surrounding spaces", () => {
       // Asserts: button disabled flag.
-      renderView({ status: "naming", deviceName: " iPad ", starting: false });
+      renderView({
+        status: "naming",
+        deviceName: " iPad ",
+        starting: false,
+        issuedCode: "",
+        claiming: false,
+      });
 
       expect(pairButton().disabled).toBe(false);
+    });
+  });
+
+  describe("code from an administrator", () => {
+    it("offers an empty, unremembered code field in its own form below the name, with Use code disabled", () => {
+      // Asserts: textbox named Code from an administrator, its value, autocomplete, spellcheck, autocapitalize, autocorrect and maxlength attributes, aria-invalid, its form (not the name field's, and after it); button Use code disabled.
+      renderView(naming());
+
+      expect(codeField().value).toBe("");
+      expect(codeField().getAttribute("autocomplete")).toBe("off");
+      expect(codeField().getAttribute("spellcheck")).toBe("false");
+      expect(codeField().getAttribute("autocapitalize")).toBe("none");
+      expect(codeField().getAttribute("autocorrect")).toBe("off");
+      expect(codeField().maxLength).toBe(320);
+      expect(codeField().getAttribute("aria-invalid")).toBe("false");
+      expect(codeForm()).not.toBe(nameForm());
+      expect(
+        nameForm().compareDocumentPosition(codeForm()) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).not.toBe(0);
+      expect(codeButton().disabled).toBe(true);
+    });
+
+    it("shows the code it is given and enables Use code", () => {
+      // Asserts: code field value; Use code disabled flag.
+      renderView(naming({ issuedCode: ISSUED_CODE }));
+
+      expect(codeField().value).toBe(ISSUED_CODE);
+      expect(codeButton().disabled).toBe(false);
+    });
+
+    it.each([
+      { label: "a pasted code", typed: ISSUED_CODE },
+      { label: "a cleared field", typed: "" },
+    ])("reports $label to onIssuedCodeChange", ({ typed }) => {
+      // Asserts: onIssuedCodeChange call count and argument; onClaimCode, onDeviceNameChange and onPair call counts.
+      const { onIssuedCodeChange, onClaimCode, onDeviceNameChange, onPair } =
+        renderView(naming({ issuedCode: "dc-old" }));
+
+      fireEvent.change(codeField(), { target: { value: typed } });
+
+      expect(onIssuedCodeChange).toHaveBeenCalledTimes(1);
+      expect(onIssuedCodeChange).toHaveBeenCalledWith(typed);
+      expect(onClaimCode).not.toHaveBeenCalled();
+      expect(onDeviceNameChange).not.toHaveBeenCalled();
+      expect(onPair).not.toHaveBeenCalled();
+    });
+
+    it("claims once, without pairing or navigating, when Use code is clicked", () => {
+      // Asserts: onClaimCode and onPair call counts; defaultPrevented of each submit reaching document.
+      const submits = watchSubmits();
+      const { onClaimCode, onPair } = renderView(
+        naming({ issuedCode: ISSUED_CODE }),
+      );
+
+      fireEvent.click(codeButton());
+
+      expect(onClaimCode).toHaveBeenCalledTimes(1);
+      expect(onPair).not.toHaveBeenCalled();
+      expect(submits).toEqual([true]);
+    });
+
+    it("claims once and does not navigate when the code form is submitted with Enter", () => {
+      // Asserts: onClaimCode call count; dispatch result of submit (false = default prevented).
+      const { onClaimCode } = renderView(naming({ issuedCode: ISSUED_CODE }));
+
+      const notPrevented = fireEvent.submit(codeForm());
+
+      expect(onClaimCode).toHaveBeenCalledTimes(1);
+      expect(notPrevented).toBe(false);
+    });
+
+    it.each([
+      { label: "for an empty code", state: naming({ issuedCode: "" }) },
+      {
+        label: "for a code of only spaces",
+        state: naming({ issuedCode: "   " }),
+      },
+      {
+        label: "while claiming",
+        state: naming({ issuedCode: ISSUED_CODE, claiming: true }),
+      },
+      {
+        label: "while starting",
+        state: naming({ issuedCode: ISSUED_CODE, starting: true }),
+      },
+    ])("disables Use code $label and claims nothing", ({ state }) => {
+      // Asserts: Use code disabled flag; onClaimCode call count after a click and after a form submit.
+      const { onClaimCode } = renderView(state);
+
+      expect(codeButton().disabled).toBe(true);
+
+      fireEvent.click(codeButton());
+      fireEvent.submit(codeForm());
+
+      expect(onClaimCode).not.toHaveBeenCalled();
+    });
+
+    it("makes the code read-only while claiming, and editable otherwise", () => {
+      // Asserts: the code field's readOnly flag with claiming true, then false.
+      renderView(naming({ issuedCode: ISSUED_CODE, claiming: true }));
+      expect(codeField().readOnly).toBe(true);
+      cleanup();
+
+      renderView(naming({ issuedCode: ISSUED_CODE, claiming: false }));
+      expect(codeField().readOnly).toBe(false);
+    });
+
+    it("disables Pair this device while claiming and pairs nothing", () => {
+      // Asserts: Pair this device disabled flag; onPair call count after a click and after a submit of the name form.
+      const { onPair } = renderView(
+        naming({ issuedCode: ISSUED_CODE, claiming: true }),
+      );
+
+      expect(pairButton().disabled).toBe(true);
+
+      fireEvent.click(pairButton());
+      fireEvent.submit(nameForm());
+
+      expect(onPair).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { codeError: "rejected", shown: CODE_REJECTED, hidden: CODE_FAILED },
+      { codeError: "failed", shown: CODE_FAILED, hidden: CODE_REJECTED },
+    ] as const)(
+      "says so for a $codeError code and keeps it in the field",
+      ({ codeError, shown, hidden }) => {
+        // Asserts: the element holding this error's message; absence of the other message; code field value; the field's aria-invalid and its accessible description.
+        renderView(naming({ issuedCode: ISSUED_CODE, codeError }));
+
+        expect(screen.getByText(shown)).not.toBeNull();
+        expect(screen.queryByText(hidden)).toBeNull();
+        expect(codeField().value).toBe(ISSUED_CODE);
+        expect(codeField().getAttribute("aria-invalid")).toBe("true");
+        const describedBy = codeField().getAttribute("aria-describedby") ?? "";
+        expect(document.getElementById(describedBy)?.textContent).toBe(shown);
+      },
+    );
+
+    it("shows no code error when there is none", () => {
+      // Asserts: code field value; absence of both code error messages.
+      renderView(naming({ issuedCode: ISSUED_CODE }));
+
+      expect(codeField().value).toBe(ISSUED_CODE);
+      expect(screen.queryByText(CODE_REJECTED)).toBeNull();
+      expect(screen.queryByText(CODE_FAILED)).toBeNull();
     });
   });
 

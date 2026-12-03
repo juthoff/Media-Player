@@ -18,6 +18,14 @@
  *    named `Pair this device`.
  * 8. Rendering any story persists nothing: per story, `localStorage.length`
  *    and `sessionStorage.length`.
+ * 9. `HaveACode` shows its typed code ready to use (#1008): the `value` of the
+ *    textbox named `Code from an administrator` (the story's own
+ *    `args.state.issuedCode`, not empty) and the `disabled` flag of the
+ *    button named `Use code`.
+ * 10. `CodeRejected` says the code was not accepted and keeps it: the text
+ *     `That code was not accepted.` and the code field's `value`.
+ * 11. `Claiming` cannot be submitted twice or edited: the `disabled` flags of
+ *     `Use code` and `Pair this device`, and the code field's `readOnly`.
  *
  * Out of scope: message wording and callback behaviour (`PairingView.test.tsx`),
  * and the Storybook UI and its addons, which run in the Storybook dev server
@@ -34,10 +42,13 @@ const composed = composeStories(stories);
 
 /** The story names the module is specified to export, sorted. */
 const EXPECTED_STORIES = [
+  "Claiming",
+  "CodeRejected",
   "Expired",
   "Failed",
   "FailedRetryAfter",
   "GaveUp",
+  "HaveACode",
   "Naming",
   "Paired",
   "Refused",
@@ -45,6 +56,43 @@ const EXPECTED_STORIES = [
   "Waiting",
   "WaitingRtlName",
 ];
+
+/**
+ * Returns the field for a code from an administrator.
+ *
+ * @returns The textbox labelled `Code from an administrator`.
+ */
+function codeField(): HTMLInputElement {
+  return screen.getByRole("textbox", {
+    name: "Code from an administrator",
+  }) as HTMLInputElement;
+}
+
+/**
+ * Returns the button that claims the code.
+ *
+ * @returns The button named `Use code`.
+ */
+function useCodeButton(): HTMLButtonElement {
+  return screen.getByRole("button", { name: "Use code" }) as HTMLButtonElement;
+}
+
+/**
+ * Returns the `issuedCode` a story's naming state carries, failing the test
+ * when the story is missing or not in naming.
+ *
+ * @param name - The story's export name.
+ * @returns The code the story shows in the field.
+ */
+function storyIssuedCode(name: "HaveACode" | "CodeRejected"): string {
+  const Story = composed[name];
+  expect(Story, name).toBeDefined();
+  const state = Story.args.state;
+  if (state?.status !== "naming") {
+    throw new Error(`${name} must be given a naming state`);
+  }
+  return state.issuedCode;
+}
 
 /** Any Hebrew or Arabic letter (U+0590 to U+06FF), the right-to-left text `WaitingRtlName` must hold. */
 const RTL_LETTER = new RegExp(
@@ -60,7 +108,7 @@ afterEach(() => {
 });
 
 describe("PairingView stories", () => {
-  it("declares exactly Expired, Failed, FailedRetryAfter, GaveUp, Naming, Paired, Refused, Starting, Waiting and WaitingRtlName", () => {
+  it("declares exactly Claiming, CodeRejected, Expired, Failed, FailedRetryAfter, GaveUp, HaveACode, Naming, Paired, Refused, Starting, Waiting and WaitingRtlName", () => {
     // Asserts: the sorted names of the composed stories.
     expect(Object.keys(composed).sort()).toEqual(EXPECTED_STORIES);
   });
@@ -127,6 +175,44 @@ describe("PairingView stories", () => {
       name: "Pair this device",
     }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
+  });
+
+  it("renders HaveACode with its typed code and Use code enabled", () => {
+    // Asserts: code field value equals the story's non-empty issuedCode; Use code disabled flag.
+    const issuedCode = storyIssuedCode("HaveACode");
+    expect(issuedCode.trim()).not.toBe("");
+
+    render(<composed.HaveACode />);
+
+    expect(codeField().value).toBe(issuedCode);
+    expect(useCodeButton().disabled).toBe(false);
+  });
+
+  it("renders CodeRejected saying the code was not accepted, with the code still in the field", () => {
+    // Asserts: the text That code was not accepted.; code field value equals the story's issuedCode.
+    const issuedCode = storyIssuedCode("CodeRejected");
+
+    render(<composed.CodeRejected />);
+
+    expect(screen.getByText("That code was not accepted.")).not.toBeNull();
+    expect(codeField().value).toBe(issuedCode);
+  });
+
+  it("renders Claiming with Use code and Pair this device disabled and the code read-only", () => {
+    // Asserts: disabled flags of Use code and Pair this device; code field readOnly.
+    expect(composed.Claiming, "Claiming").toBeDefined();
+
+    render(<composed.Claiming />);
+
+    expect(useCodeButton().disabled).toBe(true);
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "Pair this device",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    expect(codeField().readOnly).toBe(true);
   });
 
   it("persists nothing to web storage when any story renders", () => {

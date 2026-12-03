@@ -1,4 +1,4 @@
-import type { FormEvent, ReactElement } from "react";
+import { type FormEvent, type ReactElement, useId } from "react";
 
 import { IsolatedText } from "../ui/IsolatedText";
 
@@ -9,6 +9,14 @@ import { IsolatedText } from "../ui/IsolatedText";
 const MAX_DEVICE_NAME_LENGTH = 64;
 
 /**
+ * The longest issued code the field takes: the contract's 256-character
+ * `deviceCode`, plus one space per group of four, since the admin screen
+ * shows the code grouped and a code typed from it keeps the spaces, which
+ * `PairingPage` removes before the claim.
+ */
+const MAX_ISSUED_CODE_LENGTH = 320;
+
+/**
  * What the pairing screen shows. `naming` asks for the name an approver will
  * see, `starting` while `startPairing` is in flight; `waiting` shows the user
  * code to approve. The four end states each say what happened and offer to
@@ -16,9 +24,21 @@ const MAX_DEVICE_NAME_LENGTH = 64;
  * ran out unapproved), `gave-up` (the server kept failing), and `failed`
  * (pairing could not start at all, with the server's `Retry-After` when it
  * named one). `paired` is the token stored.
+ *
+ * `naming` also carries the code an administrator issued (#1008): the code
+ * typed so far, whether `claimPairing` is checking it, and why the last one
+ * failed, `rejected` (the server will never accept it) or `failed` (it could
+ * not be checked, so the same code may work later).
  */
 export type PairingViewState =
-  | { status: "naming"; deviceName: string; starting: boolean }
+  | {
+      status: "naming";
+      deviceName: string;
+      starting: boolean;
+      issuedCode: string;
+      claiming: boolean;
+      codeError?: "rejected" | "failed";
+    }
   | { status: "waiting"; deviceName: string; userCode: string }
   | { status: "refused" }
   | { status: "expired" }
@@ -36,7 +56,17 @@ export interface PairingViewProps {
   onPair: () => void;
   /** Called once when the user asks to start over from an end state. */
   onStartOver: () => void;
+  /** Called with the field's new value on every edit of the issued code. */
+  onIssuedCodeChange: (code: string) => void;
+  /** Called once when the user asks to pair with the issued code. */
+  onClaimCode: () => void;
 }
+
+/** What each {@link PairingViewState} `codeError` says. */
+const CODE_ERRORS = {
+  rejected: "That code was not accepted.",
+  failed: "Could not check the code. Try again.",
+} as const;
 
 /**
  * The message each end state shows. Distinct on purpose: "refused" means
@@ -65,19 +95,16 @@ const END_MESSAGES = {
  *   onDeviceNameChange={setName}
  *   onPair={pair}
  *   onStartOver={startOver}
+ *   onIssuedCodeChange={setCode}
+ *   onClaimCode={claim}
  * />
  * ```
  */
-export function PairingView({
-  state,
-  onDeviceNameChange,
-  onPair,
-  onStartOver,
-}: PairingViewProps): ReactElement {
+export function PairingView(props: PairingViewProps): ReactElement {
   return (
     <section aria-labelledby="pairing-heading">
       <h2 id="pairing-heading">Pair this device</h2>
-      {body(state, onDeviceNameChange, onPair, onStartOver)}
+      {body(props)}
     </section>
   );
 }
@@ -85,28 +112,39 @@ export function PairingView({
 /**
  * Renders the part of the screen that depends on the state.
  *
- * @param state - The state to show.
- * @param onDeviceNameChange - Called on every edit of the name field.
- * @param onPair - Called when the naming form is submitted with a usable name.
- * @param onStartOver - Called from an end state's "Start over" button.
+ * @param props - The view's props; see {@link PairingViewProps}.
  * @returns The state's content.
  */
-function body(
-  state: PairingViewState,
-  onDeviceNameChange: (name: string) => void,
-  onPair: () => void,
-  onStartOver: () => void,
-): ReactElement {
+function body({
+  state,
+  onDeviceNameChange,
+  onPair,
+  onStartOver,
+  onIssuedCodeChange,
+  onClaimCode,
+}: PairingViewProps): ReactElement {
   switch (state.status) {
-    case "naming":
+    case "naming": {
+      // One request at a time: either form's request locks both forms.
+      const busy = state.starting || state.claiming;
       return (
-        <NamingForm
-          deviceName={state.deviceName}
-          starting={state.starting}
-          onDeviceNameChange={onDeviceNameChange}
-          onPair={onPair}
-        />
+        <>
+          <NamingForm
+            deviceName={state.deviceName}
+            busy={busy}
+            onDeviceNameChange={onDeviceNameChange}
+            onPair={onPair}
+          />
+          <IssuedCodeForm
+            issuedCode={state.issuedCode}
+            busy={busy}
+            codeError={state.codeError}
+            onIssuedCodeChange={onIssuedCodeChange}
+            onClaimCode={onClaimCode}
+          />
+        </>
       );
+    }
     case "waiting":
       return (
         <>
@@ -158,8 +196,11 @@ function retryHint(seconds: number | undefined): string | undefined {
 interface NamingFormProps {
   /** The name in the field. */
   deviceName: string;
-  /** Whether `startPairing` is in flight, which disables the button. */
-  starting: boolean;
+  /**
+   * Whether a pairing request is in flight, which disables the button and
+   * makes the field read-only: an edit made then would never be sent.
+   */
+  busy: boolean;
   /** Called on every edit of the field. */
   onDeviceNameChange: (name: string) => void;
   /** Called when the form is submitted with a usable name. */
@@ -175,11 +216,11 @@ interface NamingFormProps {
  */
 function NamingForm({
   deviceName,
-  starting,
+  busy,
   onDeviceNameChange,
   onPair,
 }: NamingFormProps): ReactElement {
-  const disabled = starting || deviceName.trim() === "";
+  const disabled = busy || deviceName.trim() === "";
   /**
    * Starts pairing instead of navigating. Checked again here because a form
    * can be submitted with its button disabled (Enter in the field, a script).
@@ -198,8 +239,7 @@ function NamingForm({
           type="text"
           value={deviceName}
           maxLength={MAX_DEVICE_NAME_LENGTH}
-          // An edit made while the request is in flight would never be sent.
-          readOnly={starting}
+          readOnly={busy}
           autoComplete="off"
           onChange={(event) => onDeviceNameChange(event.target.value)}
         />
@@ -207,6 +247,82 @@ function NamingForm({
       <button type="submit" disabled={disabled}>
         Pair this device
       </button>
+    </form>
+  );
+}
+
+/** What {@link IssuedCodeForm} needs. */
+interface IssuedCodeFormProps {
+  /** The code in the field. */
+  issuedCode: string;
+  /**
+   * Whether a pairing request is in flight, which disables the button and
+   * makes the field read-only.
+   */
+  busy: boolean;
+  /** Why the last code did not pair the device, if it did not. */
+  codeError: "rejected" | "failed" | undefined;
+  /** Called on every edit of the field. */
+  onIssuedCodeChange: (code: string) => void;
+  /** Called when the form is submitted with a usable code. */
+  onClaimCode: () => void;
+}
+
+/**
+ * The field for a code an administrator issued with `issuePairing`, for a
+ * device that cannot wait for an approval (#1008). It is its own form, so
+ * Enter in it uses the code and Enter in the name field still pairs by name.
+ *
+ * The code is a credential until it is claimed, so the field asks the browser
+ * not to remember or spell-check it. On an error the code stays in the field,
+ * so a typo can be fixed rather than typed again.
+ *
+ * @param props - See {@link IssuedCodeFormProps}.
+ * @returns The form, with the last error under it.
+ */
+function IssuedCodeForm({
+  issuedCode,
+  busy,
+  codeError,
+  onIssuedCodeChange,
+  onClaimCode,
+}: IssuedCodeFormProps): ReactElement {
+  const disabled = busy || issuedCode.trim() === "";
+  const errorId = useId();
+  /** Uses the code instead of navigating; checked again, as in {@link NamingForm}. */
+  const onSubmit = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    if (!disabled) {
+      onClaimCode();
+    }
+  };
+  return (
+    <form onSubmit={onSubmit}>
+      <label>
+        Code from an administrator{" "}
+        <input
+          type="text"
+          value={issuedCode}
+          maxLength={MAX_ISSUED_CODE_LENGTH}
+          readOnly={busy}
+          autoComplete="off"
+          spellCheck={false}
+          // The code is case-sensitive: iOS would capitalise its first letter.
+          autoCapitalize="none"
+          autoCorrect="off"
+          aria-invalid={codeError !== undefined}
+          aria-describedby={codeError !== undefined ? errorId : undefined}
+          onChange={(event) => onIssuedCodeChange(event.target.value)}
+        />
+      </label>
+      <button type="submit" disabled={disabled}>
+        Use code
+      </button>
+      {codeError !== undefined && (
+        <p id={errorId} role="alert">
+          {CODE_ERRORS[codeError]}
+        </p>
+      )}
     </form>
   );
 }
