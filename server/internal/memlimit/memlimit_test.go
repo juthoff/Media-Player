@@ -87,7 +87,6 @@ package memlimit_test
 
 import (
 	"context"
-	"errors"
 	"os"
 	"os/exec"
 	"slices"
@@ -197,16 +196,12 @@ func TestDispatchFailsClosedOnUnparseableLimit(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), subprocessTimeout)
 	defer cancel()
-	err = exec.CommandContext(ctx, self, argv...).Run()
-	var exitErr *exec.ExitError
-	if err == nil {
+	got := memlimit.ExitCodeOf(t, exec.CommandContext(ctx, self, argv...).Run(), nil)
+	if got == 0 {
 		t.Fatal("subprocess exited 0, want a non-zero exit for an unparseable limit")
 	}
-	if !errors.As(err, &exitErr) {
-		t.Fatalf("subprocess error = %v, want an *exec.ExitError", err)
-	}
-	if !memlimit.Failed(exitErr.ExitCode()) {
-		t.Errorf("subprocess exit code = %d, want one memlimit.Failed recognises", exitErr.ExitCode())
+	if !memlimit.Failed(got) {
+		t.Errorf("subprocess exit code = %d, want one memlimit.Failed recognises", got)
 	}
 }
 
@@ -226,16 +221,12 @@ func TestDispatchFailsClosedOnUnstartableTarget(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), subprocessTimeout)
 	defer cancel()
 	argv := memlimit.Args(64<<20, 0, "/nonexistent/binary-memlimit-test", nil)
-	err = exec.CommandContext(ctx, self, argv...).Run()
-	var exitErr *exec.ExitError
-	if err == nil {
+	got := memlimit.ExitCodeOf(t, exec.CommandContext(ctx, self, argv...).Run(), nil)
+	if got == 0 {
 		t.Fatal("subprocess exited 0, want a non-zero exit for a target that does not exist")
 	}
-	if !errors.As(err, &exitErr) {
-		t.Fatalf("subprocess error = %v, want an *exec.ExitError", err)
-	}
-	if !memlimit.Failed(exitErr.ExitCode()) {
-		t.Errorf("subprocess exit code = %d, want one memlimit.Failed recognises", exitErr.ExitCode())
+	if !memlimit.Failed(got) {
+		t.Errorf("subprocess exit code = %d, want one memlimit.Failed recognises", got)
 	}
 }
 

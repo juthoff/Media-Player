@@ -144,6 +144,46 @@ const exitHelperFellThrough = 99
 // fails the run instead of hanging it.
 const helperTimeout = 10 * time.Second
 
+// exitCodeOf returns the exit status of a subprocess that ran and finished with
+// err and printed out: 0 when err is nil, the *exec.ExitError's ExitCode
+// otherwise (-1 for a child a signal killed). Any other error, such as a child
+// that never started, fails t at once, naming err and out. It is the one copy
+// of the run, errors.As, ExitCode sequence the subprocess scenarios in this
+// file and memlimit_test.go share (#1254); memlimit_test.go reaches it as
+// ExitCodeOf through export_test.go. A caller passes nil for out when it did
+// not capture output.
+func exitCodeOf(t testing.TB, err error, out []byte) int {
+	t.Helper()
+
+	if err == nil {
+		return 0
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("subprocess error = %v, want an *exec.ExitError; output: %s", err, out)
+	}
+	return exitErr.ExitCode()
+}
+
+// runArgvHelper runs TestDispatchArgvHelper in a subprocess of self, the test
+// binary, with helperEnv set to mode, and returns its exit status (exitCodeOf,
+// so 0 for a clean exit) and its combined stdout and stderr, bounded by
+// helperTimeout. The output is captured rather than discarded: Dispatch
+// promises to write nothing to either descriptor on any path, so anything there
+// belongs in a failure message, as the helper's own diagnostics or as a
+// Dispatch that broke that promise.
+func runArgvHelper(t *testing.T, self, mode string) (code int, out []byte) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), helperTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, self, "-test.run="+helperName)
+	cmd.Env = append(os.Environ(), helperEnv+"="+mode)
+	out, err := cmd.CombinedOutput()
+	return exitCodeOf(t, err, out), out
+}
+
 // TestDispatchArgvHelper is the child half of scenarios 6, 7 and 12, not a
 // scenario of its own: it runs only in a subprocess a scenario spawned, and
 // skips immediately otherwise. It builds, inside the child, the argv its mode
@@ -220,35 +260,21 @@ func TestDispatchFailsClosedOnUnconvertibleArgv(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			ctx, cancel := context.WithTimeout(t.Context(), helperTimeout)
-			defer cancel()
-
-			cmd := exec.CommandContext(ctx, self, "-test.run="+helperName)
-			cmd.Env = append(os.Environ(), helperEnv+"="+tc.mode)
-			// Captured rather than discarded: Dispatch promises to write nothing
-			// to either descriptor on any path, so anything here belongs in the
-			// failure message — it is either the helper's own diagnostics or a
-			// Dispatch that broke that promise.
-			out, err := cmd.CombinedOutput()
-
-			if err == nil {
+			got, out := runArgvHelper(t, self, tc.mode)
+			if got == 0 {
 				t.Fatalf("subprocess exited 0, want exitExecFailed (%d) for an argv holding a NUL byte; output: %s",
 					exitExecFailed, out)
 			}
-			var exitErr *exec.ExitError
-			if !errors.As(err, &exitErr) {
-				t.Fatalf("subprocess error = %v, want an *exec.ExitError; output: %s", err, out)
-			}
-			if got := exitErr.ExitCode(); got != exitExecFailed {
+			if got != exitExecFailed {
 				if got == exitHelperFellThrough {
 					t.Fatalf("Dispatch returned from a trampoline invocation instead of exiting; output: %s", out)
 				}
 				t.Errorf("subprocess exit code = %d, want exitExecFailed (%d); output: %s",
 					got, exitExecFailed, out)
 			}
-			if !Failed(exitErr.ExitCode()) {
+			if !Failed(got) {
 				t.Errorf("Failed(%d) = false, want true: Dispatch's own failures must be distinguishable from the target's",
-					exitErr.ExitCode())
+					got)
 			}
 		})
 	}
@@ -284,24 +310,20 @@ func TestDispatchFailsClosedOnUnparseableNproc(t *testing.T) {
 			t.Parallel()
 
 			// Built from Args and then overwritten, as
-			// TestDispatchFailsClosedOnUnparseableLimit does for the limit:
-			// index 2 is where Args puts the cap, after the sentinel and limit.
+			// TestDispatchFailsClosedOnUnparseableLimit does for the limit.
 			argv := Args(64<<20, 512, echo, []string{"reached"})
-			argv[2] = tc.nproc
+			argv[argNproc] = tc.nproc
 
 			ctx, cancel := context.WithTimeout(t.Context(), helperTimeout)
 			defer cancel()
 			out, err := exec.CommandContext(ctx, self, argv...).CombinedOutput()
 
-			if err == nil {
+			got := exitCodeOf(t, err, out)
+			if got == 0 {
 				t.Fatalf("subprocess exited 0, want exitSetrlimitFailed (%d) for nproc %q; output: %s",
 					exitSetrlimitFailed, tc.nproc, out)
 			}
-			var exitErr *exec.ExitError
-			if !errors.As(err, &exitErr) {
-				t.Fatalf("subprocess error = %v, want an *exec.ExitError; output: %s", err, out)
-			}
-			if got := exitErr.ExitCode(); got != exitSetrlimitFailed {
+			if got != exitSetrlimitFailed {
 				t.Errorf("subprocess exit code = %d, want exitSetrlimitFailed (%d) for nproc %q — "+
 					"an unparseable cap must fail as an unparseable limit does; output: %s",
 					got, exitSetrlimitFailed, tc.nproc, out)
@@ -337,25 +359,11 @@ func TestDispatchFailsClosedOnShortTrampolineArgv(t *testing.T) {
 			// Failed recognises it.
 			t.Parallel()
 
-			ctx, cancel := context.WithTimeout(t.Context(), helperTimeout)
-			defer cancel()
-
-			cmd := exec.CommandContext(ctx, self, "-test.run="+helperName)
-			cmd.Env = append(os.Environ(), helperEnv+"="+tc.mode)
-			// Captured rather than discarded, as in scenarios 6 and 7: Dispatch
-			// writes nothing on any path, so anything here is the helper's own
-			// diagnostics or a Dispatch that broke that promise.
-			out, err := cmd.CombinedOutput()
-
-			if err == nil {
+			got, out := runArgvHelper(t, self, tc.mode)
+			if got == 0 {
 				t.Fatalf("subprocess exited 0, want exitSetrlimitFailed (%d) for a sentinel argv short of four fields; output: %s",
 					exitSetrlimitFailed, out)
 			}
-			var exitErr *exec.ExitError
-			if !errors.As(err, &exitErr) {
-				t.Fatalf("subprocess error = %v, want an *exec.ExitError; output: %s", err, out)
-			}
-			got := exitErr.ExitCode()
 			if got == exitHelperFellThrough {
 				t.Fatalf("Dispatch returned from a sentinel argv short of four fields instead of exiting "+
 					"exitSetrlimitFailed (%d); output: %s", exitSetrlimitFailed, out)
