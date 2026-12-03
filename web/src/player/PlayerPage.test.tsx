@@ -757,9 +757,9 @@ describe("PlayerPage audio", () => {
     fireEvent.loadedMetadata(video);
 
     expect(browserTracks.map((entry) => entry.enabled)).toEqual([false, true]);
-    const select = screen.getByRole("combobox", {
+    const select = screen.getByRole<HTMLSelectElement>("combobox", {
       name: "Audio",
-    }) as HTMLSelectElement;
+    });
     expect(select.value).toBe("1");
 
     fireEvent.change(select, { target: { value: "0" } });

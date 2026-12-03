@@ -484,7 +484,8 @@ describe("App", () => {
       expect(new Headers(init?.headers).get("Authorization")).toBe(
         `Bearer ${ADMIN_TOKEN}`,
       );
-      expect(JSON.parse(String(init?.body))).toEqual({
+      expect(typeof init?.body).toBe("string");
+      expect(JSON.parse(init?.body as string)).toEqual({
         deviceName: "Kitchen iPad",
       });
       expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBe(SEEDED_TOKEN);

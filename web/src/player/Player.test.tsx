@@ -162,7 +162,9 @@ function mentionsStreamUrl(arg: unknown): boolean {
     try {
       return JSON.stringify(arg).includes(STREAM_URL);
     } catch {
-      return String(arg).includes(STREAM_URL);
+      // A cyclic object cannot be serialised, and String() of it is only
+      // "[object Object]", which never mentions anything.
+      return false;
     }
   }
   return String(arg).includes(STREAM_URL);
@@ -385,9 +387,9 @@ describe("Player subtitles", () => {
       />,
     );
 
-    const select = screen.getByRole("combobox", {
+    const select = screen.getByRole<HTMLSelectElement>("combobox", {
       name: "Subtitles",
-    }) as HTMLSelectElement;
+    });
     expect(select.value).toBe("0");
     const video = onlyVideo(container);
     expect(
@@ -709,9 +711,9 @@ function enabledFlags(list: FakeBrowserTrack[]): boolean[] {
  * @returns The select labelled `Audio`, or null.
  */
 function audioMenu(): HTMLSelectElement | null {
-  return screen.queryByRole("combobox", {
+  return screen.queryByRole<HTMLSelectElement>("combobox", {
     name: "Audio",
-  }) as HTMLSelectElement | null;
+  });
 }
 
 describe("Player audio", () => {

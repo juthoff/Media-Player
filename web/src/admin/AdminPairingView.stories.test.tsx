@@ -63,9 +63,9 @@ const RTL_LETTER = new RegExp(
  * @returns The button named `Issue code`.
  */
 function issueButton(): HTMLButtonElement {
-  return screen.getByRole("button", {
+  return screen.getByRole<HTMLButtonElement>("button", {
     name: "Issue code",
-  }) as HTMLButtonElement;
+  });
 }
 
 afterEach(() => {
@@ -107,10 +107,10 @@ describe("AdminPairingView stories", () => {
 
     expect(issueButton().disabled).toBe(true);
     expect(
-      (screen.getByLabelText("Admin token") as HTMLInputElement).readOnly,
+      screen.getByLabelText<HTMLInputElement>("Admin token").readOnly,
     ).toBe(true);
     expect(
-      (screen.getByRole("textbox", { name: "Device name" }) as HTMLInputElement)
+      screen.getByRole<HTMLInputElement>("textbox", { name: "Device name" })
         .readOnly,
     ).toBe(true);
   });

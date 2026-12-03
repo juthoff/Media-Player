@@ -302,9 +302,9 @@ function renderPage(
  */
 function nameField(scope?: HTMLElement): HTMLInputElement {
   const queries = scope === undefined ? screen : within(scope);
-  return queries.getByRole("textbox", {
+  return queries.getByRole<HTMLInputElement>("textbox", {
     name: "Device name",
-  }) as HTMLInputElement;
+  });
 }
 
 /**
@@ -315,9 +315,9 @@ function nameField(scope?: HTMLElement): HTMLInputElement {
  */
 function pairButton(scope?: HTMLElement): HTMLButtonElement {
   const queries = scope === undefined ? screen : within(scope);
-  return queries.getByRole("button", {
+  return queries.getByRole<HTMLButtonElement>("button", {
     name: "Pair this device",
-  }) as HTMLButtonElement;
+  });
 }
 
 /**
@@ -328,9 +328,9 @@ function pairButton(scope?: HTMLElement): HTMLButtonElement {
  */
 function codeField(scope?: HTMLElement): HTMLInputElement {
   const queries = scope === undefined ? screen : within(scope);
-  return queries.getByRole("textbox", {
+  return queries.getByRole<HTMLInputElement>("textbox", {
     name: "Code from an administrator",
-  }) as HTMLInputElement;
+  });
 }
 
 /**
@@ -341,7 +341,7 @@ function codeField(scope?: HTMLElement): HTMLInputElement {
  */
 function codeButton(scope?: HTMLElement): HTMLButtonElement {
   const queries = scope === undefined ? screen : within(scope);
-  return queries.getByRole("button", { name: "Use code" }) as HTMLButtonElement;
+  return queries.getByRole<HTMLButtonElement>("button", { name: "Use code" });
 }
 
 /**

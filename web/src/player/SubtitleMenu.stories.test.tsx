@@ -49,9 +49,9 @@ afterEach(() => {
  * @returns The select labelled `Subtitles`.
  */
 function menu(): HTMLSelectElement {
-  return screen.getByRole("combobox", {
+  return screen.getByRole<HTMLSelectElement>("combobox", {
     name: "Subtitles",
-  }) as HTMLSelectElement;
+  });
 }
 
 describe("SubtitleMenu stories", () => {

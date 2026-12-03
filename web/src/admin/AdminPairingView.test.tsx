@@ -207,7 +207,7 @@ function renderView(state: AdminPairingViewState): {
  * @returns The input labelled `Admin token`.
  */
 function tokenField(): HTMLInputElement {
-  return screen.getByLabelText("Admin token") as HTMLInputElement;
+  return screen.getByLabelText<HTMLInputElement>("Admin token");
 }
 
 /**
@@ -216,9 +216,9 @@ function tokenField(): HTMLInputElement {
  * @returns The textbox labelled `Device name`.
  */
 function nameField(): HTMLInputElement {
-  return screen.getByRole("textbox", {
+  return screen.getByRole<HTMLInputElement>("textbox", {
     name: "Device name",
-  }) as HTMLInputElement;
+  });
 }
 
 /**
@@ -227,9 +227,9 @@ function nameField(): HTMLInputElement {
  * @returns The button named `Issue code`.
  */
 function issueButton(): HTMLButtonElement {
-  return screen.getByRole("button", {
+  return screen.getByRole<HTMLButtonElement>("button", {
     name: "Issue code",
-  }) as HTMLButtonElement;
+  });
 }
 
 /**

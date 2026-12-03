@@ -70,7 +70,7 @@ afterEach(() => {
  * @returns The select labelled `Audio`.
  */
 function menu(): HTMLSelectElement {
-  return screen.getByRole("combobox", { name: "Audio" }) as HTMLSelectElement;
+  return screen.getByRole<HTMLSelectElement>("combobox", { name: "Audio" });
 }
 
 /**

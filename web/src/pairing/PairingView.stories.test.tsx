@@ -63,9 +63,9 @@ const EXPECTED_STORIES = [
  * @returns The textbox labelled `Code from an administrator`.
  */
 function codeField(): HTMLInputElement {
-  return screen.getByRole("textbox", {
+  return screen.getByRole<HTMLInputElement>("textbox", {
     name: "Code from an administrator",
-  }) as HTMLInputElement;
+  });
 }
 
 /**
@@ -74,7 +74,7 @@ function codeField(): HTMLInputElement {
  * @returns The button named `Use code`.
  */
 function useCodeButton(): HTMLButtonElement {
-  return screen.getByRole("button", { name: "Use code" }) as HTMLButtonElement;
+  return screen.getByRole<HTMLButtonElement>("button", { name: "Use code" });
 }
 
 /**
@@ -171,9 +171,9 @@ describe("PairingView stories", () => {
     // Asserts: disabled flag of the button named Pair this device.
     render(<composed.Starting />);
 
-    const button = screen.getByRole("button", {
+    const button = screen.getByRole<HTMLButtonElement>("button", {
       name: "Pair this device",
-    }) as HTMLButtonElement;
+    });
     expect(button.disabled).toBe(true);
   });
 
@@ -206,11 +206,9 @@ describe("PairingView stories", () => {
 
     expect(useCodeButton().disabled).toBe(true);
     expect(
-      (
-        screen.getByRole("button", {
-          name: "Pair this device",
-        }) as HTMLButtonElement
-      ).disabled,
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: "Pair this device",
+      }).disabled,
     ).toBe(true);
     expect(codeField().readOnly).toBe(true);
   });

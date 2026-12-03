@@ -218,9 +218,9 @@ function renderView(state: PairingViewState): {
  * @returns The textbox labelled `Code from an administrator`.
  */
 function codeField(): HTMLInputElement {
-  return screen.getByRole("textbox", {
+  return screen.getByRole<HTMLInputElement>("textbox", {
     name: "Code from an administrator",
-  }) as HTMLInputElement;
+  });
 }
 
 /**
@@ -229,7 +229,7 @@ function codeField(): HTMLInputElement {
  * @returns The button named `Use code`.
  */
 function codeButton(): HTMLButtonElement {
-  return screen.getByRole("button", { name: "Use code" }) as HTMLButtonElement;
+  return screen.getByRole<HTMLButtonElement>("button", { name: "Use code" });
 }
 
 /**
@@ -250,9 +250,9 @@ function codeForm(): HTMLFormElement {
  * @returns The textbox labelled `Device name`.
  */
 function nameField(): HTMLInputElement {
-  return screen.getByRole("textbox", {
+  return screen.getByRole<HTMLInputElement>("textbox", {
     name: "Device name",
-  }) as HTMLInputElement;
+  });
 }
 
 /**
@@ -261,9 +261,9 @@ function nameField(): HTMLInputElement {
  * @returns The button named `Pair this device`.
  */
 function pairButton(): HTMLButtonElement {
-  return screen.getByRole("button", {
+  return screen.getByRole<HTMLButtonElement>("button", {
     name: "Pair this device",
-  }) as HTMLButtonElement;
+  });
 }
 
 /**

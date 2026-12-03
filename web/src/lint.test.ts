@@ -30,6 +30,10 @@
  *   8. Prettier with the root `.prettierignore` passed as the lint scripts
  *      pass it — checks: `getFileInfo(...).ignored` is true for web/README.md
  *      and generated/schema.ts, false for web/src/App.tsx
+ *   9. a promise started and dropped — checks: no fatal message, a message
+ *      with ruleId `@typescript-eslint/no-floating-promises` at severity 2,
+ *      and the same rule at severity 2 in the resolved config for
+ *      packages/api-client/src/index.ts (the type-checked set, #652)
  *
  * Out of scope: the full rule set of each shared config (owned upstream), and
  * the `lint` scripts and Makefile wiring (pinned in server/web_lint_test.go).
@@ -48,10 +52,14 @@ const repoRoot = decodeURIComponent(
 ).replace(/\/$/, "");
 
 /**
- * probePath is the path the probe sources are linted as. It does not exist
- * on disk; ESLint uses it only to pick the config block that applies.
+ * probePath is the path the probe sources are linted as: a real component of
+ * the web workspace, whose text is replaced by the probe's for the lint and
+ * never read or written. It must exist and belong to web/tsconfig.json,
+ * because the type-aware rules (#652) parse through the TypeScript project
+ * service, which refuses a file no project includes. It also picks the
+ * config block that applies, the one for web sources.
  */
-const probePath = `${repoRoot}/web/src/LintProbe.tsx`;
+const probePath = `${repoRoot}/web/src/App.tsx`;
 
 /**
  * newESLint builds an ESLint instance rooted at the repository, so it loads
@@ -226,6 +234,43 @@ describe("eslint.config.mjs", () => {
     for (const [id, level] of severity) {
       expect([0, 2], id).toContain(level);
     }
+  });
+
+  /**
+   * Scenario 9: the type-checked typescript-eslint set is on (#652), so a
+   * promise nobody awaits or handles fails the lint, in the web client and in
+   * the API client package alike.
+   */
+  it("reports a floating promise as a no-floating-promises error", async () => {
+    // Attributes checked: message.ruleId, message.severity; resolved config
+    // severity of the rule for packages/api-client/src/index.ts
+    const code = [
+      "/** Resolves later, for the floating-promise probe. */",
+      "async function later(): Promise<number> {",
+      "  return 1;",
+      "}",
+      "",
+      "/** Starts {@link later} and drops its promise. */",
+      "export function Probe() {",
+      "  later();",
+      "  return null;",
+      "}",
+      "",
+    ].join("\n");
+    const messages = await lintProbe(code);
+    expect(messages.filter((m) => m.fatal === true)).toEqual([]);
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        ruleId: "@typescript-eslint/no-floating-promises",
+        severity: 2,
+      }),
+    );
+
+    const config = (await newESLint().calculateConfigForFile(
+      `${repoRoot}/packages/api-client/src/index.ts`,
+    )) as { rules?: Record<string, unknown> };
+    const setting = config.rules?.["@typescript-eslint/no-floating-promises"];
+    expect(Array.isArray(setting) ? setting[0] : setting).toBe(2);
   });
 
   /**

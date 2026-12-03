@@ -872,7 +872,7 @@ describe("usePlayback", () => {
     { label: "movie", item: MOVIE_ITEM, answer: SUBTITLED_MOVIE },
     {
       label: "episode",
-      item: { type: "episode", id: "7" } as PlaybackItem,
+      item: { type: "episode", id: "7" } satisfies PlaybackItem,
       answer: SUBTITLED_EPISODE,
     },
   ])(
@@ -928,7 +928,7 @@ describe("usePlayback", () => {
     { label: "movie", item: MOVIE_ITEM, answer: DUBBED_MOVIE },
     {
       label: "episode",
-      item: { type: "episode", id: "7" } as PlaybackItem,
+      item: { type: "episode", id: "7" } satisfies PlaybackItem,
       answer: DUBBED_EPISODE,
     },
   ])(

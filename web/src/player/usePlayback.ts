@@ -116,9 +116,9 @@ export interface Playback {
   /** The state to render. */
   state: PlaybackState;
   /** Hand the `<video>` element's `error` event here, with its `currentTime`, error code and paused state. */
-  onMediaError(currentTime: number, failure?: MediaFailure): void;
+  onMediaError: (currentTime: number, failure?: MediaFailure) => void;
   /** Hand the `<video>` element's `loadedmetadata` event here. */
-  onMediaLoaded(): void;
+  onMediaLoaded: () => void;
 }
 
 /**

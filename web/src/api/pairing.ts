@@ -82,6 +82,25 @@ function isRetryable(error: unknown): boolean {
 }
 
 /**
+ * The error an aborted wait rejects with: the signal's own reason, the same
+ * object, so a caller can tell its abort apart by identity. `abort()` with no
+ * argument makes that an `AbortError` `DOMException`. A reason that is neither
+ * an `Error` nor a `DOMException` (`abort("stop")`) is wrapped in one, since
+ * such a rejection carries no stack and slips past `instanceof` checks.
+ *
+ * @param signal - An aborted signal.
+ * @returns The reason, or an `AbortError` naming it.
+ */
+function abortReason(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  // DOMException is checked on its own: in some runtimes (jsdom among them)
+  // it does not inherit from Error, though the DOM types say it does.
+  return reason instanceof Error || reason instanceof DOMException
+    ? reason
+    : new DOMException(String(reason), "AbortError");
+}
+
+/**
  * Waits on a real timer, rejecting with the signal's reason if it aborts first.
  *
  * @param ms - How long to wait.
@@ -91,13 +110,16 @@ function isRetryable(error: unknown): boolean {
 function timerSleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted === true) {
-      reject(signal.reason);
+      reject(abortReason(signal));
       return;
     }
     /** Cancels the timer and rejects with the abort reason. */
     const onAbort = (): void => {
       clearTimeout(timer);
-      reject(signal?.reason);
+      // Only ever called by the signal's own abort event, so it is defined.
+      if (signal !== undefined) {
+        reject(abortReason(signal));
+      }
     };
     const timer = setTimeout(
       () => {

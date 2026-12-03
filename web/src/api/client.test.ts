@@ -249,6 +249,21 @@ function seenRequest(
 }
 
 /**
+ * Parses a request body the client sent as JSON text, failing the test when
+ * it sent anything else (a missing body, a Blob, a FormData).
+ *
+ * @param body - The body of a {@link SeenRequest}.
+ * @returns The parsed JSON.
+ * @throws Error when the body is not a string.
+ */
+function jsonBody(body: RequestInit["body"]): unknown {
+  if (typeof body !== "string") {
+    throw new Error(`expected a JSON text body, got ${typeof body}`);
+  }
+  return JSON.parse(body);
+}
+
+/**
  * Awaits a promise that must reject and returns what it rejected with.
  *
  * @param promise - The promise expected to reject.
@@ -310,7 +325,9 @@ describe("createApiClient", () => {
   it("percent-encodes an identifier holding a slash and a space into the path", async () => {
     // Asserts: fetched URL of getMovie and createStreamUrl for id "a/b c".
     const fetchMock = vi.fn<typeof fetch>(async (input) =>
-      String(input).includes("stream-url")
+      (input instanceof Request ? input.url : input.toString()).includes(
+        "stream-url",
+      )
         ? jsonResponse(200, STREAM)
         : jsonResponse(200, MOVIE),
     );
@@ -771,7 +788,7 @@ describe("createApiClient claimPairing", () => {
     const request = seenRequest(fetchMock, 0);
     expect(request.url).toBe("/api/v1/pairing/claim");
     expect(request.method).toBe("POST");
-    expect(JSON.parse(String(request.body))).toEqual({
+    expect(jsonBody(request.body)).toEqual({
       deviceCode: DEVICE_CODE,
     });
     expect(request.headers.get("Content-Type")).toBe("application/json");
@@ -1024,7 +1041,7 @@ describe("createApiClient startPairing", () => {
     const request = seenRequest(fetchMock, 0);
     expect(request.url).toBe("/api/v1/pairing");
     expect(request.method).toBe("POST");
-    expect(JSON.parse(String(request.body))).toEqual({
+    expect(jsonBody(request.body)).toEqual({
       deviceName: DEVICE_NAME,
     });
     expect(request.headers.get("Content-Type")).toBe("application/json");
@@ -1250,7 +1267,7 @@ describe("createApiClient issuePairing", () => {
     const request = seenRequest(fetchMock, 0);
     expect(request.url).toBe("/api/v1/admin/pairing");
     expect(request.method).toBe("POST");
-    expect(JSON.parse(String(request.body))).toEqual({
+    expect(jsonBody(request.body)).toEqual({
       deviceName: DEVICE_NAME,
     });
     expect(request.headers.get("Content-Type")).toBe("application/json");

@@ -27,7 +27,9 @@ come. The client is M5.
 `lint` runs ESLint and then `prettier --check` over the workspace. Neither tool has a config here:
 the root `eslint.config.mjs` and `.prettierrc.json` serve every workspace, and the script passes the
 root `.prettierignore` explicitly because Prettier only looks for one in its working directory.
-ESLint applies the JavaScript and typescript-eslint recommended sets plus eslint-plugin-react-hooks'
+ESLint applies the JavaScript and typescript-eslint recommended sets, typescript-eslint's
+type-checked rules (`no-floating-promises`, `no-misused-promises`, the `no-unsafe-*` family; #652)
+through the TypeScript project service, which is why lint takes a few seconds, plus eslint-plugin-react-hooks'
 v7 `recommended` set, the React Compiler rules (`use-memo`, `set-state-in-effect`, `refs`, …)
 included, every one raised to an error (#651); style is Prettier's alone. One file-scoped exception,
 `set-state-in-effect` off for `src/player/Player.tsx`, waits on #1272.
