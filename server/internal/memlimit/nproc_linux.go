@@ -18,7 +18,7 @@ func setNprocCap(nproc uint64) error {
 // nprocSoftCap returns the soft RLIMIT_NPROC setNprocCap(nproc) would leave in
 // force, without changing anything: the Cur of the same clampedRlimit, so nproc
 // clamped the same way, or nproc as asked when this process's own limit cannot
-// be read. Dispatch checks the task budget against it before lowering the
+// be read. checkTaskBudget checks the task budget against it before lowering the
 // limit (#1249), so the /proc scan that counts the budget still runs under the
 // inherited limit, where the Go runtime can start a thread if it needs one.
 func nprocSoftCap(nproc uint64) uint64 {

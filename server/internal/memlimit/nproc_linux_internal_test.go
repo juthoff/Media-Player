@@ -8,8 +8,9 @@
 //
 // Package memlimit, not memlimit_test: nprocSoftCap, countUIDTasks,
 // rlimitNproc and exitProcessBudgetExhausted are unexported. Linux only by
-// build tag, because rlimitNproc is defined only there; nproc_other_internal_test.go
-// covers nprocSoftCap everywhere else.
+// build tag, because rlimitNproc and nprocSoftCap are defined only there (#1258:
+// only linux's checkTaskBudget calls nprocSoftCap; taskbudget_other_internal_test.go
+// covers the no-op checkTaskBudget everywhere else).
 //
 // Scenario 20 cannot be staged with two chained trampolines, the shape
 // nproc_test.go's scenario 11 uses. The outer trampoline execs into the inner

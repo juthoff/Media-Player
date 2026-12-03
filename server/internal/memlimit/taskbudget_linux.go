@@ -4,8 +4,38 @@ package memlimit
 
 import (
 	"os"
+	"runtime"
 	"strconv"
+	"syscall"
 )
+
+// checkTaskBudget exits exitProcessBudgetExhausted when the process cap nproc,
+// as setNprocCap will clamp it (nprocSoftCap), leaves the target fewer than
+// targetTaskReserve tasks because other processes of this real uid already hold
+// the rest (#1249). It returns, and Dispatch goes on to apply the cap, in every
+// other case: nproc zero, which applies no cap, and a root trampoline, which the
+// kernel does not hold to RLIMIT_NPROC in the initial namespace (nor a process
+// with CAP_SYS_RESOURCE or CAP_SYS_ADMIN, which a pool uid has dropped, so this
+// check does not ask).
+//
+// It allocates, through countUIDTasks' /proc scan, so Dispatch must call it
+// before the RLIMIT_AS ceiling, and before setNprocCap so the runtime can still
+// start a thread if it wants one. Before returning it runs a GC: the scan leaves
+// a few KB of garbage per pid, enough on a crowded /proc to start a GC cycle
+// that could still be running, and mapping memory, once the ceiling is in
+// force, where a failed mmap is a fatal runtime error on stderr rather than an
+// exit Failed knows. Finishing any such cycle here, while the ceiling is still
+// the inherited one, leaves nothing after it to allocate.
+func checkTaskBudget(nproc uint64) {
+	if nproc == 0 || syscall.Getuid() == 0 {
+		return
+	}
+	uid := uint32(syscall.Getuid()) //nolint:gosec // a uid is a 32-bit value the kernel hands back as int
+	if budgetExhausted(nprocSoftCap(nproc), countUIDTasks(uid, os.Getpid())) {
+		os.Exit(exitProcessBudgetExhausted)
+	}
+	runtime.GC()
+}
 
 // countUIDTasks returns how many tasks, threads included, the processes in
 // /proc whose real uid is uid hold, leaving out process self: the count

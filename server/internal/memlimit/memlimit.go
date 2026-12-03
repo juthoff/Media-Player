@@ -386,7 +386,7 @@ func setClampedLimit(resource int, requested uint64) error {
 // the package comment) and replaces the process image with the real target.
 // A nonzero nproc in the invocation also lowers RLIMIT_NPROC on linux (see
 // setNprocCap), after checking that the cap leaves the target room
-// (budgetExhausted). It never returns on that path: either the exec succeeds,
+// (checkTaskBudget). It never returns on that path: either the exec succeeds,
 // in which case this process is no longer running Go code, or it does not, in
 // which case Dispatch exits with exitSetrlimitFailed, exitExecFailed or
 // exitProcessBudgetExhausted — see Failed for what a caller must do with those.
@@ -487,25 +487,11 @@ func Dispatch(args []string) {
 		// The task budget before the cap (#1249): with every child sharing one
 		// uid, a leftover may already hold most of the cap, and a target exec'd
 		// into what is left fails its first thread or fork with EAGAIN and
-		// exits as if refusing the file. Counted before setNprocCap lowers the
-		// limit, so the /proc scan can still start a thread if the runtime
-		// wants one, and before the RLIMIT_AS ceiling, since it allocates.
-		// Root is skipped because the kernel does not enforce RLIMIT_NPROC on
-		// the initial namespace's root (nor on CAP_SYS_RESOURCE/CAP_SYS_ADMIN,
-		// which a pool uid has dropped, so this check does not ask).
-		if nproc > 0 && syscall.Getuid() != 0 {
-			uid := uint32(syscall.Getuid()) //nolint:gosec // a uid is a 32-bit value the kernel hands back as int
-			if budgetExhausted(nprocSoftCap(nproc), countUIDTasks(uid, os.Getpid())) {
-				os.Exit(exitProcessBudgetExhausted)
-			}
-			// The scan leaves a few KB of garbage per pid, enough on a crowded
-			// /proc to start a GC cycle that could still be running, and mapping
-			// memory, once the RLIMIT_AS ceiling below is in force, where a
-			// failed mmap is a fatal runtime error on stderr rather than an
-			// exit Failed knows. Finish any such cycle while the ceiling is
-			// still the inherited one; nothing after this allocates.
-			runtime.GC()
-		}
+		// exits as if refusing the file. Checked before setNprocCap lowers the
+		// limit, so its /proc scan can still start a thread if the runtime
+		// wants one, and before the RLIMIT_AS ceiling, since it allocates; it
+		// ends with a GC, so nothing after it allocates.
+		checkTaskBudget(nproc)
 		// The process cap next (#1237): it allocates nothing either, but the
 		// order keeps every Setrlimit ahead of the one that leaves the runtime
 		// over its own budget.
