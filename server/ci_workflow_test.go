@@ -175,6 +175,27 @@
 //     whose fields contain `test`, `-exec`, `sudo`, `-count=1` and
 //     `./internal/media`, so go test builds the test binary as the runner user
 //     and only the binary runs as root, in the package directory
+//  19. The embedded web bundle (issue #723), in four parts:
+//     19a. The step — checks: some step's trimmed `run` is exactly `make
+//     check-webui-embedded`, in the job that runs `make test` and at a higher
+//     step index (the gate reports first)
+//     19b. Prerequisites — checks: in that job, at a lower step index than
+//     `make check-webui-embedded`, steps whose `uses` start with
+//     `actions/setup-go@` and `actions/setup-node@` and a step whose trimmed
+//     `run` is `npm ci`, so the check's `make build` really builds the bundle
+//     instead of skipping npm
+//     19c. The rule — checks: the Makefile's check-webui-embedded rule lists
+//     `build` among its prerequisites, and `make -n check-webui-embedded`
+//     prints a `test -f` or `[ -f` (optionally negated with `!`, or `-s`)
+//     check on server/internal/webui/dist/index.html on a line after the go
+//     build of bin/mediaserver, so the check looks at the copy the server
+//     embeds, after the build that produces it
+//     19d. The verdict — checks: `make -f <repo Makefile> -o build
+//     check-webui-embedded`, run in a temporary directory so the build is
+//     skipped and the checked path resolves under it, exits non-zero and names
+//     index.html when server/internal/webui/dist/index.html is absent (and is
+//     not make's own "No rule to make target"), and exits zero when it is
+//     present
 //
 // Scenarios 7, 8 and 9 run through checkWorkflowRunsOnGitHubHostedUbuntu,
 // checkWorkflowGrantsReadOnlyContents, checkWorkflowPinsActionsToCommitSHAs
@@ -188,6 +209,9 @@ package server_test
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -1209,6 +1233,196 @@ func TestCIWorkflowKeysTheGoCacheOnTheLintToolSums(t *testing.T) {
 	if found == 0 {
 		t.Errorf("%s job %s has no step using actions/setup-go@…, so nothing keys its module cache",
 			ciWorkflowPath, jobID)
+	}
+}
+
+// ciCheckWebUIEmbedded is the Makefile target issue #723 adds, and CI runs, to
+// fail a build whose server would embed no web client.
+const ciCheckWebUIEmbedded = "check-webui-embedded"
+
+// ciWebUIIndex is the bundle entry point the server embeds, relative to the
+// directory make runs in: the Makefile's $(WEBUI_DIST)/index.html.
+const ciWebUIIndex = "server/internal/webui/dist/index.html"
+
+// ciWebUIIndexCheck matches a shell existence test on ciWebUIIndex — `test` or
+// `[`, optionally negated, with -f or -s — the path bare, quoted or behind an
+// absolute prefix such as an expanded $(CURDIR).
+var ciWebUIIndexCheck = regexp.MustCompile(`(\btest|\[)\s+(!\s+)?-[fs]\s+["']?(\S*/)?` +
+	regexp.QuoteMeta(ciWebUIIndex) + `\b`)
+
+// ciMakeCheckWebUIEmbeddedStep finds the step of the CI workflow whose trimmed
+// `run` is exactly `make check-webui-embedded`, failing the test if no job has
+// one, and returns its job id and step index.
+func ciMakeCheckWebUIEmbeddedStep(t *testing.T, wf workflow) (string, int) {
+	t.Helper()
+
+	return workflowRunStep(t, wf, ciWorkflowPath, "make "+ciCheckWebUIEmbedded)
+}
+
+// TestCIWorkflowChecksTheWebBundleIsEmbedded pins scenario 19a: the gate job
+// runs `make check-webui-embedded` after `make test`.
+func TestCIWorkflowChecksTheWebBundleIsEmbedded(t *testing.T) {
+	t.Parallel()
+
+	wf := loadCIWorkflow(t)
+	checkJob, check := ciMakeCheckWebUIEmbeddedStep(t, wf)
+	testJob, makeTest := ciMakeTestStep(t, wf)
+
+	// Attributes checked: the two steps' job ids are equal, and the check's
+	// step index is higher than `make test`'s
+	if checkJob != testJob {
+		t.Fatalf("`make %s` runs in job %s, want the gate's job %s, which already has both toolchains "+
+			"and node_modules", ciCheckWebUIEmbedded, checkJob, testJob)
+	}
+	if check <= makeTest {
+		t.Errorf("job %s: `make %s` at step %d runs before `make test` at step %d; the gate reports first",
+			checkJob, ciCheckWebUIEmbedded, check, makeTest)
+	}
+}
+
+// TestCIWorkflowPreparesTheRunnerBeforeMakeCheckWebUIEmbedded pins scenario
+// 19b: each prerequisite of a real bundle build sits earlier in the job that
+// runs `make check-webui-embedded`.
+func TestCIWorkflowPreparesTheRunnerBeforeMakeCheckWebUIEmbedded(t *testing.T) {
+	t.Parallel()
+
+	wf := loadCIWorkflow(t)
+	jobID, check := ciMakeCheckWebUIEmbeddedStep(t, wf)
+	steps := wf.Jobs[jobID].Steps
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// matches reports whether a step is the prerequisite.
+		matches func(step workflowStep) bool
+	}{
+		{
+			name:    "setup-go installs the Go toolchain",
+			matches: func(step workflowStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-go@") },
+		},
+		{
+			name:    "setup-node installs the Node toolchain",
+			matches: func(step workflowStep) bool { return strings.HasPrefix(step.Uses, "actions/setup-node@") },
+		},
+		{
+			name:    "npm ci installs the workspace dependencies",
+			matches: func(step workflowStep) bool { return strings.TrimSpace(step.Run) == "npm ci" },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Attributes checked: whether a step before `make
+			// check-webui-embedded` in its job matches the prerequisite.
+			if !slices.ContainsFunc(steps[:check], tt.matches) {
+				t.Errorf("job %s has no such step before `make %s` at step %d", jobID, ciCheckWebUIEmbedded, check)
+			}
+		})
+	}
+}
+
+// TestMakeCheckWebUIEmbeddedChecksTheEmbeddedCopyAfterBuilding pins scenario
+// 19c: the rule depends on `build`, and its dry run tests for the embedded
+// index.html after the server binary is built.
+func TestMakeCheckWebUIEmbeddedChecksTheEmbeddedCopyAfterBuilding(t *testing.T) {
+	t.Parallel()
+
+	// Attributes checked: the rule line's prerequisites contain `build`
+	prereqs, ok := makefilePrereqs(readRepoFile(t, "Makefile", ""), ciCheckWebUIEmbedded)
+	if !ok {
+		t.Fatalf("the Makefile has no %s: rule; issue #723 adds it so CI fails a build that embeds no "+
+			"web client", ciCheckWebUIEmbedded)
+	}
+	if !slices.Contains(prereqs, "build") {
+		t.Errorf("%s: prerequisites = %q, want them to include build, so the check runs on what "+
+			"`make build` just produced", ciCheckWebUIEmbedded, prereqs)
+	}
+
+	// Attributes checked: the index of the dry run's go build line for
+	// bin/mediaserver, and the index of a later line testing ciWebUIIndex
+	lines := strings.Split(makeDryRun(t, ciCheckWebUIEmbedded), "\n")
+	goBuild := slices.IndexFunc(lines, func(line string) bool {
+		fields := strings.Fields(line)
+		at := slices.Index(fields, "-o")
+		return slices.Contains(fields, "build") && at >= 0 && at+1 < len(fields) &&
+			strings.HasSuffix(fields[at+1], "/bin/mediaserver")
+	})
+	if goBuild < 0 {
+		t.Fatalf("make -n %s printed no go build -o …/bin/mediaserver, so it does not reach build:\n%s",
+			ciCheckWebUIEmbedded, strings.Join(lines, "\n"))
+	}
+	if !slices.ContainsFunc(lines[goBuild+1:], ciWebUIIndexCheck.MatchString) {
+		t.Errorf("make -n %s printed no `test -f`/`[ -f` on %s after the go build at line %d; the check "+
+			"must look at the copy the server embeds, once the build has made it:\n%s",
+			ciCheckWebUIEmbedded, ciWebUIIndex, goBuild, strings.Join(lines, "\n"))
+	}
+}
+
+// TestMakeCheckWebUIEmbeddedFailsWithoutTheBundle pins scenario 19d: with the
+// build skipped (`-o build`), the recipe alone fails when the embedded
+// index.html is absent and passes when it is there. make runs in a temporary
+// directory with -f naming the real Makefile, so the relative
+// $(WEBUI_DIST)/index.html resolves under that directory and the repository's
+// own build output is never read.
+func TestMakeCheckWebUIEmbeddedFailsWithoutTheBundle(t *testing.T) {
+	t.Parallel()
+
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip("skipping: make is not on PATH")
+	}
+	makefile := filepath.Join(makefileRoot(t), "Makefile")
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// present reports whether the test writes ciWebUIIndex before running
+		// the target.
+		present bool
+		// wantFail reports whether the target must exit non-zero.
+		wantFail bool
+	}{
+		{name: "index.html absent fails", present: false, wantFail: true},
+		{name: "index.html present passes", present: true, wantFail: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			// The dist directory exists in both cases, as build-web leaves it
+			// with only .gitkeep when there is no bundle.
+			index := filepath.Join(dir, filepath.FromSlash(ciWebUIIndex))
+			dist := filepath.Dir(index)
+			if err := os.MkdirAll(dist, 0o755); err != nil {
+				t.Fatalf("mkdir %s: %v", dist, err)
+			}
+			if err := os.WriteFile(filepath.Join(dist, ".gitkeep"), nil, 0o644); err != nil {
+				t.Fatalf("write .gitkeep: %v", err)
+			}
+			if tt.present {
+				if err := os.WriteFile(index, []byte("<!doctype html>\n"), 0o644); err != nil {
+					t.Fatalf("write %s: %v", index, err)
+				}
+			}
+
+			cmd := exec.Command("make", "-f", makefile, "-o", "build", ciCheckWebUIEmbedded)
+			cmd.Dir = dir
+			out, err := cmd.CombinedOutput()
+
+			// Attributes checked: whether make exited non-zero, that a failure
+			// is not make's missing-rule error, and that it names index.html
+			if strings.Contains(string(out), "No rule to make target") {
+				t.Fatalf("make %s: the Makefile has no such target; issue #723 adds it:\n%s",
+					ciCheckWebUIEmbedded, out)
+			}
+			if failed := err != nil; failed != tt.wantFail {
+				t.Fatalf("make -o build %s with index.html present=%t: err = %v, want failure=%t:\n%s",
+					ciCheckWebUIEmbedded, tt.present, err, tt.wantFail, out)
+			}
+			if tt.wantFail && !strings.Contains(string(out), "index.html") {
+				t.Errorf("make -o build %s failed without naming index.html, so the log does not say "+
+					"what is missing:\n%s", ciCheckWebUIEmbedded, out)
+			}
+		})
 	}
 }
 

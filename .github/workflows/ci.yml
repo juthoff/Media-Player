@@ -83,6 +83,14 @@ jobs:
       - name: make test-root
         run: make test-root
 
+      # `make test` compiles against the empty placeholder under
+      # server/internal/webui/dist, so nothing above proves the real bundle is
+      # embedded. This builds the web client and the server and fails when no
+      # index.html reached the embed directory (#723). Last, so it never hides
+      # the gate's own verdict.
+      - name: make check-webui-embedded
+        run: make check-webui-embedded
+
   # Runs the Go suite under the race detector (#699). `make test` forces
   # CGO_ENABLED=0, so -race can never run there; `make test-race` opts cgo back
   # in on its own recipe line, which is why nothing here sets CGO_ENABLED. The

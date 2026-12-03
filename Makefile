@@ -98,7 +98,7 @@ GO_LDFLAGS    := -X main.version=$(VERSION)
 .DEFAULT_GOAL := help
 
 # No target here writes a file of its own name; build and test only aggregate.
-.PHONY: help generate check-generated build build-server build-web build-linux-arm64 build-linux-amd64 \
+.PHONY: help generate check-generated check-webui-embedded build build-server build-web build-linux-arm64 build-linux-amd64 \
         addon-context addon-manifest addon-image addon-publish addon-tag-push addon-push addon-push-measure addon-push-release image-context image \
         test test-server test-race test-root test-playback test-web test-hooks typecheck-web lint-web lint-contract storybook-web \
         check-binaries fmt fmt-check vet lint-go audit tidy run clean
@@ -187,6 +187,17 @@ build-web:
 	else \
 	  echo "web/dist/index.html not found — the server will embed no web client"; \
 	fi
+
+# Builds, then fails unless the bundle actually landed next to the go:embed
+# directive (#723). build-web only prints a message and carries on when the npm
+# build left no web/dist/index.html, so a broken bundle would otherwise still
+# produce a green build with a server that embeds no web client. CI's test job
+# runs this after `make test`. The path is relative to the directory make runs
+# in, so server/ci_workflow_test.go can exercise the check on its own with
+# `make -o build` in a temporary directory.
+## check-webui-embedded: build, then fail if the server would embed no web client
+check-webui-embedded: build
+	@test -f $(WEBUI_DIST)/index.html || { echo "$(WEBUI_DIST)/index.html not found: the server would embed no web client" >&2; exit 1; }
 
 # The deployment target: a Raspberry Pi 4 running a Home Assistant add-on.
 # Kept in the default toolchain rather than behind Docker so the no-cgo
