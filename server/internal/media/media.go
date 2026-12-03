@@ -439,7 +439,7 @@ func New(opts Options) (*Prober, error) {
 	// announcing a degraded ceiling it will never apply. Outside the
 	// SkipArgvSelfCheck gate, because the Prober below needs its trampoline
 	// whether or not the checks ran.
-	tr, err := armTrampolineSelf(opts.MemoryLimit, opts.Logger, subsystemProbes, opts.RunAs != nil, opts.SkipArgvSelfCheck,
+	tr, err := armTrampolineSelf(opts.MemoryLimit, opts.Logger, subsystemProbes, opts.RunAs, opts.SkipArgvSelfCheck,
 		func(tr trampoline) error {
 			return verifyProbeMemoryCeiling(context.Background(), tr, binary, opts.Logger, runAs)
 		})

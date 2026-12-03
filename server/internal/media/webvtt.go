@@ -138,7 +138,7 @@ func NewSubtitleConverter(opts SubtitleConverterOptions) (*SubtitleConverter, er
 
 	// After the check and outside its gate, as NewThumbnailer orders it: the
 	// converter needs its trampoline whether or not any check ran.
-	tr, err := armTrampolineSelf(opts.MemoryLimit, opts.Logger, subsystemConversions, opts.RunAs != nil, opts.SkipArgvSelfCheck,
+	tr, err := armTrampolineSelf(opts.MemoryLimit, opts.Logger, subsystemConversions, opts.RunAs, opts.SkipArgvSelfCheck,
 		func(tr trampoline) error {
 			return verifyConvertMemoryCeiling(context.Background(), tr, binary, opts.Logger, runAs)
 		})
