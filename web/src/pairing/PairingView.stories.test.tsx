@@ -11,8 +11,9 @@
  *    the story's own `args.state.userCode`.
  * 4. `WaitingRtlName` shows a right-to-left name in an isolate: a
  *    `bdi[dir="auto"]` whose `textContent` holds a Hebrew or Arabic letter.
- * 5. `Refused`, `Expired`, `GaveUp`, `Failed` and `FailedRetryAfter` offer a
- *    way back: the button named `Start over`.
+ * 5. `Refused`, `Expired`, `GaveUp`, `Failed`, `FailedRetryAfter` and
+ *    `Unsaved` offer a way back: that the story exists, and the button named
+ *    `Start over`.
  * 6. `FailedRetryAfter` says when to retry: the text `Try again in`.
  * 7. `Starting` cannot be submitted twice: the `disabled` flag of the button
  *    named `Pair this device`.
@@ -53,6 +54,7 @@ const EXPECTED_STORIES = [
   "Paired",
   "Refused",
   "Starting",
+  "Unsaved",
   "Waiting",
   "WaitingRtlName",
 ];
@@ -108,7 +110,7 @@ afterEach(() => {
 });
 
 describe("PairingView stories", () => {
-  it("declares exactly Claiming, CodeRejected, Expired, Failed, FailedRetryAfter, GaveUp, HaveACode, Naming, Paired, Refused, Starting, Waiting and WaitingRtlName", () => {
+  it("declares exactly Claiming, CodeRejected, Expired, Failed, FailedRetryAfter, GaveUp, HaveACode, Naming, Paired, Refused, Starting, Unsaved, Waiting and WaitingRtlName", () => {
     // Asserts: the sorted names of the composed stories.
     expect(Object.keys(composed).sort()).toEqual(EXPECTED_STORIES);
   });
@@ -152,9 +154,11 @@ describe("PairingView stories", () => {
     "GaveUp",
     "Failed",
     "FailedRetryAfter",
+    "Unsaved",
   ] as const)("renders %s with a Start over button", (name) => {
-    // Asserts: the button named Start over.
+    // Asserts: the story is declared; the button named Start over.
     const Story = composed[name];
+    expect(Story, name).toBeDefined();
     render(<Story />);
 
     expect(screen.getByRole("button", { name: "Start over" })).not.toBeNull();

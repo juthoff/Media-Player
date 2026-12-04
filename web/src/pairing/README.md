@@ -9,18 +9,18 @@ administrator issued for it. A browser without a token sees this instead of the 
 | Path | |
 |---|---|
 | `PairingView.tsx` | `PairingView({ state, onDeviceNameChange, onPair, onStartOver, onIssuedCodeChange, onClaimCode })`: the stateless screen, one rendering per `PairingViewState` (#1004), with the issued-code form (#1008). |
-| `PairingView.test.tsx` | The name field and its limits, submitting, the issued-code field, its button and its two errors, the user code and the isolated name, each end state's own message and its "Start over", the retry delay, paired, and nothing stored or fetched. |
+| `PairingView.test.tsx` | The name field and its limits, submitting, the issued-code field, its button and its two errors, the user code and the isolated name, each end state's own message and its "Start over", the retry delay, the unsaved state's advice, paired, and nothing stored or fetched. |
 | `PairingView.stories.tsx` | One story per state, including a typed, a checking and a rejected issued code. |
 | `PairingView.stories.test.tsx` | Renders every story and checks what each one promises. |
-| `PairingPage.tsx` | `PairingPage({ client, onPaired })`: the container that runs one attempt, `startPairing` → `pollForToken` (#1005) or `claimPairing` with an issued code (#1008), then `writeDeviceToken` → `onPaired()`, one per tab. |
-| `PairingPage.test.tsx` | The prefilled name, the trimmed name sent once, the code shown and the poll's options, the token stored before `onPaired`, each ending, Start over, abort on unmount, the per-tab lock, StrictMode, and the issued code: claimed once, each answer's error, never persisted. |
+| `PairingPage.tsx` | `PairingPage({ client, onPaired })`: the container that runs one attempt, `startPairing` → `pollForToken` (#1005) or `claimPairing` with an issued code (#1008), then `writeDeviceToken` → `onPaired()`, or `unsaved` when the browser refuses the token (#1288), one per tab. |
+| `PairingPage.test.tsx` | The prefilled name, the trimmed name sent once, the code shown and the poll's options, the token stored before `onPaired`, a token storage refuses, each ending, Start over, abort on unmount, the per-tab lock, StrictMode, and the issued code: claimed once, each answer's error, never persisted. |
 | `deviceName.ts` | `guessDeviceName(userAgent)`: "Safari on iPhone" and the like, the name field's starting value. |
 | `deviceName.test.ts` | Real user agents of each browser and platform, the unknown cases, and the length bound. |
 
 ## How it works
 
 ```
-naming ──Pair──► naming (starting) ──startPairing──► waiting ──pollForToken──► paired
+naming ──Pair──► naming (starting) ──startPairing──► waiting ──pollForToken──► approved
    ▲                    │                              │
    │                    └─ fails ──► failed            ├─ 404 ──► refused
    │                                                   ├─ out of time ──► expired
@@ -28,15 +28,20 @@ naming ──Pair──► naming (starting) ──startPairing──► waiting
 ```
 
 ```
-naming ──Use code──► naming (claiming) ──claimPairing──► approved ──► paired
+naming ──Use code──► naming (claiming) ──claimPairing──► approved
                             ├─ pending, or a 4xx but 429 ──► naming, "not accepted"
                             └─ 429, 5xx, network ─────────► naming, "could not check"
+```
+
+```
+approved ──writeDeviceToken──► stored ──► paired, onPaired()
+                         └─── refused ──► unsaved (Start over)
 ```
 
 `PairingView` draws one state and reports what the user did through its callbacks. It holds
 no state of its own and calls no API. `PairingPage` owns the attempt: it starts one when the user
 presses Pair, never on mount, shows the user code while `pollForToken` runs, stores the token
-with `writeDeviceToken` and only then calls `onPaired`.
+with `writeDeviceToken` and only then calls `onPaired`, or shows `unsaved` when storage refuses it.
 
 ```
 App ── no stored token ──► <PairingPage onPaired={() => setPaired(true)}> ──► <PairingView state=…>
@@ -52,8 +57,13 @@ screen in place of every route while it is false; `route.ts` knows nothing of pa
   container is the only place the pairing's lifetime lives.
 - **A distinct message per ending.** `refused` means the code will never work and a new attempt is
   needed; `gave-up` means the server was unreachable; `expired` means nobody approved in time;
-  `failed` means pairing could not start, with the server's `Retry-After` when it named one. They
-  call for different actions, so they read differently.
+  `failed` means pairing could not start, with the server's `Retry-After` when it named one;
+  `unsaved` means the server issued a token this browser would not store. They call for different
+  actions, so they read differently.
+- **No token stored, no app** (#1288). A private window or full storage can refuse
+  `writeDeviceToken`. Letting the app in then would send every request without a token, so the page
+  shows `unsaved` and never calls `onPaired`. The issued token is lost with the page (nothing else
+  may hold it), so the way out is to allow storage and start over, which pairs anew.
 - **No automatic restart.** All pairing operations share one per-address budget on the server
   (#361), so only the user starts a new attempt, with "Start over".
 - **An issued code is its own route, not a step of the attempt** (#1008). An administrator's

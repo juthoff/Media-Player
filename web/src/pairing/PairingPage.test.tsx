@@ -29,16 +29,17 @@
  *    `Try again in 30 seconds`; a network `TypeError` the first without any
  *    `Try again`; a poll that rejects with a non-abort error shows `Could not
  *    reach the server`.
- * 7. Start over, from each end state, returns to naming with the last name and
- *    a new Pair starts a new attempt: the field's `value`, `startPairing`'s call
- *    count and its last name argument.
+ * 7. Start over, from each end state (unsaved included), returns to naming
+ *    with the last name and a new Pair starts a new attempt: the field's
+ *    `value`, `startPairing`'s call count and its last name argument.
  * 8. Unmounting mid-attempt aborts it and ignores late answers: the `aborted`
  *    flag of the signal given to `startPairing` and to `poll`, then after the
  *    late answer `poll`'s call count, `onPaired`'s call count, the stored token
  *    and `console.error`'s call count.
  * 9. One attempt per tab: with two pages mounted, `startPairing`'s call count
  *    after Pair on both, and again after the first attempt ends by approval,
- *    refusal, a failed start or the first page unmounting.
+ *    refusal, a failed start, an approval whose token cannot be stored, or the
+ *    first page unmounting.
  * 10. Under `StrictMode` a full pairing still starts and polls once:
  *     `startPairing` and `poll` call counts, `onPaired`'s call count and the
  *     stored token.
@@ -73,6 +74,12 @@
  *     mounted, `claimPairing`'s call count while the first page's Pair is in
  *     flight, `startPairing`'s call count while the first page's claim is in
  *     flight, and again after that claim is rejected.
+ * 19. A token the browser will not keep ends in `unsaved`, by either route
+ *     (#1288): with `Storage.prototype.setItem` throwing a
+ *     `QuotaExceededError`, after an approved poll and after an approved
+ *     claim, the text `This browser would not keep the pairing`, the absence
+ *     of `This device is paired`, `onPaired`'s call count (0), the stored
+ *     token (none), and that `setItem` was asked to store the token.
  *
  * The per-tab lock is module state, so every test unmounts all it rendered in
  * `afterEach`, which aborts and releases any attempt left in flight.
@@ -91,7 +98,7 @@ import {
   within,
 } from "@testing-library/react";
 import { StrictMode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, type MockInstance, vi } from "vitest";
 
 import { type ApiClient, ApiError, type ClaimResult } from "../api/client";
 import type { PollOptions, PollOutcome } from "../api/pairing";
@@ -146,6 +153,9 @@ const CODE_REJECTED = "That code was not accepted.";
 
 /** The message a code that could not be checked shows. */
 const CODE_FAILED = "Could not check the code. Try again.";
+
+/** The message the end state for a token the browser would not keep shows. */
+const UNSAVED_MESSAGE = /This browser would not keep the pairing/;
 
 /** The message each poll end state shows. */
 const END_MESSAGES = {
@@ -391,6 +401,19 @@ function expectCodeNotPersisted(code: string): void {
 }
 
 /**
+ * Makes every `localStorage` write throw a `QuotaExceededError`, as private
+ * browsing or full storage does, until the returned spy is restored (and in
+ * any case by `vi.restoreAllMocks` in `afterEach`).
+ *
+ * @returns The `Storage.prototype.setItem` spy.
+ */
+function refuseStorageWrites(): MockInstance<Storage["setItem"]> {
+  return vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new DOMException("quota", "QuotaExceededError");
+  });
+}
+
+/**
  * Presses Pair and lets `startPairing` answer `session`.
  *
  * @param fake - The page's fakes.
@@ -523,6 +546,21 @@ describe("PairingPage", () => {
       expect(seen).toEqual([ISSUED.token]);
     });
 
+    it("says this browser would not keep the pairing, and does not call onPaired, when an approved token cannot be stored", async () => {
+      // Asserts: text This browser would not keep the pairing; absence of This device is paired; onPaired call count; stored token; setItem asked to store the token.
+      const setItem = refuseStorageWrites();
+      const { fake, onPaired } = renderPage();
+
+      await pairAndStart(fake);
+      await endPoll(fake, { outcome: "approved", token: ISSUED });
+
+      expect(screen.getByText(UNSAVED_MESSAGE)).not.toBeNull();
+      expect(screen.queryByText(/This device is paired/)).toBeNull();
+      expect(onPaired).not.toHaveBeenCalled();
+      expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBeNull();
+      expect(setItem).toHaveBeenCalledWith(DEVICE_TOKEN_KEY, ISSUED.token);
+    });
+
     it.each(["refused", "expired", "gave-up"] as const)(
       "shows the %s message, stores no token and does not call onPaired",
       async (outcome) => {
@@ -624,6 +662,17 @@ describe("PairingPage", () => {
           });
         },
       },
+      {
+        label: "unsaved",
+        end: async (fake) => {
+          // Only the first attempt's write is refused: storage that has
+          // recovered must not stand in the way of the next attempt.
+          const setItem = refuseStorageWrites();
+          await pairAndStart(fake);
+          await endPoll(fake, { outcome: "approved", token: ISSUED });
+          setItem.mockRestore();
+        },
+      },
     ];
 
     it.each(ENDINGS)(
@@ -719,6 +768,16 @@ describe("PairingPage", () => {
           await act(async () => {
             nth(fake.starts, 0).reject(new TypeError("Failed to fetch"));
           });
+        },
+      },
+      {
+        label: "cannot store the token",
+        release: async ({ fake }) => {
+          refuseStorageWrites();
+          await act(async () => {
+            nth(fake.starts, 0).resolve(SESSION);
+          });
+          await endPoll(fake, { outcome: "approved", token: ISSUED });
         },
       },
       {
@@ -847,6 +906,24 @@ describe("PairingPage", () => {
       expect(screen.getByText(/This device is paired/)).not.toBeNull();
       expect(fake.startPairing).not.toHaveBeenCalled();
       expect(fake.poll).not.toHaveBeenCalled();
+    });
+
+    it("says this browser would not keep the pairing, and does not call onPaired, when a claimed token cannot be stored", async () => {
+      // Asserts: text This browser would not keep the pairing; absence of This device is paired; onPaired call count; stored token; setItem asked to store the token.
+      const setItem = refuseStorageWrites();
+      const { fake, onPaired } = renderPage();
+      const claims = deferClaims(fake);
+
+      typeAndUseCode(ISSUED_CODE);
+      await act(async () => {
+        nth(claims, 0).resolve({ status: "approved", token: CLAIMED });
+      });
+
+      expect(screen.getByText(UNSAVED_MESSAGE)).not.toBeNull();
+      expect(screen.queryByText(/This device is paired/)).toBeNull();
+      expect(onPaired).not.toHaveBeenCalled();
+      expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBeNull();
+      expect(setItem).toHaveBeenCalledWith(DEVICE_TOKEN_KEY, CLAIMED.token);
     });
 
     it.each(REJECTIONS)(

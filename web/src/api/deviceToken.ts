@@ -38,20 +38,25 @@ export function readDeviceToken(): string | null {
 
 /**
  * Stores the device token `claimPairing` issued. Never log the value.
- * A storage that refuses the write is ignored: the browser simply stays unpaired.
+ *
+ * A storage that refuses the write (a privacy mode, a full quota, a denied
+ * origin) does not throw: the result says so, and nothing else can hold the
+ * token, so the caller must not treat the browser as paired (#1288).
  *
  * @param token - The token from the claim response.
+ * @returns True when the token is stored, false when storage refused it.
  *
  * @example
  * ```ts
- * writeDeviceToken(claim.token);
+ * if (!writeDeviceToken(claim.token)) showCannotStore();
  * ```
  */
-export function writeDeviceToken(token: string): void {
+export function writeDeviceToken(token: string): boolean {
   try {
     localStorage.setItem(DEVICE_TOKEN_KEY, token);
+    return true;
   } catch {
-    // Quota or access refused: nothing else can hold the token, so stay unpaired.
+    return false;
   }
 }
 

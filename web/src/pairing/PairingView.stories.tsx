@@ -2,7 +2,7 @@
  * Storybook stories for {@link PairingView}, one per state the pairing screen
  * shows: naming the device, starting, a code from an administrator (typed,
  * being checked, rejected), waiting for approval (with a
- * left-to-right and a right-to-left name), the four end states, and paired.
+ * left-to-right and a right-to-left name), the five end states, and paired.
  *
  * The view is stateless, so every story is a fixture state; typing and the
  * buttons log actions but change nothing, and nothing is stored or fetched.
@@ -113,6 +113,9 @@ export const Failed: Story = { args: { state: { status: "failed" } } };
 export const FailedRetryAfter: Story = {
   args: { state: { status: "failed", retryAfterSeconds: 30 } },
 };
+
+/** The server issued a token, but this browser would not store it. */
+export const Unsaved: Story = { args: { state: { status: "unsaved" } } };
 
 /** The device token is stored. */
 export const Paired: Story = { args: { state: { status: "paired" } } };

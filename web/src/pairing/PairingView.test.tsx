@@ -26,11 +26,11 @@
  *    exactly the name, so the code is outside it, the container's
  *    `textContent` holding the code, and the number of `<b>` elements.
  * 9. Waiting offers no Start over: the button named `Start over` is absent.
- * 10. Each end state (refused, expired, gave up, failed) shows its own
- *     message and none of the other three: the element found by its message,
- *     and the absence of the others.
- * 11. The four end-state messages are pairwise distinct: the number of
- *     distinct `textContent` values of the four renders.
+ * 10. Each end state (refused, expired, gave up, failed, unsaved) shows its
+ *     own message and none of the other four: the element found by its
+ *     message, and the absence of the others.
+ * 11. The five end-state messages are pairwise distinct: the number of
+ *     distinct `textContent` values of the five renders.
  * 12. Failed says when to retry only when the server said so: the text
  *     `Try again in 30 seconds` with `retryAfterSeconds` 30, and no
  *     `Try again in` without it; `Try again in 1 second.` for 1, and nothing
@@ -70,13 +70,23 @@
  *     `Could not check the code. Try again.`, the absence of the other, and
  *     the field's `value`, its `aria-invalid` (`true`) and its accessible
  *     description (the message); with no `codeError`, neither message.
+ * 24. Unsaved says why and what to do, in one status region (#1288): the
+ *     exact texts `This browser would not keep the pairing.` and `Private
+ *     browsing or full storage can cause this. Allow this site to store data,
+ *     then start over.`, each found inside the element with role `status`.
  *
  * Out of scope: how the states follow one another and the API calls behind
  * them (the pairing hook that drives this view), the wording of a
  * `retryAfterSeconds` other than 30 (singular or zero is not specified), and
  * the Storybook stories (`PairingView.stories.test.tsx`).
  */
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import {
   afterEach,
   describe,
@@ -101,13 +111,27 @@ const END_STATE_MESSAGES = {
   expired: /The pairing code expired/,
   "gave-up": /Could not reach the server/,
   failed: /Pairing could not start/,
+  unsaved: /This browser would not keep the pairing/,
 } as const;
 
-/** The four end states that offer `Start over`, as the status each one carries. */
+/** The five end states that offer `Start over`, as the status each one carries. */
 type EndStatus = keyof typeof END_STATE_MESSAGES;
 
 /** The end states, in the order their messages are checked. */
-const END_STATUSES: EndStatus[] = ["refused", "expired", "gave-up", "failed"];
+const END_STATUSES: EndStatus[] = [
+  "refused",
+  "expired",
+  "gave-up",
+  "failed",
+  "unsaved",
+];
+
+/** The exact message the `unsaved` end state shows. */
+const UNSAVED_MESSAGE = "This browser would not keep the pairing.";
+
+/** The exact detail the `unsaved` end state shows beside its message. */
+const UNSAVED_DETAIL =
+  "Private browsing or full storage can cause this. Allow this site to store data, then start over.";
 
 /** A code an administrator issued through `issuePairing`, as pasted into the field. */
 const ISSUED_CODE = "dc-issued-7Rk3wPz9";
@@ -165,6 +189,7 @@ const EVERY_STATE: PairingViewState[] = [
   { status: "gave-up" },
   { status: "failed" },
   { status: "failed", retryAfterSeconds: 30 },
+  { status: "unsaved" },
   { status: "paired" },
 ];
 
@@ -659,7 +684,7 @@ describe("PairingView", () => {
     it.each(END_STATUSES)(
       "shows the %s message and none of the other end states'",
       (status) => {
-        // Asserts: the element holding this state's message; absence of the other three messages.
+        // Asserts: the element holding this state's message; absence of the other four messages.
         renderView({ status });
 
         expect(screen.getByText(END_STATE_MESSAGES[status])).not.toBeNull();
@@ -672,8 +697,8 @@ describe("PairingView", () => {
       },
     );
 
-    it("renders four pairwise distinct end-state texts", () => {
-      // Asserts: count of distinct container textContent values across the four end states.
+    it("renders five pairwise distinct end-state texts", () => {
+      // Asserts: count of distinct container textContent values across the five end states.
       const texts = END_STATUSES.map((status) => {
         const { container } = renderView({ status });
         const text = container.textContent;
@@ -681,7 +706,20 @@ describe("PairingView", () => {
         return text;
       });
 
-      expect(new Set(texts).size).toBe(4);
+      expect(new Set(texts).size).toBe(5);
+    });
+
+    it("says why an unsaved pairing failed and what to do, in the same status region as its message", () => {
+      // Asserts: the exact message and the exact detail, each found within the element with role status.
+      renderView({ status: "unsaved" });
+
+      const region = screen.getByRole("status");
+      expect(within(region).getByText(UNSAVED_MESSAGE).textContent).toBe(
+        UNSAVED_MESSAGE,
+      );
+      expect(within(region).getByText(UNSAVED_DETAIL).textContent).toBe(
+        UNSAVED_DETAIL,
+      );
     });
 
     it("tells a failed pairing when to try again when the server said so", () => {

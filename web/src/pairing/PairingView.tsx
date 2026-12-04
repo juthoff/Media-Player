@@ -19,11 +19,12 @@ const MAX_ISSUED_CODE_LENGTH = 320;
 /**
  * What the pairing screen shows. `naming` asks for the name an approver will
  * see, `starting` while `startPairing` is in flight; `waiting` shows the user
- * code to approve. The four end states each say what happened and offer to
+ * code to approve. The five end states each say what happened and offer to
  * start over: `refused` (the code was turned down or is gone), `expired` (it
- * ran out unapproved), `gave-up` (the server kept failing), and `failed`
+ * ran out unapproved), `gave-up` (the server kept failing), `failed`
  * (pairing could not start at all, with the server's `Retry-After` when it
- * named one). `paired` is the token stored.
+ * named one), and `unsaved` (the server issued a token but this browser would
+ * not store it, #1288). `paired` is the token stored.
  *
  * `naming` also carries the code an administrator issued (#1008): the code
  * typed so far, whether `claimPairing` is checking it, and why the last one
@@ -44,6 +45,7 @@ export type PairingViewState =
   | { status: "expired" }
   | { status: "gave-up" }
   | { status: "failed"; retryAfterSeconds?: number }
+  | { status: "unsaved" }
   | { status: "paired" };
 
 /** What {@link PairingView} renders and whom it tells about the user's actions. */
@@ -78,7 +80,16 @@ const END_MESSAGES = {
   expired: "The pairing code expired before it was approved.",
   "gave-up": "Could not reach the server.",
   failed: "Pairing could not start.",
+  unsaved: "This browser would not keep the pairing.",
 } as const;
+
+/**
+ * What a browser that refused to store the token can do about it. The usual
+ * causes are a private window or full storage, and only the user can lift
+ * either before starting over.
+ */
+const UNSAVED_DETAIL =
+  "Private browsing or full storage can cause this. Allow this site to store data, then start over.";
 
 /**
  * The device-pairing screen, drawn entirely from its props (#1004): it holds
@@ -164,6 +175,14 @@ function body({
         <EndState
           message={END_MESSAGES.failed}
           detail={retryHint(state.retryAfterSeconds)}
+          onStartOver={onStartOver}
+        />
+      );
+    case "unsaved":
+      return (
+        <EndState
+          message={END_MESSAGES.unsaved}
+          detail={UNSAVED_DETAIL}
           onStartOver={onStartOver}
         />
       );

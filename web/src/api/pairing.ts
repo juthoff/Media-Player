@@ -160,7 +160,9 @@ function timerSleep(ms: number, signal?: AbortSignal): Promise<void> {
  *   session,
  *   signal: controller.signal,
  * });
- * if (result.outcome === "approved") writeDeviceToken(result.token.token);
+ * if (result.outcome === "approved" && writeDeviceToken(result.token.token)) {
+ *   onPaired(); // only once the token is stored (#1288)
+ * }
  * ```
  */
 export async function pollForToken(options: PollOptions): Promise<PollOutcome> {

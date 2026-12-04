@@ -40,7 +40,7 @@ function release(controller: AbortController): void {
 export interface PairingPageProps {
   /** The two pairing operations; in the app, the shared client. */
   client: Pick<ApiClient, "startPairing" | "claimPairing">;
-  /** Called once, after the device token is stored. */
+  /** Called once, after the device token is stored; never when it could not be. */
   onPaired: () => void;
   /** The name to prefill; a guess from the user agent when omitted. */
   defaultDeviceName?: string;
@@ -68,15 +68,15 @@ const IDLE: NamingPhase = {
 };
 
 /**
- * The end state a finished poll leads to, or `paired` for an approval.
+ * The end state a poll that ended without a token leads to. An approval is
+ * not one of them: it must go through storing the token, which can still end
+ * in `unsaved` (#1288).
  *
- * @param outcome - How the poll ended.
+ * @param outcome - How the poll ended, other than approved.
  * @returns The phase to show.
  */
-function endPhase(outcome: PollOutcome["outcome"]): Phase {
+function endPhase(outcome: Exclude<PollOutcome["outcome"], "approved">): Phase {
   switch (outcome) {
-    case "approved":
-      return { status: "paired" };
     case "refused":
       return { status: "refused" };
     case "expired":
@@ -109,7 +109,8 @@ function claimError(error: unknown): "rejected" | "failed" {
  * routes. By name (#1005): `startPairing`, the user code shown while
  * `pollForToken` waits for approval. With an issued code (#1008): the code an
  * administrator got from `issuePairing`, claimed once with `claimPairing`.
- * Both end by storing the token and only then calling `onPaired`. Everything
+ * Both end by storing the token and only then calling `onPaired`; a browser
+ * that refuses to store it ends in `unsaved` instead. Everything
  * it shows is drawn by {@link PairingView}.
  *
  * An attempt starts only when the user presses a button, never on mount, and
@@ -191,12 +192,17 @@ export function PairingPage({
 
   /**
    * Stores the token, then tells the app. In that order: App reads the token
-   * back as soon as `onPaired` runs.
+   * back as soon as `onPaired` runs. A browser that refuses to store it shows
+   * `unsaved` and the app is never told (#1288): its every request would go
+   * out without a token.
    *
    * @param token - The device token the server issued.
    */
   const paired = (token: string): void => {
-    writeDeviceToken(token);
+    if (!writeDeviceToken(token)) {
+      setPhase({ status: "unsaved" });
+      return;
+    }
     setPhase({ status: "paired" });
     onPaired();
   };

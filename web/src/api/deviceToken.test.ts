@@ -13,6 +13,10 @@
  * 6. Storage that throws is survived: `readDeviceToken` returns null when
  *    `getItem` throws, and `writeDeviceToken` / `clearDeviceToken` do not throw
  *    when `setItem` / `removeItem` do.
+ * 7. A write reports whether it stuck (#1288): the return of
+ *    `writeDeviceToken`, `true` for a normal write and `false`, without
+ *    throwing, when `setItem` throws a `QuotaExceededError`, and the raw
+ *    `localStorage` value under the key (none) after the refused write.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -90,5 +94,26 @@ describe("deviceToken", () => {
 
     expect(() => writeDeviceToken(TOKEN)).not.toThrow();
     expect(() => clearDeviceToken()).not.toThrow();
+  });
+
+  it("reports true when the token is written", () => {
+    // Asserts: writeDeviceToken return value; raw localStorage value.
+    expect(writeDeviceToken(TOKEN)).toBe(true);
+    expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBe(TOKEN);
+  });
+
+  it("reports false, without throwing, when localStorage refuses the write", () => {
+    // Asserts: writeDeviceToken return value while setItem throws QuotaExceededError; that it returns normally; raw localStorage value.
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("quota", "QuotaExceededError");
+    });
+
+    let written: unknown;
+    expect(() => {
+      written = writeDeviceToken(TOKEN);
+    }).not.toThrow();
+
+    expect(written).toBe(false);
+    expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBeNull();
   });
 });
