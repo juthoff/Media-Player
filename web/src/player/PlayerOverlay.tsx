@@ -9,6 +9,7 @@ import {
   ExitFullscreenIcon,
   FullscreenIcon,
   MutedIcon,
+  NextEpisodeIcon,
   PauseIcon,
   PlayIcon,
   SkipBackIcon,
@@ -62,6 +63,8 @@ export interface PlayerOverlayProps {
   onTogglePanel: () => void;
   /** The panel's content: the audio and subtitle menus. */
   panel?: ReactNode;
+  /** The route of the episode after this one; without it, no Next episode link. */
+  nextHref?: string | undefined;
 }
 
 /**
@@ -82,8 +85,8 @@ function percent(part: number, whole: number): string {
  * The player's own controls (ADR 0036, #1308), drawn over the video: Back and
  * the title line at the top, play or pause with ten-second skips in the
  * middle, and along the bottom the scrubber with its buffered range, the
- * elapsed and remaining time, mute and volume, the Audio & subtitles panel
- * and full screen.
+ * elapsed and remaining time, mute and volume, Next episode (given
+ * `nextHref`), the Audio & subtitles panel and full screen.
  *
  * Stateless: `Player` owns the media state, the auto-hide timer and the
  * keyboard. Hidden controls only fade out and stay in the DOM and the tab
@@ -122,6 +125,7 @@ export function PlayerOverlay({
   onToggleFullscreen,
   onTogglePanel,
   panel,
+  nextHref,
 }: PlayerOverlayProps): ReactElement {
   const panelId = useId();
   const length = duration > 0 ? duration : 0;
@@ -252,6 +256,15 @@ export function PlayerOverlay({
             />
           </div>
           <div className="player-overlay__end">
+            {nextHref !== undefined && (
+              <a
+                className="player-overlay__icon-button"
+                href={nextHref}
+                aria-label="Next episode"
+              >
+                <NextEpisodeIcon />
+              </a>
+            )}
             {hasPanel && (
               <button
                 type="button"

@@ -17,6 +17,11 @@ import {
 } from "./audioChoice";
 import { AudioMenu } from "./AudioMenu";
 import { playerKeyAction, type PlayerKeyAction } from "./playerKeys";
+import {
+  NEXT_EPISODE_COUNTDOWN_SECONDS,
+  NextEpisodeCard,
+} from "./NextEpisodeCard";
+import type { NextUp } from "./nextEpisode";
 import { PlayerOverlay } from "./PlayerOverlay";
 import {
   isNonEmpty,
@@ -213,7 +218,18 @@ export interface PlayerProps {
    * reported before metadata loads. The stream URL is never part of it.
    */
   onSample?: (sample: PlaybackSample) => void;
+  /**
+   * The episode after this one (#1310): offered as Next episode in the
+   * overlay, and by the Up next card near the end. Without it, neither.
+   */
+  next?: NextUp | undefined;
 }
+
+/**
+ * How long before the end the Up next card appears, in seconds. A shorter
+ * file shows it only at its end.
+ */
+export const UP_NEXT_LEAD_SECONDS = 20;
 
 /**
  * Plays one library item full-viewport, under the client's own controls
@@ -245,6 +261,12 @@ export interface PlayerProps {
  * Given `onSample`, it reports where playback is, for `useProgressRecorder`
  * to record; when to sample is decided here, what to send there.
  *
+ * Given `next`, the overlay links to the next episode, and the
+ * {@link NextEpisodeCard} appears {@link UP_NEXT_LEAD_SECONDS} before the end
+ * (or at the end of a shorter file), counting down while the video plays or
+ * has ended. The hand-over records this episode as finished, then routes to
+ * the next; a dismissed card stays away for this title.
+ *
  * Accessibility: every control is a named button, link or slider; actions
  * are announced through one polite status that is always in the page; the
  * title line is an `<h2>`, so the page that hosts the player owns the `<h1>`.
@@ -267,6 +289,7 @@ export function Player({
   subtitles,
   audio,
   onSample,
+  next,
 }: PlayerProps): ReactElement {
   const stage = useRef<HTMLDivElement>(null);
   const video = useRef<WebkitVideo>(null);
@@ -276,6 +299,28 @@ export function Player({
   const [announcement, setAnnouncement] = useState("");
   // The subtitle track last chosen in this player, for C to turn back on.
   const lastSubtitle = useRef<number | null>(null);
+
+  // Up next (#1310): the card shows near the end of a long enough file, or at
+  // the end of any, until the viewer dismisses it for this title.
+  const [ended, setEnded] = useState(false);
+  const [upNextDismissed, setUpNextDismissed] = useState(false);
+  // Set by the first metadata load: before it, position and length mean nothing.
+  const [loaded, setLoaded] = useState(false);
+  const nearEnd =
+    loaded &&
+    media.duration > UP_NEXT_LEAD_SECONDS &&
+    media.duration - media.currentTime <= UP_NEXT_LEAD_SECONDS;
+  const upNextShown =
+    next !== undefined && !upNextDismissed && (ended || nearEnd);
+  // Announced once, as it first appears: adjusted during render, not in an
+  // effect, so the announcement lands with the card.
+  const [upNextAnnounced, setUpNextAnnounced] = useState(false);
+  if (upNextShown && !upNextAnnounced) {
+    setUpNextAnnounced(true);
+    setAnnouncement(
+      `Next episode in ${NEXT_EPISODE_COUNTDOWN_SECONDS} seconds.`,
+    );
+  }
 
   // The browser's audio list as the last metadata load found it; null before
   // a load, where the browser has none, or without `audio`.
@@ -644,7 +689,31 @@ export function Player({
    */
   function handleEnded(event: SyntheticEvent<HTMLVideoElement>): void {
     sync(event);
+    setEnded(true);
     emitSample("ended", event.currentTarget);
+  }
+
+  /**
+   * Mirrors a play, which leaves the end behind.
+   *
+   * @param event - The element's `play` event.
+   */
+  function handlePlay(event: SyntheticEvent<HTMLVideoElement>): void {
+    sync(event);
+    setEnded(false);
+  }
+
+  /**
+   * Hands over to the next episode: records this one as finished, then
+   * plays the next. The player is keyed by its item, so the route change
+   * mounts a fresh one.
+   */
+  function handOver(): void {
+    if (next === undefined) {
+      return;
+    }
+    emitSample("ended", video.current);
+    window.location.hash = next.href;
   }
 
   /**
@@ -700,6 +769,7 @@ export function Player({
       element.play().catch(() => undefined);
     }
     metadataLoaded.current = true;
+    setLoaded(true);
     sync(event);
     onLoaded?.();
   }
@@ -734,10 +804,14 @@ export function Player({
         preload="metadata"
         onError={handleError}
         onLoadedMetadata={handleLoadedMetadata}
-        onPlay={sync}
+        onPlay={handlePlay}
         onPause={handlePause}
         onEnded={handleEnded}
-        onSeeked={(event) => emitSample("seeked", event.currentTarget)}
+        onSeeked={(event) => {
+          // Seeking back from the end leaves it: the card must not count on.
+          setEnded(event.currentTarget.ended);
+          emitSample("seeked", event.currentTarget);
+        }}
         onTimeUpdate={sync}
         onDurationChange={sync}
         onProgress={sync}
@@ -798,7 +872,17 @@ export function Player({
             )}
           </>
         }
+        nextHref={next?.href}
       />
+      {next !== undefined && upNextShown && (
+        <NextEpisodeCard
+          next={next}
+          running={media.playing || ended}
+          ended={ended}
+          onPlay={handOver}
+          onDismiss={() => setUpNextDismissed(true)}
+        />
+      )}
       {/* Always in the page, so a screen reader hears every change to it. */}
       <p className="visually-hidden" role="status">
         {announcement}

@@ -3,9 +3,11 @@ import type { ReactElement } from "react";
 import type { ApiClient } from "../api/client";
 import type { PlayStart } from "../route";
 import type { AudioTrack } from "./audioChoice";
+import type { NextUp } from "./nextEpisode";
 import { Player, type PlayerAudio, type PlayerSubtitles } from "./Player";
 import type { SubtitleTrack } from "./subtitleChoice";
 import { useAudio } from "./useAudio";
+import { useNextEpisode } from "./useNextEpisode";
 import { useSubtitle } from "./useSubtitle";
 import {
   type MediaFailure,
@@ -57,6 +59,8 @@ export interface PlayerViewProps {
   audio?: PlayerAudio;
   /** Receives the player's progress samples, while ready or renewing. */
   onSample?: (sample: PlaybackSample) => void;
+  /** The episode after this one, offered by the player while it is shown. */
+  next?: NextUp | undefined;
 }
 
 /**
@@ -78,6 +82,7 @@ export function PlayerView({
   subtitles,
   audio,
   onSample,
+  next,
 }: PlayerViewProps): ReactElement {
   switch (state.status) {
     case "loading":
@@ -102,6 +107,7 @@ export function PlayerView({
             subtitles={subtitles}
             audio={audio}
             onSample={onSample}
+            next={next}
           />
           {!ready && <p role="status">Reconnecting…</p>}
         </>
@@ -124,7 +130,9 @@ export interface PlayerPageProps {
  * Plays one title end to end: loads its metadata and a signed stream URL
  * through `client`, plays it, and renews the URL when playback hits an
  * expired one (see `usePlayback`). It also chooses and loads the title's
- * subtitle (see `useSubtitle`) and its audio track (see `useAudio`). Each first
+ * subtitle (see `useSubtitle`) and its audio track (see `useAudio`), records
+ * progress (see `useProgressRecorder`) and, for an episode, offers the next
+ * one (see `useNextEpisode`). Each first
  * choice follows the viewer's remembered preference in `localStorage`, and a
  * choice in either menu updates that preference for the next title. Needs no
  * provider. A new `item` aborts the old title's requests (subtitle fetch
@@ -154,6 +162,11 @@ export function PlayerPage({
   const audioTracks = shown ? state.audioTracks : NO_AUDIO_TRACKS;
   const { selected, select, src, failed } = useSubtitle(client, tracks);
   const audio = useAudio(audioTracks);
+  const next = useNextEpisode(
+    client,
+    item.type === "episode" ? item.id : null,
+    shown ? state.context.seriesId : undefined,
+  );
   return (
     <PlayerView
       state={state}
@@ -166,6 +179,7 @@ export function PlayerPage({
         onSelect: audio.select,
       }}
       onSample={record}
+      next={next ?? undefined}
     />
   );
 }

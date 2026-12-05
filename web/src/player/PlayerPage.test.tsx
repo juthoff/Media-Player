@@ -65,6 +65,19 @@
  *     video's `currentTime` after `loadedmetadata` with no `start` (the saved
  *     position) and with `start` `begin` (0).
  *
+ * The next episode (#1310):
+ * 20. `PlayerView` hands `next` to the player while ready and renewing: the
+ *     `href` of the link named `Next episode` in each state, and its absence
+ *     without `next`.
+ * 21. The page finds an episode's next one: `getSeries`' call count and
+ *     arguments (the episode's series id, an `AbortSignal`), and the `href`
+ *     of the link named `Next episode` once loaded.
+ * 22. A movie looks nothing up: `getSeries`' call count and the link named
+ *     `Next episode` (absent) once playing.
+ * 23. A failed series lookup still plays: the video's `src`, the absence of
+ *     an `alert` and of the link named `Next episode`, and the calls to every
+ *     console method.
+ *
  * The track menus live in the player's `Audio & subtitles` panel (#1308), so
  * scenarios 11 to 14 open it before looking for a menu.
  *
@@ -85,6 +98,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { type ApiClient, ApiError, createApiClient } from "../api/client";
 import { DEVICE_TOKEN_KEY } from "../api/deviceToken";
 import { fakeClient } from "../api/fakeClient";
+// Type-only, so this file still loads, and its other tests still run, before
+// that module exists.
+import type { NextUp } from "./nextEpisode";
 import { PlayerPage, PlayerView } from "./PlayerPage";
 import type {
   PlaybackContext,
@@ -1185,4 +1201,201 @@ describe("PlayerPage start", () => {
       expect(video.currentTime).toBe(currentTime);
     },
   );
+});
+
+/** An episode as `getEpisode` answers it. */
+type Episode = components["schemas"]["Episode"];
+
+/** A series as `getSeries` answers it. */
+type Series = components["schemas"]["Series"];
+
+/** The episode item the next-episode tests play. */
+const EPISODE_ITEM: PlaybackItem = { type: "episode", id: "e-11" };
+
+/** S1:E1 of series `s-7`, as `getEpisode` answers it. */
+const EPISODE: Episode = {
+  id: "e-11",
+  seriesId: "s-7",
+  seasonId: "season-1",
+  seasonNumber: 1,
+  episodeNumber: 1,
+  title: "The Dead of Jericho",
+  seriesTitle: "Inspector Morse",
+  mediaInfo: MOVIE.mediaInfo,
+  addedAt: "2026-08-01T09:00:00Z",
+  updatedAt: "2026-08-01T09:00:00Z",
+};
+
+/** Series `s-7`: season 1 holding {@link EPISODE} and then e-12, framed. */
+const SERIES: Series = {
+  id: "s-7",
+  libraryId: "lib-1",
+  title: "Inspector Morse",
+  seasonCount: 1,
+  episodeCount: 2,
+  seasons: [
+    {
+      id: "season-1",
+      seriesId: "s-7",
+      number: 1,
+      numberingMode: "season-relative",
+      episodeCount: 2,
+      episodes: [
+        {
+          id: "e-11",
+          seriesId: "s-7",
+          seasonId: "season-1",
+          seasonNumber: 1,
+          episodeNumber: 1,
+          title: "The Dead of Jericho",
+        },
+        {
+          id: "e-12",
+          seriesId: "s-7",
+          seasonId: "season-1",
+          seasonNumber: 1,
+          episodeNumber: 2,
+          title: "The Silent World of Nicholas Quinn",
+          imageId: "img-e-12",
+        },
+      ],
+    },
+  ],
+  addedAt: "2026-08-01T09:00:00Z",
+  updatedAt: "2026-08-01T09:00:00Z",
+};
+
+/** The next episode a player is handed in the `PlayerView` test. */
+const NEXT: NextUp = {
+  id: "e-12",
+  title: "The Silent World of Nicholas Quinn",
+  episodeLabel: "S1:E2",
+  href: "#/play/episode/e-12",
+};
+
+/**
+ * The `href` of the link named `Next episode`, or null when there is none.
+ *
+ * @returns The link's `href`.
+ */
+function nextEpisodeHref(): string | null {
+  return (
+    screen
+      .queryByRole("link", { name: "Next episode" })
+      ?.getAttribute("href") ?? null
+  );
+}
+
+/** Lets pending promise callbacks run, inside `act`. */
+async function settle(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+  });
+}
+
+describe("PlayerView next episode", () => {
+  it("hands next to the player while ready and while renewing", () => {
+    // Asserts: the Next episode link's href ready, renewing, and without next.
+    const ready: PlaybackState = {
+      status: "ready",
+      title: "Inspector Morse: The Dead of Jericho",
+      streamUrl: FIRST_URL,
+      startAt: 0,
+      resume: false,
+      subtitleTracks: [],
+      audioTracks: [],
+      context: MOVIE_CONTEXT,
+    };
+    const { rerender } = render(<PlayerView state={ready} next={NEXT} />);
+    expect(nextEpisodeHref()).toBe(NEXT.href);
+
+    rerender(
+      <PlayerView
+        state={{
+          status: "renewing",
+          title: ready.title,
+          streamUrl: FIRST_URL,
+          startAt: 12,
+          subtitleTracks: [],
+          audioTracks: [],
+          context: MOVIE_CONTEXT,
+        }}
+        next={NEXT}
+      />,
+    );
+    expect(nextEpisodeHref()).toBe(NEXT.href);
+
+    rerender(<PlayerView state={ready} />);
+    expect(nextEpisodeHref()).toBeNull();
+  });
+});
+
+describe("PlayerPage next episode", () => {
+  it("looks up an episode's series and offers the episode after it", async () => {
+    // Asserts: getSeries call count and arguments; the Next episode link's href.
+    const getSeries = vi.fn<ApiClient["getSeries"]>().mockResolvedValue(SERIES);
+    const client = fakeClient({
+      getEpisode: vi.fn<ApiClient["getEpisode"]>().mockResolvedValue(EPISODE),
+      createStreamUrl: vi
+        .fn<ApiClient["createStreamUrl"]>()
+        .mockResolvedValue(stream(FIRST_URL)),
+      getSeries,
+      imageUrl: (id) => `/img/${id}`,
+    });
+
+    render(<PlayerPage client={client} item={EPISODE_ITEM} />);
+
+    const link = await screen.findByRole("link", { name: "Next episode" });
+    expect(link.getAttribute("href")).toBe("#/play/episode/e-12");
+    expect(getSeries).toHaveBeenCalledTimes(1);
+    expect(getSeries).toHaveBeenCalledWith("s-7", expect.any(AbortSignal));
+  });
+
+  it("looks nothing up for a movie and offers no next episode", async () => {
+    // Asserts: getSeries call count; the Next episode link's absence.
+    const getSeries = vi.fn<ApiClient["getSeries"]>();
+    const client = fakeClient({
+      getMovie: vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE),
+      createStreamUrl: vi
+        .fn<ApiClient["createStreamUrl"]>()
+        .mockResolvedValue(stream(FIRST_URL)),
+      getSeries,
+    });
+
+    const { container } = render(<PlayerPage client={client} item={ITEM} />);
+    await waitFor(() => expect(videoSrc(container)).toBe(FIRST_URL));
+    await settle();
+
+    expect(getSeries).not.toHaveBeenCalled();
+    expect(nextEpisodeHref()).toBeNull();
+  });
+
+  it("still plays, quietly and without a next episode, when the series lookup fails", async () => {
+    // Asserts: the video's src; no alert; no Next episode link; console call count.
+    const spies = CONSOLE_METHODS.map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => undefined),
+    );
+    const getSeries = vi
+      .fn<ApiClient["getSeries"]>()
+      .mockRejectedValue(new TypeError("Failed to fetch"));
+    const client = fakeClient({
+      getEpisode: vi.fn<ApiClient["getEpisode"]>().mockResolvedValue(EPISODE),
+      createStreamUrl: vi
+        .fn<ApiClient["createStreamUrl"]>()
+        .mockResolvedValue(stream(FIRST_URL)),
+      getSeries,
+    });
+
+    const { container } = render(
+      <PlayerPage client={client} item={EPISODE_ITEM} />,
+    );
+    await waitFor(() => expect(videoSrc(container)).toBe(FIRST_URL));
+    await waitFor(() => expect(getSeries).toHaveBeenCalledTimes(1));
+    await settle();
+
+    expect(videoSrc(container)).toBe(FIRST_URL);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(nextEpisodeHref()).toBeNull();
+    expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
+  });
 });

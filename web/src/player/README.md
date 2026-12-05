@@ -11,14 +11,22 @@ title. The keyboard drives all of it.
 
 | Path | |
 |---|---|
-| `Player.tsx` | `Player({ title, context?, streamUrl, onError?, onLoaded?, startAt?, resume?, subtitles?, audio? })`: the full-viewport stage, a `<video>` without native controls on the signed URL and the `PlayerOverlay` over it, fed from the element's events; the controls, the keyboard shortcuts, auto-hide, full screen (Safari's own player on an iPhone), one polite announcer, media errors and resuming at `startAt`; with `subtitles`, one `<track>` on the loaded Blob URL; with `audio`, the chosen `audioTracks` entry enabled, and the audio menu offered when the browser's list lines up. |
+| `Player.tsx` | `Player({ title, context?, streamUrl, onError?, onLoaded?, startAt?, resume?, subtitles?, audio?, onSample?, next? })`: the full-viewport stage, a `<video>` without native controls on the signed URL and the `PlayerOverlay` over it, fed from the element's events; the controls, the keyboard shortcuts, auto-hide, full screen (Safari's own player on an iPhone), one polite announcer, media errors and resuming at `startAt`; with `subtitles`, one `<track>` on the loaded Blob URL; with `audio`, the chosen `audioTracks` entry enabled, and the audio menu offered when the browser's list lines up; with `onSample`, the progress samples; with `next`, the Next episode link and the Up next card from `UP_NEXT_LEAD_SECONDS` (20) before the end. |
 | `Player.css` | The black stage filling the viewport, the letterboxed video, the idle cursor, and the subtitle-failure notice. |
-| `Player.test.tsx` | The `<video>` attributes, the title rendered as text, the URL never logged or stored, the error, seek and resume hooks, the subtitle `<track>` and menu, the audio menu against a stubbed `audioTracks`, the overlay fed from media events, every control, full screen in each kind of browser, every shortcut and where it is ignored, auto-hide with fake timers, the announcer, and when the panel exists. |
-| `PlayerOverlay.tsx` | `PlayerOverlay(props)`: the stateless controls — Back, the title line (`Series · S2:E4 · Episode`), play or pause and the ten-second skips, the scrubber with its buffered range and time as text, elapsed and remaining, mute and volume, full screen, and the Audio & subtitles panel. |
+| `Player.test.tsx` | The `<video>` attributes, the title rendered as text, the URL never logged or stored, the error, seek and resume hooks, the subtitle `<track>` and menu, the audio menu against a stubbed `audioTracks`, the overlay fed from media events, every control, full screen in each kind of browser, every shortcut and where it is ignored, auto-hide with fake timers, the announcer, when the panel exists, the progress samples, and the Next episode link, the Up next card's timing, countdown, hand-over, dismissal and announcement. |
+| `PlayerOverlay.tsx` | `PlayerOverlay(props)`: the stateless controls — Back, the title line (`Series · S2:E4 · Episode`), play or pause and the ten-second skips, the scrubber with its buffered range and time as text, elapsed and remaining, mute and volume, Next episode (given `nextHref`), full screen, and the Audio & subtitles panel. |
 | `PlayerOverlay.css` | The gradient top and bottom bars, the centre buttons, the drawn track under an invisible range input, the panel card, the fade when idle, and the narrow layout. |
 | `PlayerOverlay.test.tsx` | Every control's name, value, value text and callback, the heading's parts and isolation, the clamped widths, the panel's wiring, and statelessness. |
 | `PlayerOverlay.stories.tsx` | `Visible`, `Hidden`, `Paused`, `PanelOpen` and `Episode`, over a stand-in frame. |
 | `PlayerOverlay.stories.test.tsx` | Renders every story: the story names, each state, nothing stored. |
+| `nextEpisode.ts` | `nextEpisode(series, episodeId)`: the next episode by number in its season, else the first of the next season with any; specials (season 0) chain only among themselves. `toNextUp(episode, imageUrl)`: the `NextUp` offer — title, `S2:E4`, play route and frame. |
+| `nextEpisode.test.ts` | Gaps, season boundaries, empty seasons, the last episode, unknown ids, specials kept apart, seasons placed by embedded tags, unsorted input left unchanged, and `toNextUp`'s offer. |
+| `useNextEpisode.ts` | `useNextEpisode(client, episodeId, seriesId)`: `getSeries` once the episode's series is known, and its `NextUp`; null for a movie, while loading and on any failure, which is never surfaced. |
+| `useNextEpisode.test.ts` | The lookup against a fake client: the offer, none after the last episode, no request for a movie, quiet failures, aborts on unmount and on new ids, and no stale answer. |
+| `NextEpisodeCard.tsx` | `NextEpisodeCard({ next, running, ended, onPlay, onDismiss, seconds? })`: the Up next region — frame, label, title, a ten-second countdown that holds while not running or while the tab is hidden, Play now, and Watch credits (Cancel once ended). |
+| `NextEpisodeCard.test.tsx` | The card's content, the countdown with fake timers, holding and resuming, one hand-over, Play now, the dismiss button's two names, and no timer left after unmount. |
+| `NextEpisodeCard.stories.tsx` | `Counting`, `WithoutFrame`, `Ended` and `UntrustedTitle`, on the player's stage. |
+| `NextEpisodeCard.stories.test.tsx` | Renders every story: the story names, the frame or none, each button, markup shown as text, nothing stored. |
 | `playerKeys.ts` | `playerKeyAction(event)`: the shortcut a key names — Space/K, ←/→, ↑/↓, F, M, C, Escape — or none, and never with Alt, Control or Command held. |
 | `playerKeys.test.ts` | Each key, both cases, modifiers, and keys that are not shortcuts. |
 | `useAutoHide.ts` | `useAutoHide(active, delayMs?)`: whether the controls are shown, hiding them three seconds after the last `wake` while `active`. |
@@ -114,6 +122,15 @@ pagehide, tab hidden, unmount ┘                                               
 `Player` decides when to sample, and only once metadata has loaded; `useProgressRecorder` decides
 what reaches the server. The next sample is never more than ten seconds away, so a failed request
 is simply dropped. The stream URL is never part of a sample.
+
+```
+episode ready ──context.seriesId──► useNextEpisode ──getSeries──► nextEpisode() ──► NextUp ──► <Player next>
+<Player> 20 s before the end, or at ended ──► <NextEpisodeCard> ──10 s, or Play now──► onSample(ended) ──► location.hash = next.href
+```
+
+For an episode, the page looks up its series and offers the episode after it: as Next episode in
+the overlay, and as the Up next card near the end. The hand-over records the episode as finished
+before it routes on, and `App` keys the player by its item, so the next episode mounts afresh.
 
 ## Design
 

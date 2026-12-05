@@ -175,6 +175,23 @@ export function SkipBackIcon(props: IconProps): ReactElement {
 }
 
 /**
+ * A play triangle against a bar, for the player's Next episode.
+ *
+ * @example
+ * ```tsx
+ * <a href={next.href} aria-label="Next episode"><NextEpisodeIcon /></a>
+ * ```
+ */
+export function NextEpisodeIcon(props: IconProps): ReactElement {
+  return (
+    <Icon {...props}>
+      <path d="M6 5l10 7-10 7z" />
+      <path d="M19 5v14" />
+    </Icon>
+  );
+}
+
+/**
  * An arrow turning forward with a short tick, for the player's Forward 10
  * seconds.
  *

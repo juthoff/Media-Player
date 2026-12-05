@@ -68,8 +68,9 @@
  *     `episodeLabel` null, `backHref` `#/title/movie/42`.
  * 23. An episode plays under its series, label and name and leads back to its
  *     series: `state.context` equals `name` the episode's title,
- *     `seriesTitle`, `episodeLabel` `S4:E1` and `backHref`
- *     `#/title/series/series-1`; `state.title` is unchanged.
+ *     `seriesTitle`, `episodeLabel` `S4:E1`, `backHref`
+ *     `#/title/series/series-1` and `seriesId` `series-1` (#1310);
+ *     `state.title` is unchanged.
  * 24. The back route percent-encodes the id: `state.context.backHref` for a
  *     movie id and a series id holding a slash.
  * 25. A renewal carries the context unchanged: `state.context` while renewing
@@ -84,6 +85,9 @@
  * 28. Changing only `start` for the same item does not reload: the number of
  *     `getMovie` and `createStreamUrl` calls and `state.status` after a
  *     rerender from `resume` to `begin`.
+ * 29. The context carries what the next episode is looked up by (#1310):
+ *     `state.context.seriesId`, raw and unencoded, for an episode whose
+ *     series id holds a slash, and no `seriesId` key at all for a movie.
  *
  * Every full-state `toEqual` above also expects `audioTracks: []`, the
  * fixtures' empty list, and the movie's `context`.
@@ -1083,8 +1087,21 @@ describe("usePlayback context", () => {
       seriesTitle: "Inspector Morse",
       episodeLabel: "S4:E1",
       backHref: "#/title/series/series-1",
+      seriesId: "series-1",
     });
     expect(state.title).toBe("Inspector Morse: The Wench Is Dead");
+  });
+
+  it("carries the episode's raw series id, and no seriesId key for a movie", async () => {
+    // Asserts: state.context.seriesId for an episode whose series id holds a slash; the seriesId key's absence for a movie.
+    const episodeContext = await readyContext(
+      { type: "episode", id: "7" },
+      { ...EPISODE, seriesId: "s/1 x" },
+    );
+    expect(episodeContext.seriesId).toBe("s/1 x");
+
+    const movieContext = await readyContext(MOVIE_ITEM, MOVIE);
+    expect(Object.keys(movieContext)).not.toContain("seriesId");
   });
 
   it.each([

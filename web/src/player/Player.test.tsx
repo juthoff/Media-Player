@@ -165,6 +165,37 @@
  *     unmounting, with jsdom's unknown duration and no `loadedmetadata`.
  * 58. Without `onSample`, the same events and an unmount neither throw nor
  *     leave a timer: `vi.getTimerCount()` after unmounting.
+ *
+ * The next episode (#1310, ADR 0036), on fake timers with
+ * `document.visibilityState` `visible`, for a video of 5400 s unless said:
+ * 59. The overlay links to the next episode only when there is one: the
+ *     `href` of the link named `Next episode` with `next`, its absence
+ *     without.
+ * 60. The card (region `Up next`) appears 20 s from the end, once metadata has
+ *     loaded: the region after `timeupdate` at 21 s and at 20 s remaining,
+ *     and before `loadedmetadata` at 10 s remaining.
+ * 61. A video of 20 s or less gets the card only at `ended`: the region for a
+ *     20 s video at 0.5 s remaining and after `ended`; and for a 21 s video at
+ *     20 s remaining (present).
+ * 62. A long video gets the card at `ended` too, and none ever appears
+ *     without `next`: the region after `ended`, and after a near-end
+ *     `timeupdate` and `ended` with no `next`.
+ * 63. The card counts while playing or ended, not while paused: the number in
+ *     `Playing in {n}` after 5 s paused, 1 s after `play`, and 1 s after
+ *     `ended`.
+ * 64. The countdown's end hands over: the `ended` samples `onSample` received
+ *     (one, at the video's position), the `location.hash` seen during that
+ *     sample (not yet the next episode's), and `location.hash` after
+ *     (`next.href`).
+ * 65. `Play now` hands over the same way: the `ended` samples, and
+ *     `location.hash` after the click.
+ * 66. Dismissing the card keeps it away for this title: the region after
+ *     `Watch credits`, after a later `timeupdate`, after `ended` and 15 s
+ *     more, `location.hash` (unchanged), and the link named `Next episode`
+ *     (still there).
+ * 67. The card's appearance is announced once: the announcer's text
+ *     (`Next episode in 10 seconds.`) when it appears, and after a later
+ *     `timeupdate`.
  */
 import type { components } from "@media-player/api-client";
 import {
@@ -177,6 +208,9 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// Type-only, so this file still loads, and its other tests still run, before
+// that module exists.
+import type { NextUp } from "./nextEpisode";
 import { Player, type PlayerProps } from "./Player";
 import type { PlaybackContext } from "./usePlayback";
 // Type-only, so this file still loads, and its other tests still run, before
@@ -2390,5 +2424,279 @@ describe("Player progress samples", () => {
     unmount();
 
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+/** The episode after the one playing, as `useNextEpisode` answers it. */
+const NEXT: NextUp = {
+  id: "e-22",
+  title: "Last Bus to Woodstock",
+  episodeLabel: "S2:E2",
+  href: "#/play/episode/e-22",
+  imageUrl: "/img/img-e-22",
+};
+
+describe("Player next episode", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    // Pinned without an event, so no `hidden` sample is taken.
+    Object.defineProperty(document, "visibilityState", {
+      value: "visible",
+      configurable: true,
+    });
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(document, "visibilityState");
+    vi.useRealTimers();
+  });
+
+  /**
+   * Moves the fake clock on inside `act`.
+   *
+   * @param ms - How far.
+   */
+  function advance(ms: number): void {
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+  }
+
+  /**
+   * Renders the player with {@link NEXT} and loads its metadata, paused at 0
+   * of {@link SAMPLE_DURATION}.
+   *
+   * @param props - Props over the defaults.
+   * @returns The `render` result, the video and the player's root.
+   */
+  function renderWithNext(props: Partial<PlayerProps> = {}) {
+    const rendered = renderPlayer({ next: NEXT, ...props });
+    fireEvent.loadedMetadata(rendered.video);
+    return rendered;
+  }
+
+  /**
+   * Gives the video another length and announces it, as a fresh source does.
+   *
+   * @param video - The element under test.
+   * @param duration - The length, in seconds.
+   */
+  function setDuration(video: HTMLVideoElement, duration: number): void {
+    stubMedia(video, { duration });
+    fireEvent.durationChange(video);
+  }
+
+  /**
+   * Ends playback: the element pauses at its end and fires `ended`.
+   *
+   * @param video - The element under test.
+   */
+  function end(video: HTMLVideoElement): void {
+    stubMedia(video, { paused: true });
+    fireEvent.ended(video);
+  }
+
+  /**
+   * The "Up next" card, or null while it is not shown.
+   *
+   * @returns The region named `Up next`.
+   */
+  function upNext(): HTMLElement | null {
+    return screen.queryByRole("region", { name: "Up next" });
+  }
+
+  /**
+   * The number the card's `Playing in {n}` shows, failing the test without a
+   * card.
+   *
+   * @returns The number, or null when the text is absent.
+   */
+  function countdown(): number | null {
+    const region = upNext();
+    if (region === null) {
+      throw new Error("expected the Up next card");
+    }
+    const match = /Playing in (\d+)/.exec(region.textContent ?? "");
+    return match?.[1] === undefined ? null : Number(match[1]);
+  }
+
+  /**
+   * The `ended` samples `onSample` received, in order.
+   *
+   * @param onSample - The mock.
+   * @returns The samples.
+   */
+  function endedSamples(
+    onSample: ReturnType<typeof vi.fn<(sample: PlaybackSample) => void>>,
+  ): PlaybackSample[] {
+    return onSample.mock.calls
+      .map(([sample]) => sample)
+      .filter((sample) => sample.reason === "ended");
+  }
+
+  it("links to the next episode from the overlay only when there is one", () => {
+    // Asserts: the href of the link named Next episode with next; its absence without.
+    renderPlayer({ next: NEXT });
+    expect(
+      screen.getByRole("link", { name: "Next episode" }).getAttribute("href"),
+    ).toBe(NEXT.href);
+    cleanup();
+
+    renderPlayer();
+    expect(screen.queryByRole("link", { name: "Next episode" })).toBeNull();
+  });
+
+  it("shows the card twenty seconds from the end, once metadata has loaded", () => {
+    // Asserts: the region at 10 s remaining before loadedmetadata, then at 21 s and 20 s remaining.
+    const { video } = renderPlayer({ next: NEXT });
+    moveTo(video, SAMPLE_DURATION - 10);
+    expect(upNext()).toBeNull();
+
+    moveTo(video, 0);
+    fireEvent.loadedMetadata(video);
+    moveTo(video, SAMPLE_DURATION - 21);
+    expect(upNext()).toBeNull();
+
+    moveTo(video, SAMPLE_DURATION - 20);
+    expect(upNext()).not.toBeNull();
+  });
+
+  it("shows the card on a video of twenty seconds or less only at the end", () => {
+    // Asserts: the region for a 20 s video at 0.5 s remaining and after ended; for a 21 s video at 20 s remaining.
+    const { video } = renderPlayer({ next: NEXT });
+    setDuration(video, 20);
+    fireEvent.loadedMetadata(video);
+    moveTo(video, 0.5);
+    expect(upNext()).toBeNull();
+    moveTo(video, 19.5);
+    expect(upNext()).toBeNull();
+
+    moveTo(video, 20);
+    end(video);
+    expect(upNext()).not.toBeNull();
+    cleanup();
+
+    const longer = renderPlayer({ next: NEXT });
+    setDuration(longer.video, 21);
+    fireEvent.loadedMetadata(longer.video);
+    expect(upNext()).toBeNull();
+    moveTo(longer.video, 1);
+    expect(upNext()).not.toBeNull();
+  });
+
+  it("shows the card at the end of a long video, and never without next", () => {
+    // Asserts: the region after ended with next; after a near-end timeupdate and ended without.
+    const { video } = renderWithNext();
+    stubMedia(video, { currentTime: SAMPLE_DURATION });
+    end(video);
+    expect(upNext()).not.toBeNull();
+    cleanup();
+
+    const without = renderPlayer();
+    fireEvent.loadedMetadata(without.video);
+    moveTo(without.video, SAMPLE_DURATION - 5);
+    expect(upNext()).toBeNull();
+    moveTo(without.video, SAMPLE_DURATION);
+    end(without.video);
+    expect(upNext()).toBeNull();
+  });
+
+  it("counts down while playing or ended, and not while paused", () => {
+    // Asserts: the shown number after 5 s paused, 1 s after play, and 1 s after ended.
+    const { video } = renderWithNext();
+    moveTo(video, SAMPLE_DURATION - 15);
+
+    advance(5_000);
+    expect(countdown()).toBe(10);
+
+    setPlaying(video, true);
+    advance(1_000);
+    expect(countdown()).toBe(9);
+
+    setPlaying(video, false);
+    advance(5_000);
+    expect(countdown()).toBe(9);
+
+    moveTo(video, SAMPLE_DURATION);
+    end(video);
+    advance(1_000);
+    expect(countdown()).toBe(8);
+  });
+
+  it("hands over to the next episode when the countdown ends, recording this one as finished first", () => {
+    // Asserts: the ended samples; location.hash during that sample and after.
+    const hashesAtEnded: string[] = [];
+    const onSample = vi.fn<(sample: PlaybackSample) => void>((sample) => {
+      if (sample.reason === "ended") {
+        hashesAtEnded.push(window.location.hash);
+      }
+    });
+    const { video } = renderWithNext({ onSample });
+    setPlaying(video, true);
+    moveTo(video, SAMPLE_DURATION - 15);
+    const hashBefore = window.location.hash;
+
+    advance(9_999);
+    expect(window.location.hash).not.toBe(NEXT.href);
+    expect(endedSamples(onSample)).toEqual([]);
+    advance(1);
+
+    expect(endedSamples(onSample)).toEqual([
+      sampleAt("ended", SAMPLE_DURATION - 15),
+    ]);
+    expect(hashesAtEnded).toEqual([hashBefore]);
+    expect(window.location.hash).toBe(NEXT.href);
+  });
+
+  it("hands over on Play now the same way", () => {
+    // Asserts: the ended samples; location.hash after the click.
+    const onSample = vi.fn<(sample: PlaybackSample) => void>();
+    const { video } = renderWithNext({ onSample });
+    moveTo(video, SAMPLE_DURATION - 10);
+
+    fireEvent.click(screen.getByRole("link", { name: "Play now" }));
+
+    expect(endedSamples(onSample)).toEqual([
+      sampleAt("ended", SAMPLE_DURATION - 10),
+    ]);
+    expect(window.location.hash).toBe(NEXT.href);
+  });
+
+  it("keeps a dismissed card away for this title, leaving the overlay's link", () => {
+    // Asserts: the region after Watch credits, a later timeupdate, ended and 15 s more; location.hash; the Next episode link.
+    const { video } = renderWithNext();
+    setPlaying(video, true);
+    moveTo(video, SAMPLE_DURATION - 18);
+    const hashBefore = window.location.hash;
+
+    fireEvent.click(screen.getByRole("button", { name: "Watch credits" }));
+    expect(upNext()).toBeNull();
+
+    moveTo(video, SAMPLE_DURATION - 5);
+    expect(upNext()).toBeNull();
+
+    moveTo(video, SAMPLE_DURATION);
+    end(video);
+    advance(15_000);
+    expect(upNext()).toBeNull();
+    expect(window.location.hash).toBe(hashBefore);
+    expect(
+      screen.getByRole("link", { name: "Next episode" }).getAttribute("href"),
+    ).toBe(NEXT.href);
+  });
+
+  it("announces the card when it appears", () => {
+    // Asserts: the announcer's text when the card appears and after a later timeupdate.
+    const { video, root } = renderWithNext();
+    moveTo(video, SAMPLE_DURATION - 25);
+    expect(announcer(root).textContent).toBe("");
+
+    moveTo(video, SAMPLE_DURATION - 20);
+    expect(announcer(root).textContent).toBe("Next episode in 10 seconds.");
+
+    moveTo(video, SAMPLE_DURATION - 19);
+    expect(announcer(root).textContent).toBe("Next episode in 10 seconds.");
   });
 });

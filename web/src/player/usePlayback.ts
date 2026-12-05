@@ -20,6 +20,8 @@ export interface PlaybackContext {
   episodeLabel: string | null;
   /** Where Back leads: the movie's detail, or the episode's series'. */
   backHref: string;
+  /** The episode's series, to look up the next episode (#1310); absent for a movie. */
+  seriesId?: string;
 }
 
 /** What the player needs from a loaded movie or episode. */
@@ -333,6 +335,7 @@ export function usePlayback(
                 type: "series",
                 id: episode.seriesId,
               }),
+              seriesId: episode.seriesId,
             },
             resumeAt: resumePosition(episode.progress),
             subtitleTracks: episode.mediaInfo.subtitleTracks,

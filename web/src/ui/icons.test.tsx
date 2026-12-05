@@ -20,6 +20,7 @@ import {
   type IconProps,
   InfoIcon,
   MutedIcon,
+  NextEpisodeIcon,
   PauseIcon,
   PlayIcon,
   SearchIcon,
@@ -51,6 +52,7 @@ const ICONS: [string, (props: IconProps) => ReactElement][] = [
   ["ExitFullscreenIcon", ExitFullscreenIcon],
   ["SubtitlesIcon", SubtitlesIcon],
   ["ArrowLeftIcon", ArrowLeftIcon],
+  ["NextEpisodeIcon", NextEpisodeIcon],
 ];
 
 describe("icons", () => {
