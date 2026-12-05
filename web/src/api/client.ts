@@ -202,7 +202,22 @@ export interface ApiClient {
     adminToken: string,
     signal?: AbortSignal,
   ): Promise<components["schemas"]["IssuedPairing"]>;
+  /**
+   * The `getImage` URL of a title's cached frame, for an `<img src>`. Makes no
+   * request and reads no token: `getImage` is unauthenticated because an
+   * `<img>` cannot send a header, and the id itself is the capability (ADR
+   * 0010). Prefixed with `base`, so it loads under Ingress too (ADR 0032).
+   *
+   * @param id - The title's `imageId`, unencoded.
+   * @returns The same-origin URL, e.g. `/api/v1/images/img-42`.
+   * @throws {ApiError} 400 `invalid_request`, synchronously, for an empty,
+   *   `.` or `..` id.
+   */
+  imageUrl(id: string): string;
 }
+
+/** The `getImage` route; checked against the contract's `paths` so a rename fails `tsc`. */
+const IMAGE_PATH = "/api/v1/images/{id}" satisfies keyof paths;
 
 /** The `getSubtitle` route; checked against the contract's `paths` so a rename fails `tsc`. */
 const SUBTITLE_PATH = "/api/v1/subtitles/{id}" satisfies keyof paths;
@@ -506,5 +521,6 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       }
       return (await response.json()) as IssueOperation["responses"][201]["content"]["application/json"];
     },
+    imageUrl: (id) => base + fillPath(IMAGE_PATH, { id }),
   };
 }

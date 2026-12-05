@@ -76,6 +76,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type ApiClient, ApiError, createApiClient } from "../api/client";
+import { fakeClient as unexpectedClient } from "../api/fakeClient";
 import { type PlaybackItem, usePlayback } from "./usePlayback";
 
 /** A movie as `getMovie` answers it. */
@@ -278,6 +279,8 @@ function fakeClient(): FakeClient {
   );
   return {
     client: {
+      // Anything not listed below fails the scenario if called.
+      ...unexpectedClient(),
       getMovie,
       getEpisode,
       createStreamUrl,

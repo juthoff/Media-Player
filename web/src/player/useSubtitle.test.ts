@@ -59,6 +59,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ApiClient } from "../api/client";
+import { fakeClient as unexpectedClient } from "../api/fakeClient";
 import { SUBTITLE_PREFERENCE_KEY } from "./subtitlePreference";
 import { useSubtitle } from "./useSubtitle";
 
@@ -175,6 +176,8 @@ function fakeClient(): FakeClient {
     Promise.reject(new Error("useSubtitle must only call getSubtitle"));
   return {
     client: {
+      // Anything not listed below fails the scenario if called.
+      ...unexpectedClient(),
       getMovie: vi.fn<ApiClient["getMovie"]>(unexpected),
       getEpisode: vi.fn<ApiClient["getEpisode"]>(unexpected),
       createStreamUrl: vi.fn<ApiClient["createStreamUrl"]>(unexpected),

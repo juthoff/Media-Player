@@ -113,6 +113,18 @@
  *     object `fetch` rejected with, not an `ApiError`.
  * 36. `issuePairing` takes the `base` prefix: the fetched URL with `base` set
  *     to an Ingress prefix.
+ * 37. `imageUrl` builds the `getImage` URL an `<img src>` loads, with no
+ *     request: the returned string, and the number of calls to `fetch`,
+ *     `getToken` and `onUnauthorized` (all zero), also when no token is held
+ *     (`getImage` is unauthenticated, ADR 0010), and that the string holds no
+ *     device token.
+ * 38. `imageUrl` percent-encodes the id with `encodeURIComponent`: the
+ *     returned string for `a/b` and for an id holding a space, `?` and `#`.
+ * 39. `imageUrl` takes the `base` prefix: the returned string with `base` set
+ *     to an Ingress prefix.
+ * 40. `imageUrl` refuses an id of `.`, `..` and `""` like every other
+ *     operation: the thrown error's class, `status` and `code`, and the number
+ *     of calls to `fetch` and `getToken`.
  *
  * Out of scope: the response body's shape (the server is trusted to answer per
  * the contract; the generated types describe it), and retries, which the
@@ -1575,4 +1587,98 @@ describe("createApiClient with a base", () => {
     );
     expect(stream).toEqual({ ...STREAM, url: `${INGRESS_BASE}${STREAM.url}` });
   });
+});
+
+/**
+ * Calls a function that must throw synchronously and returns what it threw.
+ *
+ * @param action - The call expected to throw.
+ * @returns The thrown value.
+ */
+function thrownBy(action: () => unknown): unknown {
+  try {
+    action();
+  } catch (error) {
+    return error;
+  }
+  throw new Error("expected the call to throw");
+}
+
+describe("createApiClient imageUrl", () => {
+  it("returns the getImage path for the id without fetching, reading the token or reporting the device as unpaired", () => {
+    // Asserts: returned URL; fetch, getToken and onUnauthorized call counts are zero; URL holds no token.
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, MOVIE));
+    const getToken = vi.fn(() => TOKEN);
+    const onUnauthorized = vi.fn();
+    const client = createApiClient({
+      fetch: fetchMock,
+      getToken,
+      onUnauthorized,
+    });
+
+    const url = client.imageUrl("img-42");
+
+    expect(url).toBe("/api/v1/images/img-42");
+    expect(url).not.toContain(TOKEN);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(getToken).not.toHaveBeenCalled();
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it("returns the same URL when no device token is held, since getImage is unauthenticated", () => {
+    // Asserts: returned URL; onUnauthorized call count is zero.
+    const onUnauthorized = vi.fn();
+    const client = createApiClient({
+      fetch: vi.fn<typeof fetch>(),
+      getToken: () => null,
+      onUnauthorized,
+    });
+
+    expect(client.imageUrl("img-42")).toBe("/api/v1/images/img-42");
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { id: "a/b", encoded: "a%2Fb" },
+    { id: "a b?#", encoded: "a%20b%3F%23" },
+  ])("percent-encodes the id $id as $encoded", ({ id, encoded }) => {
+    // Asserts: returned URL.
+    const client = createApiClient({
+      fetch: vi.fn<typeof fetch>(),
+      getToken: () => TOKEN,
+    });
+
+    expect(client.imageUrl(id)).toBe(`/api/v1/images/${encoded}`);
+  });
+
+  it("prefixes the image URL with the base", () => {
+    // Asserts: returned URL.
+    const client = createApiClient({
+      base: INGRESS_BASE,
+      fetch: vi.fn<typeof fetch>(),
+      getToken: () => TOKEN,
+    });
+
+    expect(client.imageUrl("img-42")).toBe(
+      `${INGRESS_BASE}/api/v1/images/img-42`,
+    );
+  });
+
+  it.each([{ id: "." }, { id: ".." }, { id: "" }])(
+    "refuses the image id $id as invalid_request without fetching or reading the token",
+    ({ id }) => {
+      // Asserts: thrown error class, status 400, code invalid_request; fetch and getToken call counts are zero.
+      const fetchMock = vi.fn<typeof fetch>();
+      const getToken = vi.fn(() => TOKEN);
+      const client = createApiClient({ fetch: fetchMock, getToken });
+
+      const error = thrownBy(() => client.imageUrl(id));
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(400);
+      expect((error as ApiError).code).toBe("invalid_request");
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(getToken).not.toHaveBeenCalled();
+    },
+  );
 });

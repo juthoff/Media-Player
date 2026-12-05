@@ -1,0 +1,390 @@
+/**
+ * Tests for `TitleCard`, the poster card a library row or grid shows for one
+ * title, with its Play and More info actions, its details and its progress
+ * (#1303, ADR 0036).
+ *
+ * Scenarios and the attributes each one checks:
+ * 1. The card is an article: the number of `<article>` elements, its
+ *    `title-card` class, and its `title-card--expanded` class for `expanded`
+ *    omitted, false and true.
+ * 2. The card's main link leads to `href` and is named by the title: the
+ *    `href` of the one `.title-card__frame`, its tag, its accessible name
+ *    containing the title, and a `<bdi dir="auto">` inside it whose
+ *    `textContent` is the title.
+ * 3. The main link takes the row's roving tab index: its `tabindex`
+ *    attribute for `tabIndex` omitted (`0`), `0` and `-1`.
+ * 4. With an image URL the card shows one lazy, decorative image: the number
+ *    of `<img>` elements, and its `src`, `loading`, `alt` and `decoding`
+ *    attributes; the number of `.title-card__placeholder` elements is zero.
+ * 5. Without an image URL the card shows a placeholder: the number of
+ *    `<img>` elements is zero; the one `.title-card__placeholder` carries the
+ *    `title-card__placeholder--{placeholderVariant(placeholderSeed)}` class,
+ *    `aria-hidden="true"` and the title's initials in its `textContent`.
+ * 6. An image that fails to load gives way to the placeholder: after an
+ *    `error` event on the `<img>`, the number of `<img>` and
+ *    `.title-card__placeholder` elements, and the placeholder's variant class.
+ * 7. Play and More info are links named after the title: the `href` and
+ *    `tabindex` of the link named `Play <title>` and of the one named
+ *    `More info about <title>`.
+ * 8. Without `infoHref` there is no More info action: the number of links
+ *    whose name starts with `More info`; the Play link is still there.
+ * 9. The details show the year, the runtime and up to three genres: the
+ *    card's `textContent` containing the year and `1 h 31 min`; for five
+ *    genres, a `<bdi dir="auto">` holding each of the first three and the
+ *    card's `textContent` lacking the last two.
+ * 10. Absent details show nothing: with no year, duration or genres, the
+ *     card's `textContent` holds no digit, no `min`, no `null`, no
+ *     `undefined` and no `NaN`, and `null` year and duration do the same.
+ * 11. Progress shows as a named progress bar in percent: for `progress` 0.25
+ *     the `progressbar` named `Watched` and its `aria-valuemin`,
+ *     `aria-valuemax` and `aria-valuenow`.
+ * 12. Progress is clamped and a non-number shows none: `aria-valuenow` for
+ *     1.7 (`100`) and -1 (`0`); the number of `progressbar` roles for `NaN`
+ *     and for `progress` omitted.
+ * 13. An episode label is shown and names the main link: the card's
+ *     `textContent` containing `S2:E4`, and the main link's accessible name
+ *     containing both the label and the title.
+ * 14. Markup in a title is text: the number of `<b>` elements, and a
+ *     `<bdi dir="auto">` whose `textContent` is the markup verbatim.
+ *
+ * Out of scope: the card's look and its hover expansion (checked by eye in
+ * Storybook and by the workshop's axe run), what happens when `imageUrl`
+ * changes after an error (unspecified), the exact strings `formatRuntime`
+ * and `initials` build (`format.test.ts`), and a row's roving focus, which
+ * the row owns.
+ */
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { placeholderVariant } from "./format";
+import { TitleCard, type TitleCardProps } from "./TitleCard";
+
+/** The fixture title every test renders unless it says otherwise. */
+const TITLE = "The Third Man";
+
+/** The initials `initials` builds from {@link TITLE}. */
+const TITLE_INITIALS = "TT";
+
+/** Where the card itself leads: the title's More info hash. */
+const HREF = "#/title/movie/42";
+
+/** Where the Play action leads. */
+const PLAY_HREF = "#/play/movie/42";
+
+/** Where the More info action leads. */
+const INFO_HREF = "#/title/movie/42";
+
+/** A fixture image URL; never fetched, since jsdom loads no images. */
+const IMAGE_URL = "/api/v1/images/img-42";
+
+/** The seed the placeholder variant is picked from: the title's id. */
+const SEED = "movie-42";
+
+/** Five genres, of which the card shows only the first three. */
+const GENRES = ["Film-Noir", "Thriller", "Mystery", "Drama", "Crime"] as const;
+
+afterEach(() => {
+  // Vitest globals are off, so Testing Library cannot register its auto-cleanup;
+  // see web/src/README.md "How it works".
+  cleanup();
+});
+
+/**
+ * Renders a card with the required props filled in and nothing optional,
+ * overridden where a test cares.
+ *
+ * @param overrides - The props this test cares about.
+ * @returns The element the card was rendered into.
+ */
+function renderCard(overrides: Partial<TitleCardProps> = {}): HTMLElement {
+  const { container } = render(
+    <TitleCard
+      title={TITLE}
+      href={HREF}
+      playHref={PLAY_HREF}
+      placeholderSeed={SEED}
+      {...overrides}
+    />,
+  );
+  return container;
+}
+
+/**
+ * Returns the one `<article>` a card renders, failing the test otherwise.
+ *
+ * @param container - The element a render returned.
+ * @returns The card's root.
+ */
+function onlyArticle(container: HTMLElement): HTMLElement {
+  const articles = container.querySelectorAll("article");
+  expect(articles.length).toBe(1);
+  return articles[0] as HTMLElement;
+}
+
+/**
+ * Returns the card's main link, `.title-card__frame`, failing the test when
+ * there is not exactly one.
+ *
+ * @param container - The element a render returned.
+ * @returns The main link.
+ */
+function onlyFrame(container: HTMLElement): HTMLElement {
+  const frames = container.querySelectorAll(".title-card__frame");
+  expect(frames.length).toBe(1);
+  return frames[0] as HTMLElement;
+}
+
+/**
+ * Returns the accessible name of the card's main link, as Testing Library
+ * computes it, failing the test unless exactly one link carries the
+ * `title-card__frame` class.
+ *
+ * @returns The main link's accessible name.
+ */
+function frameName(): string {
+  let found = "";
+  screen.getByRole("link", {
+    name: (name, element) => {
+      const isFrame = element.classList.contains("title-card__frame");
+      if (isFrame) {
+        found = name;
+      }
+      return isFrame;
+    },
+  });
+  return found;
+}
+
+/**
+ * Lists the `textContent` of every `<bdi dir="auto">` inside `root`.
+ *
+ * @param root - The element to search.
+ * @returns Each isolate's text, in document order.
+ */
+function isolatedTexts(root: HTMLElement): string[] {
+  return Array.from(root.querySelectorAll('bdi[dir="auto"]'), (bdi) =>
+    String(bdi.textContent),
+  );
+}
+
+describe("TitleCard", () => {
+  it.each([
+    { expanded: undefined, expandedClass: false },
+    { expanded: false, expandedClass: false },
+    { expanded: true, expandedClass: true },
+  ])(
+    "renders one article.title-card, with title-card--expanded only when expanded is $expanded",
+    ({ expanded, expandedClass }) => {
+      // Asserts: article count; its title-card and title-card--expanded classes.
+      const container = renderCard(expanded === undefined ? {} : { expanded });
+
+      const article = onlyArticle(container);
+      expect(article.classList.contains("title-card")).toBe(true);
+      expect(article.classList.contains("title-card--expanded")).toBe(
+        expandedClass,
+      );
+    },
+  );
+
+  it("links the card to href, named by its title held in an isolate", () => {
+    // Asserts: the frame's tag and href; its accessible name contains the title; a bdi in it holds the title.
+    const container = renderCard();
+
+    const frame = onlyFrame(container);
+    expect(frame.tagName).toBe("A");
+    expect(frame.getAttribute("href")).toBe(HREF);
+    expect(isolatedTexts(frame)).toContain(TITLE);
+  });
+
+  it("names the main link with the title", () => {
+    // Asserts: the frame's accessible name contains the title.
+    renderCard();
+
+    expect(frameName()).toContain(TITLE);
+  });
+
+  it.each<{ tabIndex: 0 | -1 | undefined; attribute: string }>([
+    { tabIndex: undefined, attribute: "0" },
+    { tabIndex: 0, attribute: "0" },
+    { tabIndex: -1, attribute: "-1" },
+  ])(
+    "gives the main link tabindex $attribute for tabIndex $tabIndex",
+    ({ tabIndex, attribute }) => {
+      // Asserts: the frame's tabindex attribute.
+      const container = renderCard(tabIndex === undefined ? {} : { tabIndex });
+
+      expect(onlyFrame(container).getAttribute("tabindex")).toBe(attribute);
+    },
+  );
+
+  it("shows one lazy, decorative image and no placeholder when given an image URL", () => {
+    // Asserts: img count; its src, loading, alt and decoding; placeholder count.
+    const container = renderCard({ imageUrl: IMAGE_URL });
+
+    const images = container.querySelectorAll("img");
+    expect(images.length).toBe(1);
+    const image = images[0] as HTMLImageElement;
+    expect(image.getAttribute("src")).toBe(IMAGE_URL);
+    expect(image.getAttribute("loading")).toBe("lazy");
+    expect(image.getAttribute("alt")).toBe("");
+    expect(image.getAttribute("decoding")).toBe("async");
+    expect(container.querySelectorAll(".title-card__placeholder").length).toBe(
+      0,
+    );
+  });
+
+  it("shows a hidden placeholder with the title's initials and the seed's variant when there is no image URL", () => {
+    // Asserts: img count; placeholder count, variant class, aria-hidden and textContent.
+    const container = renderCard();
+
+    expect(container.querySelectorAll("img").length).toBe(0);
+    const placeholders = container.querySelectorAll(".title-card__placeholder");
+    expect(placeholders.length).toBe(1);
+    const placeholder = placeholders[0] as HTMLElement;
+    expect(
+      placeholder.classList.contains(
+        `title-card__placeholder--${placeholderVariant(SEED)}`,
+      ),
+    ).toBe(true);
+    expect(placeholder.getAttribute("aria-hidden")).toBe("true");
+    expect(placeholder.textContent).toContain(TITLE_INITIALS);
+  });
+
+  it("replaces an image that fails to load with the placeholder", () => {
+    // Asserts: img and placeholder counts after the error event; the placeholder's variant class.
+    const container = renderCard({ imageUrl: IMAGE_URL });
+    const image = container.querySelector("img");
+    expect(image).not.toBeNull();
+
+    fireEvent.error(image as HTMLImageElement);
+
+    expect(container.querySelectorAll("img").length).toBe(0);
+    const placeholders = container.querySelectorAll(".title-card__placeholder");
+    expect(placeholders.length).toBe(1);
+    expect(
+      (placeholders[0] as HTMLElement).classList.contains(
+        `title-card__placeholder--${placeholderVariant(SEED)}`,
+      ),
+    ).toBe(true);
+  });
+
+  it("offers Play and More info links named after the title, out of the tab order", () => {
+    // Asserts: href and tabindex of the Play link and of the More info link.
+    renderCard({ infoHref: INFO_HREF });
+
+    const play = screen.getByRole("link", { name: `Play ${TITLE}` });
+    expect(play.getAttribute("href")).toBe(PLAY_HREF);
+    expect(play.getAttribute("tabindex")).toBe("-1");
+    const info = screen.getByRole("link", { name: `More info about ${TITLE}` });
+    expect(info.getAttribute("href")).toBe(INFO_HREF);
+    expect(info.getAttribute("tabindex")).toBe("-1");
+  });
+
+  it("offers no More info link without infoHref", () => {
+    // Asserts: count of links named "More info…"; the Play link's href.
+    renderCard();
+
+    expect(screen.queryAllByRole("link", { name: /^More info/ }).length).toBe(
+      0,
+    );
+    expect(
+      screen.getByRole("link", { name: `Play ${TITLE}` }).getAttribute("href"),
+    ).toBe(PLAY_HREF);
+  });
+
+  it("shows the year and the runtime", () => {
+    // Asserts: the card's textContent contains the year and the formatted runtime.
+    const container = renderCard({ year: 1949, durationSeconds: 5460.5 });
+
+    const text = onlyArticle(container).textContent;
+    expect(text).toContain("1949");
+    expect(text).toContain("1 h 31 min");
+  });
+
+  it("shows only the first three of five genres, each in an isolate", () => {
+    // Asserts: a bdi holds each of the first three genres; textContent lacks the last two.
+    const container = renderCard({ genres: GENRES });
+
+    const article = onlyArticle(container);
+    const isolates = isolatedTexts(article);
+    for (const genre of GENRES.slice(0, 3)) {
+      expect(isolates, genre).toContain(genre);
+    }
+    for (const genre of GENRES.slice(3)) {
+      expect(article.textContent, genre).not.toContain(genre);
+    }
+  });
+
+  it.each<{ label: string; props: Partial<TitleCardProps> }>([
+    { label: "omitted", props: {} },
+    { label: "null", props: { year: null, durationSeconds: null, genres: [] } },
+  ])(
+    "shows no year, runtime or stray placeholder text when the details are $label",
+    ({ props }) => {
+      // Asserts: the card's textContent holds no digit, "min", "null", "undefined" or "NaN".
+      const container = renderCard(props);
+
+      const text = onlyArticle(container).textContent ?? "";
+      expect(text).not.toMatch(/[0-9]/);
+      expect(text).not.toContain("min");
+      expect(text).not.toContain("null");
+      expect(text).not.toContain("undefined");
+      expect(text).not.toContain("NaN");
+    },
+  );
+
+  it("shows a quarter watched as a progress bar named Watched at 25 of 0 to 100", () => {
+    // Asserts: the Watched progressbar's aria-valuemin, aria-valuemax and aria-valuenow.
+    renderCard({ progress: 0.25 });
+
+    const bar = screen.getByRole("progressbar", { name: "Watched" });
+    expect(bar.getAttribute("aria-valuemin")).toBe("0");
+    expect(bar.getAttribute("aria-valuemax")).toBe("100");
+    expect(bar.getAttribute("aria-valuenow")).toBe("25");
+  });
+
+  it.each([
+    { progress: 1.7, valueNow: "100" },
+    { progress: -1, valueNow: "0" },
+  ])(
+    "clamps a progress of $progress to $valueNow",
+    ({ progress, valueNow }) => {
+      // Asserts: the Watched progressbar's aria-valuenow.
+      renderCard({ progress });
+
+      expect(
+        screen
+          .getByRole("progressbar", { name: "Watched" })
+          .getAttribute("aria-valuenow"),
+      ).toBe(valueNow);
+    },
+  );
+
+  it.each<{ label: string; props: Partial<TitleCardProps> }>([
+    { label: "NaN", props: { progress: Number.NaN } },
+    { label: "omitted", props: {} },
+  ])("shows no progress bar when progress is $label", ({ props }) => {
+    // Asserts: the number of progressbar roles.
+    renderCard(props);
+
+    expect(screen.queryAllByRole("progressbar").length).toBe(0);
+  });
+
+  it("shows the episode label and names the main link with it and the title", () => {
+    // Asserts: the card's textContent contains the label; the frame's accessible name contains label and title.
+    const container = renderCard({ episodeLabel: "S2:E4" });
+
+    expect(onlyArticle(container).textContent).toContain("S2:E4");
+    const name = frameName();
+    expect(name).toContain("S2:E4");
+    expect(name).toContain(TITLE);
+  });
+
+  it("shows markup in a title as text", () => {
+    // Asserts: count of <b> elements; a bdi holds the markup verbatim.
+    const container = renderCard({ title: "<b>x</b>" });
+
+    expect(container.querySelectorAll("b").length).toBe(0);
+    expect(isolatedTexts(onlyArticle(container))).toContain("<b>x</b>");
+  });
+});

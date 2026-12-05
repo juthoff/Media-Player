@@ -1,0 +1,319 @@
+/*
+ * The landscape title card (ADR 0036). The card fills the width its row or
+ * grid cell gives it; the frame is 16:9. Hover (pointer devices, after a
+ * short delay) or keyboard focus enlarges it in place and swaps the title
+ * label for a details panel; reduced motion keeps the size but still shows
+ * the panel. Tokens only; see README.md.
+ */
+
+.title-card {
+  position: relative;
+  min-width: 0;
+}
+
+.title-card__body {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface);
+  box-shadow: var(--shadow-1);
+  transform-origin: center;
+  transition:
+    transform var(--duration-slow) var(--ease-standard),
+    box-shadow var(--duration-slow) var(--ease-standard);
+}
+
+/* A row's first and last cards grow inward, so the row edge does not clip them. */
+.title-card--edge-start .title-card__body {
+  transform-origin: left center;
+}
+
+.title-card--edge-end .title-card__body {
+  transform-origin: right center;
+}
+
+.title-card__frame {
+  position: relative;
+  display: block;
+  aspect-ratio: 16 / 9;
+  color: var(--color-text);
+  text-decoration: none;
+}
+
+/* The body clips its children, so the focus ring is drawn on the body instead. */
+.title-card__frame:focus-visible {
+  outline: none;
+}
+
+.title-card__body:has(.title-card__frame:focus-visible) {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.title-card__image,
+.title-card__placeholder {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.title-card__image {
+  object-fit: cover;
+}
+
+/* The scrim the title is drawn on. */
+.title-card__frame::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: linear-gradient(to top, var(--scrim), transparent 60%);
+  pointer-events: none;
+}
+
+.title-card__label {
+  position: absolute;
+  inset: auto var(--space-3) var(--space-3);
+  z-index: 1;
+  font-size: var(--font-size-sm);
+  font-weight: 700;
+  line-height: 1.25;
+  text-shadow: 0 1px 3px var(--scrim);
+  transition: opacity var(--duration-base) var(--ease-standard);
+}
+
+.title-card__frame:has(.title-card__progress) .title-card__label {
+  bottom: calc(var(--space-3) + 4px);
+}
+
+.title-card__episode {
+  display: block;
+  color: var(--color-accent);
+  font-size: var(--font-size-xs);
+  letter-spacing: 0.04em;
+}
+
+/* Two lines of title at most; the isolate inside keeps its own box (IsolatedText). */
+.title-card__title {
+  display: block;
+  max-height: 2.5em;
+  overflow: hidden;
+}
+
+.title-card__progress {
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 2;
+  height: 4px;
+  background-color: color-mix(in srgb, var(--color-text) 30%, transparent);
+}
+
+.title-card__progress-fill {
+  display: block;
+  height: 100%;
+  background-color: var(--color-accent);
+}
+
+/* The details panel: over the lower part of the frame, shown when expanded. */
+.title-card__details {
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 3;
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-5) var(--space-3) var(--space-3);
+  background-image: linear-gradient(
+    to top,
+    var(--color-surface-raised) 50%,
+    transparent
+  );
+  font-size: var(--font-size-xs);
+  /* Hidden, not only transparent: an invisible panel must not take a click
+     meant for the card. Visibility flips after the fade out, and on hover
+     only once the delayed expansion starts. */
+  visibility: hidden;
+  opacity: 0;
+  transform: translateY(0.5rem);
+  pointer-events: none;
+  transition:
+    opacity var(--duration-base) var(--ease-standard),
+    transform var(--duration-base) var(--ease-standard),
+    visibility 0s linear var(--duration-base);
+}
+
+/* One line, cut at the card's edge; the title inside is an isolate like the label's. */
+.title-card__details-title {
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--font-size-sm);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.title-card__actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-block: var(--space-1);
+}
+
+.title-card__meta {
+  display: flex;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--color-text-muted);
+}
+
+.title-card__genres {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--color-text);
+}
+
+.title-card__genres li + li::before {
+  content: "•";
+  margin-right: var(--space-2);
+  color: var(--color-text-muted);
+}
+
+/* Expanded: forced, focused, or hovered on a device that hovers. */
+.title-card--expanded,
+.title-card:focus-within {
+  z-index: 2;
+}
+
+.title-card--expanded .title-card__body,
+.title-card:focus-within .title-card__body {
+  transform: scale(1.08);
+  box-shadow: var(--shadow-2);
+}
+
+.title-card--expanded .title-card__details,
+.title-card:focus-within .title-card__details {
+  visibility: visible;
+  opacity: 1;
+  transform: none;
+  transition-delay: 0s;
+}
+
+.title-card--expanded .title-card__label,
+.title-card:focus-within .title-card__label {
+  opacity: 0;
+}
+
+.title-card--expanded .title-card__actions,
+.title-card:focus-within .title-card__actions {
+  pointer-events: auto;
+}
+
+@media (hover: hover) {
+  .title-card:hover {
+    z-index: 2;
+  }
+
+  /* The delay is on entering only, so a pointer sweeping across a row does not
+     set every card off; leaving shrinks the card at once. */
+  .title-card:hover .title-card__body {
+    transform: scale(1.08);
+    box-shadow: var(--shadow-2);
+    transition-delay: 350ms;
+  }
+
+  .title-card:hover .title-card__details {
+    visibility: visible;
+    opacity: 1;
+    transform: none;
+    transition-delay: 350ms;
+  }
+
+  .title-card:hover .title-card__label {
+    opacity: 0;
+    transition-delay: 350ms;
+  }
+
+  .title-card:hover .title-card__actions {
+    pointer-events: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .title-card .title-card__body {
+    transform: none !important;
+  }
+}
+
+/* The generated frame for a title without one: its initials on one of six
+   accent-tinted gradients, picked from its id so it keeps its look. */
+.title-card__placeholder {
+  display: grid;
+  place-items: center;
+  background-color: var(--color-surface-raised);
+  color: color-mix(in srgb, var(--color-text) 55%, transparent);
+  font-size: var(--font-size-2xl);
+  font-weight: 800;
+  letter-spacing: 0.06em;
+}
+
+.title-card__placeholder--0 {
+  background-image:
+    radial-gradient(
+      circle at 20% 20%,
+      color-mix(in srgb, var(--color-accent) 45%, transparent),
+      transparent 60%
+    ),
+    linear-gradient(135deg, var(--color-surface-raised), var(--color-bg));
+}
+
+.title-card__placeholder--1 {
+  background-image:
+    radial-gradient(
+      circle at 80% 25%,
+      color-mix(in srgb, var(--color-accent) 35%, transparent),
+      transparent 55%
+    ),
+    linear-gradient(200deg, var(--color-border), var(--color-bg));
+}
+
+.title-card__placeholder--2 {
+  background-image: linear-gradient(
+    160deg,
+    color-mix(in srgb, var(--color-accent) 30%, var(--color-bg)),
+    var(--color-surface) 70%
+  );
+}
+
+.title-card__placeholder--3 {
+  background-image:
+    radial-gradient(
+      ellipse at 50% 110%,
+      color-mix(in srgb, var(--color-accent) 40%, transparent),
+      transparent 65%
+    ),
+    linear-gradient(var(--color-surface), var(--color-bg));
+}
+
+.title-card__placeholder--4 {
+  background-image:
+    radial-gradient(
+      circle at 15% 85%,
+      color-mix(in srgb, var(--color-accent) 30%, transparent),
+      transparent 50%
+    ),
+    radial-gradient(
+      circle at 85% 15%,
+      color-mix(in srgb, var(--color-text) 12%, transparent),
+      transparent 45%
+    ),
+    linear-gradient(var(--color-surface-raised), var(--color-surface));
+}
+
+.title-card__placeholder--5 {
+  background-image: linear-gradient(
+    45deg,
+    var(--color-bg),
+    color-mix(in srgb, var(--color-accent) 25%, var(--color-surface-raised))
+  );
+}

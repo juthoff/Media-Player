@@ -60,6 +60,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type ApiClient, ApiError, createApiClient } from "../api/client";
 import { DEVICE_TOKEN_KEY } from "../api/deviceToken";
+import { fakeClient } from "../api/fakeClient";
 import { PlayerPage, PlayerView } from "./PlayerPage";
 import type { PlaybackErrorKind, PlaybackItem } from "./usePlayback";
 
@@ -181,6 +182,7 @@ function resolvingClient(): {
     .mockResolvedValueOnce(stream(FIRST_URL))
     .mockResolvedValueOnce(stream(SECOND_URL));
   const client: ApiClient = {
+    ...fakeClient(),
     getMovie: vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE),
     getEpisode: vi
       .fn<ApiClient["getEpisode"]>()
@@ -478,6 +480,7 @@ describe("PlayerPage", () => {
     // Asserts: alert role text.
     const failure = await apiError(409, "not_playable");
     const client: ApiClient = {
+      ...fakeClient(),
       getMovie: vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE),
       getEpisode: vi
         .fn<ApiClient["getEpisode"]>()
@@ -613,6 +616,7 @@ describe("PlayerPage subtitles", () => {
       .fn<ApiClient["getSubtitle"]>()
       .mockResolvedValue("WEBVTT\n");
     const client: ApiClient = {
+      ...fakeClient(),
       getMovie: vi
         .fn<ApiClient["getMovie"]>()
         .mockResolvedValue(SUBTITLED_MOVIE),
@@ -660,6 +664,7 @@ describe("PlayerPage subtitles", () => {
     /** Settles the renewal's stream request when the test says so. */
     let renew: (value: StreamUrl) => void = () => undefined;
     const client: ApiClient = {
+      ...fakeClient(),
       getMovie: vi
         .fn<ApiClient["getMovie"]>()
         .mockResolvedValue(SUBTITLED_MOVIE),
@@ -730,6 +735,7 @@ describe("PlayerPage audio", () => {
     // Asserts: each browser track's enabled flag and the Audio combobox's value; the stored preference after choosing English.
     localStorage.setItem(AUDIO_PREFERENCE_KEY, "de");
     const client: ApiClient = {
+      ...fakeClient(),
       getMovie: vi.fn<ApiClient["getMovie"]>().mockResolvedValue(DUBBED_MOVIE),
       getEpisode: vi
         .fn<ApiClient["getEpisode"]>()

@@ -1,0 +1,189 @@
+/**
+ * Tests for `format`, the pure helpers a title card uses to turn a title's
+ * metadata into the short strings it shows (#1303, ADR 0036).
+ *
+ * Scenarios and the attributes each one checks:
+ * 1. `formatRuntime` has nothing to show for a missing or meaningless
+ *    duration: the return is `null` for `null`, `undefined`, `NaN`, a negative
+ *    number and `0`.
+ * 2. `formatRuntime` shows minutes under an hour: the returned string for
+ *    2700 s (`45 min`), 89 s (`1 min`) and 90 s (`2 min`).
+ * 3. `formatRuntime` shows hours and minutes, rounding to the nearest minute:
+ *    the returned string for 5460.5 s (`1 h 31 min`) and 5400 s
+ *    (`1 h 30 min`).
+ * 4. `formatRuntime` drops a zero minute part: the returned string for
+ *    3600 s and 7200 s, and for 3599 s, which rounds up to a whole hour.
+ * 5. `formatRuntime` never shows `0 min` for a positive duration: the
+ *    returned string for 59 s, 29 s and 1 s is `1 min`.
+ * 6. `episodeLabel` writes season and episode as `S{season}:E{episode}`: the
+ *    returned string for (2, 4) and (10, 12).
+ * 7. `initials` takes the first letter of the first two words, upper-cased:
+ *    the returned string for `The Third Man`, `the third man`, `noir`, a title
+ *    with leading, trailing and doubled whitespace, and words split by a tab.
+ * 8. `initials` of a blank title is empty: the returned string for `""` and
+ *    two spaces.
+ * 9. `initials` upper-cases accented letters and keeps a letter outside the
+ *    BMP whole: the returned string for `élan vital` and for a title starting
+ *    with U+1D538 MATHEMATICAL DOUBLE-STRUCK CAPITAL A.
+ * 10. `placeholderVariant` is deterministic: the return for the same seed,
+ *     called twice, is equal.
+ * 11. `placeholderVariant` stays in range: for 50 seeds, the empty seed and a
+ *     non-ASCII seed, the return is an integer in [0, 6).
+ * 12. `placeholderVariant` spreads seeds over its variants: the number of
+ *     distinct returns over the seeds `a` to `z` is at least 3.
+ *
+ * Out of scope: a Turkish-locale `i` in `initials` (the result follows the
+ * runtime's locale through `toLocaleUpperCase`), and which variant a given
+ * seed maps to (only the range and spread are specified).
+ */
+import { describe, expect, it } from "vitest";
+
+import {
+  episodeLabel,
+  formatRuntime,
+  initials,
+  placeholderVariant,
+} from "./format";
+
+/** The number of placeholder variants `placeholderVariant` chooses between. */
+const VARIANT_COUNT = 6;
+
+/** U+00E9 LATIN SMALL LETTER E WITH ACUTE, written by code point so no tool re-encodes it. */
+const E_ACUTE = String.fromCodePoint(0x00e9);
+
+/** U+00C9 LATIN CAPITAL LETTER E WITH ACUTE, the upper case of {@link E_ACUTE}. */
+const CAPITAL_E_ACUTE = String.fromCodePoint(0x00c9);
+
+/** U+1D538 MATHEMATICAL DOUBLE-STRUCK CAPITAL A, one code point held as a surrogate pair. */
+const DOUBLE_STRUCK_A = String.fromCodePoint(0x1d538);
+
+describe("formatRuntime", () => {
+  it.each([
+    { label: "null", seconds: null },
+    { label: "undefined", seconds: undefined },
+    { label: "NaN", seconds: Number.NaN },
+    { label: "a negative duration", seconds: -60 },
+    { label: "zero", seconds: 0 },
+  ])("returns null for $label", ({ seconds }) => {
+    // Asserts: the return is null.
+    expect(formatRuntime(seconds)).toBeNull();
+  });
+
+  it.each([
+    { seconds: 2700, text: "45 min" },
+    { seconds: 89, text: "1 min" },
+    { seconds: 90, text: "2 min" },
+  ])("shows $seconds s as $text", ({ seconds, text }) => {
+    // Asserts: the returned string.
+    expect(formatRuntime(seconds)).toBe(text);
+  });
+
+  it.each([
+    { seconds: 5460.5, text: "1 h 31 min" },
+    { seconds: 5400, text: "1 h 30 min" },
+  ])(
+    "shows $seconds s as $text, rounded to the nearest minute",
+    ({ seconds, text }) => {
+      // Asserts: the returned string.
+      expect(formatRuntime(seconds)).toBe(text);
+    },
+  );
+
+  it.each([
+    { seconds: 3600, text: "1 h" },
+    { seconds: 7200, text: "2 h" },
+    { seconds: 3599, text: "1 h" },
+  ])(
+    "shows $seconds s as $text with no zero minute part",
+    ({ seconds, text }) => {
+      // Asserts: the returned string.
+      expect(formatRuntime(seconds)).toBe(text);
+    },
+  );
+
+  it.each([{ seconds: 59 }, { seconds: 29 }, { seconds: 1 }])(
+    "shows a positive $seconds s as 1 min, never 0 min",
+    ({ seconds }) => {
+      // Asserts: the returned string.
+      expect(formatRuntime(seconds)).toBe("1 min");
+    },
+  );
+});
+
+describe("episodeLabel", () => {
+  it.each([
+    { season: 2, episode: 4, text: "S2:E4" },
+    { season: 10, episode: 12, text: "S10:E12" },
+  ])(
+    "labels season $season episode $episode as $text",
+    ({ season, episode, text }) => {
+      // Asserts: the returned string.
+      expect(episodeLabel(season, episode)).toBe(text);
+    },
+  );
+});
+
+describe("initials", () => {
+  it.each([
+    { title: "The Third Man", text: "TT" },
+    { title: "the third man", text: "TT" },
+    { title: "noir", text: "N" },
+    { title: "  Night   and the City ", text: "NA" },
+    { title: "Kiss\tMe Deadly", text: "KM" },
+  ])("takes $text from $title", ({ title, text }) => {
+    // Asserts: the returned string.
+    expect(initials(title)).toBe(text);
+  });
+
+  it.each([{ title: "" }, { title: "  " }])(
+    "returns an empty string for the blank title $title",
+    ({ title }) => {
+      // Asserts: the returned string is empty.
+      expect(initials(title)).toBe("");
+    },
+  );
+
+  it("upper-cases an accented first letter", () => {
+    // Asserts: the returned string.
+    expect(initials(`${E_ACUTE}lan vital`)).toBe(`${CAPITAL_E_ACUTE}V`);
+  });
+
+  it("keeps a first letter outside the BMP whole rather than splitting its surrogate pair", () => {
+    // Asserts: the returned string.
+    expect(initials(`${DOUBLE_STRUCK_A}lpha Beta`)).toBe(`${DOUBLE_STRUCK_A}B`);
+  });
+});
+
+describe("placeholderVariant", () => {
+  it("returns the same variant for the same seed", () => {
+    // Asserts: two returns for one seed are equal.
+    expect(placeholderVariant("movie-42")).toBe(placeholderVariant("movie-42"));
+  });
+
+  it("returns an integer from 0 to 5 for every seed", () => {
+    // Asserts: per seed, Number.isInteger of the return and its range.
+    const seeds = [
+      ...Array.from({ length: 50 }, (_, index) => `seed-${index}`),
+      "",
+      `${E_ACUTE}${DOUBLE_STRUCK_A}`,
+    ];
+
+    for (const seed of seeds) {
+      const variant = placeholderVariant(seed);
+      expect(Number.isInteger(variant), seed).toBe(true);
+      expect(variant, seed).toBeGreaterThanOrEqual(0);
+      expect(variant, seed).toBeLessThan(VARIANT_COUNT);
+    }
+  });
+
+  it("spreads the seeds a to z over at least three variants", () => {
+    // Asserts: the number of distinct returns.
+    const letters = Array.from({ length: 26 }, (_, index) =>
+      String.fromCharCode(0x61 + index),
+    );
+
+    expect(
+      new Set(letters.map(placeholderVariant)).size,
+    ).toBeGreaterThanOrEqual(3);
+  });
+});
