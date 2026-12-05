@@ -38,6 +38,8 @@ export interface TitleCardProps {
   expanded?: boolean | undefined;
   /** The tab index of the card's own link; a row keeps one card at 0 (roving tabindex). */
   tabIndex?: 0 | -1 | undefined;
+  /** Which end of a row the card sits at, so it grows inward and is not clipped. */
+  edge?: "start" | "end" | undefined;
 }
 
 /**
@@ -96,6 +98,7 @@ export function TitleCard({
   episodeLabel,
   expanded = false,
   tabIndex = 0,
+  edge,
 }: TitleCardProps): ReactElement {
   // The URL that failed, not a flag, so a card handed a new URL tries it.
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
@@ -107,7 +110,13 @@ export function TitleCard({
 
   return (
     <article
-      className={expanded ? "title-card title-card--expanded" : "title-card"}
+      className={[
+        "title-card",
+        expanded && "title-card--expanded",
+        edge !== undefined && `title-card--edge-${edge}`,
+      ]
+        .filter(Boolean)
+        .join(" ")}
     >
       <div className="title-card__body">
         <a className="title-card__frame" href={href} tabIndex={tabIndex}>

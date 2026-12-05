@@ -46,6 +46,9 @@
  *     containing both the label and the title.
  * 14. Markup in a title is text: the number of `<b>` elements, and a
  *     `<bdi dir="auto">` whose `textContent` is the markup verbatim.
+ * 15. A card at a row's edge says which edge (#1304): the article's
+ *     `title-card--edge-start` and `title-card--edge-end` classes for `edge`
+ *     omitted, `start` and `end`.
  *
  * Out of scope: the card's look and its hover expansion (checked by eye in
  * Storybook and by the workshop's axe run), what happens when `imageUrl`
@@ -379,6 +382,28 @@ describe("TitleCard", () => {
     expect(name).toContain("S2:E4");
     expect(name).toContain(TITLE);
   });
+
+  it.each<{
+    edge: "start" | "end" | undefined;
+    startClass: boolean;
+    endClass: boolean;
+  }>([
+    { edge: undefined, startClass: false, endClass: false },
+    { edge: "start", startClass: true, endClass: false },
+    { edge: "end", startClass: false, endClass: true },
+  ])(
+    "marks the article as a row's $edge edge only when edge is $edge",
+    ({ edge, startClass, endClass }) => {
+      // Asserts: the article's title-card--edge-start and title-card--edge-end classes.
+      const container = renderCard(edge === undefined ? {} : { edge });
+
+      const article = onlyArticle(container);
+      expect(article.classList.contains("title-card--edge-start")).toBe(
+        startClass,
+      );
+      expect(article.classList.contains("title-card--edge-end")).toBe(endClass);
+    },
+  );
 
   it("shows markup in a title as text", () => {
     // Asserts: count of <b> elements; a bdi holds the markup verbatim.

@@ -1,0 +1,135 @@
+/*
+ * A horizontal row of title cards (ADR 0036). The track scrolls sideways
+ * with scroll snap; how many cards fit across depends on the viewport, with
+ * a sliver of the next card left showing on narrow screens so the row reads
+ * as scrollable. The track's vertical padding leaves room for a card to grow
+ * on hover or focus without being clipped. Tokens only; see README.md.
+ */
+
+.title-row {
+  --row-visible: 2.3;
+  --row-gap: var(--space-2);
+
+  margin-block: var(--space-2);
+}
+
+@media (min-width: 37.5rem) {
+  .title-row {
+    --row-visible: 3.2;
+  }
+}
+
+@media (min-width: 56rem) {
+  .title-row {
+    --row-visible: 4;
+  }
+}
+
+@media (min-width: 80rem) {
+  .title-row {
+    --row-visible: 5;
+  }
+}
+
+@media (min-width: 112rem) {
+  .title-row {
+    --row-visible: 6;
+  }
+}
+
+.title-row__heading {
+  margin: 0 var(--page-gutter);
+  color: var(--color-text);
+  font-size: var(--font-size-lg);
+  font-weight: 700;
+}
+
+.title-row__viewport {
+  position: relative;
+}
+
+.title-row__track {
+  display: flex;
+  gap: var(--row-gap);
+  margin: 0;
+  padding: var(--space-4) var(--page-gutter) var(--space-5);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scroll-padding-inline: var(--page-gutter);
+  scroll-behavior: smooth;
+  list-style: none;
+  /* The arrows and swipe do the scrolling; the bar would only add clutter. */
+  scrollbar-width: none;
+}
+
+.title-row__track::-webkit-scrollbar {
+  display: none;
+}
+
+.title-row__item {
+  flex: 0 0
+    calc(
+      (100% - (var(--row-visible) - 1) * var(--row-gap)) / var(--row-visible)
+    );
+  min-width: 0;
+  scroll-snap-align: start;
+}
+
+/* The paging arrows: a gutter-wide strip at each edge over a fade of the page. */
+.title-row__arrow {
+  position: absolute;
+  top: var(--space-4);
+  bottom: var(--space-5);
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  width: var(--page-gutter);
+  min-width: 2.5rem;
+  padding: 0;
+  border: 0;
+  color: var(--color-text);
+  font-size: var(--font-size-2xl);
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity var(--duration-base) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+
+.title-row__arrow--back {
+  left: 0;
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  background-color: color-mix(in srgb, var(--color-bg) 70%, transparent);
+}
+
+.title-row__arrow--forward {
+  right: 0;
+  border-radius: var(--radius-md) 0 0 var(--radius-md);
+  background-color: color-mix(in srgb, var(--color-bg) 70%, transparent);
+}
+
+.title-row__arrow:hover {
+  background-color: color-mix(in srgb, var(--color-bg) 85%, transparent);
+}
+
+.title-row__arrow .icon {
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+
+.title-row__arrow:hover .icon {
+  transform: scale(1.25);
+}
+
+@media (hover: hover) {
+  .title-row:hover .title-row__arrow {
+    opacity: 1;
+  }
+}
+
+/* Touch screens swipe; there is no hover to reveal the arrows with. */
+@media (hover: none) {
+  .title-row__arrow {
+    display: none;
+  }
+}

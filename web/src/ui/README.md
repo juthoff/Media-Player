@@ -24,6 +24,11 @@ from outside the app must use.
 | `TitleCard.test.tsx` | The links and their names, the image and both placeholder paths, the details shown and omitted, the progress bar's clamping, the episode label, and markup as text. |
 | `TitleCard.stories.tsx` | With and without a frame, a broken frame, progress, an episode, a long right-to-left title, and expanded. |
 | `TitleCard.stories.test.tsx` | Renders every story and checks the state it is about. |
+| `TitleRow.tsx` | `TitleRow({ heading, items })`: a heading and one sideways-scrolling line of cards (#1304) — paging arrows on pointer hover that hide at the ends, swipe with scroll snap on touch, one tab stop with ←, →, Home and End on the keyboard, and the end cards growing inward. Nothing for an empty row. |
+| `TitleRow.css` | How many cards fit across per viewport width, the snap, the room a growing card needs, and the arrows (absent on touch screens). |
+| `TitleRow.test.tsx` | The region and list, the cards in order with their props, the edge classes, roving focus with each key, which arrows show for each scroll position, and paging by one view with or without motion. |
+| `TitleRow.stories.tsx` | A short row, a long row, and a long row scrolled to the middle. |
+| `TitleRow.stories.test.tsx` | Renders every story and counts its cards. |
 | `fixtureFrame.ts` | `fixtureFrame(hue, accentHue)`: a stand-in frame as an inline SVG `data:` URL, for stories only. |
 
 ## The theme
