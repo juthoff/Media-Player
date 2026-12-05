@@ -6,6 +6,8 @@ import { AdminPairingPage } from "./admin/AdminPairingPage";
 import { type ApiClient, createApiClient } from "./api/client";
 import { clearDeviceToken, readDeviceToken } from "./api/deviceToken";
 import { documentBase } from "./api/documentBase";
+import { BrowsePage } from "./browse/BrowsePage";
+import { SearchPage } from "./browse/SearchPage";
 import { TitleDetail } from "./detail/TitleDetail";
 import { HomePage } from "./home/HomePage";
 import { LibraryProvider } from "./library/LibraryProvider";
@@ -208,14 +210,6 @@ function showSearch(query: string): void {
   }
 }
 
-/** The level-1 heading of each library page. */
-const PAGE_HEADINGS: Record<PageRoute["page"], string> = {
-  home: "Home",
-  movies: "Movies",
-  series: "Series",
-  search: "Search",
-};
-
 /** Props for {@link LibraryPage}. */
 interface LibraryPageProps {
   /** The page to show. */
@@ -230,9 +224,13 @@ interface LibraryPageProps {
  * @returns The page.
  */
 function LibraryPage({ route }: LibraryPageProps): ReactElement {
-  if (route.page === "home") {
-    return <HomePage />;
+  switch (route.page) {
+    case "home":
+      return <HomePage />;
+    case "search":
+      return <SearchPage query={route.query} />;
+    default:
+      // Keyed by kind, so Series does not inherit the genre chosen on Movies.
+      return <BrowsePage key={route.page} kind={route.page} />;
   }
-  const heading = PAGE_HEADINGS[route.page];
-  return <h1 className="page-title">{heading}</h1>;
 }

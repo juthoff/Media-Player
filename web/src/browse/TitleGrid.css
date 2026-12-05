@@ -1,0 +1,25 @@
+/*
+ * The browse and search grid (#1307): the same columns as the grid skeleton,
+ * so nothing moves when the cards replace it, with room above and below each
+ * card for it to grow on hover. Tokens only; see ../ui/README.md.
+ */
+
+.title-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(15rem, 45%), 1fr));
+  gap: var(--space-5) var(--space-2);
+  margin: 0;
+  padding: var(--space-4) var(--page-gutter);
+  list-style: none;
+}
+
+.title-grid__item {
+  position: relative;
+  min-width: 0;
+}
+
+/* A growing card rises above its neighbours. */
+.title-grid__item:hover,
+.title-grid__item:focus-within {
+  z-index: 2;
+}

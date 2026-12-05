@@ -78,6 +78,12 @@
  * 20. Closing a title opened from a page goes back to it: with `history.back`
  *     stubbed, after a click on Close the number of `back` calls (one) and
  *     `window.location.hash` (still the title's).
+ * 21. `#/movies` draws the Movies page's grid from the listings (#1307): the
+ *     level-1 heading's text and, once the listings answer, the card title
+ *     text of each direct `li` of the list named `Movies`.
+ * 22. `#/search?q=heat` draws the search results from the listings (#1307):
+ *     the level-1 heading's text and, once the listings answer, the card
+ *     title text of each direct `li` of the list named `Results`.
  *
  * The document path is reset to `/` and real timers restored after each test
  * as well.
@@ -292,15 +298,67 @@ const libraryServer: typeof fetch = async (input, init) => {
   return fakeServer(input, init);
 };
 
+/** The movies {@link catalogServer} lists: one with heat in its title, one without. */
+const CATALOG_MOVIES: components["schemas"]["MovieSummary"][] = [
+  { id: "m-noir", libraryId: "lib-1", title: "The Third Man", genres: [] },
+  { id: "m-heat", libraryId: "lib-1", title: "Heat", genres: ["Crime"] },
+];
+
+/** The series {@link catalogServer} lists: one with heat in its title. */
+const CATALOG_SERIES: components["schemas"]["SeriesSummary"][] = [
+  {
+    id: "s-heathers",
+    libraryId: "lib-2",
+    title: "Heathers",
+    genres: [],
+    seasonCount: 1,
+    episodeCount: 6,
+  },
+];
+
+/** {@link libraryServer} whose movies and series listings answer a small catalog. */
+const catalogServer: typeof fetch = async (input, init) => {
+  const url = urlOf(input);
+  if (url.endsWith("/api/v1/movies")) {
+    return jsonResponse(200, {
+      items: CATALOG_MOVIES,
+      total: CATALOG_MOVIES.length,
+    });
+  }
+  if (url.endsWith("/api/v1/series")) {
+    return jsonResponse(200, {
+      items: CATALOG_SERIES,
+      total: CATALOG_SERIES.length,
+    });
+  }
+  return libraryServer(input, init);
+};
+
+/**
+ * The card titles of a grid's direct items, in order.
+ *
+ * @param list - The grid's list element.
+ * @returns Each direct `li`'s card title text.
+ */
+function gridTitles(list: HTMLElement): (string | null | undefined)[] {
+  return Array.from(list.children)
+    .filter((child) => child.tagName === "LI")
+    .map((item) => item.querySelector(".title-card__title")?.textContent);
+}
+
 /**
  * Mounts the app as a paired browser on `hash`, with `fetch` answered by
- * {@link libraryServer}.
+ * {@link libraryServer}, or by `server` when given.
  *
  * @param hash - The URL hash to start on, including its leading `#`.
+ * @param server - The stand-in server; {@link libraryServer} by default.
  * @returns The render result.
  */
-function renderPaired(hash: string): ReturnType<typeof render> {
-  vi.stubGlobal("fetch", vi.fn<typeof fetch>(libraryServer));
+function renderPaired(
+  hash: string,
+  server: typeof fetch = libraryServer,
+): ReturnType<typeof render> {
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(server));
   localStorage.setItem(DEVICE_TOKEN_KEY, SEEDED_TOKEN);
   window.location.hash = hash;
   return render(<App />);
@@ -719,6 +777,28 @@ describe("App", () => {
         vi.advanceTimersByTime(1);
       });
       expect(window.location.hash).toBe("#/search?q=noir");
+    });
+
+    it("draws the Movies grid from the listings on #/movies", async () => {
+      // Asserts: level-1 heading text; the card titles of the list named Movies.
+      renderPaired("#/movies", catalogServer);
+
+      expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
+        "Movies",
+      );
+      const list = await screen.findByRole("list", { name: "Movies" });
+      expect(gridTitles(list)).toEqual(["Heat", "The Third Man"]);
+    });
+
+    it("draws the search results from the listings on #/search?q=heat", async () => {
+      // Asserts: level-1 heading text; the card titles of the list named Results.
+      renderPaired("#/search?q=heat", catalogServer);
+
+      expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
+        "Search",
+      );
+      const list = await screen.findByRole("list", { name: "Results" });
+      expect(gridTitles(list)).toEqual(["Heat", "Heathers"]);
     });
 
     it.each(["#/", "#/movies"])(

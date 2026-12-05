@@ -41,7 +41,11 @@ export interface IsolatedTextProps {
  *
  * Every component that shows `Device.name`, a scan report's
  * `UnmatchedFile.path` or `reason`, or a title's name or genre (on a card, a
- * row heading or the billboard) must render it through this one.
+ * row heading or the billboard) must render it through this one. The one
+ * exception is an `<option>`, which holds plain text only: one that shows a
+ * genre alone needs nothing, and one that sets server text beside a number
+ * (a season's title) wraps it in U+2068 and U+2069, the text form of this
+ * isolate.
  *
  * @example
  * ```tsx

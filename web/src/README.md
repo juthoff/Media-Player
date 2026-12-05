@@ -11,7 +11,7 @@ The React components Vite bundles into `web/dist`. `index.html` loads `main.tsx`
 | `vite-env.d.ts` | Vite's client types, so a `.css` or `?raw` import type-checks. |
 | `App.tsx` | The application shell: the admin screen on `#/admin/pairing`, else the pairing screen while no device token is stored, else the screen the route names — the full-viewport player, or a library page under the top bar, with a title's detail drawn over the last page shown. Builds the API client. |
 | `App.css` | The page frames: library pages start below the fixed bar (home runs under it), the player is black and full-viewport. |
-| `App.test.tsx` | The pairing screen without a token, a pairing that leads to playback, the admin screen paired or not and an issue through it, home loading the three listings, a title's detail over the page with the page inert and Close leaving it by Back or by replacing the hash, each library page under the bar, the bar hidden on the player, the page kept beneath a title, search navigation, playing with the stored token, and unpairing on a 401. |
+| `App.test.tsx` | The pairing screen without a token, a pairing that leads to playback, the admin screen paired or not and an issue through it, home loading the three listings, a title's detail over the page with the page inert and Close leaving it by Back or by replacing the hash, each library page under the bar, the Movies grid and the search results drawn from the listings, the bar hidden on the player, the page kept beneath a title, search navigation, playing with the stored token, and unpairing on a 401. |
 | `App.stories.tsx` | The shell's workshop story. |
 | `App.stories.test.tsx` | Renders every App story and checks the heading. |
 | `route.ts` | `parseRoute(hash)`: the `Route` a hash names — home, series, movies, search, a title's detail, play (with `?start=resume` or `begin`), admin — with home for anything else. `routeHash(route)` builds the hash back. `parsePlayRoute` and `isAdminPairingRoute` are the two original readers it builds on. |
@@ -19,6 +19,7 @@ The React components Vite bundles into `web/dist`. `index.html` loads `main.tsx`
 | `stylesheets.test.ts` | Every component stylesheet loads nothing from elsewhere, writes no hex colour and declares no token of its own. |
 | `admin/` | The operator's screen that issues pairing codes. See [`admin/README.md`](admin/README.md). |
 | `api/` | The typed API client and the device token. See [`api/README.md`](api/README.md). |
+| `browse/` | The Movies, Series and Search pages: grids of cards, a genre picker, and search over the loaded listings. See [`browse/README.md`](browse/README.md). |
 | `detail/` | A title's detail, drawn as a modal over the page: backdrop, Play or Resume, season picker and episode list. See [`detail/README.md`](detail/README.md). |
 | `home/` | The home page: the billboard and the rows of cards. See [`home/README.md`](home/README.md). |
 | `library/` | The library's listings, loaded once and shared by the library pages, and the pure functions that turn them into rows, cards and a featured title. See [`library/README.md`](library/README.md). |
@@ -34,7 +35,8 @@ index.html ──► main.tsx ──createRoot──► <App/> ──#/play/{typ
                                            ├── #/admin/pairing ──► admin/<AdminPairingPage/>
                                            ├── no device token ──► pairing/<PairingPage/>
                                            ├── #/, #/series, #/movies, #/search?q= ──► library/<LibraryProvider/>
-                                           │       └── shell/<TopBar/> + the page (#/ is home/<HomePage/>)
+                                           │       └── shell/<TopBar/> + the page (#/ is home/<HomePage/>,
+                                           │           #/movies and #/series browse/<BrowsePage/>, #/search browse/<SearchPage/>)
                                            ├── #/title/{movie|series}/{id} ──► detail/<TitleDetail/> over the last page
                                            └── api/createApiClient(fetch, readDeviceToken)
 ```

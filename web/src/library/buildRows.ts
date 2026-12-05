@@ -51,6 +51,22 @@ const COLLATOR = new Intl.Collator(undefined, {
   sensitivity: "base",
 });
 
+/**
+ * A genre's key: its spelling trimmed and lower-cased, so `Drama`, `drama`
+ * and ` Drama ` are one genre. Empty for a blank genre.
+ *
+ * @param genre - A genre as a title lists it.
+ * @returns The key.
+ *
+ * @example
+ * ```ts
+ * genreKey(" Film Noir "); // "film noir"
+ * ```
+ */
+export function genreKey(genre: string): string {
+  return genre.trim().toLowerCase();
+}
+
 /** A genre while its titles are gathered. */
 interface GenreBucket {
   /** The first spelling met, trimmed. */
@@ -92,7 +108,7 @@ function groupByGenre(
       if (heading === "") {
         continue;
       }
-      const key = heading.toLowerCase();
+      const key = genreKey(heading);
       let bucket = genres.get(key);
       if (bucket === undefined) {
         bucket = { heading, titles: new Map() };
