@@ -33,6 +33,12 @@
  *    season with no episodes.
  * 10. Unmounting aborts the description fetch: the signal's `aborted` flag
  *     before (false) and after (true).
+ * 11. The frame fades in once it has loaded (#1311): the
+ *     `billboard__image--loaded` class of `img.billboard__image` before
+ *     (absent) and after (present) its `load` event.
+ * 12. A new frame fades in afresh: after a rerender with a title framed by
+ *     another image, the image's `src` and its `billboard__image--loaded`
+ *     class (absent), then present again after that image's `load` event.
  *
  * Out of scope: the billboard's look (checked by eye in Storybook) and how
  * the home page picks the title (`library/pickBillboard.test.ts`).
@@ -41,6 +47,7 @@ import type { components } from "@media-player/api-client";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -146,6 +153,9 @@ const SERIES: Series = {
   addedAt: "2026-08-01T09:00:00Z",
   updatedAt: "2026-08-01T09:00:00Z",
 };
+
+/** The class the frame carries once it has loaded, so it fades in. */
+const LOADED = "billboard__image--loaded";
 
 afterEach(() => {
   // Vitest globals are off, so Testing Library cannot register its auto-cleanup;
@@ -408,6 +418,55 @@ describe("Billboard", () => {
       ).toBe(routeHash({ page: "title", type: "series", id: "s-1" }));
     },
   );
+
+  it("marks the frame loaded only once its load event fires", () => {
+    // Asserts: img.billboard__image's billboard__image--loaded class before and after the load event.
+    const getMovie = vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE);
+    const { container } = render(
+      <Billboard title={MOVIE_TITLE} client={billboardClient({ getMovie })} />,
+    );
+    const image = container.querySelector("img.billboard__image");
+    expect(image).not.toBeNull();
+    expect(image?.classList.contains(LOADED)).toBe(false);
+
+    fireEvent.load(image as HTMLImageElement);
+
+    expect(
+      container
+        .querySelector("img.billboard__image")
+        ?.classList.contains(LOADED),
+    ).toBe(true);
+  });
+
+  it("drops the loaded mark for a new frame until that frame loads", () => {
+    // Asserts: after a rerender with another frame, the img's src and loaded class; the class after its load event.
+    const getMovie = vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE);
+    const client = billboardClient({ getMovie });
+    const { container, rerender } = render(
+      <Billboard title={MOVIE_TITLE} client={client} />,
+    );
+    fireEvent.load(
+      container.querySelector("img.billboard__image") as HTMLImageElement,
+    );
+    const reframed: LibraryTitle = {
+      type: "movie",
+      summary: { ...MOVIE_SUMMARY, imageId: "img-m-1-new" },
+    };
+
+    rerender(<Billboard title={reframed} client={client} />);
+
+    const image = container.querySelector("img.billboard__image");
+    expect(image?.getAttribute("src")).toBe("/img/img-m-1-new");
+    expect(image?.classList.contains(LOADED)).toBe(false);
+
+    fireEvent.load(image as HTMLImageElement);
+
+    expect(
+      container
+        .querySelector("img.billboard__image")
+        ?.classList.contains(LOADED),
+    ).toBe(true);
+  });
 
   it("aborts the description fetch when it unmounts", () => {
     // Asserts: the signal's aborted flag before and after unmount.

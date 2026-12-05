@@ -54,8 +54,14 @@
   object-position: center 30%;
 }
 
+/* Fades in once loaded, so the hero does not pop in after the text. */
 .billboard__image {
-  animation: billboard-fade-in var(--duration-slow) var(--ease-standard);
+  opacity: 0;
+  transition: opacity var(--duration-slow) var(--ease-standard);
+}
+
+.billboard__image--loaded {
+  opacity: 1;
 }
 
 .billboard__placeholder {
@@ -129,12 +135,6 @@
   flex-wrap: wrap;
   gap: var(--space-3);
   margin-top: var(--space-2);
-}
-
-@keyframes billboard-fade-in {
-  from {
-    opacity: 0;
-  }
 }
 
 /* Narrow screens: the frame on top at 16:9, the text beneath it. */

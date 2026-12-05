@@ -20,8 +20,8 @@ from outside the app must use.
 | `format.ts` | `formatRuntime` (`1 h 31 min`), `episodeLabel` (`S2:E4`), `initials` and `placeholderVariant` for a frameless title's placeholder. |
 | `format.test.ts` | Rounding and the empty cases of each helper, whole code points in initials, and the variant's range and spread. |
 | `TitleCard.tsx` | `TitleCard`: one title as a 16:9 card (#1303) — the frame lazily loaded or a generated placeholder, the title as isolated text over a scrim, an optional episode label and progress bar, and on hover or focus an enlarged card with Play, More info, year, runtime and three genres. |
-| `TitleCard.css` | The card's look, the hover delay, the inward growth at a row's edges, reduced motion, and the six placeholder gradients. |
-| `TitleCard.test.tsx` | The links and their names, the image and both placeholder paths, the details shown and omitted, the progress bar's clamping, the episode label, and markup as text. |
+| `TitleCard.css` | The card's look, the frame's fade-in once loaded, the hover delay, the inward growth at a row's edges, reduced motion, and the six placeholder gradients. |
+| `TitleCard.test.tsx` | The links and their names, the image and both placeholder paths, the loaded mark per frame, the details shown and omitted, the progress bar's clamping, the episode label, and markup as text. |
 | `TitleCard.stories.tsx` | With and without a frame, a broken frame, progress, an episode, a long right-to-left title, and expanded. |
 | `TitleCard.stories.test.tsx` | Renders every story and checks the state it is about. |
 | `TitleRow.tsx` | `TitleRow({ heading, items })`: a heading and one sideways-scrolling line of cards (#1304) — paging arrows on pointer hover that hide at the ends, swipe with scroll snap on touch, one tab stop with ←, →, Home and End on the keyboard, and the end cards growing inward. The heading is isolated text, since a genre's is server text. Nothing for an empty row. |
@@ -29,6 +29,16 @@ from outside the app must use.
 | `TitleRow.test.tsx` | The region and list, the cards in order with their props, the edge classes, roving focus with each key, which arrows show for each scroll position, and paging by one view with or without motion. |
 | `TitleRow.stories.tsx` | A short row, a long row, and a long row scrolled to the middle. |
 | `TitleRow.stories.test.tsx` | Renders every story and counts its cards. |
+| `Skeleton.tsx` | `BillboardSkeleton`, `RowSkeleton`, `GridSkeleton` and `DetailSkeleton` (#1311): shimmering shapes of the content a page is loading, decorative and hidden from assistive technology. |
+| `Skeleton.css` | The shimmer (static under reduced motion) and each skeleton's layout, matching the billboard's text column, `TitleRow`'s cards across, the browse grid and the detail. |
+| `Skeleton.test.tsx` | Each skeleton's root, its shapes and their counts, and no text, role or focusable element. |
+| `Skeleton.stories.tsx` | One story per skeleton. |
+| `Skeleton.stories.test.tsx` | Renders every story and checks its root. |
+| `Notice.tsx` | `Notice({ tone, title, children, action })` (#1311): a centred panel for an empty or failed page — an icon tinted by the tone, a headline, an explanation and at most one accent action; an `alert` when it is an error. |
+| `Notice.css` | The panel's layout below the top bar and the tone's colours. |
+| `Notice.test.tsx` | Classes per tone, the alert role on errors only, the title, the body, the action and its click, and the hidden icon. |
+| `Notice.stories.tsx` | Info, an error, and an error with an action. |
+| `Notice.stories.test.tsx` | Renders every story and checks its tone, role and button. |
 | `fixtureFrame.ts` | `fixtureFrame(hue, accentHue)`: a stand-in frame as an inline SVG `data:` URL, for stories only. |
 
 ## The theme

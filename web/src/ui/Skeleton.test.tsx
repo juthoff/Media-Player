@@ -1,0 +1,199 @@
+/**
+ * Tests for `Skeleton.tsx`, the shimmering placeholders a page draws while
+ * its data loads (#1311): the billboard, a row of cards, a grid of cards and
+ * a title's detail.
+ *
+ * Scenarios and the attributes each one checks:
+ * 1. Every skeleton is one hidden root: per skeleton, the number of elements
+ *    the render produced at the top (one), the root's `skeleton` class and
+ *    its own `skeleton--{billboard,row,grid,detail}` class, and its
+ *    `aria-hidden` (`true`).
+ * 2. A skeleton says nothing and offers nothing: per skeleton, the root's
+ *    `textContent` (`""`), the number of elements with a `role` attribute,
+ *    the root included (zero), and the number of focusable elements — links,
+ *    buttons, form fields, `[tabindex]`, `[contenteditable]` — (zero).
+ * 3. Every shape inside is a shimmering block: per skeleton, the number of
+ *    `.skeleton__block` elements (at least one), and every `.skeleton__heading`,
+ *    `__card`, `__title`, `__line`, `__button`, `__backdrop` and `__episode`
+ *    element also carrying `skeleton__block`.
+ * 4. `RowSkeleton` is one heading bar and six cards by default: the number of
+ *    `.skeleton__heading` (one) and of `.skeleton__card` (six).
+ * 5. `RowSkeleton` draws as many cards as asked: the number of
+ *    `.skeleton__card` for `cards` 1 and 9, with still one heading.
+ * 6. `GridSkeleton` is twelve cards by default and as many as asked: the
+ *    number of `.skeleton__card` for `cards` omitted (12), 1 and 20, and of
+ *    `.skeleton__heading` (zero).
+ * 7. `BillboardSkeleton` is a title, text lines and a button: the number of
+ *    `.skeleton__title` (one), `.skeleton__line` (at least one) and
+ *    `.skeleton__button` (at least one).
+ * 8. `DetailSkeleton` is a backdrop, a title, text lines and episodes: the
+ *    number of `.skeleton__backdrop` (one), `.skeleton__title` (one),
+ *    `.skeleton__line` (at least two) and `.skeleton__episode` (at least
+ *    three).
+ *
+ * Out of scope: the shimmer itself and its reduced-motion variant (CSS,
+ * checked by eye in Storybook), and `cards` of zero or a negative or
+ * fractional count, which nothing asks for.
+ */
+import { cleanup, render } from "@testing-library/react";
+import type { ReactElement } from "react";
+import { afterEach, describe, expect, it } from "vitest";
+
+import {
+  BillboardSkeleton,
+  DetailSkeleton,
+  GridSkeleton,
+  RowSkeleton,
+} from "./Skeleton";
+
+/** Every element a keyboard or a pointer could focus or activate. */
+const FOCUSABLE =
+  "a, button, input, select, textarea, iframe, [tabindex], [contenteditable]";
+
+/** The named shapes a skeleton is built from; each must also be a block. */
+const SHAPES = [
+  "skeleton__heading",
+  "skeleton__card",
+  "skeleton__title",
+  "skeleton__line",
+  "skeleton__button",
+  "skeleton__backdrop",
+  "skeleton__episode",
+] as const;
+
+/** Each skeleton as rendered with its defaults, and the class its root carries. */
+const SKELETONS: [string, () => ReactElement, string][] = [
+  ["BillboardSkeleton", () => <BillboardSkeleton />, "skeleton--billboard"],
+  ["RowSkeleton", () => <RowSkeleton />, "skeleton--row"],
+  ["GridSkeleton", () => <GridSkeleton />, "skeleton--grid"],
+  ["DetailSkeleton", () => <DetailSkeleton />, "skeleton--detail"],
+];
+
+afterEach(() => {
+  // Vitest globals are off, so Testing Library cannot register its auto-cleanup;
+  // see web/src/README.md "How it works".
+  cleanup();
+});
+
+/**
+ * Renders `element` and returns its one root, failing the test when the
+ * render produced anything other than exactly one top-level element.
+ *
+ * @param element - The skeleton to render.
+ * @returns The skeleton's root element.
+ */
+function renderRoot(element: ReactElement): HTMLElement {
+  const { container } = render(element);
+  expect(container.children.length).toBe(1);
+  return container.children[0] as HTMLElement;
+}
+
+/**
+ * Counts the elements inside `root` carrying `className`.
+ *
+ * @param root - The skeleton's root.
+ * @param className - The class to count, without the dot.
+ * @returns How many descendants carry it.
+ */
+function count(root: HTMLElement, className: string): number {
+  return root.querySelectorAll(`.${className}`).length;
+}
+
+describe("Skeleton", () => {
+  it.each(SKELETONS)(
+    "renders %s as one aria-hidden root with skeleton and its own class",
+    (_name, make, ownClass) => {
+      // Asserts: top-level element count; the root's skeleton and own class; its aria-hidden.
+      const root = renderRoot(make());
+
+      expect(root.classList.contains("skeleton")).toBe(true);
+      expect(root.classList.contains(ownClass)).toBe(true);
+      expect(root.getAttribute("aria-hidden")).toBe("true");
+    },
+  );
+
+  it.each(SKELETONS)(
+    "gives %s no text, no role and nothing focusable",
+    (_name, make) => {
+      // Asserts: the root's textContent; count of [role] elements, root included; count of focusable elements.
+      const root = renderRoot(make());
+
+      expect(root.textContent).toBe("");
+      expect(root.hasAttribute("role")).toBe(false);
+      expect(root.querySelectorAll("[role]").length).toBe(0);
+      expect(root.querySelectorAll(FOCUSABLE).length).toBe(0);
+    },
+  );
+
+  it.each(SKELETONS)(
+    "builds %s from shimmering blocks, every named shape among them",
+    (_name, make) => {
+      // Asserts: count of .skeleton__block; each named shape also carries skeleton__block.
+      const root = renderRoot(make());
+
+      expect(count(root, "skeleton__block")).toBeGreaterThan(0);
+      for (const shape of SHAPES) {
+        for (const element of Array.from(root.querySelectorAll(`.${shape}`))) {
+          expect(element.classList.contains("skeleton__block"), shape).toBe(
+            true,
+          );
+        }
+      }
+    },
+  );
+
+  it("draws RowSkeleton as one heading bar and six cards by default", () => {
+    // Asserts: count of .skeleton__heading and of .skeleton__card.
+    const root = renderRoot(<RowSkeleton />);
+
+    expect(count(root, "skeleton__heading")).toBe(1);
+    expect(count(root, "skeleton__card")).toBe(6);
+  });
+
+  it.each([1, 9])(
+    "draws RowSkeleton with %i cards when asked, under one heading bar",
+    (cards) => {
+      // Asserts: count of .skeleton__card and of .skeleton__heading.
+      const root = renderRoot(<RowSkeleton cards={cards} />);
+
+      expect(count(root, "skeleton__card")).toBe(cards);
+      expect(count(root, "skeleton__heading")).toBe(1);
+    },
+  );
+
+  it.each<{ cards: number | undefined; expected: number }>([
+    { cards: undefined, expected: 12 },
+    { cards: 1, expected: 1 },
+    { cards: 20, expected: 20 },
+  ])(
+    "draws GridSkeleton with $expected cards for cards $cards, and no heading",
+    ({ cards, expected }) => {
+      // Asserts: count of .skeleton__card and of .skeleton__heading.
+      const root = renderRoot(
+        cards === undefined ? <GridSkeleton /> : <GridSkeleton cards={cards} />,
+      );
+
+      expect(count(root, "skeleton__card")).toBe(expected);
+      expect(count(root, "skeleton__heading")).toBe(0);
+    },
+  );
+
+  it("draws BillboardSkeleton as a title, text lines and a button", () => {
+    // Asserts: count of .skeleton__title, .skeleton__line and .skeleton__button.
+    const root = renderRoot(<BillboardSkeleton />);
+
+    expect(count(root, "skeleton__title")).toBe(1);
+    expect(count(root, "skeleton__line")).toBeGreaterThanOrEqual(1);
+    expect(count(root, "skeleton__button")).toBeGreaterThanOrEqual(1);
+  });
+
+  it("draws DetailSkeleton as a backdrop, a title, two or more lines and three or more episodes", () => {
+    // Asserts: count of .skeleton__backdrop, .skeleton__title, .skeleton__line and .skeleton__episode.
+    const root = renderRoot(<DetailSkeleton />);
+
+    expect(count(root, "skeleton__backdrop")).toBe(1);
+    expect(count(root, "skeleton__title")).toBe(1);
+    expect(count(root, "skeleton__line")).toBeGreaterThanOrEqual(2);
+    expect(count(root, "skeleton__episode")).toBeGreaterThanOrEqual(3);
+  });
+});

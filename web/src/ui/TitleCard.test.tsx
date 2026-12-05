@@ -49,6 +49,12 @@
  * 15. A card at a row's edge says which edge (#1304): the article's
  *     `title-card--edge-start` and `title-card--edge-end` classes for `edge`
  *     omitted, `start` and `end`.
+ * 16. The frame fades in once it has loaded (#1311): the
+ *     `title-card__image--loaded` class of `img.title-card__image` before
+ *     (absent) and after (present) its `load` event.
+ * 17. A new frame fades in afresh: after a rerender with a different
+ *     `imageUrl`, the image's `src` and its `title-card__image--loaded` class
+ *     (absent), then present again after that image's `load` event.
  *
  * Out of scope: the card's look and its hover expansion (checked by eye in
  * Storybook and by the workshop's axe run), what happens when `imageUrl`
@@ -79,6 +85,12 @@ const INFO_HREF = "#/title/movie/42";
 
 /** A fixture image URL; never fetched, since jsdom loads no images. */
 const IMAGE_URL = "/api/v1/images/img-42";
+
+/** A second fixture image URL, for a card handed a new frame. */
+const OTHER_IMAGE_URL = "/api/v1/images/img-43";
+
+/** The class a frame carries once it has loaded, so it fades in. */
+const LOADED = "title-card__image--loaded";
 
 /** The seed the placeholder variant is picked from: the title's id. */
 const SEED = "movie-42";
@@ -404,6 +416,60 @@ describe("TitleCard", () => {
       expect(article.classList.contains("title-card--edge-end")).toBe(endClass);
     },
   );
+
+  it("marks the frame loaded only once its load event fires", () => {
+    // Asserts: img.title-card__image's title-card__image--loaded class before and after the load event.
+    const container = renderCard({ imageUrl: IMAGE_URL });
+    const image = container.querySelector("img.title-card__image");
+    expect(image).not.toBeNull();
+    expect(image?.classList.contains(LOADED)).toBe(false);
+
+    fireEvent.load(image as HTMLImageElement);
+
+    expect(
+      container
+        .querySelector("img.title-card__image")
+        ?.classList.contains(LOADED),
+    ).toBe(true);
+  });
+
+  it("drops the loaded mark for a new frame until that frame loads", () => {
+    // Asserts: after a rerender with another imageUrl, the img's src and loaded class; the class after its load event.
+    const { container, rerender } = render(
+      <TitleCard
+        title={TITLE}
+        href={HREF}
+        playHref={PLAY_HREF}
+        placeholderSeed={SEED}
+        imageUrl={IMAGE_URL}
+      />,
+    );
+    fireEvent.load(
+      container.querySelector("img.title-card__image") as HTMLImageElement,
+    );
+
+    rerender(
+      <TitleCard
+        title={TITLE}
+        href={HREF}
+        playHref={PLAY_HREF}
+        placeholderSeed={SEED}
+        imageUrl={OTHER_IMAGE_URL}
+      />,
+    );
+
+    const image = container.querySelector("img.title-card__image");
+    expect(image?.getAttribute("src")).toBe(OTHER_IMAGE_URL);
+    expect(image?.classList.contains(LOADED)).toBe(false);
+
+    fireEvent.load(image as HTMLImageElement);
+
+    expect(
+      container
+        .querySelector("img.title-card__image")
+        ?.classList.contains(LOADED),
+    ).toBe(true);
+  });
 
   it("shows markup in a title as text", () => {
     // Asserts: count of <b> elements; a bdi holds the markup verbatim.

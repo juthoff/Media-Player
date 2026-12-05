@@ -9,14 +9,14 @@ watching, the library's common genres, every movie and every series (#1305).
 
 | Path | |
 |---|---|
-| `HomePage.tsx` | `HomePage()`: reads `useLibrary()` and shows a status while loading, the billboard and rows once ready, "Your library is empty." for an empty library, and an alert with Try again on a failure (none for an unpaired browser). |
-| `HomePage.css` | The rows tucked into the billboard's faded edge, and the notices padded below the top bar. |
-| `HomePage.test.tsx` | The hidden heading in every state, loading, the order of the billboard and the rows, progress on Continue watching, isolated genre headings, the empty library, unpaired, and Try again. |
-| `HomePage.stories.tsx` | A full library, one with nothing in progress, and an empty one. |
-| `HomePage.stories.test.tsx` | The story names, the rows each story shows, the empty text, `data:` frames and no web storage. |
+| `HomePage.tsx` | `HomePage()`: reads `useLibrary()` and shows skeletons of the billboard and two rows while loading (#1311), the billboard and rows once ready, an info `Notice` for an empty library, and an error `Notice` with Try again on a failure (none for an unpaired browser). |
+| `HomePage.css` | The rows tucked into the billboard's faded edge. |
+| `HomePage.test.tsx` | The hidden heading in every state, loading with its skeletons and status, the order of the billboard and the rows, progress on Continue watching, isolated genre headings, the empty notice, unpaired, and Try again. |
+| `HomePage.stories.tsx` | A full library, one with nothing in progress, an empty one, one still loading, and one whose listing failed. |
+| `HomePage.stories.test.tsx` | The story names, the rows each story shows, the skeleton, the empty and error notices, `data:` frames and no web storage. |
 | `Billboard.tsx` | `Billboard({ title, client })`: the featured title on its frame, faded from the left and the bottom, with its year, runtime or seasons, three genres, a clamped description fetched from its detail, Play and More info. |
-| `Billboard.css` | The hero's layout and gradients, the accent placeholder, the frame's fade-in, and the narrow-screen layout with the frame on top. |
-| `Billboard.test.tsx` | The region and its isolated heading, frame and placeholder, year and genres, the links, the description fetched once and shown as text, a silent failure, a series' Play before and after its detail answers, and abort on unmount. |
+| `Billboard.css` | The hero's layout and gradients, the accent placeholder, the frame's fade-in once loaded, and the narrow-screen layout with the frame on top. |
+| `Billboard.test.tsx` | The region and its isolated heading, frame and placeholder, the loaded mark per frame, year and genres, the links, the description fetched once and shown as text, a silent failure, a series' Play before and after its detail answers, and abort on unmount. |
 | `Billboard.stories.tsx` | A movie, a series, a title without a frame, and a long right-to-left title. |
 | `Billboard.stories.test.tsx` | The story names, one region each named by its heading, the placeholder, `data:` frames and no web storage. |
 | `fixtures.ts` | The stories' made-up library and a `fakeClient` answering it, frames as inline SVG. Never imported by the app. |
@@ -25,9 +25,10 @@ watching, the library's common genres, every movie and every series (#1305).
 
 ```
 <LibraryProvider> ──useLibrary()──► <HomePage/>
-                                      ├── loading ──► "Loading the library…" (status)
-                                      ├── error ────► alert + Try again ──► retry()
-                                      ├── empty ────► "Your library is empty."
+                                      ├── loading ──► ui/<BillboardSkeleton/>, two <RowSkeleton/>s
+                                      │               + a hidden "Loading the library…" status
+                                      ├── error ────► ui/<Notice tone="error"/> + Try again ──► retry()
+                                      ├── empty ────► ui/<Notice tone="info"/> "Your library is empty."
                                       └── ready ────► <Billboard title={pickBillboard(…)}/>
                                                       <TitleRow/> per buildRows(data) row
 ```
@@ -44,7 +45,12 @@ billboard has no description and a series' Play opens its detail.
   the text readable over any frame. On a narrow screen the frame sits on top at 16:9 and the text
   goes beneath it.
 - **Home runs under the top bar.** `App` gives home no top padding, so the billboard starts at the
-  top of the window behind the transparent bar; the notices pad themselves below the bar instead.
+  top of the window behind the transparent bar; the skeletons and notices pad themselves below it.
+- **Loading looks like the page, not a spinner.** The skeletons have the billboard's and the rows'
+  shapes, so nothing jumps when the library arrives; a visually hidden `status` is what a screen
+  reader announces. Frames fade in once loaded, on the cards and the billboard alike.
+- **No admin action on an empty library.** The notice says to add videos and run a scan, but a
+  viewer's browser never offers to start one (ADR 0036).
 - **One level-1 heading, visually hidden.** The billboard's title is what a sighted viewer reads
   first; the billboard and each row are regions named by their level-2 headings.
 - **The description is a paragraph of its own with `dir="auto"`.** It has no neighbouring text for
@@ -53,4 +59,4 @@ billboard has no description and a series' Play opens its detail.
 ## Not covered here
 
 Where the rows and the featured title come from: [`../library/`](../library/). The card and the
-row: [`../ui/`](../ui/). Loading skeletons and the themed error state come with #1311.
+row, the skeletons and the notice: [`../ui/`](../ui/).

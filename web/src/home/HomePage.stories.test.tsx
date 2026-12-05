@@ -14,9 +14,16 @@
  *    number of regions named `Continue watching` (zero) and the region named
  *    `Movies`.
  * 4. `EmptyLibrary` says so: the text `Your library is empty.`.
- * 5. Every image a story shows is fixture data: per story, once loaded, each
- *    `<img>`'s `src` starts with `data:`.
- * 6. Rendering any story persists nothing: per story, once loaded,
+ * 5. `Loading` draws the page's skeleton, since its listings never answer
+ *    (#1311): the number of `.skeleton--billboard` elements (one) and the
+ *    `status` role's text.
+ * 6. `Error` shows the error notice with a retry (#1311): the `alert` role's
+ *    text containing `The library could not be loaded.` and the button named
+ *    `Try again` inside it.
+ * 7. Every image a story shows is fixture data: per story, once settled
+ *    (loaded, failed, or still loading for `Loading`), each `<img>`'s `src`
+ *    starts with `data:`.
+ * 8. Rendering any story persists nothing: per story, once settled,
  *    `localStorage.length` and `sessionStorage.length`.
  *
  * Out of scope: the page's behaviour (`HomePage.test.tsx`), and the Storybook
@@ -24,7 +31,7 @@
  * Vitest.
  */
 import { composeStories } from "@storybook/react-vite";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import * as stories from "./HomePage.stories";
@@ -33,16 +40,24 @@ import * as stories from "./HomePage.stories";
 const composed = composeStories(stories);
 
 /** The story names the module is specified to export, sorted. */
-const EXPECTED_STORIES = ["EmptyLibrary", "FullLibrary", "NoContinueWatching"];
+const EXPECTED_STORIES = [
+  "EmptyLibrary",
+  "Error",
+  "FullLibrary",
+  "Loading",
+  "NoContinueWatching",
+];
 
 /** The row headings that are not genres. */
 const FIXED_ROWS = new Set(["Continue watching", "Movies", "Series"]);
 
-/** Each story and the text that shows once its library has loaded. */
+/** Each story and the text that shows once it has settled: loaded, failed, or still loading. */
 const LOADED_TEXT: Record<string, string> = {
   FullLibrary: "Movies",
   NoContinueWatching: "Movies",
   EmptyLibrary: "Your library is empty.",
+  Loading: "Loading the library…",
+  Error: "The library could not be loaded.",
 };
 
 afterEach(() => {
@@ -54,7 +69,7 @@ afterEach(() => {
 });
 
 describe("HomePage stories", () => {
-  it("declares exactly EmptyLibrary, FullLibrary and NoContinueWatching", () => {
+  it("declares exactly EmptyLibrary, Error, FullLibrary, Loading and NoContinueWatching", () => {
     // Asserts: the sorted names of the composed stories.
     expect(Object.keys(composed).sort()).toEqual(EXPECTED_STORIES);
   });
@@ -97,8 +112,27 @@ describe("HomePage stories", () => {
     ).toBe("Your library is empty.");
   });
 
+  it("draws the billboard's skeleton in Loading", () => {
+    // Asserts: count of .skeleton--billboard; the status's text.
+    const { container } = render(<composed.Loading />);
+
+    expect(container.querySelectorAll(".skeleton--billboard").length).toBe(1);
+    expect(screen.getByRole("status").textContent).toBe("Loading the library…");
+  });
+
+  it("shows the error notice with Try again in Error", async () => {
+    // Asserts: the alert's text; the Try again button inside it.
+    render(<composed.Error />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("The library could not be loaded.");
+    expect(
+      within(alert).getByRole("button", { name: "Try again" }),
+    ).not.toBeNull();
+  });
+
   it("loads every story image from a data: URL and persists nothing", async () => {
-    // Asserts: per story, once loaded, each img src starts with data:; localStorage.length and sessionStorage.length.
+    // Asserts: per story, once settled, each img src starts with data:; localStorage.length and sessionStorage.length.
     for (const [name, Story] of Object.entries(composed)) {
       const { container } = render(<Story />);
       await screen.findAllByText(LOADED_TEXT[name] ?? name);

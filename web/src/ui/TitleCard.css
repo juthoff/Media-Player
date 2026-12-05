@@ -58,8 +58,20 @@
   height: 100%;
 }
 
+/* The frame fades in once it has loaded, over the surface colour, so cards do
+   not pop in one by one as a row scrolls. */
+.title-card__frame {
+  background-color: var(--color-surface);
+}
+
 .title-card__image {
   object-fit: cover;
+  opacity: 0;
+  transition: opacity var(--duration-slow) var(--ease-standard);
+}
+
+.title-card__image--loaded {
+  opacity: 1;
 }
 
 /* The scrim the title is drawn on. */

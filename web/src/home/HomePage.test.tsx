@@ -7,8 +7,10 @@
  * 1. The page always has its visually hidden level-1 heading: the heading's
  *    text (`Home`) and `visually-hidden` class while loading, ready, empty
  *    and failed.
- * 2. Loading shows a status: the `status` role's text and the number of
- *    `region`s (zero).
+ * 2. Loading shows a status and the page's skeleton (#1311): the one
+ *    `status` role's `textContent` (exactly `Loading the library…`), the
+ *    number of `region`s (zero), of `.skeleton--billboard` elements (one) and
+ *    of `.skeleton--row` elements (at least two).
  * 3. A library shows the billboard, then one row per built row, in order:
  *    the level-2 heading text of every `region` in document order — the
  *    billboard's title (the first framed title, movies before series, with
@@ -18,14 +20,19 @@
  *    `progressbar`s named `Watched` in that region.
  * 5. A genre's heading is isolated text: the `bdi[dir=auto]` inside the
  *    genre row's level-2 heading and its text.
- * 6. An empty library says so and how to fill it: the number of `region`s
- *    (zero), and the texts `Your library is empty.` and `Add videos to a
- *    library folder and run a scan.`.
- * 7. An unpaired browser is told so, with no retry: the `alert` role's text
- *    and the number of buttons named `Try again` (zero).
- * 8. Any other failure offers a retry that loads again: the `alert` role's
- *    text, then after a click on `Try again` the number of calls to
- *    `listMovies` (two) and the `Movies` region once loaded.
+ * 6. An empty library says so and how to fill it, as an info notice
+ *    (#1311): the number of `region`s (zero) and of `alert`s (zero), the one
+ *    `.notice.notice--info`, its `p.notice__title`'s text `Your library is
+ *    empty.`, and the paragraph `Add videos to a library folder and run a
+ *    scan.` inside its `.notice__body`.
+ * 7. An unpaired browser is told so, with no retry: the `alert` role's
+ *    `p.notice__title` text and the number of buttons named `Try again`
+ *    (zero).
+ * 8. Any other failure offers a retry that loads again, as an error notice
+ *    (#1311): the `alert` role's `notice--error` class and its
+ *    `p.notice__title` text, the `Try again` button inside it, then after a
+ *    click on it the number of calls to `listMovies` (two) and the `Movies`
+ *    region once loaded.
  *
  * Out of scope: how rows are built (`library/buildRows.test.ts`), the
  * billboard itself (`Billboard.test.tsx`), the cards' props
@@ -254,6 +261,25 @@ describe("HomePage", () => {
     expect(screen.queryAllByRole("region").length).toBe(0);
   });
 
+  it("draws the billboard's and the rows' skeletons while the library loads", () => {
+    // Asserts: count of .skeleton--billboard and of .skeleton--row; the one status's text.
+    const pending = (): Promise<never> => new Promise<never>(() => undefined);
+    const client = fakeClient({
+      listMovies: pending,
+      listSeries: pending,
+      listContinueWatching: pending,
+    });
+
+    const { container } = renderHome(client);
+
+    expect(container.querySelectorAll(".skeleton--billboard").length).toBe(1);
+    expect(
+      container.querySelectorAll(".skeleton--row").length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByRole("status").length).toBe(1);
+    expect(screen.getByRole("status").textContent).toBe(LOADING);
+  });
+
   it("shows the billboard, then continue watching, the genres, movies and series, in order", async () => {
     // Asserts: h1 text and class; the h2 text of every region in order; each region found by that name.
     vi.spyOn(Math, "random").mockReturnValue(0);
@@ -332,15 +358,42 @@ describe("HomePage", () => {
     expect(screen.queryAllByRole("region").length).toBe(0);
   });
 
+  it("says the library is empty in an info notice, with no alert", async () => {
+    // Asserts: the one .notice.notice--info; its p.notice__title text; the sentence's paragraph inside its .notice__body; alert count.
+    const { client } = libraryClient({});
+
+    const { container } = renderHome(client);
+
+    await screen.findByText("Your library is empty.");
+    const notices = container.querySelectorAll(".notice.notice--info");
+    expect(notices.length).toBe(1);
+    const notice = notices[0] as HTMLElement;
+    expect(notice.querySelector("p.notice__title")?.textContent).toBe(
+      "Your library is empty.",
+    );
+    const sentence = screen.getByText(
+      "Add videos to a library folder and run a scan.",
+    );
+    expect(sentence.tagName).toBe("P");
+    expect(notice.querySelector(".notice__body")?.contains(sentence)).toBe(
+      true,
+    );
+    expect(screen.queryAllByRole("alert").length).toBe(0);
+  });
+
   it("tells an unpaired browser so, with no retry", async () => {
-    // Asserts: alert text; h1 text and class; count of Try again buttons.
+    // Asserts: alert text and p.notice__title text; h1 text and class; count of Try again buttons.
     const { client, listMovies } = libraryClient({ series: SERIES });
     listMovies.mockReset();
     listMovies.mockRejectedValue(new ApiError(401, "unauthorized"));
 
     renderHome(client);
 
-    expect((await screen.findByRole("alert")).textContent).toContain(
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(
+      "This browser is not paired with the server yet.",
+    );
+    expect(alert.querySelector("p.notice__title")?.textContent).toBe(
       "This browser is not paired with the server yet.",
     );
     expectHiddenHomeHeading();
@@ -350,7 +403,7 @@ describe("HomePage", () => {
   });
 
   it("offers to try again after any other failure, and loads again when asked", async () => {
-    // Asserts: alert text; listMovies call count after Try again; the Movies region once loaded.
+    // Asserts: alert text, notice--error class and p.notice__title text; the Try again button inside it; listMovies call count after Try again; the Movies region once loaded.
     const { client, listMovies } = libraryClient({
       movies: MOVIES,
       series: SERIES,
@@ -362,12 +415,15 @@ describe("HomePage", () => {
 
     renderHome(client);
 
-    expect((await screen.findByRole("alert")).textContent).toContain(
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("The library could not be loaded.");
+    expect(alert.classList.contains("notice--error")).toBe(true);
+    expect(alert.querySelector("p.notice__title")?.textContent).toBe(
       "The library could not be loaded.",
     );
     expectHiddenHomeHeading();
 
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
 
     await waitFor(() => expect(listMovies).toHaveBeenCalledTimes(2));
     expect(

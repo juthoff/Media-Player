@@ -102,6 +102,8 @@ export function TitleCard({
 }: TitleCardProps): ReactElement {
   // The URL that failed, not a flag, so a card handed a new URL tries it.
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  // Likewise the URL that loaded, so a new frame fades in afresh.
+  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
   const showImage = imageUrl !== undefined && imageUrl !== failedUrl;
   const watched = percent(progress);
   const runtime = formatRuntime(durationSeconds);
@@ -122,11 +124,16 @@ export function TitleCard({
         <a className="title-card__frame" href={href} tabIndex={tabIndex}>
           {showImage ? (
             <img
-              className="title-card__image"
+              className={
+                imageUrl === loadedUrl
+                  ? "title-card__image title-card__image--loaded"
+                  : "title-card__image"
+              }
               src={imageUrl}
               alt=""
               loading="lazy"
               decoding="async"
+              onLoad={() => setLoadedUrl(imageUrl)}
               onError={() => setFailedUrl(imageUrl)}
             />
           ) : (

@@ -77,7 +77,9 @@ export function Billboard({ title, client }: BillboardProps): ReactElement {
   const { summary } = title;
   const key = `${title.type}/${summary.id}`;
   const [detail, setDetail] = useState<Detail | null>(null);
+  // The URLs that failed and that loaded, not flags, so a new frame starts over.
   const [failedImage, setFailedImage] = useState<string | null>(null);
+  const [loadedImage, setLoadedImage] = useState<string | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -138,10 +140,15 @@ export function Billboard({ title, client }: BillboardProps): ReactElement {
       <div className="billboard__backdrop">
         {showImage ? (
           <img
-            className="billboard__image"
+            className={
+              imageUrl === loadedImage
+                ? "billboard__image billboard__image--loaded"
+                : "billboard__image"
+            }
             src={imageUrl}
             alt=""
             decoding="async"
+            onLoad={() => setLoadedImage(imageUrl)}
             onError={() => setFailedImage(imageUrl)}
           />
         ) : (

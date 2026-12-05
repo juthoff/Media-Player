@@ -1,0 +1,60 @@
+/*
+ * The empty and error panels (#1311): centred in the page under the top bar,
+ * a round glyph tinted by the tone, a headline and muted explanation, and
+ * one accent action. Tokens only; see README.md.
+ */
+
+.notice {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  max-width: 30rem;
+  margin: 0 auto;
+  padding: calc(var(--topbar-height) + var(--space-8)) var(--page-gutter)
+    var(--space-8);
+  color: var(--color-text-muted);
+  text-align: center;
+}
+
+.notice__icon {
+  display: grid;
+  place-items: center;
+  width: 3.5rem;
+  height: 3.5rem;
+  margin-bottom: var(--space-2);
+  border-radius: var(--radius-pill);
+  font-size: var(--font-size-xl);
+  font-weight: 800;
+  font-family: var(--font-family-mono);
+}
+
+.notice--info .notice__icon {
+  background-color: color-mix(in srgb, var(--color-accent) 18%, transparent);
+  color: var(--color-accent);
+  box-shadow: inset 0 0 0 2px
+    color-mix(in srgb, var(--color-accent) 45%, transparent);
+}
+
+.notice--error .notice__icon {
+  background-color: color-mix(in srgb, var(--color-danger) 18%, transparent);
+  color: var(--color-danger);
+  box-shadow: inset 0 0 0 2px
+    color-mix(in srgb, var(--color-danger) 45%, transparent);
+}
+
+.notice__title {
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--font-size-xl);
+  font-weight: 700;
+}
+
+.notice__body p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.notice .button {
+  margin-top: var(--space-3);
+}

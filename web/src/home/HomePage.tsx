@@ -1,4 +1,3 @@
-import "../ui/buttons.css";
 import "./HomePage.css";
 
 import { type ReactElement, useMemo } from "react";
@@ -8,6 +7,8 @@ import { buildRows, libraryTitles } from "../library/buildRows";
 import { continueCardItem, titleCardItem } from "../library/cards";
 import { useLibrary } from "../library/LibraryProvider";
 import { pickBillboard } from "../library/pickBillboard";
+import { Notice } from "../ui/Notice";
+import { BillboardSkeleton, RowSkeleton } from "../ui/Skeleton";
 import { TitleRow } from "../ui/TitleRow";
 import { Billboard } from "./Billboard";
 
@@ -59,39 +60,44 @@ function HomeContent(): ReactElement {
 
   if (state.status === "loading") {
     return (
-      <p className="home__notice" role="status">
-        Loading the library…
-      </p>
+      <>
+        {/* The skeletons are decorative; this is what a screen reader hears. */}
+        <p className="visually-hidden" role="status">
+          Loading the library…
+        </p>
+        <BillboardSkeleton />
+        <div className="home__rows">
+          <RowSkeleton />
+          <RowSkeleton />
+        </div>
+      </>
     );
   }
   if (state.status === "error") {
-    const unpaired =
-      state.error instanceof ApiError && state.error.status === 401;
+    // A 401 has already forgotten the device token: only pairing again helps.
+    if (state.error instanceof ApiError && state.error.status === 401) {
+      return (
+        <Notice
+          tone="error"
+          title="This browser is not paired with the server yet."
+        />
+      );
+    }
     return (
-      <div className="home__notice" role="alert">
-        <p>
-          {unpaired
-            ? "This browser is not paired with the server yet."
-            : "The library could not be loaded."}
-        </p>
-        {!unpaired && (
-          <button
-            type="button"
-            className="button button--secondary"
-            onClick={retry}
-          >
-            Try again
-          </button>
-        )}
-      </div>
+      <Notice
+        tone="error"
+        title="The library could not be loaded."
+        action={{ label: "Try again", onClick: retry }}
+      >
+        <p>Check that the server is running, then try again.</p>
+      </Notice>
     );
   }
   if (featured === null && rows.length === 0) {
     return (
-      <div className="home__notice home__empty">
-        <p className="home__empty-title">Your library is empty.</p>
+      <Notice tone="info" title="Your library is empty.">
         <p>Add videos to a library folder and run a scan.</p>
-      </div>
+      </Notice>
     );
   }
 

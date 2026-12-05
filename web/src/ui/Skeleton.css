@@ -1,0 +1,169 @@
+/*
+ * Loading skeletons (#1311): grey shapes where the content will be, swept by
+ * a soft highlight. They share the real components' proportions — a 16:9
+ * card, the row's cards across, the billboard's text column — so nothing
+ * jumps when the content arrives. Static under reduced motion. Tokens only;
+ * see README.md.
+ */
+
+.skeleton__block {
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface);
+  background-image: linear-gradient(
+    100deg,
+    transparent 30%,
+    color-mix(in srgb, var(--color-surface-raised) 90%, transparent) 50%,
+    transparent 70%
+  );
+  background-size: 250% 100%;
+  background-repeat: no-repeat;
+  animation: skeleton-shimmer 1.6s linear infinite;
+}
+
+@keyframes skeleton-shimmer {
+  from {
+    background-position: 120% 0;
+  }
+
+  to {
+    background-position: -120% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton__block {
+    background-image: none;
+    animation: none;
+  }
+}
+
+/* Text-shaped bars. */
+.skeleton__title {
+  width: min(24rem, 70%);
+  height: 2.75rem;
+}
+
+.skeleton__line {
+  width: 100%;
+  height: 0.9rem;
+}
+
+.skeleton__line--short {
+  width: 60%;
+}
+
+.skeleton__heading {
+  width: 10rem;
+  height: 1.25rem;
+  margin: 0 var(--page-gutter);
+}
+
+.skeleton__card {
+  aspect-ratio: 16 / 9;
+}
+
+/* The billboard: its text column where the real one sits. */
+.skeleton--billboard {
+  display: flex;
+  align-items: flex-end;
+  min-height: min(80vh, 46rem);
+  padding: calc(var(--topbar-height) + var(--space-6)) var(--page-gutter)
+    var(--space-7);
+  background: linear-gradient(
+    to top,
+    var(--color-bg),
+    color-mix(in srgb, var(--color-surface) 60%, var(--color-bg))
+  );
+}
+
+.skeleton__billboard-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: min(36rem, 100%);
+}
+
+.skeleton__buttons {
+  display: flex;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+}
+
+.skeleton__button {
+  width: 8rem;
+  height: 2.75rem;
+}
+
+/* A row: the same cards across as TitleRow.css. */
+.skeleton--row {
+  --row-visible: 2.3;
+
+  margin-block: var(--space-2);
+  padding-top: var(--space-2);
+  overflow: hidden;
+}
+
+@media (min-width: 37.5rem) {
+  .skeleton--row {
+    --row-visible: 3.2;
+  }
+}
+
+@media (min-width: 56rem) {
+  .skeleton--row {
+    --row-visible: 4;
+  }
+}
+
+@media (min-width: 80rem) {
+  .skeleton--row {
+    --row-visible: 5;
+  }
+}
+
+@media (min-width: 112rem) {
+  .skeleton--row {
+    --row-visible: 6;
+  }
+}
+
+.skeleton__row-track {
+  display: flex;
+  gap: var(--space-2);
+  padding: var(--space-4) var(--page-gutter) var(--space-5);
+}
+
+.skeleton__row-track .skeleton__card {
+  flex: 0 0
+    calc(
+      (100% - (var(--row-visible) - 1) * var(--space-2)) / var(--row-visible)
+    );
+}
+
+/* A grid: the browse page's columns. */
+.skeleton--grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(15rem, 45%), 1fr));
+  gap: var(--space-5) var(--space-2);
+  padding: var(--space-4) var(--page-gutter);
+}
+
+/* A detail: backdrop on top, text and episodes beneath. */
+.skeleton__backdrop {
+  aspect-ratio: 16 / 9;
+  max-height: 28rem;
+  width: 100%;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+}
+
+.skeleton__detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-5);
+}
+
+.skeleton__episode {
+  height: 5.5rem;
+  margin-top: var(--space-2);
+}
