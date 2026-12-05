@@ -7,7 +7,8 @@ The React components Vite bundles into `web/dist`. `index.html` loads `main.tsx`
 
 | Path | |
 |---|---|
-| `main.tsx` | Entry point. Mounts `App` into `#root` inside `StrictMode`. |
+| `main.tsx` | Entry point. Imports the theme (`ui/theme.css`), then mounts `App` into `#root` inside `StrictMode`. |
+| `vite-env.d.ts` | Vite's client types, so a `.css` or `?raw` import type-checks. |
 | `App.tsx` | The application shell: the heading, then the admin screen when the hash is `#/admin/pairing`, else the pairing screen while no device token is stored, else the player page when the hash is `#/play/{movie\|episode}/{id}`. Builds the API client. |
 | `App.test.tsx` | The heading, the pairing screen without a token, a pairing that leads to playback, the admin screen paired or not and an issue through it, the shell alone without a play hash, playing with the stored token, and unpairing on a 401. |
 | `App.stories.tsx` | The shell's workshop story. |
@@ -18,7 +19,7 @@ The React components Vite bundles into `web/dist`. `index.html` loads `main.tsx`
 | `api/` | The typed API client and the device token. See [`api/README.md`](api/README.md). |
 | `player/` | The player page, its playback state and the `<video>` component the subtitle and audio menus (#610) build on. |
 | `pairing/` | The device-pairing screen. See [`pairing/README.md`](pairing/README.md). |
-| `ui/` | Shared primitives: `IsolatedText`, which every untrusted server string is rendered through. See [`ui/README.md`](ui/README.md). |
+| `ui/` | The dark theme's tokens (`theme.css`) and shared primitives: `IsolatedText`, which every untrusted server string is rendered through. See [`ui/README.md`](ui/README.md). |
 
 ## How it works
 

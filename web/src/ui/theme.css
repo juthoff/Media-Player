@@ -1,0 +1,153 @@
+/*
+ * The web client's one stylesheet (#1301): the design tokens every screen
+ * reads, and the few global rules that put the page on them.
+ *
+ * Dark only, with one accent colour (#1300): a near-black page, raised
+ * surfaces in steps of grey, and violet for focus, links and primary actions.
+ * The accent is the app's own, never a streaming brand's red.
+ *
+ * main.tsx imports this file, so Vite bundles it into `assets/` and the page
+ * links it from 'self'. That is what keeps the client's `style-src 'self'`
+ * policy (#721) intact: nothing here is injected at runtime, and nothing is
+ * pulled in from elsewhere — no @import, no url(), no web fonts.
+ *
+ * The token table, with when to use each, is in README.md beside this file.
+ * Colours are six-digit hex because theme.test.ts computes their WCAG
+ * contrast from the declared values.
+ */
+
+:root {
+  /* Mirrored by the color-scheme meta in index.html, for the first paint. */
+  color-scheme: dark;
+
+  /* INVARIANT: README.md's token table repeats these values; change both together. */
+
+  /* Colour: surfaces from darkest to lightest, then text, accent, state. */
+  --color-bg: #141414;
+  --color-surface: #1f1f1f;
+  --color-surface-raised: #2a2a2a;
+  --color-border: #3a3a3a;
+  --color-text: #f2f2f2;
+  --color-text-muted: #b3b3b3;
+  --color-accent: #a78bfa;
+  --color-on-accent: #0b0b0b;
+  --color-danger: #ff7a7a;
+
+  /* Type: the platform's own UI faces, so nothing is downloaded. */
+  --font-family:
+    system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    sans-serif;
+  --font-family-mono:
+    ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --font-size-xs: 0.75rem;
+  --font-size-sm: 0.875rem;
+  --font-size-md: 1rem;
+  --font-size-lg: 1.25rem;
+  --font-size-xl: 1.5rem;
+  --font-size-2xl: 2.25rem;
+
+  /* Spacing: a 4px-based scale in rem, so it follows the text size. */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+  --space-8: 4rem;
+
+  /* Shape and depth. */
+  --radius-sm: 2px;
+  --radius-md: 4px;
+  --radius-lg: 8px;
+  --radius-pill: 999px;
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.5);
+  --shadow-2: 0 8px 24px rgb(0 0 0 / 0.6);
+
+  /* Motion: zeroed under prefers-reduced-motion below. */
+  --duration-fast: 120ms;
+  --duration-base: 200ms;
+  --duration-slow: 320ms;
+  /* Material 3's standard easing curve. */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  /* After the 100vh fallback, so it wins wherever dvh is supported.
+     iOS Safari's 100vh includes the collapsed toolbar and overflows; dvh does not. */
+  min-height: 100dvh;
+  background-color: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-family);
+  font-size: var(--font-size-md);
+  line-height: 1.5;
+  /* iOS Safari otherwise enlarges text on rotation to landscape. */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+/* Form controls default to the platform's font, not the page's. */
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+a {
+  color: var(--color-accent);
+}
+
+code {
+  font-family: var(--font-family-mono);
+}
+
+img,
+video {
+  max-width: 100%;
+  height: auto;
+}
+
+/*
+ * Keyboard focus only: a pointer click on a button draws no ring. The offset
+ * keeps the ring clear of the control's own edge on every surface.
+ */
+:focus-visible {
+  /* theme.test.ts holds the accent to 3:1 on --color-surface-raised, the
+     lightest surface the ring can sit on; a lighter one needs its own pair. */
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/*
+ * Reduced motion: the !important overrides below cut every animation and
+ * transition short, whatever duration it asked for. The tokens drop to zero
+ * as well for what those overrides miss: a token used as a delay, or read
+ * from script. 0.01ms rather than 0, so animationend and transitionend still
+ * fire for code waiting on them.
+ */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 0ms;
+    --duration-base: 0ms;
+    --duration-slow: 0ms;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    /* An infinite animation would otherwise restart every 0.01ms and flicker. */
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -3,7 +3,12 @@
  *
  * StrictMode double-invokes effects in development so a missing cleanup —
  * a Blob URL left unrevoked, a listener left attached — shows up early.
+ *
+ * The theme is imported here, once, so Vite bundles it into `assets/` and the
+ * page links it from 'self' before any screen renders (#1301).
  */
+import "./ui/theme.css";
+
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";

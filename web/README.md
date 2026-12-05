@@ -22,7 +22,7 @@ that does not follow it yet is waiting on its issue, not exempt.
 | Path | |
 |---|---|
 | `package.json` | `@media-player/web`. Scripts `dev`, `build`, `test`, `test:playback`, `test:stories`, `typecheck`, `lint`, `storybook`, `build-storybook`; every version pinned exactly. |
-| `index.html` | Vite's entry document: the `#root` div and the module script that loads `src/main.tsx`. |
+| `index.html` | Vite's entry document: the `#root` div, the module script that loads `src/main.tsx`, and a `color-scheme` meta so the first paint is already dark ([`src/ui/README.md`](src/ui/README.md)). |
 | `vite.config.ts` | One file for both tools: the React plugin for `vite build`, the jsdom environment for Vitest. The root `vitest.config.mts` names `web` as a project, so a Vitest run started at the repository root loads this file too rather than testing without a DOM. |
 | `tsconfig.json` | Type-check only (`noEmit`). The same strictness as `packages/api-client`, plus the DOM lib and JSX. |
 | `vitest.e2e.config.ts` | The browser playback check's own Vitest config: Node, and only `e2e/**/*.e2e.ts`, so `test` never needs Docker or a browser. |

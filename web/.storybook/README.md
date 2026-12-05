@@ -9,7 +9,7 @@ isolation. It is a development tool only; nothing in it ships.
 | Path | |
 |---|---|
 | `main.ts` | Framework `@storybook/react-vite`, the story glob `../src/**/*.stories.tsx`, the a11y and Vitest addons, telemetry off. |
-| `preview.ts` | Workshop-wide parameters: the a11y check, failing a story on any violation (`test: "error"`). No decorators. |
+| `preview.ts` | Imports the app's theme (`../src/ui/theme.css`), so every story renders on the dark page. Workshop-wide parameters: the a11y check, failing a story on any violation (`test: "error"`). No decorators. |
 
 The stories themselves live beside their components in `src/`, as `*.stories.tsx`.
 
@@ -62,6 +62,9 @@ A story that legitimately breaks an a11y rule opts out with
 - **No decorators in `preview.ts`.** `composeStories` in the jsdom tests does not load this file,
   so a decorator would make the workshop and those tests render different trees. The browser run
   does load it.
+- **The theme is a stylesheet import, not a decorator** (#1301). It changes how a story looks,
+  never which elements it renders, so the rule above still holds, and the browser run's axe check
+  judges colour contrast against the theme the app ships rather than the browser's white default.
 - **Browser tests out of `make test`.** A separate config, not a project in `vite.config.ts`: the
   root `vitest.config.mts` loads that file for every root-level run (editors, pre-stop checks), which
   would then all need Chromium. The gate keeps working on a machine with no browser installed, and

@@ -1,16 +1,51 @@
 # Shared UI primitives
 
-Small components several screens build on, with no data fetching and no state of their own. The
-first is the one every screen that shows a string from outside the app must use.
+Small components several screens build on, with no data fetching and no state of their own, and the
+theme every screen is drawn on. The first component is the one every screen that shows a string
+from outside the app must use.
 
 ## What's in here
 
 | Path | |
 |---|---|
+| `theme.css` | The client's one stylesheet (#1301): the design tokens on `:root`, `color-scheme: dark`, the page and control defaults, the accent focus ring and reduced motion. Imported by `../main.tsx` and by the workshop's `preview.ts`. |
+| `theme.test.ts` | Every token declared, colours as `#rrggbb` and the accent pinned, the scheme, the body on the tokens, the focus ring, reduced motion, WCAG AA contrast for each pair the theme draws together, nothing loaded from elsewhere, and the three places that load the sheet or announce the scheme. |
 | `IsolatedText.tsx` | `IsolatedText({ text })`: renders an untrusted string as text inside `<bdi dir="auto">`, isolated and paint-clipped (#370). |
 | `IsolatedText.test.tsx` | Markup shown literally, the `bdi` and its style, a pairing code staying outside a Hebrew name's isolate, stacked combining marks, an end-of-ayah mark before digits, an escaped override token in an RTL path, and the empty string. |
 | `IsolatedText.stories.tsx` | One story per kind of string above. |
 | `IsolatedText.stories.test.tsx` | Renders every story and checks each holds one isolate with the text its story is about. |
+
+## The theme
+
+Dark only, with one accent (#1300): a near-black page, raised surfaces in steps of grey, and violet
+for focus, links and primary actions — the app's own colour, never a streaming brand's red. A
+component reads a token with `var(--name)` and never writes a literal colour, size or duration, so a
+change to the theme is a change to this one file.
+
+| Token | Value | Use it for |
+|---|---|---|
+| `--color-bg` | `#141414` | The page. Nothing sits below it. |
+| `--color-surface` | `#1f1f1f` | A panel, card or row that sits on the page. |
+| `--color-surface-raised` | `#2a2a2a` | Something above a surface: a menu, a dialog, a hovered or expanded card. |
+| `--color-border` | `#3a3a3a` | Dividers and field outlines. Decoration only, never the only cue for a state. |
+| `--color-text` | `#f2f2f2` | Body text and headings on any surface. |
+| `--color-text-muted` | `#b3b3b3` | Secondary text: metadata, captions, hints. Still AA on every surface. |
+| `--color-accent` | `#a78bfa` | The focus ring, links, the primary button and the selected state. One accent, used sparingly. |
+| `--color-on-accent` | `#0b0b0b` | Text and icons drawn on the accent, such as a primary button's label. |
+| `--color-danger` | `#ff7a7a` | Error messages and destructive actions, as text on the page. |
+| `--font-family` | system UI stack | All text. The platform's own faces, so nothing is downloaded. |
+| `--font-family-mono` | system mono stack | Codes a person reads or types back, such as a pairing code. |
+| `--font-size-xs` … `--font-size-2xl` | `0.75rem` … `2.25rem` | xs labels and badges, sm metadata, md body, lg row titles, xl page titles, 2xl the hero title. |
+| `--space-1` … `--space-8` | `0.25rem` … `4rem` | Gaps and padding: 1–3 inside a control, 4–5 between controls, 6–8 between sections. |
+| `--radius-sm` / `-md` / `-lg` | `2px` / `4px` / `8px` | sm for badges, md for cards and controls, lg for dialogs and menus. |
+| `--radius-pill` | `999px` | Fully rounded chips and pill buttons. |
+| `--shadow-1` / `--shadow-2` | small / large | 1 lifts a surface off the page; 2 a raised surface, such as an expanded card or a menu. |
+| `--duration-fast` / `-base` / `-slow` | `120ms` / `200ms` / `320ms` | fast for hover and press, base for most transitions, slow for an expanding card or an overlay. |
+| `--ease-standard` | `cubic-bezier(0.2, 0, 0, 1)` | Every transition, unless a motion needs to differ on purpose. |
+
+Contrast is a test, not a judgement: `theme.test.ts` computes the WCAG ratio of every pair above
+that the theme draws together from the declared hex values, which is why colours stay six-digit hex.
+The workshop's browser run (`make test-stories`) then checks each story's real rendering with axe.
 
 ## How it works
 
@@ -30,6 +65,14 @@ from its bottom edge and ride above the text beside it.
 
 ## Design
 
+- **One bundled stylesheet, never a runtime one.** `main.tsx` imports `theme.css`, so Vite emits it
+  into `assets/` and `index.html` links it from `'self'`. The client's policy is `style-src 'self'`
+  (#721): an injected `<style>` element, a CSS-in-JS library or a web font from another origin would
+  be blocked, which is why the sheet holds no `@import` and no `url()`. `index.html` also carries
+  `<meta name="color-scheme" content="dark">`, so the first paint is dark before the sheet loads.
+- **Native controls stay native.** `color-scheme: dark` makes the browser draw its own buttons,
+  fields, selects and scrollbars dark; the sheet only makes them inherit the page's font. A screen
+  that wants a styled control styles it with the tokens itself.
 - **Untrusted server strings must go through `IsolatedText`.** That is `Device.name` on the
   pairing and approval screens, and a scan report's `UnmatchedFile.path` and `reason`, in every
   screen that shows them. The server strips
