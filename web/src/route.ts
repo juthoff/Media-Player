@@ -100,8 +100,19 @@ export type Route =
       page: "play";
       /** The title to play. */
       item: PlaybackItem;
+      /**
+       * Where to start: `resume` from the saved position, `begin` from the
+       * start. Absent when the link did not say, as on a card's Play.
+       */
+      start?: PlayStart;
     }
   | { page: "admin-pairing" };
+
+/** Where a play route asks playback to start. */
+export type PlayStart = "resume" | "begin";
+
+/** A play route's optional query: `?start=resume` or `?start=begin`. */
+const PLAY_QUERY = /^(#\/play\/[^?]*)(?:\?(.*))?$/;
 
 /** `#/title/{movie|series}/{id}`, with `id` one non-empty, still-encoded segment. */
 const TITLE_ROUTE = /^#\/title\/(movie|series)\/([^/]+)$/;
@@ -124,6 +135,8 @@ const HOME: Route = { page: "home" };
  * ```ts
  * parseRoute("#/search?q=noir");      // { page: "search", query: "noir" }
  * parseRoute("#/title/series/a%2Fb"); // { page: "title", type: "series", id: "a/b" }
+ * parseRoute("#/play/movie/42?start=resume");
+ * // { page: "play", item: { type: "movie", id: "42" }, start: "resume" }
  * parseRoute("#/library");            // { page: "home" }
  * ```
  */
@@ -156,8 +169,16 @@ export function parseRoute(hash: string): Route {
     const id = decodeId(titleSegment);
     return id === null ? HOME : { page: "title", type: titleType, id };
   }
-  const item = parsePlayRoute(hash);
-  return item === null ? HOME : { page: "play", item };
+  const play = PLAY_QUERY.exec(hash);
+  const item = parsePlayRoute(play?.[1] ?? hash);
+  if (item === null) {
+    return HOME;
+  }
+  // Any other value, or none, leaves `start` out: the player's own default.
+  const start = new URLSearchParams(play?.[2] ?? "").get("start");
+  return start === "resume" || start === "begin"
+    ? { page: "play", item, start }
+    : { page: "play", item };
 }
 
 /**
@@ -187,8 +208,10 @@ export function routeHash(route: Route): string {
         : `#/search?q=${encodeURIComponent(route.query)}`;
     case "title":
       return `#/title/${route.type}/${encodeURIComponent(route.id)}`;
-    case "play":
-      return `#/play/${route.item.type}/${encodeURIComponent(route.item.id)}`;
+    case "play": {
+      const path = `#/play/${route.item.type}/${encodeURIComponent(route.item.id)}`;
+      return route.start === undefined ? path : `${path}?start=${route.start}`;
+    }
     case "admin-pairing":
       return ADMIN_PAIRING_ROUTE;
   }

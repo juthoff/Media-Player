@@ -6,6 +6,7 @@ import { AdminPairingPage } from "./admin/AdminPairingPage";
 import { type ApiClient, createApiClient } from "./api/client";
 import { clearDeviceToken, readDeviceToken } from "./api/deviceToken";
 import { documentBase } from "./api/documentBase";
+import { TitleDetail } from "./detail/TitleDetail";
 import { HomePage } from "./home/HomePage";
 import { LibraryProvider } from "./library/LibraryProvider";
 import { PairingPage } from "./pairing/PairingPage";
@@ -93,6 +94,12 @@ export function App(): ReactElement {
   if (isPageRoute(route) && routeHash(route) !== routeHash(lastPage)) {
     setLastPage(route);
   }
+  // Whether a page has been shown in this tab: a detail opened from one closes
+  // with Back; a detail opened directly has no page entry to go back to.
+  const [pageShown, setPageShown] = useState(false);
+  if (isPageRoute(route) && !pageShown) {
+    setPageShown(true);
+  }
   const scrolled = useScrolled();
   if (route.page === "admin-pairing") {
     return (
@@ -125,25 +132,47 @@ export function App(): ReactElement {
     );
   }
   const page = isPageRoute(route) ? route : lastPage;
+  /** Leaves a title's detail for the page beneath it. */
+  const closeDetail = (): void => {
+    if (pageShown) {
+      // The detail's entry was pushed from that page: Back is the way out, and
+      // keeps the history a viewer's own Back button expects.
+      window.history.back();
+    } else {
+      window.location.replace(routeHash(lastPage));
+    }
+  };
   return (
     // Around the library pages only: moving between them keeps the listings,
     // and coming back from the player loads them afresh, so Continue
     // watching shows where the viewer just stopped.
     <LibraryProvider client={client}>
-      <TopBar
-        current={page.page}
-        query={page.page === "search" ? page.query : ""}
-        // Transparent only at the top of home, where the hero sits under it.
-        solid={scrolled || page.page !== "home"}
-        onQueryChange={showSearch}
-      />
-      <main
-        className={
-          page.page === "home" ? "app-page app-page--home" : "app-page"
-        }
-      >
-        <LibraryPage route={page} />
-      </main>
+      {/* One element beside the detail, which makes it inert while open. */}
+      <div className="app-shell">
+        <TopBar
+          current={page.page}
+          query={page.page === "search" ? page.query : ""}
+          // Transparent only at the top of home, where the hero sits under it.
+          solid={scrolled || page.page !== "home"}
+          onQueryChange={showSearch}
+        />
+        <main
+          className={
+            page.page === "home" ? "app-page app-page--home" : "app-page"
+          }
+        >
+          <LibraryPage route={page} />
+        </main>
+      </div>
+      {route.page === "title" && (
+        <TitleDetail
+          // Keyed, so another title starts from its own loading state.
+          key={`${route.type}/${route.id}`}
+          type={route.type}
+          id={route.id}
+          onClose={closeDetail}
+        />
+      )}
     </LibraryProvider>
   );
 }

@@ -17,7 +17,7 @@ from outside the app must use.
 | `icons.tsx` | The client's own line icons as inline SVG — search, play, info, chevrons, close — decorative and hidden from assistive technology; the control holding one carries the name. |
 | `icons.test.tsx` | Every icon is one hidden, unfocusable `<svg>` drawn in the current colour, and takes an extra class. |
 | `buttons.css` | The buttons every screen shares: `.button` with `--primary` (accent), `--secondary` (translucent) and `--quiet` (outlined), and `.round-button` for a card's icon actions. |
-| `format.ts` | `formatRuntime` (`1 h 31 min`), `episodeLabel` (`S2:E4`), `initials` and `placeholderVariant` for a frameless title's placeholder. |
+| `format.ts` | `formatRuntime` (`1 h 31 min`), `formatClock` (`31:20`, `1:02:03`), `episodeLabel` (`S2:E4`), `initials` and `placeholderVariant` for a frameless title's placeholder. |
 | `format.test.ts` | Rounding and the empty cases of each helper, whole code points in initials, and the variant's range and spread. |
 | `TitleCard.tsx` | `TitleCard`: one title as a 16:9 card (#1303) — the frame lazily loaded or a generated placeholder, the title as isolated text over a scrim, an optional episode label and progress bar, and on hover or focus an enlarged card with Play, More info, year, runtime and three genres. |
 | `TitleCard.css` | The card's look, the frame's fade-in once loaded, the hover delay, the inward growth at a row's edges, reduced motion, and the six placeholder gradients. |

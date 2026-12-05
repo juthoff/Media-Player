@@ -31,6 +31,13 @@
  *     non-ASCII seed, the return is an integer in [0, 6).
  * 12. `placeholderVariant` spreads seeds over its variants: the number of
  *     distinct returns over the seeds `a` to `z` is at least 3.
+ * 13. `formatClock` writes a position as a clock, minutes and seconds under
+ *     an hour (#1306): the returned string for 0 (`0:00`), 5 (`0:05`), 75
+ *     (`1:15`) and 3599.9 (`59:59`, the fraction dropped).
+ * 14. `formatClock` adds hours from one hour on, padding the minutes: the
+ *     returned string for 3723 (`1:02:03`) and 36000 (`10:00:00`).
+ * 15. `formatClock` shows `0:00` for a meaningless position: the returned
+ *     string for a negative number, `NaN`, `Infinity` and `-Infinity`.
  *
  * Out of scope: a Turkish-locale `i` in `initials` (the result follows the
  * runtime's locale through `toLocaleUpperCase`), and which variant a given
@@ -40,6 +47,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   episodeLabel,
+  formatClock,
   formatRuntime,
   initials,
   placeholderVariant,
@@ -185,5 +193,35 @@ describe("placeholderVariant", () => {
     expect(
       new Set(letters.map(placeholderVariant)).size,
     ).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe("formatClock", () => {
+  it.each([
+    { seconds: 0, text: "0:00" },
+    { seconds: 5, text: "0:05" },
+    { seconds: 75, text: "1:15" },
+    { seconds: 3599.9, text: "59:59" },
+  ])("shows $seconds s as $text", ({ seconds, text }) => {
+    // Asserts: the returned string.
+    expect(formatClock(seconds)).toBe(text);
+  });
+
+  it.each([
+    { seconds: 3723, text: "1:02:03" },
+    { seconds: 36000, text: "10:00:00" },
+  ])("shows $seconds s as $text, with hours", ({ seconds, text }) => {
+    // Asserts: the returned string.
+    expect(formatClock(seconds)).toBe(text);
+  });
+
+  it.each([
+    { label: "a negative position", seconds: -5 },
+    { label: "NaN", seconds: Number.NaN },
+    { label: "Infinity", seconds: Number.POSITIVE_INFINITY },
+    { label: "-Infinity", seconds: Number.NEGATIVE_INFINITY },
+  ])("shows 0:00 for $label", ({ seconds }) => {
+    // Asserts: the returned string.
+    expect(formatClock(seconds)).toBe("0:00");
   });
 });

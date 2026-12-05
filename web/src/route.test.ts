@@ -44,6 +44,16 @@
  * 14. `parseRoute` inverts `routeHash`: `parseRoute(routeHash(route))`
  *     deep-equals `route` for every kind of route, with ids and queries that
  *     need encoding (`a/b`, `ü ö`, `%`, `a b&c`, `1+1`).
+ * 15. A play hash says where to start in its `start` query (#1306): the
+ *     route's `page`, `item` and `start` for `?start=resume` and
+ *     `?start=begin`, on a movie and on an encoded episode id.
+ * 16. A play hash with any other `start`, or none, carries no `start` key:
+ *     the route deep-equals one without it, and `"start" in route` is false,
+ *     for `?start=other`, `?start=` and no query at all.
+ * 17. `routeHash` writes `start` as a query after the encoded id: the exact
+ *     string for `resume` and `begin`, and for an id holding a `?`.
+ * 18. A play route with `start`, and one whose id holds a `?`, round-trip:
+ *     `parseRoute(routeHash(route))` deep-equals `route`.
  *
  * Out of scope: listening for `hashchange`, which is the caller's job.
  */
@@ -280,6 +290,81 @@ describe("routeHash", () => {
     { page: "play", item: { type: "episode", id: "ü ö" } },
     { page: "play", item: { type: "episode", id: "%" } },
     { page: "admin-pairing" },
+  ])("round-trips %j through parseRoute", (route) => {
+    // Asserts: parseRoute(routeHash(route)) deep-equals route.
+    expect(parseRoute(routeHash(route))).toEqual(route);
+  });
+});
+
+describe("where a play route starts (#1306)", () => {
+  it.each([
+    {
+      hash: "#/play/movie/42?start=resume",
+      item: { type: "movie", id: "42" },
+      start: "resume",
+    },
+    {
+      hash: "#/play/movie/42?start=begin",
+      item: { type: "movie", id: "42" },
+      start: "begin",
+    },
+    {
+      hash: "#/play/episode/a%2Fb?start=resume",
+      item: { type: "episode", id: "a/b" },
+      start: "resume",
+    },
+  ])("reads $hash as starting at $start", ({ hash, item, start }) => {
+    // Asserts: the returned route's page, item and start.
+    expect(parseRoute(hash)).toEqual({ page: "play", item, start });
+  });
+
+  it.each([
+    "#/play/movie/42?start=other",
+    "#/play/movie/42?start=",
+    "#/play/movie/42",
+  ])("reads %j as playing movie 42 with no start key", (hash) => {
+    // Asserts: the returned route deep-equals one without start; "start" in route is false.
+    const route = parseRoute(hash);
+
+    expect(route).toEqual({ page: "play", item: { type: "movie", id: "42" } });
+    expect("start" in route).toBe(false);
+  });
+
+  it.each<{ route: Route; hash: string }>([
+    {
+      route: {
+        page: "play",
+        item: { type: "movie", id: "42" },
+        start: "resume",
+      },
+      hash: "#/play/movie/42?start=resume",
+    },
+    {
+      route: {
+        page: "play",
+        item: { type: "episode", id: "e-22" },
+        start: "begin",
+      },
+      hash: "#/play/episode/e-22?start=begin",
+    },
+    {
+      route: {
+        page: "play",
+        item: { type: "movie", id: "a?b" },
+        start: "resume",
+      },
+      hash: "#/play/movie/a%3Fb?start=resume",
+    },
+  ])("builds $hash", ({ route, hash }) => {
+    // Asserts: the returned hash string.
+    expect(routeHash(route)).toBe(hash);
+  });
+
+  it.each<Route>([
+    { page: "play", item: { type: "movie", id: "42" }, start: "resume" },
+    { page: "play", item: { type: "episode", id: "ü ö" }, start: "begin" },
+    { page: "play", item: { type: "movie", id: "a?b" }, start: "resume" },
+    { page: "play", item: { type: "episode", id: "a?start=begin" } },
   ])("round-trips %j through parseRoute", (route) => {
     // Asserts: parseRoute(routeHash(route)) deep-equals route.
     expect(parseRoute(routeHash(route))).toEqual(route);

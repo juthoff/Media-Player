@@ -65,6 +65,19 @@
  * 17. Unpaired, the library hashes still show the pairing screen and no top
  *     bar: the textbox named `Device name` and the number of `navigation`
  *     landmarks named `Primary`.
+ * 18. A title's detail is a modal over the page, which is inert meanwhile
+ *     (#1306): the `dialog` named `Night and the City` and its `aria-modal`,
+ *     the level-1 heading `Home` (hidden included), and the `.app-shell`
+ *     element holding that heading but not the dialog, with an `inert`
+ *     attribute.
+ * 19. Closing a title opened directly replaces its hash with home's: with
+ *     `history.back` stubbed, after a click on Close the `window.location.hash`
+ *     (`#/` or empty), `history.length` (unchanged), the number of `back`
+ *     calls (zero), the number of dialogs (zero) and the `.app-shell`'s
+ *     `inert` attribute (absent).
+ * 20. Closing a title opened from a page goes back to it: with `history.back`
+ *     stubbed, after a click on Close the number of `back` calls (one) and
+ *     `window.location.hash` (still the title's).
  *
  * The document path is reset to `/` and real timers restored after each test
  * as well.
@@ -77,6 +90,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -724,5 +738,73 @@ describe("App", () => {
         ).toBe(0);
       },
     );
+  });
+
+  describe("a title's detail (#1306)", () => {
+    it("draws the detail as a modal over home and marks the page beneath inert", async () => {
+      // Asserts: dialog named by the title and its aria-modal; the hidden Home h1; .app-shell holds the h1, not the dialog, and is inert.
+      renderPaired(TITLE_HASH);
+
+      const dialog = await screen.findByRole("dialog", {
+        name: "Night and the City",
+      });
+
+      expect(dialog.getAttribute("aria-modal")).toBe("true");
+      const heading = screen.getByRole("heading", {
+        level: 1,
+        name: "Home",
+        hidden: true,
+      });
+      const shell = document.querySelector(".app-shell");
+      expect(shell).not.toBeNull();
+      expect(shell?.contains(heading)).toBe(true);
+      expect(shell?.contains(dialog)).toBe(false);
+      expect(shell?.hasAttribute("inert")).toBe(true);
+    });
+
+    it("replaces a directly opened title's hash with home's on Close", async () => {
+      // Asserts: location.hash; history.length; history.back call count; dialog count; .app-shell's inert attribute.
+      const back = vi
+        .spyOn(window.history, "back")
+        .mockImplementation(() => undefined);
+      renderPaired(TITLE_HASH);
+      const dialog = await screen.findByRole("dialog", {
+        name: "Night and the City",
+      });
+      const entries = window.history.length;
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+
+      await waitFor(() => expect(["#/", ""]).toContain(window.location.hash));
+      // jsdom may queue its own hashchange; dispatching one more is harmless.
+      act(() => {
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+      });
+      await waitFor(() =>
+        expect(screen.queryAllByRole("dialog").length).toBe(0),
+      );
+      expect(window.history.length).toBe(entries);
+      expect(back).not.toHaveBeenCalled();
+      expect(document.querySelector(".app-shell")?.hasAttribute("inert")).toBe(
+        false,
+      );
+    });
+
+    it("goes back on Close after the title was opened from a page", async () => {
+      // Asserts: history.back call count; location.hash unchanged.
+      const back = vi
+        .spyOn(window.history, "back")
+        .mockImplementation(() => undefined);
+      renderPaired("#/movies");
+      navigate(TITLE_HASH);
+      const dialog = await screen.findByRole("dialog", {
+        name: "Night and the City",
+      });
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+
+      await waitFor(() => expect(back).toHaveBeenCalledTimes(1));
+      expect(window.location.hash).toBe(TITLE_HASH);
+    });
   });
 });

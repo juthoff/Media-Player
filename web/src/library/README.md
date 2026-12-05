@@ -16,6 +16,8 @@ Nothing here draws anything; the pages that do are in [`../home/`](../home/) and
 | `buildRows.test.ts` | The empty library, row order, the threshold, spellings merged into one genre, a title once per row, ordering by size and then name, the cap, sorting within a row, and inputs left alone. |
 | `pickBillboard.ts` | `pickBillboard(titles, seed)`: the featured title — one with a frame when any has one — chosen by the seed, so it stays the same while the provider is mounted. |
 | `pickBillboard.test.ts` | Null for nothing, framed titles preferred, every title when none is framed, the seed's mapping to a candidate, and determinism. |
+| `primaryEpisode.ts` | `primaryEpisode(series, continueWatching)`: the episode a series' Play or Resume starts — the one in progress, else the first regular episode, else the first at all — with its season and progress. Pure. |
+| `primaryEpisode.test.ts` | The episode in progress (most recent first, other titles ignored), specials skipped, a season without episodes skipped, specials only, and no episodes. |
 | `cards.ts` | `titleCardItem` and `continueCardItem`: a title, or a title in progress, as the props of a card in a row — its links, frame URL, details and progress — and `frameUrl`, which drops an id the client refuses instead of throwing. |
 | `cards.test.ts` | Each card's links for a movie, a series, a movie in progress and an episode in progress, the episode's label, the progress fraction and a zero duration, and frames absent or refused. |
 

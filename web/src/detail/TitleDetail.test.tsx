@@ -1,0 +1,988 @@
+/**
+ * Tests for `TitleDetail`, a movie's or a series' detail drawn as a modal
+ * over the page (#1306, ADR 0036), rendered inside a `LibraryProvider` whose
+ * listings answer at once.
+ *
+ * Scenarios and the attributes each one checks:
+ * 1. While the title loads, the dialog shows the detail's skeleton: the
+ *    `dialog` role's `aria-modal`, its accessible name (`Loading title`), the
+ *    `.skeleton--detail` inside it, and the `status` inside it reading
+ *    exactly `Loading…`.
+ * 2. Once loaded, the dialog is named by its title: the dialog found by the
+ *    title as its name, and the element its `aria-labelledby` names — an
+ *    `H2` whose `bdi[dir=auto]` holds the title.
+ * 3. The title is fetched once, by its type, and the fetch is aborted on
+ *    unmount: the number and arguments of `getMovie` / `getSeries` calls (id
+ *    and an `AbortSignal`), the other operation's call count (zero), and the
+ *    signal's `aborted` flag before and after unmount.
+ * 4. Close and Escape close it: the `round-button` class of the button named
+ *    `Close`, and the number of `onClose` calls after a click on it, after an
+ *    Escape `keydown` on the document (one each), and after Enter and `a`
+ *    (zero).
+ * 5. Focus moves in on mount and back out on unmount: `document.activeElement`
+ *    is the Close button after mount and the opener after unmount; unmounting
+ *    after the opener was removed does not throw.
+ * 6. The page beneath is marked: the `has-modal` class of
+ *    `document.documentElement` while mounted and after unmount.
+ * 7. A movie shows its backdrop, facts, genres and description: the `src` and
+ *    `alt` of `img.detail__backdrop-image` (or, without a frame, no such
+ *    image and one `.detail__backdrop-placeholder`); the dialog's text
+ *    holding the year and the runtime (`1 h 44 min`); the text of each
+ *    `listitem` (all four genres); the text of each `p.detail__paragraph`
+ *    (blank lines dropped); and the number of `<b>` elements (zero).
+ * 8. An unstarted movie offers Play: for no progress, completed progress and
+ *    a zero position, the `href` and `button--primary` class of the link
+ *    named `Play`, and the number of links named `Start over` (zero).
+ * 9. A started movie offers Resume and Start over: the `href` and class of
+ *    the link named `Resume from 31:20`, and of the link named `Start over`.
+ * 10. A series shows its counts: the dialog's text holding `3 seasons` and
+ *     `33 episodes`, or `1 season` and `1 episode` without a plural `s`.
+ * 11. The season picker lists every season: the `SELECT` labelled `Season`,
+ *     each option's text (`Specials`, `Season 1`, and `Season 2: ` with the
+ *     title between U+2068 and U+2069) and value (the season id); a titled
+ *     specials season's option text.
+ * 12. The season of the primary episode is selected first: the select's
+ *     `value` with nothing in progress (`season-1`) and with an episode of
+ *     season 2 in progress (`season-2`).
+ * 13. The episode list shows the selected season and follows the picker: the
+ *     `list` named `Episodes` and the number of its own `listitem`s before
+ *     and after a `change` of the select.
+ * 14. An episode shows its link, number, runtime, description and frame: the
+ *     link whose name starts `E1` and includes the episode title, and its
+ *     `href`; the item's text holding `E1` and `1 h 40 min`; the text of
+ *     `p.detail__episode-description`; the `src` and `alt` of its `<img>`;
+ *     and for a frameless episode no `<img>` and one
+ *     `.detail__episode-placeholder`.
+ * 15. An absolute-numbered episode shows that number too: the item's text
+ *     holding `E3` and the text of its `.detail__absolute` (`#27`); no
+ *     `.detail__absolute` in a season-relative season.
+ * 16. Only the episode in progress has a progress bar: the number of
+ *     `progressbar`s named `Watched` in the dialog (one), that it sits in that
+ *     episode's item, and its `aria-valuenow` (`50`).
+ * 17. A series resumes its episode in progress, or plays its first regular
+ *     episode: the `href` of the link named `Resume S2:E2` and of `Start
+ *     over`; or the `href` of the link named `Play S1:E1` and the number of
+ *     `Start over` links (zero).
+ * 18. A series with no episodes has nothing to play: the number of links
+ *     whose name starts with `Play` or `Resume` (zero) and the text `No
+ *     episodes yet.`.
+ * 19. A title not in the library says so: the dialog's name (`Title not
+ *     found`), the `p.notice__title` of the `.notice--info` inside it, and
+ *     the Close button inside it.
+ * 20. Any other failure offers Try again, which fetches again: the
+ *     `p.notice__title` of the `.notice--error`, the `getMovie` call count
+ *     after a click on Try again (two), and the dialog named by the title.
+ * 21. An unpaired browser is told so with no retry: the `p.notice__title` of
+ *     the `.notice--error` and the number of buttons named `Try again` (zero).
+ *
+ * Out of scope: which episode is primary (`library/primaryEpisode.test.ts`),
+ * the hash a link builds (`route.test.ts`), the clock and runtime text
+ * (`ui/format.test.ts`), the page beneath being inert and how Close leaves
+ * the route (`App.test.tsx`), and the look (checked by eye in Storybook).
+ */
+import type { components } from "@media-player/api-client";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { type ApiClient, ApiError } from "../api/client";
+import { fakeClient } from "../api/fakeClient";
+import { LibraryProvider } from "../library/LibraryProvider";
+import { routeHash } from "../route";
+import { TitleDetail } from "./TitleDetail";
+
+/** A movie as `getMovie` answers it. */
+type Movie = components["schemas"]["Movie"];
+
+/** A series as `getSeries` answers it. */
+type Series = components["schemas"]["Series"];
+
+/** One season of a series, with its episodes. */
+type Season = components["schemas"]["Season"];
+
+/** An episode as a season lists it. */
+type EpisodeSummary = components["schemas"]["EpisodeSummary"];
+
+/** A title in progress as `listContinueWatching` lists it. */
+type ContinueWatchingItem = components["schemas"]["ContinueWatchingItem"];
+
+/** A viewer's position in a title, as a movie carries it. */
+type Progress = components["schemas"]["Progress"];
+
+/** U+2068 FIRST STRONG ISOLATE, written by code point so no tool re-encodes it. */
+const FSI = String.fromCodePoint(0x2068);
+
+/** U+2069 POP DIRECTIONAL ISOLATE, which closes {@link FSI}. */
+const PDI = String.fromCodePoint(0x2069);
+
+/** The movie `getMovie` answers: framed, four genres, a description of two paragraphs with markup. */
+const MOVIE: Movie = {
+  id: "m-42",
+  libraryId: "lib-1",
+  title: "Night and the City",
+  year: 1950,
+  imageId: "img-m-42",
+  genres: ["Film noir", "Drama", "Thriller", "Crime"],
+  description:
+    "Harry Fabian runs from his debts.\n\n<b>London</b> closes in.\n",
+  mediaInfo: {
+    container: "mp4",
+    videoCodec: "h264",
+    audioCodec: "aac",
+    durationSeconds: 6240,
+    width: 1920,
+    height: 1080,
+    playable: true,
+    audioTracks: [],
+    subtitleTracks: [],
+  },
+  addedAt: "2026-08-01T09:00:00Z",
+  updatedAt: "2026-08-01T09:00:00Z",
+};
+
+/**
+ * Builds the movie's progress.
+ *
+ * @param positionSeconds - Where the viewer stopped.
+ * @param completed - Whether they finished it.
+ * @returns The progress.
+ */
+function movieProgress(positionSeconds: number, completed: boolean): Progress {
+  return {
+    itemType: "movie",
+    itemId: "m-42",
+    positionSeconds,
+    durationSeconds: 6240,
+    completed,
+    updatedAt: "2026-08-14T20:15:00Z",
+  };
+}
+
+/**
+ * Builds an episode of series `s-7`.
+ *
+ * @param fields - The episode's id, season, number and title, and any extras.
+ * @returns The episode.
+ */
+function episode(
+  fields: Pick<
+    EpisodeSummary,
+    "id" | "seasonNumber" | "episodeNumber" | "title"
+  > &
+    Partial<EpisodeSummary>,
+): EpisodeSummary {
+  return {
+    seriesId: "s-7",
+    seasonId: `season-${fields.seasonNumber}`,
+    ...fields,
+  };
+}
+
+/** The specials, listed first, untitled. */
+const SPECIALS: Season = {
+  id: "season-0",
+  seriesId: "s-7",
+  number: 0,
+  numberingMode: "season-relative",
+  episodeCount: 1,
+  episodes: [
+    episode({
+      id: "e-01",
+      seasonNumber: 0,
+      episodeNumber: 1,
+      title: "Morse at Christmas",
+    }),
+  ],
+};
+
+/** Season 1, untitled: a framed episode with runtime and description, and a bare one. */
+const SEASON_1: Season = {
+  id: "season-1",
+  seriesId: "s-7",
+  number: 1,
+  numberingMode: "season-relative",
+  episodeCount: 2,
+  episodes: [
+    episode({
+      id: "e-11",
+      seasonNumber: 1,
+      episodeNumber: 1,
+      title: "The Dead of Jericho",
+      description: "Morse meets Anne Staveley.",
+      durationSeconds: 6000,
+      imageId: "img-e-11",
+    }),
+    episode({
+      id: "e-12",
+      seasonNumber: 1,
+      episodeNumber: 2,
+      title: "The Silent World of Nicholas Quinn",
+    }),
+  ],
+};
+
+/** Season 2, titled and numbered absolutely: three episodes. */
+const SEASON_2: Season = {
+  id: "season-2",
+  seriesId: "s-7",
+  number: 2,
+  title: "The Return",
+  numberingMode: "absolute",
+  episodeCount: 3,
+  episodes: [
+    episode({
+      id: "e-21",
+      seasonNumber: 2,
+      episodeNumber: 1,
+      absoluteNumber: 25,
+      title: "Last Seen Wearing",
+    }),
+    episode({
+      id: "e-22",
+      seasonNumber: 2,
+      episodeNumber: 2,
+      absoluteNumber: 26,
+      title: "Last Bus to Woodstock",
+      durationSeconds: 3000,
+    }),
+    episode({
+      id: "e-23",
+      seasonNumber: 2,
+      episodeNumber: 3,
+      absoluteNumber: 27,
+      title: "Service of All the Dead",
+    }),
+  ],
+};
+
+/** The series `getSeries` answers: specials, then seasons 1 and 2. */
+const SERIES: Series = {
+  id: "s-7",
+  libraryId: "lib-2",
+  title: "Inspector Morse",
+  year: 1987,
+  seasonCount: 3,
+  episodeCount: 33,
+  imageId: "img-s-7",
+  genres: ["Crime", "Drama"],
+  description: "An Oxford detective solves murders.",
+  seasons: [SPECIALS, SEASON_1, SEASON_2],
+  addedAt: "2026-08-01T09:00:00Z",
+  updatedAt: "2026-08-01T09:00:00Z",
+};
+
+/** Episode e-22 (S2:E2) half watched, behind a movie in the list. */
+const CONTINUE_E22: ContinueWatchingItem[] = [
+  {
+    itemType: "movie",
+    itemId: "m-1",
+    title: "The Third Man",
+    positionSeconds: 100,
+    durationSeconds: 6000,
+    updatedAt: "2026-08-15T20:15:00Z",
+  },
+  {
+    itemType: "episode",
+    itemId: "e-22",
+    title: "Last Bus to Woodstock",
+    seriesTitle: "Inspector Morse",
+    seasonNumber: 2,
+    episodeNumber: 2,
+    positionSeconds: 1500,
+    durationSeconds: 3000,
+    updatedAt: "2026-08-14T20:15:00Z",
+  },
+];
+
+afterEach(() => {
+  // Vitest globals are off, so Testing Library cannot register its auto-cleanup;
+  // see web/src/README.md "How it works".
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+/**
+ * A stand-in for `ApiClient.imageUrl` that shows which id it was given.
+ *
+ * @param id - The frame's id.
+ * @returns A recognisable URL for it.
+ */
+function fakeImageUrl(id: string): string {
+  return `/img/${id}`;
+}
+
+/**
+ * Builds a client whose listings answer at once — no movies or series, and
+ * `continueWatching` in progress — with the fake image URL and the detail
+ * operations given.
+ *
+ * @param overrides - The detail operations this scenario answers.
+ * @param continueWatching - What `listContinueWatching` answers.
+ * @returns The client.
+ */
+function detailClient(
+  overrides: Partial<ApiClient>,
+  continueWatching: ContinueWatchingItem[] = [],
+): ApiClient {
+  return fakeClient({
+    listMovies: () => Promise.resolve({ items: [], total: 0 }),
+    listSeries: () => Promise.resolve({ items: [], total: 0 }),
+    listContinueWatching: () =>
+      Promise.resolve({
+        items: continueWatching,
+        total: continueWatching.length,
+      }),
+    imageUrl: fakeImageUrl,
+    ...overrides,
+  });
+}
+
+/**
+ * Renders the detail inside a provider for `client`.
+ *
+ * @param client - The client the provider and the detail use.
+ * @param type - Movie or series.
+ * @param id - The title's id.
+ * @param onClose - What Close calls; a no-op by default.
+ * @returns The render result.
+ */
+function renderDetail(
+  client: ApiClient,
+  type: "movie" | "series",
+  id: string,
+  onClose: () => void = () => undefined,
+): ReturnType<typeof render> {
+  return render(
+    <LibraryProvider client={client}>
+      <TitleDetail type={type} id={id} onClose={onClose} />
+    </LibraryProvider>,
+  );
+}
+
+/**
+ * Renders movie m-42 answering {@link MOVIE} with `changes` applied, and waits
+ * for its dialog.
+ *
+ * @param changes - Fields of the movie to replace.
+ * @returns The dialog named by the movie's title.
+ */
+async function renderMovie(changes: Partial<Movie> = {}): Promise<HTMLElement> {
+  const getMovie = vi
+    .fn<ApiClient["getMovie"]>()
+    .mockResolvedValue({ ...MOVIE, ...changes });
+  renderDetail(detailClient({ getMovie }), "movie", "m-42");
+  return screen.findByRole("dialog", { name: "Night and the City" });
+}
+
+/**
+ * Renders series s-7 answering `series`, with `continueWatching` in progress,
+ * and waits for its dialog.
+ *
+ * @param series - What `getSeries` answers.
+ * @param continueWatching - What `listContinueWatching` answers.
+ * @returns The dialog named by the series' title.
+ */
+async function renderSeries(
+  series: Series = SERIES,
+  continueWatching: ContinueWatchingItem[] = [],
+): Promise<HTMLElement> {
+  const getSeries = vi.fn<ApiClient["getSeries"]>().mockResolvedValue(series);
+  renderDetail(detailClient({ getSeries }, continueWatching), "series", "s-7");
+  return screen.findByRole("dialog", { name: series.title });
+}
+
+/**
+ * The season picker inside a dialog.
+ *
+ * @param dialog - The detail's dialog.
+ * @returns The select labelled Season.
+ */
+function seasonSelect(dialog: HTMLElement): HTMLSelectElement {
+  return within(dialog).getByLabelText<HTMLSelectElement>("Season");
+}
+
+/**
+ * The episode list's own items, not those of any list nested inside them.
+ *
+ * @param dialog - The detail's dialog.
+ * @returns The list named Episodes' direct list items, in order.
+ */
+function episodeItems(dialog: HTMLElement): HTMLElement[] {
+  const list = within(dialog).getByRole("list", { name: "Episodes" });
+  return within(list)
+    .getAllByRole("listitem")
+    .filter((item) => item.parentElement === list);
+}
+
+/**
+ * A matcher for an accessible name that starts with `prefix` and includes
+ * `title`.
+ *
+ * @param prefix - What the name must start with, such as `E1`.
+ * @param title - What the name must include.
+ * @returns The matcher.
+ */
+function startsWithAndIncludes(
+  prefix: string,
+  title: string,
+): (name: string) => boolean {
+  return (name) => name.startsWith(prefix) && name.includes(title);
+}
+
+describe("TitleDetail", () => {
+  describe("the dialog", () => {
+    it("shows the detail's skeleton and a Loading… status in a modal dialog named Loading title", () => {
+      // Asserts: dialog named Loading title; aria-modal; .skeleton--detail inside; status text inside.
+      const getMovie = vi
+        .fn<ApiClient["getMovie"]>()
+        .mockReturnValue(new Promise<never>(() => undefined));
+
+      renderDetail(detailClient({ getMovie }), "movie", "m-42");
+
+      const dialog = screen.getByRole("dialog", { name: "Loading title" });
+      expect(dialog.getAttribute("aria-modal")).toBe("true");
+      expect(dialog.querySelectorAll(".skeleton--detail").length).toBe(1);
+      expect(within(dialog).getByRole("status").textContent).toBe("Loading…");
+    });
+
+    it("is named by its h2, which isolates the title, once loaded", async () => {
+      // Asserts: dialog named by the title; aria-modal; the aria-labelledby target's tag and its bdi[dir=auto] text.
+      const dialog = await renderMovie();
+
+      expect(dialog.getAttribute("aria-modal")).toBe("true");
+      const labelId = dialog.getAttribute("aria-labelledby") ?? "";
+      const heading = document.getElementById(labelId);
+      expect(heading?.tagName).toBe("H2");
+      expect(heading?.querySelector("bdi[dir=auto]")?.textContent).toBe(
+        "Night and the City",
+      );
+    });
+
+    it("fetches a movie once with an abort signal, and aborts on unmount", () => {
+      // Asserts: getMovie call count and arguments; getSeries call count; signal.aborted before and after unmount.
+      const getMovie = vi
+        .fn<ApiClient["getMovie"]>()
+        .mockReturnValue(new Promise<never>(() => undefined));
+      const getSeries = vi.fn<ApiClient["getSeries"]>();
+      const { unmount } = renderDetail(
+        detailClient({ getMovie, getSeries }),
+        "movie",
+        "m-42",
+      );
+
+      expect(getMovie).toHaveBeenCalledTimes(1);
+      expect(getMovie.mock.calls[0]?.[0]).toBe("m-42");
+      const signal = getMovie.mock.calls[0]?.[1];
+      expect(signal).toBeInstanceOf(AbortSignal);
+      expect(signal?.aborted).toBe(false);
+      expect(getSeries).not.toHaveBeenCalled();
+
+      unmount();
+
+      expect(signal?.aborted).toBe(true);
+    });
+
+    it("fetches a series once with an abort signal, and aborts on unmount", () => {
+      // Asserts: getSeries call count and arguments; getMovie call count; signal.aborted before and after unmount.
+      const getSeries = vi
+        .fn<ApiClient["getSeries"]>()
+        .mockReturnValue(new Promise<never>(() => undefined));
+      const getMovie = vi.fn<ApiClient["getMovie"]>();
+      const { unmount } = renderDetail(
+        detailClient({ getMovie, getSeries }),
+        "series",
+        "s-7",
+      );
+
+      expect(getSeries).toHaveBeenCalledTimes(1);
+      expect(getSeries.mock.calls[0]?.[0]).toBe("s-7");
+      const signal = getSeries.mock.calls[0]?.[1];
+      expect(signal).toBeInstanceOf(AbortSignal);
+      expect(signal?.aborted).toBe(false);
+      expect(getMovie).not.toHaveBeenCalled();
+
+      unmount();
+
+      expect(signal?.aborted).toBe(true);
+    });
+
+    it("calls onClose once from its round Close button", async () => {
+      // Asserts: the Close button's round-button class; onClose call count after a click.
+      const onClose = vi.fn<() => void>();
+      const getMovie = vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE);
+      renderDetail(detailClient({ getMovie }), "movie", "m-42", onClose);
+      const dialog = await screen.findByRole("dialog", {
+        name: "Night and the City",
+      });
+      const close = within(dialog).getByRole("button", { name: "Close" });
+      expect(close.classList.contains("round-button")).toBe(true);
+
+      fireEvent.click(close);
+
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("calls onClose once on Escape, and not on other keys", () => {
+      // Asserts: onClose call count after Enter and a (zero), then after Escape (one).
+      const onClose = vi.fn<() => void>();
+      const getMovie = vi
+        .fn<ApiClient["getMovie"]>()
+        .mockReturnValue(new Promise<never>(() => undefined));
+      renderDetail(detailClient({ getMovie }), "movie", "m-42", onClose);
+
+      fireEvent.keyDown(document, { key: "Enter" });
+      fireEvent.keyDown(document, { key: "a" });
+      expect(onClose).not.toHaveBeenCalled();
+
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("moves focus to Close on mount and back to the opener on unmount", () => {
+      // Asserts: document.activeElement after mount (Close) and after unmount (the opener).
+      render(<a href="#x">opener</a>);
+      const opener = screen.getByRole("link", { name: "opener" });
+      opener.focus();
+      const getMovie = vi
+        .fn<ApiClient["getMovie"]>()
+        .mockReturnValue(new Promise<never>(() => undefined));
+
+      const detail = renderDetail(detailClient({ getMovie }), "movie", "m-42");
+
+      expect(document.activeElement).toBe(
+        within(screen.getByRole("dialog")).getByRole("button", {
+          name: "Close",
+        }),
+      );
+
+      detail.unmount();
+
+      expect(document.activeElement).toBe(opener);
+    });
+
+    it("unmounts without throwing when the opener has been removed", () => {
+      // Asserts: unmount does not throw.
+      const page = render(<a href="#x">opener</a>);
+      screen.getByRole("link", { name: "opener" }).focus();
+      const getMovie = vi
+        .fn<ApiClient["getMovie"]>()
+        .mockReturnValue(new Promise<never>(() => undefined));
+      const detail = renderDetail(detailClient({ getMovie }), "movie", "m-42");
+      page.unmount();
+
+      expect(() => detail.unmount()).not.toThrow();
+    });
+
+    it("marks the document has-modal while mounted", () => {
+      // Asserts: document.documentElement's has-modal class while mounted and after unmount.
+      const getMovie = vi
+        .fn<ApiClient["getMovie"]>()
+        .mockReturnValue(new Promise<never>(() => undefined));
+      const { unmount } = renderDetail(
+        detailClient({ getMovie }),
+        "movie",
+        "m-42",
+      );
+
+      expect(document.documentElement.classList.contains("has-modal")).toBe(
+        true,
+      );
+
+      unmount();
+
+      expect(document.documentElement.classList.contains("has-modal")).toBe(
+        false,
+      );
+    });
+  });
+
+  describe("a movie", () => {
+    it("shows its frame as a decorative backdrop", async () => {
+      // Asserts: src and alt of img.detail__backdrop-image; count of .detail__backdrop-placeholder.
+      const dialog = await renderMovie();
+
+      const image = dialog.querySelector("img.detail__backdrop-image");
+      expect(image?.getAttribute("src")).toBe("/img/img-m-42");
+      expect(image?.getAttribute("alt")).toBe("");
+      expect(
+        dialog.querySelectorAll(".detail__backdrop-placeholder").length,
+      ).toBe(0);
+    });
+
+    it("shows a placeholder backdrop without a frame", async () => {
+      // Asserts: count of img.detail__backdrop-image and of .detail__backdrop-placeholder.
+      const frameless: Movie = { ...MOVIE };
+      delete frameless.imageId;
+      const getMovie = vi
+        .fn<ApiClient["getMovie"]>()
+        .mockResolvedValue(frameless);
+      renderDetail(detailClient({ getMovie }), "movie", "m-42");
+
+      const dialog = await screen.findByRole("dialog", {
+        name: "Night and the City",
+      });
+
+      expect(dialog.querySelectorAll("img.detail__backdrop-image").length).toBe(
+        0,
+      );
+      expect(
+        dialog.querySelectorAll(".detail__backdrop-placeholder").length,
+      ).toBe(1);
+    });
+
+    it("shows its year, runtime and every genre", async () => {
+      // Asserts: the dialog's text holds the year and runtime; the listitems' texts include all four genres.
+      const dialog = await renderMovie();
+
+      expect(dialog.textContent).toContain("1950");
+      expect(dialog.textContent).toContain("1 h 44 min");
+      const items = within(dialog)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent);
+      expect(items).toEqual(
+        expect.arrayContaining(["Film noir", "Drama", "Thriller", "Crime"]),
+      );
+    });
+
+    it("shows each line of its description as a paragraph of text, dropping blank lines", async () => {
+      // Asserts: the text of each p.detail__paragraph; the count of b elements.
+      const dialog = await renderMovie();
+
+      expect(
+        Array.from(dialog.querySelectorAll("p.detail__paragraph")).map(
+          (paragraph) => paragraph.textContent,
+        ),
+      ).toEqual([
+        "Harry Fabian runs from his debts.",
+        "<b>London</b> closes in.",
+      ]);
+      expect(dialog.querySelectorAll("b").length).toBe(0);
+    });
+
+    it.each<{ label: string; changes: Partial<Movie> }>([
+      { label: "no progress", changes: {} },
+      {
+        label: "completed progress",
+        changes: { progress: movieProgress(6000, true) },
+      },
+      {
+        label: "a zero position",
+        changes: { progress: movieProgress(0, false) },
+      },
+    ])("offers Play and no Start over with $label", async ({ changes }) => {
+      // Asserts: href and button--primary class of the Play link; count of Start over links.
+      const dialog = await renderMovie(changes);
+
+      const play = within(dialog).getByRole("link", { name: "Play" });
+      expect(play.getAttribute("href")).toBe(
+        routeHash({ page: "play", item: { type: "movie", id: "m-42" } }),
+      );
+      expect(play.classList.contains("button--primary")).toBe(true);
+      expect(
+        within(dialog).queryAllByRole("link", { name: "Start over" }).length,
+      ).toBe(0);
+    });
+
+    it("offers Resume from 31:20 and Start over once started", async () => {
+      // Asserts: href and class of the Resume link and of the Start over link; count of links named Play.
+      const dialog = await renderMovie({
+        progress: movieProgress(1880, false),
+      });
+
+      const resume = within(dialog).getByRole("link", {
+        name: "Resume from 31:20",
+      });
+      expect(resume.getAttribute("href")).toBe(
+        "#/play/movie/m-42?start=resume",
+      );
+      expect(resume.classList.contains("button--primary")).toBe(true);
+      const startOver = within(dialog).getByRole("link", {
+        name: "Start over",
+      });
+      expect(startOver.getAttribute("href")).toBe(
+        "#/play/movie/m-42?start=begin",
+      );
+      expect(startOver.classList.contains("button--secondary")).toBe(true);
+      expect(
+        within(dialog).queryAllByRole("link", { name: "Play" }).length,
+      ).toBe(0);
+    });
+  });
+
+  describe("a series", () => {
+    it("shows its season and episode counts", async () => {
+      // Asserts: the dialog's text holds 3 seasons and 33 episodes.
+      const dialog = await renderSeries();
+
+      expect(dialog.textContent).toContain("3 seasons");
+      expect(dialog.textContent).toContain("33 episodes");
+    });
+
+    it("writes one season and one episode in the singular", async () => {
+      // Asserts: the dialog's text holds 1 season and 1 episode, and neither plural.
+      const dialog = await renderSeries({
+        ...SERIES,
+        seasonCount: 1,
+        episodeCount: 1,
+        seasons: [SEASON_1],
+      });
+
+      expect(dialog.textContent).toContain("1 season");
+      expect(dialog.textContent).toContain("1 episode");
+      expect(dialog.textContent).not.toContain("1 seasons");
+      expect(dialog.textContent).not.toContain("1 episodes");
+    });
+
+    it("lists every season in a select labelled Season, its title isolated", async () => {
+      // Asserts: the labelled element's tag; each option's text and value.
+      const dialog = await renderSeries();
+
+      const select = seasonSelect(dialog);
+      expect(select.tagName).toBe("SELECT");
+      expect(Array.from(select.options).map((option) => option.text)).toEqual([
+        "Specials",
+        "Season 1",
+        `Season 2: ${FSI}The Return${PDI}`,
+      ]);
+      expect(Array.from(select.options).map((option) => option.value)).toEqual([
+        "season-0",
+        "season-1",
+        "season-2",
+      ]);
+    });
+
+    it("names a titled specials season Specials with its title isolated", async () => {
+      // Asserts: the first option's text.
+      const dialog = await renderSeries({
+        ...SERIES,
+        seasons: [{ ...SPECIALS, title: "Christmas" }, SEASON_1],
+      });
+
+      expect(seasonSelect(dialog).options[0]?.text).toBe(
+        `Specials: ${FSI}Christmas${PDI}`,
+      );
+    });
+
+    it("selects the first regular season when nothing is in progress", async () => {
+      // Asserts: the select's value.
+      const dialog = await renderSeries();
+
+      expect(seasonSelect(dialog).value).toBe("season-1");
+    });
+
+    it("selects the season of the episode in progress", async () => {
+      // Asserts: the select's value.
+      const dialog = await renderSeries(SERIES, CONTINUE_E22);
+
+      await waitFor(() => expect(seasonSelect(dialog).value).toBe("season-2"));
+    });
+
+    it("lists the selected season's episodes and follows the picker", async () => {
+      // Asserts: the count of the Episodes list's own items before and after each change of the select.
+      const dialog = await renderSeries();
+      expect(episodeItems(dialog).length).toBe(2);
+
+      fireEvent.change(seasonSelect(dialog), { target: { value: "season-2" } });
+      expect(episodeItems(dialog).length).toBe(3);
+
+      fireEvent.change(seasonSelect(dialog), { target: { value: "season-0" } });
+      expect(episodeItems(dialog).length).toBe(1);
+    });
+
+    it("shows an episode's link, number, runtime, description and frame", async () => {
+      // Asserts: the E1 link's href; the item's text; p.detail__episode-description text; img src and alt.
+      const dialog = await renderSeries();
+      const item = episodeItems(dialog)[0] as HTMLElement;
+
+      const link = within(item).getByRole("link", {
+        name: startsWithAndIncludes("E1", "The Dead of Jericho"),
+      });
+      expect(link.getAttribute("href")).toBe(
+        routeHash({ page: "play", item: { type: "episode", id: "e-11" } }),
+      );
+      expect(item.textContent).toContain("E1");
+      expect(item.textContent).toContain("1 h 40 min");
+      expect(
+        item.querySelector("p.detail__episode-description")?.textContent,
+      ).toBe("Morse meets Anne Staveley.");
+      const image = item.querySelector("img");
+      expect(image?.getAttribute("src")).toBe("/img/img-e-11");
+      expect(image?.getAttribute("alt")).toBe("");
+    });
+
+    it("shows a placeholder for an episode without a frame", async () => {
+      // Asserts: the E2 link's href; img count and .detail__episode-placeholder count in its item.
+      const dialog = await renderSeries();
+      const item = episodeItems(dialog)[1] as HTMLElement;
+
+      expect(
+        within(item)
+          .getByRole("link", {
+            name: startsWithAndIncludes(
+              "E2",
+              "The Silent World of Nicholas Quinn",
+            ),
+          })
+          .getAttribute("href"),
+      ).toBe(
+        routeHash({ page: "play", item: { type: "episode", id: "e-12" } }),
+      );
+      expect(item.querySelectorAll("img").length).toBe(0);
+      expect(item.querySelectorAll(".detail__episode-placeholder").length).toBe(
+        1,
+      );
+    });
+
+    it("shows an absolute number beside the season-relative one", async () => {
+      // Asserts: count of .detail__absolute in season 1; in season 2 the E3 item's text and its .detail__absolute text.
+      const dialog = await renderSeries();
+      expect(dialog.querySelectorAll(".detail__absolute").length).toBe(0);
+
+      fireEvent.change(seasonSelect(dialog), { target: { value: "season-2" } });
+
+      const item = episodeItems(dialog)[2] as HTMLElement;
+      expect(item.textContent).toContain("E3");
+      expect(item.querySelector(".detail__absolute")?.textContent).toBe("#27");
+    });
+
+    it("shows a Watched bar only on the episode in progress", async () => {
+      // Asserts: count of Watched progressbars in the dialog; the bar's item; its aria-valuenow.
+      const dialog = await renderSeries(SERIES, CONTINUE_E22);
+      await waitFor(() => expect(seasonSelect(dialog).value).toBe("season-2"));
+
+      const bars = await within(dialog).findAllByRole("progressbar", {
+        name: "Watched",
+      });
+      expect(bars.length).toBe(1);
+      const bar = bars[0] as HTMLElement;
+      expect(episodeItems(dialog)[1]?.contains(bar)).toBe(true);
+      expect(bar.getAttribute("aria-valuenow")).toBe("50");
+    });
+
+    it("resumes the episode in progress, with Start over", async () => {
+      // Asserts: href of the Resume S2:E2 link and of the Start over link.
+      const dialog = await renderSeries(SERIES, CONTINUE_E22);
+
+      const resume = await within(dialog).findByRole("link", {
+        name: "Resume S2:E2",
+      });
+      expect(resume.getAttribute("href")).toBe(
+        "#/play/episode/e-22?start=resume",
+      );
+      expect(
+        within(dialog)
+          .getByRole("link", { name: "Start over" })
+          .getAttribute("href"),
+      ).toBe("#/play/episode/e-22?start=begin");
+    });
+
+    it("plays the first regular episode when nothing is in progress, with no Start over", async () => {
+      // Asserts: href of the Play S1:E1 link; count of Start over links.
+      const dialog = await renderSeries();
+
+      expect(
+        within(dialog)
+          .getByRole("link", { name: "Play S1:E1" })
+          .getAttribute("href"),
+      ).toBe(
+        routeHash({ page: "play", item: { type: "episode", id: "e-11" } }),
+      );
+      expect(
+        within(dialog).queryAllByRole("link", { name: "Start over" }).length,
+      ).toBe(0);
+    });
+
+    it.each<{ label: string; seasons: Season[] }>([
+      { label: "no seasons", seasons: [] },
+      {
+        label: "only empty seasons",
+        seasons: [{ ...SEASON_1, episodeCount: 0, episodes: [] }],
+      },
+    ])("offers nothing to play with $label", async ({ seasons }) => {
+      // Asserts: count of links named Play… or Resume…; the No episodes yet. text.
+      const dialog = await renderSeries({
+        ...SERIES,
+        seasonCount: seasons.length,
+        episodeCount: 0,
+        seasons,
+      });
+
+      expect(
+        within(dialog).queryAllByRole("link", { name: /^(Play|Resume)/ })
+          .length,
+      ).toBe(0);
+      expect(within(dialog).getByText("No episodes yet.").textContent).toBe(
+        "No episodes yet.",
+      );
+    });
+  });
+
+  describe("failures", () => {
+    it("says a title not in the library is not there, in a dialog named Title not found", async () => {
+      // Asserts: the dialog's name; the .notice--info title text; the Close button inside the dialog.
+      const getMovie = vi
+        .fn<ApiClient["getMovie"]>()
+        .mockRejectedValue(new ApiError(404, "not_found"));
+      renderDetail(detailClient({ getMovie }), "movie", "m-42");
+
+      const dialog = await screen.findByRole("dialog", {
+        name: "Title not found",
+      });
+
+      expect(
+        dialog.querySelector(".notice--info p.notice__title")?.textContent,
+      ).toBe("This title is not in the library.");
+      expect(
+        within(dialog).getByRole("button", { name: "Close" }),
+      ).not.toBeNull();
+    });
+
+    it("offers Try again after any other failure, and fetches again", async () => {
+      // Asserts: the .notice--error title text; getMovie call count after Try again; the dialog named by the title.
+      const getMovie = vi
+        .fn<ApiClient["getMovie"]>()
+        .mockRejectedValueOnce(new ApiError(500, "internal_error"))
+        .mockResolvedValue(MOVIE);
+      renderDetail(detailClient({ getMovie }), "movie", "m-42");
+
+      const button = await screen.findByRole("button", { name: "Try again" });
+      const dialog = screen.getByRole("dialog");
+      expect(
+        dialog.querySelector(".notice--error p.notice__title")?.textContent,
+      ).toBe("The title could not be loaded.");
+      expect(dialog.contains(button)).toBe(true);
+
+      fireEvent.click(button);
+
+      await waitFor(() => expect(getMovie).toHaveBeenCalledTimes(2));
+      expect(
+        await screen.findByRole("dialog", { name: "Night and the City" }),
+      ).not.toBeNull();
+    });
+
+    it("tells an unpaired browser so, with no Try again", async () => {
+      // Asserts: the .notice--error title text; count of Try again buttons.
+      const getMovie = vi
+        .fn<ApiClient["getMovie"]>()
+        .mockRejectedValue(new ApiError(401, "unauthorized"));
+      renderDetail(detailClient({ getMovie }), "movie", "m-42");
+
+      await waitFor(() =>
+        expect(
+          screen
+            .getByRole("dialog")
+            .querySelector(".notice--error p.notice__title")?.textContent,
+        ).toBe("This browser is not paired with the server yet."),
+      );
+      expect(
+        screen.queryAllByRole("button", { name: "Try again" }).length,
+      ).toBe(0);
+    });
+  });
+});
