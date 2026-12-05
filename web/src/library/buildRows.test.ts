@@ -1,0 +1,403 @@
+/**
+ * Tests for `buildRows`, which turns the library's three listings into the
+ * home page's rows (#1305, ADR 0036): Continue watching, one row per common
+ * genre, then all movies and all series.
+ *
+ * Scenarios and the attributes each one checks:
+ * 1. An empty library has no rows: the returned array.
+ * 2. The rows come in a fixed order: the `kind`, `id` and `heading` of every
+ *    row — continue, the genre rows, `movies`, `series`.
+ * 3. Continue watching holds the listing as given: the row's `kind`, `id`,
+ *    `heading` and `items` (same order, same objects); no continue row when
+ *    the listing is empty.
+ * 4. The Movies and Series rows hold every title in the given order, tagged:
+ *    each row's `titles` (`type` and `summary` identity); each row is
+ *    omitted when its listing is empty.
+ * 5. A genre needs `MIN_GENRE_TITLES` titles, movies and series counted
+ *    together: the rows' ids for a genre on two titles (none) and on two
+ *    movies plus one series (one); the constant's value (3).
+ * 6. A title is counted once per genre however it spells it: the row ids for
+ *    two titles, one of which lists the genre twice in different case.
+ * 7. Spellings that differ in case and surrounding space share one row,
+ *    headed by the first spelling met, trimmed, movies before series: the
+ *    row's `id` (`genre:` and the trimmed, lower-cased genre) and `heading`,
+ *    for ASCII and for an accented genre.
+ * 8. Empty and blank genres make no row: the rows' ids.
+ * 9. Genre rows are ordered by size, largest first, ties by heading in
+ *    collation order ignoring case: the genre rows' headings.
+ * 10. At most `MAX_GENRE_ROWS` genre rows, the largest: the genre rows'
+ *     headings for ten genres of different sizes; the constant's value (8).
+ * 11. A genre row lists each title once, sorted by title in collation order
+ *     with numbers compared as numbers, movies and series mixed: the row's
+ *     `titles` (`type` and `summary.id`).
+ * 12. The input is not mutated: building from deeply frozen listings does
+ *     not throw, and the listings serialise the same afterwards.
+ *
+ * Out of scope: rendering the rows (`home/HomePage.test.tsx`) and the cards'
+ * props (`cards.test.ts`). The function is pure, so it has no side effects to
+ * check beyond scenario 12.
+ */
+import type { components } from "@media-player/api-client";
+import { describe, expect, it } from "vitest";
+
+import {
+  buildRows,
+  type HomeRow,
+  type LibraryData,
+  MAX_GENRE_ROWS,
+  MIN_GENRE_TITLES,
+} from "./buildRows";
+
+/** A movie as `listMovies` lists it. */
+type MovieSummary = components["schemas"]["MovieSummary"];
+
+/** A series as `listSeries` lists it. */
+type SeriesSummary = components["schemas"]["SeriesSummary"];
+
+/** A title in progress as `listContinueWatching` lists it. */
+type ContinueWatchingItem = components["schemas"]["ContinueWatchingItem"];
+
+/**
+ * Builds a movie summary.
+ *
+ * @param id - The movie's id.
+ * @param title - The movie's title.
+ * @param genres - Its genres; omitted when undefined.
+ * @returns The summary.
+ */
+function movie(id: string, title: string, genres?: string[]): MovieSummary {
+  return genres === undefined
+    ? { id, libraryId: "lib-1", title }
+    : { id, libraryId: "lib-1", title, genres };
+}
+
+/**
+ * Builds a series summary.
+ *
+ * @param id - The series' id.
+ * @param title - The series' title.
+ * @param genres - Its genres; omitted when undefined.
+ * @returns The summary.
+ */
+function series(id: string, title: string, genres?: string[]): SeriesSummary {
+  const base = {
+    id,
+    libraryId: "lib-2",
+    title,
+    seasonCount: 1,
+    episodeCount: 6,
+  };
+  return genres === undefined ? base : { ...base, genres };
+}
+
+/**
+ * Builds a movie in progress.
+ *
+ * @param id - The movie's id.
+ * @returns The continue-watching item.
+ */
+function inProgress(id: string): ContinueWatchingItem {
+  return {
+    itemType: "movie",
+    itemId: id,
+    title: `Movie ${id}`,
+    positionSeconds: 600,
+    durationSeconds: 6000,
+    updatedAt: "2026-08-14T20:15:00Z",
+  };
+}
+
+/**
+ * Builds the input to {@link buildRows}, with empty listings by default.
+ *
+ * @param data - The listings to set.
+ * @returns The library data.
+ */
+function library(data: Partial<LibraryData>): LibraryData {
+  return { movies: [], series: [], continueWatching: [], ...data };
+}
+
+/**
+ * The genre rows among `rows`, in order.
+ *
+ * @param rows - What {@link buildRows} returned.
+ * @returns Only the rows whose id starts with `genre:`.
+ */
+function genreRows(rows: readonly HomeRow[]): HomeRow[] {
+  return rows.filter((row) => row.id.startsWith("genre:"));
+}
+
+/**
+ * The `titles` of a titles row, failing the test for a continue row.
+ *
+ * @param row - The row.
+ * @returns Each title's type tag and id.
+ */
+function titleIds(row: HomeRow | undefined): { type: string; id: string }[] {
+  if (row === undefined || row.kind !== "titles") {
+    throw new Error(`expected a titles row, got ${JSON.stringify(row)}`);
+  }
+  return row.titles.map((title) => ({
+    type: title.type,
+    id: title.summary.id,
+  }));
+}
+
+/**
+ * Freezes a value and everything reachable from it.
+ *
+ * @param value - The value to freeze.
+ * @returns The same value, frozen throughout.
+ */
+function deepFreeze<T>(value: T): T {
+  if (typeof value === "object" && value !== null) {
+    for (const child of Object.values(value)) {
+      deepFreeze(child);
+    }
+    Object.freeze(value);
+  }
+  return value;
+}
+
+describe("buildRows", () => {
+  it("returns no rows for an empty library", () => {
+    // Asserts: the returned array.
+    expect(buildRows(library({}))).toEqual([]);
+  });
+
+  it("orders the rows continue, genres, movies, series", () => {
+    // Asserts: kind, id and heading of every row.
+    const rows = buildRows(
+      library({
+        movies: [
+          movie("m1", "Brief Encounter", ["Drama"]),
+          movie("m2", "The Third Man", ["Drama"]),
+        ],
+        series: [series("s1", "Inspector Morse", ["Drama"])],
+        continueWatching: [inProgress("m1")],
+      }),
+    );
+
+    expect(
+      rows.map(({ kind, id, heading }) => ({ kind, id, heading })),
+    ).toEqual([
+      { kind: "continue", id: "continue", heading: "Continue watching" },
+      { kind: "titles", id: "genre:drama", heading: "Drama" },
+      { kind: "titles", id: "movies", heading: "Movies" },
+      { kind: "titles", id: "series", heading: "Series" },
+    ]);
+  });
+
+  it("puts the continue-watching items in a row as given, and omits the row when there are none", () => {
+    // Asserts: the continue row's kind, id, heading and items (order and identity); no continue row without items.
+    const items = [inProgress("m2"), inProgress("m1"), inProgress("m3")];
+    const movies = [movie("m1", "A")];
+
+    const rows = buildRows(library({ movies, continueWatching: items }));
+    const first = rows[0];
+
+    expect(first?.kind).toBe("continue");
+    expect(first?.id).toBe("continue");
+    expect(first?.heading).toBe("Continue watching");
+    expect(first?.kind === "continue" ? first.items : []).toEqual(items);
+    if (first?.kind === "continue") {
+      first.items.forEach((item, index) => expect(item).toBe(items[index]));
+    }
+    expect(
+      buildRows(library({ movies })).some((row) => row.kind === "continue"),
+    ).toBe(false);
+  });
+
+  it("lists every movie and every series in the given order, tagged with its type, and omits an empty one", () => {
+    // Asserts: the movies and series rows' titles (type and summary identity); each row's absence when its listing is empty.
+    const movies = [movie("m2", "Zulu"), movie("m1", "Alien")];
+    const shows = [series("s2", "Taggart"), series("s1", "Bergerac")];
+
+    const rows = buildRows(library({ movies, series: shows }));
+    const moviesRow = rows.find((row) => row.id === "movies");
+    const seriesRow = rows.find((row) => row.id === "series");
+
+    expect(moviesRow?.kind === "titles" ? moviesRow.titles : []).toEqual([
+      { type: "movie", summary: movies[0] },
+      { type: "movie", summary: movies[1] },
+    ]);
+    expect(seriesRow?.kind === "titles" ? seriesRow.titles : []).toEqual([
+      { type: "series", summary: shows[0] },
+      { type: "series", summary: shows[1] },
+    ]);
+    expect(buildRows(library({ movies })).map((row) => row.id)).not.toContain(
+      "series",
+    );
+    expect(
+      buildRows(library({ series: shows })).map((row) => row.id),
+    ).not.toContain("movies");
+  });
+
+  it("makes a genre row only from three titles, counting movies and series together", () => {
+    // Asserts: MIN_GENRE_TITLES; genre row ids for a genre on two titles and on two movies plus a series.
+    expect(MIN_GENRE_TITLES).toBe(3);
+
+    const two = buildRows(
+      library({
+        movies: [movie("m1", "A", ["Western"]), movie("m2", "B", ["Western"])],
+      }),
+    );
+    expect(genreRows(two)).toEqual([]);
+
+    const three = buildRows(
+      library({
+        movies: [movie("m1", "A", ["Western"]), movie("m2", "B", ["Western"])],
+        series: [series("s1", "C", ["Western"])],
+      }),
+    );
+    expect(genreRows(three).map((row) => row.id)).toEqual(["genre:western"]);
+  });
+
+  it("counts a title once for a genre it lists twice in different case", () => {
+    // Asserts: the genre row ids for two titles, one listing the genre twice.
+    const rows = buildRows(
+      library({
+        movies: [
+          movie("m1", "A", ["Western", "western"]),
+          movie("m2", "B", ["Western"]),
+        ],
+      }),
+    );
+
+    expect(genreRows(rows)).toEqual([]);
+  });
+
+  it("merges spellings that differ in case and surrounding space, headed by the first one met, movies first", () => {
+    // Asserts: the genre rows' id and heading, for ASCII and for an accented genre.
+    const rows = buildRows(
+      library({
+        series: [series("s1", "D", ["DRAMA", "CAFÉ"])],
+        movies: [
+          movie("m1", "A", [" drama ", "Café"]),
+          movie("m2", "B", ["Drama", " café"]),
+          movie("m3", "C", ["drama"]),
+        ],
+      }),
+    );
+
+    expect(genreRows(rows).map(({ id, heading }) => ({ id, heading }))).toEqual(
+      [
+        { id: "genre:drama", heading: "drama" },
+        { id: "genre:café", heading: "Café" },
+      ],
+    );
+  });
+
+  it("ignores empty and blank genres", () => {
+    // Asserts: the genre rows' ids.
+    const rows = buildRows(
+      library({
+        movies: [
+          movie("m1", "A", ["", "  "]),
+          movie("m2", "B", ["", "\t"]),
+          movie("m3", "C", [" ", ""]),
+        ],
+      }),
+    );
+
+    expect(genreRows(rows)).toEqual([]);
+  });
+
+  it("orders genre rows by size, largest first, and ties by heading ignoring case", () => {
+    // Asserts: the genre rows' headings.
+    const rows = buildRows(
+      library({
+        movies: [
+          movie("m1", "A", ["Comedy", "action", "Drama"]),
+          movie("m2", "B", ["Comedy", "action", "Drama"]),
+          movie("m3", "C", ["Comedy", "action", "Drama"]),
+          movie("m4", "D", ["Drama"]),
+        ],
+      }),
+    );
+
+    expect(genreRows(rows).map((row) => row.heading)).toEqual([
+      "Drama",
+      "action",
+      "Comedy",
+    ]);
+  });
+
+  it("keeps only the largest MAX_GENRE_ROWS genre rows", () => {
+    // Asserts: MAX_GENRE_ROWS; the genre rows' headings for ten genres of sizes 3 to 12.
+    expect(MAX_GENRE_ROWS).toBe(8);
+    const genres = [
+      "Action",
+      "Biography",
+      "Comedy",
+      "Documentary",
+      "Exploitation",
+      "Fantasy",
+      "Gangster",
+      "Horror",
+      "Indie",
+      "Jidaigeki",
+    ];
+    // Movie n (0-based) carries every genre whose index k satisfies n < 3 + k,
+    // so genre k is on 3 + k movies: Action on 3, Jidaigeki on 12.
+    const movies = Array.from({ length: 12 }, (_, n) =>
+      movie(
+        `m${n}`,
+        `Movie ${n}`,
+        genres.filter((_, k) => n < 3 + k),
+      ),
+    );
+
+    const rows = buildRows(library({ movies }));
+
+    expect(genreRows(rows).map((row) => row.heading)).toEqual([
+      "Jidaigeki",
+      "Indie",
+      "Horror",
+      "Gangster",
+      "Fantasy",
+      "Exploitation",
+      "Documentary",
+      "Comedy",
+    ]);
+  });
+
+  it("lists each title of a genre once, sorted by title with numbers as numbers, movies and series mixed", () => {
+    // Asserts: the genre row's titles (type and id), in order.
+    const rows = buildRows(
+      library({
+        movies: [
+          movie("m1", "Zulu", ["Sci-fi"]),
+          movie("m2", "Alien 10", ["Sci-fi", "sci-fi"]),
+          movie("m3", "alien 2", ["Sci-fi"]),
+        ],
+        series: [series("s1", "Babylon 5", ["SCI-FI", "Sci-fi "])],
+      }),
+    );
+
+    expect(titleIds(rows.find((row) => row.id === "genre:sci-fi"))).toEqual([
+      { type: "movie", id: "m3" },
+      { type: "movie", id: "m2" },
+      { type: "series", id: "s1" },
+      { type: "movie", id: "m1" },
+    ]);
+  });
+
+  it("leaves its input untouched", () => {
+    // Asserts: no throw on deeply frozen listings; the listings' JSON before and after.
+    const data = deepFreeze(
+      library({
+        movies: [
+          movie("m2", "Zulu", ["Drama"]),
+          movie("m1", "Alien", ["Drama"]),
+        ],
+        series: [series("s1", "Bergerac", ["Drama"])],
+        continueWatching: [inProgress("m2"), inProgress("m1")],
+      }),
+    );
+    const before = JSON.stringify(data);
+
+    expect(() => buildRows(data)).not.toThrow();
+    expect(JSON.stringify(data)).toBe(before);
+  });
+});

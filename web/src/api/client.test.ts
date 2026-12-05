@@ -125,6 +125,26 @@
  * 40. `imageUrl` refuses an id of `.`, `..` and `""` like every other
  *     operation: the thrown error's class, `status` and `code`, and the number
  *     of calls to `fetch` and `getToken`.
+ * 41. `listMovies`, `listSeries` and `listContinueWatching` fetch their
+ *     listing with the device token (#1305): per operation, the number of
+ *     fetch calls, the fetched URL, the `Authorization` and `Accept` request
+ *     headers, the forwarded `signal`, and the resolved body.
+ * 42. The three listings take the `base` prefix: per operation, the fetched
+ *     URL with `base` set to an Ingress prefix.
+ * 43. The three listings fail like every other operation: per operation, a
+ *     500 rejects with an `ApiError` carrying `status` and `code` and calls
+ *     `onUnauthorized` zero times; a 401 rejects with `ApiError` 401 and calls
+ *     it once.
+ * 44. `getSeries` fetches one series with the device token: the fetched URL,
+ *     the `Authorization` and `Accept` request headers, the forwarded
+ *     `signal`, the resolved body; the fetched URL for an id holding `/` and a
+ *     space; and the fetched URL with `base` set.
+ * 45. `getSeries` fails like `getMovie`: a 404 rejects with an `ApiError`
+ *     carrying `status` and `code`; a 401 rejects with `ApiError` 401 and
+ *     calls `onUnauthorized` once.
+ * 46. `getSeries` refuses an id of `.`, `..` and `""` before anything else
+ *     happens: the rejection's class, `status` and `code`, and the number of
+ *     calls to `fetch` and `getToken`.
  *
  * Out of scope: the response body's shape (the server is trusted to answer per
  * the contract; the generated types describe it), and retries, which the
@@ -1673,6 +1693,304 @@ describe("createApiClient imageUrl", () => {
       const client = createApiClient({ fetch: fetchMock, getToken });
 
       const error = thrownBy(() => client.imageUrl(id));
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(400);
+      expect((error as ApiError).code).toBe("invalid_request");
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(getToken).not.toHaveBeenCalled();
+    },
+  );
+});
+
+/** A page of movies as `listMovies` answers it. */
+type MovieList = components["schemas"]["MovieList"];
+
+/** A page of series as `listSeries` answers it. */
+type SeriesList = components["schemas"]["SeriesList"];
+
+/** The titles in progress as `listContinueWatching` answers them. */
+type ContinueWatchingList = components["schemas"]["ContinueWatchingList"];
+
+/** One series with its seasons, as `getSeries` answers it. */
+type Series = components["schemas"]["Series"];
+
+/** The listing the fake server answers `listMovies` with. */
+const MOVIE_LIST: MovieList = {
+  items: [
+    {
+      id: "42",
+      libraryId: "lib-1",
+      title: "The Third Man",
+      year: 1949,
+      genres: ["Film noir"],
+    },
+  ],
+  total: 1,
+};
+
+/** The listing the fake server answers `listSeries` with. */
+const SERIES_LIST: SeriesList = {
+  items: [
+    {
+      id: "s-1",
+      libraryId: "lib-1",
+      title: "Inspector Morse",
+      seasonCount: 8,
+      episodeCount: 33,
+    },
+  ],
+  total: 1,
+};
+
+/** The listing the fake server answers `listContinueWatching` with. */
+const CONTINUE_LIST: ContinueWatchingList = {
+  items: [
+    {
+      itemType: "episode",
+      itemId: "7",
+      title: "The Wench Is Dead",
+      seriesTitle: "Inspector Morse",
+      seasonNumber: 4,
+      episodeNumber: 1,
+      positionSeconds: 1830.25,
+      durationSeconds: 5460.5,
+      updatedAt: "2026-08-14T20:15:00Z",
+    },
+  ],
+  total: 1,
+};
+
+/** The series the fake server answers `getSeries` with. */
+const SERIES: Series = {
+  id: "s-1",
+  libraryId: "lib-1",
+  title: "Inspector Morse",
+  seasonCount: 1,
+  episodeCount: 1,
+  description: "An Oxford detective inspector solves murders.",
+  seasons: [
+    {
+      id: "season-4",
+      seriesId: "s-1",
+      number: 4,
+      numberingMode: "season-relative",
+      episodeCount: 1,
+      episodes: [
+        {
+          id: "7",
+          seriesId: "s-1",
+          seasonId: "season-4",
+          seasonNumber: 4,
+          episodeNumber: 1,
+          title: "The Wench Is Dead",
+        },
+      ],
+    },
+  ],
+  addedAt: "2026-08-01T09:00:00Z",
+  updatedAt: "2026-08-01T09:00:00Z",
+};
+
+/** The three listing operations, the path each fetches and the body the fake server answers. */
+const LIST_OPERATIONS = [
+  { call: "listMovies", path: "/api/v1/movies", body: MOVIE_LIST },
+  { call: "listSeries", path: "/api/v1/series", body: SERIES_LIST },
+  {
+    call: "listContinueWatching",
+    path: "/api/v1/continue-watching",
+    body: CONTINUE_LIST,
+  },
+] as const;
+
+describe("createApiClient library listings", () => {
+  it.each(LIST_OPERATIONS)(
+    "$call fetches $path with the bearer token and JSON accept header, forwards the signal and resolves the body",
+    async ({ call, path, body }) => {
+      // Asserts: fetch call count, fetched URL, Authorization and Accept headers, forwarded signal, resolved body.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(200, body),
+      );
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => TOKEN,
+      });
+      const controller = new AbortController();
+
+      const listing = await client[call](controller.signal);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const request = seenRequest(fetchMock, 0);
+      expect(request.url).toBe(path);
+      expect(request.headers.get("Authorization")).toBe(`Bearer ${TOKEN}`);
+      expect(request.headers.get("Accept")).toBe("application/json");
+      expect(request.signal).toBe(controller.signal);
+      expect(listing).toEqual(body);
+    },
+  );
+
+  it.each(LIST_OPERATIONS)(
+    "$call prefixes $path with the base",
+    async ({ call, path, body }) => {
+      // Asserts: fetched URL.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(200, body),
+      );
+      const client = createApiClient({
+        base: INGRESS_BASE,
+        fetch: fetchMock,
+        getToken: () => TOKEN,
+      });
+
+      await client[call]();
+
+      expect(seenRequest(fetchMock, 0).url).toBe(`${INGRESS_BASE}${path}`);
+    },
+  );
+
+  it.each(LIST_OPERATIONS)(
+    "$call rejects a 500 with an ApiError carrying the status and code without calling onUnauthorized",
+    async ({ call }) => {
+      // Asserts: error class, status, code, number of onUnauthorized calls.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(500, { code: "internal", message: SERVER_MESSAGE }),
+      );
+      const onUnauthorized = vi.fn();
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => TOKEN,
+        onUnauthorized,
+      });
+
+      const error = await rejectionOf(client[call]());
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(500);
+      expect((error as ApiError).code).toBe("internal");
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(LIST_OPERATIONS)(
+    "$call reports a 401 to onUnauthorized once and rejects with an ApiError 401",
+    async ({ call }) => {
+      // Asserts: error class, status, code, number of onUnauthorized calls.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(401, { code: "unauthorized", message: SERVER_MESSAGE }),
+      );
+      const onUnauthorized = vi.fn();
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => TOKEN,
+        onUnauthorized,
+      });
+
+      const error = await rejectionOf(client[call]());
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(401);
+      expect((error as ApiError).code).toBe("unauthorized");
+      expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    },
+  );
+});
+
+describe("createApiClient getSeries", () => {
+  it("fetches a series with the bearer token and JSON accept header, forwards the signal and resolves its body", async () => {
+    // Asserts: fetch call count, fetched URL, Authorization and Accept headers, forwarded signal, resolved body.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(200, SERIES),
+    );
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+    const controller = new AbortController();
+
+    const series = await client.getSeries("s-1", controller.signal);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const request = seenRequest(fetchMock, 0);
+    expect(request.url).toBe("/api/v1/series/s-1");
+    expect(request.headers.get("Authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(request.headers.get("Accept")).toBe("application/json");
+    expect(request.signal).toBe(controller.signal);
+    expect(series).toEqual(SERIES);
+  });
+
+  it("percent-encodes an identifier holding a slash and a space into the path", async () => {
+    // Asserts: fetched URL for id "a/b c".
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(200, SERIES),
+    );
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+
+    await client.getSeries("a/b c");
+
+    expect(seenRequest(fetchMock, 0).url).toBe("/api/v1/series/a%2Fb%20c");
+  });
+
+  it("prefixes the getSeries path with the base", async () => {
+    // Asserts: fetched URL.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(200, SERIES),
+    );
+    const client = createApiClient({
+      base: INGRESS_BASE,
+      fetch: fetchMock,
+      getToken: () => TOKEN,
+    });
+
+    await client.getSeries("s-1");
+
+    expect(seenRequest(fetchMock, 0).url).toBe(
+      `${INGRESS_BASE}/api/v1/series/s-1`,
+    );
+  });
+
+  it("rejects a 404 with an ApiError carrying the status and code", async () => {
+    // Asserts: error class, status, code, message not repeating the server text.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(404, { code: "not_found", message: SERVER_MESSAGE }),
+    );
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+
+    const error = await rejectionOf(client.getSeries("s-1"));
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(404);
+    expect((error as ApiError).code).toBe("not_found");
+    expect((error as ApiError).message).not.toContain(SERVER_MESSAGE);
+  });
+
+  it("reports a 401 to onUnauthorized once and rejects with an ApiError 401", async () => {
+    // Asserts: error class, status, code, number of onUnauthorized calls.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(401, { code: "unauthorized", message: SERVER_MESSAGE }),
+    );
+    const onUnauthorized = vi.fn();
+    const client = createApiClient({
+      fetch: fetchMock,
+      getToken: () => TOKEN,
+      onUnauthorized,
+    });
+
+    const error = await rejectionOf(client.getSeries("s-1"));
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(401);
+    expect((error as ApiError).code).toBe("unauthorized");
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([{ id: "." }, { id: ".." }, { id: "" }])(
+    "refuses the series id $id as invalid_request without reading the token or fetching",
+    async ({ id }) => {
+      // Asserts: error class, status 400, code invalid_request; fetch and getToken call counts are zero.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(200, SERIES),
+      );
+      const getToken = vi.fn(() => TOKEN);
+      const client = createApiClient({ fetch: fetchMock, getToken });
+
+      const error = await rejectionOf(client.getSeries(id));
 
       expect(error).toBeInstanceOf(ApiError);
       expect((error as ApiError).status).toBe(400);

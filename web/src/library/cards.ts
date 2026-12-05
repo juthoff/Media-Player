@@ -1,0 +1,123 @@
+import type { components } from "@media-player/api-client";
+
+import { routeHash } from "../route";
+import { episodeLabel } from "../ui/format";
+import type { TitleRowItem } from "../ui/TitleRow";
+import type { LibraryTitle } from "./buildRows";
+
+/** A title in progress as `listContinueWatching` lists it. */
+type ContinueWatchingItem = components["schemas"]["ContinueWatchingItem"];
+
+/** Builds a frame's URL from its image id: `ApiClient.imageUrl`. */
+export type ImageUrl = (id: string) => string;
+
+/**
+ * The URL of a title's frame, or none. An id the client refuses (an empty,
+ * `.` or `..` id, never minted by the server) loses its frame rather than
+ * throwing during a render, so the card falls back to its placeholder.
+ *
+ * @param imageId - The title's `imageId`, if any.
+ * @param imageUrl - The client's URL builder.
+ * @returns The URL, or undefined.
+ */
+export function frameUrl(
+  imageId: string | null | undefined,
+  imageUrl: ImageUrl,
+): string | undefined {
+  if (imageId === undefined || imageId === null) {
+    return undefined;
+  }
+  try {
+    return imageUrl(imageId);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The card of one library title (#1305): the card and More info open its
+ * detail; Play starts a movie, while a series, whose episode to play only its
+ * detail knows, plays from there.
+ *
+ * @param title - The title.
+ * @param imageUrl - The client's URL builder for its frame.
+ * @returns The row item.
+ *
+ * @example
+ * ```ts
+ * row.titles.map((title) => titleCardItem(title, client.imageUrl));
+ * ```
+ */
+export function titleCardItem(
+  title: LibraryTitle,
+  imageUrl: ImageUrl,
+): TitleRowItem {
+  const { summary } = title;
+  const detail = routeHash({ page: "title", type: title.type, id: summary.id });
+  return {
+    key: `${title.type}/${summary.id}`,
+    title: summary.title,
+    href: detail,
+    infoHref: detail,
+    playHref:
+      title.type === "movie"
+        ? routeHash({ page: "play", item: { type: "movie", id: summary.id } })
+        : detail,
+    placeholderSeed: summary.id,
+    year: summary.year,
+    durationSeconds:
+      title.type === "movie" ? title.summary.durationSeconds : undefined,
+    genres: summary.genres,
+    imageUrl: frameUrl(summary.imageId, imageUrl),
+  };
+}
+
+/**
+ * The card of one title in progress (#1305): a click resumes it in the
+ * player, and a bar shows how far it got. An episode is shown under its
+ * series' name with its `S2:E4` label; it has no More info, since the
+ * listing does not name its series' id.
+ *
+ * @param item - The title in progress.
+ * @param imageUrl - The client's URL builder for its frame.
+ * @returns The row item.
+ *
+ * @example
+ * ```ts
+ * row.items.map((item) => continueCardItem(item, client.imageUrl));
+ * ```
+ */
+export function continueCardItem(
+  item: ContinueWatchingItem,
+  imageUrl: ImageUrl,
+): TitleRowItem {
+  const play = routeHash({
+    page: "play",
+    item: { type: item.itemType, id: item.itemId },
+  });
+  const isEpisode = item.itemType === "episode";
+  const label =
+    isEpisode &&
+    item.seasonNumber !== undefined &&
+    item.seasonNumber !== null &&
+    item.episodeNumber !== undefined &&
+    item.episodeNumber !== null
+      ? episodeLabel(item.seasonNumber, item.episodeNumber)
+      : undefined;
+  return {
+    key: `continue/${item.itemType}/${item.itemId}`,
+    title: isEpisode ? (item.seriesTitle ?? item.title) : item.title,
+    episodeLabel: label,
+    href: play,
+    playHref: play,
+    infoHref: isEpisode
+      ? undefined
+      : routeHash({ page: "title", type: "movie", id: item.itemId }),
+    placeholderSeed: item.itemId,
+    progress:
+      item.durationSeconds > 0
+        ? item.positionSeconds / item.durationSeconds
+        : 0,
+    imageUrl: frameUrl(item.imageId, imageUrl),
+  };
+}

@@ -50,6 +50,10 @@
  *     `matchMedia` that does not match.
  * 18. Reduced motion pages without animation: `behavior` `auto` in the
  *     `scrollBy` call when `(prefers-reduced-motion: reduce)` matches.
+ * 19. The heading is isolated text, since a genre comes from the server
+ *     (#1305): the `bdi[dir=auto]` inside the level-2 heading and its text,
+ *     and the number of `<b>` elements inside the heading (zero, so markup
+ *     is shown literally).
  *
  * Out of scope: the row's look, the cards' hover growth and the snap
  * scrolling (checked by eye in Storybook), a real browser's layout (jsdom
@@ -282,6 +286,16 @@ describe("TitleRow", () => {
     expect(within(region).getByRole("heading", { level: 2 }).textContent).toBe(
       HEADING,
     );
+  });
+
+  it("renders its heading through IsolatedText, showing markup literally", () => {
+    // Asserts: the bdi[dir=auto] in the h2 and its text; the count of b elements in the h2.
+    const heading = "<b>Noir</b> פשע";
+    render(<TitleRow heading={heading} items={items(2)} />);
+
+    const h2 = screen.getByRole("heading", { level: 2 });
+    expect(h2.querySelector("bdi[dir=auto]")?.textContent).toBe(heading);
+    expect(h2.querySelectorAll("b").length).toBe(0);
   });
 
   it("lists one card per item, in order", () => {

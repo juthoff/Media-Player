@@ -1,0 +1,56 @@
+# The home page
+
+The landing page of
+[ADR 0036](../../../docs/decisions/0036-model-the-web-client-on-a-streaming-service-ui.md): a
+billboard featuring one title, drawn under the transparent top bar, then rows of cards — Continue
+watching, the library's common genres, every movie and every series (#1305).
+
+## What's in here
+
+| Path | |
+|---|---|
+| `HomePage.tsx` | `HomePage()`: reads `useLibrary()` and shows a status while loading, the billboard and rows once ready, "Your library is empty." for an empty library, and an alert with Try again on a failure (none for an unpaired browser). |
+| `HomePage.css` | The rows tucked into the billboard's faded edge, and the notices padded below the top bar. |
+| `HomePage.test.tsx` | The hidden heading in every state, loading, the order of the billboard and the rows, progress on Continue watching, isolated genre headings, the empty library, unpaired, and Try again. |
+| `HomePage.stories.tsx` | A full library, one with nothing in progress, and an empty one. |
+| `HomePage.stories.test.tsx` | The story names, the rows each story shows, the empty text, `data:` frames and no web storage. |
+| `Billboard.tsx` | `Billboard({ title, client })`: the featured title on its frame, faded from the left and the bottom, with its year, runtime or seasons, three genres, a clamped description fetched from its detail, Play and More info. |
+| `Billboard.css` | The hero's layout and gradients, the accent placeholder, the frame's fade-in, and the narrow-screen layout with the frame on top. |
+| `Billboard.test.tsx` | The region and its isolated heading, frame and placeholder, year and genres, the links, the description fetched once and shown as text, a silent failure, a series' Play before and after its detail answers, and abort on unmount. |
+| `Billboard.stories.tsx` | A movie, a series, a title without a frame, and a long right-to-left title. |
+| `Billboard.stories.test.tsx` | The story names, one region each named by its heading, the placeholder, `data:` frames and no web storage. |
+| `fixtures.ts` | The stories' made-up library and a `fakeClient` answering it, frames as inline SVG. Never imported by the app. |
+
+## How it works
+
+```
+<LibraryProvider> ──useLibrary()──► <HomePage/>
+                                      ├── loading ──► "Loading the library…" (status)
+                                      ├── error ────► alert + Try again ──► retry()
+                                      ├── empty ────► "Your library is empty."
+                                      └── ready ────► <Billboard title={pickBillboard(…)}/>
+                                                      <TitleRow/> per buildRows(data) row
+```
+
+The billboard fetches the featured title's detail (`getMovie` or `getSeries`) once, for its
+description and, for a series, the episode Play starts; until that answers, or if it fails, the
+billboard has no description and a series' Play opens its detail.
+
+## Design
+
+- **The billboard is drawn on a 640-pixel frame.** That is the width a scan caches (`thumbnailWidth`
+  in `server/internal/media/`), so on a wide screen the frame fills the right two thirds, not the
+  whole width, and gradients from the left and the bottom fade it into the page. They also keep
+  the text readable over any frame. On a narrow screen the frame sits on top at 16:9 and the text
+  goes beneath it.
+- **Home runs under the top bar.** `App` gives home no top padding, so the billboard starts at the
+  top of the window behind the transparent bar; the notices pad themselves below the bar instead.
+- **One level-1 heading, visually hidden.** The billboard's title is what a sighted viewer reads
+  first; the billboard and each row are regions named by their level-2 headings.
+- **The description is a paragraph of its own with `dir="auto"`.** It has no neighbouring text for
+  a right-to-left description to reorder, and it is clamped to three lines.
+
+## Not covered here
+
+Where the rows and the featured title come from: [`../library/`](../library/). The card and the
+row: [`../ui/`](../ui/). Loading skeletons and the themed error state come with #1311.

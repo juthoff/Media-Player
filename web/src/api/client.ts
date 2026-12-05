@@ -19,12 +19,15 @@ type JsonGetPath = {
 type OkBody<P extends JsonGetPath> =
   paths[P] extends JsonGet<infer Body> ? Body : never;
 
-/** The path parameters of the `GET` on contract path `P`, as the generated types declare them. */
+/**
+ * The path parameters of the `GET` on contract path `P`, as the generated
+ * types declare them; an empty record for a path with none, such as a listing.
+ */
 type PathParams<P extends JsonGetPath> = paths[P] extends {
   get: { parameters: { path: infer Params } };
 }
   ? Params
-  : never;
+  : Record<string, never>;
 
 /** A `{name}` placeholder in a contract path template. */
 const PATH_PLACEHOLDER = /\{(\w+)\}/g;
@@ -133,6 +136,39 @@ export interface ApiClient {
     id: string,
     signal?: AbortSignal,
   ): Promise<components["schemas"]["Episode"]>;
+  /**
+   * `getSeries`: one series with its seasons and their episodes, each in order.
+   * A 404 means the id is not in the index.
+   *
+   * @param id - The series' id, unencoded.
+   * @param signal - Aborts the request.
+   */
+  getSeries(
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<components["schemas"]["Series"]>;
+  /**
+   * `listMovies`: every movie in the index, ordered by title.
+   *
+   * @param signal - Aborts the request.
+   */
+  listMovies(signal?: AbortSignal): Promise<components["schemas"]["MovieList"]>;
+  /**
+   * `listSeries`: every series in the index, ordered by title.
+   *
+   * @param signal - Aborts the request.
+   */
+  listSeries(
+    signal?: AbortSignal,
+  ): Promise<components["schemas"]["SeriesList"]>;
+  /**
+   * `listContinueWatching`: the titles in progress, most recently played first.
+   *
+   * @param signal - Aborts the request.
+   */
+  listContinueWatching(
+    signal?: AbortSignal,
+  ): Promise<components["schemas"]["ContinueWatchingList"]>;
   /**
    * `createStreamUrl`: a fresh signed URL to play the item. Never log or persist
    * its `url`. A 409 means the file cannot be direct-played.
@@ -459,6 +495,11 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
   return {
     getMovie: (id, signal) => get("/api/v1/movies/{id}", { id }, signal),
     getEpisode: (id, signal) => get("/api/v1/episodes/{id}", { id }, signal),
+    getSeries: (id, signal) => get("/api/v1/series/{id}", { id }, signal),
+    listMovies: (signal) => get("/api/v1/movies", {}, signal),
+    listSeries: (signal) => get("/api/v1/series", {}, signal),
+    listContinueWatching: (signal) =>
+      get("/api/v1/continue-watching", {}, signal),
     // A GET despite its name: the contract defines createStreamUrl as `get`, and JsonGetPath admits only `get`.
     // The server's url is rooted at its own `/stream/`, so it takes the base too.
     createStreamUrl: async (type, id, signal) => {

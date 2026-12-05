@@ -1,0 +1,170 @@
+/*
+ * The home page's hero (ADR 0036). It starts under the transparent top bar.
+ * A cached frame is only 640 px wide, so on a wide screen it fills the right
+ * two thirds rather than the whole width, and two gradients — from the left
+ * and from the bottom — fade it into the page, which also keeps the text on
+ * the left readable over any frame. On a narrow screen the frame sits on top
+ * and the text below it. Tokens only; see ../ui/README.md.
+ */
+
+.billboard {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  min-height: min(80vh, 46rem);
+  padding: calc(var(--topbar-height) + var(--space-6)) var(--page-gutter)
+    var(--space-7);
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.billboard__backdrop {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: -1;
+  width: min(100%, 72rem);
+}
+
+.billboard__backdrop::after {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(
+      to right,
+      var(--color-bg) 0%,
+      color-mix(in srgb, var(--color-bg) 70%, transparent) 30%,
+      transparent 65%
+    ),
+    linear-gradient(
+      to top,
+      var(--color-bg) 0%,
+      color-mix(in srgb, var(--color-bg) 60%, transparent) 25%,
+      transparent 55%
+    ),
+    linear-gradient(to bottom, var(--scrim) 0%, transparent 25%);
+  content: "";
+}
+
+.billboard__image,
+.billboard__placeholder {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 30%;
+}
+
+.billboard__image {
+  animation: billboard-fade-in var(--duration-slow) var(--ease-standard);
+}
+
+.billboard__placeholder {
+  background:
+    radial-gradient(
+      circle at 70% 35%,
+      color-mix(in srgb, var(--color-accent) 45%, transparent),
+      transparent 60%
+    ),
+    linear-gradient(
+      135deg,
+      var(--color-surface-raised),
+      color-mix(in srgb, var(--color-accent) 25%, var(--color-bg))
+    );
+}
+
+.billboard__content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-width: min(36rem, 100%);
+}
+
+.billboard__title {
+  margin: 0;
+  font-size: clamp(var(--font-size-xl), 5vw, 3.5rem);
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+  text-shadow: var(--shadow-2);
+}
+
+.billboard__meta,
+.billboard__genres {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  padding: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+  list-style: none;
+}
+
+.billboard__meta {
+  color: var(--color-text);
+  font-weight: 600;
+}
+
+/* A dot between genres, drawn by CSS so the list stays plain text. */
+.billboard__genres li + li::before {
+  margin-inline-end: var(--space-3);
+  content: "•";
+  color: var(--color-accent);
+}
+
+.billboard__description {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--font-size-md);
+  line-height: 1.5;
+  text-shadow: var(--shadow-1);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
+.billboard__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+}
+
+@keyframes billboard-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Narrow screens: the frame on top at 16:9, the text beneath it. */
+@media (max-width: 40rem) {
+  .billboard {
+    display: block;
+    min-height: 0;
+    padding-top: 0;
+    padding-bottom: var(--space-5);
+  }
+
+  .billboard__backdrop {
+    position: relative;
+    inset: auto;
+    width: auto;
+    margin: 0 calc(-1 * var(--page-gutter)) calc(-1 * var(--space-7));
+    aspect-ratio: 16 / 9;
+  }
+
+  .billboard__backdrop::after {
+    background:
+      linear-gradient(to top, var(--color-bg) 0%, transparent 60%),
+      linear-gradient(to bottom, var(--scrim) 0%, transparent 35%);
+  }
+
+  .billboard__content {
+    position: relative;
+  }
+
+  .billboard__actions .button {
+    flex: 1;
+  }
+}

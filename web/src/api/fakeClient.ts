@@ -32,6 +32,10 @@ export function fakeClient(overrides: Partial<ApiClient> = {}): ApiClient {
   return {
     getMovie: unexpected("getMovie"),
     getEpisode: unexpected("getEpisode"),
+    getSeries: unexpected("getSeries"),
+    listMovies: unexpected("listMovies"),
+    listSeries: unexpected("listSeries"),
+    listContinueWatching: unexpected("listContinueWatching"),
     createStreamUrl: unexpected("createStreamUrl"),
     getSubtitle: unexpected("getSubtitle"),
     claimPairing: unexpected("claimPairing"),

@@ -1,0 +1,90 @@
+/**
+ * Storybook stories for {@link Billboard}: a featured movie, a featured
+ * series, a title with no frame, and a long right-to-left title. Frames are
+ * inline SVG `data:` URLs and the details come from `fixtures.ts`.
+ * `Billboard.stories.test.tsx` renders each story.
+ *
+ * @example
+ * ```sh
+ * npm -w web run storybook   # http://127.0.0.1:6006 -> Home / Billboard / Movie
+ * ```
+ */
+import type { Meta, StoryObj } from "@storybook/react-vite";
+
+import { Billboard } from "./Billboard";
+import { CONTINUE_WATCHING, MOVIES, SERIES, storyClient } from "./fixtures";
+
+/** The client every story's billboard fetches its detail and frame from. */
+const client = storyClient({
+  movies: MOVIES,
+  series: SERIES,
+  continueWatching: CONTINUE_WATCHING,
+});
+
+/** The first fixture movie, framed. */
+const MOVIE = MOVIES[0] ?? { id: "m-1", libraryId: "lib", title: "Movie" };
+
+/** Shared meta: full width, as on the home page. */
+const meta = {
+  title: "Home/Billboard",
+  component: Billboard,
+  args: { title: { type: "movie", summary: MOVIE }, client },
+  parameters: { layout: "fullscreen" },
+} satisfies Meta<typeof Billboard>;
+
+export default meta;
+
+/** A story of {@link Billboard}, typed against {@link meta}. */
+type Story = StoryObj<typeof meta>;
+
+/** A framed movie with year, runtime, genres and a description. */
+export const Movie: Story = {};
+
+/** A framed series: seasons in place of a runtime; Play starts its first episode. */
+export const Series: Story = {
+  args: {
+    title: {
+      type: "series",
+      summary: SERIES[0] ?? {
+        id: "s-1",
+        libraryId: "lib",
+        title: "Series",
+        seasonCount: 1,
+        episodeCount: 1,
+      },
+    },
+  },
+};
+
+/** A title the scan cached no frame for: the accent gradient instead. */
+export const WithoutImage: Story = {
+  args: {
+    title: {
+      type: "movie",
+      // The first fixture movie, less its frame.
+      summary: {
+        id: MOVIE.id,
+        libraryId: MOVIE.libraryId,
+        title: MOVIE.title,
+        year: MOVIE.year,
+        durationSeconds: MOVIE.durationSeconds,
+        genres: MOVIE.genres,
+      },
+    },
+  },
+};
+
+/** A long Hebrew title, isolated so it keeps its own direction and wraps. */
+export const LongRtlTitle: Story = {
+  args: {
+    title: {
+      type: "movie",
+      summary: {
+        ...MOVIE,
+        title:
+          "הסיפור הארוך מאוד של הבלש מאוקספורד והתעלומה שאיש לא הצליח לפתור",
+        genres: ["מתח", "דרמה"],
+      },
+    },
+  },
+};

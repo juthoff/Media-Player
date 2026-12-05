@@ -12,6 +12,7 @@ import {
 } from "react";
 
 import { ChevronLeftIcon, ChevronRightIcon } from "./icons";
+import { IsolatedText } from "./IsolatedText";
 import { TitleCard, type TitleCardProps } from "./TitleCard";
 
 /** One card in a {@link TitleRow}: the card's props and a stable React key. */
@@ -217,7 +218,8 @@ export function TitleRow({
   return (
     <section className="title-row" aria-labelledby={headingId}>
       <h2 id={headingId} className="title-row__heading">
-        {heading}
+        {/* A genre heading is server text, so every heading is an isolate. */}
+        <IsolatedText text={heading} />
       </h2>
       <div className="title-row__viewport">
         {overflow.back && (

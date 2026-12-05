@@ -6,6 +6,8 @@ import { AdminPairingPage } from "./admin/AdminPairingPage";
 import { type ApiClient, createApiClient } from "./api/client";
 import { clearDeviceToken, readDeviceToken } from "./api/deviceToken";
 import { documentBase } from "./api/documentBase";
+import { HomePage } from "./home/HomePage";
+import { LibraryProvider } from "./library/LibraryProvider";
 import { PairingPage } from "./pairing/PairingPage";
 import { PlayerPage } from "./player/PlayerPage";
 import { type PageRoute, parseRoute, type Route, routeHash } from "./route";
@@ -124,7 +126,10 @@ export function App(): ReactElement {
   }
   const page = isPageRoute(route) ? route : lastPage;
   return (
-    <>
+    // Around the library pages only: moving between them keeps the listings,
+    // and coming back from the player loads them afresh, so Continue
+    // watching shows where the viewer just stopped.
+    <LibraryProvider client={client}>
       <TopBar
         current={page.page}
         query={page.page === "search" ? page.query : ""}
@@ -139,7 +144,7 @@ export function App(): ReactElement {
       >
         <LibraryPage route={page} />
       </main>
-    </>
+    </LibraryProvider>
   );
 }
 
@@ -190,16 +195,15 @@ interface LibraryPageProps {
 
 /**
  * The library page a route names. Each page owns its level-1 heading; home's
- * is visually hidden, because the hero names what the page shows.
+ * is visually hidden, because the billboard names what the page shows.
  *
  * @param props - The page route.
  * @returns The page.
  */
 function LibraryPage({ route }: LibraryPageProps): ReactElement {
+  if (route.page === "home") {
+    return <HomePage />;
+  }
   const heading = PAGE_HEADINGS[route.page];
-  return (
-    <h1 className={route.page === "home" ? "visually-hidden" : "page-title"}>
-      {heading}
-    </h1>
-  );
+  return <h1 className="page-title">{heading}</h1>;
 }

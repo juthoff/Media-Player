@@ -1,0 +1,45 @@
+/*
+ * The home page around its billboard and rows. Home starts at the very top,
+ * under the transparent top bar, so a state without a billboard pads itself
+ * below the bar. Tokens only; see ../ui/README.md.
+ */
+
+.home__rows {
+  position: relative;
+  /* The first row tucks up into the billboard's faded bottom edge. */
+  margin-top: calc(-1 * var(--space-6));
+  padding-bottom: var(--space-8);
+}
+
+.home__notice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-4);
+  padding: calc(var(--topbar-height) + var(--space-6)) var(--page-gutter)
+    var(--space-6);
+  color: var(--color-text-muted);
+}
+
+.home__notice p {
+  margin: 0;
+}
+
+.home__empty {
+  align-items: center;
+  min-height: 60vh;
+  justify-content: center;
+  text-align: center;
+}
+
+.home__empty-title {
+  color: var(--color-text);
+  font-size: var(--font-size-xl);
+  font-weight: 700;
+}
+
+@media (max-width: 40rem) {
+  .home__rows {
+    margin-top: 0;
+  }
+}

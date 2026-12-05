@@ -39,8 +39,9 @@ export interface IsolatedTextProps {
  * The style is a React `style` prop, which the client's CSP admits because it
  * is applied through the CSSOM.
  *
- * Every component that shows `Device.name` or a scan report's
- * `UnmatchedFile.path` or `reason` must render it through this one.
+ * Every component that shows `Device.name`, a scan report's
+ * `UnmatchedFile.path` or `reason`, or a title's name or genre (on a card, a
+ * row heading or the billboard) must render it through this one.
  *
  * @example
  * ```tsx

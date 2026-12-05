@@ -1,0 +1,428 @@
+/**
+ * Tests for `Billboard`, the home page's featured title (#1305, ADR 0036):
+ * its frame, name, year, genres, description and the Play and More info
+ * actions.
+ *
+ * Scenarios and the attributes each one checks:
+ * 1. The billboard is a region named by its title: the region named by the
+ *    title, its tag (`SECTION`), and its level-2 heading's text and the
+ *    `bdi[dir=auto]` inside it holding the title.
+ * 2. A framed title shows its frame: the `src` and `alt` of
+ *    `img.billboard__image`, and that it is the region's only `<img>`.
+ * 3. A frameless title shows a placeholder: the number of `<img>` elements
+ *    (zero) and of `.billboard__placeholder` elements (one).
+ * 4. The year and the first three genres show: the region's text containing
+ *    the year, and the text of each `listitem` in the region.
+ * 5. Play plays a movie and More info opens its detail: the `href` and
+ *    `class` of the link named `Play` and the `href` of the link named
+ *    `More info`.
+ * 6. The description is fetched once for a movie and shown as text: the
+ *    number and arguments of `getMovie` calls (id and an `AbortSignal`), the
+ *    `textContent` of `.billboard__description`, and the number of `<b>`
+ *    elements inside it (zero, so markup is literal).
+ * 7. A failed description fetch is silent: the number of
+ *    `.billboard__description` elements and of `alert`s, after `getMovie`
+ *    rejected.
+ * 8. A series fetches its detail once, shows its description, and its Play
+ *    leads to its detail until the detail answers, then to its first
+ *    episode: the number and arguments of `getSeries` calls, the Play
+ *    link's `href` before and after, the More info link's `href`, and the
+ *    description's text.
+ * 9. A series with no episodes keeps Play on its detail: the Play link's
+ *    `href` after `getSeries` answered, for no seasons and for a first
+ *    season with no episodes.
+ * 10. Unmounting aborts the description fetch: the signal's `aborted` flag
+ *     before (false) and after (true).
+ *
+ * Out of scope: the billboard's look (checked by eye in Storybook) and how
+ * the home page picks the title (`library/pickBillboard.test.ts`).
+ */
+import type { components } from "@media-player/api-client";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { ApiClient } from "../api/client";
+import { fakeClient } from "../api/fakeClient";
+import type { LibraryTitle } from "../library/buildRows";
+import { routeHash } from "../route";
+import { Billboard } from "./Billboard";
+
+/** A movie as `getMovie` answers it. */
+type Movie = components["schemas"]["Movie"];
+
+/** A series as `getSeries` answers it. */
+type Series = components["schemas"]["Series"];
+
+/** A series as `listSeries` lists it. */
+type SeriesSummary = components["schemas"]["SeriesSummary"];
+
+/** A movie as `listMovies` lists it. */
+type MovieSummary = components["schemas"]["MovieSummary"];
+
+/** One season of a series, with its episodes. */
+type Season = components["schemas"]["Season"];
+
+/** The featured movie's summary, framed, with four genres. */
+const MOVIE_SUMMARY: MovieSummary = {
+  id: "m-1",
+  libraryId: "lib-1",
+  title: "The Third Man",
+  year: 1949,
+  imageId: "img-m-1",
+  genres: ["Film noir", "Thriller", "Mystery", "Classic"],
+};
+
+/** The featured movie. */
+const MOVIE_TITLE: LibraryTitle = { type: "movie", summary: MOVIE_SUMMARY };
+
+/** The movie `getMovie` answers for {@link MOVIE_TITLE}, with markup in its description. */
+const MOVIE: Movie = {
+  id: "m-1",
+  libraryId: "lib-1",
+  title: "The Third Man",
+  year: 1949,
+  description: "<b>x</b> Holly Martins arrives in Vienna.",
+  mediaInfo: {
+    container: "mp4",
+    videoCodec: "h264",
+    audioCodec: "aac",
+    durationSeconds: 6240,
+    width: 1920,
+    height: 1080,
+    playable: true,
+    audioTracks: [],
+    subtitleTracks: [],
+  },
+  addedAt: "2026-08-01T09:00:00Z",
+  updatedAt: "2026-08-01T09:00:00Z",
+};
+
+/** The featured series' summary. */
+const SERIES_SUMMARY: SeriesSummary = {
+  id: "s-1",
+  libraryId: "lib-2",
+  title: "Inspector Morse",
+  year: 1987,
+  seasonCount: 1,
+  episodeCount: 1,
+  imageId: "img-s-1",
+  genres: ["Crime"],
+};
+
+/** The featured series. */
+const SERIES_TITLE: LibraryTitle = { type: "series", summary: SERIES_SUMMARY };
+
+/** The featured series' first season, holding one episode. */
+const SEASON: Season = {
+  id: "season-1",
+  seriesId: "s-1",
+  number: 1,
+  numberingMode: "season-relative",
+  episodeCount: 1,
+  episodes: [
+    {
+      id: "e-11",
+      seriesId: "s-1",
+      seasonId: "season-1",
+      seasonNumber: 1,
+      episodeNumber: 1,
+      title: "The Dead of Jericho",
+    },
+  ],
+};
+
+/** The series `getSeries` answers for {@link SERIES_TITLE}: one season, one episode. */
+const SERIES: Series = {
+  ...SERIES_SUMMARY,
+  description: "An Oxford detective solves murders.",
+  seasons: [SEASON],
+  addedAt: "2026-08-01T09:00:00Z",
+  updatedAt: "2026-08-01T09:00:00Z",
+};
+
+afterEach(() => {
+  // Vitest globals are off, so Testing Library cannot register its auto-cleanup;
+  // see web/src/README.md "How it works".
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+/**
+ * A stand-in for `ApiClient.imageUrl` that shows which id it was given.
+ *
+ * @param id - The frame's id.
+ * @returns A recognisable URL for it.
+ */
+function fakeImageUrl(id: string): string {
+  return `/img/${id}`;
+}
+
+/**
+ * A promise and the functions that settle it, for answering a request at a
+ * moment the test chooses.
+ */
+interface Deferred<T> {
+  /** The promise a mock returns. */
+  promise: Promise<T>;
+  /** Fulfils {@link promise}. */
+  resolve: (value: T) => void;
+}
+
+/**
+ * Builds a {@link Deferred}.
+ *
+ * @returns The promise and its resolver.
+ */
+function deferred<T>(): Deferred<T> {
+  let resolve: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
+
+/** Lets pending promise callbacks and the renders they cause run. */
+async function flush(): Promise<void> {
+  await act(async () => {
+    await new Promise((settle) => setTimeout(settle, 0));
+  });
+}
+
+/**
+ * Builds a client for a billboard: the fake image URL, and `getMovie` and
+ * `getSeries` as given.
+ *
+ * @param overrides - The detail operations this scenario answers.
+ * @returns The client.
+ */
+function billboardClient(overrides: Partial<ApiClient>): ApiClient {
+  return fakeClient({ imageUrl: fakeImageUrl, ...overrides });
+}
+
+/**
+ * The billboard's region, named by `name`.
+ *
+ * @param name - The featured title.
+ * @returns The region.
+ */
+function region(name: string): HTMLElement {
+  return screen.getByRole("region", { name });
+}
+
+describe("Billboard", () => {
+  it("is a section named by its h2, which isolates the title", () => {
+    // Asserts: region named by the title; its tag; the h2's text; the bdi[dir=auto] in the h2 and its text.
+    const getMovie = vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE);
+
+    render(
+      <Billboard title={MOVIE_TITLE} client={billboardClient({ getMovie })} />,
+    );
+
+    const section = region("The Third Man");
+    expect(section.tagName).toBe("SECTION");
+    const heading = within(section).getByRole("heading", { level: 2 });
+    expect(heading.textContent).toBe("The Third Man");
+    expect(heading.querySelector("bdi[dir=auto]")?.textContent).toBe(
+      "The Third Man",
+    );
+  });
+
+  it("shows the title's frame as a decorative image", () => {
+    // Asserts: src and alt of img.billboard__image; the region's img count.
+    const getMovie = vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE);
+
+    render(
+      <Billboard title={MOVIE_TITLE} client={billboardClient({ getMovie })} />,
+    );
+
+    const section = region("The Third Man");
+    const image = section.querySelector("img.billboard__image");
+    expect(image?.getAttribute("src")).toBe("/img/img-m-1");
+    expect(image?.getAttribute("alt")).toBe("");
+    expect(section.querySelectorAll("img").length).toBe(1);
+  });
+
+  it("shows a placeholder for a title without a frame", () => {
+    // Asserts: the region's img count; the count of .billboard__placeholder.
+    const getMovie = vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE);
+    const summary: MovieSummary = { ...MOVIE_SUMMARY };
+    delete summary.imageId;
+    const frameless: LibraryTitle = { type: "movie", summary };
+
+    render(
+      <Billboard title={frameless} client={billboardClient({ getMovie })} />,
+    );
+
+    const section = region("The Third Man");
+    expect(section.querySelectorAll("img").length).toBe(0);
+    expect(section.querySelectorAll(".billboard__placeholder").length).toBe(1);
+  });
+
+  it("shows the year and the first three genres", () => {
+    // Asserts: the region's text contains the year; the text of each listitem.
+    const getMovie = vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE);
+
+    render(
+      <Billboard title={MOVIE_TITLE} client={billboardClient({ getMovie })} />,
+    );
+
+    const section = region("The Third Man");
+    expect(section.textContent).toContain("1949");
+    expect(
+      within(section)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Film noir", "Thriller", "Mystery"]);
+  });
+
+  it("plays a movie from Play and opens its detail from More info", () => {
+    // Asserts: href and class of the Play link; href of the More info link.
+    const getMovie = vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE);
+
+    render(
+      <Billboard title={MOVIE_TITLE} client={billboardClient({ getMovie })} />,
+    );
+
+    const play = screen.getByRole("link", { name: "Play" });
+    expect(play.getAttribute("href")).toBe(
+      routeHash({ page: "play", item: { type: "movie", id: "m-1" } }),
+    );
+    expect(play.classList.contains("button--primary")).toBe(true);
+    expect(
+      screen.getByRole("link", { name: "More info" }).getAttribute("href"),
+    ).toBe(routeHash({ page: "title", type: "movie", id: "m-1" }));
+  });
+
+  it("fetches a movie's description once and shows it as text", async () => {
+    // Asserts: getMovie call count and arguments; .billboard__description text; b elements inside it.
+    const getMovie = vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE);
+    const { container } = render(
+      <Billboard title={MOVIE_TITLE} client={billboardClient({ getMovie })} />,
+    );
+
+    await waitFor(() =>
+      expect(
+        container.querySelector(".billboard__description")?.textContent,
+      ).toBe("<b>x</b> Holly Martins arrives in Vienna."),
+    );
+    expect(getMovie).toHaveBeenCalledTimes(1);
+    expect(getMovie.mock.calls[0]?.[0]).toBe("m-1");
+    expect(getMovie.mock.calls[0]?.[1]).toBeInstanceOf(AbortSignal);
+    expect(container.querySelectorAll(".billboard__description b").length).toBe(
+      0,
+    );
+  });
+
+  it("shows no description and no error when the movie cannot be fetched", async () => {
+    // Asserts: count of .billboard__description and of alerts after getMovie rejected.
+    const getMovie = vi
+      .fn<ApiClient["getMovie"]>()
+      .mockRejectedValue(new Error("offline"));
+    const { container } = render(
+      <Billboard title={MOVIE_TITLE} client={billboardClient({ getMovie })} />,
+    );
+
+    await waitFor(() => expect(getMovie).toHaveBeenCalledTimes(1));
+    await flush();
+
+    expect(container.querySelectorAll(".billboard__description").length).toBe(
+      0,
+    );
+    expect(screen.queryAllByRole("alert").length).toBe(0);
+  });
+
+  it("plays a series' first episode once its detail answers, and its detail until then", async () => {
+    // Asserts: getSeries call count and arguments; Play href before and after; More info href; description text.
+    const answer = deferred<Series>();
+    const getSeries = vi
+      .fn<ApiClient["getSeries"]>()
+      .mockReturnValue(answer.promise);
+    const { container } = render(
+      <Billboard
+        title={SERIES_TITLE}
+        client={billboardClient({ getSeries })}
+      />,
+    );
+    const detail = routeHash({ page: "title", type: "series", id: "s-1" });
+
+    expect(getSeries).toHaveBeenCalledTimes(1);
+    expect(getSeries.mock.calls[0]?.[0]).toBe("s-1");
+    expect(getSeries.mock.calls[0]?.[1]).toBeInstanceOf(AbortSignal);
+    expect(
+      screen.getByRole("link", { name: "Play" }).getAttribute("href"),
+    ).toBe(detail);
+    expect(
+      screen.getByRole("link", { name: "More info" }).getAttribute("href"),
+    ).toBe(detail);
+
+    await act(async () => {
+      answer.resolve(SERIES);
+      await answer.promise;
+    });
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("link", { name: "Play" }).getAttribute("href"),
+      ).toBe(
+        routeHash({ page: "play", item: { type: "episode", id: "e-11" } }),
+      ),
+    );
+    expect(
+      container.querySelector(".billboard__description")?.textContent,
+    ).toBe("An Oxford detective solves murders.");
+    expect(getSeries).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<{ label: string; seasons: Season[] }>([
+    { label: "no seasons", seasons: [] },
+    {
+      label: "a first season with no episodes",
+      seasons: [{ ...SEASON, episodeCount: 0, episodes: [] }],
+    },
+  ])(
+    "keeps Play on a series' detail when it has $label",
+    async ({ seasons }) => {
+      // Asserts: the Play link's href after getSeries answered.
+      const getSeries = vi
+        .fn<ApiClient["getSeries"]>()
+        .mockResolvedValue({ ...SERIES, seasons });
+      render(
+        <Billboard
+          title={SERIES_TITLE}
+          client={billboardClient({ getSeries })}
+        />,
+      );
+
+      await waitFor(() => expect(getSeries).toHaveBeenCalledTimes(1));
+      await flush();
+
+      expect(
+        screen.getByRole("link", { name: "Play" }).getAttribute("href"),
+      ).toBe(routeHash({ page: "title", type: "series", id: "s-1" }));
+    },
+  );
+
+  it("aborts the description fetch when it unmounts", () => {
+    // Asserts: the signal's aborted flag before and after unmount.
+    const getMovie = vi
+      .fn<ApiClient["getMovie"]>()
+      .mockReturnValue(new Promise<never>(() => undefined));
+    const { unmount } = render(
+      <Billboard title={MOVIE_TITLE} client={billboardClient({ getMovie })} />,
+    );
+    const signal = getMovie.mock.calls[0]?.[1];
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal?.aborted).toBe(false);
+
+    unmount();
+
+    expect(signal?.aborted).toBe(true);
+  });
+});

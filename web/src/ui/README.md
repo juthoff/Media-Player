@@ -24,7 +24,7 @@ from outside the app must use.
 | `TitleCard.test.tsx` | The links and their names, the image and both placeholder paths, the details shown and omitted, the progress bar's clamping, the episode label, and markup as text. |
 | `TitleCard.stories.tsx` | With and without a frame, a broken frame, progress, an episode, a long right-to-left title, and expanded. |
 | `TitleCard.stories.test.tsx` | Renders every story and checks the state it is about. |
-| `TitleRow.tsx` | `TitleRow({ heading, items })`: a heading and one sideways-scrolling line of cards (#1304) — paging arrows on pointer hover that hide at the ends, swipe with scroll snap on touch, one tab stop with ←, →, Home and End on the keyboard, and the end cards growing inward. Nothing for an empty row. |
+| `TitleRow.tsx` | `TitleRow({ heading, items })`: a heading and one sideways-scrolling line of cards (#1304) — paging arrows on pointer hover that hide at the ends, swipe with scroll snap on touch, one tab stop with ←, →, Home and End on the keyboard, and the end cards growing inward. The heading is isolated text, since a genre's is server text. Nothing for an empty row. |
 | `TitleRow.css` | How many cards fit across per viewport width, the snap, the room a growing card needs, and the arrows (absent on touch screens). |
 | `TitleRow.test.tsx` | The region and list, the cards in order with their props, the edge classes, roving focus with each key, which arrows show for each scroll position, and paging by one view with or without motion. |
 | `TitleRow.stories.tsx` | A short row, a long row, and a long row scrolled to the middle. |
@@ -101,8 +101,9 @@ from its bottom edge and ride above the text beside it.
   fields, selects and scrollbars dark; the sheet only makes them inherit the page's font. A screen
   that wants a styled control styles it with the tokens itself.
 - **Untrusted server strings must go through `IsolatedText`.** That is `Device.name` on the
-  pairing and approval screens, and a scan report's `UnmatchedFile.path` and `reason`, in every
-  screen that shows them. The server strips
+  pairing and approval screens, a scan report's `UnmatchedFile.path` and `reason`, and every
+  title and genre on a card, a row heading or the billboard, in every screen that shows them. A
+  description, a block of its own, is a paragraph with `dir="auto"` instead. The server strips
   explicit bidi controls from a device name and escapes lookalike paths, but it cannot strip the
   Hebrew or Arabic letters a real name holds, and those reorder neighbouring digits and neutrals
   under the Unicode Bidi Algorithm. An approval screen whose pairing code moves next to a crafted

@@ -7,9 +7,12 @@
  * Scenarios and the attributes each one checks:
  * 1. It renders without throwing and names the application: the text of the
  *    level-1 heading.
- * 2. Paired, without a hash, it shows the home page and nothing plays (#1302):
- *    the level-1 heading's text, the number of `<video>` elements, and the
- *    number of `fetch` calls.
+ * 2. Paired, without a hash, it shows the home page, nothing plays, and the
+ *    page loads the library (#1302, #1305): the level-1 heading's text, the
+ *    number of `<video>` elements, the URLs of the `fetch` calls (exactly
+ *    `/api/v1/movies`, `/api/v1/series` and `/api/v1/continue-watching`,
+ *    once each, in any order) and the `Authorization` header of each, and
+ *    the empty library's text once they answer.
  * 3. A play hash plays the item with the stored device token: the video's
  *    `src`, and the `Authorization` header and URL of every `fetch` call.
  * 4. A 401 from the API unpairs this browser: the `alert` role's text and the
@@ -207,12 +210,23 @@ function urlOf(input: Parameters<typeof fetch>[0]): string {
       : input.url;
 }
 
+/** The three listings the home page loads, each answered empty by {@link fakeServer}. */
+const LIBRARY_LISTINGS = [
+  "/api/v1/movies",
+  "/api/v1/series",
+  "/api/v1/continue-watching",
+];
+
 /**
  * A stand-in server for movies `1` and `2`: their metadata, their stream URLs,
- * and a 404 for anything else.
+ * an empty library for the three listings the home page loads, and a 404 for
+ * anything else.
  */
 const fakeServer: typeof fetch = async (input) => {
   const url = urlOf(input);
+  if (LIBRARY_LISTINGS.some((listing) => url.endsWith(listing))) {
+    return jsonResponse(200, { items: [], total: 0 });
+  }
   if (url.endsWith("/api/v1/movies/1")) {
     return jsonResponse(200, MOVIE);
   }
@@ -300,8 +314,8 @@ describe("App", () => {
     expect(heading.textContent).toBe("Media Player");
   });
 
-  it("renders the home page, with no video and no request, without a hash", () => {
-    // Asserts: level-1 heading text; video count; fetch call count.
+  it("renders the home page without a hash, with no video, loading the three library listings once each with the token", async () => {
+    // Asserts: level-1 heading text; video count; the empty library's text; fetched URLs (sorted); Authorization of each call.
     const fetchMock = vi.fn<typeof fetch>(fakeServer);
     vi.stubGlobal("fetch", fetchMock);
     localStorage.setItem(DEVICE_TOKEN_KEY, SEEDED_TOKEN);
@@ -310,7 +324,17 @@ describe("App", () => {
 
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Home");
     expect(container.querySelectorAll("video").length).toBe(0);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(
+      (await screen.findByText("Your library is empty.")).textContent,
+    ).toBe("Your library is empty.");
+    expect(fetchMock.mock.calls.map(([input]) => urlOf(input)).sort()).toEqual(
+      [...LIBRARY_LISTINGS].sort(),
+    );
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(new Headers(init?.headers).get("Authorization")).toBe(
+        `Bearer ${SEEDED_TOKEN}`,
+      );
+    }
   });
 
   it("plays the item named by the hash, authorising with the stored device token", async () => {
