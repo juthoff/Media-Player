@@ -37,6 +37,9 @@
  *    inside its `.notice__body` (the query, markup shown literally), the
  *    number of `i` elements in the notice (zero), and the number of lists
  *    named `Results` (zero).
+ * 10. A new query searches the listings already loaded: after a rerender with
+ *     another query, the status's `textContent`, the card titles of the
+ *     `Results` list, and the number of calls to `listMovies` (one).
  *
  * Out of scope: the matching and ordering rules themselves
  * (`library/matchTitle.test.ts`), the card (`ui/TitleCard.test.tsx`) and the
@@ -385,5 +388,28 @@ describe("SearchPage", () => {
     expect(notice.querySelectorAll("i").length).toBe(0);
     expect(screen.queryAllByRole("list", { name: "Results" }).length).toBe(0);
     expectSearchHeading();
+  });
+
+  it("searches the loaded listings again for a new query, without a request", async () => {
+    // Asserts: the status's textContent; the Results list's card titles; listMovies call count.
+    const { client, listMovies } = libraryClient();
+    const { rerender } = renderSearch(client, "heat");
+    await screen.findByRole("list", { name: "Results" });
+
+    rerender(
+      <LibraryProvider client={client}>
+        <SearchPage query="brief" />
+      </LibraryProvider>,
+    );
+
+    expect(screen.getByRole("status").textContent).toBe(
+      "1 title matches “brief”.",
+    );
+    expect(
+      gridItems(screen.getByRole("list", { name: "Results" })).map(
+        (item) => item.querySelector(".title-card__title")?.textContent,
+      ),
+    ).toEqual(["Brief Encounter"]);
+    expect(listMovies).toHaveBeenCalledTimes(1);
   });
 });

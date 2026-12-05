@@ -169,6 +169,8 @@ export function parseRoute(hash: string): Route {
     const id = decodeId(titleSegment);
     return id === null ? HOME : { page: "title", type: titleType, id };
   }
+  // Group 1 is the play path without its query; any other hash goes to
+  // parsePlayRoute whole, which refuses it.
   const play = PLAY_QUERY.exec(hash);
   const item = parsePlayRoute(play?.[1] ?? hash);
   if (item === null) {

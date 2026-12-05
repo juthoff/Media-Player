@@ -15,12 +15,29 @@
  * ```
  */
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import type { ReactElement } from "react";
 import { fn } from "storybook/test";
 
 import {
   AdminPairingView,
   type AdminPairingViewState,
 } from "./AdminPairingView";
+
+/**
+ * The page the card sits on, as `App` draws it; the app name is a paragraph
+ * here, so a story adds no heading of its own.
+ *
+ * @param Story - The story being decorated.
+ * @returns The story on the page.
+ */
+function AuthPage(Story: () => ReactElement): ReactElement {
+  return (
+    <div className="auth-page">
+      <p className="auth-page__brand">Media Player</p>
+      <Story />
+    </div>
+  );
+}
 
 /** The form, filled in and ready to issue. */
 const FORM = {
@@ -43,6 +60,8 @@ const ISSUED = {
 const meta = {
   title: "AdminPairingView",
   component: AdminPairingView,
+  decorators: [AuthPage],
+  parameters: { layout: "fullscreen" },
   args: {
     state: FORM,
     onAdminTokenChange: fn(),

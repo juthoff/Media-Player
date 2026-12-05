@@ -9,7 +9,7 @@ every `startPairing` slot (#362, #555).
 
 | Path | |
 |---|---|
-| `AdminPairingView.tsx` | `AdminPairingView({ state, onAdminTokenChange, onDeviceNameChange, onIssue, onCopy, onDone })`: the stateless screen, a form or an issued code (#1007). `groupsOfFour(code)` splits a code for reading. |
+| `AdminPairingView.tsx` | `AdminPairingView({ state, onAdminTokenChange, onDeviceNameChange, onIssue, onCopy, onDone })`: the stateless screen, a form or an issued code (#1007), drawn as the themed card of `ui/authScreen.css` (#1312). `groupsOfFour(code)` splits a code for reading. |
 | `AdminPairingView.test.tsx` | The password and name fields, submitting and its guards, each error, the grouped code, the expiry `<time>`, the isolated name, Copy and Done, and nothing stored or fetched. |
 | `AdminPairingView.stories.tsx` | One story per state, both Copy outcomes and a right-to-left name. |
 | `AdminPairingView.stories.test.tsx` | Renders every story and checks what each one promises. |

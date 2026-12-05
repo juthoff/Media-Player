@@ -14,6 +14,8 @@
  *    every seed `i / n` over `n` framed titles.
  * 6. The pick is a function of the seed: two calls with the same seed return
  *    the same object.
+ * 7. A seed outside `[0, 1)` is clamped to the candidates: the picked title
+ *    for seeds 1 and 2 (the last) and -0.5 (the first).
  *
  * Out of scope: where the seed comes from (`LibraryProvider.test.tsx`). The
  * function is pure, so it has no side effects to check.
@@ -123,5 +125,16 @@ describe("pickBillboard", () => {
     ];
 
     expect(pickBillboard(titles, 0.42)).toBe(pickBillboard(titles, 0.42));
+  });
+
+  it.each([
+    { seed: 1, index: 2 },
+    { seed: 2, index: 2 },
+    { seed: -0.5, index: 0 },
+  ])("clamps the seed $seed to candidate $index", ({ seed, index }) => {
+    // Asserts: the picked title.
+    const titles = ["a", "b", "c"].map((id) => movieTitle(id, `img-${id}`));
+
+    expect(pickBillboard(titles, seed)).toBe(titles[index]);
   });
 });

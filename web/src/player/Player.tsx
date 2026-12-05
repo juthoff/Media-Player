@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 
+import { routeHash } from "../route";
 import {
   type AudioTrack,
   type BrowserAudioTrackList,
@@ -404,7 +405,7 @@ export function Player({
     name: title,
     seriesTitle: null,
     episodeLabel: null,
-    backHref: "#/",
+    backHref: routeHash({ page: "home" }),
   };
 
   /** Plays when paused, pauses when playing. */
@@ -459,12 +460,12 @@ export function Player({
     if (element === null) {
       return;
     }
-    const next = Math.min(1, Math.max(0, value));
-    element.volume = next;
-    if (next > 0) {
+    const volume = Math.min(1, Math.max(0, value));
+    element.volume = volume;
+    if (volume > 0) {
       element.muted = false;
     }
-    setAnnouncement(`Volume ${Math.round(next * 100)}%`);
+    setAnnouncement(`Volume ${Math.round(volume * 100)}%`);
   }
 
   /** Mutes or unmutes. */
@@ -513,12 +514,12 @@ export function Player({
       return;
     }
     const last = lastSubtitle.current;
-    const next =
+    const choice =
       last !== null && subtitles.tracks[last] !== undefined
         ? last
         : subtitles.tracks.findIndex(isSelectable);
-    if (next >= 0) {
-      subtitles.onSelect(next);
+    if (choice >= 0) {
+      subtitles.onSelect(choice);
       setAnnouncement("Subtitles on");
     }
   }
@@ -550,6 +551,7 @@ export function Player({
       case "volume": {
         const element = video.current;
         if (element !== null) {
+          // Muted counts as 0, as the slider shows it: ↑ unmutes one step up.
           setVolume((element.muted ? 0 : element.volume) + action.by);
         }
         return;
@@ -615,7 +617,8 @@ export function Player({
     onSampleRef.current = onSample;
   });
   // Whether this element has loaded metadata: before that, its position and
-  // length are nothing worth recording.
+  // length are nothing worth recording. A ref beside `loaded`, because
+  // emitSample is built once and must read the current value when called.
   const metadataLoaded = useRef(false);
 
   /**
@@ -636,6 +639,8 @@ export function Player({
         durationSeconds: seconds(element.duration),
       });
     },
+    // Kept from the first render: one identity, so the effects below never
+    // restart; everything it reads comes through refs.
   ).current;
 
   // Every PROGRESS_INTERVAL_MS while playing; restarted by every play.
@@ -712,6 +717,8 @@ export function Player({
     if (next === undefined) {
       return;
     }
+    // Sets the recorder's finished mark first, so the `unmount` sample this
+    // player sends as the route change replaces it carries `completed` too.
     emitSample("ended", video.current);
     window.location.hash = next.href;
   }

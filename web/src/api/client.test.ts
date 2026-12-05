@@ -167,6 +167,9 @@
  *     `onUnauthorized`.
  * 52. `upsertProgress` writes nothing to the console: the number of calls to
  *     every console method across a stored and a refused update.
+ * 53. `upsertProgress` lets a network failure through as it is: the rejection
+ *     is the very `TypeError` `fetch` threw, and `onUnauthorized` is called
+ *     zero times.
  *
  * Out of scope: the response body's shape (the server is trusted to answer per
  * the contract; the generated types describe it), and retries, which the
@@ -2277,5 +2280,30 @@ describe("createApiClient upsertProgress", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
+  });
+
+  it("rejects with fetch's own error when the network fails", async () => {
+    // Asserts: the rejection's identity; onUnauthorized call count.
+    const failure = new TypeError("Failed to fetch");
+    const onUnauthorized = vi.fn();
+    const client = createApiClient({
+      fetch: async () => {
+        throw failure;
+      },
+      getToken: () => TOKEN,
+      onUnauthorized,
+    });
+
+    const error = await rejectionOf(
+      client.upsertProgress(
+        "movie",
+        "42",
+        { positionSeconds: 12 },
+        { keepalive: true },
+      ),
+    );
+
+    expect(error).toBe(failure);
+    expect(onUnauthorized).not.toHaveBeenCalled();
   });
 });

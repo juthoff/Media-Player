@@ -167,6 +167,8 @@ export function useProgressRecorder(
         );
         return;
       }
+      // INVARIANT: every ordinary sample sets or clears the mark. At the end a
+      // browser fires `pause` before `ended` (HTML media spec), so `ended` wins.
       state.finished = update.completed === true;
       if (state.inFlight) {
         state.kept = update;

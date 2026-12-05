@@ -1,5 +1,6 @@
 import type { components } from "@media-player/api-client";
 
+import { frameUrl } from "../library/cards";
 import { routeHash } from "../route";
 import { episodeLabel } from "../ui/format";
 
@@ -91,7 +92,8 @@ export function nextEpisode(
  *
  * @param episode - The next episode.
  * @param imageUrl - Builds a frame's URL from its id, as `ApiClient.imageUrl`.
- * @returns The offer; `imageUrl` is left out when the episode has no frame.
+ * @returns The offer; `imageUrl` is left out when the episode has no frame,
+ *   or one whose id the client refuses.
  *
  * @example
  * ```ts
@@ -111,8 +113,10 @@ export function toNextUp(
       item: { type: "episode", id: episode.id },
     }),
   };
-  if (episode.imageId !== undefined) {
-    next.imageUrl = imageUrl(episode.imageId);
+  // Through frameUrl: an id the client refuses loses its frame, never throws.
+  const frame = frameUrl(episode.imageId, imageUrl);
+  if (frame !== undefined) {
+    next.imageUrl = frame;
   }
   return next;
 }

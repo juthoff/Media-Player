@@ -1,3 +1,6 @@
+import "../ui/buttons.css";
+import "../ui/authScreen.css";
+
 import { type FormEvent, type ReactElement, useId } from "react";
 
 import { IsolatedText } from "../ui/IsolatedText";
@@ -99,6 +102,10 @@ const UNSAVED_DETAIL =
  * The device's name is shown through {@link IsolatedText}, since it is text
  * the user typed and the approver will read beside the code.
  *
+ * Drawn as the themed card of `ui/authScreen.css` (#1312): the code large
+ * and monospaced, three pulsing dots while it waits (decoration, hidden from
+ * assistive technology), and an "or" between the two ways to pair.
+ *
  * @example
  * ```tsx
  * <PairingView
@@ -113,7 +120,7 @@ const UNSAVED_DETAIL =
  */
 export function PairingView(props: PairingViewProps): ReactElement {
   return (
-    <section aria-labelledby="pairing-heading">
+    <section className="auth-card" aria-labelledby="pairing-heading">
       <h2 id="pairing-heading">Pair this device</h2>
       {body(props)}
     </section>
@@ -146,6 +153,9 @@ function body({
             onDeviceNameChange={onDeviceNameChange}
             onPair={onPair}
           />
+          <div className="auth-card__divider" aria-hidden="true">
+            <span />
+          </div>
           <IssuedCodeForm
             issuedCode={state.issuedCode}
             busy={busy}
@@ -164,12 +174,17 @@ function body({
             this code:
           </p>
           <p>
-            <code>{state.userCode}</code>
+            <code className="auth-card__code">{state.userCode}</code>
           </p>
+          <div className="auth-card__waiting" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+          </div>
         </>
       );
     case "paired":
-      return <p>This device is paired.</p>;
+      return <p className="auth-card__meta">This device is paired.</p>;
     case "failed":
       return (
         <EndState
@@ -263,7 +278,11 @@ function NamingForm({
           onChange={(event) => onDeviceNameChange(event.target.value)}
         />
       </label>
-      <button type="submit" disabled={disabled}>
+      <button
+        type="submit"
+        className="button button--primary"
+        disabled={disabled}
+      >
         Pair this device
       </button>
     </form>
@@ -334,11 +353,15 @@ function IssuedCodeForm({
           onChange={(event) => onIssuedCodeChange(event.target.value)}
         />
       </label>
-      <button type="submit" disabled={disabled}>
+      <button
+        type="submit"
+        className="button button--secondary"
+        disabled={disabled}
+      >
         Use code
       </button>
       {codeError !== undefined && (
-        <p id={errorId} role="alert">
+        <p id={errorId} className="auth-card__error" role="alert">
           {CODE_ERRORS[codeError]}
         </p>
       )}
@@ -374,13 +397,19 @@ function EndState({
 }: EndStateProps): ReactElement {
   return (
     <>
-      <div role="status">
+      <div className="auth-card__outcome" role="status">
         <p>{message}</p>
         {detail !== undefined && <p>{detail}</p>}
       </div>
-      <button type="button" onClick={onStartOver}>
-        Start over
-      </button>
+      <div className="auth-card__actions">
+        <button
+          type="button"
+          className="button button--primary"
+          onClick={onStartOver}
+        >
+          Start over
+        </button>
+      </div>
     </>
   );
 }

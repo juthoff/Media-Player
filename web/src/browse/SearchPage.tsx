@@ -70,7 +70,7 @@ interface SearchResultsProps {
  * @param props - The query.
  * @returns The results.
  */
-function SearchResults({ query }: SearchResultsProps): ReactElement | null {
+function SearchResults({ query }: SearchResultsProps): ReactElement {
   const { state, client } = useLibrary();
   const data = state.status === "ready" ? state.data : null;
   const results = useMemo(

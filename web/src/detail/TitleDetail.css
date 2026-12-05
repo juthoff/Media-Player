@@ -330,6 +330,7 @@
 }
 
 .detail__episode-description {
+  /* Under the title: .detail__episode-link's first two columns and gaps. */
   margin: var(--space-2) 0 0 calc(3rem + 9rem + 2 * var(--space-4));
   color: var(--color-text-muted);
   font-size: var(--font-size-sm);

@@ -1,3 +1,6 @@
+import "../ui/buttons.css";
+import "../ui/authScreen.css";
+
 import {
   type FormEvent,
   type ReactElement,
@@ -94,7 +97,8 @@ export function groupsOfFour(code: string): string {
 /**
  * The operator's screen for issuing a pairing code (#1007), drawn entirely
  * from its props: it holds no state and calls no API. `AdminPairingPage`
- * owns the request, the expiry and the clipboard.
+ * owns the request, the expiry and the clipboard. Drawn as the themed card
+ * of `ui/authScreen.css` (#1312), the code large and monospaced.
  *
  * @example
  * ```tsx
@@ -110,7 +114,7 @@ export function groupsOfFour(code: string): string {
  */
 export function AdminPairingView(props: AdminPairingViewProps): ReactElement {
   return (
-    <section aria-labelledby="admin-pairing-heading">
+    <section className="auth-card" aria-labelledby="admin-pairing-heading">
       <h2 id="admin-pairing-heading">Issue a pairing code</h2>
       {props.state.status === "form" ? (
         <IssueForm {...props} state={props.state} />
@@ -191,11 +195,15 @@ function IssueForm({
           onChange={(event) => onDeviceNameChange(event.target.value)}
         />
       </label>
-      <button type="submit" disabled={disabled}>
+      <button
+        type="submit"
+        className="button button--primary"
+        disabled={disabled}
+      >
         Issue code
       </button>
       {state.error !== undefined && (
-        <p id={errorId} role="alert">
+        <p id={errorId} className="auth-card__error" role="alert">
           {FORM_ERRORS[state.error]}
         </p>
       )}
@@ -222,22 +230,36 @@ function IssuedCode({
         Code for <IsolatedText text={state.deviceName} />:
       </p>
       <p>
-        <code>{groupsOfFour(state.deviceCode)}</code>
+        <code className="auth-card__code auth-card__code--long">
+          {groupsOfFour(state.deviceCode)}
+        </code>
       </p>
-      <p>
+      <p className="auth-card__meta">
         Expires at{" "}
         <time dateTime={state.expiresAt}>
           {new Date(state.expiresAt).toLocaleTimeString()}
         </time>
       </p>
-      <button type="button" onClick={onCopy}>
-        Copy
-      </button>
-      <button type="button" onClick={onDone}>
-        Done
-      </button>
+      <div className="auth-card__actions">
+        <button
+          type="button"
+          className="button button--primary"
+          onClick={onCopy}
+        >
+          Copy
+        </button>
+        <button
+          type="button"
+          className="button button--secondary"
+          onClick={onDone}
+        >
+          Done
+        </button>
+      </div>
       {state.copy !== "idle" && (
-        <p role="status">{COPY_MESSAGES[state.copy]}</p>
+        <p className="auth-card__meta" role="status">
+          {COPY_MESSAGES[state.copy]}
+        </p>
       )}
     </>
   );

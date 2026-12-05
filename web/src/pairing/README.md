@@ -8,7 +8,7 @@ administrator issued for it. A browser without a token sees this instead of the 
 
 | Path | |
 |---|---|
-| `PairingView.tsx` | `PairingView({ state, onDeviceNameChange, onPair, onStartOver, onIssuedCodeChange, onClaimCode })`: the stateless screen, one rendering per `PairingViewState` (#1004), with the issued-code form (#1008). |
+| `PairingView.tsx` | `PairingView({ state, onDeviceNameChange, onPair, onStartOver, onIssuedCodeChange, onClaimCode })`: the stateless screen, one rendering per `PairingViewState` (#1004), with the issued-code form (#1008), drawn as the themed card of `ui/authScreen.css` (#1312). |
 | `PairingView.test.tsx` | The name field and its limits, submitting, the issued-code field, its button and its two errors, the user code and the isolated name, each end state's own message and its "Start over", the retry delay, the unsaved state's advice, paired, and nothing stored or fetched. |
 | `PairingView.stories.tsx` | One story per state, including a typed, a checking and a rejected issued code. |
 | `PairingView.stories.test.tsx` | Renders every story and checks what each one promises. |

@@ -78,7 +78,8 @@ export function EpisodeList({
   const [chosen, setChosen] = useState<string | null>(null);
   const seasonId = chosen ?? initialSeasonId ?? series.seasons[0]?.id;
   const season = series.seasons.find((each) => each.id === seasonId);
-  if (series.seasons.length === 0 || season === undefined) {
+  // Also undefined for a series with no seasons.
+  if (season === undefined) {
     return null;
   }
   const progressById = new Map(

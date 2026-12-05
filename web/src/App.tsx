@@ -105,16 +105,18 @@ export function App(): ReactElement {
   const scrolled = useScrolled();
   if (route.page === "admin-pairing") {
     return (
-      <main>
-        <h1>Media Player</h1>
+      // `.auth-page` here and below is ui/authScreen.css's, which the two
+      // pairing views import; App.css does not define it.
+      <main className="auth-page">
+        <h1 className="auth-page__brand">Media Player</h1>
         <AdminPairingPage client={client} />
       </main>
     );
   }
   if (!paired) {
     return (
-      <main>
-        <h1>Media Player</h1>
+      <main className="auth-page">
+        <h1 className="auth-page__brand">Media Player</h1>
         <PairingPage client={client} onPaired={() => setPaired(true)} />
       </main>
     );
@@ -124,7 +126,8 @@ export function App(): ReactElement {
     return (
       <main className="app-player">
         {/* Keyed by the item, so a new title mounts a fresh page rather than
-            showing the previous title's player for one render. */}
+            showing the previous title's player for one render. Player's Up
+            next hand-over relies on it: the unmount sends the closing sample. */}
         <PlayerPage
           key={`${item.type}/${item.id}`}
           client={client}

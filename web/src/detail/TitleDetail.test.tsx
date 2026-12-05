@@ -74,6 +74,29 @@
  *     after a click on Try again (two), and the dialog named by the title.
  * 21. An unpaired browser is told so with no retry: the `p.notice__title` of
  *     the `.notice--error` and the number of buttons named `Try again` (zero).
+ * 22. A series with no seasons draws no episode list; one whose only season
+ *     is empty draws the picker over an empty list (current behaviour): the
+ *     number of `list`s named `Episodes` and of elements labelled `Season`,
+ *     and the list's own `listitem` count.
+ * 23. A click on the dimmed page closes, and a held Escape closes once: the
+ *     number of `onClose` calls after a click on `.detail__scrim`, and after an
+ *     Escape `keydown` with `repeat` set (zero) and one without (one).
+ * 24. A season's description shows under the picker unless blank: the text of
+ *     `p.detail__season-description` for season 2, and the number of them for
+ *     a season whose description is only spaces.
+ * 25. The Watched bar is capped at the end and absent without a runtime: the
+ *     number of `Watched` progressbars (one), the item holding it, its
+ *     `aria-valuenow` (`100`) and its fill's `width` (`100%`), for one
+ *     episode watched past its duration and one in progress with a duration
+ *     of 0.
+ * 26. Frames that fail to load give way to placeholders, and a backdrop that
+ *     loads fades in: the `detail__backdrop-image--loaded` class after the
+ *     backdrop's `load` event; the number of backdrop images and
+ *     `.detail__backdrop-placeholder`s after its `error` event; the number of
+ *     `<img>` and `.detail__episode-placeholder`s in an episode's item after
+ *     its frame's `error` event.
+ * 27. A movie's own `durationSeconds` wins over its `mediaInfo`'s: the dialog's
+ *     text holding `1 h 30 min` and not `1 h 44 min`.
  *
  * Out of scope: which episode is primary (`library/primaryEpisode.test.ts`),
  * the hash a link builds (`route.test.ts`), the clock and runtime text
@@ -983,6 +1006,153 @@ describe("TitleDetail", () => {
       expect(
         screen.queryAllByRole("button", { name: "Try again" }).length,
       ).toBe(0);
+    });
+  });
+
+  describe("edge paths", () => {
+    it("draws no episode list for a series with no seasons", async () => {
+      // Asserts: the counts of lists named Episodes and of elements labelled Season.
+      const dialog = await renderSeries({
+        ...SERIES,
+        seasonCount: 0,
+        episodeCount: 0,
+        seasons: [],
+      });
+
+      expect(
+        within(dialog).queryAllByRole("list", { name: "Episodes" }).length,
+      ).toBe(0);
+      expect(within(dialog).queryAllByLabelText("Season").length).toBe(0);
+    });
+
+    it("draws the picker over an empty list for a series whose only season is empty (current behaviour)", async () => {
+      // Asserts: the select labelled Season and its value; the Episodes list's own item count.
+      const dialog = await renderSeries({
+        ...SERIES,
+        seasonCount: 1,
+        episodeCount: 0,
+        seasons: [{ ...SEASON_1, episodeCount: 0, episodes: [] }],
+      });
+
+      expect(seasonSelect(dialog).value).toBe("season-1");
+      const list = within(dialog).getByRole("list", { name: "Episodes" });
+      expect(within(list).queryAllByRole("listitem").length).toBe(0);
+    });
+
+    it("closes on a click on the dimmed page, and once for a held Escape", async () => {
+      // Asserts: onClose call count after a scrim click, a repeated Escape and a fresh Escape.
+      const onClose = vi.fn<() => void>();
+      const getMovie = vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE);
+      const { container } = renderDetail(
+        detailClient({ getMovie }),
+        "movie",
+        "m-42",
+        onClose,
+      );
+      await screen.findByRole("dialog", { name: "Night and the City" });
+
+      fireEvent.click(container.querySelector(".detail__scrim") as Element);
+      expect(onClose).toHaveBeenCalledTimes(1);
+
+      fireEvent.keyDown(document, { key: "Escape", repeat: true });
+      expect(onClose).toHaveBeenCalledTimes(1);
+
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(onClose).toHaveBeenCalledTimes(2);
+    });
+
+    it("shows a season's description unless it is blank", async () => {
+      // Asserts: p.detail__season-description text for season 2; its count for a blank season 1.
+      const dialog = await renderSeries({
+        ...SERIES,
+        seasons: [
+          SPECIALS,
+          { ...SEASON_1, description: "   " },
+          { ...SEASON_2, description: "Morse returns to Oxford." },
+        ],
+      });
+      expect(
+        dialog.querySelectorAll("p.detail__season-description").length,
+      ).toBe(0);
+
+      fireEvent.change(seasonSelect(dialog), { target: { value: "season-2" } });
+
+      expect(
+        dialog.querySelector("p.detail__season-description")?.textContent,
+      ).toBe("Morse returns to Oxford.");
+    });
+
+    it("caps the Watched bar at the end and draws none without a runtime", async () => {
+      // Asserts: Watched progressbar count; the item holding it; aria-valuenow; the fill's width.
+      const inProgress: ContinueWatchingItem[] = [
+        {
+          itemType: "episode",
+          itemId: "e-11",
+          title: "The Dead of Jericho",
+          positionSeconds: 7000,
+          durationSeconds: 6000,
+          updatedAt: "2026-08-15T20:15:00Z",
+        },
+        {
+          itemType: "episode",
+          itemId: "e-12",
+          title: "The Silent World of Nicholas Quinn",
+          positionSeconds: 30,
+          durationSeconds: 0,
+          updatedAt: "2026-08-14T20:15:00Z",
+        },
+      ];
+      const dialog = await renderSeries(SERIES, inProgress);
+
+      const bars = await within(dialog).findAllByRole("progressbar", {
+        name: "Watched",
+      });
+      expect(bars.length).toBe(1);
+      const bar = bars[0] as HTMLElement;
+      expect(episodeItems(dialog)[0]?.contains(bar)).toBe(true);
+      expect(bar.getAttribute("aria-valuenow")).toBe("100");
+      expect(
+        bar.querySelector<HTMLElement>(".detail__episode-progress-fill")?.style
+          .width,
+      ).toBe("100%");
+    });
+
+    it("fades in a loaded backdrop and swaps failed frames for placeholders", async () => {
+      // Asserts: the backdrop's loaded class after load; backdrop img and placeholder counts after error; an episode item's img and placeholder counts after error.
+      const dialog = await renderSeries();
+      const backdrop = dialog.querySelector(
+        "img.detail__backdrop-image",
+      ) as HTMLImageElement;
+
+      fireEvent.load(backdrop);
+      expect(
+        dialog
+          .querySelector("img.detail__backdrop-image")
+          ?.classList.contains("detail__backdrop-image--loaded"),
+      ).toBe(true);
+
+      fireEvent.error(backdrop);
+      expect(dialog.querySelectorAll("img.detail__backdrop-image").length).toBe(
+        0,
+      );
+      expect(
+        dialog.querySelectorAll(".detail__backdrop-placeholder").length,
+      ).toBe(1);
+
+      const item = episodeItems(dialog)[0] as HTMLElement;
+      fireEvent.error(item.querySelector("img") as HTMLImageElement);
+      expect(item.querySelectorAll("img").length).toBe(0);
+      expect(item.querySelectorAll(".detail__episode-placeholder").length).toBe(
+        1,
+      );
+    });
+
+    it("prefers a movie's own runtime to its file's", async () => {
+      // Asserts: the dialog's text holds 1 h 30 min and not 1 h 44 min.
+      const dialog = await renderMovie({ durationSeconds: 5400 });
+
+      expect(dialog.textContent).toContain("1 h 30 min");
+      expect(dialog.textContent).not.toContain("1 h 44 min");
     });
   });
 });

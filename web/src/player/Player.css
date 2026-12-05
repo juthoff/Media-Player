@@ -29,6 +29,7 @@
 
 .player__notice {
   position: absolute;
+  /* No top bar here: its height stands in for the overlay's top row. */
   top: calc(var(--topbar-height) + var(--space-5));
   left: 50%;
   margin: 0;

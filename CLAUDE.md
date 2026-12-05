@@ -162,10 +162,14 @@ library nothing has touched regenerates none of them and a clean scan of every r
 frames nothing points at any more. `getImage` serves those cached frames back, unauthenticated per
 ADR 0010's settled auth question — the content-addressed id itself is the capability — `webui/`
 embeds the bundle `make build` copies from `web/dist`, which `api/` serves unauthenticated from its
-fallback route, outside the contract (ADR 0031), `web/src` (React 18, Vite, Vitest) plays the title a `#/play/{type}/{id}` hash names,
-fetching its stream URL with the device token it keeps in `localStorage` (ADR 0026) and renewing the
-URL once it expires, and offers its subtitles and, in Safari, its audio tracks in menus that
-remember the viewer's language, resolving every URL it builds against the directory the page was
-served from so it also works behind Home Assistant Ingress (ADR 0032), with pairing and the library
-pages still to come, and the directory READMEs describe what each path is *for*, which
-is not always what it currently contains.
+fallback route, outside the contract (ADR 0031), and `web/src` (React 18, Vite, Vitest) is the
+streaming client ADR 0036 describes: a dark, violet-accented app behind the device pairing screen,
+with a top bar over hash routes, a home page of a billboard and rows of 16:9 title cards, Movies and
+Series grids filtered by genre, search, and a title detail with Resume or Start over and, for a
+series, its seasons and episodes. It plays the title a `#/play/{type}/{id}` hash names under its own
+controls, fetching the stream URL with the device token it keeps in `localStorage` (ADR 0026) and
+renewing the URL once it expires, offers subtitles and, in Safari, audio tracks in a panel that
+remembers the viewer's language, records progress so a title resumes where it stopped, and counts
+down to the next episode at the end. Every URL it builds resolves against the directory the page
+was served from, so it also works behind Home Assistant Ingress (ADR 0032). The directory READMEs
+describe what each path is *for*, which is not always what it currently contains.

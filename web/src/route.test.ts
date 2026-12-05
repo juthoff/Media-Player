@@ -54,6 +54,13 @@
  *     string for `resume` and `begin`, and for an id holding a `?`.
  * 18. A play route with `start`, and one whose id holds a `?`, round-trip:
  *     `parseRoute(routeHash(route))` deep-equals `route`.
+ * 19. `start` is one query parameter among others, the first one counting,
+ *     and never rescues a refused id: the route for `start` after another
+ *     parameter, for `start` given twice, and `home` for a dot-segment id and
+ *     an unknown type each carrying `?start=resume`.
+ * 20. A search reads its query from `q` among other parameters, the first
+ *     one counting: the route's `query` for `q` after another parameter and
+ *     for `q` given twice.
  *
  * Out of scope: listening for `hashchange`, which is the caller's job.
  */
@@ -368,5 +375,39 @@ describe("where a play route starts (#1306)", () => {
   ])("round-trips %j through parseRoute", (route) => {
     // Asserts: parseRoute(routeHash(route)) deep-equals route.
     expect(parseRoute(routeHash(route))).toEqual(route);
+  });
+
+  it.each<{ hash: string; route: Route }>([
+    {
+      hash: "#/play/movie/42?x=1&start=begin",
+      route: {
+        page: "play",
+        item: { type: "movie", id: "42" },
+        start: "begin",
+      },
+    },
+    {
+      hash: "#/play/movie/42?start=resume&start=begin",
+      route: {
+        page: "play",
+        item: { type: "movie", id: "42" },
+        start: "resume",
+      },
+    },
+    { hash: "#/play/movie/..?start=resume", route: HOME },
+    { hash: "#/play/series/1?start=resume", route: HOME },
+  ])("reads $hash", ({ hash, route }) => {
+    // Asserts: the returned route.
+    expect(parseRoute(hash)).toEqual(route);
+  });
+});
+
+describe("where a search's query comes from", () => {
+  it.each([
+    { hash: "#/search?x=1&q=noir", query: "noir" },
+    { hash: "#/search?q=noir&q=heat", query: "noir" },
+  ])("reads $hash as a search for $query", ({ hash, query }) => {
+    // Asserts: the returned route's page and query.
+    expect(parseRoute(hash)).toEqual({ page: "search", query });
   });
 });

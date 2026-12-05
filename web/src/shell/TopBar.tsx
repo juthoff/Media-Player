@@ -31,7 +31,7 @@ export interface TopBarProps {
   query: string;
   /** False while the bar sits transparent over the hero; true once the page has scrolled. */
   solid: boolean;
-  /** Receives the field's text once typing has paused for 300 ms. */
+  /** Receives the field's text once typing has paused for {@link SEARCH_DEBOUNCE_MS}. */
   onQueryChange: (query: string) => void;
 }
 

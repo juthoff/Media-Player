@@ -39,6 +39,22 @@
  * 12. A new frame fades in afresh: after a rerender with a title framed by
  *     another image, the image's `src` and its `billboard__image--loaded`
  *     class (absent), then present again after that image's `load` event.
+ * 13. A series' Play starts the first episode of the first regular season
+ *     that has one (`primaryEpisode` with nothing in progress): the Play
+ *     link's `href` for specials listed first, an empty first regular season,
+ *     and specials only.
+ * 14. A frame that fails to load gives way to the placeholder: the number of
+ *     `<img>` and `.billboard__placeholder` elements after its `error` event.
+ * 15. The facts line holds the year and a movie's runtime or a series' season
+ *     count, and is left out when there is none: the text of each span in
+ *     `.billboard__meta` for a movie with a runtime, a series of one season
+ *     and of three, and the number of `.billboard__meta` elements for a movie
+ *     with neither year nor runtime.
+ * 16. An empty description draws no paragraph: the number of
+ *     `.billboard__description` elements once `getMovie` answered `""`.
+ * 17. A new title never shows the previous one's description: the
+ *     `.billboard__description` count after a rerender with another movie
+ *     whose detail is pending, and the Play link's `href`.
  *
  * Out of scope: the billboard's look (checked by eye in Storybook) and how
  * the home page picks the title (`library/pickBillboard.test.ts`).
@@ -483,5 +499,185 @@ describe("Billboard", () => {
     unmount();
 
     expect(signal?.aborted).toBe(true);
+  });
+});
+
+/**
+ * Builds a season of series `s-1` holding the given episode ids.
+ *
+ * @param number - The season's number; 0 for specials.
+ * @param episodeIds - Its episodes' ids, in order.
+ * @returns The season.
+ */
+function season(number: number, episodeIds: string[]): Season {
+  return {
+    id: `season-${number}`,
+    seriesId: "s-1",
+    number,
+    numberingMode: "season-relative",
+    episodeCount: episodeIds.length,
+    episodes: episodeIds.map((id, index) => ({
+      id,
+      seriesId: "s-1",
+      seasonId: `season-${number}`,
+      seasonNumber: number,
+      episodeNumber: index + 1,
+      title: `Episode ${id}`,
+    })),
+  };
+}
+
+describe("Billboard edge paths", () => {
+  it.each<{ label: string; seasons: Season[]; episodeId: string }>([
+    {
+      label: "specials listed first",
+      seasons: [season(0, ["e-01"]), season(1, ["e-11", "e-12"])],
+      episodeId: "e-11",
+    },
+    {
+      label: "an empty first regular season",
+      seasons: [season(0, ["e-01"]), season(1, []), season(2, ["e-21"])],
+      episodeId: "e-21",
+    },
+    {
+      label: "specials only",
+      seasons: [season(0, ["e-01", "e-02"])],
+      episodeId: "e-01",
+    },
+  ])(
+    "plays $episodeId for a series with $label",
+    async ({ seasons, episodeId }) => {
+      // Asserts: the Play link's href once getSeries answered.
+      const getSeries = vi
+        .fn<ApiClient["getSeries"]>()
+        .mockResolvedValue({ ...SERIES, seasons });
+      render(
+        <Billboard
+          title={SERIES_TITLE}
+          client={billboardClient({ getSeries })}
+        />,
+      );
+
+      await waitFor(() =>
+        expect(
+          screen.getByRole("link", { name: "Play" }).getAttribute("href"),
+        ).toBe(
+          routeHash({ page: "play", item: { type: "episode", id: episodeId } }),
+        ),
+      );
+    },
+  );
+
+  it("shows the placeholder once the frame fails to load", () => {
+    // Asserts: img count and .billboard__placeholder count after the error event.
+    const getMovie = vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE);
+    render(
+      <Billboard title={MOVIE_TITLE} client={billboardClient({ getMovie })} />,
+    );
+    const section = region("The Third Man");
+
+    fireEvent.error(section.querySelector("img") as HTMLImageElement);
+
+    expect(section.querySelectorAll("img").length).toBe(0);
+    expect(section.querySelectorAll(".billboard__placeholder").length).toBe(1);
+  });
+
+  it.each<{ label: string; title: LibraryTitle; facts: string[] }>([
+    {
+      label: "a movie with a runtime",
+      title: {
+        type: "movie",
+        summary: { ...MOVIE_SUMMARY, durationSeconds: 6240 },
+      },
+      facts: ["1949", "1 h 44 min"],
+    },
+    {
+      label: "a series of one season",
+      title: SERIES_TITLE,
+      facts: ["1987", "1 season"],
+    },
+    {
+      label: "a series of three seasons",
+      title: {
+        type: "series",
+        summary: { ...SERIES_SUMMARY, seasonCount: 3 },
+      },
+      facts: ["1987", "3 seasons"],
+    },
+  ])("lists the facts of $label", ({ title, facts }) => {
+    // Asserts: the text of each span in .billboard__meta.
+    const client = billboardClient({
+      getMovie: vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE),
+      getSeries: vi.fn<ApiClient["getSeries"]>().mockResolvedValue(SERIES),
+    });
+    const { container } = render(<Billboard title={title} client={client} />);
+
+    expect(
+      Array.from(container.querySelectorAll(".billboard__meta span")).map(
+        (span) => span.textContent,
+      ),
+    ).toEqual(facts);
+  });
+
+  it("leaves out the facts line for a movie with neither year nor runtime", () => {
+    // Asserts: the count of .billboard__meta.
+    const summary: MovieSummary = { ...MOVIE_SUMMARY };
+    delete summary.year;
+    const getMovie = vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE);
+    const { container } = render(
+      <Billboard
+        title={{ type: "movie", summary }}
+        client={billboardClient({ getMovie })}
+      />,
+    );
+
+    expect(container.querySelectorAll(".billboard__meta").length).toBe(0);
+  });
+
+  it("draws no description paragraph for an empty description", async () => {
+    // Asserts: the count of .billboard__description after getMovie answered.
+    const getMovie = vi
+      .fn<ApiClient["getMovie"]>()
+      .mockResolvedValue({ ...MOVIE, description: "" });
+    const { container } = render(
+      <Billboard title={MOVIE_TITLE} client={billboardClient({ getMovie })} />,
+    );
+
+    await waitFor(() => expect(getMovie).toHaveBeenCalledTimes(1));
+    await flush();
+
+    expect(container.querySelectorAll(".billboard__description").length).toBe(
+      0,
+    );
+  });
+
+  it("never shows the previous title's description for a new one", async () => {
+    // Asserts: the .billboard__description count after the rerender; the Play link's href.
+    const getMovie = vi
+      .fn<ApiClient["getMovie"]>()
+      .mockResolvedValueOnce(MOVIE)
+      .mockReturnValue(new Promise<never>(() => undefined));
+    const client = billboardClient({ getMovie });
+    const { container, rerender } = render(
+      <Billboard title={MOVIE_TITLE} client={client} />,
+    );
+    await waitFor(() =>
+      expect(container.querySelectorAll(".billboard__description").length).toBe(
+        1,
+      ),
+    );
+    const other: LibraryTitle = {
+      type: "movie",
+      summary: { ...MOVIE_SUMMARY, id: "m-2", title: "Odd Man Out" },
+    };
+
+    rerender(<Billboard title={other} client={client} />);
+
+    expect(container.querySelectorAll(".billboard__description").length).toBe(
+      0,
+    );
+    expect(
+      screen.getByRole("link", { name: "Play" }).getAttribute("href"),
+    ).toBe(routeHash({ page: "play", item: { type: "movie", id: "m-2" } }));
   });
 });

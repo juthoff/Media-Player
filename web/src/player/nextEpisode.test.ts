@@ -33,6 +33,8 @@
  * 14. `toNextUp` percent-encodes the id in `href` and leaves the untrusted
  *     title as it is: `href` and `title` for an id holding a slash and a
  *     title holding markup.
+ * 15. `toNextUp` with a frame id the client refuses (it throws): no throw,
+ *     and no `imageUrl` key, so the card falls back to no frame.
  *
  * Out of scope: fetching the series (`useNextEpisode.test.ts`) and drawing the
  * card (`NextEpisodeCard.test.tsx`).
@@ -318,5 +320,16 @@ describe("toNextUp", () => {
     expect(next.href).toBe("#/play/episode/a%2Fb%20c");
     expect(next.title).toBe("<b>Specials</b>");
     expect(next.episodeLabel).toBe("S0:E3");
+  });
+
+  it("drops a frame the client refuses instead of throwing", () => {
+    // Asserts: no throw; the imageUrl key's absence.
+    const refuse = (): string => {
+      throw new Error("unsafe id");
+    };
+
+    const next = toNextUp(episode("e-11", 1, 1, { imageId: ".." }), refuse);
+
+    expect("imageUrl" in next).toBe(false);
   });
 });

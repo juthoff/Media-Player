@@ -172,6 +172,7 @@ export function TitleRow({
    */
   function focusCard(index: number): void {
     setActive(index);
+    // TitleCard's own link, the one tab stop each card has.
     const link =
       track.current?.querySelectorAll<HTMLAnchorElement>(".title-card__frame")[
         index

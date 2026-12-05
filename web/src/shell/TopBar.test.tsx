@@ -34,6 +34,12 @@
  *     `searchbox` roles and the toggle's `aria-expanded`.
  * 13. The open toggle names the field it controls: its `aria-controls`
  *     against the searchbox's `id`.
+ * 14. The field follows navigation to another query but not a re-render: the
+ *     searchbox's `value` after typing, after a rerender with the same props,
+ *     and after one with a new `query`.
+ * 15. The Search button of an open field puts the caret back in it and leaves
+ *     it open: `document.activeElement`, the number of `searchbox` roles and
+ *     the button's `aria-expanded` after a click.
  *
  * Timers are Vitest's fake `setTimeout`/`clearTimeout` where a scenario
  * needs them, restored after each test.
@@ -320,5 +326,36 @@ describe("TopBar", () => {
     vi.advanceTimersByTime(300);
 
     expect(onQueryChange).not.toHaveBeenCalled();
+  });
+
+  it("keeps the typed text over a re-render and replaces it on navigation to another query", () => {
+    // Asserts: the searchbox's value after typing, after a same-props rerender, and after a new query.
+    const props: TopBarProps = {
+      current: "search",
+      query: "noir",
+      solid: false,
+      onQueryChange: vi.fn<(query: string) => void>(),
+    };
+    const { rerender } = render(<TopBar {...props} />);
+    fireEvent.change(searchBox(), { target: { value: "noi" } });
+    expect(searchBox().value).toBe("noi");
+
+    rerender(<TopBar {...props} />);
+    expect(searchBox().value).toBe("noi");
+
+    rerender(<TopBar {...props} query="heat" />);
+    expect(searchBox().value).toBe("heat");
+  });
+
+  it("puts the caret back in an open field from the Search button, leaving it open", () => {
+    // Asserts: document.activeElement; searchbox count; aria-expanded after the click.
+    renderTopBar({ current: "search", query: "noir" });
+    searchButton().focus();
+
+    fireEvent.click(searchButton());
+
+    expect(document.activeElement).toBe(searchBox());
+    expect(screen.queryAllByRole("searchbox").length).toBe(1);
+    expect(searchButton().getAttribute("aria-expanded")).toBe("true");
   });
 });

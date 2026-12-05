@@ -95,6 +95,7 @@
 }
 
 .title-card__frame:has(.title-card__progress) .title-card__label {
+  /* Lifted clear of the progress bar, which is 4px tall. */
   bottom: calc(var(--space-3) + 4px);
 }
 

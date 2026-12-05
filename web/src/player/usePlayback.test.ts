@@ -88,6 +88,11 @@
  * 29. The context carries what the next episode is looked up by (#1310):
  *     `state.context.seriesId`, raw and unencoded, for an episode whose
  *     series id holds a slash, and no `seriesId` key at all for a movie.
+ * 30. `start` is read when the load lands: the ready `state.startAt` after a
+ *     rerender from `resume` to `begin` while both requests were pending, and
+ *     the number of `getMovie` calls.
+ * 31. A saved position that is not a finite number, or is below zero, starts
+ *     over: the ready `state.startAt` and `resume` for Infinity, NaN and -5.
  *
  * Every full-state `toEqual` above also expects `audioTracks: []`, the
  * fixtures' empty list, and the movie's `context`.
@@ -1326,4 +1331,45 @@ describe("usePlayback start position", () => {
     expect(fake.createStreamUrl).toHaveBeenCalledTimes(1);
     expect(result.current.state.status).toBe("ready");
   });
+
+  it("reads a start that changed while the load was pending", async () => {
+    // Asserts: the ready state's startAt; getMovie call count.
+    const fake = fakeClient();
+    const { result, rerender } = renderWithStart(fake, MOVIE_ITEM, "resume");
+
+    rerender({ current: MOVIE_ITEM, start: "begin" });
+    await act(async () => {
+      nth(fake.metadata, 0).resolve(STARTED_MOVIE);
+      nth(fake.streams, 0).resolve(stream(FIRST_URL));
+    });
+
+    expect(startOf(result.current.state).startAt).toBe(0);
+    expect(fake.getMovie).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { label: "Infinity", positionSeconds: Number.POSITIVE_INFINITY },
+    { label: "NaN", positionSeconds: Number.NaN },
+    { label: "-5", positionSeconds: -5 },
+  ])(
+    "starts over from a saved position of $label",
+    async ({ positionSeconds }) => {
+      // Asserts: the ready state's startAt and resume.
+      const fake = fakeClient();
+      const { result } = renderWithStart(fake, MOVIE_ITEM, "resume");
+
+      await act(async () => {
+        nth(fake.metadata, 0).resolve({
+          ...MOVIE,
+          progress: { ...SAVED, positionSeconds },
+        });
+        nth(fake.streams, 0).resolve(stream(FIRST_URL));
+      });
+
+      expect(startOf(result.current.state)).toEqual({
+        startAt: 0,
+        resume: false,
+      });
+    },
+  );
 });

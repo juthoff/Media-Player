@@ -34,6 +34,13 @@
  *     and true, `onDismiss`'s and `onPlay`'s call counts after a click.
  * 11. Unmounting leaves no timer and plays nothing: `vi.getTimerCount()` after
  *     unmounting and `onPlay`'s call count 20 s later.
+ * 12. The hand-over happens once however it is asked for: `onPlay`'s call
+ *     count after two clicks on `Play now` and the countdown running out.
+ * 13. The progress bar shrinks with the countdown: the inline `width` of
+ *     `.next-episode__progress` at the start, after 3 s, and after 1 s of a
+ *     four-second countdown.
+ * 14. The countdown hands over through the latest `onPlay`: after a rerender
+ *     with a new callback, each callback's call count once it runs out.
  *
  * Out of scope: when the player shows the card and what playing means there
  * (`Player.test.tsx`), and the look (checked by eye in the workshop).
@@ -332,5 +339,52 @@ describe("NextEpisodeCard", () => {
     expect(vi.getTimerCount()).toBe(0);
     advance(20_000);
     expect(props.onPlay).not.toHaveBeenCalled();
+  });
+
+  it("hands over once, after Play now twice and the countdown running out", () => {
+    // Asserts: onPlay call count after two Play now clicks and after 10 s more.
+    const { props } = renderCard();
+    const link = within(card()).getByRole("link", { name: "Play now" });
+
+    fireEvent.click(link);
+    fireEvent.click(link);
+    expect(props.onPlay).toHaveBeenCalledTimes(1);
+
+    advance(10_000);
+    expect(props.onPlay).toHaveBeenCalledTimes(1);
+  });
+
+  it("shrinks the progress bar as the countdown runs", () => {
+    // Asserts: the inline width of .next-episode__progress at 0 s, 3 s, and 1 s into a 4 s countdown.
+    /**
+     * The progress bar's inline width.
+     *
+     * @param container - The rendered card's container.
+     * @returns The width.
+     */
+    const width = (container: HTMLElement): string | undefined =>
+      container.querySelector<HTMLElement>(".next-episode__progress")?.style
+        .width;
+    const ten = renderCard();
+    expect(width(ten.container)).toBe("100%");
+    advance(3_000);
+    expect(width(ten.container)).toBe("70%");
+    cleanup();
+
+    const four = renderCard({ seconds: 4 });
+    advance(1_000);
+    expect(width(four.container)).toBe("75%");
+  });
+
+  it("hands over through the onPlay of the latest render", () => {
+    // Asserts: the first and the second onPlay's call counts once the countdown runs out.
+    const { props, rerender } = renderCard();
+    const latest = vi.fn<() => void>();
+
+    rerender(<NextEpisodeCard {...props} onPlay={latest} />);
+    advance(10_000);
+
+    expect(props.onPlay).not.toHaveBeenCalled();
+    expect(latest).toHaveBeenCalledTimes(1);
   });
 });

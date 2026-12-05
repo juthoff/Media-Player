@@ -45,6 +45,15 @@
  *     kept or already sent, a `hidden` or `unmount` update carries
  *     `completed` (true) at its `positionSeconds`; after a later seek it
  *     carries no `completed` key.
+ * 13. An `ended` sample kept behind a pending request still goes out marked:
+ *     the second call's update (`positionSeconds`, `completed` true) and
+ *     `keepalive` (false) once the first resolves.
+ * 14. A new item does not inherit the old one's finished mark: the update and
+ *     `type` of a `hidden` sample for the new item after the old one ended.
+ * 15. A keepalive request neither holds back the next sample nor escapes when
+ *     it fails: the number of calls right after an `interval` sample while a
+ *     `hidden` one is pending, then after the `hidden` one rejects, and the
+ *     calls to every console method.
  *
  * Out of scope: the HTTP request itself (`api/client.test.ts`), and when the
  * player emits samples (`Player.test.tsx`).
@@ -498,5 +507,56 @@ describe("useProgressRecorder", () => {
     expect(
       fake.upsertProgress.mock.calls.filter(([kind]) => kind === "movie"),
     ).toHaveLength(1);
+  });
+
+  it("sends an ended sample kept behind a pending request marked completed once it settles", async () => {
+    // Asserts: the second call's update and keepalive after the first resolves.
+    const fake = recorderClient();
+    const { result } = renderRecorder(fake);
+    send(result.current, sample("pause", 5400));
+    send(result.current, sample("ended", DURATION));
+    expect(fake.upsertProgress).toHaveBeenCalledTimes(1);
+
+    await settle(() => nth(fake.pending, 0).resolve(PROGRESS));
+
+    const [, , update, options] = callOf(fake, 1);
+    expect(update).toEqual({ positionSeconds: DURATION, completed: true });
+    expect(options?.keepalive).toBe(false);
+  });
+
+  it("does not carry the old item's finished mark over to a new item", () => {
+    // Asserts: the new item's hidden update and its type.
+    const fake = recorderClient();
+    const { result, rerender } = renderRecorder(fake);
+    send(result.current, sample("ended", DURATION));
+
+    rerender({ current: EPISODE_ITEM });
+    send(result.current, sample("hidden", 30));
+
+    const [type, , update] = callOf(fake, 1);
+    expect(type).toBe("episode");
+    expect(update).toEqual({ positionSeconds: 30 });
+  });
+
+  it("sends the next sample while a keepalive one is pending, and swallows that one's failure", async () => {
+    // Asserts: call count after the interval sample and after the hidden one rejects; the calls to every console method.
+    const spies = CONSOLE_METHODS.map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => undefined),
+    );
+    const fake = recorderClient();
+    const { result } = renderRecorder(fake);
+    send(result.current, sample("hidden", 300));
+
+    send(result.current, sample("interval", 310));
+    expect(fake.upsertProgress).toHaveBeenCalledTimes(2);
+    expect(callOf(fake, 1)[3]?.keepalive).toBe(false);
+
+    await settle(() =>
+      nth(fake.pending, 0).reject(new TypeError("Failed to fetch")),
+    );
+    await settle(() => undefined);
+
+    expect(fake.upsertProgress).toHaveBeenCalledTimes(2);
+    expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
   });
 });

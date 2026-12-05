@@ -26,6 +26,11 @@
  *    signal's `aborted`, the second call's arguments, `result.current` right
  *    after the change (null, not the previous episode's next), after the old
  *    answer lands late (null), and after the new answer.
+ * 9. Turning to a movie drops the offer at once: `result.current` after a
+ *    rerender with no episode id, and the number of `getSeries` calls.
+ * 10. A next episode whose frame id the client refuses is still offered,
+ *     without a frame: `result.current`'s `id` and `href`, the absence of an
+ *     `imageUrl` key, and the calls to every console method.
  *
  * Out of scope: the ordering rule (`nextEpisode.test.ts`) and HTTP
  * (`api/client.test.ts`); the `ApiError` here is produced by the real client
@@ -416,5 +421,50 @@ describe("useNextEpisode", () => {
     });
 
     expect(result.current?.id).toBe("e-12");
+  });
+
+  it("drops the offer at once when the ids turn to a movie's", async () => {
+    // Asserts: result.current after the rerender; getSeries call count.
+    const fake = seriesClient();
+    const { result, rerender } = renderNext(fake.client, {
+      episodeId: "e-11",
+      seriesId: "s-7",
+    });
+    await act(async () => {
+      nth(fake.answers, 0).resolve(SERIES);
+    });
+    expect(result.current?.id).toBe("e-12");
+
+    rerender({ episodeId: null, seriesId: undefined });
+
+    expect(result.current).toBeNull();
+    expect(fake.getSeries).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers a next episode whose frame id the client refuses, without a frame", async () => {
+    // Asserts: result.current's id and href; no imageUrl key; the calls to every console method.
+    const spies = CONSOLE_METHODS.map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => undefined),
+    );
+    const answer = deferred<Series>();
+    const client = fakeClient({
+      getSeries: () => answer.promise,
+      imageUrl: () => {
+        throw new Error("unsafe id");
+      },
+    });
+    const { result } = renderNext(client, {
+      episodeId: "e-11",
+      seriesId: "s-7",
+    });
+
+    await act(async () => {
+      answer.resolve(SERIES);
+    });
+
+    expect(result.current?.id).toBe("e-12");
+    expect(result.current?.href).toBe("#/play/episode/e-12");
+    expect(result.current !== null && "imageUrl" in result.current).toBe(false);
+    expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
   });
 });

@@ -196,6 +196,23 @@
  * 67. The card's appearance is announced once: the announcer's text
  *     (`Next episode in 10 seconds.`) when it appears, and after a later
  *     `timeupdate`.
+ * 68. A seek after the end decides by the element's `ended`: still at the end
+ *     the card keeps counting (the number in `Playing in {n}` 1 s later); back
+ *     in the film it goes away and hands nothing over (the region, and
+ *     `location.hash` 15 s later).
+ *
+ * Edge paths:
+ * 69. Escape without a context goes home, the default heading's Back route:
+ *     `location.hash` (`#/`) and the `fireEvent` return value.
+ * 70. A held key repeats seeking but not a toggle: for a `keydown` with
+ *     `repeat` set, the number of calls to `play` after Space and the video's
+ *     `currentTime` after ArrowRight, and both `fireEvent` return values.
+ * 71. ArrowUp on a muted video starts from silence and unmutes: the video's
+ *     `volume` and `muted`, and the announcer's text.
+ * 72. The buffered bar ends where the range holding the position ends, else
+ *     where the last range does: the `width` of `.player-overlay__buffered`
+ *     for a position inside the first and the second of three ranges, and for
+ *     one between ranges.
  */
 import type { components } from "@media-player/api-client";
 import {
@@ -1257,8 +1274,14 @@ interface MediaValues {
   muted?: boolean;
   /** Whether playback is paused. */
   paused?: boolean;
+  /** Whether playback has reached the end. */
+  ended?: boolean;
   /** The buffered ranges. */
-  buffered?: { length: number; start: () => number; end: () => number };
+  buffered?: {
+    length: number;
+    start: (index: number) => number;
+    end: (index: number) => number;
+  };
 }
 
 /**
@@ -2698,5 +2721,96 @@ describe("Player next episode", () => {
 
     moveTo(video, SAMPLE_DURATION - 19);
     expect(announcer(root).textContent).toBe("Next episode in 10 seconds.");
+  });
+
+  it("keeps counting after a seek that stays at the end, and drops the card after one back into the film", () => {
+    // Asserts: the shown number 1 s after a seeked at the end; the region and location.hash after a seeked back to 100 s and 15 s more.
+    const { video } = renderWithNext();
+    moveTo(video, SAMPLE_DURATION);
+    stubMedia(video, { ended: true });
+    end(video);
+    expect(countdown()).toBe(10);
+    const hashBefore = window.location.hash;
+
+    fireEvent.seeked(video);
+    advance(1_000);
+    expect(countdown()).toBe(9);
+
+    stubMedia(video, { ended: false });
+    moveTo(video, 100);
+    fireEvent.seeked(video);
+    expect(upNext()).toBeNull();
+
+    advance(15_000);
+    expect(upNext()).toBeNull();
+    expect(window.location.hash).toBe(hashBefore);
+  });
+});
+
+describe("Player edge paths", () => {
+  it("goes home on Escape without a context", () => {
+    // Asserts: location.hash after Escape; the fireEvent return value.
+    window.location.hash = PLAY_HASH;
+    render(<Player title="Film" streamUrl={STREAM_URL} />);
+
+    expect(press("Escape")).toBe(false);
+
+    expect(window.location.hash).toBe("#/");
+  });
+
+  it("repeats a held arrow's seek but not a held Space's toggle", () => {
+    // Asserts: play call count and fireEvent return value for a repeated Space; currentTime and return value for a repeated ArrowRight.
+    const { play } = stubPlayback();
+    const { video } = renderPlayer();
+    stubMedia(video, { currentTime: 100 });
+    fireEvent.timeUpdate(video);
+
+    expect(press(" ", { repeat: true })).toBe(false);
+    expect(play).not.toHaveBeenCalled();
+
+    expect(press("ArrowRight", { repeat: true })).toBe(false);
+    expect(video.currentTime).toBe(110);
+  });
+
+  it("raises a muted video's volume from silence and unmutes it", () => {
+    // Asserts: video.volume and video.muted after ArrowUp; the announcer's text.
+    const { video, root } = renderPlayer();
+    stubMedia(video, { muted: true });
+    fireEvent.volumeChange(video);
+
+    press("ArrowUp");
+
+    expect(video.volume).toBeCloseTo(0.1, 5);
+    expect(video.muted).toBe(false);
+    expect(announcer(root).textContent).toBe("Volume 10%");
+  });
+
+  it("draws the buffered bar to the end of the range holding the position, else of the last range", () => {
+    // Asserts: the width of .player-overlay__buffered at 100 s, 3000 s and 2000 s.
+    const starts = [0, 2700, 4320];
+    const ends = [1350, 4050, 5400];
+    const { video, root } = renderPlayer();
+    stubMedia(video, {
+      buffered: {
+        length: 3,
+        start: (index) => starts[index] ?? Number.NaN,
+        end: (index) => ends[index] ?? Number.NaN,
+      },
+    });
+    /**
+     * The buffered bar's width once the video is at `seconds`.
+     *
+     * @param seconds - The position.
+     * @returns The inline width.
+     */
+    const widthAt = (seconds: number): string | undefined => {
+      moveTo(video, seconds);
+      return root.querySelector<HTMLElement>(".player-overlay__buffered")?.style
+        .width;
+    };
+
+    expect(widthAt(100)).toBe("25%");
+    expect(widthAt(3000)).toBe("75%");
+    expect(widthAt(2000)).toBe("100%");
   });
 });

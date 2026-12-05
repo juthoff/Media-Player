@@ -13,6 +13,7 @@
   margin-block: var(--space-2);
 }
 
+/* INVARIANT: Skeleton.css repeats these breakpoints for .skeleton--row. */
 @media (min-width: 37.5rem) {
   .title-row {
     --row-visible: 3.2;
@@ -79,6 +80,7 @@
 /* The paging arrows: a gutter-wide strip at each edge over a fade of the page. */
 .title-row__arrow {
   position: absolute;
+  /* The track's block padding, so an arrow spans the cards only. */
   top: var(--space-4);
   bottom: var(--space-5);
   z-index: 4;

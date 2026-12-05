@@ -1,19 +1,16 @@
 import "../ui/buttons.css";
 import "./Billboard.css";
 
-import type { components } from "@media-player/api-client";
 import { type ReactElement, useEffect, useId, useState } from "react";
 
 import type { ApiClient } from "../api/client";
 import type { LibraryTitle } from "../library/buildRows";
 import { frameUrl } from "../library/cards";
+import { primaryEpisode } from "../library/primaryEpisode";
 import { routeHash } from "../route";
 import { formatRuntime } from "../ui/format";
 import { InfoIcon, PlayIcon } from "../ui/icons";
 import { IsolatedText } from "../ui/IsolatedText";
-
-/** A series as `getSeries` answers it, seasons and episodes in order. */
-type Series = components["schemas"]["Series"];
 
 /** How many genres the billboard lists, at most. */
 const MAX_GENRES = 3;
@@ -26,23 +23,6 @@ interface Detail {
   description: string | undefined;
   /** For a series, the episode Play starts; undefined for a movie or an empty series. */
   episodeId: string | undefined;
-}
-
-/**
- * The episode a series' Play starts on the billboard: the first episode of
- * the first numbered season that has one, so a specials season (0) is not
- * what a newcomer starts with; failing that, the first episode at all.
- *
- * @param series - The series with its seasons, in order.
- * @returns The episode's id, or undefined when the series has none.
- */
-function firstEpisodeId(series: Series): string | undefined {
-  const regular = series.seasons.find(
-    (season) => season.number >= 1 && season.episodes.length > 0,
-  );
-  const season =
-    regular ?? series.seasons.find((each) => each.episodes.length > 0);
-  return season?.episodes[0]?.id;
 }
 
 /** Props for {@link Billboard}. */
@@ -92,7 +72,8 @@ export function Billboard({ title, client }: BillboardProps): ReactElement {
           }))
         : client.getSeries(summary.id, signal).then((series) => ({
             description: series.description ?? undefined,
-            episodeId: firstEpisodeId(series),
+            // With no progress given, the first regular episode, else the first at all.
+            episodeId: primaryEpisode(series, [])?.episode.id,
           }));
     request.then(
       (found) => {

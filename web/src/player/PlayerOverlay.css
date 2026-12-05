@@ -190,6 +190,7 @@
 .player-overlay__seek::-webkit-slider-thumb {
   width: 1rem;
   height: 1rem;
+  /* WebKit does not centre a restyled thumb: (1.5rem scrubber - 1rem) / 2. */
   margin-top: 0.25rem;
   border: 0;
   border-radius: var(--radius-pill);

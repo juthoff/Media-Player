@@ -8,6 +8,7 @@
 .next-episode {
   position: absolute;
   right: var(--page-gutter);
+  /* Clears the overlay's scrubber and controls row (PlayerOverlay.css). */
   bottom: 7rem;
   z-index: 1;
   display: flex;
