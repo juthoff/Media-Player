@@ -84,6 +84,12 @@
  * 22. `#/search?q=heat` draws the search results from the listings (#1307):
  *     the level-1 heading's text and, once the listings answer, the card
  *     title text of each direct `li` of the list named `Results`.
+ * 23. A play link resumes a title the household left unfinished (#1309): on
+ *     `#/play/movie/42` with saved progress at 1830.25 s, the video's
+ *     `currentTime` after `loadedmetadata`.
+ * 24. A play link asking to begin starts from the start despite that
+ *     progress: on `#/play/movie/42?start=begin`, the video's `currentTime`
+ *     after `loadedmetadata` (0).
  *
  * The document path is reset to `/` and real timers restored after each test
  * as well.
@@ -885,6 +891,69 @@ describe("App", () => {
 
       await waitFor(() => expect(back).toHaveBeenCalledTimes(1));
       expect(window.location.hash).toBe(TITLE_HASH);
+    });
+  });
+
+  describe("resuming playback (#1309)", () => {
+    /** {@link libraryServer} whose movie `42` carries saved, unfinished progress. */
+    const resumeServer: typeof fetch = async (input, init) => {
+      if (urlOf(input).endsWith("/api/v1/movies/42")) {
+        return jsonResponse(200, {
+          ...MOVIE_42,
+          progress: {
+            itemType: "movie",
+            itemId: "42",
+            positionSeconds: 1830.25,
+            durationSeconds: 5460.5,
+            completed: false,
+            updatedAt: "2026-08-14T20:15:00Z",
+          },
+        } satisfies Movie);
+      }
+      return libraryServer(input, init);
+    };
+
+    /**
+     * Waits for the player to load movie `42`, then fires `loadedmetadata`
+     * on a video sitting at 0 s.
+     *
+     * @param container - The element `render` mounted into.
+     * @returns The video's `currentTime` after the player's seek.
+     */
+    async function positionAfterLoad(container: HTMLElement): Promise<number> {
+      await waitFor(() =>
+        expect(container.querySelector("video")?.getAttribute("src")).toBe(
+          STREAM_42.url,
+        ),
+      );
+      const video = container.querySelector("video");
+      if (video === null) {
+        throw new Error("expected a <video>");
+      }
+      Object.defineProperty(video, "currentTime", {
+        value: 0,
+        writable: true,
+        configurable: true,
+      });
+      fireEvent.loadedMetadata(video);
+      return video.currentTime;
+    }
+
+    it("resumes an unfinished movie at its saved position on a plain play link", async () => {
+      // Asserts: the video's currentTime after loadedmetadata.
+      const { container } = renderPaired("#/play/movie/42", resumeServer);
+
+      expect(await positionAfterLoad(container)).toBe(1830.25);
+    });
+
+    it("starts from the beginning on a play link with start=begin despite saved progress", async () => {
+      // Asserts: the video's currentTime after loadedmetadata.
+      const { container } = renderPaired(
+        "#/play/movie/42?start=begin",
+        resumeServer,
+      );
+
+      expect(await positionAfterLoad(container)).toBe(0);
     });
   });
 });

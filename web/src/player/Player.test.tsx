@@ -142,6 +142,29 @@
  *     named `Audio & subtitles` with subtitle tracks, without any, with an
  *     empty track list, with an aligned two-track audio list, and with an
  *     aligned one-track list; the Audio combobox inside the opened group.
+ *
+ * Playback samples for progress recording (#1309), on fake timers, after
+ * `loadedmetadata` with a duration of 5400 s; each sample is asserted whole
+ * (`reason`, `positionSeconds`, `durationSeconds`):
+ * 51. While playing, a sample every ten seconds: `onSample`'s calls at 9999 ms
+ *     (none), at 10 000 ms and at 20 000 ms, each with the position then.
+ * 52. No interval samples while paused: `onSample`'s calls after 30 s without
+ *     `play`, and after a `pause` (only the `pause` sample) and 30 s more.
+ * 53. The interval restarts on `play`: after 6 s of playback, a pause and a
+ *     new `play`, `onSample`'s calls at 9999 ms and 10 000 ms after it.
+ * 54. `pause`, `seeked` and `ended` each emit one sample of that reason, and
+ *     `ended` stops the interval: `onSample`'s calls after each event and 30 s
+ *     after `ended`.
+ * 55. Leaving the page emits `hidden`: `onSample`'s calls after a
+ *     `visibilitychange` with `document.visibilityState` `hidden`, none for
+ *     `visible`, and one after `pagehide` on `window`.
+ * 56. Unmounting emits `unmount` once and leaves no timer: `onSample`'s calls
+ *     after unmounting mid-playback and 30 s later, and `vi.getTimerCount()`.
+ * 57. Nothing is emitted before metadata loads: `onSample`'s call count after
+ *     `play`, `pause`, `seeked`, `ended`, `hidden`, `pagehide`, 30 s and
+ *     unmounting, with jsdom's unknown duration and no `loadedmetadata`.
+ * 58. Without `onSample`, the same events and an unmount neither throw nor
+ *     leave a timer: `vi.getTimerCount()` after unmounting.
  */
 import type { components } from "@media-player/api-client";
 import {
@@ -156,6 +179,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Player, type PlayerProps } from "./Player";
 import type { PlaybackContext } from "./usePlayback";
+// Type-only, so this file still loads, and its other tests still run, before
+// that module exists.
+import type { PlaybackSample } from "./useProgressRecorder";
 
 /** One subtitle track as `mediaInfo.subtitleTracks` lists it. */
 type SubtitleTrack = components["schemas"]["SubtitleTrack"];
@@ -2105,5 +2131,264 @@ describe("Player panel", () => {
     fireEvent.loadedMetadata(video);
 
     expect(screen.queryByRole("button", { name: PANEL })).toBeNull();
+  });
+});
+
+/**
+ * How often a playing video is sampled, spelled out rather than imported as
+ * `PROGRESS_INTERVAL_MS` so this file still loads, and its other tests still
+ * run, before `useProgressRecorder` exists.
+ */
+const SAMPLE_INTERVAL_MS = 10_000;
+
+/** The duration {@link renderPlayer} gives the video, in seconds. */
+const SAMPLE_DURATION = 5400;
+
+/**
+ * Builds the sample the player should emit at `positionSeconds` of
+ * {@link SAMPLE_DURATION}.
+ *
+ * @param reason - Why it sampled.
+ * @param positionSeconds - The video's position then.
+ * @returns The sample.
+ */
+function sampleAt(
+  reason: PlaybackSample["reason"],
+  positionSeconds: number,
+): PlaybackSample {
+  return { reason, positionSeconds, durationSeconds: SAMPLE_DURATION };
+}
+
+/**
+ * Moves the video's position and announces it with `timeupdate`, as a
+ * playing element does.
+ *
+ * @param video - The element under test.
+ * @param seconds - The new position.
+ */
+function moveTo(video: HTMLVideoElement, seconds: number): void {
+  stubMedia(video, { currentTime: seconds });
+  fireEvent.timeUpdate(video);
+}
+
+/**
+ * Sets `document.visibilityState` and fires `visibilitychange` on the
+ * document, as a browser does when the tab is hidden or shown again.
+ *
+ * @param state - The new visibility.
+ */
+function changeVisibility(state: DocumentVisibilityState): void {
+  Object.defineProperty(document, "visibilityState", {
+    value: state,
+    configurable: true,
+  });
+  fireEvent(document, new Event("visibilitychange"));
+}
+
+describe("Player progress samples", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+  });
+
+  afterEach(() => {
+    // Drops the own property changeVisibility defined, uncovering jsdom's own.
+    Reflect.deleteProperty(document, "visibilityState");
+    vi.useRealTimers();
+  });
+
+  /**
+   * Moves the fake clock on inside `act`.
+   *
+   * @param ms - How far.
+   */
+  function advance(ms: number): void {
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+  }
+
+  /**
+   * Renders the player with `onSample` and loads its metadata, paused at 0
+   * of {@link SAMPLE_DURATION}.
+   *
+   * @param onSample - The sample callback under test.
+   * @returns The `render` result, the video and the player's root.
+   */
+  function renderSampling(onSample: (sample: PlaybackSample) => void) {
+    const rendered = renderPlayer({ onSample });
+    fireEvent.loadedMetadata(rendered.video);
+    return rendered;
+  }
+
+  /**
+   * Every sample `onSample` received, in order.
+   *
+   * @param onSample - The mock.
+   * @returns The samples.
+   */
+  function samples(
+    onSample: ReturnType<typeof vi.fn<(sample: PlaybackSample) => void>>,
+  ): PlaybackSample[] {
+    return onSample.mock.calls.map(([sample]) => sample);
+  }
+
+  it("samples the position every ten seconds while playing", () => {
+    // Asserts: onSample's samples at 9999 ms, 10 000 ms and 20 000 ms of playback.
+    const onSample = vi.fn<(sample: PlaybackSample) => void>();
+    const { video } = renderSampling(onSample);
+    moveTo(video, 125.5);
+    setPlaying(video, true);
+
+    advance(SAMPLE_INTERVAL_MS - 1);
+    expect(samples(onSample)).toEqual([]);
+    advance(1);
+    expect(samples(onSample)).toEqual([sampleAt("interval", 125.5)]);
+
+    moveTo(video, 135.5);
+    advance(SAMPLE_INTERVAL_MS);
+    expect(samples(onSample)).toEqual([
+      sampleAt("interval", 125.5),
+      sampleAt("interval", 135.5),
+    ]);
+  });
+
+  it("emits no interval samples while paused, before play or after a pause", () => {
+    // Asserts: onSample's samples after 30 s unplayed, after a pause, and 30 s after it.
+    const onSample = vi.fn<(sample: PlaybackSample) => void>();
+    const { video } = renderSampling(onSample);
+    moveTo(video, 60);
+
+    advance(30_000);
+    expect(samples(onSample)).toEqual([]);
+
+    setPlaying(video, true);
+    setPlaying(video, false);
+    expect(samples(onSample)).toEqual([sampleAt("pause", 60)]);
+    advance(30_000);
+    expect(samples(onSample)).toEqual([sampleAt("pause", 60)]);
+  });
+
+  it("restarts the ten-second interval when playback resumes", () => {
+    // Asserts: onSample's samples 9999 ms and 10 000 ms after a play that followed 6 s of playback and a pause.
+    const onSample = vi.fn<(sample: PlaybackSample) => void>();
+    const { video } = renderSampling(onSample);
+    moveTo(video, 200);
+    setPlaying(video, true);
+    advance(6_000);
+    setPlaying(video, false);
+    setPlaying(video, true);
+
+    advance(SAMPLE_INTERVAL_MS - 1);
+    expect(samples(onSample)).toEqual([sampleAt("pause", 200)]);
+    advance(1);
+    expect(samples(onSample)).toEqual([
+      sampleAt("pause", 200),
+      sampleAt("interval", 200),
+    ]);
+  });
+
+  it("emits one sample on pause, on seeked and on ended, and none after the end", () => {
+    // Asserts: onSample's samples after each event and 30 s after ended.
+    const onSample = vi.fn<(sample: PlaybackSample) => void>();
+    const { video } = renderSampling(onSample);
+    moveTo(video, 300);
+    setPlaying(video, true);
+
+    setPlaying(video, false);
+    expect(samples(onSample)).toEqual([sampleAt("pause", 300)]);
+
+    moveTo(video, 900);
+    fireEvent.seeked(video);
+    expect(samples(onSample)).toEqual([
+      sampleAt("pause", 300),
+      sampleAt("seeked", 900),
+    ]);
+
+    setPlaying(video, true);
+    moveTo(video, SAMPLE_DURATION);
+    stubMedia(video, { paused: true });
+    fireEvent.ended(video);
+    advance(30_000);
+    expect(samples(onSample)).toEqual([
+      sampleAt("pause", 300),
+      sampleAt("seeked", 900),
+      sampleAt("ended", SAMPLE_DURATION),
+    ]);
+  });
+
+  it("emits hidden when the page is hidden or left, and nothing when it becomes visible", () => {
+    // Asserts: onSample's samples after visibilitychange to visible, to hidden, and after pagehide.
+    const onSample = vi.fn<(sample: PlaybackSample) => void>();
+    const { video } = renderSampling(onSample);
+    moveTo(video, 420);
+
+    changeVisibility("visible");
+    expect(samples(onSample)).toEqual([]);
+
+    changeVisibility("hidden");
+    expect(samples(onSample)).toEqual([sampleAt("hidden", 420)]);
+
+    moveTo(video, 430);
+    fireEvent(window, new Event("pagehide"));
+    expect(samples(onSample)).toEqual([
+      sampleAt("hidden", 420),
+      sampleAt("hidden", 430),
+    ]);
+  });
+
+  it("emits unmount once when unmounted mid-playback and leaves no timer behind", () => {
+    // Asserts: vi.getTimerCount() after unmount; onSample's samples after unmount and 30 s later.
+    const onSample = vi.fn<(sample: PlaybackSample) => void>();
+    const { video, unmount } = renderSampling(onSample);
+    moveTo(video, 512);
+    setPlaying(video, true);
+
+    unmount();
+
+    expect(vi.getTimerCount()).toBe(0);
+    advance(30_000);
+    expect(samples(onSample)).toEqual([sampleAt("unmount", 512)]);
+  });
+
+  it("emits nothing before metadata has loaded, unmount included", () => {
+    // Asserts: onSample call count after play, pause, seeked, ended, hidden, pagehide, 30 s and unmount.
+    const onSample = vi.fn<(sample: PlaybackSample) => void>();
+    const { container, unmount } = render(
+      <Player title="Film" streamUrl={STREAM_URL} onSample={onSample} />,
+    );
+    const video = onlyVideo(container);
+    // jsdom keeps duration NaN, and no loadedmetadata is fired.
+    moveTo(video, 50);
+
+    setPlaying(video, true);
+    advance(30_000);
+    setPlaying(video, false);
+    fireEvent.seeked(video);
+    fireEvent.ended(video);
+    changeVisibility("hidden");
+    fireEvent(window, new Event("pagehide"));
+    unmount();
+
+    expect(onSample).not.toHaveBeenCalled();
+  });
+
+  it("plays, pauses, ends, hides and unmounts without onSample, leaving no timer", () => {
+    // Asserts: no throw across the events; vi.getTimerCount() after unmount.
+    const { video, unmount } = renderPlayer();
+    fireEvent.loadedMetadata(video);
+    moveTo(video, 100);
+
+    setPlaying(video, true);
+    advance(SAMPLE_INTERVAL_MS);
+    fireEvent.seeked(video);
+    setPlaying(video, false);
+    fireEvent.ended(video);
+    changeVisibility("hidden");
+    fireEvent(window, new Event("pagehide"));
+    unmount();
+
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

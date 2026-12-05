@@ -2,7 +2,7 @@ import type { components } from "@media-player/api-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { type ApiClient, ApiError } from "../api/client";
-import { routeHash } from "../route";
+import { type PlayStart, routeHash } from "../route";
 import { episodeLabel } from "../ui/format";
 import type { AudioTrack } from "./audioChoice";
 import type { SubtitleTrack } from "./subtitleChoice";
@@ -28,6 +28,8 @@ interface LoadedTitle {
   title: string;
   /** The overlay's heading and Back route. */
   context: PlaybackContext;
+  /** Where the viewer left off, in seconds; 0 when not in progress. */
+  resumeAt: number;
   /** The answer's `mediaInfo.audioTracks`, passed on by reference like `subtitleTracks`. */
   audioTracks: AudioTrack[];
   /**
@@ -168,6 +170,24 @@ function errorKind(error: unknown): PlaybackErrorKind {
 }
 
 /**
+ * Where a title in progress resumes: its stored position, unless it is
+ * finished or was never started. A position that is not a finite number
+ * (`1e999` parses as Infinity, which `currentTime` throws on) starts over.
+ *
+ * @param progress - The title's `progress`, if any.
+ * @returns The position in seconds; 0 to play from the start.
+ */
+function resumePosition(
+  progress: components["schemas"]["Progress"] | undefined,
+): number {
+  return progress === undefined ||
+    progress.completed ||
+    !Number.isFinite(progress.positionSeconds)
+    ? 0
+    : Math.max(0, progress.positionSeconds);
+}
+
+/**
  * The heading an episode plays under: its series, then its own title.
  *
  * @param episode - The episode `getEpisode` answered.
@@ -218,8 +238,13 @@ function playableUrl(stream: components["schemas"]["StreamUrl"]): string {
  * `onMediaError` changes identity only when `client`, `item.type` or `item.id`
  * does, so a fresh `item` object with the same values does not reload.
  *
+ * Playback starts where the viewer left off — the title's `progress`, unless
+ * it is finished — or from the beginning when `start` is `begin` (#1309).
+ * `start` is read when the load lands, so changing it alone never reloads.
+ *
  * @param client - The API client.
  * @param item - The title to play.
+ * @param start - `begin` to start over; `resume` or nothing to resume.
  * @returns The state and the two media-event handlers.
  *
  * @example
@@ -228,8 +253,17 @@ function playableUrl(stream: components["schemas"]["StreamUrl"]): string {
  * return <PlayerView state={state} onMediaError={onMediaError} onMediaLoaded={onMediaLoaded} />;
  * ```
  */
-export function usePlayback(client: ApiClient, item: PlaybackItem): Playback {
+export function usePlayback(
+  client: ApiClient,
+  item: PlaybackItem,
+  start?: PlayStart,
+): Playback {
   const { type, id } = item;
+  // Where to start, read by the load effect: not one of its dependencies.
+  const startRef = useRef(start);
+  useEffect(() => {
+    startRef.current = start;
+  }, [start]);
   // The item the stored state belongs to. A state stored for another item is
   // stale, so the hook answers `loading` for the new one until its load
   // stores something: derived in render, never set from the load effect.
@@ -281,6 +315,7 @@ export function usePlayback(client: ApiClient, item: PlaybackItem): Playback {
               episodeLabel: null,
               backHref: routeHash({ page: "title", type: "movie", id }),
             },
+            resumeAt: resumePosition(movie.progress),
             subtitleTracks: movie.mediaInfo.subtitleTracks,
             audioTracks: movie.mediaInfo.audioTracks,
           }))
@@ -299,6 +334,7 @@ export function usePlayback(client: ApiClient, item: PlaybackItem): Playback {
                 id: episode.seriesId,
               }),
             },
+            resumeAt: resumePosition(episode.progress),
             subtitleTracks: episode.mediaInfo.subtitleTracks,
             audioTracks: episode.mediaInfo.audioTracks,
           }));
@@ -306,14 +342,19 @@ export function usePlayback(client: ApiClient, item: PlaybackItem): Playback {
       loaded,
       client.createStreamUrl(type, id, signal).then(playableUrl),
     ]).then(
-      ([{ title, context, subtitleTracks, audioTracks }, streamUrl]) => {
+      ([
+        { title, context, resumeAt, subtitleTracks, audioTracks },
+        streamUrl,
+      ]) => {
         if (!signal.aborted) {
           update({
             status: "ready",
             title,
             context,
             streamUrl,
-            startAt: 0,
+            // Read when the load lands, so a `start` that changes meanwhile
+            // still counts, and changing it never reloads the title.
+            startAt: startRef.current === "begin" ? 0 : resumeAt,
             resume: false,
             subtitleTracks,
             audioTracks,

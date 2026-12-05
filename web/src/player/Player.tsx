@@ -27,6 +27,11 @@ import {
 import { SubtitleMenu } from "./SubtitleMenu";
 import { useAutoHide } from "./useAutoHide";
 import type { MediaFailure, PlaybackContext } from "./usePlayback";
+import {
+  type PlaybackSample,
+  PROGRESS_INTERVAL_MS,
+  type SampleReason,
+} from "./useProgressRecorder";
 
 /**
  * The subtitle menu's state and the chosen track's loaded file, as
@@ -201,6 +206,13 @@ export interface PlayerProps {
    * switch tracks.
    */
   audio?: PlayerAudio;
+  /**
+   * Receives where playback is, to be recorded (#1309): every
+   * `PROGRESS_INTERVAL_MS` while playing, on pause, after a seek, at the end,
+   * when the tab is hidden or closed, and when the player is left. Nothing is
+   * reported before metadata loads. The stream URL is never part of it.
+   */
+  onSample?: (sample: PlaybackSample) => void;
 }
 
 /**
@@ -230,6 +242,9 @@ export interface PlayerProps {
  * here rather than in a caller because the stream URL is the same for every
  * track (ADR 0019).
  *
+ * Given `onSample`, it reports where playback is, for `useProgressRecorder`
+ * to record; when to sample is decided here, what to send there.
+ *
  * Accessibility: every control is a named button, link or slider; actions
  * are announced through one polite status that is always in the page; the
  * title line is an `<h2>`, so the page that hosts the player owns the `<h1>`.
@@ -251,6 +266,7 @@ export function Player({
   resume = false,
   subtitles,
   audio,
+  onSample,
 }: PlayerProps): ReactElement {
   const stage = useRef<HTMLDivElement>(null);
   const video = useRef<WebkitVideo>(null);
@@ -547,6 +563,90 @@ export function Player({
     return () => document.removeEventListener("keydown", listener);
   }, []);
 
+  // Progress samples (#1309). `onSample` is read through a ref, so the
+  // timers and listeners below never restart because a parent re-rendered.
+  const onSampleRef = useRef(onSample);
+  useEffect(() => {
+    onSampleRef.current = onSample;
+  });
+  // Whether this element has loaded metadata: before that, its position and
+  // length are nothing worth recording.
+  const metadataLoaded = useRef(false);
+
+  /**
+   * Reports where playback is, once metadata has loaded.
+   *
+   * @param reason - Why the sample is taken.
+   * @param element - The `<video>` to read; null reports nothing.
+   */
+  const emitSample = useRef(
+    (reason: SampleReason, element: HTMLVideoElement | null): void => {
+      const report = onSampleRef.current;
+      if (report === undefined || element === null || !metadataLoaded.current) {
+        return;
+      }
+      report({
+        reason,
+        positionSeconds: element.currentTime,
+        durationSeconds: seconds(element.duration),
+      });
+    },
+  ).current;
+
+  // Every PROGRESS_INTERVAL_MS while playing; restarted by every play.
+  useEffect(() => {
+    if (!media.playing) {
+      return undefined;
+    }
+    const timer = setInterval(
+      () => emitSample("interval", video.current),
+      PROGRESS_INTERVAL_MS,
+    );
+    return () => clearInterval(timer);
+  }, [media.playing, emitSample]);
+
+  // As the tab is hidden or closed, and as the player is left: the samples
+  // the recorder sends with keepalive.
+  useEffect(() => {
+    // Kept for the cleanup: the ref is detached before it runs.
+    const element = video.current;
+    /** Samples when the tab goes into the background. */
+    const onVisibility = (): void => {
+      if (document.visibilityState === "hidden") {
+        emitSample("hidden", element);
+      }
+    };
+    /** Samples as the page is unloaded or put in the back-forward cache. */
+    const onPageHide = (): void => emitSample("hidden", element);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", onPageHide);
+      emitSample("unmount", element);
+    };
+  }, [emitSample]);
+
+  /**
+   * Mirrors a pause and records the position.
+   *
+   * @param event - The element's `pause` event.
+   */
+  function handlePause(event: SyntheticEvent<HTMLVideoElement>): void {
+    sync(event);
+    emitSample("pause", event.currentTarget);
+  }
+
+  /**
+   * Mirrors the end of the title and records it as finished.
+   *
+   * @param event - The element's `ended` event.
+   */
+  function handleEnded(event: SyntheticEvent<HTMLVideoElement>): void {
+    sync(event);
+    emitSample("ended", event.currentTarget);
+  }
+
   /**
    * Mirrors the element's state after one of its events.
    *
@@ -599,6 +699,7 @@ export function Player({
       // viewer presses play. Nothing to report, and nothing may be logged here.
       element.play().catch(() => undefined);
     }
+    metadataLoaded.current = true;
     sync(event);
     onLoaded?.();
   }
@@ -634,7 +735,9 @@ export function Player({
         onError={handleError}
         onLoadedMetadata={handleLoadedMetadata}
         onPlay={sync}
-        onPause={sync}
+        onPause={handlePause}
+        onEnded={handleEnded}
+        onSeeked={(event) => emitSample("seeked", event.currentTarget)}
         onTimeUpdate={sync}
         onDurationChange={sync}
         onProgress={sync}

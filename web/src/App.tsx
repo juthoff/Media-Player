@@ -129,6 +129,7 @@ export function App(): ReactElement {
           key={`${item.type}/${item.id}`}
           client={client}
           item={item}
+          start={route.start}
         />
       </main>
     );

@@ -1,6 +1,7 @@
 import type { ReactElement } from "react";
 
 import type { ApiClient } from "../api/client";
+import type { PlayStart } from "../route";
 import type { AudioTrack } from "./audioChoice";
 import { Player, type PlayerAudio, type PlayerSubtitles } from "./Player";
 import type { SubtitleTrack } from "./subtitleChoice";
@@ -13,6 +14,10 @@ import {
   type PlaybackState,
   usePlayback,
 } from "./usePlayback";
+import {
+  type PlaybackSample,
+  useProgressRecorder,
+} from "./useProgressRecorder";
 
 /**
  * The fixed text each error kind shows. The server's own error message is
@@ -50,6 +55,8 @@ export interface PlayerViewProps {
   subtitles?: PlayerSubtitles;
   /** The audio menu's state, passed to the player while it is shown. */
   audio?: PlayerAudio;
+  /** Receives the player's progress samples, while ready or renewing. */
+  onSample?: (sample: PlaybackSample) => void;
 }
 
 /**
@@ -70,6 +77,7 @@ export function PlayerView({
   onMediaLoaded,
   subtitles,
   audio,
+  onSample,
 }: PlayerViewProps): ReactElement {
   switch (state.status) {
     case "loading":
@@ -93,6 +101,7 @@ export function PlayerView({
             onLoaded={ready ? onMediaLoaded : undefined}
             subtitles={subtitles}
             audio={audio}
+            onSample={onSample}
           />
           {!ready && <p role="status">Reconnecting…</p>}
         </>
@@ -107,6 +116,8 @@ export interface PlayerPageProps {
   client: ApiClient;
   /** The title to play. */
   item: PlaybackItem;
+  /** `begin` to start over; `resume` or nothing to resume where the viewer left off. */
+  start?: PlayStart | undefined;
 }
 
 /**
@@ -125,8 +136,17 @@ export interface PlayerPageProps {
  * <PlayerPage client={client} item={{ type: "movie", id: "42" }} />
  * ```
  */
-export function PlayerPage({ client, item }: PlayerPageProps): ReactElement {
-  const { state, onMediaError, onMediaLoaded } = usePlayback(client, item);
+export function PlayerPage({
+  client,
+  item,
+  start,
+}: PlayerPageProps): ReactElement {
+  const { state, onMediaError, onMediaLoaded } = usePlayback(
+    client,
+    item,
+    start,
+  );
+  const record = useProgressRecorder(client, item);
   // Renewing must keep the title's tracks: falling back to NO_TRACKS there would
   // reset the choice and revoke the loaded subtitle mid-film.
   const shown = state.status === "ready" || state.status === "renewing";
@@ -145,6 +165,7 @@ export function PlayerPage({ client, item }: PlayerPageProps): ReactElement {
         selected: audio.selected,
         onSelect: audio.select,
       }}
+      onSample={record}
     />
   );
 }

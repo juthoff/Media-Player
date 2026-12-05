@@ -192,6 +192,24 @@ export interface ApiClient {
    */
   getSubtitle(id: string, signal?: AbortSignal): Promise<string>;
   /**
+   * `upsertProgress`: records where the viewer is in a movie or an episode.
+   * A position past the title's runtime is a 400, so the caller clamps it;
+   * `completed` is sent only to mark the title finished, and left out
+   * otherwise so the server decides. `keepalive` lets the request outlive a
+   * closing page.
+   *
+   * @param type - Whether `id` names a movie or an episode.
+   * @param id - The item's id, unencoded.
+   * @param update - The position, and `completed` when finished.
+   * @param options - An abort signal, and whether to keep the request alive.
+   */
+  upsertProgress(
+    type: components["schemas"]["ItemType"],
+    id: string,
+    update: ProgressUpdate,
+    options?: UpsertProgressOptions,
+  ): Promise<components["schemas"]["Progress"]>;
+  /**
    * `claimPairing`: one poll for the device token. Unauthenticated, since a
    * device that is pairing has no token yet: it sends no `Authorization` header
    * and a 401 does not call `onUnauthorized`. The `deviceCode` travels only in
@@ -257,6 +275,27 @@ const IMAGE_PATH = "/api/v1/images/{id}" satisfies keyof paths;
 
 /** The `getSubtitle` route; checked against the contract's `paths` so a rename fails `tsc`. */
 const SUBTITLE_PATH = "/api/v1/subtitles/{id}" satisfies keyof paths;
+
+/** The `upsertProgress` route; checked against the contract's `paths` so a rename fails `tsc`. */
+const PROGRESS_PATH = "/api/v1/progress/{type}/{id}" satisfies keyof paths;
+
+/** The `upsertProgress` operation as the generated types declare it. */
+type ProgressOperation = paths[typeof PROGRESS_PATH]["put"];
+
+/** What `upsertProgress` stores: a position, and whether the title is finished. */
+export type ProgressUpdate =
+  ProgressOperation["requestBody"]["content"]["application/json"];
+
+/** How {@link ApiClient.upsertProgress} sends its request. */
+export interface UpsertProgressOptions {
+  /** Aborts the request. */
+  signal?: AbortSignal;
+  /**
+   * Lets the request outlive the page, for the update sent as the tab is
+   * hidden or closed.
+   */
+  keepalive?: boolean;
+}
 
 /** The `claimPairing` route; checked against the contract's `paths` so a rename fails `tsc`. */
 const CLAIM_PATH = "/api/v1/pairing/claim" satisfies keyof paths;
@@ -404,11 +443,14 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
   const base = options.base ?? "";
 
   /**
-   * Sends one authorised `GET` and returns its 2xx response, body unread.
+   * Sends one authorised request, a `GET` unless `write` says otherwise, and
+   * returns its 2xx response, body unread.
    *
    * @param path - The filled, encoded same-origin path.
    * @param accept - The `Accept` header, the media type the caller will decode.
    * @param signal - Aborts the request when the caller loses interest.
+   * @param write - For a write: its method, its JSON body and whether the
+   *   request may outlive the page.
    * @returns The successful response.
    * @throws {ApiError} On a non-2xx answer, or when there is no device token.
    */
@@ -416,16 +458,27 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     path: string,
     accept: string,
     signal: AbortSignal | undefined,
+    write?: { method: "PUT"; body: unknown; keepalive: boolean },
   ): Promise<Response> {
     const token = options.getToken();
     if (token === null) {
       options.onUnauthorized?.();
       throw new ApiError(401, "unauthorized");
     }
-    const response = await options.fetch(base + path, {
-      headers: { Authorization: `Bearer ${token}`, Accept: accept },
-      signal,
-    });
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${token}`,
+      Accept: accept,
+    };
+    const init: RequestInit = { headers, signal };
+    if (write !== undefined) {
+      headers["Content-Type"] = "application/json";
+      init.method = write.method;
+      init.body = JSON.stringify(write.body);
+      if (write.keepalive) {
+        init.keepalive = true;
+      }
+    }
+    const response = await options.fetch(base + path, init);
     if (!response.ok) {
       if (response.status === 401) {
         options.onUnauthorized?.();
@@ -518,6 +571,16 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
         signal,
       );
       return response.text();
+    },
+    // A PUT with a JSON body, so it bypasses `get`; the path is still filled and checked.
+    upsertProgress: async (type, id, update, { signal, keepalive } = {}) => {
+      const response = await send(
+        fillPath(PROGRESS_PATH, { type, id }),
+        "application/json",
+        signal,
+        { method: "PUT", body: update, keepalive: keepalive === true },
+      );
+      return (await response.json()) as ProgressOperation["responses"][200]["content"]["application/json"];
     },
     claimPairing: async (deviceCode, signal) => {
       const body: ClaimOperation["requestBody"]["content"]["application/json"] =

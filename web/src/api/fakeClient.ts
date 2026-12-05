@@ -38,6 +38,7 @@ export function fakeClient(overrides: Partial<ApiClient> = {}): ApiClient {
     listContinueWatching: unexpected("listContinueWatching"),
     createStreamUrl: unexpected("createStreamUrl"),
     getSubtitle: unexpected("getSubtitle"),
+    upsertProgress: unexpected("upsertProgress"),
     claimPairing: unexpected("claimPairing"),
     startPairing: unexpected("startPairing"),
     issuePairing: unexpected("issuePairing"),

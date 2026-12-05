@@ -47,6 +47,23 @@
  * 15. `PlayerView` heads the player with the state's context and leads back
  *     to its route (#1308): the level-2 heading's text for an episode context
  *     and the `href` of the link named `Back`, ready and renewing.
+ * 16. `PlayerView` hands `onSample` to the player while ready and renewing
+ *     (#1309): `onSample`'s samples (`reason`, `positionSeconds`,
+ *     `durationSeconds`) after a `pause` while ready and a `seeked` while
+ *     renewing.
+ * 17. The page records progress end to end, through the real client over a
+ *     fake `fetch`: ten seconds of fake-timer playback after
+ *     `loadedmetadata`, then the number of `PUT` requests, the URL
+ *     (`/api/v1/progress/movie/42`), the JSON body (the position clamped to
+ *     the element's duration, no `completed`), and that no request's URL or
+ *     body holds the stream URL.
+ * 18. A failing progress update changes nothing the viewer sees and logs
+ *     nothing: with every `PUT` answered 500, the number of `PUT`s after 10 s
+ *     and 20 s (the next tick tries again), the absence of an `alert`, the
+ *     video's `src`, and the number of calls to every console method.
+ * 19. The page passes `start` on: with saved, unfinished progress, the
+ *     video's `currentTime` after `loadedmetadata` with no `start` (the saved
+ *     position) and with `start` `begin` (0).
  *
  * The track menus live in the player's `Audio & subtitles` panel (#1308), so
  * scenarios 11 to 14 open it before looking for a menu.
@@ -73,7 +90,11 @@ import type {
   PlaybackContext,
   PlaybackErrorKind,
   PlaybackItem,
+  PlaybackState,
 } from "./usePlayback";
+// Type-only, so this file still loads, and its other tests still run, before
+// that module exists.
+import type { PlaybackSample } from "./useProgressRecorder";
 
 /** A movie as `getMovie` answers it. */
 type Movie = components["schemas"]["Movie"];
@@ -886,4 +907,282 @@ describe("PlayerPage audio", () => {
       ]),
     );
   });
+});
+
+/**
+ * Gives `video` writable own media properties. jsdom plays nothing, keeps
+ * `duration` NaN and `paused` true; own properties let the test say where
+ * playback is.
+ *
+ * @param video - The element under test.
+ * @param values - The properties to set.
+ */
+function stubVideo(
+  video: HTMLVideoElement,
+  values: { currentTime?: number; duration?: number; paused?: boolean },
+): void {
+  for (const [name, value] of Object.entries(values)) {
+    Object.defineProperty(video, name, {
+      value,
+      writable: true,
+      configurable: true,
+    });
+  }
+}
+
+describe("PlayerView progress samples", () => {
+  it("hands onSample to the player while ready and while renewing", () => {
+    // Asserts: onSample's samples after a pause while ready and a seeked while renewing.
+    const onSample = vi.fn<(sample: PlaybackSample) => void>();
+    const ready: PlaybackState = {
+      status: "ready",
+      title: "Film",
+      streamUrl: FIRST_URL,
+      startAt: 0,
+      resume: false,
+      subtitleTracks: [],
+      audioTracks: [],
+      context: MOVIE_CONTEXT,
+    };
+    const { container, rerender } = render(
+      <PlayerView state={ready} onSample={onSample} />,
+    );
+    const video = onlyVideo(container);
+    stubVideo(video, { currentTime: 70, duration: 5400 });
+    fireEvent.loadedMetadata(video);
+
+    fireEvent.pause(video);
+    rerender(
+      <PlayerView
+        state={{
+          status: "renewing",
+          title: "Film",
+          streamUrl: FIRST_URL,
+          startAt: 70,
+          subtitleTracks: [],
+          audioTracks: [],
+          context: MOVIE_CONTEXT,
+        }}
+        onSample={onSample}
+      />,
+    );
+    stubVideo(video, { currentTime: 95 });
+    fireEvent.seeked(video);
+
+    expect(onSample.mock.calls.map(([sample]) => sample)).toEqual([
+      { reason: "pause", positionSeconds: 70, durationSeconds: 5400 },
+      { reason: "seeked", positionSeconds: 95, durationSeconds: 5400 },
+    ]);
+  });
+});
+
+/** The device token the end-to-end progress tests' client sends. */
+const PAGE_TOKEN = "device-token-progress";
+
+/**
+ * The URL a fetch call was made with, whatever form it was passed in.
+ *
+ * @param input - The first argument of the fetch call.
+ * @returns The URL as a string.
+ */
+function urlOf(input: Parameters<typeof fetch>[0]): string {
+  return typeof input === "string"
+    ? input
+    : input instanceof URL
+      ? input.href
+      : input.url;
+}
+
+/**
+ * Builds a response with a JSON body, the way the server answers.
+ *
+ * @param status - The HTTP status.
+ * @param body - The value to serialise as the body.
+ * @returns The response.
+ */
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+/**
+ * A stand-in server for {@link ITEM}: its metadata, {@link FIRST_URL}, and
+ * every progress `PUT` answered with `putStatus`.
+ *
+ * @param putStatus - 200 to store each update, or an error status.
+ * @returns The fetch mock.
+ */
+function progressServer(putStatus: number) {
+  return vi.fn<typeof fetch>(async (input, init) => {
+    const url = urlOf(input);
+    if (init?.method === "PUT") {
+      return putStatus === 200
+        ? jsonResponse(200, {
+            itemType: "movie",
+            itemId: "42",
+            positionSeconds: 5400,
+            durationSeconds: 5460.5,
+            completed: false,
+            updatedAt: "2026-08-14T20:15:00Z",
+          })
+        : jsonResponse(putStatus, {
+            code: "internal",
+            message: "server text",
+          });
+    }
+    if (url === "/api/v1/movies/42") {
+      return jsonResponse(200, MOVIE);
+    }
+    if (url === "/api/v1/items/movie/42/stream-url") {
+      return jsonResponse(200, stream(FIRST_URL));
+    }
+    return jsonResponse(404, { code: "not_found", message: "no such route" });
+  });
+}
+
+/**
+ * The `PUT` requests a fetch mock saw.
+ *
+ * @param fetchMock - The mock.
+ * @returns Each `PUT`'s URL and body text.
+ */
+function putsOf(
+  fetchMock: ReturnType<typeof progressServer>,
+): { url: string; body: unknown }[] {
+  return fetchMock.mock.calls
+    .filter(([, init]) => init?.method === "PUT")
+    .map(([input, init]) => ({ url: urlOf(input), body: init?.body }));
+}
+
+describe("PlayerPage progress", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /**
+   * Renders the page against `fetchMock` through the real client, waits for
+   * the video, then switches to fake timers and loads its metadata at
+   * `currentTime` of 5400 s, playing.
+   *
+   * @param fetchMock - The stand-in server.
+   * @param currentTime - Where the element is when sampled.
+   * @returns The `render` result and the video.
+   */
+  async function renderPlaying(
+    fetchMock: ReturnType<typeof progressServer>,
+    currentTime: number,
+  ) {
+    const client = createApiClient({
+      fetch: fetchMock,
+      getToken: () => PAGE_TOKEN,
+    });
+    const rendered = render(<PlayerPage client={client} item={ITEM} />);
+    await waitFor(() => expect(videoSrc(rendered.container)).toBe(FIRST_URL));
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    const video = onlyVideo(rendered.container);
+    stubVideo(video, { currentTime, duration: 5400, paused: true });
+    fireEvent.loadedMetadata(video);
+    stubVideo(video, { paused: false });
+    fireEvent.play(video);
+    return { ...rendered, video };
+  }
+
+  /**
+   * Moves the fake clock on and lets the requests it starts settle.
+   *
+   * @param ms - How far.
+   */
+  async function advance(ms: number): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  }
+
+  it("puts the clamped position to the progress route after ten seconds of playback, never sending the stream URL", async () => {
+    // Asserts: PUT count; its URL and JSON body; no request URL or body holds the stream URL.
+    const fetchMock = progressServer(200);
+    await renderPlaying(fetchMock, 5401.25);
+
+    await advance(10_000);
+
+    const puts = putsOf(fetchMock);
+    expect(puts).toHaveLength(1);
+    expect(puts[0]?.url).toBe("/api/v1/progress/movie/42");
+    expect(typeof puts[0]?.body).toBe("string");
+    expect(JSON.parse(puts[0]?.body as string)).toEqual({
+      positionSeconds: 5400,
+    });
+    const leaking = fetchMock.mock.calls.filter(
+      ([input, init]) =>
+        urlOf(input).includes(FIRST_URL) ||
+        (typeof init?.body === "string" && init.body.includes(FIRST_URL)),
+    );
+    expect(leaking).toEqual([]);
+  });
+
+  it("keeps playing without an alert or a log when the progress update fails, and tries again at the next tick", async () => {
+    // Asserts: PUT count after 10 s and 20 s; no alert; video src; console call count.
+    const fetchMock = progressServer(500);
+    const { container } = await renderPlaying(fetchMock, 120);
+    const spies = CONSOLE_METHODS.map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => undefined),
+    );
+
+    await advance(10_000);
+    expect(putsOf(fetchMock)).toHaveLength(1);
+    await advance(10_000);
+    expect(putsOf(fetchMock)).toHaveLength(2);
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(videoSrc(container)).toBe(FIRST_URL);
+    expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
+  });
+});
+
+/** {@link MOVIE} with saved, unfinished progress half an hour in. */
+const STARTED_MOVIE: Movie = {
+  ...MOVIE,
+  progress: {
+    itemType: "movie",
+    itemId: "42",
+    positionSeconds: 1830.25,
+    durationSeconds: 5460.5,
+    completed: false,
+    updatedAt: "2026-08-14T20:15:00Z",
+  },
+};
+
+describe("PlayerPage start", () => {
+  it.each([
+    { label: "no start", start: undefined, currentTime: 1830.25 },
+    { label: "start begin", start: "begin", currentTime: 0 },
+  ] as const)(
+    "seeks to $currentTime on loadedmetadata with $label",
+    async ({ start, currentTime }) => {
+      // Asserts: the video's currentTime after loadedmetadata.
+      const client: ApiClient = {
+        ...fakeClient(),
+        getMovie: vi
+          .fn<ApiClient["getMovie"]>()
+          .mockResolvedValue(STARTED_MOVIE),
+        createStreamUrl: vi
+          .fn<ApiClient["createStreamUrl"]>()
+          .mockResolvedValue(stream(FIRST_URL)),
+      };
+      const { container } = render(
+        <PlayerPage client={client} item={ITEM} start={start} />,
+      );
+      await waitFor(() => expect(videoSrc(container)).toBe(FIRST_URL));
+      const video = onlyVideo(container);
+      stubVideo(video, { currentTime: 0 });
+
+      fireEvent.loadedMetadata(video);
+
+      expect(video.currentTime).toBe(currentTime);
+    },
+  );
 });

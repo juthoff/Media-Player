@@ -74,6 +74,16 @@
  *     movie id and a series id holding a slash.
  * 25. A renewal carries the context unchanged: `state.context` while renewing
  *     and once renewed.
+ * 26. The first load starts where the household left off (#1309): the ready
+ *     `state.startAt` per `start` (absent, `resume`, `begin`) and per answer
+ *     (a movie and an episode with unfinished progress, completed progress,
+ *     no progress), and `state.resume` (false).
+ * 27. A renewal still resumes from the element's position, not the saved one:
+ *     the first ready `startAt` (the saved position), then `startAt` while
+ *     renewing and once renewed (the error's `currentTime`).
+ * 28. Changing only `start` for the same item does not reload: the number of
+ *     `getMovie` and `createStreamUrl` calls and `state.status` after a
+ *     rerender from `resume` to `begin`.
  *
  * Every full-state `toEqual` above also expects `audioTracks: []`, the
  * fixtures' empty list, and the movie's `context`.
@@ -88,6 +98,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type ApiClient, ApiError, createApiClient } from "../api/client";
 import { fakeClient as unexpectedClient } from "../api/fakeClient";
+import type { PlayStart } from "../route";
 import {
   type PlaybackContext,
   type PlaybackItem,
@@ -1119,5 +1130,183 @@ describe("usePlayback context", () => {
     expect(renewed.status === "ready" ? renewed.context : undefined).toEqual(
       MOVIE_CONTEXT,
     );
+  });
+});
+
+/** A saved position as a movie's or an episode's `progress` carries it. */
+type Progress = components["schemas"]["Progress"];
+
+/** Where the household stopped in {@link MOVIE}, half an hour in and unfinished. */
+const SAVED: Progress = {
+  itemType: "movie",
+  itemId: "42",
+  positionSeconds: 1830.25,
+  durationSeconds: 5460.5,
+  completed: false,
+  updatedAt: "2026-08-14T20:15:00Z",
+};
+
+/** {@link MOVIE} with {@link SAVED} progress. */
+const STARTED_MOVIE: Movie = { ...MOVIE, progress: SAVED };
+
+/** {@link MOVIE} watched to the end. */
+const FINISHED_MOVIE: Movie = {
+  ...MOVIE,
+  progress: { ...SAVED, positionSeconds: 5400, completed: true },
+};
+
+/** {@link EPISODE} with unfinished progress of its own. */
+const STARTED_EPISODE: Episode = {
+  ...EPISODE,
+  progress: {
+    ...SAVED,
+    itemType: "episode",
+    itemId: "7",
+    positionSeconds: 612.5,
+  },
+};
+
+/**
+ * Renders `usePlayback` with `item` and `start` as props, so a rerender can
+ * change either.
+ *
+ * @param fake - The fake client to render against.
+ * @param item - The item to play.
+ * @param start - Where the route asks playback to start, if it says.
+ * @returns The `renderHook` result.
+ */
+function renderWithStart(
+  fake: FakeClient,
+  item: PlaybackItem,
+  start: PlayStart | undefined,
+) {
+  return renderHook(
+    (props: { current: PlaybackItem; start: PlayStart | undefined }) =>
+      usePlayback(fake.client, props.current, props.start),
+    { initialProps: { current: item, start } },
+  );
+}
+
+/**
+ * The ready state's `startAt` and `resume`, failing the test if the state is
+ * not ready.
+ *
+ * @param state - The hook's state.
+ * @returns The two fields.
+ */
+function startOf(state: ReturnType<typeof usePlayback>["state"]): {
+  startAt: number;
+  resume: boolean;
+} {
+  if (state.status !== "ready") {
+    throw new Error(`expected ready, got ${state.status}`);
+  }
+  return { startAt: state.startAt, resume: state.resume };
+}
+
+describe("usePlayback start position", () => {
+  it.each([
+    {
+      label: "an unfinished movie with no start",
+      item: MOVIE_ITEM,
+      answer: STARTED_MOVIE,
+      start: undefined,
+      startAt: 1830.25,
+    },
+    {
+      label: "an unfinished movie with start resume",
+      item: MOVIE_ITEM,
+      answer: STARTED_MOVIE,
+      start: "resume",
+      startAt: 1830.25,
+    },
+    {
+      label: "an unfinished episode with no start",
+      item: { type: "episode", id: "7" },
+      answer: STARTED_EPISODE,
+      start: undefined,
+      startAt: 612.5,
+    },
+    {
+      label: "an unfinished movie with start begin",
+      item: MOVIE_ITEM,
+      answer: STARTED_MOVIE,
+      start: "begin",
+      startAt: 0,
+    },
+    {
+      label: "a finished movie with start resume",
+      item: MOVIE_ITEM,
+      answer: FINISHED_MOVIE,
+      start: "resume",
+      startAt: 0,
+    },
+    {
+      label: "a movie without progress with no start",
+      item: MOVIE_ITEM,
+      answer: MOVIE,
+      start: undefined,
+      startAt: 0,
+    },
+  ] satisfies {
+    label: string;
+    item: PlaybackItem;
+    answer: Movie | Episode;
+    start: PlayStart | undefined;
+    startAt: number;
+  }[])(
+    "starts $label at $startAt without resuming",
+    async ({ item, answer, start, startAt }) => {
+      // Asserts: the ready state's startAt and resume.
+      const fake = fakeClient();
+
+      const { result } = renderWithStart(fake, item, start);
+      await act(async () => {
+        nth(fake.metadata, 0).resolve(answer);
+        nth(fake.streams, 0).resolve(stream(FIRST_URL));
+      });
+
+      expect(startOf(result.current.state)).toEqual({ startAt, resume: false });
+    },
+  );
+
+  it("renews from the element's position, not the saved one", async () => {
+    // Asserts: first ready startAt; startAt while renewing and once renewed.
+    const fake = fakeClient();
+    const { result } = renderWithStart(fake, MOVIE_ITEM, "resume");
+    await act(async () => {
+      nth(fake.metadata, 0).resolve(STARTED_MOVIE);
+      nth(fake.streams, 0).resolve(stream(FIRST_URL));
+    });
+    expect(startOf(result.current.state).startAt).toBe(1830.25);
+
+    act(() => {
+      result.current.onMediaError(1900);
+    });
+    const renewing = result.current.state;
+    expect(renewing.status === "renewing" ? renewing.startAt : undefined).toBe(
+      1900,
+    );
+
+    await act(async () => {
+      nth(fake.streams, 1).resolve(stream(SECOND_URL));
+    });
+    expect(startOf(result.current.state).startAt).toBe(1900);
+  });
+
+  it("does not reload when only start changes for the same item", async () => {
+    // Asserts: getMovie and createStreamUrl call counts; state.status after the rerender.
+    const fake = fakeClient();
+    const { result, rerender } = renderWithStart(fake, MOVIE_ITEM, "resume");
+    await act(async () => {
+      nth(fake.metadata, 0).resolve(STARTED_MOVIE);
+      nth(fake.streams, 0).resolve(stream(FIRST_URL));
+    });
+
+    rerender({ current: MOVIE_ITEM, start: "begin" });
+
+    expect(fake.getMovie).toHaveBeenCalledTimes(1);
+    expect(fake.createStreamUrl).toHaveBeenCalledTimes(1);
+    expect(result.current.state.status).toBe("ready");
   });
 });

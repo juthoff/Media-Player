@@ -145,6 +145,28 @@
  * 46. `getSeries` refuses an id of `.`, `..` and `""` before anything else
  *     happens: the rejection's class, `status` and `code`, and the number of
  *     calls to `fetch` and `getToken`.
+ * 47. `upsertProgress` puts the position with the device token (#1309): the
+ *     number of fetch calls, the fetched URL, the request `method` (`PUT`),
+ *     the `Authorization`, `Content-Type` and `Accept` request headers, the
+ *     body text (exactly `JSON.stringify` of the update, so no `completed`
+ *     key when the update has none), the forwarded `signal`, `keepalive`
+ *     (not set), and the resolved `Progress`.
+ * 48. `upsertProgress` sends `completed` when given and `keepalive` only when
+ *     asked: the body text of an episode's finished update and the fetched
+ *     URL, and the init's `keepalive` for `keepalive: true`, `false` and
+ *     absent.
+ * 49. `upsertProgress` percent-encodes the id and takes the `base` prefix: the
+ *     fetched URL for an id holding `/` and a space, and with `base` set.
+ * 50. `upsertProgress` fails like every other operation: with no token it
+ *     rejects with `ApiError` 401 without fetching and calls
+ *     `onUnauthorized` once; a 401 answer does the same after one fetch; a
+ *     400 (a position past the runtime) and a 404 reject with `status` and
+ *     `code` and call `onUnauthorized` zero times.
+ * 51. `upsertProgress` refuses an id of `.`, `..` and `""`: the rejection's
+ *     class, `status` and `code`, and the number of calls to `fetch` and
+ *     `onUnauthorized`.
+ * 52. `upsertProgress` writes nothing to the console: the number of calls to
+ *     every console method across a stored and a refused update.
  *
  * Out of scope: the response body's shape (the server is trusted to answer per
  * the contract; the generated types describe it), and retries, which the
@@ -247,6 +269,8 @@ interface SeenRequest {
   method: string | undefined;
   /** The request body the init carried, if any. */
   body: RequestInit["body"];
+  /** The init's `keepalive` flag; undefined when the init did not set it. */
+  keepalive: boolean | undefined;
 }
 
 /**
@@ -277,6 +301,7 @@ function seenRequest(
     signal: init?.signal,
     method: init?.method,
     body: init?.body,
+    keepalive: init?.keepalive,
   };
 }
 
@@ -1999,4 +2024,258 @@ describe("createApiClient getSeries", () => {
       expect(getToken).not.toHaveBeenCalled();
     },
   );
+});
+
+/** A stored position as `upsertProgress` answers it. */
+type Progress = components["schemas"]["Progress"];
+
+/** The progress the fake server answers `upsertProgress` with. */
+const PROGRESS: Progress = {
+  itemType: "movie",
+  itemId: "42",
+  positionSeconds: 1830.25,
+  durationSeconds: 5460.5,
+  completed: false,
+  updatedAt: "2026-08-14T20:15:00Z",
+};
+
+describe("createApiClient upsertProgress", () => {
+  it("puts the position as exact JSON with the bearer token, forwards the signal, sets no keepalive and resolves the stored progress", async () => {
+    // Asserts: fetch call count, fetched URL, method, Authorization/Content-Type/Accept headers, body text, signal, keepalive, resolved body.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(200, PROGRESS),
+    );
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+    const controller = new AbortController();
+
+    const progress = await client.upsertProgress(
+      "movie",
+      "42",
+      { positionSeconds: 1830.25 },
+      { signal: controller.signal },
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const request = seenRequest(fetchMock, 0);
+    expect(request.url).toBe("/api/v1/progress/movie/42");
+    expect(request.method).toBe("PUT");
+    expect(request.headers.get("Authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(request.headers.get("Content-Type")).toBe("application/json");
+    expect(request.headers.get("Accept")).toBe("application/json");
+    expect(request.body).toBe('{"positionSeconds":1830.25}');
+    expect(request.signal).toBe(controller.signal);
+    expect(request.keepalive ?? false).toBe(false);
+    expect(progress).toEqual(PROGRESS);
+  });
+
+  it("sends completed when the update carries it, under the episode path", async () => {
+    // Asserts: fetched URL; body text.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(200, { ...PROGRESS, itemType: "episode", itemId: "7" }),
+    );
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+
+    await client.upsertProgress("episode", "7", {
+      positionSeconds: 5460.5,
+      completed: true,
+    });
+
+    const request = seenRequest(fetchMock, 0);
+    expect(request.url).toBe("/api/v1/progress/episode/7");
+    expect(request.body).toBe('{"positionSeconds":5460.5,"completed":true}');
+  });
+
+  it.each([
+    { label: "keepalive: true", options: { keepalive: true }, expected: true },
+    {
+      label: "keepalive: false",
+      options: { keepalive: false },
+      expected: false,
+    },
+    { label: "no options", options: undefined, expected: false },
+  ])(
+    "sets fetch's keepalive to $expected for $label",
+    async ({ options, expected }) => {
+      // Asserts: the init's keepalive (absent counts as false).
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(200, PROGRESS),
+      );
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => TOKEN,
+      });
+
+      await client.upsertProgress(
+        "movie",
+        "42",
+        { positionSeconds: 12 },
+        options,
+      );
+
+      expect(seenRequest(fetchMock, 0).keepalive ?? false).toBe(expected);
+    },
+  );
+
+  it("percent-encodes an identifier holding a slash and a space into the path", async () => {
+    // Asserts: fetched URL for id "a/b c".
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(200, PROGRESS),
+    );
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+
+    await client.upsertProgress("movie", "a/b c", { positionSeconds: 12 });
+
+    expect(seenRequest(fetchMock, 0).url).toBe(
+      "/api/v1/progress/movie/a%2Fb%20c",
+    );
+  });
+
+  it("prefixes the upsertProgress path with the base", async () => {
+    // Asserts: fetched URL.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(200, PROGRESS),
+    );
+    const client = createApiClient({
+      base: INGRESS_BASE,
+      fetch: fetchMock,
+      getToken: () => TOKEN,
+    });
+
+    await client.upsertProgress("movie", "42", { positionSeconds: 12 });
+
+    expect(seenRequest(fetchMock, 0).url).toBe(
+      `${INGRESS_BASE}/api/v1/progress/movie/42`,
+    );
+  });
+
+  it("rejects as unauthorized without fetching when there is no token", async () => {
+    // Asserts: fetch call count, error class, status and code, onUnauthorized call count.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(200, PROGRESS),
+    );
+    const onUnauthorized = vi.fn();
+    const client = createApiClient({
+      fetch: fetchMock,
+      getToken: () => null,
+      onUnauthorized,
+    });
+
+    const error = await rejectionOf(
+      client.upsertProgress("movie", "42", { positionSeconds: 12 }),
+    );
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(401);
+    expect((error as ApiError).code).toBe("unauthorized");
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a 401 to onUnauthorized once and rejects with an ApiError 401", async () => {
+    // Asserts: fetch call count, error class, status and code, onUnauthorized call count.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(401, { code: "unauthorized", message: SERVER_MESSAGE }),
+    );
+    const onUnauthorized = vi.fn();
+    const client = createApiClient({
+      fetch: fetchMock,
+      getToken: () => TOKEN,
+      onUnauthorized,
+    });
+
+    const error = await rejectionOf(
+      client.upsertProgress("movie", "42", { positionSeconds: 12 }),
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(401);
+    expect((error as ApiError).code).toBe("unauthorized");
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { status: 400, code: "invalid_request" },
+    { status: 404, code: "not_found" },
+  ])(
+    "rejects a $status with an ApiError carrying the status and code without calling onUnauthorized",
+    async ({ status, code }) => {
+      // Asserts: error class, status, code, message not repeating the server text, onUnauthorized call count.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(status, { code, message: SERVER_MESSAGE }),
+      );
+      const onUnauthorized = vi.fn();
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => TOKEN,
+        onUnauthorized,
+      });
+
+      const error = await rejectionOf(
+        client.upsertProgress("movie", "42", { positionSeconds: 99_999 }),
+      );
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(status);
+      expect((error as ApiError).code).toBe(code);
+      expect((error as ApiError).message).not.toContain(SERVER_MESSAGE);
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([{ id: "." }, { id: ".." }, { id: "" }])(
+    "refuses the progress id $id as invalid_request without fetching",
+    async ({ id }) => {
+      // Asserts: error class, status 400, code invalid_request; fetch and onUnauthorized call counts are zero.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(200, PROGRESS),
+      );
+      const onUnauthorized = vi.fn();
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => TOKEN,
+        onUnauthorized,
+      });
+
+      const error = await rejectionOf(
+        client.upsertProgress("movie", id, { positionSeconds: 12 }),
+      );
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(400);
+      expect((error as ApiError).code).toBe("invalid_request");
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    },
+  );
+
+  it("writes nothing to the console on a stored or a refused update", async () => {
+    // Asserts: total calls to console.log/info/warn/error/debug is zero.
+    const spies = CONSOLE_METHODS.map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => undefined),
+    );
+    const responses = [
+      jsonResponse(200, PROGRESS),
+      jsonResponse(400, { code: "invalid_request", message: SERVER_MESSAGE }),
+    ];
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      const next = responses.shift();
+      if (next === undefined) {
+        throw new TypeError("Failed to fetch");
+      }
+      return next;
+    });
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+
+    await client.upsertProgress("movie", "42", { positionSeconds: 12 });
+    await rejectionOf(
+      client.upsertProgress("movie", "42", { positionSeconds: 99_999 }),
+    );
+    await rejectionOf(
+      client.upsertProgress("movie", "42", { positionSeconds: 12 }),
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
+  });
 });

@@ -5,8 +5,9 @@
  * Scenarios and the attributes each one checks:
  * 1. Every async operation the scenario did not supply rejects, naming
  *    itself: per operation — the movie, episode, stream and subtitle reads,
- *    the three pairing calls, and the library listings and `getSeries` added
- *    for the home page (#1305) — the rejection's class and `message`.
+ *    the three pairing calls, the library listings and `getSeries` added
+ *    for the home page (#1305), and `upsertProgress` (#1309) — the
+ *    rejection's class and `message`.
  * 2. `imageUrl` throws, naming itself and the id: the thrown error's class
  *    and `message`.
  * 3. A supplied operation replaces the failing default: the value
@@ -31,6 +32,7 @@ const ASYNC_OPERATIONS = [
   "listSeries",
   "listContinueWatching",
   "getSeries",
+  "upsertProgress",
 ] as const;
 
 /**
