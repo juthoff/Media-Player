@@ -14,13 +14,17 @@ from outside the app must use.
 | `IsolatedText.test.tsx` | Markup shown literally, the `bdi` and its style, a pairing code staying outside a Hebrew name's isolate, stacked combining marks, an end-of-ayah mark before digits, an escaped override token in an RTL path, and the empty string. |
 | `IsolatedText.stories.tsx` | One story per kind of string above. |
 | `IsolatedText.stories.test.tsx` | Renders every story and checks each holds one isolate with the text its story is about. |
+| `icons.tsx` | The client's own line icons as inline SVG — search, play, info, chevrons, close — decorative and hidden from assistive technology; the control holding one carries the name. |
+| `icons.test.tsx` | Every icon is one hidden, unfocusable `<svg>` drawn in the current colour, and takes an extra class. |
 
 ## The theme
 
-Dark only, with one accent (#1300): a near-black page, raised surfaces in steps of grey, and violet
-for focus, links and primary actions — the app's own colour, never a streaming brand's red. A
-component reads a token with `var(--name)` and never writes a literal colour, size or duration, so a
-change to the theme is a change to this one file.
+Dark only, with one accent
+([ADR 0036](../../../docs/decisions/0036-model-the-web-client-on-a-streaming-service-ui.md)): a
+near-black page, raised surfaces in steps of grey, and violet for focus, links and primary actions
+— the app's own colour, never a streaming brand's red. A component reads a token with
+`var(--name)` and never writes a literal colour, size or duration, so a change to the theme is a
+change to this one file.
 
 | Token | Value | Use it for |
 |---|---|---|
@@ -37,9 +41,12 @@ change to the theme is a change to this one file.
 | `--font-family-mono` | system mono stack | Codes a person reads or types back, such as a pairing code. |
 | `--font-size-xs` … `--font-size-2xl` | `0.75rem` … `2.25rem` | xs labels and badges, sm metadata, md body, lg row titles, xl page titles, 2xl the hero title. |
 | `--space-1` … `--space-8` | `0.25rem` … `4rem` | Gaps and padding: 1–3 inside a control, 4–5 between controls, 6–8 between sections. |
+| `--page-gutter` | `clamp(1rem, 4vw, 3.75rem)` | The page's side margin: rows, grids, the hero's text and the top bar all align to it. |
+| `--topbar-height` | `4.25rem` | The fixed top bar's height; a page that starts below the bar pads its top by it. |
 | `--radius-sm` / `-md` / `-lg` | `2px` / `4px` / `8px` | sm for badges, md for cards and controls, lg for dialogs and menus. |
 | `--radius-pill` | `999px` | Fully rounded chips and pill buttons. |
 | `--shadow-1` / `--shadow-2` | small / large | 1 lifts a surface off the page; 2 a raised surface, such as an expanded card or a menu. |
+| `--scrim` | `rgb(0 0 0 / 0.75)` | The dark end of every gradient laid over a video frame, so light text reads on any image. |
 | `--duration-fast` / `-base` / `-slow` | `120ms` / `200ms` / `320ms` | fast for hover and press, base for most transitions, slow for an expanding card or an overlay. |
 | `--ease-standard` | `cubic-bezier(0.2, 0, 0, 1)` | Every transition, unless a motion needs to differ on purpose. |
 
@@ -70,6 +77,12 @@ from its bottom edge and ride above the text beside it.
   (#721): an injected `<style>` element, a CSS-in-JS library or a web font from another origin would
   be blocked, which is why the sheet holds no `@import` and no `url()`. `index.html` also carries
   `<meta name="color-scheme" content="dark">`, so the first paint is dark before the sheet loads.
+- **Component stylesheets sit beside their component.** `TopBar.tsx` imports `TopBar.css`, and so
+  on; Vite bundles every sheet into the same `assets/` stylesheet as this one, so they are served
+  from `'self'` too. A component sheet uses plain class names prefixed with the component's name
+  (`.topbar__link`), reads only tokens, writes no hex colour, loads nothing and declares no token
+  of its own — `../stylesheets.test.ts` holds every sheet to that. A layout value several screens
+  share (`--page-gutter`) becomes a token here instead.
 - **Native controls stay native.** `color-scheme: dark` makes the browser draw its own buttons,
   fields, selects and scrollbars dark; the sheet only makes them inherit the page's font. A screen
   that wants a styled control styles it with the tokens itself.

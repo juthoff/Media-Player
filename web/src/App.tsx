@@ -1,3 +1,5 @@
+import "./App.css";
+
 import { type ReactElement, useEffect, useState } from "react";
 
 import { AdminPairingPage } from "./admin/AdminPairingPage";
@@ -6,7 +8,9 @@ import { clearDeviceToken, readDeviceToken } from "./api/deviceToken";
 import { documentBase } from "./api/documentBase";
 import { PairingPage } from "./pairing/PairingPage";
 import { PlayerPage } from "./player/PlayerPage";
-import { isAdminPairingRoute, parsePlayRoute } from "./route";
+import { type PageRoute, parseRoute, type Route, routeHash } from "./route";
+import { TopBar } from "./shell/TopBar";
+import { useScrolled } from "./shell/useScrolled";
 
 /**
  * Builds the client the app talks to the server with: the browser's `fetch`,
@@ -49,11 +53,17 @@ function useHash(): string {
  * The application shell: the top-level component `main.tsx` mounts.
  *
  * A browser that holds no device token sees the pairing screen in place of
- * every route until it is paired (#1005). Once paired, a hash of the form
- * `#/play/{movie|episode}/{id}` opens the player page for that title; any
- * other hash shows the shell alone until the library pages land. A token
- * revoked mid-session does not bring the pairing screen back: the player
- * shows its own "unpaired" message instead.
+ * every route until it is paired (#1005). Once paired, the hash picks the
+ * screen (`route.ts`, ADR 0036): `#/play/{movie|episode}/{id}` opens the
+ * full-viewport player with no top bar; home, `#/series`, `#/movies` and
+ * `#/search?q=` show their page under the {@link TopBar}; a title's detail,
+ * `#/title/{movie|series}/{id}`, is drawn over the last page shown, or home
+ * when the link was opened directly. Anything else is home. A token revoked
+ * mid-session does not bring the pairing screen back: the pages and the
+ * player show their own "unpaired" message instead.
+ *
+ * Searching from the bar navigates to `#/search?q=`, pushing one history
+ * entry from another page and replacing it while already on the search page.
  *
  * `#/admin/pairing` opens the operator's screen for issuing pairing codes
  * (#1007), paired or not: it authorises with the admin token the operator
@@ -73,8 +83,16 @@ export function App(): ReactElement {
   const [client] = useState(browserClient);
   // Read once: pairing flips it, and nothing else does (see the doc comment).
   const [paired, setPaired] = useState(() => readDeviceToken() !== null);
-  const hash = useHash();
-  if (isAdminPairingRoute(hash)) {
+  const route = parseRoute(useHash());
+  // The page a title's detail is drawn over: the last page route shown, or
+  // home when a title link was opened directly. Adjusted during render, so the
+  // page and the detail never disagree for a frame.
+  const [lastPage, setLastPage] = useState<PageRoute>({ page: "home" });
+  if (isPageRoute(route) && routeHash(route) !== routeHash(lastPage)) {
+    setLastPage(route);
+  }
+  const scrolled = useScrolled();
+  if (route.page === "admin-pairing") {
     return (
       <main>
         <h1>Media Player</h1>
@@ -82,7 +100,6 @@ export function App(): ReactElement {
       </main>
     );
   }
-  const item = parsePlayRoute(hash);
   if (!paired) {
     return (
       <main>
@@ -91,18 +108,98 @@ export function App(): ReactElement {
       </main>
     );
   }
-  return (
-    <main>
-      <h1>Media Player</h1>
-      {/* Keyed by the item, so a new title mounts a fresh page rather than
-          showing the previous title's player for one render. */}
-      {item !== null && (
+  if (route.page === "play") {
+    const { item } = route;
+    return (
+      <main className="app-player">
+        {/* Keyed by the item, so a new title mounts a fresh page rather than
+            showing the previous title's player for one render. */}
         <PlayerPage
           key={`${item.type}/${item.id}`}
           client={client}
           item={item}
         />
-      )}
-    </main>
+      </main>
+    );
+  }
+  const page = isPageRoute(route) ? route : lastPage;
+  return (
+    <>
+      <TopBar
+        current={page.page}
+        query={page.page === "search" ? page.query : ""}
+        // Transparent only at the top of home, where the hero sits under it.
+        solid={scrolled || page.page !== "home"}
+        onQueryChange={showSearch}
+      />
+      <main
+        className={
+          page.page === "home" ? "app-page app-page--home" : "app-page"
+        }
+      >
+        <LibraryPage route={page} />
+      </main>
+    </>
+  );
+}
+
+/**
+ * Whether a route is one of the pages the top bar links to.
+ *
+ * @param route - The parsed route.
+ * @returns True for home, movies, series and search.
+ */
+function isPageRoute(route: Route): route is PageRoute {
+  return (
+    route.page === "home" ||
+    route.page === "movies" ||
+    route.page === "series" ||
+    route.page === "search"
+  );
+}
+
+/**
+ * Navigates to the search results for `query`. While already on the search
+ * page the entry is replaced, so typing does not fill the history with one
+ * entry per pause; from any other page it is pushed, so Back returns there.
+ *
+ * @param query - What the viewer typed; untrusted, percent-encoded into the hash.
+ */
+function showSearch(query: string): void {
+  const next = routeHash({ page: "search", query });
+  if (parseRoute(window.location.hash).page === "search") {
+    window.location.replace(next);
+  } else {
+    window.location.hash = next;
+  }
+}
+
+/** The level-1 heading of each library page. */
+const PAGE_HEADINGS: Record<PageRoute["page"], string> = {
+  home: "Home",
+  movies: "Movies",
+  series: "Series",
+  search: "Search",
+};
+
+/** Props for {@link LibraryPage}. */
+interface LibraryPageProps {
+  /** The page to show. */
+  route: PageRoute;
+}
+
+/**
+ * The library page a route names. Each page owns its level-1 heading; home's
+ * is visually hidden, because the hero names what the page shows.
+ *
+ * @param props - The page route.
+ * @returns The page.
+ */
+function LibraryPage({ route }: LibraryPageProps): ReactElement {
+  const heading = PAGE_HEADINGS[route.page];
+  return (
+    <h1 className={route.page === "home" ? "visually-hidden" : "page-title"}>
+      {heading}
+    </h1>
   );
 }

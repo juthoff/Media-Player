@@ -1,0 +1,27 @@
+/*
+ * The shell's page frames (ADR 0036): library pages start below the fixed top
+ * bar, except home, whose hero runs up under it; the player fills the
+ * viewport in black. Tokens only; see ui/README.md.
+ */
+
+.app-page {
+  min-height: 100dvh;
+  padding-top: var(--topbar-height);
+  padding-bottom: var(--space-8);
+}
+
+/* Home's hero sits under the transparent bar, so home starts at the top. */
+.app-page--home {
+  padding-top: 0;
+}
+
+.page-title {
+  margin: var(--space-5) var(--page-gutter) var(--space-4);
+  font-size: var(--font-size-xl);
+  font-weight: 700;
+}
+
+.app-player {
+  min-height: 100dvh;
+  background-color: black;
+}

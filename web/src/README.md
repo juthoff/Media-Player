@@ -9,17 +9,20 @@ The React components Vite bundles into `web/dist`. `index.html` loads `main.tsx`
 |---|---|
 | `main.tsx` | Entry point. Imports the theme (`ui/theme.css`), then mounts `App` into `#root` inside `StrictMode`. |
 | `vite-env.d.ts` | Vite's client types, so a `.css` or `?raw` import type-checks. |
-| `App.tsx` | The application shell: the heading, then the admin screen when the hash is `#/admin/pairing`, else the pairing screen while no device token is stored, else the player page when the hash is `#/play/{movie\|episode}/{id}`. Builds the API client. |
-| `App.test.tsx` | The heading, the pairing screen without a token, a pairing that leads to playback, the admin screen paired or not and an issue through it, the shell alone without a play hash, playing with the stored token, and unpairing on a 401. |
+| `App.tsx` | The application shell: the admin screen on `#/admin/pairing`, else the pairing screen while no device token is stored, else the screen the route names — the full-viewport player, or a library page under the top bar, with a title's detail drawn over the last page shown. Builds the API client. |
+| `App.css` | The page frames: library pages start below the fixed bar (home runs under it), the player is black and full-viewport. |
+| `App.test.tsx` | The pairing screen without a token, a pairing that leads to playback, the admin screen paired or not and an issue through it, each library page under the bar, the bar hidden on the player, the page kept beneath a title, search navigation, playing with the stored token, and unpairing on a 401. |
 | `App.stories.tsx` | The shell's workshop story. |
 | `App.stories.test.tsx` | Renders every App story and checks the heading. |
-| `route.ts` | `parsePlayRoute(hash)`: the item a `#/play/...` hash names, or null. `isAdminPairingRoute(hash)`: whether it is exactly `#/admin/pairing`. |
-| `route.test.ts` | Valid movie and episode routes, every malformed shape, and the admin route matched exactly. |
+| `route.ts` | `parseRoute(hash)`: the `Route` a hash names — home, series, movies, search, a title's detail, play, admin — with home for anything else. `routeHash(route)` builds the hash back. `parsePlayRoute` and `isAdminPairingRoute` are the two original readers it builds on. |
+| `route.test.ts` | Every route shape and its malformed variants, the hashes `routeHash` builds, and the round trip. |
+| `stylesheets.test.ts` | Every component stylesheet loads nothing from elsewhere, writes no hex colour and declares no token of its own. |
 | `admin/` | The operator's screen that issues pairing codes. See [`admin/README.md`](admin/README.md). |
 | `api/` | The typed API client and the device token. See [`api/README.md`](api/README.md). |
 | `player/` | The player page, its playback state and the `<video>` component the subtitle and audio menus (#610) build on. |
 | `pairing/` | The device-pairing screen. See [`pairing/README.md`](pairing/README.md). |
-| `ui/` | The dark theme's tokens (`theme.css`) and shared primitives: `IsolatedText`, which every untrusted server string is rendered through. See [`ui/README.md`](ui/README.md). |
+| `shell/` | The fixed top bar and its scroll signal. See [`shell/README.md`](shell/README.md). |
+| `ui/` | The dark theme's tokens (`theme.css`) and shared primitives: `IsolatedText`, which every untrusted server string is rendered through, and the client's own icons. See [`ui/README.md`](ui/README.md). |
 
 ## How it works
 
@@ -27,12 +30,20 @@ The React components Vite bundles into `web/dist`. `index.html` loads `main.tsx`
 index.html ──► main.tsx ──createRoot──► <App/> ──#/play/{type}/{id}──► player/<PlayerPage/> ──► <Player/>
                                            ├── #/admin/pairing ──► admin/<AdminPairingPage/>
                                            ├── no device token ──► pairing/<PairingPage/>
+                                           ├── #/, #/series, #/movies, #/search?q= ──► shell/<TopBar/> + the page
+                                           ├── #/title/{movie|series}/{id} ──► the detail over the last page
                                            └── api/createApiClient(fetch, readDeviceToken)
 ```
 
 Routing is a hash parsed by `route.ts`; `App` re-renders on `hashchange`. It is deliberately not a
-router library, and stays one as it grows to the library pages' routes — home, series, movies,
-search and a title's detail ([ADR 0036](../../docs/decisions/0036-model-the-web-client-on-a-streaming-service-ui.md)).
+router library: the library pages' routes — home, series, movies, search and a title's detail
+([ADR 0036](../../docs/decisions/0036-model-the-web-client-on-a-streaming-service-ui.md)) — are a
+few more shapes in the same parser, and the server still needs no fallback for unknown paths
+(ADR 0031).
+
+Each component that needs styling imports its own stylesheet beside it (`TopBar.css`), written
+only in the theme's tokens; Vite bundles every sheet into the one `assets/` stylesheet served from
+`'self'` (see [`ui/README.md`](ui/README.md)).
 
 Tests sit beside the code they cover as `*.test.tsx` and run under jsdom with `npm -w web run
 test`. Vitest globals are off, so each test file imports `describe`/`it`/`expect` and calls

@@ -1,6 +1,8 @@
 /**
  * Tests for `parsePlayRoute`, which reads the item to play out of the URL hash,
- * and `isAdminPairingRoute`, which recognises the operator's pairing screen.
+ * `isAdminPairingRoute`, which recognises the operator's pairing screen, and
+ * `parseRoute` / `routeHash`, which map every hash the app knows to a route
+ * and back (#1302, ADR 0036).
  *
  * Scenarios and the attributes each one checks:
  * 1. A play hash names the item: the returned `type` and `id` for a movie and
@@ -17,12 +19,57 @@
  * 5. Nothing else is: the return of `isAdminPairingRoute` is `false` for an
  *    empty hash, a trailing slash, a query, the bare `#/admin`, a play route,
  *    and the route in upper case.
+ * 6. An empty hash, a bare `#` and `#/` are home: the route `parseRoute`
+ *    returns.
+ * 7. `#/movies` and `#/series` are the browse pages, matched exactly: the
+ *    route returned for each, and `home` for a trailing slash or an extra
+ *    segment.
+ * 8. `#/search` carries its query in `q`, read as a query string: the route's
+ *    `page` and `query` for no query, an empty `q`, a plain one, a `+` that
+ *    reads as a space and a percent-encoded `é`; a malformed percent-encoding
+ *    does not throw and still returns `page` `search`.
+ * 9. `#/title/{movie|series}/{id}` opens a title: the route's `page`, `type`
+ *    and decoded `id`; an empty id, an extra segment, a malformed
+ *    percent-encoding, a dot-segment id and an `episode` type return `home`.
+ * 10. `#/play/...` follows `parsePlayRoute` exactly: the route's `page` and
+ *     `item` for a movie and an encoded episode id, and `home` for every hash
+ *     `parsePlayRoute` refuses.
+ * 11. `#/admin/pairing` exactly is the admin route: the route returned, and
+ *     `home` for a trailing slash and the bare `#/admin`.
+ * 12. Any other hash is home: the route returned for an unknown page, the
+ *     page name in upper case and a hash without its slash.
+ * 13. `routeHash` builds each route's hash: the exact string for home, both
+ *     browse pages, an empty and a non-empty search, a title and a play route,
+ *     with ids and the query percent-encoded by `encodeURIComponent`.
+ * 14. `parseRoute` inverts `routeHash`: `parseRoute(routeHash(route))`
+ *     deep-equals `route` for every kind of route, with ids and queries that
+ *     need encoding (`a/b`, `ü ö`, `%`, `a b&c`, `1+1`).
  *
  * Out of scope: listening for `hashchange`, which is the caller's job.
  */
 import { describe, expect, it } from "vitest";
 
-import { isAdminPairingRoute, parsePlayRoute } from "./route";
+import {
+  isAdminPairingRoute,
+  parsePlayRoute,
+  parseRoute,
+  type Route,
+  routeHash,
+} from "./route";
+
+/** The route every hash the app does not recognise falls back to. */
+const HOME: Route = { page: "home" };
+
+/** Play-shaped hashes `parsePlayRoute` refuses (scenarios 2 and 3), which `parseRoute` must send home. */
+const REFUSED_PLAY_HASHES = [
+  "#/play/series/1",
+  "#/play/movie/",
+  "#/play/movie",
+  "#/play/movie/1/extra",
+  "#/play/movie/%E0%A4%A",
+  "#/play/movie/%2e%2e",
+  "#/play/episode/.",
+];
 
 describe("parsePlayRoute", () => {
   it("reads a movie id from #/play/movie/{id}", () => {
@@ -83,5 +130,158 @@ describe("isAdminPairingRoute", () => {
   ])("returns false for %j", (hash) => {
     // Asserts: the return is false.
     expect(isAdminPairingRoute(hash)).toBe(false);
+  });
+});
+
+describe("parseRoute", () => {
+  it.each(["", "#", "#/"])("reads %j as home", (hash) => {
+    // Asserts: the returned route.
+    expect(parseRoute(hash)).toEqual(HOME);
+  });
+
+  it.each([
+    { hash: "#/movies", route: { page: "movies" } },
+    { hash: "#/series", route: { page: "series" } },
+  ])("reads $hash as its browse page", ({ hash, route }) => {
+    // Asserts: the returned route.
+    expect(parseRoute(hash)).toEqual(route);
+  });
+
+  it.each(["#/movies/", "#/movies/x", "#/series/", "#/series/1"])(
+    "reads %j, which is not exactly a browse page, as home",
+    (hash) => {
+      // Asserts: the returned route.
+      expect(parseRoute(hash)).toEqual(HOME);
+    },
+  );
+
+  it.each([
+    { hash: "#/search", query: "" },
+    { hash: "#/search?q=", query: "" },
+    { hash: "#/search?q=abc", query: "abc" },
+    { hash: "#/search?q=a+b", query: "a b" },
+    { hash: "#/search?q=caf%C3%A9", query: "café" },
+  ])("reads $hash as a search for $query", ({ hash, query }) => {
+    // Asserts: the returned route's page and query.
+    expect(parseRoute(hash)).toEqual({ page: "search", query });
+  });
+
+  it("reads a search with a malformed percent-encoding without throwing", () => {
+    // Asserts: no throw; the returned route's page.
+    expect(parseRoute("#/search?q=%E0%A4%A").page).toBe("search");
+  });
+
+  it.each([
+    { hash: "#/title/movie/42", type: "movie", id: "42" },
+    { hash: "#/title/series/a%2Fb", type: "series", id: "a/b" },
+  ])("reads $hash as the $type title $id", ({ hash, type, id }) => {
+    // Asserts: the returned route's page, type and decoded id.
+    expect(parseRoute(hash)).toEqual({ page: "title", type, id });
+  });
+
+  it.each([
+    "#/title/movie/",
+    "#/title/movie",
+    "#/title/movie/1/extra",
+    "#/title/movie/%E0%A4%A",
+    "#/title/movie/%2e%2e",
+    "#/title/series/.",
+    "#/title/series/..",
+    "#/title/episode/1",
+  ])("reads the malformed title hash %j as home", (hash) => {
+    // Asserts: the returned route.
+    expect(parseRoute(hash)).toEqual(HOME);
+  });
+
+  it.each([
+    { hash: "#/play/movie/42", item: { type: "movie", id: "42" } },
+    { hash: "#/play/episode/a%2Fb", item: { type: "episode", id: "a/b" } },
+  ])(
+    "reads $hash as playing the item parsePlayRoute names",
+    ({ hash, item }) => {
+      // Asserts: the returned route's page and item, and that item equals parsePlayRoute's.
+      expect(parseRoute(hash)).toEqual({ page: "play", item });
+      expect(parsePlayRoute(hash)).toEqual(item);
+    },
+  );
+
+  it.each(REFUSED_PLAY_HASHES)(
+    "reads %j, which parsePlayRoute refuses, as home",
+    (hash) => {
+      // Asserts: the returned route.
+      expect(parseRoute(hash)).toEqual(HOME);
+    },
+  );
+
+  it("reads exactly #/admin/pairing as the admin pairing route", () => {
+    // Asserts: the returned route.
+    expect(parseRoute("#/admin/pairing")).toEqual({ page: "admin-pairing" });
+  });
+
+  it.each([
+    "#/admin/pairing/",
+    "#/admin",
+    "#/library",
+    "#/nonsense",
+    "#/MOVIES",
+    "#movies",
+  ])("reads the unknown hash %j as home", (hash) => {
+    // Asserts: the returned route.
+    expect(parseRoute(hash)).toEqual(HOME);
+  });
+});
+
+describe("routeHash", () => {
+  it.each<{ route: Route; hash: string }>([
+    { route: { page: "home" }, hash: "#/" },
+    { route: { page: "movies" }, hash: "#/movies" },
+    { route: { page: "series" }, hash: "#/series" },
+    { route: { page: "search", query: "" }, hash: "#/search" },
+    {
+      route: { page: "search", query: "a b&c" },
+      hash: `#/search?q=${encodeURIComponent("a b&c")}`,
+    },
+    {
+      route: { page: "title", type: "movie", id: "a/b" },
+      hash: `#/title/movie/${encodeURIComponent("a/b")}`,
+    },
+    {
+      route: { page: "title", type: "series", id: "7" },
+      hash: "#/title/series/7",
+    },
+    {
+      route: { page: "play", item: { type: "episode", id: "ü ö" } },
+      hash: `#/play/episode/${encodeURIComponent("ü ö")}`,
+    },
+    {
+      route: { page: "play", item: { type: "movie", id: "1" } },
+      hash: "#/play/movie/1",
+    },
+    { route: { page: "admin-pairing" }, hash: "#/admin/pairing" },
+  ])("builds $hash", ({ route, hash }) => {
+    // Asserts: the returned hash string.
+    expect(routeHash(route)).toBe(hash);
+  });
+
+  it.each<Route>([
+    { page: "home" },
+    { page: "movies" },
+    { page: "series" },
+    { page: "search", query: "" },
+    { page: "search", query: "noir" },
+    { page: "search", query: "a b&c" },
+    { page: "search", query: "1+1" },
+    { page: "search", query: "%" },
+    { page: "search", query: "ü ö" },
+    { page: "title", type: "movie", id: "a/b" },
+    { page: "title", type: "series", id: "ü ö" },
+    { page: "title", type: "movie", id: "%" },
+    { page: "play", item: { type: "movie", id: "a/b" } },
+    { page: "play", item: { type: "episode", id: "ü ö" } },
+    { page: "play", item: { type: "episode", id: "%" } },
+    { page: "admin-pairing" },
+  ])("round-trips %j through parseRoute", (route) => {
+    // Asserts: parseRoute(routeHash(route)) deep-equals route.
+    expect(parseRoute(routeHash(route))).toEqual(route);
   });
 });

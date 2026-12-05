@@ -7,11 +7,11 @@
  * Scenarios and the attributes each one checks:
  * 1. It renders without throwing and names the application: the text of the
  *    level-1 heading.
- * 2. Without a play hash it is only the shell: the level-1 heading's text, the
- *    number of `<video>` elements, and the number of `fetch` calls.
- * 3. A play hash plays the item with the stored device token: the level-1
- *    heading's text, the video's `src`, and the `Authorization` header and URL
- *    of every `fetch` call.
+ * 2. Paired, without a hash, it shows the home page and nothing plays (#1302):
+ *    the level-1 heading's text, the number of `<video>` elements, and the
+ *    number of `fetch` calls.
+ * 3. A play hash plays the item with the stored device token: the video's
+ *    `src`, and the `Authorization` header and URL of every `fetch` call.
  * 4. A 401 from the API unpairs this browser: the `alert` role's text and the
  *    stored value under `DEVICE_TOKEN_KEY`.
  * 5. A `hashchange` to another play route switches titles: the `status` role's
@@ -46,6 +46,22 @@
  * 12. A 401 on the admin route judges the admin token and does not unpair this
  *     browser: the `alert` role's text and the stored value under
  *     `DEVICE_TOKEN_KEY` (unchanged).
+ * 13. Paired, each library hash shows its page under the top bar (#1302, ADR
+ *     0036): per hash, the one `navigation` landmark named `Primary`, the
+ *     `aria-current` of the matching link, the one `main` landmark, and the
+ *     level-1 heading's text; on the search page also the searchbox's
+ *     `value`; an unknown hash shows home.
+ * 14. The player hides the top bar: the number of `navigation` landmarks
+ *     named `Primary`, and the video's `src` once the movie has loaded.
+ * 15. A title opens over the last page route: the level-1 heading named
+ *     `Movies` after a `hashchange` from `#/movies` to a title, and the
+ *     level-1 heading named `Home` when the title is opened directly.
+ * 16. Typing in the top bar's search navigates to the search page once the
+ *     debounce has run: `window.location.hash` 299 ms and 300 ms after the
+ *     keystroke.
+ * 17. Unpaired, the library hashes still show the pairing screen and no top
+ *     bar: the textbox named `Device name` and the number of `navigation`
+ *     landmarks named `Primary`.
  *
  * The document path is reset to `/` and real timers restored after each test
  * as well.
@@ -138,6 +154,18 @@ const ADMIN_TOKEN = "admin-token-app-test";
 /** The made-up device code the stubbed server's `issuePairing` answers. */
 const ISSUED_DEVICE_CODE = "FAKEappTestCode0";
 
+/** The hash that opens movie `42`'s detail page. */
+const TITLE_HASH = "#/title/movie/42";
+
+/** The movie the stubbed server answers for id `42`. */
+const MOVIE_42: Movie = { ...MOVIE, id: "42", title: "Night and the City" };
+
+/** The stream URL the stubbed server answers for movie `42`. */
+const STREAM_42: StreamUrl = {
+  url: "/stream/v1.app-test-42.sig",
+  expiresAt: "2026-08-14T22:15:00Z",
+};
+
 afterEach(() => {
   // Vitest globals are off, so Testing Library cannot register its auto-cleanup;
   // see web/src/README.md "How it works". Unmounting also ends any pairing poll.
@@ -224,6 +252,45 @@ const pairingServer: typeof fetch = async (input, init) => {
   return fakeServer(input, init);
 };
 
+/** {@link fakeServer} that also answers movie `42` and its stream URL. */
+const libraryServer: typeof fetch = async (input, init) => {
+  const url = urlOf(input);
+  if (url.endsWith("/api/v1/movies/42")) {
+    return jsonResponse(200, MOVIE_42);
+  }
+  if (url.endsWith("/api/v1/items/movie/42/stream-url")) {
+    return jsonResponse(200, STREAM_42);
+  }
+  return fakeServer(input, init);
+};
+
+/**
+ * Mounts the app as a paired browser on `hash`, with `fetch` answered by
+ * {@link libraryServer}.
+ *
+ * @param hash - The URL hash to start on, including its leading `#`.
+ * @returns The render result.
+ */
+function renderPaired(hash: string): ReturnType<typeof render> {
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(libraryServer));
+  localStorage.setItem(DEVICE_TOKEN_KEY, SEEDED_TOKEN);
+  window.location.hash = hash;
+  return render(<App />);
+}
+
+/**
+ * Moves the app to `hash` the way a browser does: set it, then fire
+ * `hashchange`.
+ *
+ * @param hash - The URL hash to move to, including its leading `#`.
+ */
+function navigate(hash: string): void {
+  act(() => {
+    window.location.hash = hash;
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+}
+
 describe("App", () => {
   it("renders a level-1 heading reading Media Player", () => {
     // Asserts: the level-1 heading's textContent.
@@ -233,7 +300,7 @@ describe("App", () => {
     expect(heading.textContent).toBe("Media Player");
   });
 
-  it("renders only the shell, with no video and no request, without a play hash", () => {
+  it("renders the home page, with no video and no request, without a hash", () => {
     // Asserts: level-1 heading text; video count; fetch call count.
     const fetchMock = vi.fn<typeof fetch>(fakeServer);
     vi.stubGlobal("fetch", fetchMock);
@@ -241,15 +308,13 @@ describe("App", () => {
 
     const { container } = render(<App />);
 
-    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
-      "Media Player",
-    );
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Home");
     expect(container.querySelectorAll("video").length).toBe(0);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("plays the item named by the hash, authorising with the stored device token", async () => {
-    // Asserts: level-1 heading text; video src; Authorization header and URL of every fetch call.
+    // Asserts: video src; Authorization header and URL of every fetch call.
     const fetchMock = vi.fn<typeof fetch>(fakeServer);
     vi.stubGlobal("fetch", fetchMock);
     localStorage.setItem(DEVICE_TOKEN_KEY, SEEDED_TOKEN);
@@ -257,9 +322,6 @@ describe("App", () => {
 
     const { container } = render(<App />);
 
-    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
-      "Media Player",
-    );
     await waitFor(() =>
       expect(container.querySelector("video")?.getAttribute("src")).toBe(
         STREAM.url,
@@ -516,5 +578,127 @@ describe("App", () => {
       );
       expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBe(SEEDED_TOKEN);
     });
+  });
+
+  describe("library routes and the top bar (#1302)", () => {
+    it.each([
+      { hash: "#/", heading: "Home", current: "Home" },
+      { hash: "#/movies", heading: "Movies", current: "Movies" },
+      { hash: "#/series", heading: "Series", current: "Series" },
+      { hash: "#/nonsense", heading: "Home", current: "Home" },
+    ])(
+      "shows the $heading page under the top bar on $hash",
+      ({ hash, heading, current }) => {
+        // Asserts: one nav named Primary; aria-current of the matching link; one main; level-1 heading text.
+        renderPaired(hash);
+
+        expect(
+          screen.getAllByRole("navigation", { name: "Primary" }).length,
+        ).toBe(1);
+        expect(
+          screen
+            .getByRole("link", { name: current })
+            .getAttribute("aria-current"),
+        ).toBe("page");
+        expect(screen.getAllByRole("main").length).toBe(1);
+        expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
+          heading,
+        );
+      },
+    );
+
+    it("shows the search page with its query in the search field on #/search?q=noir", () => {
+      // Asserts: one nav named Primary; level-1 heading text; the searchbox's value.
+      renderPaired("#/search?q=noir");
+
+      expect(
+        screen.getAllByRole("navigation", { name: "Primary" }).length,
+      ).toBe(1);
+      expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
+        "Search",
+      );
+      expect(
+        screen.getByRole<HTMLInputElement>("searchbox", {
+          name: "Search titles",
+        }).value,
+      ).toBe("noir");
+    });
+
+    it("hides the top bar on the player page", async () => {
+      // Asserts: count of navs named Primary; the video's src once loaded.
+      const { container } = renderPaired("#/play/movie/42");
+
+      expect(
+        screen.queryAllByRole("navigation", { name: "Primary" }).length,
+      ).toBe(0);
+      await waitFor(() =>
+        expect(container.querySelector("video")?.getAttribute("src")).toBe(
+          STREAM_42.url,
+        ),
+      );
+      expect(
+        screen.queryAllByRole("navigation", { name: "Primary" }).length,
+      ).toBe(0);
+    });
+
+    it("keeps the Movies page beneath a title opened from it", () => {
+      // Asserts: the level-1 heading named Movies after the hashchange.
+      renderPaired("#/movies");
+
+      navigate(TITLE_HASH);
+
+      // hidden: true, so a detail view that marks the page beneath it inert still counts it as rendered.
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Movies", hidden: true }),
+      ).not.toBeNull();
+    });
+
+    it("shows the Home page beneath a title opened directly", () => {
+      // Asserts: the level-1 heading named Home.
+      renderPaired(TITLE_HASH);
+
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Home", hidden: true }),
+      ).not.toBeNull();
+    });
+
+    it("navigates to the search page 300 ms after typing in the top bar", () => {
+      // Asserts: window.location.hash 299 ms and 300 ms after the keystroke.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      renderPaired("#/");
+
+      fireEvent.click(screen.getByRole("button", { name: "Search" }));
+      fireEvent.change(
+        screen.getByRole("searchbox", { name: "Search titles" }),
+        { target: { value: "noir" } },
+      );
+      act(() => {
+        vi.advanceTimersByTime(299);
+      });
+      expect(window.location.hash).toBe("#/");
+
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(window.location.hash).toBe("#/search?q=noir");
+    });
+
+    it.each(["#/", "#/movies"])(
+      "shows the pairing screen and no top bar on %j when unpaired",
+      (hash) => {
+        // Asserts: the Device name textbox; count of navs named Primary.
+        vi.stubGlobal("fetch", vi.fn<typeof fetch>(pairingServer));
+        window.location.hash = hash;
+
+        render(<App />);
+
+        expect(
+          screen.getByRole("textbox", { name: "Device name" }),
+        ).not.toBeNull();
+        expect(
+          screen.queryAllByRole("navigation", { name: "Primary" }).length,
+        ).toBe(0);
+      },
+    );
   });
 });
