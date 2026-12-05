@@ -36,7 +36,9 @@ content-addressed id itself the capability. `webui/` embeds the bundle
 React, Vite and Vitest, and its player page loads a title and a signed stream
 URL with the device token it keeps in `localStorage`
 ([0026](decisions/0026-keep-the-device-token-in-localstorage.md)), plays it, and
-renews the URL once it expires. Pairing and the library pages are not built yet.
+renews the URL once it expires. Pairing and the library pages are not built yet; the library
+pages and the player's controls follow a Netflix-inspired design
+([0036](decisions/0036-model-the-web-client-on-a-streaming-service-ui.md)).
 
 | Path | Responsibility |
 |---|---|

@@ -30,7 +30,8 @@ index.html ──► main.tsx ──createRoot──► <App/> ──#/play/{typ
 ```
 
 Routing is a hash parsed by `route.ts`; `App` re-renders on `hashchange`. It is deliberately not a
-router library: that choice belongs to the library pages, which need it.
+router library, and stays one as it grows to the library pages' routes — home, series, movies,
+search and a title's detail ([ADR 0036](../../docs/decisions/0036-model-the-web-client-on-a-streaming-service-ui.md)).
 
 Tests sit beside the code they cover as `*.test.tsx` and run under jsdom with `npm -w web run
 test`. Vitest globals are off, so each test file imports `describe`/`it`/`expect` and calls

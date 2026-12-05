@@ -10,6 +10,13 @@ loads that title and a signed stream URL with the device token kept in `localSto
 the URL once it expires. Pairing, which obtains that token, and the library pages are still to
 come. The client is M5.
 
+**Design: Netflix-inspired.** Layout, interaction and player controls follow Netflix's patterns —
+dark theme, a hero billboard and horizontal rows of landscape cards on home, a detail view with a
+season picker, and a full-viewport player with auto-hiding overlay controls, resume and a
+next-episode countdown — without its name, logo, artwork or colours
+([ADR 0036](../docs/decisions/0036-model-the-web-client-on-a-streaming-service-ui.md)). A screen
+that does not follow it yet is waiting on its issue, not exempt.
+
 ## What's in here
 
 | Path | |

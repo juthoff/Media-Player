@@ -27,3 +27,6 @@ coverage
 
 # refactor-auditor agent: plan copy, audit reports and coverage ledgers
 refactor-audit
+
+# JSON request bodies for issues filed through gh api --input (ADR 0036 planning)
+issue-drafts

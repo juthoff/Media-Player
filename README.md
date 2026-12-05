@@ -297,6 +297,6 @@ Work is tracked as [GitHub milestones](../../milestones):
 | **M2 - Library indexing** | ffprobe inspection, path/episode parsing, incremental scanner, thumbnails |
 | **M3 - Serving** | REST handlers, range streaming with signed URLs, device-token auth |
 | **M4 - Hardening & deploy** | Tests, multi-arch Docker image, HA add-on packaging |
-| **M5 - Web PWA** | React client: browse, detail, player, resume |
+| **M5 - Web PWA** | React client in a Netflix-inspired design ([ADR 0036](docs/decisions/0036-model-the-web-client-on-a-streaming-service-ui.md)): home rows, browse, detail, player with overlay controls, resume, next episode |
 | **M6 - Pi deployment** | HAOS network storage, add-on install, end-to-end on hardware |
 | **M7 - iOS app** *(optional)* | SwiftUI client via the generated Swift client |
