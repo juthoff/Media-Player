@@ -8,7 +8,8 @@
  * 2. Ready shows the player: the level-2 heading's text, the number of
  *    `<video>` elements and the video's `src`.
  * 3. Renewing keeps the player on the old URL and says so: the video's `src`
- *    and the `status` role's text.
+ *    and the text of one of the `status` roles (the player's announcer is
+ *    another).
  * 4. Every error kind shows its fixed message and no player: per kind, the
  *    `alert` role's text and the number of `<video>` elements.
  * 5. Media events reach the callbacks: `onMediaError`'s call count and
@@ -43,6 +44,12 @@
  *     each browser track's `enabled` and the combobox named `Audio`'s
  *     `value`; after choosing English, the stored audio preference and each
  *     browser track's `enabled`.
+ * 15. `PlayerView` heads the player with the state's context and leads back
+ *     to its route (#1308): the level-2 heading's text for an episode context
+ *     and the `href` of the link named `Back`, ready and renewing.
+ *
+ * The track menus live in the player's `Audio & subtitles` panel (#1308), so
+ * scenarios 11 to 14 open it before looking for a menu.
  *
  * Out of scope: the state machine itself (`usePlayback.test.ts`), real
  * playback (jsdom plays no media), and HTTP (`api/client.test.ts`).
@@ -62,7 +69,11 @@ import { type ApiClient, ApiError, createApiClient } from "../api/client";
 import { DEVICE_TOKEN_KEY } from "../api/deviceToken";
 import { fakeClient } from "../api/fakeClient";
 import { PlayerPage, PlayerView } from "./PlayerPage";
-import type { PlaybackErrorKind, PlaybackItem } from "./usePlayback";
+import type {
+  PlaybackContext,
+  PlaybackErrorKind,
+  PlaybackItem,
+} from "./usePlayback";
 
 /** A movie as `getMovie` answers it. */
 type Movie = components["schemas"]["Movie"];
@@ -98,6 +109,37 @@ const MOVIE: Movie = {
   addedAt: "2026-08-01T09:00:00Z",
   updatedAt: "2026-08-01T09:00:00Z",
 };
+
+/** The heading and back route {@link MOVIE} plays under. */
+const MOVIE_CONTEXT: PlaybackContext = {
+  name: "The Third Man",
+  seriesTitle: null,
+  episodeLabel: null,
+  backHref: "#/title/movie/42",
+};
+
+/** The name of the player's panel button. */
+const PANEL = "Audio & subtitles";
+
+/**
+ * Opens the player's `Audio & subtitles` panel if its button is shown and the
+ * panel is closed.
+ */
+function openPanel(): void {
+  const toggle = screen.queryByRole("button", { name: PANEL });
+  if (toggle !== null && toggle.getAttribute("aria-expanded") !== "true") {
+    fireEvent.click(toggle);
+  }
+}
+
+/**
+ * The text of every `status` role on the page.
+ *
+ * @returns Each status's `textContent`.
+ */
+function statusTexts(): string[] {
+  return screen.getAllByRole("status").map((status) => status.textContent);
+}
 
 /** The fixed message each error kind shows, as specified for issue #641. */
 const ERROR_MESSAGES: Record<PlaybackErrorKind, string> = {
@@ -285,6 +327,7 @@ describe("PlayerView", () => {
           resume: false,
           subtitleTracks: [],
           audioTracks: [],
+          context: MOVIE_CONTEXT,
         }}
       />,
     );
@@ -306,12 +349,13 @@ describe("PlayerView", () => {
           startAt: 12,
           subtitleTracks: [],
           audioTracks: [],
+          context: MOVIE_CONTEXT,
         }}
       />,
     );
 
     expect(onlyVideo(container).getAttribute("src")).toBe(FIRST_URL);
-    expect(screen.getByRole("status").textContent).toContain("Reconnecting…");
+    expect(statusTexts()).toContain("Reconnecting…");
   });
 
   it.each(Object.entries(ERROR_MESSAGES) as [PlaybackErrorKind, string][])(
@@ -341,6 +385,7 @@ describe("PlayerView", () => {
           resume: false,
           subtitleTracks: [],
           audioTracks: [],
+          context: MOVIE_CONTEXT,
         }}
         onMediaError={onMediaError}
         onMediaLoaded={onMediaLoaded}
@@ -379,6 +424,7 @@ describe("PlayerView", () => {
           resume: true,
           subtitleTracks: [],
           audioTracks: [],
+          context: MOVIE_CONTEXT,
         }}
       />,
     );
@@ -408,6 +454,7 @@ describe("PlayerView", () => {
           resume: false,
           subtitleTracks: [],
           audioTracks: [],
+          context: MOVIE_CONTEXT,
         }}
         onMediaError={onMediaError}
       />,
@@ -423,6 +470,7 @@ describe("PlayerView", () => {
           startAt: 12,
           subtitleTracks: [],
           audioTracks: [],
+          context: MOVIE_CONTEXT,
         }}
         onMediaError={onMediaError}
       />,
@@ -444,6 +492,7 @@ describe("PlayerView", () => {
           resume: true,
           subtitleTracks: [],
           audioTracks: [],
+          context: MOVIE_CONTEXT,
         }}
         onMediaError={onMediaError}
       />,
@@ -452,6 +501,59 @@ describe("PlayerView", () => {
 
     expect(renewedVideo).toBe(firstVideo);
     expect(renewedVideo.getAttribute("src")).toBe(SECOND_URL);
+  });
+
+  it("heads the player with the state's context and leads back to its route, ready and renewing", () => {
+    // Asserts: h2 text and the Back link's href in the ready and the renewing state.
+    const context: PlaybackContext = {
+      name: "The Wench Is Dead",
+      seriesTitle: "Inspector Morse",
+      episodeLabel: "S4:E1",
+      backHref: "#/title/series/series-1",
+    };
+    const title = "Inspector Morse: The Wench Is Dead";
+    const { rerender } = render(
+      <PlayerView
+        state={{
+          status: "ready",
+          title,
+          streamUrl: FIRST_URL,
+          startAt: 0,
+          resume: false,
+          subtitleTracks: [],
+          audioTracks: [],
+          context,
+        }}
+      />,
+    );
+
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(
+      "Inspector Morse · S4:E1 · The Wench Is Dead",
+    );
+    expect(
+      screen.getByRole("link", { name: "Back" }).getAttribute("href"),
+    ).toBe("#/title/series/series-1");
+
+    rerender(
+      <PlayerView
+        state={{
+          status: "renewing",
+          title,
+          streamUrl: FIRST_URL,
+          startAt: 12,
+          subtitleTracks: [],
+          audioTracks: [],
+          context,
+        }}
+      />,
+    );
+
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(
+      "Inspector Morse · S4:E1 · The Wench Is Dead",
+    );
+    expect(
+      screen.getByRole("link", { name: "Back" }).getAttribute("href"),
+    ).toBe("#/title/series/series-1");
   });
 });
 
@@ -578,6 +680,7 @@ describe("PlayerView subtitles", () => {
           resume: false,
           subtitleTracks: SUBTITLE_TRACKS,
           audioTracks: [],
+          context: MOVIE_CONTEXT,
         }}
         subtitles={{
           tracks: SUBTITLE_TRACKS,
@@ -589,6 +692,7 @@ describe("PlayerView subtitles", () => {
       />,
     );
 
+    openPanel();
     expect(screen.getByRole("combobox", { name: "Subtitles" })).toBeDefined();
     const tracks = onlyVideo(container).querySelectorAll("track");
     expect(tracks.length).toBe(1);
@@ -640,6 +744,7 @@ describe("PlayerPage subtitles", () => {
       ),
     );
     expect(getSubtitle).toHaveBeenCalledWith("sb_en", expect.any(AbortSignal));
+    openPanel();
     const select = screen.getByRole("combobox", { name: "Subtitles" });
 
     fireEvent.change(select, { target: { value: "" } });
@@ -695,8 +800,9 @@ describe("PlayerPage subtitles", () => {
     act(() => {
       fireEvent.error(onlyVideo(container));
     });
-    expect(screen.getByRole("status").textContent).toBe("Reconnecting…");
+    expect(statusTexts()).toContain("Reconnecting…");
     expect(trackSrc(container)).toBe(BLOB_URL);
+    openPanel();
     expect(screen.getByRole("combobox", { name: "Subtitles" })).toBeDefined();
 
     await act(async () => {
@@ -705,6 +811,7 @@ describe("PlayerPage subtitles", () => {
 
     expect(videoSrc(container)).toBe(SECOND_URL);
     expect(trackSrc(container)).toBe(BLOB_URL);
+    openPanel();
     expect(screen.getByRole("combobox", { name: "Subtitles" })).toBeDefined();
     expect(getSubtitle).toHaveBeenCalledTimes(1);
     expect(revokeObjectURL).not.toHaveBeenCalled();
@@ -763,6 +870,7 @@ describe("PlayerPage audio", () => {
     fireEvent.loadedMetadata(video);
 
     expect(browserTracks.map((entry) => entry.enabled)).toEqual([false, true]);
+    openPanel();
     const select = screen.getByRole<HTMLSelectElement>("combobox", {
       name: "Audio",
     });

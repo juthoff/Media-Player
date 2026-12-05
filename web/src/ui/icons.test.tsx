@@ -11,13 +11,22 @@ import type { ReactElement } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  ArrowLeftIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   CloseIcon,
+  ExitFullscreenIcon,
+  FullscreenIcon,
   type IconProps,
   InfoIcon,
+  MutedIcon,
+  PauseIcon,
   PlayIcon,
   SearchIcon,
+  SkipBackIcon,
+  SkipForwardIcon,
+  SubtitlesIcon,
+  VolumeIcon,
 } from "./icons";
 
 afterEach(() => {
@@ -33,6 +42,15 @@ const ICONS: [string, (props: IconProps) => ReactElement][] = [
   ["ChevronLeftIcon", ChevronLeftIcon],
   ["ChevronRightIcon", ChevronRightIcon],
   ["CloseIcon", CloseIcon],
+  ["PauseIcon", PauseIcon],
+  ["SkipBackIcon", SkipBackIcon],
+  ["SkipForwardIcon", SkipForwardIcon],
+  ["VolumeIcon", VolumeIcon],
+  ["MutedIcon", MutedIcon],
+  ["FullscreenIcon", FullscreenIcon],
+  ["ExitFullscreenIcon", ExitFullscreenIcon],
+  ["SubtitlesIcon", SubtitlesIcon],
+  ["ArrowLeftIcon", ArrowLeftIcon],
 ];
 
 describe("icons", () => {

@@ -22,6 +22,10 @@
  *    in a browser that lists one audio track per fixture track: one video on
  *    `FIXTURE_STREAM_URL`, and the combobox named `Audio`.
  *
+ * The track menus live in the player's `Audio & subtitles` panel (#1308), so
+ * scenarios 5 and 6 open it first, and `Renewing`'s status is one of two (the
+ * player's announcer is the other).
+ *
  * Out of scope: the Storybook UI and its addons, which run in the Storybook
  * dev server rather than under Vitest.
  */
@@ -113,7 +117,9 @@ describe("PlayerPage stories", () => {
     expect(videos[0]?.getAttribute("src")).toBe(
       streamUrlOf(composed.Renewing.args.state),
     );
-    expect(screen.getByRole("status").textContent).toContain("Reconnecting…");
+    expect(
+      screen.getAllByRole("status").map((status) => status.textContent),
+    ).toContain("Reconnecting…");
   });
 
   it.each([
@@ -148,6 +154,7 @@ describe("PlayerPage stories", () => {
     const videos = container.querySelectorAll("video");
     expect(videos.length).toBe(1);
     expect(videos[0]?.getAttribute("src")).toBe(FIXTURE_STREAM_URL);
+    fireEvent.click(screen.getByRole("button", { name: "Audio & subtitles" }));
     expect(screen.getByRole("combobox", { name: "Subtitles" })).toBeDefined();
   });
 
@@ -172,6 +179,7 @@ describe("PlayerPage stories", () => {
     });
 
     fireEvent.loadedMetadata(video);
+    fireEvent.click(screen.getByRole("button", { name: "Audio & subtitles" }));
 
     expect(screen.getByRole("combobox", { name: "Audio" })).toBeDefined();
   });

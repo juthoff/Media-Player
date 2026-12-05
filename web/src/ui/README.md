@@ -14,7 +14,7 @@ from outside the app must use.
 | `IsolatedText.test.tsx` | Markup shown literally, the `bdi` and its style, a pairing code staying outside a Hebrew name's isolate, stacked combining marks, an end-of-ayah mark before digits, an escaped override token in an RTL path, and the empty string. |
 | `IsolatedText.stories.tsx` | One story per kind of string above. |
 | `IsolatedText.stories.test.tsx` | Renders every story and checks each holds one isolate with the text its story is about. |
-| `icons.tsx` | The client's own line icons as inline SVG — search, play, info, chevrons, close — decorative and hidden from assistive technology; the control holding one carries the name. |
+| `icons.tsx` | The client's own line icons as inline SVG — search, play, info, chevrons, close, and the player's pause, ten-second skips, volume and muted, full screen in and out, subtitles and back arrow — decorative and hidden from assistive technology; the control holding one carries the name. |
 | `icons.test.tsx` | Every icon is one hidden, unfocusable `<svg>` drawn in the current colour, and takes an extra class. |
 | `buttons.css` | The buttons every screen shares: `.button` with `--primary` (accent), `--secondary` (translucent) and `--quiet` (outlined), and `.round-button` for a card's icon actions. |
 | `format.ts` | `formatRuntime` (`1 h 31 min`), `formatClock` (`31:20`, `1:02:03`), `episodeLabel` (`S2:E4`), `initials` and `placeholderVariant` for a frameless title's placeholder. |

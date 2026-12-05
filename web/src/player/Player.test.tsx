@@ -3,9 +3,10 @@
  * `<video>` element and shows the title beside it.
  *
  * Scenarios and the attributes each one checks:
- * 1. The video gets the stream URL and the playback attributes: the number of
- *    `<video>` elements, its `src` attribute, and the `controls`,
- *    `playsinline` and `preload` attributes.
+ * 1. The video gets the stream URL and the playback attributes, and no native
+ *    controls since the overlay replaces them (#1308): the number of
+ *    `<video>` elements, its `src` attribute, the absence of `controls`, and
+ *    the `playsinline` and `preload` attributes.
  * 2. The title is rendered as literal text: the container's `textContent`
  *    holds the markup verbatim and no `<b>` element exists.
  * 3. The stream URL is written nowhere else: `localStorage.length`,
@@ -26,9 +27,9 @@
  *    `error.code` is 2 and which is not paused.
  * 9. Without `subtitles` there is no menu and no track: the number of
  *    `<select>` and `<track>` elements.
- * 10. With `subtitles` the menu follows the video: the combobox named
- *     `Subtitles`, its `value`, and that it comes after the `<video>` in
- *     document order.
+ * 10. With `subtitles` the menu follows the video, in the opened panel: the
+ *     combobox named `Subtitles`, its `value`, and that it comes after the
+ *     `<video>` in document order.
  * 11. A loaded subtitle is the video's one `<track>`: the number of `<track>`
  *     elements inside the `<video>`, and its `kind`, `src`, `default`,
  *     `srclang` and `label` attributes.
@@ -37,7 +38,8 @@
  * 13. A selection whose file has not arrived yet has a menu but no `<track>`:
  *     the combobox named `Subtitles` and the number of `<track>` elements
  *     while `src` is null.
- * 14. A failed subtitle says so: the `status` role's text.
+ * 14. A failed subtitle says so without opening the panel: the text of one of
+ *     the `status` roles.
  * 15. The menu reports a choice: `onSelect`'s call count and argument.
  * 16. A mounted `<track>` is switched on: its `TextTrack`'s `mode` is
  *     `showing` after mount, and again after a new `src` remounts it.
@@ -76,6 +78,70 @@
  *     and each entry's `enabled`.
  * 31. A native `change` that leaves no track enabled reports nothing:
  *     `onSelect`'s call count.
+ *
+ * The track menus live in the overlay's `Audio & subtitles` panel (#1308), so
+ * every menu lookup above opens the panel first when its button is shown.
+ *
+ * The overlay (#1308, ADR 0036):
+ * 32. The player is one root holding the video and the overlay, headed by the
+ *     title and leading home without a context: `div.player`, that it holds
+ *     the `<video>` and `.player-overlay`, the level-2 heading's text, and the
+ *     `href` of the link named `Back`.
+ * 33. A context heads the overlay and sets the back route: the heading's
+ *     text for an episode context and the `Back` link's `href`.
+ * 34. The overlay follows the media events: the button named `Play` or
+ *     `Pause` after `play` and `pause`; `.player-overlay__elapsed` after
+ *     `timeupdate`; the Seek slider's `max` and `.player-overlay__remaining`
+ *     after `durationchange` and `loadedmetadata` (and `0` for jsdom's NaN
+ *     duration); the Volume slider's `aria-valuetext` and the button named
+ *     `Mute` or `Unmute` after `volumechange`.
+ * 35. The play button plays a paused video and pauses a playing one: the
+ *     number of calls to `play` and `pause`.
+ * 36. The skip buttons move ten seconds, within the film: the video's
+ *     `currentTime` after `Forward 10 seconds` and `Back 10 seconds`, and at
+ *     both ends.
+ * 37. The Seek slider seeks: the video's `currentTime` after a change.
+ * 38. The Volume slider sets the level and unmutes: the video's `volume` and
+ *     `muted` after a change to a level above zero.
+ * 39. The mute button toggles `muted`: the video's `muted` after each press.
+ * 40. Full screen uses the player's `requestFullscreen` and leaves through
+ *     `document.exitFullscreen`: the number of calls and the element called
+ *     on, and the button's name after each `fullscreenchange`.
+ * 41. Where only the video can go full screen (iPhone) the button hands over
+ *     to Safari's own player: the number of calls to `webkitEnterFullscreen`
+ *     and the element called on.
+ * 42. With no full screen at all there is no button: the buttons named
+ *     `Full screen` and `Exit full screen`.
+ * 43. Shortcuts drive playback: per key on the page, the number of calls to
+ *     `play` and `pause`, the video's `currentTime`, `volume` (clamped to
+ *     0..1) and `muted`, the number of calls to `requestFullscreen`, and the
+ *     `fireEvent` return value (false: default prevented).
+ * 44. C turns subtitles off and back on to the last choice, else the first
+ *     selectable track, and announces it: `onSelect`'s calls and argument and
+ *     the announcer's text.
+ * 45. C does nothing without subtitles or without a selectable track:
+ *     `onSelect`'s call count, no throw.
+ * 46. Escape closes the panel first, then leaves full screen, then goes back:
+ *     the group named `Audio & subtitles`, the number of calls to
+ *     `exitFullscreen`, and `location.hash`.
+ * 47. Shortcuts stay out of form fields and native activation: with the
+ *     target an input, a select or a textarea, the video's `currentTime` and
+ *     `play` calls and the `fireEvent` return value; Escape from an input
+ *     still goes back; Space on a button or link plays nothing while another
+ *     shortcut on a button still works; modifiers and other keys are left
+ *     alone.
+ * 48. The controls hide three seconds after playback starts and come back on
+ *     input: the overlay's `player-overlay--hidden` class and the root's
+ *     `player--idle` class at 2999 and 3000 ms, after `pointermove`,
+ *     `pointerdown` and a keydown; and never while paused or with the panel
+ *     open.
+ * 49. One persistent, visually hidden status announces each action: the
+ *     number of `status` roles in the player before any action, its class,
+ *     and its text after play, pause, mute, unmute and a volume step.
+ * 50. The panel exists exactly when there is something in it: the button
+ *     named `Audio & subtitles` with subtitle tracks, without any, with an
+ *     empty track list, with an aligned two-track audio list, and with an
+ *     aligned one-track list; the Audio combobox inside the opened group.
  */
 import type { components } from "@media-player/api-client";
 import {
@@ -84,10 +150,12 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { Player } from "./Player";
+import { Player, type PlayerProps } from "./Player";
+import type { PlaybackContext } from "./usePlayback";
 
 /** One subtitle track as `mediaInfo.subtitleTracks` lists it. */
 type SubtitleTrack = components["schemas"]["SubtitleTrack"];
@@ -187,16 +255,40 @@ function stubCurrentTime(video: HTMLVideoElement, seconds: number): void {
   });
 }
 
+/** The name of the panel button and of the panel group. */
+const PANEL = "Audio & subtitles";
+
+/**
+ * Opens the overlay's `Audio & subtitles` panel if its button is shown and
+ * the panel is closed; does nothing when there is no panel to open.
+ */
+function openPanel(): void {
+  const toggle = screen.queryByRole("button", { name: PANEL });
+  if (toggle !== null && toggle.getAttribute("aria-expanded") !== "true") {
+    fireEvent.click(toggle);
+  }
+}
+
+/**
+ * The text of every `status` role on the page: the player's announcer, the
+ * subtitle failure and any status of the page around it.
+ *
+ * @returns Each status's `textContent`.
+ */
+function statusTexts(): string[] {
+  return screen.getAllByRole("status").map((status) => status.textContent);
+}
+
 describe("Player", () => {
-  it("gives exactly one video the stream URL with controls, inline playback and metadata preload", () => {
-    // Asserts: video count, src, controls, playsinline, preload attributes.
+  it("gives exactly one video the stream URL with inline playback and metadata preload, and no native controls", () => {
+    // Asserts: video count, src, absence of controls, playsinline, preload attributes.
     const { container } = render(
       <Player title="Film" streamUrl={STREAM_URL} />,
     );
 
     const video = onlyVideo(container);
     expect(video.getAttribute("src")).toBe(STREAM_URL);
-    expect(video.hasAttribute("controls")).toBe(true);
+    expect(video.hasAttribute("controls")).toBe(false);
     expect(video.hasAttribute("playsinline")).toBe(true);
     expect(video.getAttribute("preload")).toBe("metadata");
   });
@@ -387,6 +479,7 @@ describe("Player subtitles", () => {
       />,
     );
 
+    openPanel();
     const select = screen.getByRole<HTMLSelectElement>("combobox", {
       name: "Subtitles",
     });
@@ -463,12 +556,13 @@ describe("Player subtitles", () => {
       />,
     );
 
+    openPanel();
     expect(screen.getByRole("combobox", { name: "Subtitles" })).toBeDefined();
     expect(container.querySelectorAll("track").length).toBe(0);
   });
 
-  it("says when the subtitle could not be loaded", () => {
-    // Asserts: status role text.
+  it("says when the subtitle could not be loaded, without the panel open", () => {
+    // Asserts: the text of one of the status roles.
     render(
       <Player
         title="Film"
@@ -483,9 +577,7 @@ describe("Player subtitles", () => {
       />,
     );
 
-    expect(screen.getByRole("status").textContent).toBe(
-      "Subtitles couldn't be loaded.",
-    );
+    expect(statusTexts()).toContain("Subtitles couldn't be loaded.");
   });
 
   it("reports the viewer's choice from the menu", () => {
@@ -505,6 +597,7 @@ describe("Player subtitles", () => {
       />,
     );
 
+    openPanel();
     fireEvent.change(screen.getByRole("combobox", { name: "Subtitles" }), {
       target: { value: "" },
     });
@@ -706,11 +799,13 @@ function enabledFlags(list: FakeBrowserTrack[]): boolean[] {
 }
 
 /**
- * Returns the Audio combobox, or null when it is not rendered.
+ * Returns the Audio combobox, opening the panel first if there is one, or
+ * null when it is not rendered.
  *
  * @returns The select labelled `Audio`, or null.
  */
 function audioMenu(): HTMLSelectElement | null {
+  openPanel();
   return screen.queryByRole<HTMLSelectElement>("combobox", {
     name: "Audio",
   });
@@ -1068,5 +1163,947 @@ describe("Player audio switched in the native controls", () => {
     fireChange();
 
     expect(onSelect).not.toHaveBeenCalled();
+  });
+});
+
+/** The heading and back route of a movie, as `usePlayback` builds it. */
+const MOVIE_CONTEXT: PlaybackContext = {
+  name: "The Third Man",
+  seriesTitle: null,
+  episodeLabel: null,
+  backHref: "#/title/movie/42",
+};
+
+/** The heading and back route of an episode. */
+const EPISODE_CONTEXT: PlaybackContext = {
+  name: "The Wench Is Dead",
+  seriesTitle: "Inspector Morse",
+  episodeLabel: "S4:E1",
+  backHref: "#/title/series/series-1",
+};
+
+/** The hash the player is opened on in the overlay tests. */
+const PLAY_HASH = "#/play/movie/42";
+
+/** Media state a test sets on the `<video>`; each becomes a writable own property. */
+interface MediaValues {
+  /** The position, in seconds. */
+  currentTime?: number;
+  /** The length, in seconds. */
+  duration?: number;
+  /** The level, 0 to 1. */
+  volume?: number;
+  /** Whether the sound is off. */
+  muted?: boolean;
+  /** Whether playback is paused. */
+  paused?: boolean;
+  /** The buffered ranges. */
+  buffered?: { length: number; start: () => number; end: () => number };
+}
+
+/**
+ * Gives `video` writable own properties for `values`. jsdom plays nothing,
+ * keeps `duration` NaN and `paused` true, and fires `volumechange` late for
+ * its own `volume` and `muted`; own properties let the test set where
+ * playback is and read back what the player wrote, and leave every media
+ * event to the test.
+ *
+ * @param video - The element under test.
+ * @param values - The properties to set.
+ */
+function stubMedia(video: HTMLVideoElement, values: MediaValues): void {
+  for (const [name, value] of Object.entries(values)) {
+    Object.defineProperty(video, name, {
+      value,
+      writable: true,
+      configurable: true,
+    });
+  }
+}
+
+/**
+ * Marks the video playing or paused and fires the matching media event, as a
+ * browser does once `play()` or `pause()` takes effect.
+ *
+ * @param video - The element under test.
+ * @param playing - Whether it now plays.
+ */
+function setPlaying(video: HTMLVideoElement, playing: boolean): void {
+  stubMedia(video, { paused: !playing });
+  if (playing) {
+    fireEvent.play(video);
+  } else {
+    fireEvent.pause(video);
+  }
+}
+
+/**
+ * Replaces `play` and `pause`, which jsdom does not implement.
+ *
+ * @returns The two spies.
+ */
+function stubPlayback() {
+  return {
+    play: vi
+      .spyOn(HTMLMediaElement.prototype, "play")
+      .mockImplementation(() => Promise.resolve()),
+    pause: vi
+      .spyOn(HTMLMediaElement.prototype, "pause")
+      .mockImplementation(() => undefined),
+  };
+}
+
+/**
+ * Renders the player for a movie paused at 0 of 5400 s, at half volume, with
+ * the duration and volume already announced by their media events.
+ *
+ * @param props - Props over the defaults.
+ * @returns The `render` result, the video and the player's root.
+ */
+function renderPlayer(props: Partial<PlayerProps> = {}) {
+  const result = render(
+    <Player
+      title="The Third Man"
+      streamUrl={STREAM_URL}
+      context={MOVIE_CONTEXT}
+      {...props}
+    />,
+  );
+  const video = onlyVideo(result.container);
+  stubMedia(video, {
+    currentTime: 0,
+    duration: 5400,
+    volume: 0.5,
+    muted: false,
+    paused: true,
+  });
+  fireEvent.durationChange(video);
+  fireEvent.volumeChange(video);
+  return { ...result, video, root: playerRoot(result.container) };
+}
+
+/**
+ * Returns the player's root `div.player`, failing the test if there is not
+ * exactly one.
+ *
+ * @param container - The element `render` mounted into.
+ * @returns The root.
+ */
+function playerRoot(container: HTMLElement): HTMLElement {
+  const roots = container.querySelectorAll<HTMLElement>("div.player");
+  expect(roots.length).toBe(1);
+  const root = roots[0];
+  if (root === undefined) {
+    throw new Error("expected a div.player");
+  }
+  return root;
+}
+
+/**
+ * Returns the overlay inside `root`.
+ *
+ * @param root - The player's root.
+ * @returns The `.player-overlay` element.
+ */
+function overlayOf(root: HTMLElement): HTMLElement {
+  const overlay = root.querySelector<HTMLElement>(".player-overlay");
+  if (overlay === null) {
+    throw new Error("expected a .player-overlay inside div.player");
+  }
+  return overlay;
+}
+
+/**
+ * Whether the overlay is hidden.
+ *
+ * @param root - The player's root.
+ * @returns True when the overlay carries `player-overlay--hidden`.
+ */
+function overlayHidden(root: HTMLElement): boolean {
+  return overlayOf(root).classList.contains("player-overlay--hidden");
+}
+
+/**
+ * Returns the player's announcer: the visually hidden `status` inside it.
+ *
+ * @param root - The player's root.
+ * @returns The announcer.
+ */
+function announcer(root: HTMLElement): HTMLElement {
+  const status = root.querySelector<HTMLElement>(
+    "[role=status].visually-hidden",
+  );
+  if (status === null) {
+    throw new Error("expected a visually hidden status inside div.player");
+  }
+  return status;
+}
+
+/**
+ * Returns the text of one of the overlay's time read-outs.
+ *
+ * @param root - The player's root.
+ * @param part - `elapsed` or `remaining`.
+ * @returns Its `textContent`.
+ */
+function clock(root: HTMLElement, part: "elapsed" | "remaining"): string {
+  return root.querySelector(`.player-overlay__${part}`)?.textContent ?? "";
+}
+
+/**
+ * Presses `key` on the page, as a keydown from the body.
+ *
+ * @param key - The key's `key` value.
+ * @param init - Modifiers and the like.
+ * @returns The `fireEvent` result: false when the player prevented the default.
+ */
+function press(key: string, init: KeyboardEventInit = {}): boolean {
+  return fireEvent.keyDown(document.body, { key, ...init });
+}
+
+/**
+ * Returns the button with the given accessible name.
+ *
+ * @param name - The button's name.
+ * @returns The button.
+ */
+function button(name: string): HTMLElement {
+  return screen.getByRole("button", { name });
+}
+
+/**
+ * Returns the slider with the given accessible name.
+ *
+ * @param name - `Seek` or `Volume`.
+ * @returns The range input.
+ */
+function slider(name: string): HTMLInputElement {
+  return screen.getByRole<HTMLInputElement>("slider", { name });
+}
+
+/** The fullscreen stand-ins a test installs, removed after each test. */
+const FULLSCREEN_STUBS: [object, string][] = [
+  [HTMLElement.prototype, "requestFullscreen"],
+  [HTMLVideoElement.prototype, "webkitEnterFullscreen"],
+  [document, "fullscreenElement"],
+  [document, "exitFullscreen"],
+];
+
+/**
+ * Gives every element a `requestFullscreen`, which jsdom lacks, so the
+ * player's root has one.
+ *
+ * @returns The mock; `mock.contexts` holds the element it was called on.
+ */
+function stubRequestFullscreen() {
+  const request = vi.fn(() => Promise.resolve());
+  Object.defineProperty(HTMLElement.prototype, "requestFullscreen", {
+    value: request,
+    writable: true,
+    configurable: true,
+  });
+  return request;
+}
+
+/**
+ * Gives `document` an `exitFullscreen` and a settable `fullscreenElement`.
+ *
+ * @returns The `exitFullscreen` mock and a function that sets the element
+ *   and fires `fullscreenchange` on the document.
+ */
+function stubDocumentFullscreen() {
+  let current: Element | null = null;
+  Object.defineProperty(document, "fullscreenElement", {
+    get: () => current,
+    configurable: true,
+  });
+  const exit = vi.fn(() => Promise.resolve());
+  Object.defineProperty(document, "exitFullscreen", {
+    value: exit,
+    writable: true,
+    configurable: true,
+  });
+  return {
+    exit,
+    setFullscreenElement: (element: Element | null): void => {
+      current = element;
+      fireEvent(document, new Event("fullscreenchange"));
+    },
+  };
+}
+
+/** Subtitle tracks for the C key: one not converted yet, then English and German. */
+const C_KEY_TRACKS: SubtitleTrack[] = [
+  {
+    source: "embedded",
+    language: "fr",
+    default: false,
+    forced: false,
+    hearingImpaired: false,
+  },
+  {
+    source: "embedded",
+    id: "sb_en",
+    language: "en",
+    default: true,
+    forced: false,
+    hearingImpaired: false,
+  },
+  {
+    source: "sidecar",
+    id: "sb_de",
+    language: "de",
+    default: false,
+    forced: false,
+    hearingImpaired: false,
+  },
+];
+
+/**
+ * The subtitles prop over {@link C_KEY_TRACKS}, nothing loaded.
+ *
+ * @param selected - The chosen position, or null for off.
+ * @param onSelect - Receives the player's choice.
+ * @returns The prop.
+ */
+function cKeySubtitles(
+  selected: number | null,
+  onSelect: (position: number | null) => void,
+) {
+  return { tracks: C_KEY_TRACKS, selected, onSelect, src: null, failed: false };
+}
+
+afterEach(() => {
+  for (const [owner, name] of FULLSCREEN_STUBS) {
+    Reflect.deleteProperty(owner, name);
+  }
+  window.location.hash = "";
+});
+
+describe("Player overlay", () => {
+  it("is one root holding the video and the overlay, headed by the title and leading home without a context", () => {
+    // Asserts: div.player holds the video and .player-overlay; h2 text; the Back link's href.
+    const { container } = render(
+      <Player title="<b>Film</b>" streamUrl={STREAM_URL} />,
+    );
+
+    const root = playerRoot(container);
+    expect(root.contains(onlyVideo(container))).toBe(true);
+    expect(root.querySelectorAll(".player-overlay").length).toBe(1);
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(
+      "<b>Film</b>",
+    );
+    expect(
+      screen.getByRole("link", { name: "Back" }).getAttribute("href"),
+    ).toBe("#/");
+  });
+
+  it("heads the overlay with the context and leads back to its route", () => {
+    // Asserts: the h2 text for an episode context; the Back link's href.
+    render(
+      <Player
+        title="Inspector Morse: The Wench Is Dead"
+        streamUrl={STREAM_URL}
+        context={EPISODE_CONTEXT}
+      />,
+    );
+
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(
+      "Inspector Morse · S4:E1 · The Wench Is Dead",
+    );
+    expect(
+      screen.getByRole("link", { name: "Back" }).getAttribute("href"),
+    ).toBe("#/title/series/series-1");
+  });
+
+  it("reads an unknown duration as zero before metadata", () => {
+    // Asserts: the Seek slider's max; the elapsed text, for jsdom's NaN duration.
+    const { container } = render(
+      <Player title="Film" streamUrl={STREAM_URL} />,
+    );
+
+    expect(slider("Seek").max).toBe("0");
+    expect(clock(playerRoot(container), "elapsed")).toBe("0:00");
+  });
+
+  it("follows the media events", () => {
+    // Asserts: Play/Pause button; elapsed; Seek max and remaining; buffered width; Volume valuetext and Mute/Unmute.
+    const { video, root } = renderPlayer();
+    expect(button("Play")).toBeDefined();
+
+    setPlaying(video, true);
+    expect(button("Pause")).toBeDefined();
+    setPlaying(video, false);
+    expect(button("Play")).toBeDefined();
+
+    stubMedia(video, { currentTime: 65 });
+    fireEvent.timeUpdate(video);
+    expect(clock(root, "elapsed")).toBe("1:05");
+    expect(slider("Seek").max).toBe("5400");
+    expect(clock(root, "remaining")).toBe("-1:28:55");
+
+    stubMedia(video, {
+      buffered: { length: 1, start: () => 0, end: () => 1350 },
+    });
+    fireEvent.progress(video);
+    expect(
+      root.querySelector<HTMLElement>(".player-overlay__buffered")?.style.width,
+    ).toBe("25%");
+
+    stubMedia(video, { duration: 90 });
+    fireEvent.loadedMetadata(video);
+    expect(slider("Seek").max).toBe("90");
+
+    stubMedia(video, { volume: 0.25, muted: false });
+    fireEvent.volumeChange(video);
+    expect(slider("Volume").getAttribute("aria-valuetext")).toBe("25%");
+    expect(button("Mute")).toBeDefined();
+
+    stubMedia(video, { muted: true });
+    fireEvent.volumeChange(video);
+    expect(slider("Volume").getAttribute("aria-valuetext")).toBe("0%");
+    expect(button("Unmute")).toBeDefined();
+  });
+
+  it("plays a paused video and pauses a playing one", () => {
+    // Asserts: play and pause call counts.
+    const { play, pause } = stubPlayback();
+    const { video } = renderPlayer();
+
+    fireEvent.click(button("Play"));
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(pause).not.toHaveBeenCalled();
+
+    setPlaying(video, true);
+    fireEvent.click(button("Pause"));
+    expect(pause).toHaveBeenCalledTimes(1);
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips ten seconds either way, within the film", () => {
+    // Asserts: video.currentTime after each skip, and at both ends.
+    const { video } = renderPlayer();
+    stubMedia(video, { currentTime: 100 });
+    fireEvent.timeUpdate(video);
+
+    fireEvent.click(button("Forward 10 seconds"));
+    expect(video.currentTime).toBe(110);
+    fireEvent.timeUpdate(video);
+    fireEvent.click(button("Back 10 seconds"));
+    expect(video.currentTime).toBe(100);
+
+    stubMedia(video, { currentTime: 5395 });
+    fireEvent.timeUpdate(video);
+    fireEvent.click(button("Forward 10 seconds"));
+    expect(video.currentTime).toBe(5400);
+
+    stubMedia(video, { currentTime: 4 });
+    fireEvent.timeUpdate(video);
+    fireEvent.click(button("Back 10 seconds"));
+    expect(video.currentTime).toBe(0);
+  });
+
+  it("seeks where the Seek slider is moved", () => {
+    // Asserts: video.currentTime after a change.
+    const { video } = renderPlayer();
+
+    fireEvent.change(slider("Seek"), { target: { value: "300" } });
+
+    expect(video.currentTime).toBe(300);
+  });
+
+  it("sets the level from the Volume slider and unmutes", () => {
+    // Asserts: video.volume and video.muted after a change.
+    const { video } = renderPlayer();
+    stubMedia(video, { muted: true });
+    fireEvent.volumeChange(video);
+
+    fireEvent.change(slider("Volume"), { target: { value: "0.25" } });
+
+    expect(video.volume).toBeCloseTo(0.25, 5);
+    expect(video.muted).toBe(false);
+  });
+
+  it("toggles muted from the mute button", () => {
+    // Asserts: video.muted after each press.
+    const { video } = renderPlayer();
+
+    fireEvent.click(button("Mute"));
+    expect(video.muted).toBe(true);
+    fireEvent.volumeChange(video);
+
+    fireEvent.click(button("Unmute"));
+    expect(video.muted).toBe(false);
+  });
+});
+
+describe("Player full screen", () => {
+  it("puts the player's root in full screen and leaves through the document", () => {
+    // Asserts: requestFullscreen calls and the element called on; exitFullscreen calls; button names after each fullscreenchange.
+    const request = stubRequestFullscreen();
+    const { exit, setFullscreenElement } = stubDocumentFullscreen();
+    const { root } = renderPlayer();
+
+    fireEvent.click(button("Full screen"));
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.contexts[0]).toBe(root);
+
+    setFullscreenElement(root);
+    fireEvent.click(button("Exit full screen"));
+    expect(exit).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(1);
+
+    setFullscreenElement(null);
+    expect(button("Full screen")).toBeDefined();
+  });
+
+  it("hands over to Safari's own player where only the video can go full screen", () => {
+    // Asserts: webkitEnterFullscreen calls and the element called on.
+    const enter = vi.fn();
+    Object.defineProperty(HTMLVideoElement.prototype, "webkitEnterFullscreen", {
+      value: enter,
+      writable: true,
+      configurable: true,
+    });
+    const { video } = renderPlayer();
+
+    fireEvent.click(button("Full screen"));
+
+    expect(enter).toHaveBeenCalledTimes(1);
+    expect(enter.mock.contexts[0]).toBe(video);
+  });
+
+  it("offers no full-screen button where neither is available", () => {
+    // Asserts: the buttons named Full screen and Exit full screen are absent.
+    renderPlayer();
+
+    expect(screen.queryByRole("button", { name: "Full screen" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Exit full screen" }),
+    ).toBeNull();
+  });
+});
+
+describe("Player keyboard shortcuts", () => {
+  it("toggles playback on Space and K", () => {
+    // Asserts: play and pause call counts; fireEvent return value.
+    const { play, pause } = stubPlayback();
+    const { video } = renderPlayer();
+
+    expect(press(" ")).toBe(false);
+    expect(play).toHaveBeenCalledTimes(1);
+
+    setPlaying(video, true);
+    expect(press("k")).toBe(false);
+    expect(pause).toHaveBeenCalledTimes(1);
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it("seeks ten seconds on the arrows, within the film", () => {
+    // Asserts: video.currentTime after each arrow; fireEvent return value.
+    const { video } = renderPlayer();
+    stubMedia(video, { currentTime: 100 });
+    fireEvent.timeUpdate(video);
+
+    expect(press("ArrowRight")).toBe(false);
+    expect(video.currentTime).toBe(110);
+    fireEvent.timeUpdate(video);
+    expect(press("ArrowLeft")).toBe(false);
+    expect(video.currentTime).toBe(100);
+
+    stubMedia(video, { currentTime: 5395 });
+    fireEvent.timeUpdate(video);
+    press("ArrowRight");
+    expect(video.currentTime).toBe(5400);
+  });
+
+  it("steps the volume a tenth on the arrows, within 0 and 1", () => {
+    // Asserts: video.volume after each arrow; fireEvent return value.
+    const { video } = renderPlayer();
+
+    expect(press("ArrowUp")).toBe(false);
+    expect(video.volume).toBeCloseTo(0.6, 5);
+    fireEvent.volumeChange(video);
+    expect(press("ArrowDown")).toBe(false);
+    expect(video.volume).toBeCloseTo(0.5, 5);
+
+    stubMedia(video, { volume: 0.95 });
+    fireEvent.volumeChange(video);
+    press("ArrowUp");
+    expect(video.volume).toBe(1);
+
+    stubMedia(video, { volume: 0.05 });
+    fireEvent.volumeChange(video);
+    press("ArrowDown");
+    expect(video.volume).toBe(0);
+  });
+
+  it("toggles muted on M and full screen on F", () => {
+    // Asserts: video.muted after each M; requestFullscreen call count after F; fireEvent return values.
+    const request = stubRequestFullscreen();
+    const { video } = renderPlayer();
+
+    expect(press("m")).toBe(false);
+    expect(video.muted).toBe(true);
+    fireEvent.volumeChange(video);
+    press("M");
+    expect(video.muted).toBe(false);
+
+    expect(press("f")).toBe(false);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("turns subtitles off on C and announces it", () => {
+    // Asserts: onSelect's calls and argument; the announcer's text.
+    const onSelect = vi.fn<(position: number | null) => void>();
+    const { root } = renderPlayer({ subtitles: cKeySubtitles(1, onSelect) });
+
+    press("c");
+
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith(null);
+    expect(announcer(root).textContent).toBe("Subtitles off");
+  });
+
+  it("turns subtitles on to the first selectable track on C when none was chosen, and announces it", () => {
+    // Asserts: onSelect's calls and argument; the announcer's text.
+    const onSelect = vi.fn<(position: number | null) => void>();
+    const { root } = renderPlayer({
+      subtitles: cKeySubtitles(null, onSelect),
+    });
+
+    press("C");
+
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith(1);
+    expect(announcer(root).textContent).toBe("Subtitles on");
+  });
+
+  it("turns subtitles back on to the track last chosen in this player", () => {
+    // Asserts: onSelect's argument after the menu choice, after C off and after C on.
+    const onSelect = vi.fn<(position: number | null) => void>();
+    const { rerender } = renderPlayer({
+      subtitles: cKeySubtitles(null, onSelect),
+    });
+    openPanel();
+    fireEvent.change(screen.getByRole("combobox", { name: "Subtitles" }), {
+      target: { value: "2" },
+    });
+    expect(onSelect).toHaveBeenLastCalledWith(2);
+
+    rerender(
+      <Player
+        title="The Third Man"
+        streamUrl={STREAM_URL}
+        context={MOVIE_CONTEXT}
+        subtitles={cKeySubtitles(2, onSelect)}
+      />,
+    );
+    press("c");
+    expect(onSelect).toHaveBeenLastCalledWith(null);
+
+    rerender(
+      <Player
+        title="The Third Man"
+        streamUrl={STREAM_URL}
+        context={MOVIE_CONTEXT}
+        subtitles={cKeySubtitles(null, onSelect)}
+      />,
+    );
+    press("c");
+    expect(onSelect).toHaveBeenLastCalledWith(2);
+    expect(onSelect).toHaveBeenCalledTimes(3);
+  });
+
+  it("does nothing on C without subtitles or without a selectable track", () => {
+    // Asserts: no throw; onSelect's call count.
+    renderPlayer();
+    expect(() => press("c")).not.toThrow();
+    cleanup();
+
+    const onSelect = vi.fn<(position: number | null) => void>();
+    renderPlayer({
+      subtitles: {
+        tracks: [C_KEY_TRACKS[0] as SubtitleTrack],
+        selected: null,
+        onSelect,
+        src: null,
+        failed: false,
+      },
+    });
+    press("c");
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("closes the open panel on Escape and stays", () => {
+    // Asserts: the group named Audio & subtitles; location.hash.
+    window.location.hash = PLAY_HASH;
+    renderPlayer({ subtitles: cKeySubtitles(1, vi.fn()) });
+    openPanel();
+    expect(screen.getByRole("group", { name: PANEL })).toBeDefined();
+
+    press("Escape");
+
+    expect(screen.queryByRole("group", { name: PANEL })).toBeNull();
+    expect(window.location.hash).toBe(PLAY_HASH);
+  });
+
+  it("leaves full screen on Escape and stays", () => {
+    // Asserts: exitFullscreen call count; location.hash.
+    window.location.hash = PLAY_HASH;
+    stubRequestFullscreen();
+    const { exit, setFullscreenElement } = stubDocumentFullscreen();
+    const { root } = renderPlayer();
+    setFullscreenElement(root);
+
+    press("Escape");
+
+    expect(exit).toHaveBeenCalledTimes(1);
+    expect(window.location.hash).toBe(PLAY_HASH);
+  });
+
+  it("goes back to the title's route on Escape, even from a slider", () => {
+    // Asserts: location.hash after Escape on the page and from the Seek slider.
+    window.location.hash = PLAY_HASH;
+    renderPlayer();
+
+    expect(press("Escape")).toBe(false);
+    expect(window.location.hash).toBe("#/title/movie/42");
+
+    window.location.hash = PLAY_HASH;
+    fireEvent.keyDown(slider("Seek"), { key: "Escape" });
+    expect(window.location.hash).toBe("#/title/movie/42");
+  });
+
+  it("leaves keys typed into an input, a select or a textarea alone", () => {
+    // Asserts: video.currentTime and play call count per target; fireEvent return values.
+    const { play } = stubPlayback();
+    const { video } = renderPlayer({
+      subtitles: cKeySubtitles(1, vi.fn()),
+    });
+    stubMedia(video, { currentTime: 100 });
+    fireEvent.timeUpdate(video);
+
+    expect(fireEvent.keyDown(slider("Seek"), { key: "ArrowRight" })).toBe(true);
+    expect(video.currentTime).toBe(100);
+
+    openPanel();
+    const select = screen.getByRole("combobox", { name: "Subtitles" });
+    expect(fireEvent.keyDown(select, { key: " " })).toBe(true);
+
+    const textarea = document.createElement("textarea");
+    document.body.append(textarea);
+    try {
+      expect(fireEvent.keyDown(textarea, { key: "k" })).toBe(true);
+    } finally {
+      textarea.remove();
+    }
+    expect(play).not.toHaveBeenCalled();
+  });
+
+  it("leaves Space on a button or a link to its own activation, but takes other keys there", () => {
+    // Asserts: play call count and fireEvent return value for Space on a button and a link; currentTime after ArrowRight on a button.
+    const { play } = stubPlayback();
+    const { video } = renderPlayer();
+    stubMedia(video, { currentTime: 100 });
+    fireEvent.timeUpdate(video);
+
+    expect(fireEvent.keyDown(button("Play"), { key: " " })).toBe(true);
+    expect(
+      fireEvent.keyDown(screen.getByRole("link", { name: "Back" }), {
+        key: " ",
+      }),
+    ).toBe(true);
+    expect(play).not.toHaveBeenCalled();
+
+    expect(fireEvent.keyDown(button("Play"), { key: "ArrowRight" })).toBe(
+      false,
+    );
+    expect(video.currentTime).toBe(110);
+  });
+
+  it("leaves modified and unmapped keys to the browser", () => {
+    // Asserts: video.currentTime and play call count; fireEvent return values.
+    const { play } = stubPlayback();
+    const { video } = renderPlayer();
+    stubMedia(video, { currentTime: 100 });
+    fireEvent.timeUpdate(video);
+
+    expect(press("ArrowRight", { ctrlKey: true })).toBe(true);
+    expect(press(" ", { metaKey: true })).toBe(true);
+    expect(press("Enter")).toBe(true);
+
+    expect(video.currentTime).toBe(100);
+    expect(play).not.toHaveBeenCalled();
+  });
+});
+
+describe("Player auto-hide", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /**
+   * Moves the fake clock on inside `act`.
+   *
+   * @param ms - How far.
+   */
+  function advance(ms: number): void {
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+  }
+
+  it("hides the controls three seconds after playback starts, and shows them again on input", () => {
+    // Asserts: player-overlay--hidden and player--idle at 2999 and 3000 ms, after pointermove, pointerdown and a keydown.
+    const { video, root } = renderPlayer();
+    setPlaying(video, true);
+
+    advance(2999);
+    expect(overlayHidden(root)).toBe(false);
+    expect(root.classList.contains("player--idle")).toBe(false);
+    advance(1);
+    expect(overlayHidden(root)).toBe(true);
+    expect(root.classList.contains("player--idle")).toBe(true);
+
+    fireEvent.pointerMove(root);
+    expect(overlayHidden(root)).toBe(false);
+    expect(root.classList.contains("player--idle")).toBe(false);
+
+    advance(3000);
+    expect(overlayHidden(root)).toBe(true);
+    fireEvent.pointerDown(root);
+    expect(overlayHidden(root)).toBe(false);
+
+    advance(3000);
+    expect(overlayHidden(root)).toBe(true);
+    press("a");
+    expect(overlayHidden(root)).toBe(false);
+  });
+
+  it("never hides the controls while paused, and shows them at once on a pause", () => {
+    // Asserts: player-overlay--hidden while paused, and right after a pause event.
+    const { video, root } = renderPlayer();
+
+    advance(10_000);
+    expect(overlayHidden(root)).toBe(false);
+
+    setPlaying(video, true);
+    advance(3000);
+    expect(overlayHidden(root)).toBe(true);
+    setPlaying(video, false);
+    expect(overlayHidden(root)).toBe(false);
+    advance(10_000);
+    expect(overlayHidden(root)).toBe(false);
+  });
+
+  it("never hides the controls while the panel is open", () => {
+    // Asserts: player-overlay--hidden after ten seconds of playback with the panel open.
+    const { video, root } = renderPlayer({
+      subtitles: cKeySubtitles(1, vi.fn()),
+    });
+    setPlaying(video, true);
+    openPanel();
+
+    advance(10_000);
+
+    expect(overlayHidden(root)).toBe(false);
+  });
+});
+
+describe("Player announcements", () => {
+  it("announces each action through one persistent, visually hidden status", () => {
+    // Asserts: status count in the player and its class before any action; its text after play, pause, mute, unmute and a volume step.
+    stubPlayback();
+    const { video, root } = renderPlayer();
+    const statuses = root.querySelectorAll("[role=status]");
+    expect(statuses.length).toBe(1);
+    const status = announcer(root);
+    expect(status.textContent).toBe("");
+
+    fireEvent.click(button("Play"));
+    setPlaying(video, true);
+    expect(status.textContent).toBe("Playing");
+
+    fireEvent.click(button("Pause"));
+    setPlaying(video, false);
+    expect(status.textContent).toBe("Paused");
+
+    fireEvent.click(button("Mute"));
+    fireEvent.volumeChange(video);
+    expect(status.textContent).toBe("Muted");
+
+    fireEvent.click(button("Unmute"));
+    fireEvent.volumeChange(video);
+    expect(status.textContent).toBe("Unmuted");
+
+    press("ArrowUp");
+    fireEvent.volumeChange(video);
+    expect(status.textContent).toBe("Volume 60%");
+
+    expect(announcer(root)).toBe(status);
+  });
+});
+
+describe("Player panel", () => {
+  it("offers the panel with subtitle tracks, and not without any", () => {
+    // Asserts: the button named Audio & subtitles with one track, with none, and with an empty list.
+    renderPlayer({ subtitles: cKeySubtitles(1, vi.fn()) });
+    expect(screen.getByRole("button", { name: PANEL })).toBeDefined();
+    cleanup();
+
+    renderPlayer();
+    expect(screen.queryByRole("button", { name: PANEL })).toBeNull();
+    cleanup();
+
+    renderPlayer({
+      subtitles: {
+        tracks: [],
+        selected: null,
+        onSelect: vi.fn(),
+        src: null,
+        failed: false,
+      },
+    });
+    expect(screen.queryByRole("button", { name: PANEL })).toBeNull();
+  });
+
+  it("offers the panel once an aligned audio list of two tracks loads, with the Audio menu inside", () => {
+    // Asserts: the panel button before and after loadedmetadata; the Audio combobox inside the opened group.
+    const { video } = renderPlayer({
+      audio: { tracks: AUDIO_TRACKS, selected: 0, onSelect: vi.fn() },
+    });
+    expect(screen.queryByRole("button", { name: PANEL })).toBeNull();
+
+    stubAudioTracks(video, browserList(2));
+    fireEvent.loadedMetadata(video);
+    fireEvent.click(screen.getByRole("button", { name: PANEL }));
+
+    const group = screen.getByRole("group", { name: PANEL });
+    expect(
+      within(group).getByRole("combobox", { name: "Audio" }),
+    ).toBeDefined();
+  });
+
+  it("offers no panel for an aligned audio list of one track", () => {
+    // Asserts: the panel button after loadedmetadata.
+    const { video } = renderPlayer({
+      audio: {
+        tracks: AUDIO_TRACKS.slice(0, 1),
+        selected: 0,
+        onSelect: vi.fn(),
+      },
+    });
+
+    stubAudioTracks(video, browserList(1));
+    fireEvent.loadedMetadata(video);
+
+    expect(screen.queryByRole("button", { name: PANEL })).toBeNull();
   });
 });

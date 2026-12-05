@@ -63,9 +63,20 @@
  *     `mediaInfo.audioTracks`.
  * 21. A renewal keeps the same audio tracks: `state.audioTracks` while
  *     renewing and once renewed is the identical array.
+ * 22. A movie plays under its own name and leads back to its detail (#1308):
+ *     `state.context` equals `name` the movie's title, `seriesTitle` and
+ *     `episodeLabel` null, `backHref` `#/title/movie/42`.
+ * 23. An episode plays under its series, label and name and leads back to its
+ *     series: `state.context` equals `name` the episode's title,
+ *     `seriesTitle`, `episodeLabel` `S4:E1` and `backHref`
+ *     `#/title/series/series-1`; `state.title` is unchanged.
+ * 24. The back route percent-encodes the id: `state.context.backHref` for a
+ *     movie id and a series id holding a slash.
+ * 25. A renewal carries the context unchanged: `state.context` while renewing
+ *     and once renewed.
  *
  * Every full-state `toEqual` above also expects `audioTracks: []`, the
- * fixtures' empty list.
+ * fixtures' empty list, and the movie's `context`.
  *
  * Out of scope: rendering (see `PlayerPage.test.tsx`), and the HTTP mapping of
  * errors, which `api/client.test.ts` covers; the `ApiError`s here are produced
@@ -77,7 +88,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type ApiClient, ApiError, createApiClient } from "../api/client";
 import { fakeClient as unexpectedClient } from "../api/fakeClient";
-import { type PlaybackItem, usePlayback } from "./usePlayback";
+import {
+  type PlaybackContext,
+  type PlaybackItem,
+  usePlayback,
+} from "./usePlayback";
 
 /** A movie as `getMovie` answers it. */
 type Movie = components["schemas"]["Movie"];
@@ -187,6 +202,22 @@ const DUBBED_MOVIE: Movie = {
 
 /** A second movie, the item a rerender switches to. */
 const OTHER_MOVIE: Movie = { ...MOVIE, id: "43", title: "Brief Encounter" };
+
+/** The heading and back route {@link MOVIE} plays under. */
+const MOVIE_CONTEXT: PlaybackContext = {
+  name: "The Third Man",
+  seriesTitle: null,
+  episodeLabel: null,
+  backHref: "#/title/movie/42",
+};
+
+/** The heading and back route {@link OTHER_MOVIE} plays under. */
+const OTHER_MOVIE_CONTEXT: PlaybackContext = {
+  name: "Brief Encounter",
+  seriesTitle: null,
+  episodeLabel: null,
+  backHref: "#/title/movie/43",
+};
 
 /** The episode `getEpisode` answers. */
 const EPISODE: Episode = {
@@ -418,6 +449,7 @@ describe("usePlayback", () => {
       resume: false,
       subtitleTracks: [],
       audioTracks: [],
+      context: MOVIE_CONTEXT,
     });
   });
 
@@ -466,6 +498,7 @@ describe("usePlayback", () => {
       startAt: 12.5,
       subtitleTracks: [],
       audioTracks: [],
+      context: MOVIE_CONTEXT,
     });
     expect(fake.createStreamUrl).toHaveBeenCalledTimes(2);
     expect(fake.createStreamUrl).toHaveBeenLastCalledWith(
@@ -486,6 +519,7 @@ describe("usePlayback", () => {
       resume: true,
       subtitleTracks: [],
       audioTracks: [],
+      context: MOVIE_CONTEXT,
     });
   });
 
@@ -533,6 +567,7 @@ describe("usePlayback", () => {
       startAt: 600,
       subtitleTracks: [],
       audioTracks: [],
+      context: MOVIE_CONTEXT,
     });
     expect(fake.createStreamUrl).toHaveBeenCalledTimes(3);
 
@@ -548,6 +583,7 @@ describe("usePlayback", () => {
       resume: true,
       subtitleTracks: [],
       audioTracks: [],
+      context: MOVIE_CONTEXT,
     });
   });
 
@@ -681,6 +717,7 @@ describe("usePlayback", () => {
       resume: false,
       subtitleTracks: [],
       audioTracks: [],
+      context: OTHER_MOVIE_CONTEXT,
     });
   });
 
@@ -714,6 +751,7 @@ describe("usePlayback", () => {
       resume: false,
       subtitleTracks: [],
       audioTracks: [],
+      context: MOVIE_CONTEXT,
     });
     expect(fake.createStreamUrl).toHaveBeenCalledTimes(1);
   });
@@ -765,6 +803,7 @@ describe("usePlayback", () => {
         resume,
         subtitleTracks: [],
         audioTracks: [],
+        context: MOVIE_CONTEXT,
       });
     },
   );
@@ -862,6 +901,7 @@ describe("usePlayback", () => {
       startAt: 12.5,
       subtitleTracks: [],
       audioTracks: [],
+      context: OTHER_MOVIE_CONTEXT,
     });
     expect(fake.createStreamUrl).toHaveBeenCalledTimes(4);
     expect(fake.createStreamUrl).toHaveBeenLastCalledWith(
@@ -979,6 +1019,105 @@ describe("usePlayback", () => {
     expect(renewed.status).toBe("ready");
     expect(renewed.status === "ready" ? renewed.audioTracks : undefined).toBe(
       AUDIO_TRACKS,
+    );
+  });
+});
+
+/**
+ * Renders the hook for `item`, settles the first load with `answer`, and
+ * returns the ready state's `context`, failing the test if it is not ready.
+ *
+ * @param item - The item to play.
+ * @param answer - What `getMovie` or `getEpisode` answers.
+ * @returns The ready state's context.
+ */
+async function readyContext(
+  item: PlaybackItem,
+  answer: Movie | Episode,
+): Promise<PlaybackContext> {
+  const fake = fakeClient();
+  const { result } = renderPlayback(fake, item);
+  await act(async () => {
+    nth(fake.metadata, 0).resolve(answer);
+    nth(fake.streams, 0).resolve(stream(FIRST_URL));
+  });
+  const { state } = result.current;
+  if (state.status !== "ready") {
+    throw new Error(`expected ready, got ${state.status}`);
+  }
+  return state.context;
+}
+
+describe("usePlayback context", () => {
+  it("plays a movie under its own name and leads back to its detail", async () => {
+    // Asserts: state.context equals the movie's name, null series and label, #/title/movie/42.
+    expect(await readyContext(MOVIE_ITEM, MOVIE)).toEqual(MOVIE_CONTEXT);
+  });
+
+  it("plays an episode under its series, label and name and leads back to its series", async () => {
+    // Asserts: state.context equals name, seriesTitle, episodeLabel S4:E1, backHref #/title/series/series-1; state.title unchanged.
+    const fake = fakeClient();
+    const { result } = renderPlayback(fake, { type: "episode", id: "7" });
+    await act(async () => {
+      nth(fake.metadata, 0).resolve(EPISODE);
+      nth(fake.streams, 0).resolve(stream(FIRST_URL));
+    });
+
+    const { state } = result.current;
+    if (state.status !== "ready") {
+      throw new Error(`expected ready, got ${state.status}`);
+    }
+    expect(state.context).toEqual({
+      name: "The Wench Is Dead",
+      seriesTitle: "Inspector Morse",
+      episodeLabel: "S4:E1",
+      backHref: "#/title/series/series-1",
+    });
+    expect(state.title).toBe("Inspector Morse: The Wench Is Dead");
+  });
+
+  it.each([
+    {
+      label: "movie",
+      item: { type: "movie", id: "a/b" } satisfies PlaybackItem,
+      answer: { ...MOVIE, id: "a/b" },
+      backHref: "#/title/movie/a%2Fb",
+    },
+    {
+      label: "series",
+      item: { type: "episode", id: "7" } satisfies PlaybackItem,
+      answer: { ...EPISODE, seriesId: "s/1 x" },
+      backHref: "#/title/series/s%2F1%20x",
+    },
+  ])(
+    "percent-encodes the $label id in the back route",
+    async ({ item, answer, backHref }) => {
+      // Asserts: state.context.backHref.
+      expect((await readyContext(item, answer)).backHref).toBe(backHref);
+    },
+  );
+
+  it("carries the context unchanged through a renewal", async () => {
+    // Asserts: state.context while renewing and once renewed.
+    const fake = fakeClient();
+    const { result } = await renderReady(fake);
+
+    act(() => {
+      result.current.onMediaError(12.5);
+    });
+    const renewing = result.current.state;
+    expect(renewing.status).toBe("renewing");
+    expect(
+      renewing.status === "renewing" ? renewing.context : undefined,
+    ).toEqual(MOVIE_CONTEXT);
+
+    await act(async () => {
+      nth(fake.streams, 1).resolve(stream(SECOND_URL));
+    });
+    const renewed = result.current.state;
+    expect(renewed.status).toBe("ready");
+    expect(renewed.status === "ready" ? renewed.context : undefined).toEqual(
+      MOVIE_CONTEXT,
     );
   });
 });

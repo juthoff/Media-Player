@@ -1,15 +1,28 @@
 # The player
 
-Plays one library item in the browser's own `<video>` element, with a subtitle menu and, where the
-browser can switch audio tracks, an audio-language menu, each remembering the viewer's choice for
-the next title.
+Plays one library item full-viewport in a `<video>` element under the client's own controls
+([ADR 0036](../../../docs/decisions/0036-model-the-web-client-on-a-streaming-service-ui.md),
+#1308): an overlay with Back and the title line, play and ten-second skips, a scrubber, volume,
+full screen and an Audio & subtitles panel holding a subtitle menu and, where the browser can
+switch audio tracks, an audio-language menu, each remembering the viewer's choice for the next
+title. The keyboard drives all of it.
 
 ## What's in here
 
 | Path | |
 |---|---|
-| `Player.tsx` | `Player({ title, streamUrl, onError?, onLoaded?, startAt?, resume?, subtitles?, audio? })`: the title as text and a `<video>` on the signed URL, reporting media errors and resuming at `startAt`; with `subtitles`, the subtitle menu and one `<track>` on the loaded Blob URL; with `audio`, the chosen `audioTracks` entry enabled and the audio menu once metadata shows the browser can switch. |
-| `Player.test.tsx` | The `<video>` attributes, the title rendered as text, the URL never logged or stored, the error, seek and resume hooks, the subtitle menu and `<track>`, and the audio menu against a stubbed `audioTracks`. |
+| `Player.tsx` | `Player({ title, context?, streamUrl, onError?, onLoaded?, startAt?, resume?, subtitles?, audio? })`: the full-viewport stage, a `<video>` without native controls on the signed URL and the `PlayerOverlay` over it, fed from the element's events; the controls, the keyboard shortcuts, auto-hide, full screen (Safari's own player on an iPhone), one polite announcer, media errors and resuming at `startAt`; with `subtitles`, one `<track>` on the loaded Blob URL; with `audio`, the chosen `audioTracks` entry enabled, and the audio menu offered when the browser's list lines up. |
+| `Player.css` | The black stage filling the viewport, the letterboxed video, the idle cursor, and the subtitle-failure notice. |
+| `Player.test.tsx` | The `<video>` attributes, the title rendered as text, the URL never logged or stored, the error, seek and resume hooks, the subtitle `<track>` and menu, the audio menu against a stubbed `audioTracks`, the overlay fed from media events, every control, full screen in each kind of browser, every shortcut and where it is ignored, auto-hide with fake timers, the announcer, and when the panel exists. |
+| `PlayerOverlay.tsx` | `PlayerOverlay(props)`: the stateless controls — Back, the title line (`Series · S2:E4 · Episode`), play or pause and the ten-second skips, the scrubber with its buffered range and time as text, elapsed and remaining, mute and volume, full screen, and the Audio & subtitles panel. |
+| `PlayerOverlay.css` | The gradient top and bottom bars, the centre buttons, the drawn track under an invisible range input, the panel card, the fade when idle, and the narrow layout. |
+| `PlayerOverlay.test.tsx` | Every control's name, value, value text and callback, the heading's parts and isolation, the clamped widths, the panel's wiring, and statelessness. |
+| `PlayerOverlay.stories.tsx` | `Visible`, `Hidden`, `Paused`, `PanelOpen` and `Episode`, over a stand-in frame. |
+| `PlayerOverlay.stories.test.tsx` | Renders every story: the story names, each state, nothing stored. |
+| `playerKeys.ts` | `playerKeyAction(event)`: the shortcut a key names — Space/K, ←/→, ↑/↓, F, M, C, Escape — or none, and never with Alt, Control or Command held. |
+| `playerKeys.test.ts` | Each key, both cases, modifiers, and keys that are not shortcuts. |
+| `useAutoHide.ts` | `useAutoHide(active, delayMs?)`: whether the controls are shown, hiding them three seconds after the last `wake` while `active`. |
+| `useAutoHide.test.ts` | The countdown, wake, inactive, toggling active, a custom delay and no timer left behind, with fake timers. |
 | `AudioMenu.tsx` | `AudioMenu({ tracks, selected, onSelect, supported })`: a labelled `<select>` of every audio track, unplayable ones disabled with their reason; nothing when unsupported or with fewer than two tracks. |
 | `AudioMenu.test.tsx` | Hidden states, options and labels, disabled tracks, the selected value, `onSelect`, and an untrusted title shown as text. |
 | `AudioMenu.stories.tsx` | `SingleTrack`, `SeveralTracks`, `UnplayableTracks`, `RememberedPreference`, `Unsupported`, and the shared `FIXTURE_AUDIO_TRACKS`. |
@@ -34,7 +47,7 @@ the next title.
 | `useSubtitle.test.ts` | The hook against a deferred fake client and stubbed `URL.createObjectURL`: choice, preference, Blob, revoke, abort, failure, unmount. |
 | `Player.stories.tsx` | The workshop stories `Default`, `LongTitle` and `UntrustedTitle`, all on the fixture `FIXTURE_STREAM_URL`. |
 | `Player.stories.test.tsx` | Renders every story: one `<video>` on the story's URL, fixture URLs only, markup shown as text, nothing stored. |
-| `usePlayback.ts` | `usePlayback(client, item)`: loads the title and a stream URL in parallel, renews the URL after a media error, and maps failures to `unpaired`, `not-found`, `not-playable` or `failed`. |
+| `usePlayback.ts` | `usePlayback(client, item)`: loads the title and a stream URL in parallel, renews the URL after a media error, and maps failures to `unpaired`, `not-found`, `not-playable` or `failed`. A loaded state carries the overlay's `context`: the name, an episode's series and `S2:E4`, and the Back route to the title's detail. |
 | `usePlayback.test.ts` | The state machine against a fake client: parallel load, renewal, the one-renewal cap, error mapping, abort on unmount and on an item change. |
 | `PlayerPage.tsx` | `PlayerView({ state, subtitles?, audio? })`, the stateless rendering of each state, and `PlayerPage({ client, item })`, which feeds it from `usePlayback`, `useSubtitle` and `useAudio`. |
 | `PlayerPage.test.tsx` | Each state's markup, the media callbacks, and the page end to end: load, play, renew, a default subtitle shown and turned off, a remembered audio language enabled, and no URL in storage or the console. |
@@ -80,8 +93,33 @@ track. `Player` does the switching. Each time the `<video>` loads metadata, a re
 it checks the browser's `audioTracks`, enables the chosen entry and turns the others off. It does
 this again on every new choice.
 
+```
+<video> play, pause, timeupdate, durationchange, progress, volumechange ──► media state ──► <PlayerOverlay/>
+<PlayerOverlay/> buttons and sliders ──► video.play() / pause() / currentTime / volume / muted
+document keydown ──► playerKeyAction ──► the same actions;  any input ──► useAutoHide.wake()
+```
+
+`Player` mirrors the element's events into the state the overlay draws, and every control writes
+back to the element rather than to that state, so the element stays the one source of truth.
+
 ## Design
 
+- **The client draws its own controls** (ADR 0036). The `<video>` has no `controls`, so keyboard
+  and screen-reader access are the client's job: every control is a named button, link or range
+  input, the scrubber's value is read as time, and actions are announced through one polite
+  status that is always in the page (a status inserted already filled is often not read).
+- **Hidden controls stay reachable.** Auto-hide only fades the overlay and hides the cursor; the
+  controls keep their place in the tab order, any key or pointer move wakes them, and a focused
+  control shows them. They never hide while paused or with the panel open.
+- **A field owns its keys.** Shortcuts are ignored while a slider, select or text field has focus,
+  except Escape, and Space is left to a focused button or link, which it already activates.
+- **Escape steps out one level at a time:** the panel, then full screen, then the player, to the
+  title's detail.
+- **On an iPhone, full screen is Safari's own player.** iOS has no element full screen, so the
+  button calls `webkitEnterFullscreen` and Safari's native controls take over until it closes.
+- **Whether the audio menu shows is derived, not stored** (#1272). The element's list is read on
+  every `loadedmetadata`; the menu shows while that list is as long as the server's. The switching
+  stays in an effect, which sets no state.
 - **Direct play only** ([ADR 0005](../../../docs/decisions/0005-direct-play-only.md)). No
   transcoding, no codec fallback, no media-source plumbing: the URL goes straight into `src`.
 - **The stream URL is a short-lived credential.** It appears in the `src` attribute and nowhere
@@ -115,9 +153,9 @@ this again on every new choice.
 - **The audio choice is reapplied on every load.** A new `src`, which includes a renewed URL,
   rebuilds Safari's track list on the file's default, so `loadedmetadata` enables the chosen track
   again.
-- **Safari's own audio picker counts as a choice.** Its native controls can switch audio behind
-  the menu, so `Player` listens for the list's `change` event and reports any other track it
-  finds enabled through `onSelect`. The menu and the remembered language then follow, and the next
+- **Safari's own audio picker counts as a choice.** On an iPhone, Safari's full-screen player can
+  switch audio behind the menu, so `Player` listens for the list's `change` event and reports any
+  other track it finds enabled through `onSelect`. The menu and the remembered language then follow, and the next
   load does not undo the switch. A position outside the list is ignored rather than turning every
   track off.
 - **Within one language rank, the file's `default` track wins**, so a remembered `en` starts on the
@@ -128,9 +166,9 @@ this again on every new choice.
   `src` changes.
 - **The chosen track is switched on explicitly.** `default` only counts in the browser's automatic
   selection while the media loads, and Safari's "Automatic" caption setting may overrule it, so
-  `Player` sets the mounted track's `mode` to `showing`. Safari's own caption button in the native
-  controls can still switch tracks behind the menu's back; the menu then shows the last choice made
-  in it, not what is on screen. Check a change here by eye in Safari.
+  `Player` sets the mounted track's `mode` to `showing`. On an iPhone, the caption button of
+  Safari's full-screen player can still switch tracks behind the menu's back; the menu then shows
+  the last choice made in it, not what is on screen. Check a change here by eye in Safari.
 - **A remembered language matches its primary subtag too** (#654). The exact tag wins. Failing
   that, a track with the same primary subtag is chosen, in either direction: `pt-BR` finds `pt`, and
   `pt` finds `pt-BR`. A viewer who chose a regional variant still wants the language over nothing.

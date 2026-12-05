@@ -139,3 +139,155 @@ export function CloseIcon(props: IconProps): ReactElement {
     </Icon>
   );
 }
+
+/**
+ * Two bars, for the player's Pause.
+ *
+ * @example
+ * ```tsx
+ * <button aria-label="Pause"><PauseIcon /></button>
+ * ```
+ */
+export function PauseIcon(props: IconProps): ReactElement {
+  return (
+    <Icon {...props}>
+      <path d="M8 5v14M16 5v14" strokeWidth="3" />
+    </Icon>
+  );
+}
+
+/**
+ * An arrow turning back with a short tick, for the player's Back 10 seconds.
+ *
+ * @example
+ * ```tsx
+ * <button aria-label="Back 10 seconds"><SkipBackIcon /></button>
+ * ```
+ */
+export function SkipBackIcon(props: IconProps): ReactElement {
+  return (
+    <Icon {...props}>
+      <path d="M4 12a8 8 0 1 0 2.5-5.8" />
+      <path d="M4 4v4h4" />
+      <path d="M11 9.5v5M14 9.5h2v5h-2z" strokeWidth="1.5" />
+    </Icon>
+  );
+}
+
+/**
+ * An arrow turning forward with a short tick, for the player's Forward 10
+ * seconds.
+ *
+ * @example
+ * ```tsx
+ * <button aria-label="Forward 10 seconds"><SkipForwardIcon /></button>
+ * ```
+ */
+export function SkipForwardIcon(props: IconProps): ReactElement {
+  return (
+    <Icon {...props}>
+      <path d="M20 12a8 8 0 1 1-2.5-5.8" />
+      <path d="M20 4v4h-4" />
+      <path d="M9 9.5v5M12 9.5h2v5h-2z" strokeWidth="1.5" />
+    </Icon>
+  );
+}
+
+/**
+ * A speaker with sound waves, for Mute.
+ *
+ * @example
+ * ```tsx
+ * <button aria-label="Mute"><VolumeIcon /></button>
+ * ```
+ */
+export function VolumeIcon(props: IconProps): ReactElement {
+  return (
+    <Icon {...props}>
+      <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" />
+      <path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" />
+    </Icon>
+  );
+}
+
+/**
+ * A speaker with a cross, for Unmute.
+ *
+ * @example
+ * ```tsx
+ * <button aria-label="Unmute"><MutedIcon /></button>
+ * ```
+ */
+export function MutedIcon(props: IconProps): ReactElement {
+  return (
+    <Icon {...props}>
+      <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" />
+      <path d="M16 9.5l5 5M21 9.5l-5 5" />
+    </Icon>
+  );
+}
+
+/**
+ * Four corners pointing out, for Full screen.
+ *
+ * @example
+ * ```tsx
+ * <button aria-label="Full screen"><FullscreenIcon /></button>
+ * ```
+ */
+export function FullscreenIcon(props: IconProps): ReactElement {
+  return (
+    <Icon {...props}>
+      <path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" />
+    </Icon>
+  );
+}
+
+/**
+ * Four corners pointing in, for Exit full screen.
+ *
+ * @example
+ * ```tsx
+ * <button aria-label="Exit full screen"><ExitFullscreenIcon /></button>
+ * ```
+ */
+export function ExitFullscreenIcon(props: IconProps): ReactElement {
+  return (
+    <Icon {...props}>
+      <path d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5" />
+    </Icon>
+  );
+}
+
+/**
+ * A speech bubble with two lines, for the player's Audio & subtitles.
+ *
+ * @example
+ * ```tsx
+ * <button aria-label="Audio & subtitles"><SubtitlesIcon /></button>
+ * ```
+ */
+export function SubtitlesIcon(props: IconProps): ReactElement {
+  return (
+    <Icon {...props}>
+      <path d="M4 5h16v11H11l-4 3.5V16H4z" />
+      <path d="M7.5 9.5h4M13.5 9.5h3M7.5 12.5h9" />
+    </Icon>
+  );
+}
+
+/**
+ * An arrow pointing left, for the player's Back.
+ *
+ * @example
+ * ```tsx
+ * <a href="#/" aria-label="Back"><ArrowLeftIcon /></a>
+ * ```
+ */
+export function ArrowLeftIcon(props: IconProps): ReactElement {
+  return (
+    <Icon {...props}>
+      <path d="M20 12H5M11 5l-7 7 7 7" />
+    </Icon>
+  );
+}

@@ -1,0 +1,442 @@
+/**
+ * Tests for `PlayerOverlay`, the presentational layer of controls drawn over
+ * the video: the heading, the back link, transport, seek, volume, full screen
+ * and the audio-and-subtitles panel (#1308, ADR 0036). It holds no state, so
+ * every test renders it from props and reads back markup and callback calls.
+ *
+ * Scenarios and the attributes each one checks:
+ * 1. The overlay is one root that hides without leaving the DOM: the root
+ *    `div.player-overlay`, its `player-overlay--hidden` class when visible and
+ *    when not, and the Play button still present while hidden.
+ * 2. The back link leads to the title's page: the link named `Back` and its
+ *    `href`.
+ * 3. A movie's heading is its name alone: the level-2 heading's class
+ *    (`player-overlay__title`) and `textContent`.
+ * 4. An episode's heading is series, label and name: the heading's
+ *    `textContent`, and its `bdi` elements' count, `dir` and text.
+ * 5. Markup in a name is shown literally: the heading's `textContent` and the
+ *    number of `<b>` elements in it, for a movie and an episode.
+ * 6. The play button names what it will do and reports a press: the button
+ *    named `Play` while paused and `Pause` while playing, the other's
+ *    absence, and `onTogglePlay`'s call count.
+ * 7. The skip buttons report their step: `onSkip`'s call count and argument
+ *    for `Back 10 seconds` (-10) and `Forward 10 seconds` (10).
+ * 8. The seek slider shows the position and reports a seek: the slider named
+ *    `Seek`, its `type`, `min`, `max`, `value` and `aria-valuetext`, and
+ *    `onSeek`'s call count and argument after a change.
+ * 9. Elapsed and remaining time are clocks: the text of
+ *    `.player-overlay__elapsed` and `.player-overlay__remaining`, the latter
+ *    never below zero.
+ * 10. An unknown duration reads as zero: the seek slider's `max` and
+ *     `aria-valuetext`, the remaining text and the buffered bar's width.
+ * 11. The buffered bar follows the buffered end, capped at full: the inline
+ *     `width` of `.player-overlay__buffered` at a quarter and past the end.
+ * 12. The mute button names what it will do and reports a press: the button
+ *     named `Mute` unmuted and `Unmute` muted, and `onToggleMute`'s call count.
+ * 13. The volume slider shows the level, zero when muted, and reports a
+ *     change: the slider named `Volume`, its `min`, `max`, `step`, `value`
+ *     and `aria-valuetext`, and `onVolume`'s call count and argument.
+ * 14. The full-screen button names what it will do and is absent where full
+ *     screen is not available: the buttons named `Full screen` and
+ *     `Exit full screen`, and `onToggleFullscreen`'s call count.
+ * 15. The panel button reports a press and its state, and the open panel is a
+ *     named group holding the panel content: the button named
+ *     `Audio & subtitles`, its `aria-expanded` and `aria-controls`, the group
+ *     named `Audio & subtitles`, its `id`, the content inside it, and
+ *     `onTogglePanel`'s call count.
+ * 16. Without a panel there is neither button nor group, even when told it is
+ *     open: the button and the group named `Audio & subtitles`.
+ * 17. The overlay keeps no state of its own: the button named `Play` after a
+ *     press that the props never answered.
+ *
+ * Out of scope: what the callbacks do to the video, auto-hide timing and the
+ * keyboard (`Player.test.tsx`), the look (checked by eye in Storybook), and
+ * the clock format itself (`ui/format.test.ts`).
+ */
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import type { ComponentProps } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { PlayerOverlay } from "./PlayerOverlay";
+import type { PlaybackContext } from "./usePlayback";
+
+/** The overlay's props. */
+type OverlayProps = ComponentProps<typeof PlayerOverlay>;
+
+/** A movie's heading. */
+const MOVIE_HEADING: PlaybackContext = {
+  name: "The Third Man",
+  seriesTitle: null,
+  episodeLabel: null,
+  backHref: "#/title/movie/42",
+};
+
+/** An episode's heading. */
+const EPISODE_HEADING: PlaybackContext = {
+  name: "The Wench Is Dead",
+  seriesTitle: "Inspector Morse",
+  episodeLabel: "S2:E4",
+  backHref: "#/title/series/series-1",
+};
+
+/** The name of the panel button and of the panel group. */
+const PANEL = "Audio & subtitles";
+
+afterEach(() => {
+  // Vitest globals are off, so Testing Library cannot register its auto-cleanup;
+  // see web/src/README.md "How it works".
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+/**
+ * Renders the overlay paused, an hour and a half long, one minute five in,
+ * at half volume, with full screen and a closed panel available, over
+ * `overrides`.
+ *
+ * @param overrides - The props a test changes.
+ * @returns The `render` result and every callback mock.
+ */
+function renderOverlay(overrides: Partial<OverlayProps> = {}) {
+  const callbacks = {
+    onTogglePlay: vi.fn<() => void>(),
+    onSkip: vi.fn<(by: number) => void>(),
+    onSeek: vi.fn<(to: number) => void>(),
+    onVolume: vi.fn<(value: number) => void>(),
+    onToggleMute: vi.fn<() => void>(),
+    onToggleFullscreen: vi.fn<() => void>(),
+    onTogglePanel: vi.fn<() => void>(),
+  };
+  const props: OverlayProps = {
+    heading: MOVIE_HEADING,
+    playing: false,
+    currentTime: 65,
+    duration: 5400,
+    bufferedEnd: 1350,
+    volume: 0.5,
+    muted: false,
+    fullscreen: false,
+    canFullscreen: true,
+    visible: true,
+    panelOpen: false,
+    hasPanel: true,
+    panel: <p>Panel body</p>,
+    ...callbacks,
+    ...overrides,
+  };
+  return { ...render(<PlayerOverlay {...props} />), ...callbacks };
+}
+
+/**
+ * Returns the one element matching `selector` in `container`, failing the
+ * test if there is none.
+ *
+ * @param container - Where to look.
+ * @param selector - A CSS selector.
+ * @returns The element.
+ */
+function only(container: HTMLElement, selector: string): HTMLElement {
+  const matches = container.querySelectorAll<HTMLElement>(selector);
+  expect(matches.length, selector).toBe(1);
+  const element = matches[0];
+  if (element === undefined) {
+    throw new Error(`expected ${selector}`);
+  }
+  return element;
+}
+
+/**
+ * Returns the slider with the given accessible name.
+ *
+ * @param name - `Seek` or `Volume`.
+ * @returns The range input.
+ */
+function slider(name: string): HTMLInputElement {
+  return screen.getByRole<HTMLInputElement>("slider", { name });
+}
+
+describe("PlayerOverlay", () => {
+  it("is one root that takes the hidden class without leaving the DOM", () => {
+    // Asserts: div.player-overlay; its player-overlay--hidden class when visible and not; Play button while hidden.
+    const shown = renderOverlay({ visible: true });
+    expect(
+      only(shown.container, "div.player-overlay").classList.contains(
+        "player-overlay--hidden",
+      ),
+    ).toBe(false);
+    cleanup();
+
+    const hidden = renderOverlay({ visible: false });
+
+    expect(
+      only(hidden.container, "div.player-overlay").classList.contains(
+        "player-overlay--hidden",
+      ),
+    ).toBe(true);
+    expect(screen.getByRole("button", { name: "Play" })).toBeDefined();
+  });
+
+  it("links Back to the title's page", () => {
+    // Asserts: the link named Back and its href.
+    renderOverlay({ heading: EPISODE_HEADING });
+
+    expect(
+      screen.getByRole("link", { name: "Back" }).getAttribute("href"),
+    ).toBe("#/title/series/series-1");
+  });
+
+  it("heads a movie with its name alone", () => {
+    // Asserts: the level-2 heading's class and textContent.
+    renderOverlay();
+
+    const heading = screen.getByRole("heading", { level: 2 });
+    expect(heading.classList.contains("player-overlay__title")).toBe(true);
+    expect(heading.textContent).toBe("The Third Man");
+  });
+
+  it("heads an episode with its series, label and name, each name isolated", () => {
+    // Asserts: the heading's textContent; its bdi count, dir and text.
+    renderOverlay({ heading: EPISODE_HEADING });
+
+    const heading = screen.getByRole("heading", { level: 2 });
+    expect(heading.textContent).toBe(
+      "Inspector Morse · S2:E4 · The Wench Is Dead",
+    );
+    const isolates = Array.from(heading.querySelectorAll("bdi"));
+    expect(isolates.map((bdi) => bdi.textContent)).toEqual([
+      "Inspector Morse",
+      "The Wench Is Dead",
+    ]);
+    expect(isolates.map((bdi) => bdi.getAttribute("dir"))).toEqual([
+      "auto",
+      "auto",
+    ]);
+  });
+
+  it.each([
+    {
+      label: "movie",
+      heading: { ...MOVIE_HEADING, name: "<b>x</b>" },
+      text: "<b>x</b>",
+    },
+    {
+      label: "episode",
+      heading: {
+        ...EPISODE_HEADING,
+        seriesTitle: "<b>s</b>",
+        name: "<b>x</b>",
+      },
+      text: "<b>s</b> · S2:E4 · <b>x</b>",
+    },
+  ])("shows markup in a $label's names literally", ({ heading, text }) => {
+    // Asserts: the heading's textContent; the number of <b> elements in it.
+    renderOverlay({ heading });
+
+    const element = screen.getByRole("heading", { level: 2 });
+    expect(element.textContent).toBe(text);
+    expect(element.querySelectorAll("b").length).toBe(0);
+  });
+
+  it("offers Play while paused and Pause while playing, reporting a press", () => {
+    // Asserts: buttons named Play / Pause and the other's absence; onTogglePlay call count.
+    const paused = renderOverlay({ playing: false });
+    expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    expect(paused.onTogglePlay).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    const playing = renderOverlay({ playing: true });
+    expect(screen.queryByRole("button", { name: "Play" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    expect(playing.onTogglePlay).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a ten-second skip back and forward", () => {
+    // Asserts: onSkip call count and argument per button.
+    const { onSkip } = renderOverlay();
+
+    fireEvent.click(screen.getByRole("button", { name: "Back 10 seconds" }));
+    expect(onSkip).toHaveBeenCalledTimes(1);
+    expect(onSkip).toHaveBeenLastCalledWith(-10);
+
+    fireEvent.click(screen.getByRole("button", { name: "Forward 10 seconds" }));
+    expect(onSkip).toHaveBeenCalledTimes(2);
+    expect(onSkip).toHaveBeenLastCalledWith(10);
+  });
+
+  it("shows the position on the Seek slider and reports a seek", () => {
+    // Asserts: Seek slider type, min, max, value, aria-valuetext; onSeek call count and argument.
+    const { onSeek } = renderOverlay();
+
+    const seek = slider("Seek");
+    expect(seek.type).toBe("range");
+    expect(seek.min).toBe("0");
+    expect(seek.max).toBe("5400");
+    expect(seek.value).toBe("65");
+    expect(seek.getAttribute("aria-valuetext")).toBe("1:05 of 1:30:00");
+
+    fireEvent.change(seek, { target: { value: "300" } });
+
+    expect(onSeek).toHaveBeenCalledTimes(1);
+    expect(onSeek).toHaveBeenCalledWith(300);
+  });
+
+  it("shows elapsed and remaining time as clocks, remaining never below zero", () => {
+    // Asserts: text of .player-overlay__elapsed and .player-overlay__remaining.
+    const { container } = renderOverlay();
+    expect(only(container, ".player-overlay__elapsed").textContent).toBe(
+      "1:05",
+    );
+    expect(only(container, ".player-overlay__remaining").textContent).toBe(
+      "-1:28:55",
+    );
+    cleanup();
+
+    const past = renderOverlay({ currentTime: 100, duration: 90 });
+    expect(only(past.container, ".player-overlay__elapsed").textContent).toBe(
+      "1:40",
+    );
+    expect(only(past.container, ".player-overlay__remaining").textContent).toBe(
+      "-0:00",
+    );
+  });
+
+  it("reads an unknown duration as zero", () => {
+    // Asserts: Seek max and aria-valuetext; remaining text; buffered width.
+    const { container } = renderOverlay({
+      currentTime: 0,
+      duration: 0,
+      bufferedEnd: 0,
+    });
+
+    const seek = slider("Seek");
+    expect(seek.max).toBe("0");
+    expect(seek.getAttribute("aria-valuetext")).toBe("0:00 of 0:00");
+    expect(only(container, ".player-overlay__remaining").textContent).toBe(
+      "-0:00",
+    );
+    expect(only(container, ".player-overlay__buffered").style.width).toBe("0%");
+  });
+
+  it("draws the buffered bar to the buffered end, capped at full", () => {
+    // Asserts: the inline width of .player-overlay__buffered at a quarter and past the end.
+    const quarter = renderOverlay({ bufferedEnd: 1350, duration: 5400 });
+    expect(
+      only(quarter.container, ".player-overlay__buffered").style.width,
+    ).toBe("25%");
+    cleanup();
+
+    const beyond = renderOverlay({ bufferedEnd: 6000, duration: 5400 });
+    expect(
+      only(beyond.container, ".player-overlay__buffered").style.width,
+    ).toBe("100%");
+  });
+
+  it("offers Mute unmuted and Unmute muted, reporting a press", () => {
+    // Asserts: buttons named Mute / Unmute; onToggleMute call count.
+    const unmuted = renderOverlay({ muted: false });
+    expect(screen.queryByRole("button", { name: "Unmute" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Mute" }));
+    expect(unmuted.onToggleMute).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    const muted = renderOverlay({ muted: true });
+    expect(screen.queryByRole("button", { name: "Mute" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Unmute" }));
+    expect(muted.onToggleMute).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the level on the Volume slider, zero when muted, and reports a change", () => {
+    // Asserts: Volume slider min, max, step, value, aria-valuetext; onVolume call count and argument.
+    const { onVolume } = renderOverlay({ volume: 0.5, muted: false });
+
+    const volume = slider("Volume");
+    expect(volume.min).toBe("0");
+    expect(volume.max).toBe("1");
+    expect(volume.step).toBe("0.05");
+    expect(Number(volume.value)).toBeCloseTo(0.5, 5);
+    expect(volume.getAttribute("aria-valuetext")).toBe("50%");
+
+    fireEvent.change(volume, { target: { value: "0.25" } });
+
+    expect(onVolume).toHaveBeenCalledTimes(1);
+    expect(onVolume).toHaveBeenCalledWith(expect.closeTo(0.25, 5));
+    cleanup();
+
+    renderOverlay({ volume: 0.5, muted: true });
+    expect(Number(slider("Volume").value)).toBe(0);
+    expect(slider("Volume").getAttribute("aria-valuetext")).toBe("0%");
+    cleanup();
+
+    renderOverlay({ volume: 0.337, muted: false });
+    expect(slider("Volume").getAttribute("aria-valuetext")).toBe("34%");
+  });
+
+  it("offers Full screen or Exit full screen where available, and nothing elsewhere", () => {
+    // Asserts: buttons named Full screen / Exit full screen; onToggleFullscreen call count.
+    const windowed = renderOverlay({ canFullscreen: true, fullscreen: false });
+    expect(
+      screen.queryByRole("button", { name: "Exit full screen" }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Full screen" }));
+    expect(windowed.onToggleFullscreen).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    const full = renderOverlay({ canFullscreen: true, fullscreen: true });
+    expect(screen.queryByRole("button", { name: "Full screen" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Exit full screen" }));
+    expect(full.onToggleFullscreen).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    renderOverlay({ canFullscreen: false });
+    expect(screen.queryByRole("button", { name: "Full screen" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Exit full screen" }),
+    ).toBeNull();
+  });
+
+  it("reports a press of the panel button and opens the panel as a named group", () => {
+    // Asserts: the panel button's aria-expanded and aria-controls; the group, its id and content; onTogglePanel call count.
+    const closed = renderOverlay({ hasPanel: true, panelOpen: false });
+    const toggle = screen.getByRole("button", { name: PANEL });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("group", { name: PANEL })).toBeNull();
+    expect(screen.queryByText("Panel body")).toBeNull();
+    fireEvent.click(toggle);
+    expect(closed.onTogglePanel).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    renderOverlay({ hasPanel: true, panelOpen: true });
+    const open = screen.getByRole("button", { name: PANEL });
+    expect(open.getAttribute("aria-expanded")).toBe("true");
+    const group = screen.getByRole("group", { name: PANEL });
+    expect(group.id).not.toBe("");
+    expect(open.getAttribute("aria-controls")).toBe(group.id);
+    expect(within(group).getByText("Panel body")).toBeDefined();
+  });
+
+  it("has neither panel button nor group without a panel, even when told it is open", () => {
+    // Asserts: the button and the group named Audio & subtitles are absent.
+    renderOverlay({ hasPanel: false, panelOpen: true });
+
+    expect(screen.queryByRole("button", { name: PANEL })).toBeNull();
+    expect(screen.queryByRole("group", { name: PANEL })).toBeNull();
+    expect(screen.queryByText("Panel body")).toBeNull();
+  });
+
+  it("keeps no state of its own: a press the props never answer changes nothing", () => {
+    // Asserts: the button named Play after a press.
+    renderOverlay({ playing: false });
+
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
+
+    expect(screen.getByRole("button", { name: "Play" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
+  });
+});

@@ -85,6 +85,7 @@ export function PlayerView({
         <>
           <Player
             title={state.title}
+            context={state.context}
             streamUrl={state.streamUrl}
             startAt={ready ? state.startAt : undefined}
             resume={ready ? state.resume : undefined}

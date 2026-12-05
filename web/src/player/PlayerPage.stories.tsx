@@ -26,6 +26,14 @@ import { FIXTURE_SUBTITLE_TRACKS } from "./SubtitleMenu.stories";
 /** The title the playing and renewing stories show. */
 const FIXTURE_TITLE = "Night of the Living Dead";
 
+/** The overlay's heading and Back route for {@link FIXTURE_TITLE}. */
+const FIXTURE_CONTEXT = {
+  name: FIXTURE_TITLE,
+  seriesTitle: null,
+  episodeLabel: null,
+  backHref: "#/title/movie/fixture-movie",
+};
+
 /** Shared meta: every story renders {@link PlayerView} with its own `state`. */
 const meta = {
   title: "PlayerPage",
@@ -47,6 +55,7 @@ export const Playing: Story = {
     state: {
       status: "ready",
       title: FIXTURE_TITLE,
+      context: FIXTURE_CONTEXT,
       streamUrl: FIXTURE_STREAM_URL,
       startAt: 0,
       resume: false,
@@ -69,6 +78,7 @@ export const PlayingWithAudio: Story = {
     state: {
       status: "ready",
       title: FIXTURE_TITLE,
+      context: FIXTURE_CONTEXT,
       streamUrl: FIXTURE_STREAM_URL,
       startAt: 0,
       resume: false,
@@ -93,6 +103,7 @@ export const PlayingWithSubtitles: Story = {
     state: {
       status: "ready",
       title: FIXTURE_TITLE,
+      context: FIXTURE_CONTEXT,
       streamUrl: FIXTURE_STREAM_URL,
       startAt: 0,
       resume: false,
@@ -115,6 +126,7 @@ export const Renewing: Story = {
     state: {
       status: "renewing",
       title: FIXTURE_TITLE,
+      context: FIXTURE_CONTEXT,
       streamUrl: FIXTURE_STREAM_URL,
       startAt: 1312,
       subtitleTracks: [],

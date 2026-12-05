@@ -2,13 +2,32 @@ import type { components } from "@media-player/api-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { type ApiClient, ApiError } from "../api/client";
+import { routeHash } from "../route";
+import { episodeLabel } from "../ui/format";
 import type { AudioTrack } from "./audioChoice";
 import type { SubtitleTrack } from "./subtitleChoice";
+
+/**
+ * What the player's overlay says about the title and where its Back leads
+ * (#1308).
+ */
+export interface PlaybackContext {
+  /** The movie's title, or the episode's own; untrusted text. */
+  name: string;
+  /** The episode's series' title; null for a movie. Untrusted text. */
+  seriesTitle: string | null;
+  /** The episode's `S2:E4`; null for a movie. */
+  episodeLabel: string | null;
+  /** Where Back leads: the movie's detail, or the episode's series'. */
+  backHref: string;
+}
 
 /** What the player needs from a loaded movie or episode. */
 interface LoadedTitle {
   /** The display title; untrusted text. */
   title: string;
+  /** The overlay's heading and Back route. */
+  context: PlaybackContext;
   /** The answer's `mediaInfo.audioTracks`, passed on by reference like `subtitleTracks`. */
   audioTracks: AudioTrack[];
   /**
@@ -73,6 +92,8 @@ export type PlaybackState =
       status: "ready";
       /** The display title; untrusted text. */
       title: string;
+      /** The overlay's heading and Back route. */
+      context: PlaybackContext;
       /** The signed URL to play. */
       streamUrl: string;
       /** Seconds to seek to once metadata loads; 0 plays from the start. */
@@ -88,6 +109,8 @@ export type PlaybackState =
       status: "renewing";
       /** The display title; untrusted text. */
       title: string;
+      /** The overlay's heading and Back route, carried unchanged. */
+      context: PlaybackContext;
       /** The title's subtitle tracks, carried unchanged through the renewal. */
       subtitleTracks: SubtitleTrack[];
       /** The title's audio tracks, carried unchanged through the renewal. */
@@ -252,11 +275,30 @@ export function usePlayback(client: ApiClient, item: PlaybackItem): Playback {
       type === "movie"
         ? client.getMovie(id, signal).then((movie) => ({
             title: movie.title,
+            context: {
+              name: movie.title,
+              seriesTitle: null,
+              episodeLabel: null,
+              backHref: routeHash({ page: "title", type: "movie", id }),
+            },
             subtitleTracks: movie.mediaInfo.subtitleTracks,
             audioTracks: movie.mediaInfo.audioTracks,
           }))
         : client.getEpisode(id, signal).then((episode) => ({
             title: episodeTitle(episode),
+            context: {
+              name: episode.title,
+              seriesTitle: episode.seriesTitle,
+              episodeLabel: episodeLabel(
+                episode.seasonNumber,
+                episode.episodeNumber,
+              ),
+              backHref: routeHash({
+                page: "title",
+                type: "series",
+                id: episode.seriesId,
+              }),
+            },
             subtitleTracks: episode.mediaInfo.subtitleTracks,
             audioTracks: episode.mediaInfo.audioTracks,
           }));
@@ -264,11 +306,12 @@ export function usePlayback(client: ApiClient, item: PlaybackItem): Playback {
       loaded,
       client.createStreamUrl(type, id, signal).then(playableUrl),
     ]).then(
-      ([{ title, subtitleTracks, audioTracks }, streamUrl]) => {
+      ([{ title, context, subtitleTracks, audioTracks }, streamUrl]) => {
         if (!signal.aborted) {
           update({
             status: "ready",
             title,
+            context,
             streamUrl,
             startAt: 0,
             resume: false,
@@ -321,11 +364,13 @@ export function usePlayback(client: ApiClient, item: PlaybackItem): Playback {
       renewedSinceLoad.current = true;
       lastRenewalAt.current = currentTime;
       const resume = failure.playing ?? true;
-      const { title, streamUrl, subtitleTracks, audioTracks } = current;
+      const { title, context, streamUrl, subtitleTracks, audioTracks } =
+        current;
       const { signal } = controller;
       update({
         status: "renewing",
         title,
+        context,
         streamUrl,
         startAt: currentTime,
         subtitleTracks,
@@ -340,6 +385,7 @@ export function usePlayback(client: ApiClient, item: PlaybackItem): Playback {
               update({
                 status: "ready",
                 title,
+                context,
                 streamUrl: renewedUrl,
                 startAt: currentTime,
                 resume,

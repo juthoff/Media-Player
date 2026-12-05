@@ -86,14 +86,5 @@ export default defineConfig(
       "@typescript-eslint/unbound-method": "off",
     },
   },
-  {
-    // Player hides its audio menu when applying the viewer's choice to the
-    // browser's audioTracks shows the list no longer lines up, so the state
-    // change follows from the effect's own result: fixing it is a behaviour
-    // change, tracked in #1272. Off for this one file until then; remove this
-    // block with that fix.
-    files: ["web/src/player/Player.tsx"],
-    rules: { "react-hooks/set-state-in-effect": "off" },
-  },
   prettier,
 );

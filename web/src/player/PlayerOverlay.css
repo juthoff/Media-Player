@@ -1,0 +1,310 @@
+/*
+ * The player's overlay (ADR 0036, #1308): a gradient top bar with Back and
+ * the title line, play and the skips in the middle, and a gradient bottom
+ * bar with the scrubber and the controls. It fades out when idle; the stage
+ * (Player.css) hides the cursor with it. Tokens only; see ../ui/README.md.
+ */
+
+.player-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  color: var(--color-text);
+  opacity: 1;
+  transition: opacity var(--duration-slow) var(--ease-standard);
+  /* Only the bars and buttons take pointer input; the empty middle lets it through to the video. */
+  pointer-events: none;
+}
+
+.player-overlay--hidden {
+  opacity: 0;
+}
+
+/* A hidden overlay keeps its controls in the tab order; one focused shows. */
+.player-overlay--hidden:focus-within {
+  opacity: 1;
+}
+
+.player-overlay__top,
+.player-overlay__centre button,
+.player-overlay__bottom {
+  pointer-events: auto;
+}
+
+.player-overlay--hidden .player-overlay__top,
+.player-overlay--hidden .player-overlay__centre button,
+.player-overlay--hidden .player-overlay__bottom {
+  pointer-events: none;
+}
+
+.player-overlay__top {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-5) var(--page-gutter) var(--space-8);
+  background: linear-gradient(to bottom, var(--scrim), transparent);
+}
+
+.player-overlay__back {
+  flex: none;
+  border-color: transparent;
+  background-color: transparent;
+  font-size: var(--font-size-xl);
+}
+
+.player-overlay__title {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--font-size-lg);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.player-overlay__label {
+  color: var(--color-text-muted);
+}
+
+.player-overlay__centre {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(var(--space-5), 8vw, var(--space-8));
+}
+
+.player-overlay__centre button,
+.player-overlay__icon-button {
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-text);
+  cursor: pointer;
+  transition:
+    transform var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+
+.player-overlay__skip {
+  width: 3.5rem;
+  height: 3.5rem;
+  font-size: var(--font-size-2xl);
+}
+
+.player-overlay__play {
+  width: 5rem;
+  height: 5rem;
+  font-size: 2.75rem;
+  background-color: color-mix(in srgb, var(--color-bg) 45%, transparent);
+}
+
+.player-overlay__centre button:hover,
+.player-overlay__icon-button:hover {
+  background-color: color-mix(in srgb, var(--color-text) 15%, transparent);
+  transform: scale(1.08);
+}
+
+.player-overlay__bottom {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-8) var(--page-gutter) var(--space-5);
+  background: linear-gradient(to top, var(--scrim), transparent);
+}
+
+.player-overlay__timeline {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.player-overlay__scrubber {
+  position: relative;
+  flex: 1;
+  height: 1.5rem;
+}
+
+.player-overlay__track {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  left: 0;
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background-color: color-mix(in srgb, var(--color-text) 25%, transparent);
+  transform: translateY(-50%);
+  transition: height var(--duration-fast) var(--ease-standard);
+}
+
+.player-overlay__scrubber:hover .player-overlay__track,
+.player-overlay__scrubber:focus-within .player-overlay__track {
+  height: 6px;
+}
+
+.player-overlay__buffered,
+.player-overlay__played {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+}
+
+.player-overlay__buffered {
+  background-color: color-mix(in srgb, var(--color-text) 40%, transparent);
+}
+
+.player-overlay__played {
+  background-color: var(--color-accent);
+}
+
+/* The range input is the real control, invisible above the drawn track
+   except for its thumb. */
+.player-overlay__seek {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  margin: 0;
+  background: transparent;
+  accent-color: var(--color-accent);
+  appearance: none;
+  cursor: pointer;
+}
+
+.player-overlay__seek::-webkit-slider-runnable-track {
+  height: 100%;
+  background: transparent;
+}
+
+.player-overlay__seek::-moz-range-track {
+  background: transparent;
+}
+
+.player-overlay__seek::-webkit-slider-thumb {
+  width: 1rem;
+  height: 1rem;
+  margin-top: 0.25rem;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background-color: var(--color-accent);
+  appearance: none;
+  transform: scale(0);
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+
+.player-overlay__seek::-moz-range-thumb {
+  width: 1rem;
+  height: 1rem;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background-color: var(--color-accent);
+  transform: scale(0);
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+
+.player-overlay__scrubber:hover .player-overlay__seek::-webkit-slider-thumb,
+.player-overlay__seek:focus-visible::-webkit-slider-thumb {
+  transform: scale(1);
+}
+
+.player-overlay__scrubber:hover .player-overlay__seek::-moz-range-thumb,
+.player-overlay__seek:focus-visible::-moz-range-thumb {
+  transform: scale(1);
+}
+
+.player-overlay__controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.player-overlay__volume,
+.player-overlay__end {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.player-overlay__icon-button {
+  width: 2.75rem;
+  height: 2.75rem;
+  font-size: var(--font-size-xl);
+}
+
+.player-overlay__volume-slider {
+  width: 6rem;
+  accent-color: var(--color-accent);
+  cursor: pointer;
+}
+
+/* Audio & subtitles: a raised card above the timeline, on the right. */
+.player-overlay__panel {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-5);
+  align-self: flex-end;
+  max-width: min(36rem, 100%);
+  margin-bottom: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  border-radius: var(--radius-lg);
+  background-color: color-mix(
+    in srgb,
+    var(--color-surface-raised) 92%,
+    transparent
+  );
+  box-shadow: var(--shadow-2);
+}
+
+/* Each menu is a paragraph holding a label and its select: one column each,
+   the label above. */
+.player-overlay__panel > p {
+  display: flex;
+  flex: 1 1 12rem;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.player-overlay__panel label {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+}
+
+.player-overlay__panel select {
+  min-width: 12rem;
+  min-height: 2.5rem;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--font-size-md);
+}
+
+@media (max-width: 40rem) {
+  .player-overlay__volume-slider {
+    display: none;
+  }
+
+  .player-overlay__play {
+    width: 4rem;
+    height: 4rem;
+    font-size: var(--font-size-2xl);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .player-overlay,
+  .player-overlay__track {
+    transition: none;
+  }
+}

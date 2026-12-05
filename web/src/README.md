@@ -23,7 +23,7 @@ The React components Vite bundles into `web/dist`. `index.html` loads `main.tsx`
 | `detail/` | A title's detail, drawn as a modal over the page: backdrop, Play or Resume, season picker and episode list. See [`detail/README.md`](detail/README.md). |
 | `home/` | The home page: the billboard and the rows of cards. See [`home/README.md`](home/README.md). |
 | `library/` | The library's listings, loaded once and shared by the library pages, and the pure functions that turn them into rows, cards and a featured title. See [`library/README.md`](library/README.md). |
-| `player/` | The player page, its playback state and the `<video>` component the subtitle and audio menus (#610) build on. |
+| `player/` | The full-viewport player: its playback state, the `<video>`, the client's own overlay and keyboard shortcuts, and the Audio & subtitles panel. See [`player/README.md`](player/README.md). |
 | `pairing/` | The device-pairing screen. See [`pairing/README.md`](pairing/README.md). |
 | `shell/` | The fixed top bar and its scroll signal. See [`shell/README.md`](shell/README.md). |
 | `ui/` | The dark theme's tokens (`theme.css`) and shared primitives: `IsolatedText`, which every untrusted server string is rendered through, and the client's own icons. See [`ui/README.md`](ui/README.md). |

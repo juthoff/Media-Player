@@ -161,6 +161,13 @@ a subtitle track is a few kilobytes of cue text made once.
 - `audioTracks` is Safari's; other browsers keep it behind flags. The PWA
   targets Safari ([0004](0004-react-pwa-instead-of-native-ios.md)), and any
   other browser simply plays the default track.
+- Note (#1308, [0036](0036-model-the-web-client-on-a-streaming-service-ui.md)):
+  the web player no longer shows the browser's native controls, so on desktop
+  and iPad Safari's own audio and caption pickers are gone and the player's
+  Audio & subtitles panel is the only place to switch. On an iPhone, full screen
+  still hands the video to Safari's native player, whose pickers can switch
+  audio behind the panel; the player keeps listening for the audio list's
+  `change` event and adopts such a switch as the viewer's choice.
 - Safari may list an embedded `mov_text` track in `textTracks` on its own. The
   web player offers the server's list, so a track is not shown twice.
 - Bitmap subtitles are not shown. They are listed with a reason, the way an
