@@ -6,6 +6,7 @@ import { frameUrl } from "../library/cards";
 import { useLibrary } from "../library/LibraryProvider";
 import { routeHash } from "../route";
 import { formatRuntime } from "../ui/format";
+import { FrameImage } from "../ui/FrameImage";
 import { IsolatedText } from "../ui/IsolatedText";
 
 /** A series as `getSeries` answers it. */
@@ -154,7 +155,6 @@ function EpisodeItem({
   client,
 }: EpisodeItemProps): ReactElement {
   const imageUrl = frameUrl(episode.imageId, (id) => client.imageUrl(id));
-  const [failedImage, setFailedImage] = useState<string | null>(null);
   const runtime = formatRuntime(episode.durationSeconds);
   const watched =
     progress !== undefined && progress.durationSeconds > 0
@@ -181,17 +181,12 @@ function EpisodeItem({
           )}
         </span>
         <span className="detail__episode-frame">
-          {imageUrl !== undefined && imageUrl !== failedImage ? (
-            <img
-              src={imageUrl}
-              alt=""
-              loading="lazy"
-              decoding="async"
-              onError={() => setFailedImage(imageUrl)}
-            />
-          ) : (
-            <span className="detail__episode-placeholder" aria-hidden="true" />
-          )}
+          <FrameImage
+            src={imageUrl}
+            className="detail__episode-image"
+            placeholderClassName="detail__episode-placeholder"
+            lazy
+          />
           {watched !== null && (
             <span
               className="detail__episode-progress"

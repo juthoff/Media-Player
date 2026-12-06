@@ -285,12 +285,22 @@
   background-color: var(--color-surface-raised);
 }
 
-.detail__episode-frame img,
+.detail__episode-image,
 .detail__episode-placeholder {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+
+/* Fades in once loaded, like a card's frame (#1338). */
+.detail__episode-image {
+  opacity: 0;
+  transition: opacity var(--duration-slow) var(--ease-standard);
+}
+
+.detail__episode-image--loaded {
+  opacity: 1;
 }
 
 .detail__episode-placeholder {

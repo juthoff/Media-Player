@@ -1,9 +1,10 @@
 import "./buttons.css";
 import "./TitleCard.css";
 
-import { type ReactElement, useState } from "react";
+import type { ReactElement } from "react";
 
 import { formatRuntime, initials, placeholderVariant } from "./format";
+import { FrameImage } from "./FrameImage";
 import { InfoIcon, PlayIcon } from "./icons";
 import { IsolatedText } from "./IsolatedText";
 
@@ -100,11 +101,6 @@ export function TitleCard({
   tabIndex = 0,
   edge,
 }: TitleCardProps): ReactElement {
-  // The URL that failed, not a flag, so a card handed a new URL tries it.
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  // Likewise the URL that loaded, so a new frame fades in afresh.
-  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
-  const showImage = imageUrl !== undefined && imageUrl !== failedUrl;
   const watched = percent(progress);
   const runtime = formatRuntime(durationSeconds);
   const shownGenres = (genres ?? []).slice(0, MAX_GENRES);
@@ -122,28 +118,13 @@ export function TitleCard({
     >
       <div className="title-card__body">
         <a className="title-card__frame" href={href} tabIndex={tabIndex}>
-          {showImage ? (
-            <img
-              className={
-                imageUrl === loadedUrl
-                  ? "title-card__image title-card__image--loaded"
-                  : "title-card__image"
-              }
-              src={imageUrl}
-              alt=""
-              loading="lazy"
-              decoding="async"
-              onLoad={() => setLoadedUrl(imageUrl)}
-              onError={() => setFailedUrl(imageUrl)}
-            />
-          ) : (
-            <span
-              className={`title-card__placeholder title-card__placeholder--${placeholderVariant(placeholderSeed)}`}
-              aria-hidden="true"
-            >
-              {initials(title)}
-            </span>
-          )}
+          <FrameImage
+            src={imageUrl}
+            className="title-card__image"
+            placeholderClassName={`title-card__placeholder title-card__placeholder--${placeholderVariant(placeholderSeed)}`}
+            placeholderText={initials(title)}
+            lazy
+          />
           <span className="title-card__label">
             {episodeLabel !== undefined && (
               <span className="title-card__episode">{episodeLabel} </span>

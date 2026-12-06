@@ -18,6 +18,7 @@ import { useLibrary } from "../library/LibraryProvider";
 import { primaryEpisode } from "../library/primaryEpisode";
 import { routeHash } from "../route";
 import { episodeLabel, formatClock, formatRuntime } from "../ui/format";
+import { FrameImage } from "../ui/FrameImage";
 import { CloseIcon, PlayIcon } from "../ui/icons";
 import { IsolatedText } from "../ui/IsolatedText";
 import { Notice } from "../ui/Notice";
@@ -251,9 +252,6 @@ function LoadedDetail({ title, headingId }: LoadedDetailProps): ReactElement {
   const imageUrl = frameUrl(summary.imageId, (imageId) =>
     client.imageUrl(imageId),
   );
-  const [failedImage, setFailedImage] = useState<string | null>(null);
-  const [loadedImage, setLoadedImage] = useState<string | null>(null);
-  const showImage = imageUrl !== undefined && imageUrl !== failedImage;
   const pick =
     title.type === "series"
       ? primaryEpisode(title.series, continueWatching)
@@ -287,22 +285,11 @@ function LoadedDetail({ title, headingId }: LoadedDetailProps): ReactElement {
     <>
       <div className="detail__hero">
         <div className="detail__backdrop">
-          {showImage ? (
-            <img
-              className={
-                imageUrl === loadedImage
-                  ? "detail__backdrop-image detail__backdrop-image--loaded"
-                  : "detail__backdrop-image"
-              }
-              src={imageUrl}
-              alt=""
-              decoding="async"
-              onLoad={() => setLoadedImage(imageUrl)}
-              onError={() => setFailedImage(imageUrl)}
-            />
-          ) : (
-            <div className="detail__backdrop-placeholder" aria-hidden="true" />
-          )}
+          <FrameImage
+            src={imageUrl}
+            className="detail__backdrop-image"
+            placeholderClassName="detail__backdrop-placeholder"
+          />
         </div>
         <div className="detail__hero-content">
           <h2 id={headingId} className="detail__title">

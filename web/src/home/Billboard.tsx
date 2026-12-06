@@ -9,6 +9,7 @@ import { frameUrl } from "../library/cards";
 import { primaryEpisode } from "../library/primaryEpisode";
 import { routeHash } from "../route";
 import { formatRuntime } from "../ui/format";
+import { FrameImage } from "../ui/FrameImage";
 import { InfoIcon, PlayIcon } from "../ui/icons";
 import { IsolatedText } from "../ui/IsolatedText";
 
@@ -57,9 +58,6 @@ export function Billboard({ title, client }: BillboardProps): ReactElement {
   const { summary } = title;
   const key = `${title.type}/${summary.id}`;
   const [detail, setDetail] = useState<Detail | null>(null);
-  // The URLs that failed and that loaded, not flags, so a new frame starts over.
-  const [failedImage, setFailedImage] = useState<string | null>(null);
-  const [loadedImage, setLoadedImage] = useState<string | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -104,7 +102,6 @@ export function Billboard({ title, client }: BillboardProps): ReactElement {
             item: { type: "episode", id: current.episodeId },
           });
   const imageUrl = frameUrl(summary.imageId, (id) => client.imageUrl(id));
-  const showImage = imageUrl !== undefined && imageUrl !== failedImage;
   const runtime =
     title.type === "movie"
       ? formatRuntime(title.summary.durationSeconds)
@@ -119,22 +116,11 @@ export function Billboard({ title, client }: BillboardProps): ReactElement {
   return (
     <section className="billboard" aria-labelledby={headingId}>
       <div className="billboard__backdrop">
-        {showImage ? (
-          <img
-            className={
-              imageUrl === loadedImage
-                ? "billboard__image billboard__image--loaded"
-                : "billboard__image"
-            }
-            src={imageUrl}
-            alt=""
-            decoding="async"
-            onLoad={() => setLoadedImage(imageUrl)}
-            onError={() => setFailedImage(imageUrl)}
-          />
-        ) : (
-          <div className="billboard__placeholder" aria-hidden="true" />
-        )}
+        <FrameImage
+          src={imageUrl}
+          className="billboard__image"
+          placeholderClassName="billboard__placeholder"
+        />
       </div>
       <div className="billboard__content">
         <h2 id={headingId} className="billboard__title">
