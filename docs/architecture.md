@@ -191,12 +191,15 @@ Two constraints hold across the whole pipeline:
   `@joshwooding/vite-plugin-react-docgen-typescript` clears GHSA-3g3m-2fjr-6pw4,
   which no Storybook release fixes: every `@storybook/react-vite` up to 10.6.9
   pins that plugin at `^0.7.0`. Drop it once Storybook takes the plugin at 0.9
-  or later, which no longer uses glob. `minimatch` 11.0.9 under `eslint` and
-  `@typescript-eslint/typescript-estree` clears GHSA-g3hv-75wg-m249, which has
-  no patched 10.x. Drop those two once `eslint` is at 10.15.0 and
-  `typescript-eslint` at 8.74.0 or later, which ask for minimatch 11
-  themselves. The `minimatch` 5 under Redocly predates the advisory's range and
-  is deliberately left alone.
+  or later, which no longer uses glob. `minimatch` 11.0.10 under `eslint`,
+  `@eslint/config-array` and `@typescript-eslint/typescript-estree` clears
+  GHSA-g3hv-75wg-m249, which has no patched 10.x, and GHSA-3924-r96c-gp9w,
+  first fixed in 11.0.10 (#1292). Drop those three once `eslint` is at 10.15.0
+  and `typescript-eslint` at 8.74.0 or later, which ask for a patched
+  minimatch 11 themselves. The `minimatch` 5 under Redocly predates the
+  advisory's range and is deliberately left alone. `ws` and `cross-spawn` need
+  no override: their patched releases sit inside their dependents' ranges, so
+  the lockfile alone carries them.
 
 `make build-linux-arm64` cross-compiles the deployment target directly, with no
 Docker and no emulation, so the arm64 constraint is verifiable anywhere.
