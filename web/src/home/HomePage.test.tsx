@@ -1,7 +1,8 @@
 /**
  * Tests for `HomePage`, the library's front page (#1305, ADR 0036): a
- * billboard over Continue watching, the common genres, and every movie and
- * series, read from the `LibraryProvider` it is rendered in.
+ * billboard over Continue watching, Recently added (#1313), the common
+ * genres, and every movie and series, read from the `LibraryProvider` it is
+ * rendered in.
  *
  * Scenarios and the attributes each one checks:
  * 1. The page always has its visually hidden level-1 heading: the heading's
@@ -15,8 +16,8 @@
  * 3. A library shows the billboard, then one row per built row, in order:
  *    the level-2 heading text of every `region` in document order — the
  *    billboard's title (the first framed title, movies before series, with
- *    `Math.random` stubbed to 0), `Continue watching`, the genres, `Movies`,
- *    `Series` — and each region found by that name.
+ *    `Math.random` stubbed to 0), `Continue watching`, `Recently added`, the
+ *    genres, `Movies`, `Series` — and each region found by that name.
  * 4. The continue-watching cards show how much is watched: the number of
  *    links in that region whose accessible name ends `, <n>% watched` (#1323).
  * 5. A genre's heading is isolated text: the `bdi[dir=auto]` inside the
@@ -87,7 +88,13 @@ function movie(
   genres: string[],
   imageId?: string,
 ): MovieSummary {
-  const base = { id, libraryId: "lib-1", title, genres };
+  const base = {
+    id,
+    libraryId: "lib-1",
+    title,
+    genres,
+    addedAt: "2026-08-01T09:00:00Z",
+  };
   return imageId === undefined ? base : { ...base, imageId };
 }
 
@@ -113,6 +120,7 @@ function series(
     genres,
     seasonCount: 1,
     episodeCount: 6,
+    addedAt: "2026-08-01T09:00:00Z",
   };
   return imageId === undefined ? base : { ...base, imageId };
 }
@@ -317,7 +325,7 @@ describe("HomePage", () => {
     expect(loading.textContent).toBe("");
   });
 
-  it("shows the billboard, then continue watching, the genres, movies and series, in order", async () => {
+  it("shows the billboard, then continue watching, recently added, the genres, movies and series, in order", async () => {
     // Asserts: h1 text and class; the h2 text of every region in order; each region found by that name.
     vi.spyOn(Math, "random").mockReturnValue(0);
     const { client } = libraryClient({
@@ -336,6 +344,7 @@ describe("HomePage", () => {
     expect(names).toEqual([
       "The Third Man",
       "Continue watching",
+      "Recently added",
       "Drama",
       "Crime",
       "Movies",

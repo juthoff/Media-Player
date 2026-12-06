@@ -89,6 +89,12 @@
 //     or its folder's tvshow.nfo genres when no episode carries any (#619), on
 //     each EpisodeSummary and on the episode detail, and the key's absence
 //     wherever the row carries none, rather than null or an empty array (#600)
+//  17. a title's addedAt is on the listings, a series' its newest live
+//     episode's — checks: the `addedAt` text of every listMovies and listSeries
+//     item and of the film and series details, in RFC 3339: the film's own
+//     first-indexed time; for a series, its newest live episode's, ignoring a
+//     newer episode whose file is tombstoned, or the series' own time when it
+//     has no episode row at all (#1313)
 //
 // Out of scope:
 //   - The successful reads and the 404s of all five operations, which are
@@ -735,6 +741,80 @@ func TestCatalogConversions(t *testing.T) {
 		for id, want := range wantEpisode {
 			expect("the episode detail "+id, genresOf("the episode detail", get("/api/v1/episodes/"+id)), want)
 		}
+	})
+
+	t.Run("a title's addedAt is on the listings, a series' its newest live episode's", func(t *testing.T) {
+		// Attributes checked: the `addedAt` key of every listMovies and listSeries
+		// item and of the film and series details, as the exact RFC 3339 text on
+		// the wire — the film's own first-indexed time, and for a series the time
+		// its newest live episode was first indexed, ignoring a tombstoned newer
+		// one, or the series' own time when it has no episode row at all.
+		t.Parallel()
+
+		db, path := openIndexAt(t)
+		handler := newHandler(t, api.Options{DB: db})
+		films := seedRoot(t, db, "Filme", library.TypeMovie)
+		shows := seedRoot(t, db, "Serien", library.TypeSeries)
+
+		casablanca := seedMovie(t, db, films, library.Movie{Title: "Casablanca"})
+		dark := seedSeries(t, db, shows, "Dark")
+		season := seedSeason(t, db, dark, 1, library.NumberingSeasonRelative)
+		pilot := seedEpisode(t, db, shows, season, library.Episode{EpisodeNumber: 1, Title: "Geheimnisse"})
+		latest := seedEpisode(t, db, shows, season, library.Episode{EpisodeNumber: 2, Title: "Lügen"})
+		vanished := seedEpisode(t, db, shows, season, library.Episode{EpisodeNumber: 3, Title: "Erinnerungen"})
+		empty := seedSeries(t, db, shows, "Leer")
+
+		// Every row is written within the same second, so the times a scenario can
+		// tell apart are set over a second connection — damageIndex's, used here
+		// to stage timestamps rather than to break a read. The vanished episode is
+		// the newest, and its file is tombstoned, so it may not count.
+		damageIndex(t, path,
+			`UPDATE movie SET added_at = '2026-04-02T10:30:00Z'`,
+			`UPDATE series SET added_at = '2026-01-01T08:00:00Z'`,
+			`UPDATE episode SET added_at = '2026-02-01T08:00:00Z' WHERE id = '`+pilot.ID+`'`,
+			`UPDATE episode SET added_at = '2026-06-15T21:45:00Z' WHERE id = '`+latest.ID+`'`,
+			`UPDATE episode SET added_at = '2026-09-01T08:00:00Z' WHERE id = '`+vanished.ID+`'`,
+			`UPDATE media_file SET deleted_at = '2026-09-02T08:00:00Z' WHERE id = '`+vanished.MediaFileID+`'`,
+		)
+
+		get := func(target string) map[string]any {
+			t.Helper()
+			rec := do(t, handler, http.MethodGet, target)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s = %d, want %d (body: %s)", target, rec.Code, http.StatusOK, rec.Body)
+			}
+			return decodeObject(t, rec)
+		}
+		// expect compares the raw `addedAt` text, so a field sent in another
+		// layout or zone — still a valid date-time, but not what is stored — fails.
+		expect := func(what string, object map[string]any, want string) {
+			t.Helper()
+			if got, present := object["addedAt"]; !present || got != want {
+				t.Errorf("%s addedAt = %#v (present %t), want %q", what, got, present, want)
+			}
+		}
+
+		const movieAdded = "2026-04-02T10:30:00Z"
+		movies := get("/api/v1/movies")["items"].([]any)
+		if len(movies) != 1 {
+			t.Fatalf("listMovies returned %d items, want 1", len(movies))
+		}
+		expect("the listMovies item", movies[0].(map[string]any), movieAdded)
+		expect("the film detail", get("/api/v1/movies/"+casablanca.ID), movieAdded)
+
+		wantSeries := map[string]string{dark.ID: "2026-06-15T21:45:00Z", empty.ID: "2026-01-01T08:00:00Z"}
+		listed := get("/api/v1/series")["items"].([]any)
+		if len(listed) != len(wantSeries) {
+			t.Fatalf("listSeries returned %d items, want %d", len(listed), len(wantSeries))
+		}
+		for _, item := range listed {
+			object := item.(map[string]any)
+			id, _ := object["id"].(string)
+			expect("the listSeries item "+id, object, wantSeries[id])
+		}
+		// The detail inherits the summary's field through the contract's allOf,
+		// so it says the same thing the listing does.
+		expect("the series detail", get("/api/v1/series/"+dark.ID), wantSeries[dark.ID])
 	})
 
 	t.Run("a finished run reports what each root contributed", func(t *testing.T) {

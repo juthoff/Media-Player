@@ -145,6 +145,11 @@
 //  19. Touch moves a series' UpdatedAt and nothing else — checks: UpdatedAt
 //     before and after, Title, Year and AddedAt across it, and the error for an
 //     identifier the index does not hold
+//  202. a series carries when its newest live episode was first indexed —
+//     checks: Series.NewestEpisodeAddedAt through List and Get for a series
+//     whose newest episode is live, one whose newest episode's file is
+//     tombstoned, and one with no episode row at all, and that Series.AddedAt
+//     stays the series row's own (#1313)
 //
 // Out of scope:
 //   - Concurrent writers. The writer pool is one connection by construction, so
@@ -3018,6 +3023,77 @@ func TestRepositories(t *testing.T) {
 		// would abort a scan over a series somebody deleted mid-run.
 		if err := db.Series().Touch(t.Context(), "sr_does_not_exist", at); err != nil {
 			t.Errorf("Touch() for an unknown series = %v, want nil", err)
+		}
+	})
+
+	t.Run("a series carries when its newest live episode was first indexed", func(t *testing.T) {
+		// Attributes checked: Series.NewestEpisodeAddedAt through Get and List for
+		// a series whose newest episode is live, for one whose newest episode's
+		// file is tombstoned, and for one with no episode row at all; and that
+		// Series.AddedAt stays the series row's own.
+		t.Parallel()
+
+		// Explicit times written over a connection of the test's own: Upsert stamps
+		// added_at with the clock, to the second, so episodes written in one test
+		// would otherwise all share it and no order could be told apart.
+		db, path := openPairingIndex(t)
+		root := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+
+		dark := seedSeries(t, db, root.ID, "Dark")
+		darkSeason := seedSeason(t, db, dark.ID, 1)
+		older := seedEpisode(t, db, root.ID, dark.ID, darkSeason.ID, 1, 1, "Geheimnisse")
+		newer := seedEpisode(t, db, root.ID, dark.ID, darkSeason.ID, 1, 2, "Lügen")
+
+		morse := seedSeries(t, db, root.ID, "Morse")
+		morseSeason := seedSeason(t, db, morse.ID, 1)
+		kept := seedEpisode(t, db, root.ID, morse.ID, morseSeason.ID, 1, 1, "Der Tod")
+		gone := seedEpisode(t, db, root.ID, morse.ID, morseSeason.ID, 1, 2, "Die Stille")
+
+		empty := seedSeries(t, db, root.ID, "Leer")
+
+		runDirect(t, path,
+			`UPDATE series SET added_at = '2026-01-01T08:00:00Z'`,
+			`UPDATE episode SET added_at = '2026-02-01T08:00:00Z' WHERE id = '`+older.ID+`'`,
+			`UPDATE episode SET added_at = '2026-06-01T08:00:00Z' WHERE id = '`+newer.ID+`'`,
+			`UPDATE episode SET added_at = '2026-03-01T08:00:00Z' WHERE id = '`+kept.ID+`'`,
+			`UPDATE episode SET added_at = '2026-09-01T08:00:00Z' WHERE id = '`+gone.ID+`'`,
+		)
+		if err := db.MediaFiles().Tombstone(t.Context(), gone.MediaFileID); err != nil {
+			t.Fatalf("tombstoning the newest Morse episode's file: %v", err)
+		}
+
+		seriesAdded := time.Date(2026, 1, 1, 8, 0, 0, 0, time.UTC)
+		want := map[string]time.Time{
+			// The newest of two live episodes, not the first or the series' own.
+			dark.ID: time.Date(2026, 6, 1, 8, 0, 0, 0, time.UTC),
+			// A vanished episode no longer holds the series up: the household
+			// cannot play it, and episodeCount does not count it.
+			morse.ID: time.Date(2026, 3, 1, 8, 0, 0, 0, time.UTC),
+			// No episode row at all: the series row's own time stands in.
+			empty.ID: seriesAdded,
+		}
+
+		listed, err := db.Series().List(t.Context(), root.ID)
+		if err != nil {
+			t.Fatalf("List() = %v, want the three series", err)
+		}
+		if len(listed) != len(want) {
+			t.Fatalf("List() returned %d series, want %d", len(listed), len(want))
+		}
+		for _, series := range listed {
+			if !series.NewestEpisodeAddedAt.Equal(want[series.ID]) {
+				t.Errorf("List(): %s NewestEpisodeAddedAt = %v, want %v",
+					series.Title, series.NewestEpisodeAddedAt, want[series.ID])
+			}
+			if !series.AddedAt.Equal(seriesAdded) {
+				t.Errorf("List(): %s AddedAt = %v, want %v — the series row's own, unchanged by "+
+					"its episodes", series.Title, series.AddedAt, seriesAdded)
+			}
+		}
+		for id, at := range want {
+			if got := mustGetSeries(t, db, id).NewestEpisodeAddedAt; !got.Equal(at) {
+				t.Errorf("Get(%q).NewestEpisodeAddedAt = %v, want %v", id, got, at)
+			}
 		}
 	})
 }

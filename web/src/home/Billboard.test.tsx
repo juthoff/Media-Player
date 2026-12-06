@@ -100,6 +100,7 @@ const MOVIE_SUMMARY: MovieSummary = {
   year: 1949,
   imageId: "img-m-1",
   genres: ["Film noir", "Thriller", "Mystery", "Classic"],
+  addedAt: "2026-08-01T09:00:00Z",
 };
 
 /** The featured movie. */
@@ -137,6 +138,7 @@ const SERIES_SUMMARY: SeriesSummary = {
   episodeCount: 1,
   imageId: "img-s-1",
   genres: ["Crime"],
+  addedAt: "2026-08-01T09:00:00Z",
 };
 
 /** The featured series. */

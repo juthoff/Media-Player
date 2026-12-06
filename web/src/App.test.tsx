@@ -306,8 +306,20 @@ const libraryServer: typeof fetch = async (input, init) => {
 
 /** The movies {@link catalogServer} lists: one with heat in its title, one without. */
 const CATALOG_MOVIES: components["schemas"]["MovieSummary"][] = [
-  { id: "m-noir", libraryId: "lib-1", title: "The Third Man", genres: [] },
-  { id: "m-heat", libraryId: "lib-1", title: "Heat", genres: ["Crime"] },
+  {
+    id: "m-noir",
+    libraryId: "lib-1",
+    title: "The Third Man",
+    genres: [],
+    addedAt: "2026-08-01T09:00:00Z",
+  },
+  {
+    id: "m-heat",
+    libraryId: "lib-1",
+    title: "Heat",
+    genres: ["Crime"],
+    addedAt: "2026-08-01T09:00:00Z",
+  },
 ];
 
 /** The series {@link catalogServer} lists: one with heat in its title. */
@@ -319,6 +331,7 @@ const CATALOG_SERIES: components["schemas"]["SeriesSummary"][] = [
     genres: [],
     seasonCount: 1,
     episodeCount: 6,
+    addedAt: "2026-08-01T09:00:00Z",
   },
 ];
 

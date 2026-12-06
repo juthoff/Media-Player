@@ -112,7 +112,12 @@ const KITAB = String.fromCodePoint(0x643, 0x62a, 0x627, 0x628);
  * @returns The tagged title.
  */
 function movie(id: string, title: string): LibraryTitle {
-  const summary: MovieSummary = { id, libraryId: "lib-1", title };
+  const summary: MovieSummary = {
+    id,
+    libraryId: "lib-1",
+    title,
+    addedAt: "2026-08-01T09:00:00Z",
+  };
   return { type: "movie", summary };
 }
 
@@ -130,6 +135,7 @@ function series(id: string, title: string): LibraryTitle {
     title,
     seasonCount: 1,
     episodeCount: 6,
+    addedAt: "2026-08-01T09:00:00Z",
   };
   return { type: "series", summary };
 }

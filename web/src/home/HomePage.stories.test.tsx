@@ -8,7 +8,8 @@
  * 1. The module declares exactly the expected stories: the sorted names of
  *    the composed stories.
  * 2. `FullLibrary` shows every kind of row: the regions named `Continue
- *    watching`, `Movies` and `Series`, and the number of genre rows
+ *    watching`, `Recently added`, `Movies` and `Series`, and the number of
+ *    genre rows
  *    (`section.title-row` regions with any other heading), at least one.
  * 3. `NoContinueWatching` has no Continue watching row but has the rest: the
  *    number of regions named `Continue watching` (zero) and the region named
@@ -55,7 +56,12 @@ const EXPECTED_STORIES = [
 ];
 
 /** The row headings that are not genres. */
-const FIXED_ROWS = new Set(["Continue watching", "Movies", "Series"]);
+const FIXED_ROWS = new Set([
+  "Continue watching",
+  "Recently added",
+  "Movies",
+  "Series",
+]);
 
 /** Each story and the text that shows once it has settled: loaded, failed, or still loading. */
 const LOADED_TEXT: Record<string, string> = {
@@ -80,13 +86,16 @@ describe("HomePage stories", () => {
     expect(Object.keys(composed).sort()).toEqual(EXPECTED_STORIES);
   });
 
-  it("shows continue watching, a genre, movies and series in FullLibrary", async () => {
-    // Asserts: the regions named Continue watching, Movies and Series; the count of genre rows.
+  it("shows continue watching, recently added, a genre, movies and series in FullLibrary", async () => {
+    // Asserts: the regions named Continue watching, Recently added, Movies and Series; the count of genre rows.
     const { container } = render(<composed.FullLibrary />);
 
     await screen.findByRole("region", { name: "Movies" });
     expect(
       screen.getByRole("region", { name: "Continue watching" }),
+    ).not.toBeNull();
+    expect(
+      screen.getByRole("region", { name: "Recently added" }),
     ).not.toBeNull();
     expect(screen.getByRole("region", { name: "Series" })).not.toBeNull();
     const genreRows = Array.from(

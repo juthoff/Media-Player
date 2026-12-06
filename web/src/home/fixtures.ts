@@ -37,7 +37,11 @@ const MOVIE_ROWS: readonly [string, number, number, string[], boolean][] = [
   ["Whisky Galore!", 1949, 82, ["Comedy"], true],
 ];
 
-/** The fixture movies, framed where the row says so. */
+/**
+ * The fixture movies, framed where the row says so. Each was added on its
+ * own day of November 2026, stepping eleven days modulo 28 so no two share
+ * one and the Recently added row's order differs from the listing's.
+ */
 export const MOVIES: MovieSummary[] = MOVIE_ROWS.map(
   ([title, year, minutes, genres, framed], index) => ({
     id: `m-${index + 1}`,
@@ -46,6 +50,7 @@ export const MOVIES: MovieSummary[] = MOVIE_ROWS.map(
     year,
     durationSeconds: minutes * 60,
     genres,
+    addedAt: `2026-11-${String(1 + ((index * 11) % 28)).padStart(2, "0")}T20:00:00Z`,
     ...(framed ? { imageId: `img-m-${index + 1}` } : {}),
   }),
 );
@@ -61,6 +66,7 @@ export const SERIES: SeriesSummary[] = [
     episodeCount: 33,
     genres: ["Crime", "Drama", "Mystery"],
     imageId: "img-s-1",
+    addedAt: "2026-11-29T21:00:00Z",
   },
   {
     id: "s-2",
@@ -71,6 +77,7 @@ export const SERIES: SeriesSummary[] = [
     episodeCount: 71,
     genres: ["Comedy", "Drama"],
     imageId: "img-s-2",
+    addedAt: "2026-09-10T18:00:00Z",
   },
   {
     id: "s-3",
@@ -80,6 +87,7 @@ export const SERIES: SeriesSummary[] = [
     seasonCount: 9,
     episodeCount: 87,
     genres: ["Crime", "Thriller"],
+    addedAt: "2026-10-05T18:00:00Z",
   },
 ];
 
@@ -146,7 +154,6 @@ function movieDetail(id: string): Movie {
       audioTracks: [],
       subtitleTracks: [],
     },
-    addedAt: "2026-08-01T09:00:00Z",
     updatedAt: "2026-08-01T09:00:00Z",
   };
 }
@@ -183,7 +190,6 @@ function seriesDetail(id: string): Series {
         ],
       },
     ],
-    addedAt: "2026-08-01T09:00:00Z",
     updatedAt: "2026-08-01T09:00:00Z",
   };
 }

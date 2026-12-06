@@ -78,6 +78,7 @@ const MOVIE: MovieSummary = {
   durationSeconds: 6240,
   imageId: "img-m-1",
   genres: ["Film noir", "Thriller"],
+  addedAt: "2026-08-01T09:00:00Z",
 };
 
 /** A framed series with every optional field set. */
@@ -90,6 +91,7 @@ const SERIES: SeriesSummary = {
   episodeCount: 33,
   imageId: "img-s-1",
   genres: ["Crime"],
+  addedAt: "2026-08-01T09:00:00Z",
 };
 
 /** A movie in progress, a quarter watched. */

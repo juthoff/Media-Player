@@ -18,8 +18,8 @@ import { Billboard } from "./Billboard";
 
 /**
  * The library's front page (ADR 0036, #1305): a {@link Billboard} featuring
- * one title, then rows of cards — Continue watching, the library's common
- * genres, every movie and every series — built by `buildRows` from the
+ * one title, then rows of cards — Continue watching, Recently added, the
+ * library's common genres, every movie and every series — built by `buildRows` from the
  * listings the surrounding `LibraryProvider` loaded.
  *
  * While the listings load it shows a status; an empty library says how to

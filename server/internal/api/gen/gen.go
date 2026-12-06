@@ -896,7 +896,11 @@ type MediaInfo struct {
 
 // Movie One movie, with everything a detail page and a play button need.
 type Movie struct {
-	// AddedAt When the scanner first indexed this file.
+	// AddedAt When the scanner first indexed this file. Carried on the list
+	// summary so a client can order a library by what arrived most
+	// recently, such as a "Recently added" row, without fetching every
+	// movie. Replacing or re-probing the file does not move it.
+	//
 	//
 	// Example: 2026-08-01T09:00:00Z
 	AddedAt time.Time `json:"addedAt"`
@@ -1003,6 +1007,15 @@ type MovieList struct {
 // MovieSummary A movie as it appears in a list — enough to render a poster tile, without
 // the probed media details a detail page needs.
 type MovieSummary struct {
+	// AddedAt When the scanner first indexed this file. Carried on the list
+	// summary so a client can order a library by what arrived most
+	// recently, such as a "Recently added" row, without fetching every
+	// movie. Replacing or re-probing the file does not move it.
+	//
+	//
+	// Example: 2026-08-01T09:00:00Z
+	AddedAt time.Time `json:"addedAt"`
+
 	// DurationSeconds Runtime in seconds, repeated from the probed media details so a list
 	// needs no extra request. Null when the file has not been probed yet or
 	// the probe could not read a duration.
@@ -1673,7 +1686,14 @@ type Season struct {
 
 // Series One series, with its seasons and their episodes.
 type Series struct {
-	// AddedAt When the scanner first indexed this series.
+	// AddedAt When the scanner first indexed the series' newest episode, so a
+	// series that gains an episode moves up a list ordered by this field,
+	// such as a "Recently added" row, as a newly added movie does. Only
+	// episodes counted in `episodeCount` take part: an episode whose file
+	// has vanished no longer holds the series up. A series with no such
+	// episode at all carries the time the scanner first indexed the series
+	// itself. Replacing or re-probing an episode's file does not move it.
+	//
 	//
 	// Example: 2026-08-01T09:00:00Z
 	AddedAt time.Time `json:"addedAt"`
@@ -1779,6 +1799,18 @@ type SeriesList struct {
 // SeriesSummary A series as it appears in a list. Carries counts rather than the seasons
 // themselves — fetch the series to get those.
 type SeriesSummary struct {
+	// AddedAt When the scanner first indexed the series' newest episode, so a
+	// series that gains an episode moves up a list ordered by this field,
+	// such as a "Recently added" row, as a newly added movie does. Only
+	// episodes counted in `episodeCount` take part: an episode whose file
+	// has vanished no longer holds the series up. A series with no such
+	// episode at all carries the time the scanner first indexed the series
+	// itself. Replacing or re-probing an episode's file does not move it.
+	//
+	//
+	// Example: 2026-08-01T09:00:00Z
+	AddedAt time.Time `json:"addedAt"`
+
 	// EpisodeCount How many episodes were indexed across every season.
 	//
 	// Example: 33

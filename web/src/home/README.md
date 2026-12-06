@@ -3,7 +3,7 @@
 The landing page of
 [ADR 0036](../../../docs/decisions/0036-model-the-web-client-on-a-streaming-service-ui.md): a
 billboard featuring one title, drawn under the transparent top bar, then rows of cards — Continue
-watching, the library's common genres, every movie and every series (#1305).
+watching, Recently added (#1313), the library's common genres, every movie and every series (#1305).
 
 ## What's in here
 
@@ -19,7 +19,7 @@ watching, the library's common genres, every movie and every series (#1305).
 | `Billboard.test.tsx` | The region and its isolated heading, frame and placeholder, the loaded mark per frame, year and genres, the links, the description fetched once and shown as text, a silent failure, a series' Play before and after its detail answers, and abort on unmount. |
 | `Billboard.stories.tsx` | A movie, a series, a title without a frame, and a long right-to-left title. |
 | `Billboard.stories.test.tsx` | The story names, one region each named by its heading, the placeholder, `data:` frames and no web storage. |
-| `fixtures.ts` | The stories' made-up library and a `fakeClient` answering it, frames as inline SVG. Never imported by the app. |
+| `fixtures.ts` | The stories' made-up library and a `fakeClient` answering it, frames as inline SVG, each title added at its own time so Recently added has an order to show. Never imported by the app. |
 
 ## How it works
 

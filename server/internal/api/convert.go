@@ -53,7 +53,8 @@ func genresBody(genres []string) *gen.Genres {
 //
 // Description is left off on purpose: the contract keeps a listing's items
 // small, and a plot is the detail page's to fetch, through movieDetail. Genres
-// are a few short words, and what a list filters by, so they stay on.
+// are a few short words, and what a list filters by, so they stay on, as does
+// AddedAt, which a client orders a "Recently added" row by (#1313).
 func movieSummary(movie library.Movie) gen.MovieSummary {
 	return gen.MovieSummary{
 		Id:              movie.ID,
@@ -63,6 +64,7 @@ func movieSummary(movie library.Movie) gen.MovieSummary {
 		DurationSeconds: movie.DurationSeconds,
 		ImageId:         movie.ImageID,
 		Genres:          genresBody(movie.Genres),
+		AddedAt:         movie.AddedAt,
 	}
 }
 
@@ -93,7 +95,9 @@ func movieDetail(movie library.Movie, file library.MediaFile, sidecars []library
 // seriesSummary converts a series for a list response.
 //
 // Description is left off for the reason movieSummary gives; seriesDetail
-// carries it. Genres stay on, as they do there.
+// carries it. Genres and AddedAt stay on, as they do there. A series' AddedAt
+// is its newest live episode's, not its own row's: the contract defines it so
+// that a series gaining an episode moves up as a new film would.
 func seriesSummary(series library.Series) gen.SeriesSummary {
 	return gen.SeriesSummary{
 		Id:           series.ID,
@@ -104,6 +108,7 @@ func seriesSummary(series library.Series) gen.SeriesSummary {
 		Genres:       genresBody(series.Genres),
 		SeasonCount:  series.SeasonCount,
 		EpisodeCount: series.EpisodeCount,
+		AddedAt:      series.NewestEpisodeAddedAt,
 	}
 }
 
@@ -153,8 +158,10 @@ func seriesDetail(series library.Series, seasons []library.Season, episodes []li
 		SeasonCount:  series.SeasonCount,
 		EpisodeCount: series.EpisodeCount,
 		Seasons:      converted,
-		AddedAt:      series.AddedAt,
-		UpdatedAt:    series.UpdatedAt,
+		// The summary's field, inherited through the contract's allOf, so the
+		// detail says what the listing says; see seriesSummary.
+		AddedAt:   series.NewestEpisodeAddedAt,
+		UpdatedAt: series.UpdatedAt,
 	}
 }
 

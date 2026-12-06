@@ -32,7 +32,7 @@ export type HomeRow =
     }
   | {
       kind: "titles";
-      /** `genre:<key>`, `movies` or `series`; unique within the page. */
+      /** `recent`, `genre:<key>`, `movies` or `series`; unique within the page. */
       id: string;
       /** The row's heading; a genre's is server text. */
       heading: string;
@@ -44,6 +44,9 @@ export const MIN_GENRE_TITLES = 3;
 
 /** The most genre rows the home page shows: the largest genres win. */
 export const MAX_GENRE_ROWS = 8;
+
+/** The most titles the Recently added row holds: the newest win. */
+export const RECENT_TITLES = 20;
 
 /**
  * Orders titles, genres and headings the way a person reads them: case,
@@ -177,11 +180,46 @@ function groupByGenre(
 }
 
 /**
+ * When a title was added, in milliseconds since the epoch: its `addedAt`, a
+ * movie's first indexing or a series' newest episode's. `-Infinity` for one
+ * that cannot be read, so it sorts after every title that can.
+ *
+ * @param title - A library title.
+ * @returns The time.
+ */
+function addedTime(title: LibraryTitle): number {
+  const time = Date.parse(title.summary.addedAt);
+  return Number.isNaN(time) ? -Infinity : time;
+}
+
+/**
+ * The newest titles of the library, movies and series mixed: by `addedAt`,
+ * newest first, ties by title in {@link TITLE_COLLATOR} order, at most
+ * {@link RECENT_TITLES}.
+ *
+ * @param titles - Every title of the library.
+ * @returns The newest, in row order; a new array.
+ */
+function recentTitles(titles: readonly LibraryTitle[]): LibraryTitle[] {
+  return [...titles]
+    .sort((a, b) => {
+      const newer = addedTime(b) - addedTime(a);
+      // Two unreadable times subtract to NaN, which is a tie like zero.
+      return newer > 0 || newer < 0
+        ? newer
+        : TITLE_COLLATOR.compare(a.summary.title, b.summary.title);
+    })
+    .slice(0, RECENT_TITLES);
+}
+
+/**
  * Builds the home page's rows from the three listings (ADR 0036, #1305):
- * Continue watching, then one row per genre carried by at least
- * {@link MIN_GENRE_TITLES} titles — movies and series mixed, the largest
- * genres first and at most {@link MAX_GENRE_ROWS} — then Movies, then Series.
- * A row with nothing in it is left out, so an empty library has none.
+ * Continue watching, then Recently added — the newest {@link RECENT_TITLES}
+ * titles by `addedAt`, movies and series mixed (#1313) — then one row per
+ * genre carried by at least {@link MIN_GENRE_TITLES} titles — movies and
+ * series mixed, the largest genres first and at most {@link MAX_GENRE_ROWS} —
+ * then Movies, then Series. A row with nothing in it is left out, so an empty
+ * library has none.
  *
  * Pure: the same listings give the same rows, and the inputs are not changed.
  *
@@ -191,7 +229,7 @@ function groupByGenre(
  * @example
  * ```ts
  * buildRows({ movies, series, continueWatching: [] }).map((row) => row.heading);
- * // ["Drama", "Film noir", "Movies", "Series"]
+ * // ["Recently added", "Drama", "Film noir", "Movies", "Series"]
  * ```
  */
 export function buildRows(data: LibraryData): HomeRow[] {
@@ -204,7 +242,16 @@ export function buildRows(data: LibraryData): HomeRow[] {
       items: [...data.continueWatching],
     });
   }
-  const genres = [...groupByGenre(libraryTitles(data))]
+  const titles = libraryTitles(data);
+  if (titles.length > 0) {
+    rows.push({
+      kind: "titles",
+      id: "recent",
+      heading: "Recently added",
+      titles: recentTitles(titles),
+    });
+  }
+  const genres = [...groupByGenre(titles)]
     .filter(([, bucket]) => bucket.titles.size >= MIN_GENRE_TITLES)
     .sort(
       ([, a], [, b]) =>

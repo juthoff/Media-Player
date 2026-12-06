@@ -1,12 +1,12 @@
 /**
  * Tests for `buildRows`, which turns the library's three listings into the
- * home page's rows (#1305, ADR 0036): Continue watching, one row per common
- * genre, then all movies and all series.
+ * home page's rows (#1305, ADR 0036): Continue watching, Recently added
+ * (#1313), one row per common genre, then all movies and all series.
  *
  * Scenarios and the attributes each one checks:
  * 1. An empty library has no rows: the returned array.
  * 2. The rows come in a fixed order: the `kind`, `id` and `heading` of every
- *    row — continue, the genre rows, `movies`, `series`.
+ *    row — continue, `recent`, the genre rows, `movies`, `series`.
  * 3. Continue watching holds the listing as given: the row's `kind`, `id`,
  *    `heading` and `items` (same order, same objects); no continue row when
  *    the listing is empty.
@@ -38,6 +38,18 @@
  * 14. `TITLE_COLLATOR`, the one collator every page sorts with, orders
  *     numbers as numbers and ignores case and accents (#1339): a sorted list
  *     of numbered titles; the comparison of `AMELIE` with `Amélie`.
+ * 15. Recently added lists the titles newest `addedAt` first, movies and
+ *     series mixed, tagged around the very summaries (#1313): the `recent`
+ *     row's `titles` (`type` and `summary.id`, and `summary` identity).
+ * 16. Recently added holds at most `RECENT_TITLES`, the newest: the row's
+ *     length and its first and last ids for 25 titles; the constant's value
+ *     (20).
+ * 17. Titles added at the same instant are ordered by title in collation
+ *     order, numbers as numbers, and one whose `addedAt` cannot be read goes
+ *     last: the `recent` row's `titles` (`type` and `summary.id`).
+ * 18. Recently added comes straight after Continue watching and is omitted
+ *     when the library holds no titles: the first two row ids; the row ids
+ *     for a library with only titles in progress.
  *
  * Out of scope: rendering the rows (`home/HomePage.test.tsx`) and the cards'
  * props (`cards.test.ts`). The function is pure, so it has no side effects to
@@ -52,6 +64,7 @@ import {
   type LibraryData,
   MAX_GENRE_ROWS,
   MIN_GENRE_TITLES,
+  RECENT_TITLES,
   tagTitles,
   TITLE_COLLATOR,
 } from "./buildRows";
@@ -65,18 +78,27 @@ type SeriesSummary = components["schemas"]["SeriesSummary"];
 /** A title in progress as `listContinueWatching` lists it. */
 type ContinueWatchingItem = components["schemas"]["ContinueWatchingItem"];
 
+/** When every fixture title was added, unless a scenario says otherwise. */
+const ADDED_AT = "2026-08-01T09:00:00Z";
+
 /**
  * Builds a movie summary.
  *
  * @param id - The movie's id.
  * @param title - The movie's title.
  * @param genres - Its genres; omitted when undefined.
+ * @param addedAt - When it was first indexed.
  * @returns The summary.
  */
-function movie(id: string, title: string, genres?: string[]): MovieSummary {
+function movie(
+  id: string,
+  title: string,
+  genres?: string[],
+  addedAt = ADDED_AT,
+): MovieSummary {
   return genres === undefined
-    ? { id, libraryId: "lib-1", title }
-    : { id, libraryId: "lib-1", title, genres };
+    ? { id, libraryId: "lib-1", title, addedAt }
+    : { id, libraryId: "lib-1", title, genres, addedAt };
 }
 
 /**
@@ -85,15 +107,22 @@ function movie(id: string, title: string, genres?: string[]): MovieSummary {
  * @param id - The series' id.
  * @param title - The series' title.
  * @param genres - Its genres; omitted when undefined.
+ * @param addedAt - When its newest episode was first indexed.
  * @returns The summary.
  */
-function series(id: string, title: string, genres?: string[]): SeriesSummary {
+function series(
+  id: string,
+  title: string,
+  genres?: string[],
+  addedAt = ADDED_AT,
+): SeriesSummary {
   const base = {
     id,
     libraryId: "lib-2",
     title,
     seasonCount: 1,
     episodeCount: 6,
+    addedAt,
   };
   return genres === undefined ? base : { ...base, genres };
 }
@@ -173,7 +202,7 @@ describe("buildRows", () => {
     expect(buildRows(library({}))).toEqual([]);
   });
 
-  it("orders the rows continue, genres, movies, series", () => {
+  it("orders the rows continue, recently added, genres, movies, series", () => {
     // Asserts: kind, id and heading of every row.
     const rows = buildRows(
       library({
@@ -190,6 +219,7 @@ describe("buildRows", () => {
       rows.map(({ kind, id, heading }) => ({ kind, id, heading })),
     ).toEqual([
       { kind: "continue", id: "continue", heading: "Continue watching" },
+      { kind: "titles", id: "recent", heading: "Recently added" },
       { kind: "titles", id: "genre:drama", heading: "Drama" },
       { kind: "titles", id: "movies", heading: "Movies" },
       { kind: "titles", id: "series", heading: "Series" },
@@ -407,6 +437,101 @@ describe("buildRows", () => {
 
     expect(() => buildRows(data)).not.toThrow();
     expect(JSON.stringify(data)).toBe(before);
+  });
+
+  it("lists recently added titles newest first, movies and series mixed, tagged", () => {
+    // Asserts: the recent row's titles (type and id) in order; each summary's identity with its input.
+    const movies = [
+      movie("m1", "Alien", [], "2026-03-01T10:00:00Z"),
+      movie("m2", "Brazil", [], "2026-05-20T08:00:00Z"),
+    ];
+    const shows = [
+      series("s1", "Bergerac", [], "2026-04-11T12:00:00Z"),
+      series("s2", "Taggart", [], "2026-06-01T00:00:00Z"),
+    ];
+
+    const row = buildRows(library({ movies, series: shows })).find(
+      (candidate) => candidate.id === "recent",
+    );
+
+    expect(titleIds(row)).toEqual([
+      { type: "series", id: "s2" },
+      { type: "movie", id: "m2" },
+      { type: "series", id: "s1" },
+      { type: "movie", id: "m1" },
+    ]);
+    const summaries = row?.kind === "titles" ? row.titles : [];
+    expect(summaries[0]?.summary).toBe(shows[1]);
+    expect(summaries[1]?.summary).toBe(movies[1]);
+  });
+
+  it("keeps only the newest RECENT_TITLES titles", () => {
+    // Asserts: RECENT_TITLES; the recent row's length and its first and last ids for 25 titles.
+    expect(RECENT_TITLES).toBe(20);
+    // Movie n was added on day n + 1 of January, so m24 is the newest and
+    // m5 the oldest that still makes the cut.
+    const movies = Array.from({ length: 25 }, (_, n) =>
+      movie(
+        `m${n}`,
+        `Movie ${n}`,
+        [],
+        `2026-01-${String(n + 1).padStart(2, "0")}T12:00:00Z`,
+      ),
+    );
+
+    const ids = titleIds(
+      buildRows(library({ movies })).find((row) => row.id === "recent"),
+    ).map((title) => title.id);
+
+    expect(ids).toHaveLength(RECENT_TITLES);
+    expect(ids[0]).toBe("m24");
+    expect(ids.at(-1)).toBe("m5");
+  });
+
+  it("breaks a tie in addedAt by title in collation order, and puts an unreadable addedAt last", () => {
+    // Asserts: the recent row's titles (type and id) in order.
+    const same = "2026-07-04T18:00:00Z";
+    const rows = buildRows(
+      library({
+        movies: [
+          movie("m1", "zulu", [], same),
+          movie("m2", "Alien 10", [], same),
+          movie("m3", "Unknown", [], "not a date"),
+        ],
+        series: [
+          series("s1", "alien 2", [], same),
+          series("s2", "Older", [], "2026-07-04T17:59:59Z"),
+        ],
+      }),
+    );
+
+    expect(titleIds(rows.find((row) => row.id === "recent"))).toEqual([
+      { type: "series", id: "s1" },
+      { type: "movie", id: "m2" },
+      { type: "movie", id: "m1" },
+      { type: "series", id: "s2" },
+      { type: "movie", id: "m3" },
+    ]);
+  });
+
+  it("places the recently added row after continue watching and omits it for a library with no titles", () => {
+    // Asserts: the ids of the first two rows; no recent row when only titles in progress are listed.
+    const rows = buildRows(
+      library({
+        movies: [movie("m1", "Alien")],
+        continueWatching: [inProgress("m1")],
+      }),
+    );
+
+    expect(rows.slice(0, 2).map((row) => row.id)).toEqual([
+      "continue",
+      "recent",
+    ]);
+    expect(
+      buildRows(library({ continueWatching: [inProgress("m1")] })).map(
+        (row) => row.id,
+      ),
+    ).toEqual(["continue"]);
   });
 });
 

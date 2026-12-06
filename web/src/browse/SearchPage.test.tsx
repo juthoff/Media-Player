@@ -90,7 +90,13 @@ type SeriesSummary = components["schemas"]["SeriesSummary"];
  * @returns The summary.
  */
 function movie(id: string, title: string): MovieSummary {
-  return { id, libraryId: "lib-1", title, genres: [] };
+  return {
+    id,
+    libraryId: "lib-1",
+    title,
+    genres: [],
+    addedAt: "2026-08-01T09:00:00Z",
+  };
 }
 
 /**
@@ -108,6 +114,7 @@ function series(id: string, title: string): SeriesSummary {
     genres: [],
     seasonCount: 1,
     episodeCount: 6,
+    addedAt: "2026-08-01T09:00:00Z",
   };
 }
 

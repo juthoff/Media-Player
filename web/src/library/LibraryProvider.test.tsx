@@ -62,7 +62,14 @@ type ContinueWatchingList = components["schemas"]["ContinueWatchingList"];
 
 /** The movies listing the fake client answers. */
 const MOVIES: MovieList = {
-  items: [{ id: "m-1", libraryId: "lib-1", title: "The Third Man" }],
+  items: [
+    {
+      id: "m-1",
+      libraryId: "lib-1",
+      title: "The Third Man",
+      addedAt: "2026-08-01T09:00:00Z",
+    },
+  ],
   total: 1,
 };
 
@@ -75,6 +82,7 @@ const SERIES: SeriesList = {
       title: "Inspector Morse",
       seasonCount: 8,
       episodeCount: 33,
+      addedAt: "2026-08-01T09:00:00Z",
     },
   ],
   total: 1,

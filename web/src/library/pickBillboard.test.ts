@@ -37,10 +37,14 @@ type MovieSummary = components["schemas"]["MovieSummary"];
  * @returns The title.
  */
 function movieTitle(id: string, imageId?: string): LibraryTitle {
+  const base = {
+    id,
+    libraryId: "lib-1",
+    title: `Movie ${id}`,
+    addedAt: "2026-08-01T09:00:00Z",
+  };
   const summary: MovieSummary =
-    imageId === undefined
-      ? { id, libraryId: "lib-1", title: `Movie ${id}` }
-      : { id, libraryId: "lib-1", title: `Movie ${id}`, imageId };
+    imageId === undefined ? base : { ...base, imageId };
   return { type: "movie", summary };
 }
 
@@ -58,6 +62,7 @@ function seriesTitle(id: string, imageId?: string): LibraryTitle {
     title: `Series ${id}`,
     seasonCount: 1,
     episodeCount: 1,
+    addedAt: "2026-08-01T09:00:00Z",
   };
   return {
     type: "series",

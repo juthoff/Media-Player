@@ -119,6 +119,14 @@ type Series struct {
 	FolderGenres []string
 	// AddedAt is when the scanner first indexed this series.
 	AddedAt time.Time
+	// NewestEpisodeAddedAt is when the scanner first indexed the series' newest
+	// episode — the latest AddedAt among its episodes whose file is not
+	// tombstoned, the same episodes EpisodeCount counts — and AddedAt for a
+	// series with no such episode. It is what the contract serves as a series'
+	// addedAt, so a series that gains an episode moves up a list ordered by
+	// arrival as a newly added film does (#1313). Read at query time, like the
+	// counts, and never written: SeriesRepo.Upsert ignores it.
+	NewestEpisodeAddedAt time.Time
 	// UpdatedAt is when the series or any of its episodes last changed in the
 	// index. The contract specifies it as that aggregate rather than as a row
 	// timestamp, so a client can tell that a series gained an episode without

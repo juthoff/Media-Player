@@ -1370,6 +1370,15 @@ export interface components {
              *     are gone.
              */
             genres?: components["schemas"]["Genres"];
+            /**
+             * Format: date-time
+             * @description When the scanner first indexed this file. Carried on the list
+             *     summary so a client can order a library by what arrived most
+             *     recently, such as a "Recently added" row, without fetching every
+             *     movie. Replacing or re-probing the file does not move it.
+             * @example 2026-08-01T09:00:00Z
+             */
+            addedAt: string;
         };
         /** @description One movie, with everything a detail page and a play button need. */
         Movie: components["schemas"]["MovieSummary"] & {
@@ -1387,12 +1396,6 @@ export interface components {
             mediaInfo: components["schemas"]["MediaInfo"];
             /** @description The viewer's position in this movie. Omitted if they have not started it. */
             progress?: components["schemas"]["Progress"];
-            /**
-             * Format: date-time
-             * @description When the scanner first indexed this file.
-             * @example 2026-08-01T09:00:00Z
-             */
-            addedAt: string;
             /**
              * Format: date-time
              * @description When the index entry last changed, because the file was replaced or re-probed.
@@ -1444,6 +1447,18 @@ export interface components {
              *     names any.
              */
             genres?: components["schemas"]["Genres"];
+            /**
+             * Format: date-time
+             * @description When the scanner first indexed the series' newest episode, so a
+             *     series that gains an episode moves up a list ordered by this field,
+             *     such as a "Recently added" row, as a newly added movie does. Only
+             *     episodes counted in `episodeCount` take part: an episode whose file
+             *     has vanished no longer holds the series up. A series with no such
+             *     episode at all carries the time the scanner first indexed the series
+             *     itself. Replacing or re-probing an episode's file does not move it.
+             * @example 2026-08-01T09:00:00Z
+             */
+            addedAt: string;
         };
         /** @description One series, with its seasons and their episodes. */
         Series: components["schemas"]["SeriesSummary"] & {
@@ -1456,12 +1471,6 @@ export interface components {
             description?: string | null;
             /** @description Every indexed season, ordered by season number. */
             seasons: components["schemas"]["Season"][];
-            /**
-             * Format: date-time
-             * @description When the scanner first indexed this series.
-             * @example 2026-08-01T09:00:00Z
-             */
-            addedAt: string;
             /**
              * Format: date-time
              * @description When the series or any of its episodes last changed in the index.

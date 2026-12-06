@@ -22,7 +22,12 @@ const client = storyClient({
 });
 
 /** The first fixture movie, framed. */
-const MOVIE = MOVIES[0] ?? { id: "m-1", libraryId: "lib", title: "Movie" };
+const MOVIE = MOVIES[0] ?? {
+  id: "m-1",
+  libraryId: "lib",
+  title: "Movie",
+  addedAt: "2026-08-01T09:00:00Z",
+};
 
 /** Shared meta: full width, as on the home page. */
 const meta = {
@@ -51,6 +56,7 @@ export const Series: Story = {
         title: "Series",
         seasonCount: 1,
         episodeCount: 1,
+        addedAt: "2026-08-01T09:00:00Z",
       },
     },
   },
@@ -69,6 +75,7 @@ export const WithoutImage: Story = {
         year: MOVIE.year,
         durationSeconds: MOVIE.durationSeconds,
         genres: MOVIE.genres,
+        addedAt: MOVIE.addedAt,
       },
     },
   },

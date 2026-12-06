@@ -2352,6 +2352,7 @@ components:
         - id
         - libraryId
         - title
+        - addedAt
       properties:
         id:
           $ref: "#/components/schemas/Id"
@@ -2387,6 +2388,15 @@ components:
             that its `.nfo` sidecar, as `Genres` describes. Omitted when neither
             names any — never sent empty — and cleared by the next scan once both
             are gone.
+        addedAt:
+          type: string
+          format: date-time
+          description: |
+            When the scanner first indexed this file. Carried on the list
+            summary so a client can order a library by what arrived most
+            recently, such as a "Recently added" row, without fetching every
+            movie. Replacing or re-probing the file does not move it.
+          example: "2026-08-01T09:00:00Z"
 
     Movie:
       allOf:
@@ -2395,7 +2405,6 @@ components:
           description: The fields a detail page needs on top of the list summary.
           required:
             - mediaInfo
-            - addedAt
             - updatedAt
           properties:
             description:
@@ -2416,11 +2425,6 @@ components:
               allOf:
                 - $ref: "#/components/schemas/Progress"
               description: The viewer's position in this movie. Omitted if they have not started it.
-            addedAt:
-              type: string
-              format: date-time
-              description: When the scanner first indexed this file.
-              example: "2026-08-01T09:00:00Z"
             updatedAt:
               type: string
               format: date-time
@@ -2439,6 +2443,7 @@ components:
         - title
         - seasonCount
         - episodeCount
+        - addedAt
       properties:
         id:
           $ref: "#/components/schemas/Id"
@@ -2481,6 +2486,18 @@ components:
             naming a genre hides the folder's list. A series keyed by its show
             tag has no folder and so no such fallback. Omitted when neither
             names any.
+        addedAt:
+          type: string
+          format: date-time
+          description: |
+            When the scanner first indexed the series' newest episode, so a
+            series that gains an episode moves up a list ordered by this field,
+            such as a "Recently added" row, as a newly added movie does. Only
+            episodes counted in `episodeCount` take part: an episode whose file
+            has vanished no longer holds the series up. A series with no such
+            episode at all carries the time the scanner first indexed the series
+            itself. Replacing or re-probing an episode's file does not move it.
+          example: "2026-08-01T09:00:00Z"
 
     Series:
       allOf:
@@ -2489,7 +2506,6 @@ components:
           description: The seasons and timestamps a detail page needs on top of the list summary.
           required:
             - seasons
-            - addedAt
             - updatedAt
           properties:
             description:
@@ -2505,11 +2521,6 @@ components:
               description: Every indexed season, ordered by season number.
               items:
                 $ref: "#/components/schemas/Season"
-            addedAt:
-              type: string
-              format: date-time
-              description: When the scanner first indexed this series.
-              example: "2026-08-01T09:00:00Z"
             updatedAt:
               type: string
               format: date-time

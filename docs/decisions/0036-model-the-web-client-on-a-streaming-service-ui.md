@@ -44,8 +44,8 @@ used, and the accent colour is the app's own. "Inspired by" means the patterns b
 - A fixed top bar — Home, Series, Movies, Search — transparent over the hero and opaque once the
   page scrolls.
 - Home is a hero billboard (one title, its frame full-bleed, description, Play and More info)
-  followed by horizontal rows: Continue watching first, with a progress bar on each card, then one
-  row per genre, then Movies and Series. Rows are built client-side from `listMovies`,
+  followed by horizontal rows: Continue watching first, with a progress bar on each card, then
+  Recently added (#1313), then one row per genre, then Movies and Series. Rows are built client-side from `listMovies`,
   `listSeries` and `listContinueWatching`; no new list operation is needed.
 - A row scrolls sideways with paging arrows on a pointer device, by swipe with scroll snap on touch,
   and by arrow keys when a card has focus. Hovering or focusing a card enlarges it in place to show
@@ -102,7 +102,9 @@ NAS for nothing (ADR 0005).
   router library, so the server still needs no fallback for unknown paths (ADR 0031).
 - Rows built client-side mean the home page loads the whole library summary up front: two list
   calls and one continue-watching call. That is fine for a household library of a few thousand
-  titles, and the summaries are what a grid needs anyway. A "Recently added" row would need
-  `addedAt` on the summaries, which is a contract change and is tracked separately.
+  titles, and the summaries are what a grid needs anyway. The "Recently added" row this left out
+  for want of `addedAt` on the summaries came with that contract change (#1313): it sits after
+  Continue watching, built from the same two listings, and a series' `addedAt` is its newest
+  episode's, so a show moves up when an episode arrives.
 - The pairing and admin screens are restyled in the same language, so a first visit and a playing
   film look like one product.

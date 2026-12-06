@@ -83,7 +83,13 @@ function movie(
   genres: string[],
   imageId?: string,
 ): MovieSummary {
-  const base = { id, libraryId: "lib-1", title, genres };
+  const base = {
+    id,
+    libraryId: "lib-1",
+    title,
+    genres,
+    addedAt: "2026-08-01T09:00:00Z",
+  };
   return imageId === undefined ? base : { ...base, imageId };
 }
 
@@ -109,6 +115,7 @@ function series(
     genres,
     seasonCount: 1,
     episodeCount: 6,
+    addedAt: "2026-08-01T09:00:00Z",
   };
   return imageId === undefined ? base : { ...base, imageId };
 }

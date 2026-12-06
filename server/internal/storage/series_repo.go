@@ -26,8 +26,17 @@ import (
 // identical reason ListBySeries' own filter is not: a season with no episode
 // row at all yet is a real, older case that still counts, and only a season
 // with episode rows that are all tombstoned does not.
+//
+// newest_episode_added_at is a third aggregate, filtered as episode_count is,
+// so a series is never held up by an episode the household cannot play.
+// max() over the stored text is the latest time because timeLayout is fixed
+// width, UTC and most-significant first. A series with no live episode falls
+// back to its own added_at rather than to NULL, so the column always scans.
 const seriesColumns = `s.id, s.library_id, s.folder_name, s.title, s.year, s.image_id,
 	s.description, s.added_at, s.updated_at,
+	COALESCE((SELECT max(episode.added_at) FROM episode
+	   JOIN media_file mf ON mf.id = episode.media_file_id AND mf.deleted_at IS NULL
+	  WHERE episode.series_id = s.id), s.added_at) AS newest_episode_added_at,
 	(SELECT count(*) FROM season
 	  WHERE season.series_id = s.id
 	    AND (
@@ -360,9 +369,10 @@ func scanSeries(row rowScanner) (library.Series, error) {
 		desc    sql.NullString
 		addedAt string
 		updated string
+		newest  string
 	)
 	err := row.Scan(&series.ID, &series.LibraryID, &series.FolderName, &series.Title,
-		&year, &imageID, &desc, &addedAt, &updated, &series.SeasonCount, &series.EpisodeCount)
+		&year, &imageID, &desc, &addedAt, &updated, &newest, &series.SeasonCount, &series.EpisodeCount)
 	if err != nil {
 		return library.Series{}, err
 	}
@@ -375,6 +385,9 @@ func scanSeries(row rowScanner) (library.Series, error) {
 		return library.Series{}, err
 	}
 	if series.UpdatedAt, err = parseTime(updated); err != nil {
+		return library.Series{}, err
+	}
+	if series.NewestEpisodeAddedAt, err = parseTime(newest); err != nil {
 		return library.Series{}, err
 	}
 	return series, nil

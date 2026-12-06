@@ -14,8 +14,8 @@ Nothing here draws anything; the pages that do are in [`../home/`](../home/) and
 | `LibraryProvider.test.tsx` | Loading first, one abortable call per listing, ready with each listing's items, no refetch on a re-render or a second consumer, the very error of any failing listing, retry through loading, abort on unmount, the seed drawn once, and `useLibrary` refused outside a provider. |
 | `LibraryGate.tsx` | `LibraryGate({ children, skeleton })` (#1337): a library page's loading state (the page's skeleton) and failures (`ui/LoadFailure`: not paired, or Try again), and the children once the listings are ready, under one persistent hidden status that says "Loading the library…" while loading and nothing otherwise (#1321). Home and the grid pages sit behind it. |
 | `LibraryGate.test.tsx` | The status and skeleton while loading, the status drawn empty in the first render, and the very same status node, emptied, once ready and through a failure and a retry. |
-| `buildRows.ts` | `buildRows(data)`: the home page's rows — Continue watching, the genres carried by at least `MIN_GENRE_TITLES` titles (largest first, at most `MAX_GENRE_ROWS`), Movies, Series — `libraryTitles(data)`, every title tagged movie or series, `tagTitles(type, summaries)`, the one place a `LibraryTitle` is built, `TITLE_COLLATOR`, the one collator every page sorts titles and genres with, and `genreKey`, the trimmed lower-case spelling every genre is grouped by. Pure. |
-| `buildRows.test.ts` | The empty library, row order, the threshold, spellings merged into one genre, a title once per row, ordering by size and then name, the cap, sorting within a row, inputs left alone, the tagger, and the collator's order. |
+| `buildRows.ts` | `buildRows(data)`: the home page's rows — Continue watching, Recently added (the newest `RECENT_TITLES` titles by `addedAt`, movies and series mixed, #1313), the genres carried by at least `MIN_GENRE_TITLES` titles (largest first, at most `MAX_GENRE_ROWS`), Movies, Series — `libraryTitles(data)`, every title tagged movie or series, `tagTitles(type, summaries)`, the one place a `LibraryTitle` is built, `TITLE_COLLATOR`, the one collator every page sorts titles and genres with, and `genreKey`, the trimmed lower-case spelling every genre is grouped by. Pure. |
+| `buildRows.test.ts` | The empty library, row order, the threshold, spellings merged into one genre, a title once per row, ordering by size and then name, the cap, sorting within a row, inputs left alone, the tagger, the collator's order, and Recently added's order, cap, tie-break, placement and omission. |
 | `pickBillboard.ts` | `pickBillboard(titles, seed)`: the featured title — one with a frame when any has one — chosen by the seed, so it stays the same while the provider is mounted. |
 | `pickBillboard.test.ts` | Null for nothing, framed titles preferred, every title when none is framed, the seed's mapping to a candidate, and determinism. |
 | `browse.ts` | `titlesOfKind(data, kind)`, `genreOptions(titles)` and `filterByGenre(titles, key)`: a browse page's titles in reading order, its genre picker's choices, and the titles of one genre. Pure. |
@@ -51,6 +51,11 @@ shows where the viewer stopped. A 401 has already forgotten the device token thr
 - **The rows are a pure function of the listings.** `buildRows` takes the three lists and returns
   plain data, so the ordering rules (#1305) are unit tests, not rendering tests, and a page only
   maps rows to components.
+- **Recently added is by arrival, and a series arrives with each new episode.** The server's
+  `addedAt` is when a movie was first indexed and, for a series, when its newest episode was, so a
+  show that gains an episode moves up beside a newly added film (#1313). Titles added at the same
+  instant fall back to `TITLE_COLLATOR` order, and an `addedAt` that cannot be read sorts last
+  rather than breaking the sort.
 - **Genres are grouped case-insensitively, and shown as first spelled.** `Drama`, `drama` and
   ` Drama ` are one row, so a library tagged by hand does not split; a title listed twice under it
   still appears once. A genre name is server text: the row heading renders it through `IsolatedText`.
