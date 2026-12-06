@@ -56,34 +56,3 @@ export function LoadFailure({
     </Notice>
   );
 }
-
-/** Props for {@link LoadingStatus}. */
-export interface LoadingStatusProps {
-  /** What a screen reader hears, such as `Loading the library…`. */
-  text: string;
-}
-
-/**
- * The visually hidden status that says a page is loading, beside its
- * decorative skeleton (#1337): the skeleton is what a sighted viewer sees,
- * this is what a screen reader hears.
- *
- * It mounts with its text, which a screen reader may not announce; the
- * library pages therefore use `library/LibraryGate`'s persistent status
- * instead (#1321), and only the title detail draws this one.
- *
- * @param props - The text to announce.
- * @returns The status.
- *
- * @example
- * ```tsx
- * <LoadingStatus text="Loading…" />
- * ```
- */
-export function LoadingStatus({ text }: LoadingStatusProps): ReactElement {
-  return (
-    <p className="visually-hidden" role="status">
-      {text}
-    </p>
-  );
-}

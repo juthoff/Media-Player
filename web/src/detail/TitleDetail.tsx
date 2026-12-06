@@ -23,13 +23,17 @@ import { countLabel, formatClock, formatRuntime } from "../ui/format";
 import { FrameImage } from "../ui/FrameImage";
 import { CloseIcon, PlayIcon } from "../ui/icons";
 import { IsolatedText } from "../ui/IsolatedText";
-import { LoadFailure, LoadingStatus } from "../ui/LoadFailure";
+import { LoadFailure } from "../ui/LoadFailure";
 import { Notice } from "../ui/Notice";
 import { DetailSkeleton } from "../ui/Skeleton";
+import { useAfterFirstFrame } from "../ui/useAfterFirstFrame";
 import { EpisodeList } from "./EpisodeList";
 
 /** A movie as `getMovie` answers it. */
 type Movie = components["schemas"]["Movie"];
+
+/** What the detail's status says while the title loads. */
+const LOADING_TEXT = "Loading…";
 
 /** Props for {@link TitleDetail}. */
 export interface TitleDetailProps {
@@ -76,6 +80,7 @@ export function TitleDetail({
   const closeButton = useRef<HTMLButtonElement>(null);
   const overlay = useRef<HTMLDivElement>(null);
   const { state: current, retry } = useTitle(client, type, id);
+  const announcing = useAfterFirstFrame();
 
   // While open, everything beside the dialog — the top bar and the page — is
   // inert, so Tab, clicks and assistive technology stay inside it. Focus moves
@@ -131,12 +136,7 @@ export function TitleDetail({
   let content: ReactNode;
   if (current.status === "loading") {
     name = { "aria-label": "Loading title" };
-    content = (
-      <>
-        <LoadingStatus text="Loading…" />
-        <DetailSkeleton />
-      </>
-    );
+    content = <DetailSkeleton />;
   } else if (current.status === "error") {
     const { error } = current;
     if (error instanceof ApiError && error.status === 404) {
@@ -169,6 +169,12 @@ export function TitleDetail({
         >
           <CloseIcon />
         </button>
+        {/* One status through loading, loaded and failure alike, empty
+            first, so "Loading…" arrives as a change a screen reader
+            announces (#1385), as library/LibraryGate's does (#1321). */}
+        <p className="visually-hidden" role="status">
+          {announcing && current.status === "loading" ? LOADING_TEXT : ""}
+        </p>
         {content}
       </div>
     </div>

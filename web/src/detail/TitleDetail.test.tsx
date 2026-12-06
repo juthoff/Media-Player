@@ -7,7 +7,7 @@
  * 1. While the title loads, the dialog shows the detail's skeleton: the
  *    `dialog` role's `aria-modal`, its accessible name (`Loading title`), the
  *    `.skeleton--detail` inside it, and the `status` inside it reading
- *    exactly `Loading…`.
+ *    exactly `Loading…` once a frame has passed (see 32).
  * 2. Once loaded, the dialog is named by its title: the dialog found by the
  *    title as its name, and the element its `aria-labelledby` names — an
  *    `H2` whose `bdi[dir=auto]` holds the title.
@@ -125,6 +125,26 @@
  *     number of `Start over` links (zero), and the select's `value`
  *     (`season-2`).
  *
+ * The persistent loading announcement (#1385, after `LibraryGate`'s #1321):
+ * a status inserted with its text already in it is often not announced, so
+ * the dialog keeps one live region mounted through every state and changes
+ * only its text.
+ * 32. While the title loads, the dialog's one status is drawn empty and its
+ *     text arrives a frame later: the markup of the first render
+ *     (`renderToStaticMarkup`, which runs no effects) holding an empty
+ *     `p.visually-hidden[role=status]` and no `Loading…`; after a real render,
+ *     the number of `status` roles in the dialog (one), its tag (`P`), its
+ *     `visually-hidden` class, its `textContent` at once (empty), then the
+ *     same node's `textContent` once a frame has passed (exactly `Loading…`).
+ * 33. The status outlives loading: once it reads `Loading…` and the title
+ *     answers, the dialog's `status` is the very node found while loading,
+ *     its `textContent` is empty, and the dialog is named by the title.
+ * 34. The status outlives a failure: once it reads `Loading…` and the title
+ *     fails — not found (`404`, an info notice) or any other failure (`500`,
+ *     an `alert`) — the dialog's `status` is the very node found while
+ *     loading and its `textContent` is empty; the notice for the failure is
+ *     drawn beside it (`.notice--info` or the `alert` role), not in it.
+ *
  * Out of scope: which episode is primary (`library/primaryEpisode.test.ts`),
  * the hash a link builds (`route.test.ts`), the clock and runtime text
  * (`ui/format.test.ts`), the page beneath being inert and how Close leaves
@@ -132,6 +152,7 @@
  */
 import type { components } from "@media-player/api-client";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -139,6 +160,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type ApiClient, ApiError } from "../api/client";
@@ -529,10 +551,77 @@ function startsWithAndIncludes(
   return (name) => name.startsWith(prefix) && name.includes(title);
 }
 
+/**
+ * Builds a `getMovie` that answers only when the test says so.
+ *
+ * @returns The mock, and a function that settles the pending fetch with a
+ *   movie or rejects it with an error.
+ */
+function deferredMovie(): {
+  getMovie: ReturnType<typeof vi.fn<ApiClient["getMovie"]>>;
+  answer: (result: Movie | Error) => void;
+} {
+  /** Settles the movie fetch currently pending. */
+  let settle: (result: Movie | Error) => void = () => undefined;
+  const getMovie = vi.fn<ApiClient["getMovie"]>(
+    () =>
+      new Promise<Movie>((resolve, reject) => {
+        settle = (result) => {
+          if (result instanceof Error) {
+            reject(result);
+          } else {
+            resolve(result);
+          }
+        };
+      }),
+  );
+  return {
+    getMovie,
+    answer: (result) => {
+      settle(result);
+    },
+  };
+}
+
+/**
+ * Settles the pending movie fetch inside `act` and lets the detail settle.
+ *
+ * @param answer - The deferred fetch's answer function.
+ * @param result - What the fetch answers.
+ */
+async function settleWith(
+  answer: (result: Movie | Error) => void,
+  result: Movie | Error,
+): Promise<void> {
+  await act(async () => {
+    answer(result);
+    await Promise.resolve();
+  });
+}
+
+/**
+ * Renders movie m-42 with a fetch that has not answered, and waits until the
+ * dialog's status reads `Loading…`.
+ *
+ * @returns The status node found while loading, and the fetch's answer
+ *   function.
+ */
+async function renderLoadingMovie(): Promise<{
+  status: HTMLElement;
+  answer: (result: Movie | Error) => void;
+}> {
+  const { getMovie, answer } = deferredMovie();
+  renderDetail(detailClient({ getMovie }), "movie", "m-42");
+  const dialog = screen.getByRole("dialog", { name: "Loading title" });
+  const status = within(dialog).getByRole("status");
+  await waitFor(() => expect(status.textContent).toBe("Loading…"));
+  return { status, answer };
+}
+
 describe("TitleDetail", () => {
   describe("the dialog", () => {
-    it("shows the detail's skeleton and a Loading… status in a modal dialog named Loading title", () => {
-      // Asserts: dialog named Loading title; aria-modal; .skeleton--detail inside; status text inside.
+    it("shows the detail's skeleton and a Loading… status in a modal dialog named Loading title", async () => {
+      // Asserts: dialog named Loading title; aria-modal; .skeleton--detail inside; status text inside once a frame has passed.
       const getMovie = vi
         .fn<ApiClient["getMovie"]>()
         .mockReturnValue(new Promise<never>(() => undefined));
@@ -542,7 +631,10 @@ describe("TitleDetail", () => {
       const dialog = screen.getByRole("dialog", { name: "Loading title" });
       expect(dialog.getAttribute("aria-modal")).toBe("true");
       expect(dialog.querySelectorAll(".skeleton--detail").length).toBe(1);
-      expect(within(dialog).getByRole("status").textContent).toBe("Loading…");
+      // The text arrives a frame after the region (scenario 32), so wait for it.
+      await waitFor(() =>
+        expect(within(dialog).getByRole("status").textContent).toBe("Loading…"),
+      );
     });
 
     it("is named by its h2, which isolates the title, once loaded", async () => {
@@ -1379,6 +1471,80 @@ describe("TitleDetail", () => {
         within(dialog).queryAllByRole("link", { name: "Start over" }).length,
       ).toBe(0);
       expect(seasonSelect(dialog).value).toBe("season-2");
+    });
+  });
+
+  describe("the loading announcement", () => {
+    it("draws the dialog's status empty first, so its text arrives as a change", () => {
+      // Asserts: the first render's markup holds an empty hidden status and no Loading… text.
+      const { getMovie } = deferredMovie();
+
+      const markup = renderToStaticMarkup(
+        <LibraryProvider client={detailClient({ getMovie })}>
+          <TitleDetail type="movie" id="m-42" onClose={() => undefined} />
+        </LibraryProvider>,
+      );
+
+      expect(markup).toContain('<p class="visually-hidden" role="status"></p>');
+      expect(markup).not.toContain("Loading…");
+    });
+
+    it("announces loading through one hidden status, empty at once and Loading… a frame later", async () => {
+      // Asserts: status count in the dialog; its tag and class; its text at once, then after a frame; the same node afterwards.
+      const { getMovie } = deferredMovie();
+      renderDetail(detailClient({ getMovie }), "movie", "m-42");
+
+      const dialog = screen.getByRole("dialog", { name: "Loading title" });
+      const statuses = within(dialog).getAllByRole("status");
+      expect(statuses.length).toBe(1);
+      const status = statuses[0] as HTMLElement;
+      expect(status.tagName).toBe("P");
+      expect(status.classList.contains("visually-hidden")).toBe(true);
+      expect(status.textContent).toBe("");
+      await waitFor(() => expect(status.textContent).toBe("Loading…"));
+      expect(within(dialog).getByRole("status")).toBe(status);
+    });
+
+    it("keeps the very same status, emptied, once the title arrives", async () => {
+      // Asserts: the status node's identity; its text; the dialog named by the title.
+      const { status, answer } = await renderLoadingMovie();
+
+      await settleWith(answer, MOVIE);
+
+      const dialog = await screen.findByRole("dialog", {
+        name: "Night and the City",
+      });
+      expect(within(dialog).getByRole("status")).toBe(status);
+      expect(status.textContent).toBe("");
+    });
+
+    it("keeps the very same status, emptied, beside a not-found notice", async () => {
+      // Asserts: the status node's identity; its text; the .notice--info beside it, not inside it.
+      const { status, answer } = await renderLoadingMovie();
+
+      await settleWith(answer, new ApiError(404, "not_found"));
+
+      const dialog = await screen.findByRole("dialog", {
+        name: "Title not found",
+      });
+      expect(within(dialog).getByRole("status")).toBe(status);
+      expect(status.textContent).toBe("");
+      const notice = dialog.querySelector(".notice--info");
+      expect(notice).not.toBeNull();
+      expect(status.contains(notice)).toBe(false);
+    });
+
+    it("keeps the very same status, emptied, beside a failure's alert", async () => {
+      // Asserts: the status node's identity; its text; the alert beside it, not inside it.
+      const { status, answer } = await renderLoadingMovie();
+
+      await settleWith(answer, new ApiError(500, "internal_error"));
+
+      const alert = await screen.findByRole("alert");
+      const dialog = screen.getByRole("dialog", { name: "Title details" });
+      expect(within(dialog).getByRole("status")).toBe(status);
+      expect(status.textContent).toBe("");
+      expect(status.contains(alert)).toBe(false);
     });
   });
 });

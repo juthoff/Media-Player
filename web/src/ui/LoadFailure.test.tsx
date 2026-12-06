@@ -1,6 +1,6 @@
 /**
- * Tests for `LoadFailure` and `LoadingStatus`, the loading and failure states
- * home, the grids and the detail share (#1337).
+ * Tests for `LoadFailure`, the failure notice home, the grids and the detail
+ * share (#1337).
  *
  * Scenarios and the attributes each one checks:
  * 1. The server's own 401 (code `unauthorized`) says the browser is not
@@ -9,8 +9,8 @@
  *    headline for `library` and `title`, the explanation, and one Try again
  *    button that calls `onRetry` once per click; for an `ApiError` other
  *    than 401 and for a plain `Error`.
- * 3. The loading status is a visually hidden status holding its text: its
- *    role, class and text.
+ * 3. (Retired with `LoadingStatus`: every loading page now keeps one
+ *    persistent status of its own, #1385.)
  * 4. A 401 that is not the server's own (a proxy's, whose code is not
  *    `unauthorized`, #1331) is an ordinary failure: the alert's headline,
  *    the absence of the not-paired text, and one Try again button that calls
@@ -23,7 +23,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "../api/client";
-import { LoadFailure, LoadingStatus } from "./LoadFailure";
+import { LoadFailure } from "./LoadFailure";
 
 afterEach(() => {
   // Vitest globals are off, so Testing Library cannot register its auto-cleanup;
@@ -89,15 +89,4 @@ describe("LoadFailure", () => {
       expect(onRetry).toHaveBeenCalledTimes(1);
     },
   );
-});
-
-describe("LoadingStatus", () => {
-  it("is a visually hidden status holding its text", () => {
-    // Asserts: the role, the class and the text.
-    render(<LoadingStatus text="Loading the library…" />);
-
-    const status = screen.getByRole("status");
-    expect(status.className).toBe("visually-hidden");
-    expect(status.textContent).toBe("Loading the library…");
-  });
 });
