@@ -127,9 +127,10 @@
  * 47. Shortcuts stay out of form fields and native activation: with the
  *     target an input, a select or a textarea, the video's `currentTime` and
  *     `play` calls and the `fireEvent` return value; Escape from an input
- *     still goes back; Space on a button or link plays nothing while another
- *     shortcut on a button still works; modifiers and other keys are left
- *     alone.
+ *     still goes back; Space on a button plays nothing while another shortcut
+ *     on a button still works, and Space on a link toggles play (its
+ *     `fireEvent` return value and `play` calls); modifiers and other keys are
+ *     left alone.
  * 48. The controls hide three seconds after playback starts and come back on
  *     input: the overlay's `player-overlay--hidden` class and the root's
  *     `player--idle` class at 2999 and 3000 ms, after `pointermove`,
@@ -213,6 +214,8 @@
  *     where the last range does: the `width` of `.player-overlay__buffered`
  *     for a position inside the first and the second of three ranges, and for
  *     one between ranges.
+ * 73. Space on any focused element but a button toggles play: the number of
+ *     calls to `play` and the `fireEvent` return value for a focusable `div`.
  */
 import type { components } from "@media-player/api-client";
 import {
@@ -1984,20 +1987,22 @@ describe("Player keyboard shortcuts", () => {
     expect(play).not.toHaveBeenCalled();
   });
 
-  it("leaves Space on a button or a link to its own activation, but takes other keys there", () => {
-    // Asserts: play call count and fireEvent return value for Space on a button and a link; currentTime after ArrowRight on a button.
+  it("leaves Space on a button to its own activation, but toggles play from a link and takes other keys on a button", () => {
+    // Asserts: play call count and fireEvent return value for Space on a button, then on a link; currentTime after ArrowRight on a button.
     const { play } = stubPlayback();
     const { video } = renderPlayer();
     stubMedia(video, { currentTime: 100 });
     fireEvent.timeUpdate(video);
 
     expect(fireEvent.keyDown(button("Play"), { key: " " })).toBe(true);
+    expect(play).not.toHaveBeenCalled();
+
     expect(
       fireEvent.keyDown(screen.getByRole("link", { name: "Back" }), {
         key: " ",
       }),
-    ).toBe(true);
-    expect(play).not.toHaveBeenCalled();
+    ).toBe(false);
+    expect(play).toHaveBeenCalledTimes(1);
 
     expect(fireEvent.keyDown(button("Play"), { key: "ArrowRight" })).toBe(
       false,
@@ -2812,5 +2817,20 @@ describe("Player edge paths", () => {
     expect(widthAt(100)).toBe("25%");
     expect(widthAt(3000)).toBe("75%");
     expect(widthAt(2000)).toBe("100%");
+  });
+
+  it("toggles play on Space from a focused element that is not a button", () => {
+    // Asserts: play call count and the fireEvent return value for Space on a focusable div.
+    const { play } = stubPlayback();
+    renderPlayer();
+    const focusable = document.createElement("div");
+    focusable.tabIndex = 0;
+    document.body.append(focusable);
+    try {
+      expect(fireEvent.keyDown(focusable, { key: " " })).toBe(false);
+    } finally {
+      focusable.remove();
+    }
+    expect(play).toHaveBeenCalledTimes(1);
   });
 });

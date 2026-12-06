@@ -157,7 +157,9 @@ before it routes on, and `App` keys the player by its item, so the next episode 
   controls keep their place in the tab order, any key or pointer move wakes them, and a focused
   control shows them. They never hide while paused or with the panel open.
 - **A field owns its keys.** Shortcuts are ignored while a slider, select or text field has focus,
-  except Escape, and Space is left to a focused button or link, which it already activates.
+  except Escape, and Space is left to a focused button, which it already activates. A link is
+  not a button: Space does not follow it but scrolls the page, so on a focused link, as anywhere
+  else outside a field, Space toggles play (#1325).
 - **Escape steps out one level at a time:** the panel, then full screen, then the player, to the
   title's detail.
 - **On an iPhone, full screen is Safari's own player.** iOS has no element full screen, so the

@@ -144,16 +144,15 @@ function isField(target: EventTarget | null): boolean {
 }
 
 /**
- * Whether a keydown came from a button or a link, which Space already
- * activates.
+ * Whether a keydown came from a button, which Space already activates. A link
+ * is not one: Space does not follow a link but scrolls the page, so on a
+ * focused link, as on anything else that is not a field, Space toggles play.
  *
  * @param target - The event's target.
- * @returns True for a button or a link.
+ * @returns True for a button.
  */
 function isActivatable(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLButtonElement || target instanceof HTMLAnchorElement
-  );
+  return target instanceof HTMLButtonElement;
 }
 
 /**
@@ -581,7 +580,7 @@ export function Player({
       if (action === null) {
         return;
       }
-      // A field owns its keys, and Space already activates a button or link.
+      // A field owns its keys, and Space already activates a button.
       if (action.type !== "escape" && isField(event.target)) {
         return;
       }
