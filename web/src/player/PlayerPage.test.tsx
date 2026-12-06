@@ -78,6 +78,12 @@
  *     an `alert` and of the link named `Next episode`, and the calls to every
  *     console method.
  *
+ * The probed runtime (#1333):
+ * 24. The page clamps the ended update to the title's probed runtime: with
+ *     the element reporting a duration past `mediaInfo.durationSeconds`, the
+ *     number of `PUT`s after `ended` and the JSON body (`positionSeconds` the
+ *     probed runtime, `completed` true).
+ *
  * The track menus live in the player's `Audio & subtitles` panel (#1308), so
  * scenarios 11 to 14 open it before looking for a menu.
  *
@@ -364,6 +370,7 @@ describe("PlayerView", () => {
           resume: false,
           subtitleTracks: [],
           audioTracks: [],
+          runtimeSeconds: 5460.5,
           context: MOVIE_CONTEXT,
         }}
       />,
@@ -386,6 +393,7 @@ describe("PlayerView", () => {
           startAt: 12,
           subtitleTracks: [],
           audioTracks: [],
+          runtimeSeconds: 5460.5,
           context: MOVIE_CONTEXT,
         }}
       />,
@@ -422,6 +430,7 @@ describe("PlayerView", () => {
           resume: false,
           subtitleTracks: [],
           audioTracks: [],
+          runtimeSeconds: 5460.5,
           context: MOVIE_CONTEXT,
         }}
         onMediaError={onMediaError}
@@ -461,6 +470,7 @@ describe("PlayerView", () => {
           resume: true,
           subtitleTracks: [],
           audioTracks: [],
+          runtimeSeconds: 5460.5,
           context: MOVIE_CONTEXT,
         }}
       />,
@@ -491,6 +501,7 @@ describe("PlayerView", () => {
           resume: false,
           subtitleTracks: [],
           audioTracks: [],
+          runtimeSeconds: 5460.5,
           context: MOVIE_CONTEXT,
         }}
         onMediaError={onMediaError}
@@ -507,6 +518,7 @@ describe("PlayerView", () => {
           startAt: 12,
           subtitleTracks: [],
           audioTracks: [],
+          runtimeSeconds: 5460.5,
           context: MOVIE_CONTEXT,
         }}
         onMediaError={onMediaError}
@@ -529,6 +541,7 @@ describe("PlayerView", () => {
           resume: true,
           subtitleTracks: [],
           audioTracks: [],
+          runtimeSeconds: 5460.5,
           context: MOVIE_CONTEXT,
         }}
         onMediaError={onMediaError}
@@ -559,6 +572,7 @@ describe("PlayerView", () => {
           resume: false,
           subtitleTracks: [],
           audioTracks: [],
+          runtimeSeconds: 5460.5,
           context,
         }}
       />,
@@ -580,6 +594,7 @@ describe("PlayerView", () => {
           startAt: 12,
           subtitleTracks: [],
           audioTracks: [],
+          runtimeSeconds: 5460.5,
           context,
         }}
       />,
@@ -717,6 +732,7 @@ describe("PlayerView subtitles", () => {
           resume: false,
           subtitleTracks: SUBTITLE_TRACKS,
           audioTracks: [],
+          runtimeSeconds: 5460.5,
           context: MOVIE_CONTEXT,
         }}
         subtitles={{
@@ -958,6 +974,7 @@ describe("PlayerView progress samples", () => {
       resume: false,
       subtitleTracks: [],
       audioTracks: [],
+      runtimeSeconds: 5460.5,
       context: MOVIE_CONTEXT,
     };
     const { container, rerender } = render(
@@ -977,6 +994,7 @@ describe("PlayerView progress samples", () => {
           startAt: 70,
           subtitleTracks: [],
           audioTracks: [],
+          runtimeSeconds: 5460.5,
           context: MOVIE_CONTEXT,
         }}
         onSample={onSample}
@@ -1080,15 +1098,17 @@ describe("PlayerPage progress", () => {
   /**
    * Renders the page against `fetchMock` through the real client, waits for
    * the video, then switches to fake timers and loads its metadata at
-   * `currentTime` of 5400 s, playing.
+   * `currentTime` with an element `duration` of 5400 s unless given, playing.
    *
    * @param fetchMock - The stand-in server.
    * @param currentTime - Where the element is when sampled.
+   * @param duration - The element's own duration, in seconds.
    * @returns The `render` result and the video.
    */
   async function renderPlaying(
     fetchMock: ReturnType<typeof progressServer>,
     currentTime: number,
+    duration = 5400,
   ) {
     const client = createApiClient({
       fetch: fetchMock,
@@ -1100,7 +1120,7 @@ describe("PlayerPage progress", () => {
       toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
     });
     const video = onlyVideo(rendered.container);
-    stubVideo(video, { currentTime, duration: 5400, paused: true });
+    stubVideo(video, { currentTime, duration, paused: true });
     fireEvent.loadedMetadata(video);
     stubVideo(video, { paused: false });
     fireEvent.play(video);
@@ -1156,6 +1176,23 @@ describe("PlayerPage progress", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(videoSrc(container)).toBe(FIRST_URL);
     expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
+  });
+
+  it("clamps the ended update to the probed runtime when the element reports a longer duration", async () => {
+    // Asserts: PUT count; its JSON body (positionSeconds the probed runtime, completed true).
+    const fetchMock = progressServer(200);
+    const { video } = await renderPlaying(fetchMock, 5461.75, 5461.75);
+
+    stubVideo(video, { paused: true });
+    fireEvent.ended(video);
+    await advance(0);
+
+    const puts = putsOf(fetchMock);
+    expect(puts).toHaveLength(1);
+    expect(JSON.parse(puts[0]?.body as string)).toEqual({
+      positionSeconds: 5460.5,
+      completed: true,
+    });
   });
 });
 
@@ -1304,6 +1341,7 @@ describe("PlayerView next episode", () => {
       resume: false,
       subtitleTracks: [],
       audioTracks: [],
+      runtimeSeconds: 5460.5,
       context: MOVIE_CONTEXT,
     };
     const { rerender } = render(<PlayerView state={ready} next={NEXT} />);
@@ -1318,6 +1356,7 @@ describe("PlayerView next episode", () => {
           startAt: 12,
           subtitleTracks: [],
           audioTracks: [],
+          runtimeSeconds: 5460.5,
           context: MOVIE_CONTEXT,
         }}
         next={NEXT}

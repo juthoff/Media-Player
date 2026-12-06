@@ -40,6 +40,8 @@ interface LoadedTitle {
    * copied, so `useSubtitle` sees one array identity for the title's life.
    */
   subtitleTracks: SubtitleTrack[];
+  /** The answer's `mediaInfo.durationSeconds`: the runtime the server holds progress against. */
+  runtimeSeconds: number;
 }
 
 /** `MediaError.MEDIA_ERR_ABORTED`: the fetch was aborted, as when `src` changes. */
@@ -109,6 +111,12 @@ export type PlaybackState =
       subtitleTracks: SubtitleTrack[];
       /** The title's `mediaInfo.audioTracks`; the same array for the title's whole life. */
       audioTracks: AudioTrack[];
+      /**
+       * The title's probed `mediaInfo.durationSeconds`, which the server
+       * checks a progress position against (#1333); may differ slightly from
+       * the element's own duration.
+       */
+      runtimeSeconds: number;
     }
   | {
       status: "renewing";
@@ -120,6 +128,8 @@ export type PlaybackState =
       subtitleTracks: SubtitleTrack[];
       /** The title's audio tracks, carried unchanged through the renewal. */
       audioTracks: AudioTrack[];
+      /** The title's probed runtime, carried unchanged through the renewal. */
+      runtimeSeconds: number;
       /** The URL that just failed, kept so the player stays mounted. */
       streamUrl: string;
       /** Where playback stopped, carried to the renewed URL. */
@@ -303,6 +313,7 @@ export function usePlayback(
             resumeAt: resumePosition(movie.progress),
             subtitleTracks: movie.mediaInfo.subtitleTracks,
             audioTracks: movie.mediaInfo.audioTracks,
+            runtimeSeconds: movie.mediaInfo.durationSeconds,
           }))
         : client.getEpisode(id, signal).then((episode) => ({
             title: episodeTitle(episode),
@@ -323,13 +334,21 @@ export function usePlayback(
             resumeAt: resumePosition(episode.progress),
             subtitleTracks: episode.mediaInfo.subtitleTracks,
             audioTracks: episode.mediaInfo.audioTracks,
+            runtimeSeconds: episode.mediaInfo.durationSeconds,
           }));
     Promise.all([
       loaded,
       client.createStreamUrl(type, id, signal).then(playableUrl),
     ]).then(
       ([
-        { title, context, resumeAt, subtitleTracks, audioTracks },
+        {
+          title,
+          context,
+          resumeAt,
+          subtitleTracks,
+          audioTracks,
+          runtimeSeconds,
+        },
         streamUrl,
       ]) => {
         if (!signal.aborted) {
@@ -344,6 +363,7 @@ export function usePlayback(
             resume: false,
             subtitleTracks,
             audioTracks,
+            runtimeSeconds,
           });
         }
       },
@@ -391,8 +411,14 @@ export function usePlayback(
       renewedSinceLoad.current = true;
       lastRenewalAt.current = currentTime;
       const resume = failure.playing ?? true;
-      const { title, context, streamUrl, subtitleTracks, audioTracks } =
-        current;
+      const {
+        title,
+        context,
+        streamUrl,
+        subtitleTracks,
+        audioTracks,
+        runtimeSeconds,
+      } = current;
       const { signal } = controller;
       update({
         status: "renewing",
@@ -402,6 +428,7 @@ export function usePlayback(
         startAt: currentTime,
         subtitleTracks,
         audioTracks,
+        runtimeSeconds,
       });
       client
         .createStreamUrl(type, id, signal)
@@ -418,6 +445,7 @@ export function usePlayback(
                 resume,
                 subtitleTracks,
                 audioTracks,
+                runtimeSeconds,
               });
             }
           },

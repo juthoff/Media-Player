@@ -54,6 +54,23 @@
  *     it fails: the number of calls right after an `interval` sample while a
  *     `hidden` one is pending, then after the `hidden` one rejects, and the
  *     calls to every console method.
+ * 16. The probed runtime clamps when the element reports a longer duration
+ *     (#1333): the update of an `interval` sample past the runtime equals
+ *     `positionSeconds` the runtime, with no `completed` key.
+ * 17. An `ended` sample past the probed runtime is clamped and still
+ *     finishes the title: the update equals the runtime with `completed`
+ *     true, the update the server would otherwise refuse with a 400.
+ * 18. The element's duration wins when it is the shorter: the update's
+ *     `positionSeconds` for a position past it with a longer runtime.
+ * 19. An unknown probed runtime falls back to the element's duration: for an
+ *     absent runtime, 0, -1, NaN and Infinity, the `positionSeconds` of a
+ *     sample past the element's duration (clamped) and of one inside it
+ *     (unchanged).
+ * 20. A probed runtime does not stand in for an unknown element duration:
+ *     the number of `upsertProgress` calls for an element duration of 0 and
+ *     NaN.
+ * 21. A runtime that arrives on a rerender counts for the next sample: the
+ *     `ended` update after the runtime changes from absent to known.
  *
  * Out of scope: the HTTP request itself (`api/client.test.ts`), and when the
  * player emits samples (`Player.test.tsx`).
@@ -191,6 +208,25 @@ function renderRecorder(fake: FakeRecorderClient, item = MOVIE_ITEM) {
     ({ current }: { current: PlaybackItem }) =>
       useProgressRecorder(fake.client, current),
     { initialProps: { current: item } },
+  );
+}
+
+/**
+ * Renders the hook for {@link MOVIE_ITEM} with the probed runtime as a prop,
+ * so a rerender can change it.
+ *
+ * @param fake - The fake client to render against.
+ * @param runtime - The probed runtime handed to the hook, if any.
+ * @returns The `renderHook` result.
+ */
+function renderWithRuntime(
+  fake: FakeRecorderClient,
+  runtime: number | undefined,
+) {
+  return renderHook(
+    ({ current }: { current: number | undefined }) =>
+      useProgressRecorder(fake.client, MOVIE_ITEM, current),
+    { initialProps: { current: runtime } },
   );
 }
 
@@ -558,5 +594,89 @@ describe("useProgressRecorder", () => {
 
     expect(fake.upsertProgress).toHaveBeenCalledTimes(2);
     expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
+  });
+});
+
+describe("useProgressRecorder with the probed runtime", () => {
+  it("clamps to the probed runtime when the element reports a longer duration", () => {
+    // Asserts: the update's positionSeconds and the absence of completed.
+    const fake = recorderClient();
+    const { result } = renderWithRuntime(fake, 5460.5);
+
+    send(result.current, sample("interval", 5461, 5461.75));
+
+    expect(callOf(fake, 0)[2]).toEqual({ positionSeconds: 5460.5 });
+  });
+
+  it("clamps an ended sample past the probed runtime and still marks it completed", () => {
+    // Asserts: the ended update's positionSeconds and completed.
+    const fake = recorderClient();
+    const { result } = renderWithRuntime(fake, 5460.5);
+
+    send(result.current, sample("ended", 5461.75, 5461.75));
+
+    expect(callOf(fake, 0)[2]).toEqual({
+      positionSeconds: 5460.5,
+      completed: true,
+    });
+  });
+
+  it("clamps to the element's duration when it is the shorter one", () => {
+    // Asserts: the update's positionSeconds.
+    const fake = recorderClient();
+    const { result } = renderWithRuntime(fake, 5470);
+
+    send(result.current, sample("interval", 5465, 5460.5));
+
+    expect(callOf(fake, 0)[2].positionSeconds).toBe(5460.5);
+  });
+
+  it.each([
+    { label: "absent", runtime: undefined },
+    { label: "0", runtime: 0 },
+    { label: "-1", runtime: -1 },
+    { label: "NaN", runtime: Number.NaN },
+    { label: "Infinity", runtime: Number.POSITIVE_INFINITY },
+  ])(
+    "falls back to the element's duration when the probed runtime is $label",
+    ({ runtime }) => {
+      // Asserts: positionSeconds of an update past the element's duration, and of one inside it.
+      const fake = recorderClient();
+      const { result } = renderWithRuntime(fake, runtime);
+
+      send(result.current, sample("hidden", 5461.75, 5460.5));
+      send(result.current, sample("hidden", 5465, 5470));
+
+      expect(callOf(fake, 0)[2].positionSeconds).toBe(5460.5);
+      expect(callOf(fake, 1)[2].positionSeconds).toBe(5465);
+    },
+  );
+
+  it.each([0, Number.NaN])(
+    "sends nothing while the element's duration is unknown (%s), even with a probed runtime",
+    (duration) => {
+      // Asserts: upsertProgress call count.
+      const fake = recorderClient();
+      const { result } = renderWithRuntime(fake, 5460.5);
+
+      send(result.current, sample("interval", 120, duration));
+      send(result.current, sample("ended", 120, duration));
+
+      expect(fake.upsertProgress).not.toHaveBeenCalled();
+    },
+  );
+
+  it("applies a probed runtime that arrives on a rerender to the next sample", () => {
+    // Asserts: the update's positionSeconds after the runtime changes from absent to known.
+    const fake = recorderClient();
+    const { result, rerender } = renderWithRuntime(fake, undefined);
+
+    rerender({ current: 5460.5 });
+    send(result.current, sample("ended", 5461.75, 5461.75));
+
+    expect(callOf(fake, 0)[2]).toEqual({
+      positionSeconds: 5460.5,
+      completed: true,
+    });
   });
 });

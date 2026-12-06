@@ -94,8 +94,15 @@
  * 31. A saved position that is not a finite number, or is below zero, starts
  *     over: the ready `state.startAt` and `resume` for Infinity, NaN and -5.
  *
+ * 32. The ready state carries the title's probed runtime (#1333):
+ *     `state.runtimeSeconds` equals the movie's and the episode's
+ *     `mediaInfo.durationSeconds`.
+ * 33. A renewal carries the probed runtime unchanged: `state.runtimeSeconds`
+ *     while renewing and once renewed.
+ *
  * Every full-state `toEqual` above also expects `audioTracks: []`, the
- * fixtures' empty list, and the movie's `context`.
+ * fixtures' empty list, `runtimeSeconds` 5460.5, the fixtures' probed
+ * runtime, and the movie's `context`.
  *
  * Out of scope: rendering (see `PlayerPage.test.tsx`), and the HTTP mapping of
  * errors, which `api/client.test.ts` covers; the `ApiError`s here are produced
@@ -469,6 +476,7 @@ describe("usePlayback", () => {
       resume: false,
       subtitleTracks: [],
       audioTracks: [],
+      runtimeSeconds: 5460.5,
       context: MOVIE_CONTEXT,
     });
   });
@@ -518,6 +526,7 @@ describe("usePlayback", () => {
       startAt: 12.5,
       subtitleTracks: [],
       audioTracks: [],
+      runtimeSeconds: 5460.5,
       context: MOVIE_CONTEXT,
     });
     expect(fake.createStreamUrl).toHaveBeenCalledTimes(2);
@@ -539,6 +548,7 @@ describe("usePlayback", () => {
       resume: true,
       subtitleTracks: [],
       audioTracks: [],
+      runtimeSeconds: 5460.5,
       context: MOVIE_CONTEXT,
     });
   });
@@ -587,6 +597,7 @@ describe("usePlayback", () => {
       startAt: 600,
       subtitleTracks: [],
       audioTracks: [],
+      runtimeSeconds: 5460.5,
       context: MOVIE_CONTEXT,
     });
     expect(fake.createStreamUrl).toHaveBeenCalledTimes(3);
@@ -603,6 +614,7 @@ describe("usePlayback", () => {
       resume: true,
       subtitleTracks: [],
       audioTracks: [],
+      runtimeSeconds: 5460.5,
       context: MOVIE_CONTEXT,
     });
   });
@@ -737,6 +749,7 @@ describe("usePlayback", () => {
       resume: false,
       subtitleTracks: [],
       audioTracks: [],
+      runtimeSeconds: 5460.5,
       context: OTHER_MOVIE_CONTEXT,
     });
   });
@@ -771,6 +784,7 @@ describe("usePlayback", () => {
       resume: false,
       subtitleTracks: [],
       audioTracks: [],
+      runtimeSeconds: 5460.5,
       context: MOVIE_CONTEXT,
     });
     expect(fake.createStreamUrl).toHaveBeenCalledTimes(1);
@@ -823,6 +837,7 @@ describe("usePlayback", () => {
         resume,
         subtitleTracks: [],
         audioTracks: [],
+        runtimeSeconds: 5460.5,
         context: MOVIE_CONTEXT,
       });
     },
@@ -921,6 +936,7 @@ describe("usePlayback", () => {
       startAt: 12.5,
       subtitleTracks: [],
       audioTracks: [],
+      runtimeSeconds: 5460.5,
       context: OTHER_MOVIE_CONTEXT,
     });
     expect(fake.createStreamUrl).toHaveBeenCalledTimes(4);
@@ -1040,6 +1056,67 @@ describe("usePlayback", () => {
     expect(renewed.status === "ready" ? renewed.audioTracks : undefined).toBe(
       AUDIO_TRACKS,
     );
+  });
+
+  it.each([
+    {
+      label: "movie",
+      item: MOVIE_ITEM,
+      answer: {
+        ...MOVIE,
+        mediaInfo: { ...MEDIA_INFO, durationSeconds: 5400.25 },
+      },
+    },
+    {
+      label: "episode",
+      item: { type: "episode", id: "7" } satisfies PlaybackItem,
+      answer: {
+        ...EPISODE,
+        mediaInfo: { ...MEDIA_INFO, durationSeconds: 5400.25 },
+      },
+    },
+  ])(
+    "carries the $label's probed runtime in the ready state",
+    async ({ item, answer }) => {
+      // Asserts: state.status; state.runtimeSeconds equals the answer's mediaInfo.durationSeconds.
+      const fake = fakeClient();
+
+      const { result } = renderPlayback(fake, item);
+      await act(async () => {
+        nth(fake.metadata, 0).resolve(answer);
+        nth(fake.streams, 0).resolve(stream(FIRST_URL));
+      });
+
+      const { state } = result.current;
+      expect(state.status).toBe("ready");
+      expect(state.status === "ready" ? state.runtimeSeconds : undefined).toBe(
+        5400.25,
+      );
+    },
+  );
+
+  it("keeps the probed runtime while renewing and once renewed", async () => {
+    // Asserts: state.runtimeSeconds while renewing and after renewal.
+    const fake = fakeClient();
+    const { result } = await renderReady(fake);
+
+    act(() => {
+      result.current.onMediaError(12.5);
+    });
+    const renewing = result.current.state;
+    expect(renewing.status).toBe("renewing");
+    expect(
+      renewing.status === "renewing" ? renewing.runtimeSeconds : undefined,
+    ).toBe(5460.5);
+
+    await act(async () => {
+      nth(fake.streams, 1).resolve(stream(SECOND_URL));
+    });
+    const renewed = result.current.state;
+    expect(renewed.status).toBe("ready");
+    expect(
+      renewed.status === "ready" ? renewed.runtimeSeconds : undefined,
+    ).toBe(5460.5);
   });
 });
 

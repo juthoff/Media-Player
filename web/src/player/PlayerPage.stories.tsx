@@ -61,6 +61,7 @@ export const Playing: Story = {
       resume: false,
       subtitleTracks: [],
       audioTracks: [],
+      runtimeSeconds: 5460.5,
     },
   },
 };
@@ -84,6 +85,7 @@ export const PlayingWithAudio: Story = {
       resume: false,
       subtitleTracks: [],
       audioTracks: FIXTURE_AUDIO_TRACKS,
+      runtimeSeconds: 5460.5,
     },
     audio: {
       tracks: FIXTURE_AUDIO_TRACKS,
@@ -109,6 +111,7 @@ export const PlayingWithSubtitles: Story = {
       resume: false,
       subtitleTracks: FIXTURE_SUBTITLE_TRACKS,
       audioTracks: [],
+      runtimeSeconds: 5460.5,
     },
     subtitles: {
       tracks: FIXTURE_SUBTITLE_TRACKS,
@@ -131,6 +134,7 @@ export const Renewing: Story = {
       startAt: 1312,
       subtitleTracks: [],
       audioTracks: [],
+      runtimeSeconds: 5460.5,
     },
   },
 };

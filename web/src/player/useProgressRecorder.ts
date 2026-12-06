@@ -44,16 +44,23 @@ interface RecorderState {
 }
 
 /**
- * The update a sample asks to store, or null when it is not worth storing: a
- * length not known yet, or a position under a second that does not finish the
- * title. The position is clamped to the length, since the server refuses one
- * past the end with a 400; only the end of the title sends `completed`, so
- * the server decides otherwise.
+ * The update a sample asks to store, or null when it is not worth storing: an
+ * element length not known yet, or a position under a second that does not
+ * finish the title. The position is clamped to the shorter of the element's
+ * length and the probed runtime (#1333), since the server refuses one past
+ * its runtime with a 400 and a browser may report a slightly longer length
+ * than ffprobe did; a runtime that is not a positive finite number is
+ * ignored. Only the end of the title sends `completed`, so the server decides
+ * otherwise.
  *
  * @param sample - The player's sample.
+ * @param runtimeSeconds - The title's probed runtime, if known.
  * @returns The update, or null.
  */
-function toUpdate(sample: PlaybackSample): ProgressUpdate | null {
+function toUpdate(
+  sample: PlaybackSample,
+  runtimeSeconds: number | undefined,
+): ProgressUpdate | null {
   const { reason, positionSeconds, durationSeconds } = sample;
   if (!(durationSeconds > 0)) {
     return null;
@@ -62,7 +69,13 @@ function toUpdate(sample: PlaybackSample): ProgressUpdate | null {
   if (!ended && !(positionSeconds >= MIN_POSITION_SECONDS)) {
     return null;
   }
-  const position = Math.min(Math.max(0, positionSeconds), durationSeconds);
+  const limit =
+    runtimeSeconds !== undefined &&
+    Number.isFinite(runtimeSeconds) &&
+    runtimeSeconds > 0
+      ? Math.min(durationSeconds, runtimeSeconds)
+      : durationSeconds;
+  const position = Math.min(Math.max(0, positionSeconds), limit);
   return ended
     ? { positionSeconds: position, completed: true }
     : { positionSeconds: position };
@@ -85,23 +98,32 @@ function toUpdate(sample: PlaybackSample): ProgressUpdate | null {
  *   surfaced: the next sample, ten seconds later at most, carries a newer
  *   position anyway.
  *
- * The returned function keeps its identity while `client`, `item.type` and
- * `item.id` do; a new item starts afresh, and an old item's kept sample is
- * never sent.
+ * Positions are clamped to the shorter of the element's length and
+ * `runtimeSeconds`, the probed runtime the server checks them against
+ * (#1333), so the ended update is never refused for running a fraction of a
+ * second past it.
+ *
+ * The returned function keeps its identity while `client`, `item.type`,
+ * `item.id` and `runtimeSeconds` do; a new item starts afresh, and an old
+ * item's kept sample is never sent. A new `runtimeSeconds` alone keeps the
+ * recorder's state.
  *
  * @param client - The API client.
  * @param item - The title being played.
+ * @param runtimeSeconds - The title's probed `mediaInfo.durationSeconds`;
+ *   absent, or not a positive finite number, while unknown.
  * @returns The function the player hands each sample to.
  *
  * @example
  * ```tsx
- * const record = useProgressRecorder(client, item);
+ * const record = useProgressRecorder(client, item, state.runtimeSeconds);
  * <Player … onSample={record} />
  * ```
  */
 export function useProgressRecorder(
   client: ApiClient,
   item: PlaybackItem,
+  runtimeSeconds?: number,
 ): (sample: PlaybackSample) => void {
   const { type, id } = item;
   const key = `${type}/${id}`;
@@ -120,7 +142,7 @@ export function useProgressRecorder(
         state = { key, inFlight: false, kept: null, finished: false };
         stateRef.current = state;
       }
-      const update = toUpdate(sample);
+      const update = toUpdate(sample, runtimeSeconds);
       if (update === null) {
         return;
       }
@@ -176,6 +198,6 @@ export function useProgressRecorder(
       }
       sendOrdinary(update);
     },
-    [client, type, id, key],
+    [client, type, id, key, runtimeSeconds],
   );
 }

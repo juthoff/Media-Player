@@ -154,10 +154,15 @@ export function PlayerPage({
     item,
     start,
   );
-  const record = useProgressRecorder(client, item);
   // Renewing must keep the title's tracks: falling back to NO_TRACKS there would
   // reset the choice and revoke the loaded subtitle mid-film.
   const shown = state.status === "ready" || state.status === "renewing";
+  // The probed runtime caps every recorded position, as the server does (#1333).
+  const record = useProgressRecorder(
+    client,
+    item,
+    shown ? state.runtimeSeconds : undefined,
+  );
   const tracks = shown ? state.subtitleTracks : NO_TRACKS;
   const audioTracks = shown ? state.audioTracks : NO_AUDIO_TRACKS;
   const { selected, select, src, failed } = useSubtitle(client, tracks);
