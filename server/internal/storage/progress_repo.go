@@ -14,6 +14,12 @@ import (
 const progressColumns = `user_id, item_type, item_id, position_seconds,
 	duration_seconds, completed, updated_at, written_at`
 
+// progressSelectColumns is progressColumns qualified against the p alias, for
+// a query that joins progress with another table. Built from progressColumns
+// rather than written out beside it, so the two cannot drift and scanProgress
+// reads either (#1400).
+var progressSelectColumns = qualifyColumns("p", progressColumns)
+
 // progressByKey selects one title's position by the table's primary key: what
 // Get reads and what Upsert reads back inside its own write.
 const progressByKey = `SELECT ` + progressColumns + ` FROM progress
@@ -147,11 +153,9 @@ func (r *ProgressRepo) Get(ctx context.Context, userID string, itemType library.
 // row to an episode it has already listed, and a position whose episode it did
 // not list simply finds nothing to attach to.
 func (r *ProgressRepo) ListEpisodesBySeries(ctx context.Context, userID, seriesID string) ([]library.Progress, error) {
-	// INVARIANT: progressColumns, prefixed for the join; scanProgress reads
-	// this order.
+	//nolint:gosec // progressSelectColumns is built once from a constant; every value is bound
 	rows, err := r.db.reader.QueryContext(ctx, `
-		SELECT p.user_id, p.item_type, p.item_id, p.position_seconds,
-		       p.duration_seconds, p.completed, p.updated_at, p.written_at
+		SELECT `+progressSelectColumns+`
 		FROM progress p
 		JOIN episode e ON e.id = p.item_id
 		WHERE p.user_id = ? AND p.item_type = 'episode' AND e.series_id = ?

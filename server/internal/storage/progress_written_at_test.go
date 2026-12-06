@@ -13,7 +13,9 @@
 //
 // Every scenario runs against a real, migrated SQLite index in a t.TempDir(),
 // one index per subtest so no two share a row. Progress carries no foreign key
-// on its title, so no title is seeded: the rule is about the progress row alone.
+// on its title, so scenarios 1 to 9 seed no title: the rule is about the
+// progress row alone. Scenario 10 reads through ListEpisodesBySeries, which
+// joins on the episode, so it seeds a series with two episodes.
 //
 // Scenarios:
 //  1. an older writtenAt is ignored and Upsert returns the stored row — checks:
@@ -35,6 +37,11 @@
 //     returned and read-back WrittenAt of the future write against the clock
 //     around the call, and the PositionSeconds and WrittenAt a write sampled
 //     afterwards leaves behind
+//  10. ListEpisodesBySeries reads every field back, WrittenAt included, for a
+//     position stored with a writtenAt and one stored without — checks: UserID,
+//     ItemType, ItemID, PositionSeconds, DurationSeconds, Completed, UpdatedAt
+//     and WrittenAt of each listed row, against what was written (#1400: the
+//     prefixed column list that query selects must keep scanProgress's order)
 //
 // Out of scope:
 //   - The handler that turns a request's writtenAt into Progress.WrittenAt and
@@ -45,6 +52,7 @@
 package storage_test
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
@@ -278,4 +286,121 @@ func TestProgressWrittenAtClamp(t *testing.T) {
 			t.Errorf("Get() WrittenAt = %v, want %v", read.WrittenAt, want)
 		}
 	})
+}
+
+// TestProgressWrittenAtListEpisodesBySeries checks that ListEpisodesBySeries
+// reads every Progress field back as written, WrittenAt included. See the file
+// header, scenario 10.
+func TestProgressWrittenAtListEpisodesBySeries(t *testing.T) {
+	t.Parallel()
+
+	db := openIndex(t)
+	serien := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+	dark := seedSeries(t, db, serien.ID, "Dark")
+	season := seedSeason(t, db, dark.ID, 1)
+
+	// Every numeric field differs between the rows and from each other, so a
+	// column list whose order no longer matches scanProgress's reads a wrong
+	// value into some field rather than an equal one by chance.
+	tests := []struct {
+		name string
+		// episode is the episode's number in season 1, which also names it.
+		episode int
+		// position is the PositionSeconds written.
+		position float64
+		// duration is the DurationSeconds written.
+		duration float64
+		// completed is the Completed flag written.
+		completed bool
+		// writtenAt is the WrittenAt written; the zero time sends none.
+		writtenAt time.Time
+	}{
+		{
+			name:      "a position stored with a writtenAt reads it back to the millisecond",
+			episode:   1,
+			position:  1800,
+			duration:  2700,
+			completed: true,
+			writtenAt: writtenAtBase,
+		},
+		{
+			name:     "a position stored without a writtenAt reads back the zero time",
+			episode:  2,
+			position: 600,
+			duration: 3000,
+		},
+	}
+
+	// written maps each episode's identifier to what Upsert answered for it,
+	// whose UpdatedAt is the stored one the listing must repeat.
+	written := make(map[string]library.Progress, len(tests))
+	// episodeIDs is each scenario's episode identifier, by scenario name.
+	episodeIDs := make(map[string]string, len(tests))
+	for _, tc := range tests {
+		episode := seedEpisode(t, db, serien.ID, dark.ID, season.ID, 1, tc.episode,
+			"Folge "+strconv.Itoa(tc.episode))
+		stored, err := db.Progress().Upsert(t.Context(), library.Progress{
+			UserID:          library.HouseholdUserID,
+			ItemType:        library.ItemEpisode,
+			ItemID:          episode.ID,
+			PositionSeconds: tc.position,
+			DurationSeconds: tc.duration,
+			Completed:       tc.completed,
+			WrittenAt:       tc.writtenAt,
+		})
+		if err != nil {
+			t.Fatalf("Upsert() for episode %d = %v, want nil", tc.episode, err)
+		}
+		written[episode.ID] = stored
+		episodeIDs[tc.name] = episode.ID
+	}
+
+	listed, err := db.Progress().ListEpisodesBySeries(t.Context(), library.HouseholdUserID, dark.ID)
+	if err != nil {
+		t.Fatalf("ListEpisodesBySeries() = %v, want nil", err)
+	}
+	byID := make(map[string]library.Progress, len(listed))
+	for _, progress := range listed {
+		byID[progress.ItemID] = progress
+	}
+	if len(listed) != len(tests) || len(byID) != len(tests) {
+		t.Fatalf("ListEpisodesBySeries() returned %+v, want the %d positions recorded in Dark", listed, len(tests))
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: UserID, ItemType, ItemID, PositionSeconds,
+			// DurationSeconds, Completed, UpdatedAt and WrittenAt of the listed row.
+			id := episodeIDs[tc.name]
+			got, ok := byID[id]
+			if !ok {
+				t.Fatalf("ListEpisodesBySeries() does not list episode %d (%q)", tc.episode, id)
+			}
+
+			if got.UserID != library.HouseholdUserID {
+				t.Errorf("UserID = %q, want %q", got.UserID, library.HouseholdUserID)
+			}
+			if got.ItemType != library.ItemEpisode {
+				t.Errorf("ItemType = %q, want %q", got.ItemType, library.ItemEpisode)
+			}
+			if got.ItemID != id {
+				t.Errorf("ItemID = %q, want %q", got.ItemID, id)
+			}
+			if got.PositionSeconds != tc.position {
+				t.Errorf("PositionSeconds = %v, want %v", got.PositionSeconds, tc.position)
+			}
+			if got.DurationSeconds != tc.duration {
+				t.Errorf("DurationSeconds = %v, want %v", got.DurationSeconds, tc.duration)
+			}
+			if got.Completed != tc.completed {
+				t.Errorf("Completed = %t, want %t", got.Completed, tc.completed)
+			}
+			if want := written[id].UpdatedAt; got.UpdatedAt.IsZero() || !got.UpdatedAt.Equal(want) {
+				t.Errorf("UpdatedAt = %v, want the stored %v", got.UpdatedAt, want)
+			}
+			if want := storedWrittenAt(tc.writtenAt); !got.WrittenAt.Equal(want) {
+				t.Errorf("WrittenAt = %v, want %v", got.WrittenAt, want)
+			}
+		})
+	}
 }

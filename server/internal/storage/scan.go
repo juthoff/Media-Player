@@ -3,6 +3,7 @@ package storage
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -20,6 +21,21 @@ const timeLayout = "2006-01-02T15:04:05Z"
 // fixed width keeps text order equal to time order for samples a player takes
 // within one second.
 const writtenAtLayout = "2006-01-02T15:04:05.000Z"
+
+// qualifyColumns returns a comma-separated column list with every column
+// qualified against alias, in the order given and joined by ", ": what a join
+// selects where the bare list would be ambiguous (#1400). The whitespace a
+// list is laid out with is dropped, so a constant wrapped over several lines
+// qualifies the same as one written on a single line.
+//
+//	qualifyColumns("p", "user_id, item_id") // "p.user_id, p.item_id"
+func qualifyColumns(alias, columns string) string {
+	names := strings.Split(columns, ",")
+	for i, name := range names {
+		names[i] = alias + "." + strings.TrimSpace(name)
+	}
+	return strings.Join(names, ", ")
+}
 
 // formatWrittenAt renders a client's sample time for storage, in UTC and
 // truncated to the millisecond; the zero time, meaning none was sent, is NULL.
