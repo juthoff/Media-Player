@@ -42,6 +42,21 @@
 //     ItemType, ItemID, PositionSeconds, DurationSeconds, Completed, UpdatedAt
 //     and WrittenAt of each listed row, against what was written (#1400: the
 //     prefixed column list that query selects must keep scanProgress's order)
+//  11. a writtenAt one millisecond before 1970 is refused and no row is created
+//     — checks: Upsert's error against ErrWrittenAtRange with errors.Is, and
+//     Get's error against ErrNotFound afterwards (#1399)
+//  12. a writtenAt before year 1 in UTC, whose stored text would not be fixed
+//     width, is refused the same way — checks: as 11
+//  13. a refused writtenAt over an existing row, stamped or not, leaves it
+//     untouched — checks: Upsert's error against ErrWrittenAtRange, and
+//     PositionSeconds, Completed and WrittenAt read back through Get as the
+//     stored row's
+//  14. exactly 1970-01-01T00:00:00Z, the lower bound, is accepted — checks:
+//     the returned and the read-back PositionSeconds and WrittenAt
+//
+// Scenarios 11 to 14 run their own index each, like the rest: the lower bound
+// on WrittenAt is storage's to hold, not only the handler's, because the text
+// comparison that orders writes is time order only for four-digit years.
 //
 // Out of scope:
 //   - The handler that turns a request's writtenAt into Progress.WrittenAt and
@@ -52,6 +67,7 @@
 package storage_test
 
 import (
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -403,4 +419,129 @@ func TestProgressWrittenAtListEpisodesBySeries(t *testing.T) {
 			}
 		})
 	}
+}
+
+// writtenAtEpoch is the earliest WrittenAt storage accepts, 1970-01-01T00:00:00Z
+// (#1399).
+var writtenAtEpoch = time.Unix(0, 0).UTC()
+
+// TestProgressWrittenAtRange checks that Upsert refuses a WrittenAt before
+// 1970 with ErrWrittenAtRange and writes nothing. See the file header,
+// scenarios 11 to 13.
+func TestProgressWrittenAtRange(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		// stored is the write already stored before the refused one; nil seeds
+		// no row.
+		stored *progressWrite
+		// refused is the write Upsert must refuse.
+		refused progressWrite
+	}{
+		{
+			name:    "a writtenAt one millisecond before 1970 is refused and no row is created",
+			refused: progressWrite{position: 120, writtenAt: writtenAtEpoch.Add(-time.Millisecond)},
+		},
+		{
+			// Go renders year -1 as "-0001", five characters where the layout
+			// has four, so its text no longer sorts as its time does.
+			name:    "a writtenAt before year 1 is refused and no row is created",
+			refused: progressWrite{position: 120, writtenAt: time.Date(-1, 1, 1, 0, 0, 0, 0, time.UTC)},
+		},
+		{
+			// The stored row differs from the refused write in every checked
+			// field, so a write that landed even partly shows up.
+			name:    "a refused writtenAt over an existing stamped row leaves it untouched",
+			stored:  &progressWrite{position: 600, completed: true, writtenAt: writtenAtBase},
+			refused: progressWrite{position: 120, writtenAt: writtenAtEpoch.Add(-time.Millisecond)},
+		},
+		{
+			// Over an unstamped row the ordering rule would apply the write, so
+			// only the refusal keeps this row as it was: the stamped case above
+			// is held by the ordering alone even without the range check.
+			name:    "a refused writtenAt over an existing unstamped row leaves it untouched",
+			stored:  &progressWrite{position: 600, completed: true},
+			refused: progressWrite{position: 120, writtenAt: writtenAtEpoch.Add(-time.Millisecond)},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: Upsert's error against ErrWrittenAtRange; then
+			// Get's error against ErrNotFound when nothing was stored, or the
+			// read-back PositionSeconds, Completed and WrittenAt when a row was.
+			t.Parallel()
+
+			db := openIndex(t)
+			if tc.stored != nil {
+				upsertWritten(t, db, *tc.stored)
+			}
+
+			// Called directly rather than through upsertWritten, which fails
+			// the test on the error this scenario expects.
+			_, err := db.Progress().Upsert(t.Context(), library.Progress{
+				UserID:          library.HouseholdUserID,
+				ItemType:        library.ItemMovie,
+				ItemID:          orderedItemID,
+				PositionSeconds: tc.refused.position,
+				DurationSeconds: 5400,
+				Completed:       tc.refused.completed,
+				WrittenAt:       tc.refused.writtenAt,
+			})
+			if !errors.Is(err, storage.ErrWrittenAtRange) {
+				t.Errorf("Upsert() written at %v = %v, want ErrWrittenAtRange", tc.refused.writtenAt, err)
+			}
+
+			if tc.stored == nil {
+				read, err := db.Progress().Get(t.Context(), library.HouseholdUserID, library.ItemMovie, orderedItemID)
+				if !errors.Is(err, storage.ErrNotFound) {
+					t.Errorf("Get() after the refused write = %+v, %v; want ErrNotFound", read, err)
+				}
+				return
+			}
+
+			read := readWritten(t, db)
+			if read.PositionSeconds != tc.stored.position {
+				t.Errorf("Get() PositionSeconds = %v, want the stored %v", read.PositionSeconds, tc.stored.position)
+			}
+			if read.Completed != tc.stored.completed {
+				t.Errorf("Get() Completed = %t, want the stored %t", read.Completed, tc.stored.completed)
+			}
+			if want := storedWrittenAt(tc.stored.writtenAt); !read.WrittenAt.Equal(want) {
+				t.Errorf("Get() WrittenAt = %v, want the stored %v", read.WrittenAt, want)
+			}
+		})
+	}
+}
+
+// TestProgressWrittenAtEpoch checks that Upsert accepts the lower bound itself,
+// 1970-01-01T00:00:00Z. See the file header, scenario 14.
+func TestProgressWrittenAtEpoch(t *testing.T) {
+	t.Parallel()
+
+	t.Run("exactly 1970-01-01T00:00:00Z is accepted and stored", func(t *testing.T) {
+		// Attributes checked: the returned and the read-back PositionSeconds and
+		// WrittenAt of a write stamped with the epoch.
+		t.Parallel()
+
+		db := openIndex(t)
+		returned := upsertWritten(t, db, progressWrite{position: 120, writtenAt: writtenAtEpoch})
+		read := readWritten(t, db)
+
+		for _, got := range []struct {
+			what     string
+			progress library.Progress
+		}{
+			{"Upsert() returned", returned},
+			{"Get() read back", read},
+		} {
+			if got.progress.PositionSeconds != 120 {
+				t.Errorf("%s PositionSeconds = %v, want 120", got.what, got.progress.PositionSeconds)
+			}
+			if !got.progress.WrittenAt.Equal(writtenAtEpoch) {
+				t.Errorf("%s WrittenAt = %v, want %v", got.what, got.progress.WrittenAt, writtenAtEpoch)
+			}
+		}
+	})
 }

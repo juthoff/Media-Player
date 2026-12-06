@@ -39,13 +39,12 @@ func qualifyColumns(alias, columns string) string {
 
 // formatWrittenAt renders a client's sample time for storage, in UTC and
 // truncated to the millisecond; the zero time, meaning none was sent, is NULL.
+// Text order is time order only for four-digit years, a range its one caller,
+// ProgressRepo.Upsert, holds at both ends before it formats anything (#1399).
 func formatWrittenAt(t time.Time) sql.NullString {
 	if t.IsZero() {
 		return sql.NullString{}
 	}
-	// INVARIANT: text order is time order only for 4-digit years. Upsert clamps
-	// the future to now and api.UpsertProgress refuses anything before 1970; a
-	// direct caller must keep to that range.
 	return sql.NullString{
 		String: t.UTC().Truncate(time.Millisecond).Format(writtenAtLayout),
 		Valid:  true,

@@ -73,14 +73,20 @@ type ProgressRepo struct {
 // applied as it arrives; one without keeps the stored WrittenAt. A WrittenAt
 // ahead of the server's clock is stored as the server's present, so a device
 // whose clock runs fast cannot hold every other device's writes off until its
-// own time comes round.
+// own time comes round. One before 1970 is refused with ErrWrittenAtRange and
+// nothing is written (#1399): together the two bounds keep every stored
+// written_at inside the four-digit years its text ordering depends on.
 //
 // It deliberately does not check that the title exists. A position can outlive
 // the row it names — a rescan may have deleted and re-created it — and refusing
 // the write would lose the only copy of something that cannot be recovered.
 func (r *ProgressRepo) Upsert(ctx context.Context, progress library.Progress) (library.Progress, error) {
-	now := time.Now()
 	written := progress.WrittenAt
+	// The zero time is "none was sent", which formatWrittenAt stores as NULL.
+	if !written.IsZero() && written.Before(time.Unix(0, 0)) {
+		return library.Progress{}, fmt.Errorf("writing playback progress: %w", ErrWrittenAtRange)
+	}
+	now := time.Now()
 	if written.After(now) {
 		written = now
 	}

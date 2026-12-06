@@ -143,8 +143,9 @@ func (s *Server) UpsertProgress(w http.ResponseWriter, r *http.Request, pType ge
 
 	// Ordered by the sample time: a write older than the stored one is ignored
 	// in storage and answered with the stored position, as the contract says.
-	// A time before 1970 is no device's clock, and one before year 1 in UTC
-	// would not fit storage's fixed-width layout, so both are refused here.
+	// A time before 1970 is no device's clock. Storage refuses one itself
+	// (storage.ErrWrittenAtRange, #1399); checking here first is what makes
+	// the answer a 400 naming the field rather than a 500.
 	var writtenAt time.Time
 	if update.WrittenAt != nil {
 		if update.WrittenAt.Before(time.Unix(0, 0)) {
