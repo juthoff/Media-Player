@@ -34,7 +34,10 @@
  *    a zero position, the `href` and `button--primary` class of the link
  *    named `Play`, and the number of links named `Start over` (zero).
  * 9. A started movie offers Resume and Start over: the `href` and class of
- *    the link named `Resume from 31:20`, and of the link named `Start over`.
+ *    the link named `Resume from 31:20`, and of the link named `Start over`;
+ *    and its position is set apart in the Resume link: the number of
+ *    `span.detail__resume-at` in it (one), that span's text (`from 31:20`)
+ *    and the link's whole text (`Resume from 31:20`).
  * 10. A series shows its counts: the dialog's text holding `3 seasons` and
  *     `33 episodes`, or `1 season` and `1 episode` without a plural `s`.
  * 11. The season picker lists every season: the `SELECT` labelled `Season`,
@@ -898,6 +901,21 @@ describe("TitleDetail", () => {
       expect(
         within(dialog).queryAllByRole("link", { name: "Play" }).length,
       ).toBe(0);
+    });
+
+    it("sets the position apart in the Resume link, as from 31:20", async () => {
+      // Asserts: the count of span.detail__resume-at in the Resume link, its text, and the link's whole text.
+      const dialog = await renderMovie({
+        progress: movieProgress(1880, false),
+      });
+
+      const resume = within(dialog).getByRole("link", {
+        name: "Resume from 31:20",
+      });
+      const spans = resume.querySelectorAll("span.detail__resume-at");
+      expect(spans.length).toBe(1);
+      expect(spans[0]?.textContent).toBe("from 31:20");
+      expect(resume.textContent).toBe("Resume from 31:20");
     });
   });
 

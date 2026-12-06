@@ -86,7 +86,7 @@
  *
  * Out of scope: the billboard's look (checked by eye in Storybook), how the
  * home page picks the title (`library/pickBillboard.test.ts`), and a movie's
- * route and resume position on their own (`library/movieAction.test.ts`).
+ * route and wording on their own (`library/movieAction.test.ts`).
  */
 import type { components } from "@media-player/api-client";
 import {

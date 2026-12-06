@@ -18,7 +18,7 @@ import { movieAction } from "../library/movieAction";
 import { pickAction } from "../library/pickAction";
 import { primaryEpisode } from "../library/primaryEpisode";
 import { type LoadedTitle, useTitle } from "../library/useTitle";
-import { countLabel, formatClock, formatRuntime } from "../ui/format";
+import { countLabel, formatRuntime } from "../ui/format";
 import { FrameImage } from "../ui/FrameImage";
 import { CloseIcon, PlayIcon } from "../ui/icons";
 import { IsolatedText } from "../ui/IsolatedText";
@@ -303,29 +303,27 @@ interface MovieActionsProps {
 /**
  * A movie's buttons: Resume from its position and Start over when it is in
  * progress by the player's own rule (`resumePosition`, through `movieAction`,
- * which the home billboard shares), otherwise Play.
+ * which the home billboard shares), otherwise Play. The words are
+ * `movieAction`'s too (#1420); only the position's own style is added here.
  *
  * @param props - The movie.
  * @returns The buttons.
  */
 function MovieActions({ movie }: MovieActionsProps): ReactElement {
-  // Routed as the home billboard's through movieAction; the words are built
-  // in both places and held equal by Billboard.test.tsx (#1398).
-  const { href, startOverHref, resumeAt } = movieAction(movie);
+  // INVARIANT: verb, a space, then from (movieAction's contract). The space
+  // keeps the link's name `Resume from 31:20`, the same as the billboard's.
+  const { href, startOverHref, verb, from } = movieAction(movie);
   return (
     <PlayActions
       href={href}
       startOverHref={startOverHref}
       label={
-        resumeAt > 0 ? (
-          <>
-            Resume{" "}
-            <span className="detail__resume-at">
-              from {formatClock(resumeAt)}
-            </span>
-          </>
+        from === null ? (
+          verb
         ) : (
-          "Play"
+          <>
+            {verb} <span className="detail__resume-at">{from}</span>
+          </>
         )
       }
     />

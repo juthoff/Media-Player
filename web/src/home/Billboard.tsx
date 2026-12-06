@@ -12,7 +12,7 @@ import { pickAction } from "../library/pickAction";
 import { type EpisodePick, primaryEpisode } from "../library/primaryEpisode";
 import { type LoadedTitle, useTitle } from "../library/useTitle";
 import { routeHash } from "../route";
-import { countLabel, formatClock, formatRuntime } from "../ui/format";
+import { countLabel, formatRuntime } from "../ui/format";
 import { FrameImage } from "../ui/FrameImage";
 import { InfoIcon, PlayIcon } from "../ui/icons";
 import { IsolatedText } from "../ui/IsolatedText";
@@ -73,11 +73,11 @@ interface PrimaryAction {
 
 /**
  * The billboard's primary button, routed and worded as the detail's. A movie
- * goes by `movieAction` (#1398): `Resume from 31:20` once the detail says it
- * is in progress, else `Play` from the start, which is also what it says
- * until the detail answers. A series goes by the pick's `pickAction`
- * (#1392), with a plain `Play` to its detail until the detail names an
- * episode or when it has none.
+ * goes by `movieAction`, words included (#1398, #1420): `Resume from 31:20`
+ * once the detail says it is in progress, else `Play` from the start, which
+ * is also what it says until the detail answers. A series goes by the pick's
+ * `pickAction` (#1392), with a plain `Play` to its detail until the detail
+ * names an episode or when it has none.
  *
  * @param title - The featured title.
  * @param detail - What the title's detail said, once it answered.
@@ -90,16 +90,11 @@ function primaryAction(
   titleRoute: string,
 ): PrimaryAction {
   if (title.type === "movie") {
-    const { href, resumeAt } = movieAction({
+    const { href, verb, from } = movieAction({
       id: title.summary.id,
       progress: detail?.progress,
     });
-    // The words are built here and in TitleDetail's MovieActions separately;
-    // only Billboard.test.tsx holds the two to the same text (#1398).
-    return {
-      href,
-      label: resumeAt > 0 ? `Resume from ${formatClock(resumeAt)}` : "Play",
-    };
+    return { href, label: from === null ? verb : `${verb} ${from}` };
   }
   const pick = detail?.pick ?? null;
   if (pick === null) {

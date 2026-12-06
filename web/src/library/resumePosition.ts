@@ -30,7 +30,7 @@ export interface RecordedPosition {
  * @example
  * ```ts
  * const at = resumePosition(movie.progress);
- * at > 0 ? `Resume from ${formatClock(at)}` : "Play";
+ * video.currentTime = at;
  * ```
  */
 export function resumePosition(progress: RecordedPosition | undefined): number {
