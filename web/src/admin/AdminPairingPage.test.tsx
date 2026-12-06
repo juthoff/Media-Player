@@ -56,6 +56,16 @@
  * 10. Typing in either field clears a form error: the absence of the
  *     `unauthorized` message after editing the token, and after editing the
  *     name.
+ * 11. An issued code takes the focus (#1290): `document.activeElement` is the
+ *     `<code>` element once `issuePairing` answers, and its `tabIndex` (-1,
+ *     focusable without joining the tab order).
+ * 12. Leaving the code returns the focus to the form (#1290):
+ *     `document.activeElement` is the `Admin token` field after Done, and
+ *     after `expiresAt` passes.
+ * 13. The copy status is one live region for the code's whole life (#1290):
+ *     the `status` role's element and its `textContent` (empty) before Copy,
+ *     and that the element after Copy resolves is the same node, now holding
+ *     `Copied.`.
  *
  * Out of scope: HTTP and the empty-token refusal (`api/client.test.ts`), how
  * each state is drawn (`AdminPairingView.test.tsx`), and routing to the page
@@ -655,6 +665,59 @@ describe("AdminPairingPage", () => {
       fireEvent.click(issueButton());
       expect(fake.issuePairing).toHaveBeenCalledTimes(2);
       expect(fake.issuePairing.mock.calls[1]?.[1]).toBe(ADMIN_TOKEN);
+    });
+  });
+
+  describe("focus and announcements", () => {
+    it("moves the focus to the issued code", async () => {
+      // Asserts: document.activeElement is the <code> element; its tabIndex.
+      const { fake, container } = renderPage();
+      await issue(fake);
+
+      const code = codeElement(container);
+      expect(code).not.toBeNull();
+      expect(document.activeElement).toBe(code);
+      expect(code?.tabIndex).toBe(-1);
+    });
+
+    it("returns the focus to the Admin token field after Done", async () => {
+      // Asserts: document.activeElement is the Admin token field.
+      const { fake } = renderPage();
+      await issue(fake);
+
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+
+      expect(document.activeElement).toBe(tokenField());
+    });
+
+    it("returns the focus to the Admin token field when the code expires", async () => {
+      // Asserts: document.activeElement is the Admin token field.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { fake } = renderPage();
+      await issue(fake);
+
+      act(() => {
+        vi.advanceTimersByTime(LIFETIME_MS);
+      });
+
+      expect(document.activeElement).toBe(tokenField());
+    });
+
+    it("announces Copied. by changing a status that was already there, empty", async () => {
+      // Asserts: status element and textContent before Copy; the same node and its textContent after Copy resolves.
+      const { fake } = renderPage();
+      await issue(fake);
+      const before = screen.getByRole("status");
+      expect(before.textContent).toBe("");
+
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+      await act(async () => {
+        nth(fake.writes, 0).resolve();
+      });
+
+      const after = screen.getByRole("status");
+      expect(after).toBe(before);
+      expect(after.textContent).toBe(COPIED);
     });
   });
 

@@ -39,10 +39,16 @@
  *     call counts after render (0) and after one click (1), and the absence of
  *     the `Admin token` field and the `Issue code` button.
  * 13. The copy outcome shows its own message in a status: the `status` role's
- *     `textContent` for `copied` and `failed`, and neither message for `idle`.
+ *     `textContent` for `copied` and `failed`, and for `idle` a `status` that
+ *     is present but empty (#1290), with neither message.
  * 14. The view is stateless: per state, after rendering and pressing every
  *     button, `localStorage.length`, `sessionStorage.length` and the number of
  *     calls to a stubbed `fetch` are all 0.
+ * 15. Focus moves only when the status changes (#1290): after the first
+ *     render of either state `document.activeElement` is `document.body`; a
+ *     rerender from form to issued focuses the `<code>` element, one from
+ *     issued to form the `Admin token` field, and a rerender within the form
+ *     (an error arriving) leaves the focus where it was.
  *
  * Out of scope: how the states follow one another and the API call behind
  * them (`AdminPairingPage.test.tsx`), the format of the `<time>` element's own
@@ -182,10 +188,12 @@ afterEach(() => {
  * Renders the view in `state` with a fresh mock for every callback.
  *
  * @param state - The state to show.
- * @returns The render's container and the callback mocks.
+ * @returns The render's container, a function that rerenders the same view
+ *   in another state with the same callbacks, and the callback mocks.
  */
 function renderView(state: AdminPairingViewState): {
   container: HTMLElement;
+  rerender: (next: AdminPairingViewState) => void;
 } & Callbacks {
   const callbacks: Callbacks = {
     onAdminTokenChange: vi.fn<(token: string) => void>(),
@@ -194,10 +202,15 @@ function renderView(state: AdminPairingViewState): {
     onCopy: vi.fn<() => void>(),
     onDone: vi.fn<() => void>(),
   };
-  const { container } = render(
+  const { container, rerender } = render(
     <AdminPairingView state={state} {...callbacks} />,
   );
-  return { container, ...callbacks };
+  return {
+    container,
+    rerender: (next) =>
+      rerender(<AdminPairingView state={next} {...callbacks} />),
+    ...callbacks,
+  };
 }
 
 /**
@@ -528,12 +541,46 @@ describe("AdminPairingView", () => {
       },
     );
 
-    it("shows no copy message before a copy", () => {
-      // Asserts: absence of both copy messages.
+    it("keeps an empty status and no copy message before a copy", () => {
+      // Asserts: status role textContent; absence of both copy messages.
       renderView(issued({ copy: "idle" }));
 
+      expect(screen.getByRole("status").textContent).toBe("");
       expect(screen.queryByText(COPIED)).toBeNull();
       expect(screen.queryByText(COPY_FAILED)).toBeNull();
+    });
+  });
+
+  describe("focus", () => {
+    it.each([
+      { label: "form", state: form() },
+      { label: "issued", state: issued() },
+    ])("moves no focus on the first render of $label", ({ state }) => {
+      // Asserts: document.activeElement is document.body.
+      renderView(state);
+
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it("focuses the code when the form gives way to it, and the token field when it gives way back", () => {
+      // Asserts: document.activeElement after each rerender (<code>, then Admin token).
+      const { container, rerender } = renderView(form());
+
+      rerender(issued());
+      expect(document.activeElement).toBe(container.querySelector("code"));
+
+      rerender(form());
+      expect(document.activeElement).toBe(tokenField());
+    });
+
+    it("leaves the focus alone when the form only gains an error", () => {
+      // Asserts: document.activeElement is the Device name field after the rerender.
+      const { rerender } = renderView(form({ issuing: true }));
+      nameField().focus();
+
+      rerender(form({ error: "failed" }));
+
+      expect(document.activeElement).toBe(nameField());
     });
   });
 

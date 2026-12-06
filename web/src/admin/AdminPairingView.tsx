@@ -4,6 +4,8 @@ import "../ui/authScreen.css";
 import {
   type FormEvent,
   type ReactElement,
+  type RefObject,
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -100,6 +102,11 @@ export function groupsOfFour(code: string): string {
  * owns the request, the expiry and the clipboard. Drawn as the themed card
  * of `ui/authScreen.css` (#1312), the code large and monospaced.
  *
+ * It does own the focus (#1290): when the status changes, the control that
+ * held it is gone, so the focus moves to the issued code, or back to the
+ * `Admin token` field when the form returns (Done or expiry). The first
+ * render moves nothing, so opening the page does not jump the focus.
+ *
  * @example
  * ```tsx
  * <AdminPairingView
@@ -113,27 +120,51 @@ export function groupsOfFour(code: string): string {
  * ```
  */
 export function AdminPairingView(props: AdminPairingViewProps): ReactElement {
+  const status = props.state.status;
+  /** The admin-token field, while the form is shown. */
+  const tokenField = useRef<HTMLInputElement>(null);
+  /** The issued code, while it is shown. */
+  const code = useRef<HTMLElement>(null);
+  /**
+   * The status the focus was last placed for. Compared rather than a
+   * first-render flag, so StrictMode's simulated remount moves nothing.
+   */
+  const focusedFor = useRef(status);
+  useEffect(() => {
+    if (focusedFor.current === status) {
+      return;
+    }
+    focusedFor.current = status;
+    (status === "issued" ? code : tokenField).current?.focus();
+  }, [status]);
   return (
     <section className="auth-card" aria-labelledby="admin-pairing-heading">
       <h2 id="admin-pairing-heading">Issue a pairing code</h2>
       {props.state.status === "form" ? (
-        <IssueForm {...props} state={props.state} />
+        <IssueForm {...props} state={props.state} focusTarget={tokenField} />
       ) : (
-        <IssuedCode {...props} state={props.state} />
+        <IssuedCode {...props} state={props.state} focusTarget={code} />
       )}
     </section>
   );
 }
 
-/** {@link AdminPairingViewProps} narrowed to the state of one status. */
-type PropsFor<S extends AdminPairingViewState["status"]> = Omit<
-  AdminPairingViewProps,
-  "state"
-> & { state: Extract<AdminPairingViewState, { status: S }> };
+/**
+ * {@link AdminPairingViewProps} narrowed to the state of one status, with the
+ * ref of the element that takes the focus when the view switches to it.
+ */
+type PropsFor<
+  S extends AdminPairingViewState["status"],
+  E extends HTMLElement,
+> = Omit<AdminPairingViewProps, "state"> & {
+  state: Extract<AdminPairingViewState, { status: S }>;
+  focusTarget: RefObject<E>;
+};
 
 /**
  * The admin token and device name fields and the button that issues a code.
  * The token field is a password field, so it is neither shown nor remembered.
+ * It is also the field the focus returns to, through `focusTarget`.
  *
  * @param props - The view's props, in the `form` state.
  * @returns The form.
@@ -143,12 +174,12 @@ function IssueForm({
   onAdminTokenChange,
   onDeviceNameChange,
   onIssue,
-}: PropsFor<"form">): ReactElement {
+  focusTarget: tokenField,
+}: PropsFor<"form", HTMLInputElement>): ReactElement {
   const disabled =
     state.issuing ||
     state.adminToken.trim() === "" ||
     state.deviceName.trim() === "";
-  const tokenField = useRef<HTMLInputElement>(null);
   const errorId = useId();
   /** A refused token is the token field's fault, so the error describes it. */
   const tokenRefused = state.error === "unauthorized";
@@ -214,7 +245,11 @@ function IssueForm({
 /**
  * The issued code, grouped and in monospace, its expiry, Copy and Done. The
  * device's name is the server's copy of it, rendered through
- * {@link IsolatedText} since the operator typed it.
+ * {@link IsolatedText} since the operator typed it. The code is focusable
+ * (`tabIndex={-1}`, outside the tab order) so the focus can land on it, and
+ * a screen reader read it, the moment it appears. The Copy status is always
+ * rendered, empty while idle, so its message is announced as a change to a
+ * live region the reader already knows rather than an insertion it may miss.
  *
  * @param props - The view's props, in the `issued` state.
  * @returns The code and its controls.
@@ -223,14 +258,19 @@ function IssuedCode({
   state,
   onCopy,
   onDone,
-}: PropsFor<"issued">): ReactElement {
+  focusTarget,
+}: PropsFor<"issued", HTMLElement>): ReactElement {
   return (
     <>
       <p>
         Code for <IsolatedText text={state.deviceName} />:
       </p>
       <p>
-        <code className="auth-card__code auth-card__code--long">
+        <code
+          ref={focusTarget}
+          tabIndex={-1}
+          className="auth-card__code auth-card__code--long"
+        >
           {groupsOfFour(state.deviceCode)}
         </code>
       </p>
@@ -256,11 +296,9 @@ function IssuedCode({
           Done
         </button>
       </div>
-      {state.copy !== "idle" && (
-        <p className="auth-card__meta" role="status">
-          {COPY_MESSAGES[state.copy]}
-        </p>
-      )}
+      <p className="auth-card__meta" role="status">
+        {state.copy === "idle" ? "" : COPY_MESSAGES[state.copy]}
+      </p>
     </>
   );
 }
