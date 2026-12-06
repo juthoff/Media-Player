@@ -69,6 +69,12 @@ used, and the accent colour is the app's own. "Inspired by" means the patterns b
   scrubber with elapsed and remaining time, volume, one "Audio & subtitles" panel holding the two
   menus ADR 0019 introduced, and fullscreen; for an episode, a next-episode button. The overlay
   fades after three seconds without input and returns on any pointer move, tap or key.
+- Clicking the video itself depends on the input (#1327): a mouse click plays or pauses, as on a
+  desktop streaming site; a touch or pen tap only shows the controls when they are hidden, or
+  hides them when they are shown, and never toggles play, since on a phone or tablet the first tap
+  is how the viewer reaches the controls at all. While paused, or with the panel open, the
+  controls always show, so there a tap changes nothing. A click with no pointer press before it
+  counts as a mouse click. Clicks on the controls themselves only do what that control does.
 - Keyboard: Space or K play/pause, ← and → seek 10 s, ↑ and ↓ volume, F fullscreen, M mute, Esc
   leaves fullscreen and then the player.
 - Progress is recorded while a title plays, a started title opens on Resume with a Start over

@@ -11,9 +11,9 @@ title. The keyboard drives all of it.
 
 | Path | |
 |---|---|
-| `Player.tsx` | `Player({ title, context?, streamUrl, onError?, onLoaded?, startAt?, resume?, subtitles?, audio?, onSample?, next? })`: the full-viewport stage, a `<video>` without native controls on the signed URL and the `PlayerOverlay` over it, fed from the element's events; the controls, the keyboard shortcuts, auto-hide, full screen (Safari's own player on an iPhone), one polite announcer, media errors and resuming at `startAt`; with `subtitles`, one `<track>` on the loaded Blob URL; with `audio`, the chosen `audioTracks` entry enabled, and the audio menu offered when the browser's list lines up; with `onSample`, the progress samples; with `next`, the Next episode link and the Up next card from `UP_NEXT_LEAD_SECONDS` (20) before the end. |
+| `Player.tsx` | `Player({ title, context?, streamUrl, onError?, onLoaded?, startAt?, resume?, subtitles?, audio?, onSample?, next? })`: the full-viewport stage, a `<video>` without native controls on the signed URL and the `PlayerOverlay` over it, fed from the element's events; the controls, the keyboard shortcuts, auto-hide, full screen (Safari's own player on an iPhone), a click on the video (mouse: play/pause; touch: show or hide the controls), one polite announcer, media errors and resuming at `startAt`; with `subtitles`, one `<track>` on the loaded Blob URL; with `audio`, the chosen `audioTracks` entry enabled, and the audio menu offered when the browser's list lines up; with `onSample`, the progress samples; with `next`, the Next episode link and the Up next card from `UP_NEXT_LEAD_SECONDS` (20) before the end. |
 | `Player.css` | The black stage filling the viewport, the letterboxed video, the idle cursor, and the subtitle-failure notice. |
-| `Player.test.tsx` | The `<video>` attributes, the title rendered as text, the URL never logged or stored, the error, seek and resume hooks, the subtitle `<track>` and menu, the audio menu against a stubbed `audioTracks`, the overlay fed from media events, every control, full screen in each kind of browser, every shortcut and where it is ignored, auto-hide with fake timers, the announcer, when the panel exists, the progress samples, and the Next episode link, the Up next card's timing, countdown, hand-over, dismissal and announcement, the card hidden under the open panel and counting on, the overlay's Next episode handing over only inside the Up next window, and Escape peeling the panel, the card, full screen and the player one per press. |
+| `Player.test.tsx` | The `<video>` attributes, the title rendered as text, the URL never logged or stored, the error, seek and resume hooks, the subtitle `<track>` and menu, the audio menu against a stubbed `audioTracks`, the overlay fed from media events, every control, full screen in each kind of browser, every shortcut and where it is ignored, auto-hide with fake timers, a mouse click on the video toggling play and a touch or pen tap only showing or hiding the controls, the announcer, when the panel exists, the progress samples, and the Next episode link, the Up next card's timing, countdown, hand-over, dismissal and announcement, the card hidden under the open panel and counting on, the overlay's Next episode handing over only inside the Up next window, and Escape peeling the panel, the card, full screen and the player one per press. |
 | `PlayerOverlay.tsx` | `PlayerOverlay(props)`: the stateless controls — Back, the title line (`Series · S2:E4 · Episode`), play or pause and the ten-second skips, the scrubber with its buffered range and time as text, elapsed and remaining, mute and volume, Next episode (given `nextHref`; a click goes to `onNext` instead, given one), full screen, and the Audio & subtitles panel. |
 | `PlayerOverlay.css` | The gradient top and bottom bars, the centre buttons, the drawn track under an invisible range input, the panel card, the fade when idle, and the narrow layout. |
 | `PlayerOverlay.test.tsx` | Every control's name, value, value text and callback, the heading's parts and isolation, the clamped widths, the panel's wiring, Next episode's click going to `onNext` given one and left to the link without, and statelessness. |
@@ -30,8 +30,8 @@ title. The keyboard drives all of it.
 | `NextEpisodeCard.stories.test.tsx` | Renders every story: the story names, the frame or none, each button, the card hidden under the open panel, markup shown as text, nothing stored. |
 | `playerKeys.ts` | `playerKeyAction(event)`: the shortcut a key names — Space/K, ←/→, ↑/↓, F, M, C, Escape — or none, and never with Alt, Control or Command held. |
 | `playerKeys.test.ts` | Each key, both cases, modifiers, and keys that are not shortcuts. |
-| `useAutoHide.ts` | `useAutoHide(active, delayMs?)`: whether the controls are shown, hiding them three seconds after the last `wake` while `active`. |
-| `useAutoHide.test.ts` | The countdown, wake, inactive, toggling active, a custom delay and no timer left behind, with fake timers. |
+| `useAutoHide.ts` | `useAutoHide(active, delayMs?)`: whether the controls are shown, hiding them three seconds after the last `wake` while `active`, or at once on `hide` until the next wake. |
+| `useAutoHide.test.ts` | The countdown, wake, inactive, toggling active, a custom delay, no timer left behind, `hide` while active and inactive, and stable `wake` and `hide`, with fake timers. |
 | `AudioMenu.tsx` | `AudioMenu({ tracks, selected, onSelect, supported })`: a labelled `<select>` of every audio track, unplayable ones disabled with their reason; nothing when unsupported or with fewer than two tracks. |
 | `AudioMenu.test.tsx` | Hidden states, options and labels, disabled tracks, the selected value, `onSelect`, and an untrusted title shown as text. |
 | `AudioMenu.stories.tsx` | `SingleTrack`, `SeveralTracks`, `UnplayableTracks`, `RememberedPreference`, `Unsupported`, and the shared `FIXTURE_AUDIO_TRACKS`. |
@@ -108,6 +108,7 @@ this again on every new choice.
 <video> play, pause, timeupdate, durationchange, progress, volumechange ──► media state ──► <PlayerOverlay/>
 <PlayerOverlay/> buttons and sliders ──► video.play() / pause() / currentTime / volume / muted
 document keydown ──► playerKeyAction ──► the same actions;  any input ──► useAutoHide.wake()
+<video> click ──mouse──► play / pause;  ──touch, pen──► controls shown? useAutoHide.hide() : (already woken)
 ```
 
 `Player` mirrors the element's events into the state the overlay draws, and every control writes
@@ -157,6 +158,15 @@ before it routes on (from the overlay's link only within the Up next window), an
 - **Hidden controls stay reachable.** Auto-hide only fades the overlay and hides the cursor; the
   controls keep their place in the tab order, any key or pointer move wakes them, and a focused
   control shows them. They never hide while paused or with the panel open.
+- **A click on the video depends on the pointer** (#1327, ADR 0036). A mouse click plays or
+  pauses. A touch or pen tap never does: it shows hidden controls (the stage's `pointerdown`
+  wakes them) or hides shown ones through `useAutoHide`'s `hide`, since on touch the first tap is
+  how the viewer reaches the controls. The click itself carries no reliable pointer type in every
+  Safari, so the video's `pointerdown` notes the type, and whether the controls showed before it
+  woke them, for the click that follows; a click with no press before it counts as a mouse click.
+  The handler sits on the `<video>`, whose siblings are the overlay and the Up next card, so a
+  click on a control never reaches it. The overlay's middle lets pointers through to the video;
+  its top and bottom bars do not while shown.
 - **A field owns its keys.** Shortcuts are ignored while a slider, select or text field has focus,
   except Escape, and Space is left to a focused button, which it already activates. A link is
   not a button: Space does not follow it but scrolls the page, so on a focused link, as anywhere

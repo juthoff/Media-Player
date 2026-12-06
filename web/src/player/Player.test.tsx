@@ -258,6 +258,29 @@
  * 82. The window is the card's due window whether or not the card shows: with
  *     the card dismissed and with it hidden under the open panel, the
  *     `fireEvent` return value and the `ended` samples after the click.
+ *
+ * A click or tap on the video (#1327, ADR 0036), on fake timers; the input
+ * type is the `pointerType` of the `pointerdown` before the click:
+ * 83. A mouse click toggles play: the number of calls to `play` and `pause`
+ *     and the announcer's text after a click while paused and one while
+ *     playing.
+ * 84. A click with no `pointerdown` before it counts as a mouse click, and a
+ *     touch `pointerdown` is used up by its own click: the number of calls to
+ *     `play` after a bare click, and after a touch tap followed by a bare
+ *     click.
+ * 85. A touch tap on hidden controls shows them without toggling play, and
+ *     they hide again after the delay: `player-overlay--hidden` right after
+ *     the tap and at 2999 and 3000 ms after it, and the calls to `play` and
+ *     `pause`.
+ * 86. A touch or pen tap on shown controls hides them without toggling play:
+ *     `player-overlay--hidden` after each tap, and the calls to `play` and
+ *     `pause`.
+ * 87. While paused a touch tap neither plays nor hides the controls, which
+ *     stay as they always do while paused: `player-overlay--hidden` and the
+ *     calls to `play`.
+ * 88. Clicks and taps on the overlay act as the control hit and nothing more:
+ *     a mouse click on Play and on the title calls `play` once (from the
+ *     button) and a touch tap on the bottom bar leaves the controls shown.
  */
 import type { components } from "@media-player/api-client";
 import {
@@ -3098,5 +3121,138 @@ describe("Player edge paths", () => {
       focusable.remove();
     }
     expect(play).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Player click and tap on the video", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /**
+   * Moves the fake clock on inside `act`.
+   *
+   * @param ms - How far.
+   */
+  function advance(ms: number): void {
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+  }
+
+  /**
+   * Presses and releases a pointer on `target`, as a browser reports a click
+   * or a tap: a `pointerdown` of that type, then the `click`.
+   *
+   * @param target - What is clicked.
+   * @param pointerType - `mouse`, `touch` or `pen`.
+   */
+  function tap(target: Element, pointerType: string): void {
+    fireEvent.pointerDown(target, { pointerType });
+    fireEvent.click(target);
+  }
+
+  it("toggles play on a mouse click", () => {
+    // Asserts: play and pause call counts and the announcer's text after a click while paused and one while playing.
+    const { play, pause } = stubPlayback();
+    const { video, root } = renderPlayer();
+
+    tap(video, "mouse");
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(announcer(root).textContent).toBe("Playing");
+    setPlaying(video, true);
+
+    tap(video, "mouse");
+    expect(pause).toHaveBeenCalledTimes(1);
+    expect(announcer(root).textContent).toBe("Paused");
+  });
+
+  it("counts a click without a pointerdown as a mouse click, a touch pointerdown serving its own click only", () => {
+    // Asserts: play call count after a bare click, and after a touch tap followed by a bare click.
+    const { play } = stubPlayback();
+    const { video } = renderPlayer();
+
+    fireEvent.click(video);
+    expect(play).toHaveBeenCalledTimes(1);
+
+    tap(video, "touch");
+    expect(play).toHaveBeenCalledTimes(1);
+    fireEvent.click(video);
+    expect(play).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows hidden controls on a touch tap without toggling play", () => {
+    // Asserts: player-overlay--hidden right after the tap and at 2999 and 3000 ms after it; play and pause call counts.
+    const { play, pause } = stubPlayback();
+    const { video, root } = renderPlayer();
+    setPlaying(video, true);
+    advance(3000);
+    expect(overlayHidden(root)).toBe(true);
+
+    tap(video, "touch");
+    expect(overlayHidden(root)).toBe(false);
+    advance(2999);
+    expect(overlayHidden(root)).toBe(false);
+    advance(1);
+    expect(overlayHidden(root)).toBe(true);
+
+    expect(play).not.toHaveBeenCalled();
+    expect(pause).not.toHaveBeenCalled();
+  });
+
+  it("hides shown controls on a touch or pen tap without toggling play", () => {
+    // Asserts: player-overlay--hidden after each tap; play and pause call counts.
+    const { play, pause } = stubPlayback();
+    const { video, root } = renderPlayer();
+    setPlaying(video, true);
+    expect(overlayHidden(root)).toBe(false);
+
+    tap(video, "touch");
+    expect(overlayHidden(root)).toBe(true);
+
+    tap(video, "pen");
+    expect(overlayHidden(root)).toBe(false);
+    tap(video, "pen");
+    expect(overlayHidden(root)).toBe(true);
+
+    expect(play).not.toHaveBeenCalled();
+    expect(pause).not.toHaveBeenCalled();
+  });
+
+  it("neither plays nor hides the controls on a touch tap while paused", () => {
+    // Asserts: player-overlay--hidden after the tap and later; play call count.
+    const { play } = stubPlayback();
+    const { video, root } = renderPlayer();
+
+    tap(video, "touch");
+    expect(overlayHidden(root)).toBe(false);
+    advance(10_000);
+    expect(overlayHidden(root)).toBe(false);
+    expect(play).not.toHaveBeenCalled();
+  });
+
+  it("leaves clicks and taps on the overlay to the control they hit", () => {
+    // Asserts: play call count after mouse clicks on Play and on the title; player-overlay--hidden after a touch tap on the bottom bar.
+    const { play } = stubPlayback();
+    const { video, root } = renderPlayer();
+
+    tap(button("Play"), "mouse");
+    expect(play).toHaveBeenCalledTimes(1);
+    tap(screen.getByRole("heading", { level: 2 }), "mouse");
+    expect(play).toHaveBeenCalledTimes(1);
+
+    setPlaying(video, true);
+    const bottom = root.querySelector(".player-overlay__bottom");
+    if (bottom === null) {
+      throw new Error("expected the overlay's bottom bar");
+    }
+    tap(bottom, "touch");
+    expect(overlayHidden(root)).toBe(false);
   });
 });

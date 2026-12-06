@@ -24,6 +24,13 @@
  *    500.
  * 10. Unmounting leaves no timer behind: `vi.getTimerCount()` after unmount,
  *     mid-countdown.
+ * 11. `hide` hides shown controls at once while active, and a wake brings them
+ *     back for a full delay (#1327): `visible` right after the hide, a delay
+ *     later, right after a wake, and at `delayMs - 1` and `delayMs` after it.
+ * 12. `hide` does nothing while inactive, as nothing else hides them then:
+ *     `visible` right after the hide and ten delays later.
+ * 13. `wake` and `hide` keep their identity across renders and wakes: the
+ *     functions after a wake, a hide and a rerender.
  */
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -194,5 +201,56 @@ describe("useAutoHide", () => {
     unmount();
 
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("hides shown controls at once on a hide while active, until the next wake", () => {
+    // Asserts: visible right after the hide, a delay later, right after a wake, and at delayMs - 1 and delayMs after it.
+    const { result } = renderAutoHide({ active: true });
+    advance(1000);
+
+    act(() => {
+      result.current.hide();
+    });
+    expect(result.current.visible).toBe(false);
+    advance(AUTO_HIDE_MS);
+    expect(result.current.visible).toBe(false);
+
+    act(() => {
+      result.current.wake();
+    });
+    expect(result.current.visible).toBe(true);
+    advance(AUTO_HIDE_MS - 1);
+    expect(result.current.visible).toBe(true);
+    advance(1);
+    expect(result.current.visible).toBe(false);
+  });
+
+  it("does nothing on a hide while inactive", () => {
+    // Asserts: visible right after the hide and ten delays later.
+    const { result } = renderAutoHide({ active: false });
+
+    act(() => {
+      result.current.hide();
+    });
+    expect(result.current.visible).toBe(true);
+    advance(AUTO_HIDE_MS * 10);
+    expect(result.current.visible).toBe(true);
+  });
+
+  it("keeps wake and hide the same functions across renders", () => {
+    // Asserts: the identity of wake and hide after a wake, a hide and a rerender.
+    const { result, rerender } = renderAutoHide({ active: true });
+    const { wake, hide } = result.current;
+
+    act(() => {
+      result.current.wake();
+    });
+    act(() => {
+      result.current.hide();
+    });
+    rerender({ active: false });
+
+    expect(result.current.wake).toBe(wake);
+    expect(result.current.hide).toBe(hide);
   });
 });

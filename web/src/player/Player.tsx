@@ -1,6 +1,7 @@
 import "./Player.css";
 
 import {
+  type PointerEvent,
   type ReactElement,
   type SyntheticEvent,
   useEffect,
@@ -80,6 +81,14 @@ interface MediaState {
   volume: number;
   /** Whether it is muted. */
   muted: boolean;
+}
+
+/** A press on the video, kept for the click that follows it (#1327). */
+interface VideoPress {
+  /** The press's `pointerType`: `mouse`, `touch` or `pen`. */
+  pointerType: string;
+  /** Whether the controls were shown before the press woke them. */
+  controlsShown: boolean;
 }
 
 /** The media state before the element has reported anything. */
@@ -247,7 +256,8 @@ export const UP_NEXT_LEAD_SECONDS = 20;
  * screen and the Audio & subtitles panel, which holds the
  * {@link SubtitleMenu} and the {@link AudioMenu}. The overlay fades after
  * three seconds without input while playing, and the keyboard drives
- * everything (`playerKeys`). On an iPhone, full screen hands the video to
+ * everything (`playerKeys`). A mouse click on the video plays or pauses; a
+ * touch or pen tap only shows or hides the controls (#1327). On an iPhone, full screen hands the video to
  * Safari's own player, which brings its own controls.
  *
  * Given `subtitles`, it mounts the chosen track's already-fetched Blob URL as
@@ -399,7 +409,10 @@ export function Player({
   // The panel exists only while the title has something for it; a stale
   // `panelOpen` must not pin the controls on screen.
   const panelShown = panelOpen && hasPanel;
-  const { visible, wake } = useAutoHide(media.playing && !panelShown);
+  const { visible, wake, hide } = useAutoHide(media.playing && !panelShown);
+  // The press a click on the video follows (#1327): its pointer type, and
+  // whether the controls showed before it woke them. Cleared by that click.
+  const press = useRef<VideoPress | null>(null);
   // Read at render: a browser either offers element full screen, or (iPhone)
   // only the video's own, or neither.
   const canElementFullscreen =
@@ -527,6 +540,35 @@ export function Player({
     if (choice >= 0) {
       subtitles.onSelect(choice);
       setAnnouncement("Subtitles on");
+    }
+  }
+
+  /**
+   * Notes a press on the video before the stage's own `pointerdown` wakes the
+   * controls, so the click after it knows the pointer type and whether they
+   * were shown.
+   *
+   * @param event - The video's `pointerdown`.
+   */
+  function handleVideoPointerDown(event: PointerEvent<HTMLVideoElement>): void {
+    press.current = { pointerType: event.pointerType, controlsShown: visible };
+  }
+
+  /**
+   * A click on the video (#1327, ADR 0036): a mouse click plays or pauses; a
+   * touch or pen tap only reveals the controls (the stage's `pointerdown`
+   * already woke them) or, when they were shown, hides them. A click with no
+   * press before it, as assistive technology may send, counts as a mouse
+   * click. The overlay's controls and the Up next card are the video's
+   * siblings, so a click on them never reaches here.
+   */
+  function handleVideoClick(): void {
+    const last = press.current;
+    press.current = null;
+    if (last === null || last.pointerType === "mouse") {
+      togglePlay();
+    } else if (last.controlsShown) {
+      hide();
     }
   }
 
@@ -827,6 +869,8 @@ export function Player({
         src={streamUrl}
         playsInline
         preload="metadata"
+        onPointerDown={handleVideoPointerDown}
+        onClick={handleVideoClick}
         onError={handleError}
         onLoadedMetadata={handleLoadedMetadata}
         onPlay={handlePlay}
