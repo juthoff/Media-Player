@@ -2,9 +2,9 @@ import "./HomePage.css";
 
 import { type ReactElement, useMemo } from "react";
 
-import { ApiError } from "../api/client";
 import { buildRows, libraryTitles } from "../library/buildRows";
 import { continueCardItem, titleCardItem } from "../library/cards";
+import { LibraryGate } from "../library/LibraryGate";
 import { useLibrary } from "../library/LibraryProvider";
 import { pickBillboard } from "../library/pickBillboard";
 import { Notice } from "../ui/Notice";
@@ -39,18 +39,31 @@ export function HomePage(): ReactElement {
   return (
     <>
       <h1 className="visually-hidden">Home</h1>
-      <HomeContent />
+      <LibraryGate
+        skeleton={
+          <>
+            <BillboardSkeleton />
+            <div className="home__rows">
+              <RowSkeleton />
+              <RowSkeleton />
+            </div>
+          </>
+        }
+      >
+        <HomeContent />
+      </LibraryGate>
     </>
   );
 }
 
 /**
- * What the home page shows for the library's current state.
+ * What the home page shows once the listings are loaded: the billboard and
+ * rows, or the empty state. Loading and failure are `LibraryGate`'s.
  *
- * @returns The billboard and rows, or the loading, empty or failed state.
+ * @returns The billboard and rows, or the empty state.
  */
 function HomeContent(): ReactElement {
-  const { state, retry, seed, client } = useLibrary();
+  const { state, seed, client } = useLibrary();
   const data = state.status === "ready" ? state.data : null;
   const rows = useMemo(() => (data === null ? [] : buildRows(data)), [data]);
   const featured = useMemo(
@@ -58,41 +71,6 @@ function HomeContent(): ReactElement {
     [data, seed],
   );
 
-  if (state.status === "loading") {
-    return (
-      <>
-        {/* The skeletons are decorative; this is what a screen reader hears. */}
-        <p className="visually-hidden" role="status">
-          Loading the library…
-        </p>
-        <BillboardSkeleton />
-        <div className="home__rows">
-          <RowSkeleton />
-          <RowSkeleton />
-        </div>
-      </>
-    );
-  }
-  if (state.status === "error") {
-    // A 401 has already forgotten the device token: only pairing again helps.
-    if (state.error instanceof ApiError && state.error.status === 401) {
-      return (
-        <Notice
-          tone="error"
-          title="This browser is not paired with the server yet."
-        />
-      );
-    }
-    return (
-      <Notice
-        tone="error"
-        title="The library could not be loaded."
-        action={{ label: "Try again", onClick: retry }}
-      >
-        <p>Check that the server is running, then try again.</p>
-      </Notice>
-    );
-  }
   if (featured === null && rows.length === 0) {
     return (
       <Notice tone="info" title="Your library is empty.">

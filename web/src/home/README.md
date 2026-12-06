@@ -9,7 +9,7 @@ watching, the library's common genres, every movie and every series (#1305).
 
 | Path | |
 |---|---|
-| `HomePage.tsx` | `HomePage()`: reads `useLibrary()` and shows skeletons of the billboard and two rows while loading (#1311), the billboard and rows once ready, an info `Notice` for an empty library, and an error `Notice` with Try again on a failure (none for an unpaired browser). |
+| `HomePage.tsx` | `HomePage()`: behind `../library/LibraryGate` with skeletons of the billboard and two rows while loading (#1311) and the shared failure notices (#1337), then the billboard and rows once ready, or an info `Notice` for an empty library. |
 | `HomePage.css` | The rows tucked into the billboard's faded edge. |
 | `HomePage.test.tsx` | The hidden heading in every state, loading with its skeletons and status, the order of the billboard and the rows, progress on Continue watching, isolated genre headings, the empty notice, unpaired, and Try again. |
 | `HomePage.stories.tsx` | A full library, one with nothing in progress, an empty one, one still loading, and one whose listing failed. |
@@ -24,10 +24,10 @@ watching, the library's common genres, every movie and every series (#1305).
 ## How it works
 
 ```
-<LibraryProvider> ──useLibrary()──► <HomePage/>
+<LibraryProvider> ──useLibrary()──► <HomePage/> ──► library/<LibraryGate skeleton/>
                                       ├── loading ──► ui/<BillboardSkeleton/>, two <RowSkeleton/>s
                                       │               + a hidden "Loading the library…" status
-                                      ├── error ────► ui/<Notice tone="error"/> + Try again ──► retry()
+                                      ├── error ────► ui/<LoadFailure/> + Try again ──► retry()
                                       ├── empty ────► ui/<Notice tone="info"/> "Your library is empty."
                                       └── ready ────► <Billboard title={pickBillboard(…)}/>
                                                       <TitleRow/> per buildRows(data) row

@@ -21,7 +21,6 @@ own.
 | `SearchPage.stories.test.tsx` | The story names, each story's state, `data:` frames and no web storage. |
 | `TitleGrid.tsx` | `TitleGrid({ label, items })`: cards in wrapping rows, a list named by `label`, every card its own tab stop. |
 | `TitleGrid.css` | The grid's columns, matching the grid skeleton, and a growing card raised above its neighbours. |
-| `LibraryGate.tsx` | `LibraryGate({ children })`: the grid pages' loading state (a status and the grid skeleton) and failures (not paired, or Try again), and the children once the listings are ready. |
 
 ## How it works
 
@@ -56,6 +55,7 @@ title's detail opened from a grid is drawn over it, so the picked genre survives
 
 ## Not covered here
 
-The listings and the pure functions: [`../library/`](../library/). The cards:
+The listings, the pure functions and `LibraryGate`, which draws the pages' loading and failure
+states: [`../library/`](../library/). The cards:
 [`../ui/`](../ui/). The search box: [`../shell/`](../shell/). The routes:
 [`../route.ts`](../route.ts).

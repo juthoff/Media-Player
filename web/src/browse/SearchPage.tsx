@@ -4,11 +4,12 @@ import { type ReactElement, useMemo } from "react";
 
 import { libraryTitles } from "../library/buildRows";
 import { titleCardItem } from "../library/cards";
+import { LibraryGate } from "../library/LibraryGate";
 import { useLibrary } from "../library/LibraryProvider";
 import { searchTitles } from "../library/matchTitle";
 import { IsolatedText } from "../ui/IsolatedText";
 import { Notice } from "../ui/Notice";
-import { LibraryGate } from "./LibraryGate";
+import { GridSkeleton } from "../ui/Skeleton";
 import { TitleGrid } from "./TitleGrid";
 
 /** Props for {@link SearchPage}. */
@@ -49,7 +50,7 @@ export function SearchPage({ query }: SearchPageProps): ReactElement {
           <p>Type part of a title in the search box.</p>
         </Notice>
       ) : (
-        <LibraryGate>
+        <LibraryGate skeleton={<GridSkeleton />}>
           <SearchResults query={trimmed} />
         </LibraryGate>
       )}

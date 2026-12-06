@@ -4,9 +4,10 @@ import { type ReactElement, useId, useMemo, useState } from "react";
 
 import { filterByGenre, genreOptions, titlesOfKind } from "../library/browse";
 import { titleCardItem } from "../library/cards";
+import { LibraryGate } from "../library/LibraryGate";
 import { useLibrary } from "../library/LibraryProvider";
 import { Notice } from "../ui/Notice";
-import { LibraryGate } from "./LibraryGate";
+import { GridSkeleton } from "../ui/Skeleton";
 import { TitleGrid } from "./TitleGrid";
 
 /** Props for {@link BrowsePage}. */
@@ -90,7 +91,7 @@ export function BrowsePage({
           </>
         )}
       </header>
-      <LibraryGate>
+      <LibraryGate skeleton={<GridSkeleton />}>
         {titles.length === 0 ? (
           <Notice tone="info" title={text.empty}>
             <p>Add videos to a library folder and run a scan.</p>

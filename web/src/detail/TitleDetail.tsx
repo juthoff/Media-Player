@@ -21,6 +21,7 @@ import { episodeLabel, formatClock, formatRuntime } from "../ui/format";
 import { FrameImage } from "../ui/FrameImage";
 import { CloseIcon, PlayIcon } from "../ui/icons";
 import { IsolatedText } from "../ui/IsolatedText";
+import { LoadFailure, LoadingStatus } from "../ui/LoadFailure";
 import { Notice } from "../ui/Notice";
 import { DetailSkeleton } from "../ui/Skeleton";
 import { EpisodeList } from "./EpisodeList";
@@ -166,9 +167,7 @@ export function TitleDetail({
     name = { "aria-label": "Loading title" };
     content = (
       <>
-        <p className="visually-hidden" role="status">
-          Loading…
-        </p>
+        <LoadingStatus text="Loading…" />
         <DetailSkeleton />
       </>
     );
@@ -181,27 +180,14 @@ export function TitleDetail({
           <p>It may have been removed or renamed since the last scan.</p>
         </Notice>
       );
-    } else if (error instanceof ApiError && error.status === 401) {
-      name = { "aria-label": "Title details" };
-      content = (
-        <Notice
-          tone="error"
-          title="This browser is not paired with the server yet."
-        />
-      );
     } else {
       name = { "aria-label": "Title details" };
       content = (
-        <Notice
-          tone="error"
-          title="The title could not be loaded."
-          action={{
-            label: "Try again",
-            onClick: () => setAttempt((previous) => previous + 1),
-          }}
-        >
-          <p>Check that the server is running, then try again.</p>
-        </Notice>
+        <LoadFailure
+          error={error}
+          what="title"
+          onRetry={() => setAttempt((previous) => previous + 1)}
+        />
       );
     }
   } else {

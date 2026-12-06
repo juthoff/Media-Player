@@ -1,0 +1,78 @@
+/**
+ * Tests for `LoadFailure` and `LoadingStatus`, the loading and failure states
+ * home, the grids and the detail share (#1337).
+ *
+ * Scenarios and the attributes each one checks:
+ * 1. A 401 says the browser is not paired and offers nothing: the alert's
+ *    text and no button.
+ * 2. Any other failure names what failed and offers Try again: the alert's
+ *    headline for `library` and `title`, the explanation, and one Try again
+ *    button that calls `onRetry` once per click; for an `ApiError` other
+ *    than 401 and for a plain `Error`.
+ * 3. The loading status is a visually hidden status holding its text: its
+ *    role, class and text.
+ *
+ * Out of scope: `Notice`'s own markup (`Notice.test.tsx`) and each page's
+ * use of these, covered by the pages' tests.
+ */
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { ApiError } from "../api/client";
+import { LoadFailure, LoadingStatus } from "./LoadFailure";
+
+afterEach(() => {
+  // Vitest globals are off, so Testing Library cannot register its auto-cleanup;
+  // see web/src/README.md "How it works".
+  cleanup();
+});
+
+describe("LoadFailure", () => {
+  it("says the browser is not paired after a 401 and offers nothing", () => {
+    // Asserts: the alert's text; no button.
+    render(
+      <LoadFailure
+        error={new ApiError(401, "unauthorized")}
+        what="library"
+        onRetry={() => undefined}
+      />,
+    );
+
+    expect(screen.getByRole("alert").textContent).toContain(
+      "This browser is not paired with the server yet.",
+    );
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("names what failed and offers Try again for any other failure", () => {
+    // Asserts: the headline per `what`, the explanation, and Try again calling onRetry once per click.
+    for (const [error, what] of [
+      [new ApiError(500, "internal"), "library"],
+      [new Error("network down"), "title"],
+    ] as const) {
+      const onRetry = vi.fn();
+      render(<LoadFailure error={error} what={what} onRetry={onRetry} />);
+
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toContain(`The ${what} could not be loaded.`);
+      expect(alert.textContent).toContain(
+        "Check that the server is running, then try again.",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(onRetry).toHaveBeenCalledTimes(1);
+
+      cleanup();
+    }
+  });
+});
+
+describe("LoadingStatus", () => {
+  it("is a visually hidden status holding its text", () => {
+    // Asserts: the role, the class and the text.
+    render(<LoadingStatus text="Loading the library…" />);
+
+    const status = screen.getByRole("status");
+    expect(status.className).toBe("visually-hidden");
+    expect(status.textContent).toBe("Loading the library…");
+  });
+});
