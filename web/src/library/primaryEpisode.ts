@@ -83,8 +83,9 @@ function newest(played: readonly Played[]): Played | undefined {
  *    that has one, so a specials season is not where a newcomer starts;
  * 4. otherwise the first episode of any season.
  *
- * Only the most recently finished episode is looked past: if the one after
- * it was finished too (watched out of order), it is still the pick, to be
+ * In 2, episodes after it that were finished too (watched out of order) are
+ * walked past along the same chain to the first unfinished one (#1386); when
+ * every later one is finished, the pick is the one directly after, to be
  * played from the start.
  *
  * "First" is by number (`orderedSeasons`, the order the player's
@@ -147,15 +148,40 @@ export function primaryEpisode(
     }
   }
 
+  /**
+   * The episode the player's Up next chain offers after `episodeId`, walked
+   * past episodes already finished (#1386); when every later one is finished,
+   * the one directly after, to be played from the start. Undefined when
+   * nothing comes after.
+   *
+   * @param episodeId - The most recently finished episode.
+   * @returns The episode and its season, or undefined.
+   */
+  const unfinishedAfter = (
+    episodeId: string,
+  ): { episode: EpisodeSummary; season: Season } | undefined => {
+    const directly = nextEpisode(series, episodeId);
+    const first = directly === null ? undefined : located.get(directly.id);
+    let candidate = first;
+    // Bounded by the episode count, so a chain that loops cannot hang.
+    for (let step = 0; step < located.size && candidate !== undefined; step++) {
+      if (candidate.episode.progress?.completed !== true) {
+        return candidate;
+      }
+      const following = nextEpisode(series, candidate.episode.id);
+      candidate = following === null ? undefined : located.get(following.id);
+    }
+    return first;
+  };
+
   const resume = newest(watching);
   if (resume !== undefined) {
     return { ...resume.found, progress: resume.record };
   }
 
   const last = newest(finished);
-  const after =
-    last === undefined ? null : nextEpisode(series, last.found.episode.id);
-  const next = after === null ? undefined : located.get(after.id);
+  const next =
+    last === undefined ? undefined : unfinishedAfter(last.found.episode.id);
   if (next !== undefined) {
     return { ...next, progress: null };
   }

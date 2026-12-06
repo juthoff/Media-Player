@@ -56,6 +56,14 @@
  *     is the first regular episode and `progress` is null; and an Infinity
  *     position newer than a genuine one does not outrank it, so the returned
  *     `episode.id` and `progress` are the genuine one's.
+ * 18. Episodes after the most recently finished one that were finished too
+ *     (watched out of order) are walked past, in `nextEpisode` order, to the
+ *     first unfinished one (#1386): with season 1's first the newest
+ *     finished, the returned `episode.id`, `season.id` and `progress` (null)
+ *     are season 2's first when season 1's second was finished earlier, and
+ *     season 2's second when season 2's first was too; when every later
+ *     episode was finished, the pick stays the one directly after (season 1's
+ *     second), played from the start.
  *
  * Out of scope: rendering the pick (`detail/TitleDetail.test.tsx`). The
  * function is pure, so it has no side effects beyond scenario 9.
@@ -472,6 +480,44 @@ describe("primaryEpisode", () => {
 
       expect(pick?.episode.id).toBe("e-11");
       expect(pick?.season.id).toBe("season-1");
+      expect(pick?.progress).toBeNull();
+    },
+  );
+
+  it.each([
+    {
+      label: "past one finished episode into the next season",
+      earlier: ["e-12"],
+      want: "e-21",
+      season: "season-2",
+    },
+    {
+      label: "past two finished episodes",
+      earlier: ["e-12", "e-21"],
+      want: "e-22",
+      season: "season-2",
+    },
+    {
+      label: "back to the one directly after when every later one is finished",
+      earlier: ["e-12", "e-21", "e-22"],
+      want: "e-12",
+      season: "season-1",
+    },
+  ])(
+    "walks the episodes after the most recently finished one $label",
+    ({ earlier, want, season: wantSeason }) => {
+      // Asserts: episode.id, season.id and progress.
+      const watched = withProgress(FULL, [
+        position("e-11", 2990, true, "2026-08-15T20:15:00Z"),
+        ...earlier.map((id) =>
+          position(id, 2990, true, "2026-08-14T20:15:00Z"),
+        ),
+      ]);
+
+      const pick = primaryEpisode(watched, []);
+
+      expect(pick?.episode.id).toBe(want);
+      expect(pick?.season.id).toBe(wantSeason);
       expect(pick?.progress).toBeNull();
     },
   );

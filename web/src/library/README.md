@@ -22,7 +22,7 @@ Nothing here draws anything; the pages that do are in [`../home/`](../home/) and
 | `browse.test.ts` | Each kind tagged and ordered, numbers as numbers, an empty listing, genre keys and first spellings, blank genres skipped, filtering by any spelling, and inputs left alone. |
 | `matchTitle.ts` | `foldForSearch` and `searchTitles(titles, query)`: search that ignores case, accents and Hebrew or Arabic points, compares the query as text, and ranks titles starting with it first. Pure. |
 | `matchTitle.test.ts` | Folding, blank queries, both directions of case and accents, matches anywhere, regex characters as text, right-to-left titles, ranking, numeric order, and inputs left alone. |
-| `primaryEpisode.ts` | `primaryEpisode(series, continueWatching)`: the episode a series' Play or Resume starts — the one most recently played and not finished (from continue-watching or the episode's own `progress`), else the one after the most recently finished (the player's `nextEpisode`, #1329), else the first regular episode, else the first at all, by number — with its season and progress. Pure. |
+| `primaryEpisode.ts` | `primaryEpisode(series, continueWatching)`: the episode a series' Play or Resume starts — the one most recently played and not finished (from continue-watching or the episode's own `progress`), else the one after the most recently finished (the player's `nextEpisode`, #1329), walked past those finished too (#1386), else the first regular episode, else the first at all, by number — with its season and progress. Pure. |
 | `primaryEpisode.test.ts` | The episode in progress (most recent first across both sources, other titles ignored, a position of 0, Infinity or below 0 not counted, as `resumePosition` rules, #1394), the episode after the last finished (across a season, by recency, none after the last regular or special), in progress over finished, specials skipped, a season without episodes skipped, specials only, no episodes, and an answer listed out of order. |
 | `seasonOrder.ts` | `orderedSeasons(series)` (#1340): the seasons by number, specials first, each with its episodes by number — the one order `primaryEpisode` and the player's `nextEpisode` share. Pure. |
 | `seasonOrder.test.ts` | Seasons and episodes shuffled in the answer come out ordered, other fields kept, the input left alone, and no seasons. |
@@ -79,7 +79,9 @@ an ordinary failure, with Try again.
 - **"After the last finished" is the player's "next".** Continue-watching drops a finished title,
   so `primaryEpisode` reads finished episodes from the `progress` each episode of `getSeries`
   carries (#1329) and hands the most recent one to the player's `nextEpisode`: a series opens on
-  the very episode the Up next card would have offered when that one ended. That is the one
+  the very episode the Up next card would have offered when that one ended. Episodes along that
+  chain that were finished too, watched out of order, are walked past to the first unfinished one;
+  when all are finished, the one directly after is played again from the start (#1386). That is the one
   import here from a page directory; `nextEpisode` itself depends only on this directory, `route`
   and `ui`, so there is no cycle.
 - **The loading status is a live region that is already there (#1321).** A `status` inserted with
