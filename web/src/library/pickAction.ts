@@ -1,5 +1,5 @@
-import { routeHash } from "../route";
 import { episodeLabel } from "../ui/format";
+import { playRoutes } from "./playRoutes";
 import type { EpisodePick } from "./primaryEpisode";
 
 /** What a series' primary button does for its pick. */
@@ -33,15 +33,9 @@ export function pickAction(pick: EpisodePick): PickAction {
     pick.episode.seasonNumber,
     pick.episode.episodeNumber,
   );
-  return pick.progress === null
-    ? {
-        label: `Play ${episode}`,
-        href: routeHash({ page: "play", item }),
-        startOverHref: null,
-      }
-    : {
-        label: `Resume ${episode}`,
-        href: routeHash({ page: "play", item, start: "resume" }),
-        startOverHref: routeHash({ page: "play", item, start: "begin" }),
-      };
+  const resuming = pick.progress !== null;
+  return {
+    label: `${resuming ? "Resume" : "Play"} ${episode}`,
+    ...playRoutes(item, resuming),
+  };
 }

@@ -15,10 +15,10 @@ import { ApiError } from "../api/client";
 import { boundImageUrl, frameUrl } from "../library/cards";
 import { useLibrary } from "../library/LibraryProvider";
 import { pickAction } from "../library/pickAction";
+import { playRoutes } from "../library/playRoutes";
 import { primaryEpisode } from "../library/primaryEpisode";
 import { resumePosition } from "../library/resumePosition";
 import { type LoadedTitle, useTitle } from "../library/useTitle";
-import { routeHash } from "../route";
 import { countLabel, formatClock, formatRuntime } from "../ui/format";
 import { FrameImage } from "../ui/FrameImage";
 import { CloseIcon, PlayIcon } from "../ui/icons";
@@ -310,25 +310,22 @@ interface MovieActionsProps {
  */
 function MovieActions({ movie }: MovieActionsProps): ReactElement {
   const position = resumePosition(movie.progress);
-  const item = { type: "movie", id: movie.id } as const;
-  return position > 0 ? (
+  const routes = playRoutes({ type: "movie", id: movie.id }, position > 0);
+  return (
     <PlayActions
-      href={routeHash({ page: "play", item, start: "resume" })}
+      {...routes}
       label={
-        <>
-          Resume{" "}
-          <span className="detail__resume-at">
-            from {formatClock(position)}
-          </span>
-        </>
+        position > 0 ? (
+          <>
+            Resume{" "}
+            <span className="detail__resume-at">
+              from {formatClock(position)}
+            </span>
+          </>
+        ) : (
+          "Play"
+        )
       }
-      startOverHref={routeHash({ page: "play", item, start: "begin" })}
-    />
-  ) : (
-    <PlayActions
-      href={routeHash({ page: "play", item })}
-      label="Play"
-      startOverHref={null}
     />
   );
 }
