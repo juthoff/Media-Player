@@ -14,16 +14,12 @@ import {
 import { ApiError } from "../api/client";
 import { boundImageUrl, frameUrl } from "../library/cards";
 import { useLibrary } from "../library/LibraryProvider";
-import { primaryEpisode } from "../library/primaryEpisode";
+import { pickAction } from "../library/pickAction";
+import { type EpisodePick, primaryEpisode } from "../library/primaryEpisode";
 import { resumePosition } from "../library/resumePosition";
 import { type LoadedTitle, useTitle } from "../library/useTitle";
 import { routeHash } from "../route";
-import {
-  countLabel,
-  episodeLabel,
-  formatClock,
-  formatRuntime,
-} from "../ui/format";
+import { countLabel, formatClock, formatRuntime } from "../ui/format";
 import { FrameImage } from "../ui/FrameImage";
 import { CloseIcon, PlayIcon } from "../ui/icons";
 import { IsolatedText } from "../ui/IsolatedText";
@@ -247,14 +243,7 @@ function LoadedDetail({ title, headingId }: LoadedDetailProps): ReactElement {
             ) : pick === null ? (
               <p className="detail__no-episodes">No episodes yet.</p>
             ) : (
-              <PlayActions
-                item={{ type: "episode", id: pick.episode.id }}
-                label={episodeLabel(
-                  pick.episode.seasonNumber,
-                  pick.episode.episodeNumber,
-                )}
-                resumeAt={pick.progress?.positionSeconds ?? null}
-              />
+              <SeriesActions pick={pick} />
             )}
           </div>
         </div>
@@ -314,71 +303,82 @@ interface MovieActionsProps {
  */
 function MovieActions({ movie }: MovieActionsProps): ReactElement {
   const position = resumePosition(movie.progress);
-  return (
+  const item = { type: "movie", id: movie.id } as const;
+  return position > 0 ? (
     <PlayActions
-      item={{ type: "movie", id: movie.id }}
-      label={null}
-      resumeAt={position > 0 ? position : null}
+      href={routeHash({ page: "play", item, start: "resume" })}
+      label={
+        <>
+          Resume{" "}
+          <span className="detail__resume-at">
+            from {formatClock(position)}
+          </span>
+        </>
+      }
+      startOverHref={routeHash({ page: "play", item, start: "begin" })}
     />
+  ) : (
+    <PlayActions
+      href={routeHash({ page: "play", item })}
+      label="Play"
+      startOverHref={null}
+    />
+  );
+}
+
+/** Props for {@link SeriesActions}. */
+interface SeriesActionsProps {
+  /** The episode the series' button starts, from `primaryEpisode`. */
+  pick: EpisodePick;
+}
+
+/**
+ * A series' buttons, worded and routed by `pickAction` exactly as the home
+ * billboard's (#1392): `Resume S2:E3` and Start over for a pick in progress,
+ * otherwise `Play S1:E1`.
+ *
+ * @param props - The pick.
+ * @returns The buttons.
+ */
+function SeriesActions({ pick }: SeriesActionsProps): ReactElement {
+  const { href, label, startOverHref } = pickAction(pick);
+  return (
+    <PlayActions href={href} label={label} startOverHref={startOverHref} />
   );
 }
 
 /** Props for {@link PlayActions}. */
 interface PlayActionsProps {
-  /** What the buttons play. */
-  item: { type: "movie" | "episode"; id: string };
-  /** An episode's `S2:E4`, named on the button; null for a movie. */
-  label: string | null;
-  /** Where it was left off, in seconds; null when it is not in progress. */
-  resumeAt: number | null;
+  /** The primary button's route. */
+  href: string;
+  /** The primary button's text, which is also its accessible name. */
+  label: ReactNode;
+  /** The Start over route beside a Resume; null for a plain Play. */
+  startOverHref: string | null;
 }
 
 /**
  * The primary button, Play or Resume, and Start over beside a Resume.
  *
- * @param props - The item, its label and its position.
+ * @param props - The routes and the primary button's text.
  * @returns The buttons.
  */
 function PlayActions({
-  item,
+  href,
   label,
-  resumeAt,
+  startOverHref,
 }: PlayActionsProps): ReactElement {
-  if (resumeAt === null) {
-    return (
-      <a
-        className="button button--primary"
-        href={routeHash({ page: "play", item })}
-      >
-        <PlayIcon />
-        {label === null ? "Play" : `Play ${label}`}
-      </a>
-    );
-  }
   return (
     <>
-      <a
-        className="button button--primary"
-        href={routeHash({ page: "play", item, start: "resume" })}
-      >
+      <a className="button button--primary" href={href}>
         <PlayIcon />
-        {label === null ? (
-          <>
-            Resume{" "}
-            <span className="detail__resume-at">
-              from {formatClock(resumeAt)}
-            </span>
-          </>
-        ) : (
-          `Resume ${label}`
-        )}
+        {label}
       </a>
-      <a
-        className="button button--secondary"
-        href={routeHash({ page: "play", item, start: "begin" })}
-      >
-        Start over
-      </a>
+      {startOverHref !== null && (
+        <a className="button button--secondary" href={startOverHref}>
+          Start over
+        </a>
+      )}
     </>
   );
 }

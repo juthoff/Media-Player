@@ -7,10 +7,11 @@ import { type ReactElement, useId } from "react";
 import type { ApiClient } from "../api/client";
 import type { LibraryTitle } from "../library/buildRows";
 import { boundImageUrl, frameUrl } from "../library/cards";
+import { pickAction } from "../library/pickAction";
 import { type EpisodePick, primaryEpisode } from "../library/primaryEpisode";
 import { type LoadedTitle, useTitle } from "../library/useTitle";
 import { routeHash } from "../route";
-import { countLabel, episodeLabel, formatRuntime } from "../ui/format";
+import { countLabel, formatRuntime } from "../ui/format";
 import { FrameImage } from "../ui/FrameImage";
 import { InfoIcon, PlayIcon } from "../ui/icons";
 import { IsolatedText } from "../ui/IsolatedText";
@@ -60,10 +61,10 @@ interface PrimaryAction {
 }
 
 /**
- * The billboard's primary button, worded as the detail's (`TitleDetail`):
- * a movie's `Play`; a series' `Resume S1:E3` (resuming) for an episode in
- * progress, `Play S1:E1` for any other pick, and a plain `Play` to its
- * detail until the detail names an episode or when it has none.
+ * The billboard's primary button: a movie's `Play`; for a series, the pick's
+ * `pickAction`, the wording and route the detail uses too (#1392), and a
+ * plain `Play` to its detail until the detail names an episode or when it
+ * has none.
  *
  * @param title - The featured title.
  * @param pick - A series' episode from `primaryEpisode`, once known.
@@ -87,17 +88,8 @@ function primaryAction(
   if (pick === null) {
     return { href: titleRoute, label: "Play" };
   }
-  const item = { type: "episode", id: pick.episode.id } as const;
-  const episode = episodeLabel(
-    pick.episode.seasonNumber,
-    pick.episode.episodeNumber,
-  );
-  return pick.progress === null
-    ? { href: routeHash({ page: "play", item }), label: `Play ${episode}` }
-    : {
-        href: routeHash({ page: "play", item, start: "resume" }),
-        label: `Resume ${episode}`,
-      };
+  const { href, label } = pickAction(pick);
+  return { href, label };
 }
 
 /** Props for {@link Billboard}. */
