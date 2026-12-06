@@ -411,7 +411,8 @@ export function Player({
   const panelShown = panelOpen && hasPanel;
   const { visible, wake, hide } = useAutoHide(media.playing && !panelShown);
   // The press a click on the video follows (#1327): its pointer type, and
-  // whether the controls showed before it woke them. Cleared by that click.
+  // whether the controls showed before it woke them. Cleared by that click,
+  // or by a `pointercancel` when no click will come (#1390).
   const press = useRef<VideoPress | null>(null);
   // Read at render: a browser either offers element full screen, or (iPhone)
   // only the video's own, or neither.
@@ -552,6 +553,16 @@ export function Player({
    */
   function handleVideoPointerDown(event: PointerEvent<HTMLVideoElement>): void {
     press.current = { pointerType: event.pointerType, controlsShown: visible };
+  }
+
+  /**
+   * Forgets a press the browser cancelled, as it does when a touch turns into
+   * a pan or drag (#1390): no click follows it, so a press left behind would
+   * make the next click without a press of its own (assistive technology)
+   * read as a touch and toggle the controls instead of play.
+   */
+  function forgetVideoPress(): void {
+    press.current = null;
   }
 
   /**
@@ -872,6 +883,7 @@ export function Player({
         playsInline
         preload="metadata"
         onPointerDown={handleVideoPointerDown}
+        onPointerCancel={forgetVideoPress}
         onClick={handleVideoClick}
         onError={handleError}
         onLoadedMetadata={handleLoadedMetadata}

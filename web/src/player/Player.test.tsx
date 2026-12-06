@@ -281,6 +281,11 @@
  * 88. Clicks and taps on the overlay act as the control hit and nothing more:
  *     a mouse click on Play and on the title calls `play` once (from the
  *     button) and a touch tap on the bottom bar leaves the controls shown.
+ * 89. A touch press the browser cancels (a drag it takes over for panning,
+ *     #1390) leaves no press behind, so the next bare click counts as a mouse
+ *     click: while paused, the calls to `play` and `player-overlay--hidden`
+ *     before and after that click; while playing with the controls shown, the
+ *     calls to `pause` and `player-overlay--hidden` after it.
  */
 import type { components } from "@media-player/api-client";
 import {
@@ -3253,6 +3258,36 @@ describe("Player click and tap on the video", () => {
       throw new Error("expected the overlay's bottom bar");
     }
     tap(bottom, "touch");
+    expect(overlayHidden(root)).toBe(false);
+  });
+
+  it("plays on a bare click after a cancelled touch press while paused", () => {
+    // Asserts: play call count and player-overlay--hidden before and after the bare click that follows a touch pointerdown and pointercancel.
+    const { play } = stubPlayback();
+    const { video, root } = renderPlayer();
+
+    fireEvent.pointerDown(video, { pointerType: "touch" });
+    fireEvent.pointerCancel(video, { pointerType: "touch" });
+    const hiddenBefore = overlayHidden(root);
+
+    fireEvent.click(video);
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(overlayHidden(root)).toBe(hiddenBefore);
+  });
+
+  it("pauses rather than hiding the controls on a bare click after a cancelled touch press while playing", () => {
+    // Asserts: pause and play call counts and player-overlay--hidden after the bare click that follows a touch pointerdown and pointercancel.
+    const { play, pause } = stubPlayback();
+    const { video, root } = renderPlayer();
+    setPlaying(video, true);
+    expect(overlayHidden(root)).toBe(false);
+
+    fireEvent.pointerDown(video, { pointerType: "touch" });
+    fireEvent.pointerCancel(video, { pointerType: "touch" });
+
+    fireEvent.click(video);
+    expect(pause).toHaveBeenCalledTimes(1);
+    expect(play).not.toHaveBeenCalled();
     expect(overlayHidden(root)).toBe(false);
   });
 });

@@ -164,6 +164,8 @@ before it routes on (from the overlay's link only within the Up next window), an
   how the viewer reaches the controls. The click itself carries no reliable pointer type in every
   Safari, so the video's `pointerdown` notes the type, and whether the controls showed before it
   woke them, for the click that follows; a click with no press before it counts as a mouse click.
+  A press the browser cancels (a touch that became a pan) is forgotten on `pointercancel`, so it
+  cannot leak into a later click that has no press of its own (#1390).
   The handler sits on the `<video>`, whose siblings are the overlay and the Up next card, so a
   click on a control never reaches it. The overlay's middle lets pointers through to the video;
   its top and bottom bars do not while shown.
