@@ -99,6 +99,49 @@ func (r *ProgressRepo) Get(ctx context.Context, userID string, itemType library.
 	return progress, nil
 }
 
+// ListEpisodesBySeries returns every position a profile has recorded in the
+// episodes of one series, finished and unfinished alike, most recently watched
+// first.
+//
+// It is what lets a series detail say which of its episodes are done (#1329):
+// continue-watching drops a completed position, so the episode after the last
+// one finished cannot be found from there. One query for the whole series
+// rather than Get per episode, for the reason ListContinueWatching gives —
+// a long series would otherwise be hundreds of reads for one page.
+//
+// The join against episode is only there to scope the positions to the
+// series; progress itself carries no series. It does not filter tombstoned
+// files the way ListContinueWatching does, because its caller attaches each
+// row to an episode it has already listed, and a position whose episode it did
+// not list simply finds nothing to attach to.
+func (r *ProgressRepo) ListEpisodesBySeries(ctx context.Context, userID, seriesID string) ([]library.Progress, error) {
+	rows, err := r.db.reader.QueryContext(ctx, `
+		SELECT p.user_id, p.item_type, p.item_id, p.position_seconds,
+		       p.duration_seconds, p.completed, p.updated_at
+		FROM progress p
+		JOIN episode e ON e.id = p.item_id
+		WHERE p.user_id = ? AND p.item_type = 'episode' AND e.series_id = ?
+		ORDER BY p.updated_at DESC`,
+		userID, seriesID)
+	if err != nil {
+		return nil, fmt.Errorf("listing a series' playback progress: %w", translate(err))
+	}
+	defer rows.Close()
+
+	var all []library.Progress
+	for rows.Next() {
+		progress, err := scanProgress(rows)
+		if err != nil {
+			return nil, fmt.Errorf("listing a series' playback progress: %w", translate(err))
+		}
+		all = append(all, progress)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing a series' playback progress: %w", translate(err))
+	}
+	return all, nil
+}
+
 // ListUnfinished returns a profile's unfinished titles, most recently watched
 // first, at most limit of them.
 //

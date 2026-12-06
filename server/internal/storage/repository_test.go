@@ -133,6 +133,11 @@
 //     exclusion of a finished title, the exclusion of one whose title has been
 //     deleted, and, against more titles in progress than one page holds, the
 //     rows a zero limit returns against the rows NoLimit does
+//  53. a series' episode positions are read in one call — checks: the ItemIDs
+//     ListEpisodesBySeries returns, finished and unfinished alike, the
+//     PositionSeconds, Completed, ItemType, UserID and UpdatedAt of each, that
+//     an untouched episode, another series' episode and a film contribute
+//     nothing, and that another profile gets an empty list (#1329)
 //  16. unmatched files are replaced per root rather than accumulated — checks:
 //     the rows after each replacement, the minted identifiers, the LibraryID
 //     pointer, and ErrConflict for two records of the same path
@@ -2750,6 +2755,77 @@ func TestRepositories(t *testing.T) {
 		if len(everything) != total {
 			t.Errorf("ListContinueWatching(NoLimit) returned %d rows, want all %d unfinished "+
 				"titles whose row still exists", len(everything), total)
+		}
+	})
+
+	t.Run("a series' episode positions are read in one call", func(t *testing.T) {
+		// Attributes checked: the ItemIDs ListEpisodesBySeries returns, finished
+		// and unfinished alike; PositionSeconds, Completed, ItemType and UserID
+		// on each; that an untouched episode, another series' episode and a
+		// film contribute nothing; and that another profile gets an empty list
+		// (#1329).
+		t.Parallel()
+
+		db := openIndex(t)
+		films := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		serien := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+
+		dark := seedSeries(t, db, serien.ID, "Dark")
+		darkSeason := seedSeason(t, db, dark.ID, 1)
+		finished := seedEpisode(t, db, serien.ID, dark.ID, darkSeason.ID, 1, 1, "Geheimnisse")
+		watching := seedEpisode(t, db, serien.ID, dark.ID, darkSeason.ID, 1, 2, "Lügen")
+		untouched := seedEpisode(t, db, serien.ID, dark.ID, darkSeason.ID, 1, 3, "Gestern und heute")
+
+		other := seedSeries(t, db, serien.ID, "Babylon Berlin")
+		otherSeason := seedSeason(t, db, other.ID, 1)
+		elsewhere := seedEpisode(t, db, serien.ID, other.ID, otherSeason.ID, 1, 1, "Folge 1")
+		film := seedMovie(t, db, films.ID, seedFile(t, db, films.ID, "Manitu.mp4").ID, "Der Schuh des Manitu")
+
+		// A completed episode leaves continue-watching, which is exactly why the
+		// series detail needs this read: it is the only place "finished" is left.
+		seedProgress(t, db, library.ItemEpisode, finished.ID, 5400, true)
+		seedProgress(t, db, library.ItemEpisode, watching.ID, 600, false)
+		seedProgress(t, db, library.ItemEpisode, elsewhere.ID, 300, false)
+		seedProgress(t, db, library.ItemMovie, film.ID, 120, false)
+
+		got, err := db.Progress().ListEpisodesBySeries(t.Context(), library.HouseholdUserID, dark.ID)
+		if err != nil {
+			t.Fatalf("ListEpisodesBySeries() = %v, want nil", err)
+		}
+		byID := make(map[string]library.Progress, len(got))
+		for _, progress := range got {
+			byID[progress.ItemID] = progress
+		}
+		if len(got) != 2 || len(byID) != 2 {
+			t.Fatalf("ListEpisodesBySeries() returned %+v, want the two positions recorded in Dark", got)
+		}
+		if p, ok := byID[finished.ID]; !ok || !p.Completed || p.PositionSeconds != 5400 {
+			t.Errorf("the finished episode's position = %+v (listed %v), want completed at 5400", p, ok)
+		}
+		if p, ok := byID[watching.ID]; !ok || p.Completed || p.PositionSeconds != 600 {
+			t.Errorf("the part-watched episode's position = %+v (listed %v), want unfinished at 600", p, ok)
+		}
+		for _, progress := range got {
+			if progress.ItemType != library.ItemEpisode || progress.UserID != library.HouseholdUserID {
+				t.Errorf("a listed position is a %q of %q, want an episode of the household",
+					progress.ItemType, progress.UserID)
+			}
+			if progress.UpdatedAt.IsZero() {
+				t.Errorf("the position in %q has a zero UpdatedAt", progress.ItemID)
+			}
+		}
+		for _, id := range []string{untouched.ID, elsewhere.ID, film.ID} {
+			if _, listed := byID[id]; listed {
+				t.Errorf("ListEpisodesBySeries() lists %q, which is not a position in Dark", id)
+			}
+		}
+
+		nobody, err := db.Progress().ListEpisodesBySeries(t.Context(), "usr_nobody", dark.ID)
+		if err != nil {
+			t.Fatalf("ListEpisodesBySeries() for another profile = %v, want nil", err)
+		}
+		if len(nobody) != 0 {
+			t.Errorf("a profile that has watched nothing gets %+v, want an empty list", nobody)
 		}
 	})
 

@@ -57,6 +57,10 @@
 //     Progress
 //  10. an episode the index does not hold is a 404 — checks: the status code and
 //     Error.Code
+//  37. a series' episodes carry the positions recorded in them — checks:
+//     EpisodeSummary.Progress ItemType, ItemId, PositionSeconds and Completed
+//     on a part-watched and on a finished episode, and the absence of the
+//     `progress` key on an untouched one (#1329)
 //
 // Progress — TestProgressHandlers:
 //  11. nothing started answers with an empty array — checks: the status code and
@@ -1251,6 +1255,58 @@ func TestSeriesHandlers(t *testing.T) {
 		decodeJSON(t, rec, &body)
 		if got, want := body.Code, "not_found"; got != want {
 			t.Errorf("Error.Code = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("a series' episodes carry the positions recorded in them", func(t *testing.T) {
+		// Attributes checked: EpisodeSummary.Progress ItemType, ItemId,
+		// PositionSeconds and Completed on a part-watched and a finished episode,
+		// and the absence of the `progress` key on an untouched one (#1329).
+		t.Parallel()
+
+		handler, db := newIndexedHandler(t)
+		root := seedRoot(t, db, "Serien", library.TypeSeries)
+		series := seedSeries(t, db, root, "Dark")
+		season := seedSeason(t, db, series, 1, library.NumberingSeasonRelative)
+		finished := seedEpisode(t, db, root, season, library.Episode{EpisodeNumber: 1, Title: "Geheimnisse"})
+		watching := seedEpisode(t, db, root, season, library.Episode{EpisodeNumber: 2, Title: "Lügen"})
+		untouched := seedEpisode(t, db, root, season, library.Episode{EpisodeNumber: 3, Title: "Gestern und heute"})
+		seedProgress(t, db, library.ItemEpisode, finished.ID, defaultRuntime, true)
+		seedProgress(t, db, library.ItemEpisode, watching.ID, 600, false)
+
+		rec := do(t, handler, http.MethodGet, "/api/v1/series/"+series.ID)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET a series = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body)
+		}
+
+		var body gen.Series
+		decodeJSON(t, rec, &body)
+		if len(body.Seasons) != 1 || len(body.Seasons[0].Episodes) != 3 {
+			t.Fatalf("the series lists %+v, want one season of three episodes", body.Seasons)
+		}
+		episodes := body.Seasons[0].Episodes
+
+		// A completed episode is the one continue-watching cannot report, so it
+		// has to come back here with its verdict for a client to offer the next.
+		if got := episodes[0].Progress; got == nil || !got.Completed || got.ItemId != finished.ID ||
+			got.ItemType != gen.ItemTypeEpisode || got.PositionSeconds != defaultRuntime {
+			t.Errorf("the finished episode's Progress = %+v, want a completed position in %q", got, finished.ID)
+		}
+		if got := episodes[1].Progress; got == nil || got.Completed || got.ItemId != watching.ID ||
+			got.PositionSeconds != 600 {
+			t.Errorf("the part-watched episode's Progress = %+v, want an unfinished 600 in %q", got, watching.ID)
+		}
+
+		// Untouched is the key's absence, not a zero position a client would
+		// render as a started episode.
+		wireSeasons := arrayAt(t, decodeObject(t, rec), "seasons")
+		wireEpisodes := arrayAt(t, wireSeasons[0].(map[string]any), "episodes")
+		wireUntouched := wireEpisodes[2].(map[string]any)
+		if wireUntouched["id"] != untouched.ID {
+			t.Fatalf("the third episode is %v, want %q", wireUntouched["id"], untouched.ID)
+		}
+		if got, present := wireUntouched["progress"]; present {
+			t.Errorf("the untouched episode carries progress %v, want the key omitted", got)
 		}
 	})
 

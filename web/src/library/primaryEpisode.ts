@@ -1,5 +1,6 @@
 import type { components } from "@media-player/api-client";
 
+import { nextEpisode } from "../player/nextEpisode";
 import { orderedSeasons } from "./seasonOrder";
 
 /** A series as `getSeries` answers it. */
@@ -10,6 +11,8 @@ type Season = components["schemas"]["Season"];
 type EpisodeSummary = components["schemas"]["EpisodeSummary"];
 /** A title in progress as `listContinueWatching` lists it. */
 type ContinueWatchingItem = components["schemas"]["ContinueWatchingItem"];
+/** A viewer's position in an episode, as `getSeries` carries it on each one. */
+type Progress = components["schemas"]["Progress"];
 
 /** The episode a series' primary button plays, where it sits, and how far it got. */
 export interface EpisodePick {
@@ -17,22 +20,70 @@ export interface EpisodePick {
   episode: EpisodeSummary;
   /** The season it belongs to. */
   season: Season;
-  /** Its continue-watching entry when it is in progress; null otherwise. */
-  progress: ContinueWatchingItem | null;
+  /**
+   * Where it was left off when it is in progress: its continue-watching
+   * entry, or else its own `progress`; null otherwise.
+   */
+  progress: ContinueWatchingItem | Progress | null;
+}
+
+/** An episode with a position, and when that position was written. */
+interface Played {
+  /** The episode and its season. */
+  found: { episode: EpisodeSummary; season: Season };
+  /** The position: a continue-watching entry or the episode's own progress. */
+  record: ContinueWatchingItem | Progress;
+  /** When the position was written, in epoch milliseconds; -Infinity if unreadable. */
+  at: number;
 }
 
 /**
- * Picks the episode a series' Play or Resume button starts (#1306):
+ * When a position was written, as a number to compare, so an unreadable
+ * timestamp sorts as the oldest rather than breaking the comparison.
  *
- * 1. the series' episode most recently played and not finished, from the
- *    continue-watching listing (most recent first);
- * 2. otherwise the first episode of the first numbered season (1 and up)
+ * @param updatedAt - The position's `updatedAt`.
+ * @returns Epoch milliseconds, or -Infinity.
+ */
+function writtenAt(updatedAt: string): number {
+  const at = Date.parse(updatedAt);
+  return Number.isNaN(at) ? Number.NEGATIVE_INFINITY : at;
+}
+
+/**
+ * The most recently written of `played`; on a tie, the first listed.
+ *
+ * @param played - The candidates.
+ * @returns The newest, or undefined for none.
+ */
+function newest(played: readonly Played[]): Played | undefined {
+  let best: Played | undefined;
+  for (const each of played) {
+    if (best === undefined || each.at > best.at) {
+      best = each;
+    }
+  }
+  return best;
+}
+
+/**
+ * Picks the episode a series' Play or Resume button starts (#1306, #1329):
+ *
+ * 1. the series' episode most recently played and not finished — listed in
+ *    continue-watching, or carrying its own unfinished `progress` past 0;
+ *    the newest `updatedAt` wins, and the listing's order breaks a tie;
+ * 2. otherwise the episode after the one most recently finished (its
+ *    `progress.completed`), by the player's own `nextEpisode` rule, so it is
+ *    the episode the player's Up next would have offered: the next by
+ *    number, crossing into the next regular season, specials chaining only
+ *    among themselves. Nothing comes after the last regular episode or the
+ *    last special, and that falls through to 3;
+ * 3. otherwise the first episode of the first numbered season (1 and up)
  *    that has one, so a specials season is not where a newcomer starts;
- * 3. otherwise the first episode of any season.
+ * 4. otherwise the first episode of any season.
  *
- * "The episode after the last one finished" is not knowable here: the
- * listings say nothing of finished episodes, so a viewer who finished an
- * episode and has none in progress starts from the first again.
+ * Only the most recently finished episode is looked past: if the one after
+ * it was finished too (watched out of order), it is still the pick, to be
+ * played from the start.
  *
  * "First" is by number (`orderedSeasons`, the order the player's
  * `nextEpisode` follows too), never the answer's own order; the returned
@@ -40,7 +91,8 @@ export interface EpisodePick {
  *
  * Pure: the same series and listing give the same pick.
  *
- * @param series - The series with its seasons and episodes, in any order.
+ * @param series - The series with its seasons and episodes, in any order,
+ *   each episode carrying its `progress` where `getSeries` recorded one.
  * @param continueWatching - The titles in progress, most recent first.
  * @returns The pick, or null for a series with no episodes.
  *
@@ -64,13 +116,46 @@ export function primaryEpisode(
       located.set(episode.id, { episode, season });
     }
   }
+
+  // Continue-watching first, so its entry is the one kept for an episode both
+  // sources name, and its order breaks a tie.
+  const watching: Played[] = [];
+  const listed = new Set<string>();
   for (const item of continueWatching) {
     const found =
       item.itemType === "episode" ? located.get(item.itemId) : undefined;
-    if (found !== undefined) {
-      return { ...found, progress: item };
+    if (found !== undefined && !listed.has(item.itemId)) {
+      listed.add(item.itemId);
+      watching.push({ found, record: item, at: writtenAt(item.updatedAt) });
     }
   }
+  const finished: Played[] = [];
+  for (const found of located.values()) {
+    const own = found.episode.progress;
+    if (own === undefined || listed.has(found.episode.id)) {
+      continue;
+    }
+    const played = { found, record: own, at: writtenAt(own.updatedAt) };
+    if (own.completed) {
+      finished.push(played);
+    } else if (own.positionSeconds > 0) {
+      watching.push(played);
+    }
+  }
+
+  const resume = newest(watching);
+  if (resume !== undefined) {
+    return { ...resume.found, progress: resume.record };
+  }
+
+  const last = newest(finished);
+  const after =
+    last === undefined ? null : nextEpisode(series, last.found.episode.id);
+  const next = after === null ? undefined : located.get(after.id);
+  if (next !== undefined) {
+    return { ...next, progress: null };
+  }
+
   const season =
     seasons.find((each) => each.number >= 1 && each.episodes.length > 0) ??
     seasons.find((each) => each.episodes.length > 0);

@@ -115,6 +115,15 @@
  *     `season-1`, `season-2`), the select's `value` (`season-1`), and the
  *     text of each episode link's number before and after picking season 2
  *     (`E1`, `E2`; then `E1#25`, `E2#26`, `E3#27`).
+ * 30. An episode's own `progress` (#1329) draws its watched bar when
+ *     continue-watching does not list it, and a finished one draws it full:
+ *     the number of `.detail__episode-progress` bars (two), the item holding
+ *     each, each fill's `width` (`100%` for one finished at 95%, `50%`), and
+ *     each item's link named `…, 100% watched` and `…, 50% watched`.
+ * 31. A series whose last finished episode is season 1's last plays season
+ *     2's first (#1329): the `href` of the link named `Play S2:E1`, the
+ *     number of `Start over` links (zero), and the select's `value`
+ *     (`season-2`).
  *
  * Out of scope: which episode is primary (`library/primaryEpisode.test.ts`),
  * the hash a link builds (`route.test.ts`), the clock and runtime text
@@ -340,6 +349,50 @@ const CONTINUE_E22: ContinueWatchingItem[] = [
     updatedAt: "2026-08-14T20:15:00Z",
   },
 ];
+
+/**
+ * Builds an episode's own progress, as `getSeries` carries it (#1329).
+ *
+ * @param itemId - The episode's id.
+ * @param positionSeconds - Where the viewer stopped, of 3000 seconds.
+ * @param completed - Whether they finished it.
+ * @param updatedAt - When it was written.
+ * @returns The progress.
+ */
+function episodeProgress(
+  itemId: string,
+  positionSeconds: number,
+  completed: boolean,
+  updatedAt: string,
+): Progress {
+  return {
+    itemType: "episode",
+    itemId,
+    positionSeconds,
+    durationSeconds: 3000,
+    completed,
+    updatedAt,
+  };
+}
+
+/**
+ * {@link SERIES} with `progress` set on the episodes the positions name.
+ *
+ * @param positions - The positions, each set on the episode its `itemId` names.
+ * @returns The copy; `SERIES` is left alone.
+ */
+function seriesWithProgress(positions: Progress[]): Series {
+  return {
+    ...SERIES,
+    seasons: SERIES.seasons.map((each) => ({
+      ...each,
+      episodes: each.episodes.map((ep) => {
+        const found = positions.find((p) => p.itemId === ep.id);
+        return found === undefined ? ep : { ...ep, progress: found };
+      }),
+    })),
+  };
+}
 
 afterEach(() => {
   // Vitest globals are off, so Testing Library cannot register its auto-cleanup;
@@ -1270,6 +1323,62 @@ describe("TitleDetail", () => {
       fireEvent.change(select, { target: { value: "season-2" } });
 
       expect(numbers()).toEqual(["E1#25", "E2#26", "E3#27"]);
+    });
+
+    it("draws the watched bar from an episode's own progress, full for a finished one", async () => {
+      // Asserts: progress bar count; each bar's item and fill width; each item's link name.
+      const dialog = await renderSeries(
+        seriesWithProgress([
+          // 95% of the way, but finished: the bar is full, not 95%.
+          episodeProgress("e-11", 2850, true, "2026-08-14T20:15:00Z"),
+          episodeProgress("e-12", 1500, false, "2026-08-13T20:15:00Z"),
+        ]),
+      );
+      await waitFor(() => expect(seasonSelect(dialog).value).toBe("season-1"));
+
+      const items = episodeItems(dialog);
+      const bars = dialog.querySelectorAll(".detail__episode-progress");
+      expect(bars.length).toBe(2);
+      expect(items[0]?.contains(bars[0] as HTMLElement)).toBe(true);
+      expect(items[1]?.contains(bars[1] as HTMLElement)).toBe(true);
+      const widths = Array.from(bars).map(
+        (bar) =>
+          bar.querySelector<HTMLElement>(".detail__episode-progress-fill")
+            ?.style.width,
+      );
+      expect(widths).toEqual(["100%", "50%"]);
+      expect(
+        within(items[0] as HTMLElement).getByRole("link", {
+          name: /, 100% watched$/,
+        }),
+      ).toBeDefined();
+      expect(
+        within(items[1] as HTMLElement).getByRole("link", {
+          name: /, 50% watched$/,
+        }),
+      ).toBeDefined();
+    });
+
+    it("plays the episode after the last one finished", async () => {
+      // Asserts: href of the Play S2:E1 link; count of Start over links; the select's value.
+      const dialog = await renderSeries(
+        seriesWithProgress([
+          episodeProgress("e-11", 2990, true, "2026-08-13T20:15:00Z"),
+          episodeProgress("e-12", 2990, true, "2026-08-14T20:15:00Z"),
+        ]),
+      );
+
+      expect(
+        within(dialog)
+          .getByRole("link", { name: "Play S2:E1" })
+          .getAttribute("href"),
+      ).toBe(
+        routeHash({ page: "play", item: { type: "episode", id: "e-21" } }),
+      );
+      expect(
+        within(dialog).queryAllByRole("link", { name: "Start over" }).length,
+      ).toBe(0);
+      expect(seasonSelect(dialog).value).toBe("season-2");
     });
   });
 });

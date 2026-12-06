@@ -298,7 +298,8 @@ export interface paths {
          *     every episode. Seasons are ordered by season number and episodes by their
          *     resolved episode number — which is not the same as sorting the filenames,
          *     because a season numbered absolutely is renumbered against the preceding
-         *     season before it is ordered.
+         *     season before it is ordered. Each episode carries the viewer's
+         *     `progress` in it, finished or not, when one has been recorded.
          */
         get: operations["getSeries"];
         put?: never;
@@ -1581,8 +1582,24 @@ export interface components {
              *     neither names any.
              */
             genres?: components["schemas"]["Genres"];
+            /**
+             * @description The viewer's position in this episode, the same record `getEpisode`
+             *     serves and `upsertProgress` writes. Omitted if they have not started
+             *     it.
+             *
+             *     Carried on every episode a series detail lists, so a client can tell
+             *     from one `getSeries` response which episodes are finished and which
+             *     are part-watched — enough to offer the episode after the last one
+             *     finished, which continue-watching alone cannot say, since a completed
+             *     episode leaves it. The series' positions are read together, not one
+             *     request per episode.
+             */
+            progress?: components["schemas"]["Progress"];
         };
-        /** @description One episode, with everything a detail page and a play button need. */
+        /**
+         * @description One episode, with everything a detail page and a play button need. Its
+         *     `progress` is inherited from `EpisodeSummary`.
+         */
         Episode: components["schemas"]["EpisodeSummary"] & {
             /**
              * @description The parent series' title, so an episode fetched on its own can be
@@ -1592,8 +1609,6 @@ export interface components {
              */
             seriesTitle: string;
             mediaInfo: components["schemas"]["MediaInfo"];
-            /** @description The viewer's position in this episode. Omitted if they have not started it. */
-            progress?: components["schemas"]["Progress"];
             /**
              * Format: date-time
              * @description When the scanner first indexed this file.

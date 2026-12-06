@@ -468,7 +468,8 @@ paths:
         every episode. Seasons are ordered by season number and episodes by their
         resolved episode number — which is not the same as sorting the filenames,
         because a season numbered absolutely is renumbered against the preceding
-        season before it is ordered.
+        season before it is ordered. Each episode carries the viewer's
+        `progress` in it, finished or not, when one has been recorded.
       tags:
         - library
       parameters:
@@ -2659,6 +2660,20 @@ components:
             The episode's genres, from the genre tag embedded in its file or
             failing that its `.nfo` sidecar, as `Genres` describes. Omitted when
             neither names any.
+        progress:
+          allOf:
+            - $ref: "#/components/schemas/Progress"
+          description: |
+            The viewer's position in this episode, the same record `getEpisode`
+            serves and `upsertProgress` writes. Omitted if they have not started
+            it.
+
+            Carried on every episode a series detail lists, so a client can tell
+            from one `getSeries` response which episodes are finished and which
+            are part-watched — enough to offer the episode after the last one
+            finished, which continue-watching alone cannot say, since a completed
+            episode leaves it. The series' positions are read together, not one
+            request per episode.
 
     Episode:
       allOf:
@@ -2680,10 +2695,6 @@ components:
               example: Inspector Morse
             mediaInfo:
               $ref: "#/components/schemas/MediaInfo"
-            progress:
-              allOf:
-                - $ref: "#/components/schemas/Progress"
-              description: The viewer's position in this episode. Omitted if they have not started it.
             addedAt:
               type: string
               format: date-time
@@ -2694,7 +2705,9 @@ components:
               format: date-time
               description: When the index entry last changed, because the file was replaced or re-probed.
               example: "2026-08-01T09:00:00Z"
-      description: One episode, with everything a detail page and a play button need.
+      description: |
+        One episode, with everything a detail page and a play button need. Its
+        `progress` is inherited from `EpisodeSummary`.
 
     ContinueWatchingItem:
       type: object

@@ -54,7 +54,13 @@ used, and the accent colour is the app's own. "Inspired by" means the patterns b
   library by title as the viewer types.
 - More info opens the title's detail over the page it came from: the frame as backdrop, Play or
   Resume, year, runtime, genres and description; for a series, a season picker and the episode list,
-  each episode with its frame, number, title, runtime, description and progress.
+  each episode with its frame, number, title, runtime, description and progress — a finished
+  episode's bar full.
+- A series' Play or Resume starts, as Netflix's does, where the viewer is in the show: the episode
+  most recently played and not finished; else the episode after the one most recently finished,
+  in the order the player's next-episode card follows; else the first regular episode (specials
+  are not where a newcomer starts). Continue-watching drops a finished title, so "finished" comes
+  from `getSeries`, which carries each episode's own `progress` (#1329).
 
 **Watch.**
 
@@ -106,5 +112,8 @@ NAS for nothing (ADR 0005).
   for want of `addedAt` on the summaries came with that contract change (#1313): it sits after
   Continue watching, built from the same two listings, and a series' `addedAt` is its newest
   episode's, so a show moves up when an episode arrives.
+- Picking the episode after the last finished one needed one contract change too (#1329): each
+  episode `getSeries` lists carries the household's `progress` in it, finished or not, read for the
+  whole series in one query.
 - The pairing and admin screens are restyled in the same language, so a first visit and a playing
   film look like one product.

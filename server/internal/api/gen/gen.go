@@ -344,7 +344,8 @@ type DeviceToken struct {
 	Token string `json:"token"`
 }
 
-// Episode One episode, with everything a detail page and a play button need.
+// Episode One episode, with everything a detail page and a play button need. Its
+// `progress` is inherited from `EpisodeSummary`.
 type Episode struct {
 	// AbsoluteNumber The episode's position within the whole series, kept alongside the
 	// season-relative number when the file's folder was numbered absolutely.
@@ -422,7 +423,16 @@ type Episode struct {
 	// this describes the bytes as they are.
 	MediaInfo MediaInfo `json:"mediaInfo"`
 
-	// Progress The viewer's position in this episode. Omitted if they have not started it.
+	// Progress The viewer's position in this episode, the same record `getEpisode`
+	// serves and `upsertProgress` writes. Omitted if they have not started
+	// it.
+	//
+	// Carried on every episode a series detail lists, so a client can tell
+	// from one `getSeries` response which episodes are finished and which
+	// are part-watched — enough to offer the episode after the last one
+	// finished, which continue-watching alone cannot say, since a completed
+	// episode leaves it. The series' positions are read together, not one
+	// request per episode.
 	Progress *Progress `json:"progress,omitempty"`
 
 	// SeasonId An opaque, stable identifier. Clients should treat it as an unparsed
@@ -550,6 +560,18 @@ type EpisodeSummary struct {
 
 	// ImageId The thumbnail to fetch from `getImage`. Omitted until a scan has generated one.
 	ImageId *Id `json:"imageId,omitempty"`
+
+	// Progress The viewer's position in this episode, the same record `getEpisode`
+	// serves and `upsertProgress` writes. Omitted if they have not started
+	// it.
+	//
+	// Carried on every episode a series detail lists, so a client can tell
+	// from one `getSeries` response which episodes are finished and which
+	// are part-watched — enough to offer the episode after the last one
+	// finished, which continue-watching alone cannot say, since a completed
+	// episode leaves it. The series' positions are read together, not one
+	// request per episode.
+	Progress *Progress `json:"progress,omitempty"`
 
 	// SeasonId An opaque, stable identifier. Clients should treat it as an unparsed
 	// string: a library identifier survives rescans of an unchanged file and a

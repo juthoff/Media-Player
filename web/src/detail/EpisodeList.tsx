@@ -18,6 +18,8 @@ type Season = components["schemas"]["Season"];
 type EpisodeSummary = components["schemas"]["EpisodeSummary"];
 /** A title in progress as `listContinueWatching` lists it. */
 type ContinueWatchingItem = components["schemas"]["ContinueWatchingItem"];
+/** An episode's own position, as `getSeries` carries it on each one. */
+type Progress = components["schemas"]["Progress"];
 
 /** U+2068 FIRST STRONG ISOLATE: opens an isolate in plain text, where no `<bdi>` can go. */
 const FSI = "⁨";
@@ -54,9 +56,12 @@ export interface EpisodeListProps {
 /**
  * A series' episodes (#1306): a season picker, then the picked season's
  * episodes, each a link to play it with its frame, number (and absolute
- * number where the season has one), title, runtime, description and, when in
- * progress, how much is watched: a decorative bar on the frame, and the
- * percentage at the end of the link's name (`, 40% watched`, #1323).
+ * number where the season has one), title, runtime, description and, when
+ * started, how much is watched: a decorative bar on the frame, and the
+ * percentage at the end of the link's name (`, 40% watched`, #1323). The
+ * position is the episode's continue-watching entry, else its own `progress`
+ * (#1329), so a finished episode, which continue-watching drops, shows a
+ * full bar and `, 100% watched`.
  *
  * Seasons and episodes follow their numbers (`orderedSeasons`, #1340), not
  * the answer's order, and a season with no episodes is not offered (#1326);
@@ -151,7 +156,7 @@ export function EpisodeList({
           <EpisodeItem
             key={episode.id}
             episode={episode}
-            progress={progressById.get(episode.id)}
+            progress={progressById.get(episode.id) ?? episode.progress}
             client={client}
           />
         ))}
@@ -164,8 +169,11 @@ export function EpisodeList({
 interface EpisodeItemProps {
   /** The episode. */
   episode: EpisodeSummary;
-  /** Its continue-watching entry, when it is in progress. */
-  progress: ContinueWatchingItem | undefined;
+  /**
+   * Its continue-watching entry, else its own `progress` (finished or not,
+   * #1329); undefined when it has neither.
+   */
+  progress: ContinueWatchingItem | Progress | undefined;
   /** The client its frame URL comes from. */
   client: ApiClient;
 }
@@ -183,11 +191,17 @@ function EpisodeItem({
 }: EpisodeItemProps): ReactElement {
   const imageUrl = frameUrl(episode.imageId, boundImageUrl(client));
   const runtime = formatRuntime(episode.durationSeconds);
-  // A zero duration has no fraction to show, rather than a division by zero.
+  // A finished episode is all watched, wherever it stopped (the server calls
+  // 95% finished); a zero duration has no fraction to show, rather than a
+  // division by zero.
   const watched =
-    progress !== undefined && progress.durationSeconds > 0
-      ? watchedPercent(progress.positionSeconds / progress.durationSeconds)
-      : null;
+    progress === undefined
+      ? null
+      : "completed" in progress && progress.completed
+        ? 100
+        : progress.durationSeconds > 0
+          ? watchedPercent(progress.positionSeconds / progress.durationSeconds)
+          : null;
   const hasAbsolute =
     episode.absoluteNumber !== undefined && episode.absoluteNumber !== null;
   return (

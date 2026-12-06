@@ -120,7 +120,17 @@ func seriesSummary(series library.Series) gen.SeriesSummary {
 // a series of twelve seasons three queries rather than fourteen; the lookup is
 // built from the seasons rather than from the episodes so that a season with no
 // episodes still appears, empty, as the contract's required array.
-func seriesDetail(series library.Series, seasons []library.Season, episodes []library.Episode) gen.Series {
+//
+// positions are the household's recorded positions in the series' episodes, in
+// any order; each is attached to the episode it names, and an episode none
+// names carries no progress field. A position naming an episode not in
+// episodes is dropped, the same way such an episode would be.
+func seriesDetail(series library.Series, seasons []library.Season, episodes []library.Episode, positions []library.Progress) gen.Series {
+	byEpisode := make(map[string]*library.Progress, len(positions))
+	for i := range positions {
+		byEpisode[positions[i].ItemID] = &positions[i]
+	}
+
 	bySeason := make(map[string][]gen.EpisodeSummary, len(seasons))
 	for _, season := range seasons {
 		bySeason[season.ID] = []gen.EpisodeSummary{}
@@ -130,7 +140,9 @@ func seriesDetail(series library.Series, seasons []library.Season, episodes []li
 	// and no log line — which the season_id foreign key should make impossible,
 	// and which is why the two reads have to stay a superset relationship.
 	for _, episode := range episodes {
-		bySeason[episode.SeasonID] = append(bySeason[episode.SeasonID], episodeSummary(episode))
+		summary := episodeSummary(episode)
+		summary.Progress = progressBody(byEpisode[episode.ID])
+		bySeason[episode.SeasonID] = append(bySeason[episode.SeasonID], summary)
 	}
 
 	converted := make([]gen.Season, 0, len(seasons))
@@ -177,7 +189,8 @@ func seriesDetail(series library.Series, seasons []library.Season, episodes []li
 //
 // Unlike the movie and series summaries it carries Description: an episode
 // summary only ever appears inside a series detail, which is a detail page,
-// not a listing.
+// not a listing. Progress is left nil: the position is not part of the
+// episode row, and seriesDetail attaches it from the series' one batch read.
 func episodeSummary(episode library.Episode) gen.EpisodeSummary {
 	return gen.EpisodeSummary{
 		Id:              episode.ID,

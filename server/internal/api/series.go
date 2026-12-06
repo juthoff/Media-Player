@@ -30,11 +30,13 @@ func (s *Server) ListSeries(w http.ResponseWriter, r *http.Request) {
 
 // GetSeries serves one series with its seasons and every episode inside them.
 //
-// Three queries whatever the size of the series: the series row, its seasons in
-// number order, and all of its episodes in one call ordered by season and then
-// by episode number. Asking for each season's episodes separately would be the
-// obvious shape and would put a query per season on a database with one writer
-// and an SD card underneath it.
+// Four queries whatever the size of the series: the series row, its seasons in
+// number order, all of its episodes in one call ordered by season and then by
+// episode number, and every position the household has recorded in those
+// episodes (#1329). Asking for each season's episodes, or each episode's
+// position, separately would be the obvious shape and would put a query per
+// season or per episode on a database with one writer and an SD card
+// underneath it.
 //
 // The order the contract requires is the order the index already holds. The
 // scanner resolved each season's numbering mode when it wrote the rows, so
@@ -73,7 +75,13 @@ func (s *Server) GetSeries(w http.ResponseWriter, r *http.Request, id gen.Series
 		return
 	}
 
-	s.writeJSON(w, r, http.StatusOK, seriesDetail(series, seasons, episodes))
+	positions, err := s.db.Progress().ListEpisodesBySeries(ctx, library.HouseholdUserID, series.ID)
+	if err != nil {
+		s.internalError(w, r, err, "getSeries")
+		return
+	}
+
+	s.writeJSON(w, r, http.StatusOK, seriesDetail(series, seasons, episodes, positions))
 }
 
 // GetEpisode serves one episode with its probed media details and the

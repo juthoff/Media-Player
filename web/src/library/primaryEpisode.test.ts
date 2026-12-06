@@ -1,7 +1,8 @@
 /**
  * Tests for `primaryEpisode`, which picks the episode a series' detail offers
- * to play (#1306): the one the viewer is watching, else the first regular
- * episode, else the first special.
+ * to play (#1306, #1329): the one the viewer is watching, else the one after
+ * the last they finished, else the first regular episode, else the first
+ * special.
  *
  * Scenarios and the attributes each one checks:
  * 1. An episode of this series in progress is the pick: the returned
@@ -28,6 +29,27 @@
  * 10. The answer's order is not trusted (#1340): for seasons listed 2, 0, 1
  *     with their episodes out of order, the returned `episode.id` and
  *     `season.id` are the lowest-numbered episode of season 1.
+ * 11. An episode's own unfinished progress makes it the pick when
+ *     continue-watching does not list it (#1329): the returned `episode.id`,
+ *     `season.id`, and `progress` being that very `Progress` object.
+ * 12. The most recently played episode in progress wins across both
+ *     sources: for a continue-watching item older than another episode's own
+ *     progress, and the other way round, the returned `episode.id` and
+ *     `progress` are the newer one's.
+ * 13. An unfinished position of 0 is not in progress: the returned
+ *     `episode.id` is the first regular episode and `progress` is null.
+ * 14. With nothing in progress, the episode after the most recently finished
+ *     one is the pick, in the player's `nextEpisode` order (#1329): for two
+ *     finished episodes, the returned `episode.id`, `season.id` and
+ *     `progress` (null) — season 2's first when season 1's last is the newer,
+ *     and season 1's second when season 1's first is the newer even though
+ *     season 2's first is finished too.
+ * 15. With the last regular episode, or the last special, the most recently
+ *     finished, there is no episode after it, so the first regular episode
+ *     is the pick: the returned `episode.id`, `season.id` and `progress`
+ *     (null).
+ * 16. An episode in progress beats the episode after a finished one, even a
+ *     newer finished one: the returned `episode.id` and `progress`.
  *
  * Out of scope: rendering the pick (`detail/TitleDetail.test.tsx`). The
  * function is pure, so it has no side effects beyond scenario 9.
@@ -48,6 +70,54 @@ type EpisodeSummary = components["schemas"]["EpisodeSummary"];
 
 /** A title in progress as `listContinueWatching` lists it. */
 type ContinueWatchingItem = components["schemas"]["ContinueWatchingItem"];
+
+/** A viewer's position in an episode, as `getSeries` carries it on each one. */
+type Progress = components["schemas"]["Progress"];
+
+/**
+ * Builds an episode's own progress, as `getSeries` carries it.
+ *
+ * @param itemId - The episode's id.
+ * @param positionSeconds - Where the viewer stopped, of 3000 seconds.
+ * @param completed - Whether they finished it.
+ * @param updatedAt - When it was written.
+ * @returns The progress.
+ */
+function position(
+  itemId: string,
+  positionSeconds: number,
+  completed: boolean,
+  updatedAt: string,
+): Progress {
+  return {
+    itemType: "episode",
+    itemId,
+    positionSeconds,
+    durationSeconds: 3000,
+    completed,
+    updatedAt,
+  };
+}
+
+/**
+ * Copies a series with `progress` set on the episodes it names.
+ *
+ * @param base - The series.
+ * @param positions - The positions, each set on the episode its `itemId` names.
+ * @returns The copy; `base` is left alone.
+ */
+function withProgress(base: Series, positions: Progress[]): Series {
+  return {
+    ...base,
+    seasons: base.seasons.map((each) => ({
+      ...each,
+      episodes: each.episodes.map((ep) => {
+        const found = positions.find((p) => p.itemId === ep.id);
+        return found === undefined ? ep : { ...ep, progress: found };
+      }),
+    })),
+  };
+}
 
 /**
  * Builds an episode of series `s-1`.
@@ -257,5 +327,122 @@ describe("primaryEpisode", () => {
     expect(pick?.episode.id).toBe("e-11");
     expect(pick?.season.id).toBe("season-1");
     expect(pick?.progress).toBeNull();
+  });
+
+  it("picks an episode by its own unfinished progress when continue-watching does not list it", () => {
+    // Asserts: episode.id, season.id, and progress being the episode's own Progress.
+    const own = position("e-21", 900, false, "2026-08-14T20:15:00Z");
+
+    const pick = primaryEpisode(withProgress(FULL, [own]), []);
+
+    expect(pick?.episode.id).toBe("e-21");
+    expect(pick?.season.id).toBe("season-2");
+    expect(pick?.progress).toBe(own);
+  });
+
+  it.each([
+    {
+      label: "an episode's own progress newer than a continue-watching item",
+      listedAt: "2026-08-14T20:15:00Z",
+      ownAt: "2026-08-15T20:15:00Z",
+      want: "e-21",
+    },
+    {
+      label: "a continue-watching item newer than an episode's own progress",
+      listedAt: "2026-08-15T20:15:00Z",
+      ownAt: "2026-08-14T20:15:00Z",
+      want: "e-12",
+    },
+  ])(
+    "picks the most recently played of $label",
+    ({ listedAt, ownAt, want }) => {
+      // Asserts: episode.id, and progress being the newer one's record.
+      const listed = { ...inProgress("episode", "e-12"), updatedAt: listedAt };
+      const own = position("e-21", 900, false, ownAt);
+
+      const pick = primaryEpisode(withProgress(FULL, [own]), [listed]);
+
+      expect(pick?.episode.id).toBe(want);
+      expect(pick?.progress).toBe(want === "e-21" ? own : listed);
+    },
+  );
+
+  it("does not count an unfinished position of 0 as in progress", () => {
+    // Asserts: episode.id and progress.
+    const pick = primaryEpisode(
+      withProgress(FULL, [position("e-22", 0, false, "2026-08-14T20:15:00Z")]),
+      [],
+    );
+
+    expect(pick?.episode.id).toBe("e-11");
+    expect(pick?.progress).toBeNull();
+  });
+
+  it.each([
+    {
+      label: "into the next season",
+      older: "e-11",
+      newer: "e-12",
+      want: "e-21",
+      season: "season-2",
+    },
+    {
+      label: "by recency, not by how far the series got",
+      older: "e-21",
+      newer: "e-11",
+      want: "e-12",
+      season: "season-1",
+    },
+  ])(
+    "picks the episode after the most recently finished one, $label",
+    ({ older, newer, want, season: wantSeason }) => {
+      // Asserts: episode.id, season.id and progress.
+      const watched = withProgress(FULL, [
+        position(older, 2990, true, "2026-08-14T20:15:00Z"),
+        position(newer, 2990, true, "2026-08-15T20:15:00Z"),
+      ]);
+
+      const pick = primaryEpisode(watched, []);
+
+      expect(pick?.episode.id).toBe(want);
+      expect(pick?.season.id).toBe(wantSeason);
+      expect(pick?.progress).toBeNull();
+    },
+  );
+
+  it.each([
+    { label: "the last regular episode", finished: "e-22" },
+    { label: "the last special", finished: "e-01" },
+  ])(
+    "starts from the first regular episode when $label is the last finished",
+    ({ finished }) => {
+      // Asserts: episode.id, season.id and progress.
+      const pick = primaryEpisode(
+        withProgress(FULL, [
+          position(finished, 2990, true, "2026-08-15T20:15:00Z"),
+        ]),
+        [],
+      );
+
+      expect(pick?.episode.id).toBe("e-11");
+      expect(pick?.season.id).toBe("season-1");
+      expect(pick?.progress).toBeNull();
+    },
+  );
+
+  it("prefers an episode in progress to the one after a newer finished one", () => {
+    // Asserts: episode.id and progress.
+    const own = position("e-22", 900, false, "2026-08-14T20:15:00Z");
+
+    const pick = primaryEpisode(
+      withProgress(FULL, [
+        own,
+        position("e-11", 2990, true, "2026-08-20T20:15:00Z"),
+      ]),
+      [],
+    );
+
+    expect(pick?.episode.id).toBe("e-22");
+    expect(pick?.progress).toBe(own);
   });
 });
