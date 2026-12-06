@@ -36,6 +36,12 @@ const PATH_PLACEHOLDER = /\{(\w+)\}/g;
 const UNKNOWN_CODE = "unknown";
 
 /**
+ * The contract's `Error.code` for a missing, malformed, unknown or revoked
+ * token: the code the server's own 401 carries, which a proxy's 401 does not.
+ */
+const UNAUTHORIZED_CODE = "unauthorized";
+
+/**
  * A non-2xx answer from the API, or a request refused locally because this
  * browser holds no device token.
  *
@@ -98,7 +104,13 @@ export interface ApiClientOptions {
   fetch: typeof globalThis.fetch;
   /** Returns the device token, read afresh for every request; null when unpaired. */
   getToken: () => string | null;
-  /** Called once per request the server (or the missing token) refused with 401. */
+  /**
+   * Called once per request refused for lack of a valid device token: when
+   * none is held, or when the server itself answers 401 with the contract's
+   * `unauthorized` code. A 401 without that code (a proxy such as Home
+   * Assistant Ingress refusing its own session, #1331) rejects as an ordinary
+   * {@link ApiError} and does not call it, so the token is kept.
+   */
   onUnauthorized?: () => void;
   /**
    * Prefixed to every path the client sends and to every stream URL it hands
@@ -453,6 +465,9 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
    *   request may outlive the page.
    * @returns The successful response.
    * @throws {ApiError} On a non-2xx answer, or when there is no device token.
+   *   `onUnauthorized` is called first for a missing token, and for a 401
+   *   whose body carries the code `unauthorized`; any other 401 is not the
+   *   server's own (a proxy's, ADR 0032) and does not call it.
    */
   async function send(
     path: string,
@@ -463,7 +478,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     const token = options.getToken();
     if (token === null) {
       options.onUnauthorized?.();
-      throw new ApiError(401, "unauthorized");
+      throw new ApiError(401, UNAUTHORIZED_CODE);
     }
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
@@ -480,10 +495,16 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     }
     const response = await options.fetch(base + path, init);
     if (!response.ok) {
-      if (response.status === 401) {
+      // The body is read once, here, and its code serves both the 401 check
+      // and the ApiError the caller receives.
+      const code = await errorCode(response);
+      // Only the server's own refusal forgets the token. A proxy in front of
+      // it, Home Assistant Ingress with an expired session say, can answer 401
+      // too, with its own body; that is an ordinary failure, not an unpairing.
+      if (response.status === 401 && code === UNAUTHORIZED_CODE) {
         options.onUnauthorized?.();
       }
-      throw new ApiError(response.status, await errorCode(response));
+      throw new ApiError(response.status, code);
     }
     return response;
   }

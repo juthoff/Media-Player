@@ -170,6 +170,12 @@
  * 53. `upsertProgress` lets a network failure through as it is: the rejection
  *     is the very `TypeError` `fetch` threw, and `onUnauthorized` is called
  *     zero times.
+ * 54. Only the server's own 401 forgets the device (#1331): for `getMovie`
+ *     and `upsertProgress`, a JSON 401 whose `code` is `unauthorized` calls
+ *     `onUnauthorized` once; a 401 a proxy such as Home Assistant Ingress
+ *     could send (a plain-text or HTML body, a JSON body with another `code`
+ *     or none) still rejects with an `ApiError` carrying `status` 401 and
+ *     the body's `code` (or `unknown`), and calls `onUnauthorized` zero times.
  *
  * Out of scope: the response body's shape (the server is trusted to answer per
  * the contract; the generated types describe it), and retries, which the
@@ -2308,4 +2314,95 @@ describe("createApiClient upsertProgress", () => {
     expect(error).toBe(failure);
     expect(onUnauthorized).not.toHaveBeenCalled();
   });
+});
+
+describe("createApiClient: a 401 that is not the server's own (#1331)", () => {
+  it.each([
+    {
+      call: "getMovie",
+      request: (client: ReturnType<typeof createApiClient>) =>
+        client.getMovie("42"),
+    },
+    {
+      call: "upsertProgress",
+      request: (client: ReturnType<typeof createApiClient>) =>
+        client.upsertProgress("movie", "42", { positionSeconds: 12 }),
+    },
+  ])(
+    "$call reports a JSON 401 with the code unauthorized to onUnauthorized once",
+    async ({ request }) => {
+      // Asserts: error class, status 401, code unauthorized, number of onUnauthorized calls.
+      const onUnauthorized = vi.fn();
+      const client = createApiClient({
+        fetch: async () =>
+          jsonResponse(401, { code: "unauthorized", message: SERVER_MESSAGE }),
+        getToken: () => TOKEN,
+        onUnauthorized,
+      });
+
+      const error = await rejectionOf(request(client));
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(401);
+      expect((error as ApiError).code).toBe("unauthorized");
+      expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    {
+      label: "a plain-text body",
+      call: "getMovie",
+      body: () =>
+        new Response("401: Unauthorized", {
+          status: 401,
+          headers: { "Content-Type": "text/plain" },
+        }),
+      code: "unknown",
+    },
+    {
+      label: "an HTML body",
+      call: "upsertProgress",
+      body: () =>
+        new Response("<html>Unauthorized</html>", {
+          status: 401,
+          headers: { "Content-Type": "text/html" },
+        }),
+      code: "unknown",
+    },
+    {
+      label: "a JSON body with another code",
+      call: "upsertProgress",
+      body: () => jsonResponse(401, { code: "session_expired" }),
+      code: "session_expired",
+    },
+    {
+      label: "a JSON body with no code",
+      call: "getMovie",
+      body: () => jsonResponse(401, { message: "Unauthorized" }),
+      code: "unknown",
+    },
+  ])(
+    "$call rejects a 401 with $label as an ordinary failure without calling onUnauthorized",
+    async ({ call, body, code }) => {
+      // Asserts: error class, status 401, code, number of onUnauthorized calls.
+      const onUnauthorized = vi.fn();
+      const client = createApiClient({
+        fetch: async () => body(),
+        getToken: () => TOKEN,
+        onUnauthorized,
+      });
+
+      const error = await rejectionOf(
+        call === "getMovie"
+          ? client.getMovie("42")
+          : client.upsertProgress("movie", "42", { positionSeconds: 12 }),
+      );
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(401);
+      expect((error as ApiError).code).toBe(code);
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    },
+  );
 });

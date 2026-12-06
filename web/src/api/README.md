@@ -8,7 +8,7 @@ device token that authorises it. Everything in `web/` that reaches `/api/v1` goe
 | Path | |
 |---|---|
 | `client.ts` | `createApiClient({ fetch, getToken, onUnauthorized, base })`: `getMovie`, `getEpisode`, `getSeries`, the listings `listMovies`, `listSeries` and `listContinueWatching`, `createStreamUrl`, `getSubtitle` (WebVTT as text), `upsertProgress` (a `PUT`, with an optional `keepalive` for a closing page), the unauthenticated `startPairing` and `claimPairing`, and `issuePairing` behind an explicit admin token, typed from `@media-player/api-client`, plus `imageUrl(id)`, the unauthenticated `getImage` URL for an `<img src>` (ADR 0010). A non-2xx answer becomes `ApiError { status, code, retryAfterSeconds? }`. |
-| `client.test.ts` | Paths and id encoding, the Bearer header (never the URL), the `Accept` type, error mapping, 401 handling, `startPairing`'s and `claimPairing`'s bodies, missing token header and `Retry-After`, `issuePairing`'s admin bearer (never the device token, never stored or logged, no `onUnauthorized` on 401/403), and nothing written to the console. |
+| `client.test.ts` | Paths and id encoding, the Bearer header (never the URL), the `Accept` type, error mapping, 401 handling (only the server's own `unauthorized` 401 calls `onUnauthorized`, never a proxy's), `startPairing`'s and `claimPairing`'s bodies, missing token header and `Retry-After`, `issuePairing`'s admin bearer (never the device token, never stored or logged, no `onUnauthorized` on 401/403), and nothing written to the console. |
 | `documentBase.ts` | `documentBase(pathname)`: the page's directory without its trailing slash, the `base` `App` passes to the client. |
 | `documentBase.test.ts` | The root, a file at the root, the Ingress prefix with and without `index.html`, and leading slashes collapsed so no base starts with `//` (which would send the token to another host). |
 | `fakeClient.ts` | `fakeClient(overrides)`: an `ApiClient` for tests and stories whose every operation fails loudly unless the scenario supplies it, so a fake keeps compiling as the client grows. Never imported by the app. |
@@ -23,11 +23,11 @@ device token that authorises it. Everything in `web/` that reaches `/api/v1` goe
 ```
 App ──createApiClient──► client.getMovie(id) ──fetch──► GET /api/v1/movies/{id}
                 │                                        Authorization: Bearer <readDeviceToken()>
-                └─ onUnauthorized = clearDeviceToken ◄── 401
+                └─ onUnauthorized = clearDeviceToken ◄── 401 { code: "unauthorized" }
 ```
 
 `fetch` is injected, so tests and stories run against a fake with no network and no mocking library.
-`App` passes the browser's own `fetch` and wires a 401 to `clearDeviceToken`. Each operation's
+`App` passes the browser's own `fetch` and wires the server's 401 to `clearDeviceToken`. Each operation's
 return type is read from the contract's `paths[...].get.responses[200]`, so `make generate`
 followed by `tsc` finds every caller a contract change breaks.
 
@@ -39,7 +39,14 @@ followed by `tsc` finds every caller a contract change breaks.
   ([ADR 0026](../../../docs/decisions/0026-keep-the-device-token-in-localstorage.md)): plain HTTP
   rules out secure cookies and Web Crypto
   ([ADR 0006](../../../docs/decisions/0006-lan-only-plain-http.md)). It travels only as a header,
-  is never logged, and a 401 forgets it.
+  is never logged, and the server's own 401 forgets it.
+- **Only the server's own 401 unpairs** (#1331). Behind Home Assistant Ingress a 401 can be the
+  proxy's, for its own expired session, and a background progress `PUT` would otherwise clear a
+  token the server still honours. `send` reads the error body once, through `errorCode`, and calls
+  `onUnauthorized` only for a 401 whose JSON `code` is the contract's `unauthorized`. A 401 with a
+  plain-text or HTML body, or JSON with another `code` or none, rejects as an ordinary `ApiError`
+  (code `unknown` when there is none) and keeps the token. A request with no token held at all still
+  calls `onUnauthorized` before any fetch.
 - **The server's error `message` is not passed on.** The contract reserves it for logs; `ApiError`
   carries `status` and the machine-readable `code`, and the page picks the words.
 - **The URL comes from the contract key.** `get("/api/v1/movies/{id}", { id })` fills the template
