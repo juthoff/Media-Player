@@ -8,7 +8,8 @@
  *    or `Series`) and `page-title` class while loading, ready, empty and
  *    failed.
  * 2. Loading shows a status and the grid's skeleton: the one `status` role's
- *    `textContent` (exactly `Loading the library…`), the number of
+ *    `textContent` (exactly `Loading the library…`, once a frame has
+ *    passed), the number of
  *    `.skeleton--grid` elements (one) and of `list`s (zero).
  * 3. An unpaired browser is told so, with no retry: the `.notice--error`'s
  *    `p.notice__title` text and the number of buttons named `Try again`
@@ -264,13 +265,15 @@ function expectPageHeading(text: string): void {
 describe("BrowsePage", () => {
   it.each<Kind>(["movies", "series"])(
     "shows its heading, a loading status and the grid's skeleton while the %s load",
-    (kind) => {
+    async (kind) => {
       // Asserts: h1 text and class; the one status's text; count of .skeleton--grid; count of lists.
       const { container } = renderBrowse(pendingClient(), kind);
 
       expectPageHeading(NAMES[kind]);
       expect(screen.getAllByRole("status").length).toBe(1);
-      expect(screen.getByRole("status").textContent).toBe(LOADING);
+      await waitFor(() =>
+        expect(screen.getByRole("status").textContent).toBe(LOADING),
+      );
       expect(container.querySelectorAll(".skeleton--grid").length).toBe(1);
       expect(screen.queryAllByRole("list").length).toBe(0);
     },

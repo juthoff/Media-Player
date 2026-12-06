@@ -31,7 +31,13 @@
  * Vitest.
  */
 import { composeStories } from "@storybook/react-vite";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import * as stories from "./HomePage.stories";
@@ -112,12 +118,17 @@ describe("HomePage stories", () => {
     ).toBe("Your library is empty.");
   });
 
-  it("draws the billboard's skeleton in Loading", () => {
+  it("draws the billboard's skeleton in Loading", async () => {
     // Asserts: count of .skeleton--billboard; the status's text.
     const { container } = render(<composed.Loading />);
 
     expect(container.querySelectorAll(".skeleton--billboard").length).toBe(1);
-    expect(screen.getByRole("status").textContent).toBe("Loading the library…");
+    // The gate lets the text in a frame after the empty status is drawn (#1321).
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toBe(
+        "Loading the library…",
+      ),
+    );
   });
 
   it("shows the error notice with Try again in Error", async () => {

@@ -12,7 +12,8 @@
  *    library.`), and the number of `list`s, `alert`s and `.skeleton--grid`
  *    elements (zero each).
  * 3. Loading with a query shows a status and the grid's skeleton: the one
- *    `status` role's `textContent` (exactly `Loading the library…`), the
+ *    `status` role's `textContent` (exactly `Loading the library…`, once a
+ *    frame has passed), the
  *    number of `.skeleton--grid` elements (one) and of `list`s (zero).
  * 4. An unpaired browser is told so, with no retry: the `.notice--error`'s
  *    `p.notice__title` text and the number of buttons named `Try again`
@@ -21,8 +22,10 @@
  *    `p.notice__title` text, the `Try again` button inside it, then after a
  *    click the number of calls to `listMovies` (two) and the list named
  *    `Results` once loaded.
- * 6. Matches are counted in a status, the query quoted as typed but trimmed:
- *    the `status` role's tag (`P`) and `textContent` for four matches
+ * 6. Matches are counted in a status, the query quoted as typed but trimmed,
+ *    beside the library's loading status, which stays mounted (#1321): the
+ *    number of `status` roles (two), and the `browse__summary` one's tag
+ *    (`P`) and `textContent` for four matches
  *    (`4 titles match “heat”.`) and one (`1 title matches “Brief”.`), and the
  *    text of the `bdi` inside it.
  * 7. Matches are a grid of cards, movies and series mixed, prefix matches
@@ -220,6 +223,22 @@ function expectSearchHeading(): void {
   expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Search");
 }
 
+/**
+ * Finds the status that counts the matches. The library's loading status
+ * stays mounted beside it, empty once loaded (#1321), so there are two.
+ *
+ * @returns The one `status` role with the `browse__summary` class.
+ */
+function countStatus(): HTMLElement {
+  const statuses = screen.getAllByRole("status");
+  expect(statuses.length).toBe(2);
+  const counts = statuses.filter((status) =>
+    status.classList.contains("browse__summary"),
+  );
+  expect(counts.length).toBe(1);
+  return counts[0] as HTMLElement;
+}
+
 describe("SearchPage", () => {
   it.each([
     { blank: "empty", state: "loading", query: "", client: pendingClient },
@@ -257,13 +276,15 @@ describe("SearchPage", () => {
     },
   );
 
-  it("shows a loading status and the grid's skeleton while the library loads", () => {
+  it("shows a loading status and the grid's skeleton while the library loads", async () => {
     // Asserts: h1 text; the one status's text; count of .skeleton--grid; count of lists.
     const { container } = renderSearch(pendingClient(), "heat");
 
     expectSearchHeading();
     expect(screen.getAllByRole("status").length).toBe(1);
-    expect(screen.getByRole("status").textContent).toBe(LOADING);
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toBe(LOADING),
+    );
     expect(container.querySelectorAll(".skeleton--grid").length).toBe(1);
     expect(screen.queryAllByRole("list").length).toBe(0);
   });
@@ -315,7 +336,7 @@ describe("SearchPage", () => {
     renderSearch(libraryClient().client, "  heat ");
 
     await screen.findByRole("list", { name: "Results" });
-    const status = screen.getByRole("status");
+    const status = countStatus();
     expect(status.tagName).toBe("P");
     expect(status.textContent).toBe("4 titles match “heat”.");
     expect(status.querySelector("bdi")?.textContent).toBe("heat");
@@ -327,7 +348,7 @@ describe("SearchPage", () => {
     renderSearch(libraryClient().client, " Brief ");
 
     await screen.findByRole("list", { name: "Results" });
-    const status = screen.getByRole("status");
+    const status = countStatus();
     expect(status.textContent).toBe("1 title matches “Brief”.");
     expect(status.querySelector("bdi")?.textContent).toBe("Brief");
   });
@@ -365,7 +386,7 @@ describe("SearchPage", () => {
     renderSearch(libraryClient().client, "<b>x</b>");
 
     await screen.findByRole("list", { name: "Results" });
-    const status = screen.getByRole("status");
+    const status = countStatus();
     expect(status.textContent).toBe("1 title matches “<b>x</b>”.");
     expect(status.querySelector("bdi")?.textContent).toBe("<b>x</b>");
     expect(status.querySelectorAll("b").length).toBe(0);
@@ -402,9 +423,7 @@ describe("SearchPage", () => {
       </LibraryProvider>,
     );
 
-    expect(screen.getByRole("status").textContent).toBe(
-      "1 title matches “brief”.",
-    );
+    expect(countStatus().textContent).toBe("1 title matches “brief”.");
     expect(
       gridItems(screen.getByRole("list", { name: "Results" })).map(
         (item) => item.querySelector(".title-card__title")?.textContent,

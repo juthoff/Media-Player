@@ -151,12 +151,17 @@ describe("BrowsePage stories", () => {
     expect(filtered).toBeLessThan(all);
   });
 
-  it("draws the grid's skeleton in Loading", () => {
+  it("draws the grid's skeleton in Loading", async () => {
     // Asserts: count of .skeleton--grid; the status's text.
     const { container } = render(<composed.Loading />);
 
     expect(container.querySelectorAll(".skeleton--grid").length).toBe(1);
-    expect(screen.getByRole("status").textContent).toBe("Loading the library…");
+    // The gate lets the text in a frame after the empty status is drawn (#1321).
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toBe(
+        "Loading the library…",
+      ),
+    );
   });
 
   it("says there is nothing of its kind in Empty", async () => {

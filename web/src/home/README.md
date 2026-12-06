@@ -11,7 +11,7 @@ watching, the library's common genres, every movie and every series (#1305).
 |---|---|
 | `HomePage.tsx` | `HomePage()`: behind `../library/LibraryGate` with skeletons of the billboard and two rows while loading (#1311) and the shared failure notices (#1337), then the billboard and rows once ready, or an info `Notice` for an empty library. |
 | `HomePage.css` | The rows tucked into the billboard's faded edge. |
-| `HomePage.test.tsx` | The hidden heading in every state, loading with its skeletons and status, the order of the billboard and the rows, progress on Continue watching, isolated genre headings, the empty notice, unpaired, and Try again. |
+| `HomePage.test.tsx` | The hidden heading in every state, loading with its skeletons and status, the status kept mounted once loaded, the order of the billboard and the rows, progress on Continue watching, isolated genre headings, the empty notice, unpaired, and Try again. |
 | `HomePage.stories.tsx` | A full library, one with nothing in progress, an empty one, one still loading, and one whose listing failed. |
 | `HomePage.stories.test.tsx` | The story names, the rows each story shows, the skeleton, the empty and error notices, `data:` frames and no web storage. |
 | `Billboard.tsx` | `Billboard({ title, client })`: the featured title on its frame, faded from the left and the bottom, with its year, runtime or seasons, three genres, a clamped description fetched from its detail, Play and More info. |
@@ -26,7 +26,8 @@ watching, the library's common genres, every movie and every series (#1305).
 ```
 <LibraryProvider> ──useLibrary()──► <HomePage/> ──► library/<LibraryGate skeleton/>
                                       ├── loading ──► ui/<BillboardSkeleton/>, two <RowSkeleton/>s
-                                      │               + a hidden "Loading the library…" status
+                                      │               + "Loading the library…" in the gate's
+                                      │                 persistent hidden status (#1321)
                                       ├── error ────► ui/<LoadFailure/> + Try again ──► retry()
                                       ├── empty ────► ui/<Notice tone="info"/> "Your library is empty."
                                       └── ready ────► <Billboard title={pickBillboard(…)}/>
@@ -48,8 +49,9 @@ billboard has no description and a series' Play opens its detail.
 - **Home runs under the top bar.** `App` gives home no top padding, so the billboard starts at the
   top of the window behind the transparent bar; the skeletons and notices pad themselves below it.
 - **Loading looks like the page, not a spinner.** The skeletons have the billboard's and the rows'
-  shapes, so nothing jumps when the library arrives; a visually hidden `status` is what a screen
-  reader announces. Frames fade in once loaded, on the cards and the billboard alike.
+  shapes, so nothing jumps when the library arrives; a visually hidden `status`, which the gate
+  keeps mounted in every state so its text is announced as a change (#1321), is what a screen
+  reader hears. Frames fade in once loaded, on the cards and the billboard alike.
 - **No admin action on an empty library.** The notice says to add videos and run a scan, but a
   viewer's browser never offers to start one (ADR 0036).
 - **One level-1 heading, visually hidden.** The billboard's title is what a sighted viewer reads

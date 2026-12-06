@@ -44,7 +44,7 @@ from outside the app must use.
 | `Notice.test.tsx` | Classes per tone, the alert role on errors only, the title, the body, the action and its click, and the hidden icon. |
 | `Notice.stories.tsx` | Info, an error, and an error with an action. |
 | `Notice.stories.test.tsx` | Renders every story and checks its tone, role and button. |
-| `LoadFailure.tsx` | `LoadFailure({ error, what, onRetry })` and `LoadingStatus({ text })` (#1337): the one wording of a failed load — not paired after a 401, otherwise "The library/title could not be loaded." with Try again — and the visually hidden status beside a skeleton. Used by `../library/LibraryGate` and the detail. |
+| `LoadFailure.tsx` | `LoadFailure({ error, what, onRetry })` and `LoadingStatus({ text })` (#1337): the one wording of a failed load — not paired after a 401, otherwise "The library/title could not be loaded." with Try again — and the visually hidden status beside a skeleton. `LoadFailure` is used by `../library/LibraryGate` and the detail; `LoadingStatus` by the detail only, since the gate keeps its own persistent status (#1321). |
 | `LoadFailure.test.tsx` | The 401 notice without an action, the headline per `what` with Try again for any other error, and the hidden status. |
 | `fixtureFrame.ts` | `fixtureFrame(hue, accentHue)`: a stand-in frame as an inline SVG `data:` URL, for stories only. |
 

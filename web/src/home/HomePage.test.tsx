@@ -8,7 +8,8 @@
  *    text (`Home`) and `visually-hidden` class while loading, ready, empty
  *    and failed.
  * 2. Loading shows a status and the page's skeleton (#1311): the one
- *    `status` role's `textContent` (exactly `Loading the library…`), the
+ *    `status` role's `textContent` (exactly `Loading the library…`, once a
+ *    frame has passed), the
  *    number of `region`s (zero), of `.skeleton--billboard` elements (one) and
  *    of `.skeleton--row` elements (at least two).
  * 3. A library shows the billboard, then one row per built row, in order:
@@ -33,6 +34,11 @@
  *    `p.notice__title` text, the `Try again` button inside it, then after a
  *    click on it the number of calls to `listMovies` (two) and the `Movies`
  *    region once loaded.
+ * 9. The loading status is one persistent live region (#1321): its
+ *    `textContent` while the movies listing is held back (`Loading the
+ *    library…`, a frame after the render), and once it answers and the
+ *    `Movies` region is drawn, the `status` found is the very same node with
+ *    empty `textContent`.
  *
  * Out of scope: how rows are built (`library/buildRows.test.ts`), the
  * billboard itself (`Billboard.test.tsx`), the cards' props
@@ -245,7 +251,7 @@ function expectHiddenHomeHeading(): void {
 }
 
 describe("HomePage", () => {
-  it("shows a loading status, and its hidden heading, while the library loads", () => {
+  it("shows a loading status, and its hidden heading, while the library loads", async () => {
     // Asserts: h1 text and class; status text; region count.
     const pending = (): Promise<never> => new Promise<never>(() => undefined);
     const client = fakeClient({
@@ -257,11 +263,13 @@ describe("HomePage", () => {
     renderHome(client);
 
     expectHiddenHomeHeading();
-    expect(screen.getByRole("status").textContent).toBe(LOADING);
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toBe(LOADING),
+    );
     expect(screen.queryAllByRole("region").length).toBe(0);
   });
 
-  it("draws the billboard's and the rows' skeletons while the library loads", () => {
+  it("draws the billboard's and the rows' skeletons while the library loads", async () => {
     // Asserts: count of .skeleton--billboard and of .skeleton--row; the one status's text.
     const pending = (): Promise<never> => new Promise<never>(() => undefined);
     const client = fakeClient({
@@ -277,7 +285,36 @@ describe("HomePage", () => {
       container.querySelectorAll(".skeleton--row").length,
     ).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByRole("status").length).toBe(1);
-    expect(screen.getByRole("status").textContent).toBe(LOADING);
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toBe(LOADING),
+    );
+  });
+
+  it("keeps its loading status mounted, emptied, once the library arrives", async () => {
+    // Asserts: the status's text while loading; the status found once loaded is the same node; its text then.
+    const { client, listMovies } = libraryClient({
+      movies: MOVIES,
+      series: SERIES,
+    });
+    /** Answers the movies listing, held back until the status has spoken. */
+    let answerMovies: () => void = () => undefined;
+    listMovies.mockReset();
+    listMovies.mockReturnValue(
+      new Promise((resolve) => {
+        answerMovies = () => {
+          resolve({ items: MOVIES, total: MOVIES.length });
+        };
+      }),
+    );
+
+    renderHome(client);
+    const loading = screen.getByRole("status");
+    await waitFor(() => expect(loading.textContent).toBe(LOADING));
+
+    answerMovies();
+    await screen.findByRole("region", { name: "Movies" });
+    expect(screen.getByRole("status")).toBe(loading);
+    expect(loading.textContent).toBe("");
   });
 
   it("shows the billboard, then continue watching, the genres, movies and series, in order", async () => {

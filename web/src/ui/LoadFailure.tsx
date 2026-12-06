@@ -65,12 +65,16 @@ export interface LoadingStatusProps {
  * decorative skeleton (#1337): the skeleton is what a sighted viewer sees,
  * this is what a screen reader hears.
  *
+ * It mounts with its text, which a screen reader may not announce; the
+ * library pages therefore use `library/LibraryGate`'s persistent status
+ * instead (#1321), and only the title detail draws this one.
+ *
  * @param props - The text to announce.
  * @returns The status.
  *
  * @example
  * ```tsx
- * <LoadingStatus text="Loading the library…" />
+ * <LoadingStatus text="Loading…" />
  * ```
  */
 export function LoadingStatus({ text }: LoadingStatusProps): ReactElement {

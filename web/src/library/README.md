@@ -12,7 +12,8 @@ Nothing here draws anything; the pages that do are in [`../home/`](../home/) and
 |---|---|
 | `LibraryProvider.tsx` | `LibraryProvider({ client })` loads `listMovies`, `listSeries` and `listContinueWatching` in parallel, once, and shares their state (`loading`, `ready` with the data, or `error`), a `retry`, a per-session `seed` and the client through `useLibrary()`. |
 | `LibraryProvider.test.tsx` | Loading first, one abortable call per listing, ready with each listing's items, no refetch on a re-render or a second consumer, the very error of any failing listing, retry through loading, abort on unmount, the seed drawn once, and `useLibrary` refused outside a provider. |
-| `LibraryGate.tsx` | `LibraryGate({ children, skeleton })` (#1337): a library page's loading state (a hidden status and the page's skeleton) and failures (`ui/LoadFailure`: not paired, or Try again), and the children once the listings are ready. Home and the grid pages sit behind it. |
+| `LibraryGate.tsx` | `LibraryGate({ children, skeleton })` (#1337): a library page's loading state (the page's skeleton) and failures (`ui/LoadFailure`: not paired, or Try again), and the children once the listings are ready, under one persistent hidden status that says "Loading the library…" while loading and nothing otherwise (#1321). Home and the grid pages sit behind it. |
+| `LibraryGate.test.tsx` | The status and skeleton while loading, the status drawn empty in the first render, and the very same status node, emptied, once ready and through a failure and a retry. |
 | `buildRows.ts` | `buildRows(data)`: the home page's rows — Continue watching, the genres carried by at least `MIN_GENRE_TITLES` titles (largest first, at most `MAX_GENRE_ROWS`), Movies, Series — `libraryTitles(data)`, every title tagged movie or series, `tagTitles(type, summaries)`, the one place a `LibraryTitle` is built, `TITLE_COLLATOR`, the one collator every page sorts titles and genres with, and `genreKey`, the trimmed lower-case spelling every genre is grouped by. Pure. |
 | `buildRows.test.ts` | The empty library, row order, the threshold, spellings merged into one genre, a title once per row, ordering by size and then name, the cap, sorting within a row, inputs left alone, the tagger, and the collator's order. |
 | `pickBillboard.ts` | `pickBillboard(titles, seed)`: the featured title — one with a frame when any has one — chosen by the seed, so it stays the same while the provider is mounted. |
@@ -68,6 +69,16 @@ shows where the viewer stopped. A 401 has already forgotten the device token thr
   (`orderedSeasons`), not trusted in the answer's order, so the episode a series starts with and
   the one the player offers next agree; and the detail's Resume follows the very rule the player
   seeks by (`resumePosition`).
+- **The loading status is a live region that is already there (#1321).** A `status` inserted with
+  its text in it is often not announced, so `LibraryGate` draws one visually hidden status outside
+  its branches, mounted through loading, failure and ready alike, and changes only its text. The
+  provider starts in `loading`, so the gate's first render draws the region empty and an effect
+  schedules the text for the next animation frame, after that render is painted: "Loading the
+  library…" is then a change inside a region the screen reader already knows, as with the player's
+  announcer. (Setting the state straight in the effect would also be lint-refused, by
+  `react-hooks/set-state-in-effect`.) Tests therefore wait for the text rather than reading it right
+  after the render. Once loading ends the text empties again; a failure is announced by its own
+  alert.
 
 ## Not covered here
 

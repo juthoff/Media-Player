@@ -10,7 +10,8 @@
  * 2. Every story shows the search page: per story, the level-1 heading's
  *    text (`Search`).
  * 3. `Results` shows its matches: the list named `Results` and its number of
- *    direct `li`s (at least one), and the `status` role's text, which counts
+ *    direct `li`s (at least one), and the text of the one non-empty `status`
+ *    role (the library's loading status stays mounted, empty), which counts
  *    them and quotes the query.
  * 4. `NoResults` says nothing matches: the `.notice--info`'s
  *    `p.notice__title` text (`No titles match.`).
@@ -109,7 +110,12 @@ describe("SearchPage stories", () => {
 
     const list = await screen.findByRole("list", { name: "Results" });
     expect(itemCount(list)).toBeGreaterThan(0);
-    expect(screen.getByRole("status").textContent).toMatch(
+    // The gate's loading status stays mounted, empty, beside the count (#1321).
+    const counts = screen
+      .getAllByRole("status")
+      .filter((status) => status.textContent !== "");
+    expect(counts.length).toBe(1);
+    expect(counts[0]?.textContent).toMatch(
       /^(1 title matches|\d+ titles match) “.+”\.$/,
     );
   });
