@@ -187,26 +187,37 @@ export function PlayerOverlay({
 }: PlayerOverlayProps): ReactElement {
   const panelId = useId();
   /**
+   * A bar's handler for one kind of event (#1424): the one place the
+   * empty-or-content rule is applied. An event on the bar's empty part goes
+   * to `onEmpty`; one on its content is a press to forget, since the
+   * control, title or panel it landed on owns it.
+   *
+   * @param onEmpty - What takes the event when it landed on the empty part.
+   * @returns The handler to put on the bar.
+   */
+  const dispatchBarEvent =
+    <E extends MouseEvent<HTMLDivElement>>(
+      onEmpty: ((event: E) => void) | undefined,
+    ) =>
+    (event: E): void => {
+      if (isEmptyBarTarget(event.target, event.currentTarget)) {
+        // E keeps each callback's own event type: React's PointerEvent extends MouseEvent, and
+        // `Player` reads `pointerType` off the press, so widening both to MouseEvent would lose it.
+        onEmpty?.(event);
+      } else {
+        onForgetBarPress?.();
+      }
+    };
+  /**
    * What each bar hands to `Player` (#1389, #1396): a press or click on its
-   * empty part as such, and one on its content as a press to forget, since
-   * the control, title or panel it landed on owns it.
+   * empty part as such, and one on its content, or a cancelled press, as a
+   * press to forget.
    */
   const barHandlers = {
-    onPointerDown: (event: PointerEvent<HTMLDivElement>): void => {
-      if (isEmptyBarTarget(event.target, event.currentTarget)) {
-        onEmptyBarPointerDown?.(event);
-      } else {
-        onForgetBarPress?.();
-      }
-    },
+    onPointerDown: dispatchBarEvent(onEmptyBarPointerDown),
+    // No empty-or-content check: a cancelled press is forgotten wherever on the bar it began.
     onPointerCancel: onForgetBarPress,
-    onClick: (event: MouseEvent<HTMLDivElement>): void => {
-      if (isEmptyBarTarget(event.target, event.currentTarget)) {
-        onEmptyBarClick?.(event);
-      } else {
-        onForgetBarPress?.();
-      }
-    },
+    onClick: dispatchBarEvent(onEmptyBarClick),
   };
 
   /**
