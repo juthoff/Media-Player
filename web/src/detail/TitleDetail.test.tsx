@@ -56,9 +56,13 @@
  * 15. An absolute-numbered episode shows that number too: the item's text
  *     holding `E3` and the text of its `.detail__absolute` (`#27`); no
  *     `.detail__absolute` in a season-relative season.
- * 16. Only the episode in progress has a progress bar: the number of
- *     `progressbar`s named `Watched` in the dialog (one), that it sits in that
- *     episode's item, and its `aria-valuenow` (`50`).
+ * 16. Only the episode in progress has a progress bar, decorative, with the
+ *     percentage in its link's name (#1323): the number of
+ *     `.detail__episode-progress` bars in the dialog (one), that it sits in
+ *     that episode's item, its `aria-hidden` (`true`) and `role` (absent),
+ *     the number of `progressbar` roles in the dialog (zero), that item's
+ *     link named `…, 50% watched`, and no other item's link name holding
+ *     `watched`.
  * 17. A series resumes its episode in progress, or plays its first regular
  *     episode: the `href` of the link named `Resume S2:E2` and of `Start
  *     over`; or the `href` of the link named `Play S1:E1` and the number of
@@ -84,11 +88,12 @@
  * 24. A season's description shows under the picker unless blank: the text of
  *     `p.detail__season-description` for season 2, and the number of them for
  *     a season whose description is only spaces.
- * 25. The Watched bar is capped at the end and absent without a runtime: the
- *     number of `Watched` progressbars (one), the item holding it, its
- *     `aria-valuenow` (`100`) and its fill's `width` (`100%`), for one
- *     episode watched past its duration and one in progress with a duration
- *     of 0.
+ * 25. The watched bar is capped at the end and absent without a runtime: the
+ *     number of `.detail__episode-progress` bars (one), the item holding it,
+ *     its fill's `width` (`100%`) and that item's link named
+ *     `…, 100% watched`; the other item's link name holding no `watched` —
+ *     for one episode watched past its duration and one in progress with a
+ *     duration of 0.
  * 26. Frames that fail to load give way to placeholders, and a backdrop that
  *     loads fades in: the `detail__backdrop-image--loaded` class after the
  *     backdrop's `load` event; the number of backdrop images and
@@ -887,18 +892,34 @@ describe("TitleDetail", () => {
       expect(item.querySelector(".detail__absolute")?.textContent).toBe("#27");
     });
 
-    it("shows a Watched bar only on the episode in progress", async () => {
-      // Asserts: count of Watched progressbars in the dialog; the bar's item; its aria-valuenow.
+    it("shows a decorative bar and 50% watched in the link's name only on the episode in progress", async () => {
+      // Asserts: progress bar count in the dialog; the bar's item, aria-hidden and role; progressbar role count; each item's link name.
       const dialog = await renderSeries(SERIES, CONTINUE_E22);
       await waitFor(() => expect(seasonSelect(dialog).value).toBe("season-2"));
 
-      const bars = await within(dialog).findAllByRole("progressbar", {
-        name: "Watched",
+      const bars = await waitFor(() => {
+        const found = dialog.querySelectorAll(".detail__episode-progress");
+        expect(found.length).toBe(1);
+        return found;
       });
-      expect(bars.length).toBe(1);
       const bar = bars[0] as HTMLElement;
-      expect(episodeItems(dialog)[1]?.contains(bar)).toBe(true);
-      expect(bar.getAttribute("aria-valuenow")).toBe("50");
+      const items = episodeItems(dialog);
+      expect(items[1]?.contains(bar)).toBe(true);
+      expect(bar.getAttribute("aria-hidden")).toBe("true");
+      expect(bar.hasAttribute("role")).toBe(false);
+      expect(within(dialog).queryAllByRole("progressbar").length).toBe(0);
+      expect(
+        within(items[1] as HTMLElement).getByRole("link", {
+          name: /, 50% watched$/,
+        }),
+      ).toBeDefined();
+      for (const item of [items[0], ...items.slice(2)]) {
+        expect(
+          within(item as HTMLElement).queryAllByRole("link", {
+            name: /watched/,
+          }).length,
+        ).toBe(0);
+      }
     });
 
     it("resumes the episode in progress, with Start over", async () => {
@@ -1100,7 +1121,7 @@ describe("TitleDetail", () => {
     });
 
     it("caps the Watched bar at the end and draws none without a runtime", async () => {
-      // Asserts: Watched progressbar count; the item holding it; aria-valuenow; the fill's width.
+      // Asserts: progress bar count; the item holding it; the fill's width; the two items' link names.
       const inProgress: ContinueWatchingItem[] = [
         {
           itemType: "episode",
@@ -1121,17 +1142,28 @@ describe("TitleDetail", () => {
       ];
       const dialog = await renderSeries(SERIES, inProgress);
 
-      const bars = await within(dialog).findAllByRole("progressbar", {
-        name: "Watched",
+      const bars = await waitFor(() => {
+        const found = dialog.querySelectorAll(".detail__episode-progress");
+        expect(found.length).toBe(1);
+        return found;
       });
-      expect(bars.length).toBe(1);
       const bar = bars[0] as HTMLElement;
-      expect(episodeItems(dialog)[0]?.contains(bar)).toBe(true);
-      expect(bar.getAttribute("aria-valuenow")).toBe("100");
+      const items = episodeItems(dialog);
+      expect(items[0]?.contains(bar)).toBe(true);
       expect(
         bar.querySelector<HTMLElement>(".detail__episode-progress-fill")?.style
           .width,
       ).toBe("100%");
+      expect(
+        within(items[0] as HTMLElement).getByRole("link", {
+          name: /, 100% watched$/,
+        }),
+      ).toBeDefined();
+      expect(
+        within(items[1] as HTMLElement).queryAllByRole("link", {
+          name: /watched/,
+        }).length,
+      ).toBe(0);
     });
 
     it("fades in a loaded backdrop and swaps failed frames for placeholders", async () => {

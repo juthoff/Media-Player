@@ -24,9 +24,9 @@ from outside the app must use.
 | `format.test.ts` | Rounding and the empty cases of each helper, singular and plural counts, the percentage's rounding and clamping, whole code points and graphemes in initials, invisible characters and letterless words skipped, and the variant's range and spread. |
 | `FrameImage.tsx` | `FrameImage({ src, className, placeholderClassName, placeholderText, lazy })` (#1338): a decorative video frame that gets `<className>--loaded` once it loads, so the caller's CSS fades it in, and a `span` placeholder when there is no URL or it fails. It keeps the failed and loaded URLs, not flags, so a new URL starts over. Used by `TitleCard`, the billboard, the detail's backdrop and its episodes. |
 | `FrameImage.test.tsx` | The placeholder without a URL, the decorative image, the loaded class, the fallback on error, a new URL starting over, and lazy loading on request. |
-| `TitleCard.tsx` | `TitleCard`: one title as a 16:9 card (#1303) — the frame lazily loaded or a generated placeholder, the title as isolated text over a scrim, an optional episode label and progress bar, and on hover or focus an enlarged card with Play, More info, year, runtime and three genres. |
+| `TitleCard.tsx` | `TitleCard`: one title as a 16:9 card (#1303) — the frame lazily loaded or a generated placeholder, the title as isolated text over a scrim, an optional episode label and a decorative progress bar whose percentage ends the link's name (`, 40% watched`, #1323), and on hover or focus an enlarged card with Play, More info, year, runtime and three genres. |
 | `TitleCard.css` | The card's look, the frame's fade-in once loaded, the hover delay (`--card-hover-delay`, declared on `.title-card`), the inward growth at a row's edges, reduced motion, and the six placeholder gradients. |
-| `TitleCard.test.tsx` | The links and their names, the image and both placeholder paths, the loaded mark per frame, the details shown and omitted, the progress bar's clamping, the episode label, and markup as text. |
+| `TitleCard.test.tsx` | The links and their names, the image and both placeholder paths, the loaded mark per frame, the details shown and omitted, the hidden progress bar and its clamped percentage in the link's name, the episode label, and markup as text. |
 | `TitleCard.stories.tsx` | With and without a frame, a broken frame, progress, an episode, a long right-to-left title, and expanded. |
 | `TitleCard.stories.test.tsx` | Renders every story and checks the state it is about. |
 | `TitleRow.tsx` | `TitleRow({ heading, items })`: a heading and one sideways-scrolling line of cards (#1304) — paging arrows on pointer hover that hide at the ends, swipe with scroll snap on touch, one tab stop with ←, →, Home and End on the keyboard, and the end cards growing inward. The heading is isolated text, since a genre's is server text. Nothing for an empty row. |
@@ -132,6 +132,11 @@ from its bottom edge and ride above the text beside it.
 - **Text, never HTML.** The string is a React child, so `<b>` in a name is shown as `<b>`.
 - **The style is a React `style` prop.** It is applied through the CSSOM, which the client's
   `style-src 'self'` policy does not block, so no stylesheet is needed for it.
+- **Progress is said in a link's name, not by a role inside it.** A watched bar sits inside the
+  card's link, and a `progressbar` there would nest a widget in a widget and leak into the link's
+  name (#1323). The bar is `aria-hidden` and draws only; visually hidden text after the title
+  (`, 40% watched`, from `watchedPercent`) tells assistive technology instead. The detail's
+  episodes do the same.
 - **Paint containment, not truncation.** A name keeps every character; only what it draws outside
   its box is clipped, so stacked combining marks cannot cover the buttons beside it.
 

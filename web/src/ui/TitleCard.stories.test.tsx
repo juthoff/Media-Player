@@ -14,8 +14,10 @@
  * 5. `BrokenImage` falls back to the placeholder once its image fails: after
  *    an `error` event on its `<img>`, the number of `.title-card__placeholder`
  *    and `<img>` elements.
- * 6. `WithProgress` shows how much was watched: the number of `progressbar`
- *    roles named `Watched`.
+ * 6. `WithProgress` shows how much was watched (#1323): the number of
+ *    `progressbar` roles (zero), the number of `aria-hidden`
+ *    `.title-card__progress` bars inside the main link (one), and a link
+ *    whose accessible name ends `, 45% watched`.
  * 7. `Episode` shows an episode label: the card's `textContent` matches
  *    `S<digits>:E<digits>`.
  * 8. `LongRtlTitle` holds a right-to-left title: a `<bdi dir="auto">` inside
@@ -139,13 +141,17 @@ describe("TitleCard stories", () => {
     expect(container.querySelectorAll("img").length).toBe(0);
   });
 
-  it("renders WithProgress with a progress bar named Watched", () => {
-    // Asserts: the count of progressbars named Watched.
-    render(<composed.WithProgress />);
+  it("renders WithProgress with a decorative bar and 45% watched in the link's name", () => {
+    // Asserts: progressbar role count; aria-hidden bars in the frame; a link named "…, 45% watched".
+    const { container } = render(<composed.WithProgress />);
 
+    expect(screen.queryAllByRole("progressbar").length).toBe(0);
     expect(
-      screen.queryAllByRole("progressbar", { name: "Watched" }).length,
+      container.querySelectorAll(
+        '.title-card__frame .title-card__progress[aria-hidden="true"]',
+      ).length,
     ).toBe(1);
+    expect(screen.getByRole("link", { name: /, 45% watched$/ })).toBeDefined();
   });
 
   it("renders Episode with a season and episode label", () => {

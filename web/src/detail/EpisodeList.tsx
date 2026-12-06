@@ -55,7 +55,8 @@ export interface EpisodeListProps {
  * A series' episodes (#1306): a season picker, then the picked season's
  * episodes, each a link to play it with its frame, number (and absolute
  * number where the season has one), title, runtime, description and, when in
- * progress, how much is watched.
+ * progress, how much is watched: a decorative bar on the frame, and the
+ * percentage at the end of the link's name (`, 40% watched`, #1323).
  *
  * Seasons and episodes follow their numbers (`orderedSeasons`, #1340), not
  * the answer's order, and a season with no episodes is not offered (#1326);
@@ -212,14 +213,8 @@ function EpisodeItem({
             lazy
           />
           {watched !== null && (
-            <span
-              className="detail__episode-progress"
-              role="progressbar"
-              aria-label="Watched"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={watched}
-            >
+            // Drawn only: the link's name carries the progress (#1323).
+            <span className="detail__episode-progress" aria-hidden="true">
               <span
                 className="detail__episode-progress-fill"
                 // A width, not a colour: the CSSOM style prop the CSP admits.
@@ -234,6 +229,11 @@ function EpisodeItem({
           </span>
           {runtime !== null && (
             <span className="detail__episode-runtime">{runtime}</span>
+          )}
+          {/* Last in the link's name, so it reads "E3 Title 50 min, 40%
+              watched"; no progressbar role belongs inside a link (#1323). */}
+          {watched !== null && (
+            <span className="visually-hidden">, {watched}% watched</span>
           )}
         </span>
       </a>

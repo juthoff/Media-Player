@@ -17,7 +17,7 @@
  *    `Math.random` stubbed to 0), `Continue watching`, the genres, `Movies`,
  *    `Series` — and each region found by that name.
  * 4. The continue-watching cards show how much is watched: the number of
- *    `progressbar`s named `Watched` in that region.
+ *    links in that region whose accessible name ends `, <n>% watched` (#1323).
  * 5. A genre's heading is isolated text: the `bdi[dir=auto]` inside the
  *    genre row's level-2 heading and its text.
  * 6. An empty library says so and how to fill it, as an info notice
@@ -313,7 +313,7 @@ describe("HomePage", () => {
   });
 
   it("shows how much of each title in progress is watched", async () => {
-    // Asserts: the count of progressbars named Watched in the Continue watching region.
+    // Asserts: the count of links named "…% watched" in the Continue watching region.
     const { client } = libraryClient({
       movies: MOVIES,
       series: SERIES,
@@ -326,7 +326,7 @@ describe("HomePage", () => {
       name: "Continue watching",
     });
     expect(
-      within(row).getAllByRole("progressbar", { name: "Watched" }).length,
+      within(row).getAllByRole("link", { name: /, [0-9]+% watched$/ }).length,
     ).toBe(2);
   });
 

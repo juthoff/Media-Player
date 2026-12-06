@@ -35,12 +35,15 @@
  * 10. Absent details show nothing: with no year, duration or genres, the
  *     card's `textContent` holds no digit, no `min`, no `null`, no
  *     `undefined` and no `NaN`, and `null` year and duration do the same.
- * 11. Progress shows as a named progress bar in percent: for `progress` 0.25
- *     the `progressbar` named `Watched` and its `aria-valuemin`,
- *     `aria-valuemax` and `aria-valuenow`.
- * 12. Progress is clamped and a non-number shows none: `aria-valuenow` for
- *     1.7 (`100`) and -1 (`0`); the number of `progressbar` roles for `NaN`
- *     and for `progress` omitted.
+ * 11. Progress shows as a decorative bar and in the main link's name (#1323):
+ *     for `progress` 0.25, the number of `progressbar` roles (zero), the one
+ *     `.title-card__progress` inside the main link, its `aria-hidden`, `role`
+ *     and `aria-valuenow` attributes, its fill's `width`, and the main link's
+ *     accessible name (`<title>, 25% watched`).
+ * 12. Progress is clamped and a non-number shows none: the main link's
+ *     accessible name for 1.7 (`100% watched`) and -1 (`0% watched`); for
+ *     `NaN` and for `progress` omitted, the number of `.title-card__progress`
+ *     elements and the main link's name (no `watched`).
  * 13. An episode label is shown and names the main link: the card's
  *     `textContent` containing `S2:E4`, and the main link's accessible name
  *     containing both the label and the title.
@@ -348,30 +351,33 @@ describe("TitleCard", () => {
     },
   );
 
-  it("shows a quarter watched as a progress bar named Watched at 25 of 0 to 100", () => {
-    // Asserts: the Watched progressbar's aria-valuemin, aria-valuemax and aria-valuenow.
-    renderCard({ progress: 0.25 });
+  it("shows a quarter watched as a decorative bar and as 25% watched in the link's name", () => {
+    // Asserts: progressbar role count; the bar in the frame, its aria-hidden, role, aria-valuenow and fill width; the frame's name.
+    const container = renderCard({ progress: 0.25 });
 
-    const bar = screen.getByRole("progressbar", { name: "Watched" });
-    expect(bar.getAttribute("aria-valuemin")).toBe("0");
-    expect(bar.getAttribute("aria-valuemax")).toBe("100");
-    expect(bar.getAttribute("aria-valuenow")).toBe("25");
+    expect(screen.queryAllByRole("progressbar").length).toBe(0);
+    const bars = onlyFrame(container).querySelectorAll(".title-card__progress");
+    expect(bars.length).toBe(1);
+    const bar = bars[0] as HTMLElement;
+    expect(bar.getAttribute("aria-hidden")).toBe("true");
+    expect(bar.hasAttribute("role")).toBe(false);
+    expect(bar.hasAttribute("aria-valuenow")).toBe(false);
+    expect(
+      bar.querySelector<HTMLElement>(".title-card__progress-fill")?.style.width,
+    ).toBe("25%");
+    expect(frameName()).toBe(`${TITLE}, 25% watched`);
   });
 
   it.each([
-    { progress: 1.7, valueNow: "100" },
-    { progress: -1, valueNow: "0" },
+    { progress: 1.7, percent: "100" },
+    { progress: -1, percent: "0" },
   ])(
-    "clamps a progress of $progress to $valueNow",
-    ({ progress, valueNow }) => {
-      // Asserts: the Watched progressbar's aria-valuenow.
+    "clamps a progress of $progress to $percent% watched",
+    ({ progress, percent }) => {
+      // Asserts: the frame's accessible name.
       renderCard({ progress });
 
-      expect(
-        screen
-          .getByRole("progressbar", { name: "Watched" })
-          .getAttribute("aria-valuenow"),
-      ).toBe(valueNow);
+      expect(frameName()).toBe(`${TITLE}, ${percent}% watched`);
     },
   );
 
@@ -379,10 +385,11 @@ describe("TitleCard", () => {
     { label: "NaN", props: { progress: Number.NaN } },
     { label: "omitted", props: {} },
   ])("shows no progress bar when progress is $label", ({ props }) => {
-    // Asserts: the number of progressbar roles.
-    renderCard(props);
+    // Asserts: the number of .title-card__progress elements; the frame's name lacks "watched".
+    const container = renderCard(props);
 
-    expect(screen.queryAllByRole("progressbar").length).toBe(0);
+    expect(container.querySelectorAll(".title-card__progress").length).toBe(0);
+    expect(frameName()).not.toContain("watched");
   });
 
   it("shows the episode label and names the main link with it and the title", () => {

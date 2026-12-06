@@ -64,7 +64,9 @@ export interface TitleCardProps {
  * title). Play and More info are links named after the title and kept out of
  * the tab order (`tabindex="-1"`), so a row stays one tab stop; a keyboard
  * reaches Play through the detail. The frame is decorative (`alt=""`). The
- * progress bar is a `progressbar` named "Watched".
+ * progress bar is decorative too (`aria-hidden`): the link's name ends with
+ * visually hidden text instead, such as `, 40% watched` (#1323), since a
+ * `progressbar` inside a link would be a widget nested in a widget.
  *
  * @example
  * ```tsx
@@ -126,20 +128,18 @@ export function TitleCard({
             </span>
           </span>
           {watched !== null && (
-            <span
-              className="title-card__progress"
-              role="progressbar"
-              aria-label="Watched"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={watched}
-            >
-              <span
-                className="title-card__progress-fill"
-                // A width, not a colour: the CSSOM style prop the CSP admits.
-                style={{ width: `${watched}%` }}
-              />
-            </span>
+            <>
+              {/* The link's name carries the progress; the bar only draws it,
+                  since no widget role belongs inside a link (#1323). */}
+              <span className="visually-hidden">, {watched}% watched</span>
+              <span className="title-card__progress" aria-hidden="true">
+                <span
+                  className="title-card__progress-fill"
+                  // A width, not a colour: the CSSOM style prop the CSP admits.
+                  style={{ width: `${watched}%` }}
+                />
+              </span>
+            </>
           )}
         </a>
         <div className="title-card__details">

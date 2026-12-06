@@ -12,10 +12,10 @@ a season picker and the episode list.
 |---|---|
 | `TitleDetail.tsx` | `TitleDetail({ type, id, onClose })`: fetches the title, shows the skeleton while it loads, then the backdrop, name, year, runtime or season and episode counts, genres and description paragraphs; Play, or Resume from the position plus Start over; a notice for a title not in the library, a failure (Try again) or an unpaired browser. Owns the dialog's focus, Escape (not its auto-repeats), the inert page beside it and `has-modal`. |
 | `TitleDetail.css` | The dimmed page and the raised panel rising into place, the backdrop faded into the panel, the hero's title and actions, the facts beside the genres, the episode rows, and the full-screen layout on a narrow screen. |
-| `TitleDetail.test.tsx` | Loading, the dialog's name, one abortable fetch, Close and Escape, focus in and back out, `has-modal`, a movie's facts and description, Play versus Resume and Start over, a series' counts, the season picker and its isolated titles, the initial season, the episode list and each episode's parts, absolute numbers, progress, the series' primary button, a series with no episodes (no Episodes section), empty seasons left out of the picker, seasons and episodes in number order, and the three failure notices. |
+| `TitleDetail.test.tsx` | Loading, the dialog's name, one abortable fetch, Close and Escape, focus in and back out, `has-modal`, a movie's facts and description, Play versus Resume and Start over, a series' counts, the season picker and its isolated titles, the initial season, the episode list and each episode's parts, absolute numbers, progress (a hidden bar, the percentage in the link's name), the series' primary button, a series with no episodes (no Episodes section), empty seasons left out of the picker, seasons and episodes in number order, and the three failure notices. |
 | `TitleDetail.stories.tsx` | A movie unstarted and started, a series with several seasons, a season with a title, an absolute-numbered season, loading, and not found. |
 | `TitleDetail.stories.test.tsx` | The story names, one dialog each, the state each story is about, `data:` frames and no web storage. |
-| `EpisodeList.tsx` | `EpisodeList({ series, initialSeasonId, continueWatching })`: the season picker over the seasons that have episodes, in number order, and the picked season's episodes in number order (nothing when no season has one), each a link that plays it with its number (and absolute number), frame, title, runtime, progress and description. `seasonName(season)` is an option's text. |
+| `EpisodeList.tsx` | `EpisodeList({ series, initialSeasonId, continueWatching })`: the season picker over the seasons that have episodes, in number order, and the picked season's episodes in number order (nothing when no season has one), each a link that plays it with its number (and absolute number), frame, title, runtime, progress (a decorative bar, the percentage at the end of the link's name) and description. `seasonName(season)` is an option's text. |
 
 ## How it works
 
@@ -56,6 +56,10 @@ hash with the page beneath (home) instead, since there is nothing to go back to.
   so a season's title is wrapped in U+2068 and U+2069 — the text form of `<bdi>` — and cannot
   reorder the season number before it. Titles and genres elsewhere go through `IsolatedText`;
   descriptions are paragraphs of their own with `dir="auto"`.
+- **An episode's progress is in its link's name.** The watched bar on the frame is `aria-hidden`
+  and only draws; the link's name ends with visually hidden text, so it reads `E3 Title 50 min,
+  40% watched` (#1323). A `progressbar` inside the link would nest a widget in a widget and leak
+  into its name — the same rule as `TitleCard` in [`../ui/`](../ui/).
 - **Full-screen on a phone.** Below 40rem the panel fills the screen and the episode rows stack.
 
 ## Not covered here

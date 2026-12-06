@@ -12,7 +12,8 @@
  *    `article.title-card` in each item, and the `href` of each card's
  *    `.title-card__frame` in document order.
  * 4. Each item's card props reach its card: the `src` of the card's `<img>`
- *    and the number of `progressbar`s named `Watched`.
+ *    and the number of `.title-card__progress` bars in that card (one) and
+ *    in the whole row (one).
  * 5. The cards at the row's edges are marked: per card, the article's
  *    `title-card--edge-start` and `title-card--edge-end` classes, for rows of
  *    one, two and four items.
@@ -324,7 +325,7 @@ describe("TitleRow", () => {
   });
 
   it("passes each item's card props through to its card", () => {
-    // Asserts: the img src of the second card; the count of Watched progressbars.
+    // Asserts: the img src of the second card; the count of progress bars in it and in the row.
     const rowItems = items(2);
     rowItems[1] = {
       ...(rowItems[1] as TitleRowItem),
@@ -337,9 +338,8 @@ describe("TitleRow", () => {
     expect(cards[1]?.querySelector("img")?.getAttribute("src")).toBe(
       "data:image/png;base64,AAAA",
     );
-    expect(
-      screen.queryAllByRole("progressbar", { name: "Watched" }).length,
-    ).toBe(1);
+    expect(cards[1]?.querySelectorAll(".title-card__progress").length).toBe(1);
+    expect(container.querySelectorAll(".title-card__progress").length).toBe(1);
   });
 
   it.each([
