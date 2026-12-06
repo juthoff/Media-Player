@@ -1,6 +1,7 @@
 /**
  * Small text helpers the library pages and the player share: runtimes,
- * episode labels, and what a title's placeholder frame shows.
+ * episode labels, counts, watched percentages, and what a title's
+ * placeholder frame shows.
  */
 
 /** How many placeholder looks `TitleCard.css` defines, numbered from 0. */
@@ -77,6 +78,50 @@ export function formatClock(seconds: number): string {
  */
 export function episodeLabel(season: number, episode: number): string {
   return `S${season}:E${episode}`;
+}
+
+/**
+ * A count with the word it counts, singular for exactly one. The words may be
+ * a phrase whose verb agrees with the count.
+ *
+ * @param count - How many.
+ * @param singular - The word, or phrase, for one.
+ * @param plural - The word, or phrase, for any other count.
+ * @returns E.g. `1 season`, `3 seasons`.
+ *
+ * @example
+ * ```ts
+ * countLabel(1, "season", "seasons");             // "1 season"
+ * countLabel(3, "title matches", "titles match"); // "3 titles match"
+ * ```
+ */
+export function countLabel(
+  count: number,
+  singular: string,
+  plural: string,
+): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+/**
+ * A watched fraction as the whole percentage a progress bar shows, clamped to
+ * 0–100.
+ *
+ * @param fraction - How much has been watched, nominally 0 to 1.
+ * @returns 0 to 100, or null when there is no fraction to show (`undefined`
+ *   or `NaN`).
+ *
+ * @example
+ * ```ts
+ * watchedPercent(0.333); // 33
+ * watchedPercent(1.7);   // 100
+ * ```
+ */
+export function watchedPercent(fraction: number | undefined): number | null {
+  if (fraction === undefined || Number.isNaN(fraction)) {
+    return null;
+  }
+  return Math.round(Math.min(1, Math.max(0, fraction)) * 100);
 }
 
 /**

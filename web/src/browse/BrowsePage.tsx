@@ -3,7 +3,7 @@ import "./BrowsePage.css";
 import { type ReactElement, useId, useMemo, useState } from "react";
 
 import { filterByGenre, genreOptions, titlesOfKind } from "../library/browse";
-import { titleCardItem } from "../library/cards";
+import { boundImageUrl, titleCardItem } from "../library/cards";
 import { LibraryGate } from "../library/LibraryGate";
 import { useLibrary } from "../library/LibraryProvider";
 import { Notice } from "../ui/Notice";
@@ -62,8 +62,7 @@ export function BrowsePage({
     () => filterByGenre(titles, genre === "" ? null : genre),
     [titles, genre],
   );
-  /** Frame URLs from the client, bound so a card can call it on its own. */
-  const imageUrl = (id: string): string => client.imageUrl(id);
+  const imageUrl = boundImageUrl(client);
 
   return (
     <div className="browse">

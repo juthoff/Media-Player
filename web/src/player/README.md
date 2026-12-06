@@ -19,7 +19,7 @@ title. The keyboard drives all of it.
 | `PlayerOverlay.test.tsx` | Every control's name, value, value text and callback, the heading's parts and isolation, the clamped widths, the panel's wiring, and statelessness. |
 | `PlayerOverlay.stories.tsx` | `Visible`, `Hidden`, `Paused`, `PanelOpen` and `Episode`, over a stand-in frame. |
 | `PlayerOverlay.stories.test.tsx` | Renders every story: the story names, each state, nothing stored. |
-| `nextEpisode.ts` | `nextEpisode(series, episodeId)`: the next episode by number in its season, else the first of the next season with any; specials (season 0) chain only among themselves. `toNextUp(episode, imageUrl)`: the `NextUp` offer — title, `S2:E4`, play route and frame. |
+| `nextEpisode.ts` | `nextEpisode(series, episodeId)`: the next episode by number in its season, else the first of the next season with any; specials (season 0) chain only among themselves; numbers are ordered by `../library/seasonOrder`, as `primaryEpisode` orders them. `toNextUp(episode, imageUrl)`: the `NextUp` offer — title, `S2:E4`, play route and frame. |
 | `nextEpisode.test.ts` | Gaps, season boundaries, empty seasons, the last episode, unknown ids, specials kept apart, seasons placed by embedded tags, unsorted input left unchanged, and `toNextUp`'s offer. |
 | `useNextEpisode.ts` | `useNextEpisode(client, episodeId, seriesId)`: `getSeries` once the episode's series is known, and its `NextUp`; null for a movie, while loading and on any failure, which is never surfaced. |
 | `useNextEpisode.test.ts` | The lookup against a fake client: the offer, none after the last episode, no request for a movie, quiet failures, aborts on unmount and on new ids, and no stale answer. |

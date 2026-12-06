@@ -6,36 +6,12 @@
  * on hover or focus without being clipped. Tokens only; see README.md.
  */
 
+/* How many cards fit across is the theme's --row-visible, which its
+   breakpoints widen; the row skeleton reads the same token. */
 .title-row {
-  --row-visible: 2.3;
   --row-gap: var(--space-2);
 
   margin-block: var(--space-2);
-}
-
-/* INVARIANT: Skeleton.css repeats these breakpoints for .skeleton--row. */
-@media (min-width: 37.5rem) {
-  .title-row {
-    --row-visible: 3.2;
-  }
-}
-
-@media (min-width: 56rem) {
-  .title-row {
-    --row-visible: 4;
-  }
-}
-
-@media (min-width: 80rem) {
-  .title-row {
-    --row-visible: 5;
-  }
-}
-
-@media (min-width: 112rem) {
-  .title-row {
-    --row-visible: 6;
-  }
 }
 
 .title-row__heading {

@@ -94,37 +94,11 @@
   height: 2.75rem;
 }
 
-/* A row: the same cards across as TitleRow.css. */
+/* A row: the same cards across as TitleRow.css, from the theme's --row-visible. */
 .skeleton--row {
-  --row-visible: 2.3;
-
   margin-block: var(--space-2);
   padding-top: var(--space-2);
   overflow: hidden;
-}
-
-@media (min-width: 37.5rem) {
-  .skeleton--row {
-    --row-visible: 3.2;
-  }
-}
-
-@media (min-width: 56rem) {
-  .skeleton--row {
-    --row-visible: 4;
-  }
-}
-
-@media (min-width: 80rem) {
-  .skeleton--row {
-    --row-visible: 5;
-  }
-}
-
-@media (min-width: 112rem) {
-  .skeleton--row {
-    --row-visible: 6;
-  }
 }
 
 .skeleton__row-track {

@@ -2,6 +2,7 @@ import type { components } from "@media-player/api-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { type ApiClient, ApiError } from "../api/client";
+import { resumePosition } from "../library/resumePosition";
 import { type PlayStart, routeHash } from "../route";
 import { episodeLabel } from "../ui/format";
 import type { AudioTrack } from "./audioChoice";
@@ -169,24 +170,6 @@ function errorKind(error: unknown): PlaybackErrorKind {
     default:
       return "failed";
   }
-}
-
-/**
- * Where a title in progress resumes: its stored position, unless it is
- * finished or was never started. A position that is not a finite number
- * (`1e999` parses as Infinity, which `currentTime` throws on) starts over.
- *
- * @param progress - The title's `progress`, if any.
- * @returns The position in seconds; 0 to play from the start.
- */
-function resumePosition(
-  progress: components["schemas"]["Progress"] | undefined,
-): number {
-  return progress === undefined ||
-    progress.completed ||
-    !Number.isFinite(progress.positionSeconds)
-    ? 0
-    : Math.max(0, progress.positionSeconds);
 }
 
 /**

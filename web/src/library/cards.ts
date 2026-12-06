@@ -1,5 +1,6 @@
 import type { components } from "@media-player/api-client";
 
+import type { ApiClient } from "../api/client";
 import { routeHash } from "../route";
 import { episodeLabel } from "../ui/format";
 import type { TitleRowItem } from "../ui/TitleRow";
@@ -10,6 +11,24 @@ type ContinueWatchingItem = components["schemas"]["ContinueWatchingItem"];
 
 /** Builds a frame's URL from its image id: `ApiClient.imageUrl`. */
 export type ImageUrl = (id: string) => string;
+
+/**
+ * The client's frame URL builder, bound to the client, so a card builder can
+ * call it on its own. The one way a page hands `imageUrl` on (#1340): passing
+ * `client.imageUrl` unbound would lose its `this`.
+ *
+ * @param client - The client the frames come from.
+ * @returns A function from an image id to its URL.
+ *
+ * @example
+ * ```ts
+ * const imageUrl = boundImageUrl(client);
+ * row.titles.map((title) => titleCardItem(title, imageUrl));
+ * ```
+ */
+export function boundImageUrl(client: Pick<ApiClient, "imageUrl">): ImageUrl {
+  return (id) => client.imageUrl(id);
+}
 
 /**
  * The URL of a title's frame, or none. An id the client refuses (an empty,
@@ -45,7 +64,7 @@ export function frameUrl(
  *
  * @example
  * ```ts
- * row.titles.map((title) => titleCardItem(title, client.imageUrl));
+ * row.titles.map((title) => titleCardItem(title, boundImageUrl(client)));
  * ```
  */
 export function titleCardItem(
@@ -84,7 +103,7 @@ export function titleCardItem(
  *
  * @example
  * ```ts
- * row.items.map((item) => continueCardItem(item, client.imageUrl));
+ * row.items.map((item) => continueCardItem(item, boundImageUrl(client)));
  * ```
  */
 export function continueCardItem(

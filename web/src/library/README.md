@@ -21,10 +21,16 @@ Nothing here draws anything; the pages that do are in [`../home/`](../home/) and
 | `browse.test.ts` | Each kind tagged and ordered, numbers as numbers, an empty listing, genre keys and first spellings, blank genres skipped, filtering by any spelling, and inputs left alone. |
 | `matchTitle.ts` | `foldForSearch` and `searchTitles(titles, query)`: search that ignores case, accents and Hebrew or Arabic points, compares the query as text, and ranks titles starting with it first. Pure. |
 | `matchTitle.test.ts` | Folding, blank queries, both directions of case and accents, matches anywhere, regex characters as text, right-to-left titles, ranking, numeric order, and inputs left alone. |
-| `primaryEpisode.ts` | `primaryEpisode(series, continueWatching)`: the episode a series' Play or Resume starts — the one in progress, else the first regular episode, else the first at all — with its season and progress. Pure. |
-| `primaryEpisode.test.ts` | The episode in progress (most recent first, other titles ignored), specials skipped, a season without episodes skipped, specials only, and no episodes. |
-| `cards.ts` | `titleCardItem` and `continueCardItem`: a title, or a title in progress, as the props of a card in a row — its links, frame URL, details and progress — and `frameUrl`, which drops an id the client refuses instead of throwing. |
-| `cards.test.ts` | Each card's links for a movie, a series, a movie in progress and an episode in progress, the episode's label, the progress fraction and a zero duration, and frames absent or refused. |
+| `primaryEpisode.ts` | `primaryEpisode(series, continueWatching)`: the episode a series' Play or Resume starts — the one in progress, else the first regular episode, else the first at all, by number — with its season and progress. Pure. |
+| `primaryEpisode.test.ts` | The episode in progress (most recent first, other titles ignored), specials skipped, a season without episodes skipped, specials only, no episodes, and an answer listed out of order. |
+| `seasonOrder.ts` | `orderedSeasons(series)` (#1340): the seasons by number, specials first, each with its episodes by number — the one order `primaryEpisode` and the player's `nextEpisode` share. Pure. |
+| `seasonOrder.test.ts` | Seasons and episodes shuffled in the answer come out ordered, other fields kept, the input left alone, and no seasons. |
+| `resumePosition.ts` | `resumePosition(progress)` (#1340): where a title resumes — its position, or 0 when there is no progress, it is finished, or the position is not a finite, positive number. The player seeks by it; the detail shows Resume when it is above 0. Pure. |
+| `resumePosition.test.ts` | A started title's position, no progress, finished, zero, non-finite and negative positions. |
+| `useTitle.ts` | `useTitle(client, type, id)` (#1340): fetches a title's detail with `getMovie` or `getSeries` and answers `loading`, `ready` with the title tagged movie or series, or `error`, with a `retry`. A new id aborts the old request. The billboard and the detail dialog both use it. |
+| `useTitle.test.ts` | Loading with one abortable call, ready for a movie and a series, the very error, retry through loading, a new id aborting the old request and hiding its late answer, and abort on unmount. |
+| `cards.ts` | `titleCardItem` and `continueCardItem`: a title, or a title in progress, as the props of a card in a row — its links, frame URL, details and progress — `frameUrl`, which drops an id the client refuses instead of throwing, and `boundImageUrl(client)`, the one way a page hands the client's `imageUrl` on. |
+| `cards.test.ts` | Each card's links for a movie, a series, a movie in progress and an episode in progress, the episode's label, the progress fraction and a zero duration, frames absent or refused, and the bound URL builder. |
 
 ## How it works
 
@@ -56,7 +62,12 @@ shows where the viewer stopped. A 401 has already forgotten the device token thr
 - **An episode in progress has no More info.** `ContinueWatchingItem` does not name the episode's
   series id, so there is no detail to link to; the card resumes the episode instead.
 - **Frames never throw during a render.** `ApiClient.imageUrl` refuses an empty, `.` or `..` id;
-  `frameUrl` turns that into "no frame", and the card draws its placeholder.
+  `frameUrl` turns that into "no frame", and the card draws its placeholder. The builder is always
+  handed on as `boundImageUrl(client)`, never as `client.imageUrl` torn off its client.
+- **One order, one resume rule.** A series' seasons and episodes are ordered by number
+  (`orderedSeasons`), not trusted in the answer's order, so the episode a series starts with and
+  the one the player offers next agree; and the detail's Resume follows the very rule the player
+  seeks by (`resumePosition`).
 
 ## Not covered here
 

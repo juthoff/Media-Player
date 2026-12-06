@@ -33,7 +33,8 @@ watching, the library's common genres, every movie and every series (#1305).
                                                       <TitleRow/> per buildRows(data) row
 ```
 
-The billboard fetches the featured title's detail (`getMovie` or `getSeries`) once, for its
+The billboard fetches the featured title's detail (`getMovie` or `getSeries`, through
+`../library/useTitle`, which the detail dialog uses too) once, for its
 description and, for a series, the episode Play starts; until that answers, or if it fails, the
 billboard has no description and a series' Play opens its detail.
 

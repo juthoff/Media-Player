@@ -38,6 +38,14 @@
  *     returned string for 3723 (`1:02:03`) and 36000 (`10:00:00`).
  * 15. `formatClock` shows `0:00` for a meaningless position: the returned
  *     string for a negative number, `NaN`, `Infinity` and `-Infinity`.
+ * 16. `countLabel` writes a count before the singular for one and the plural
+ *     otherwise (#1340): the returned string for 1, 0, 2 and 12 seasons, and
+ *     for a phrase whose verb agrees (`1 title matches`, `3 titles match`).
+ * 17. `watchedPercent` rounds a watched fraction to a whole percentage
+ *     (#1340): the return for 0, 0.25, 0.333 and 1.
+ * 18. `watchedPercent` clamps to 0..100: the return for -0.5 and 1.7.
+ * 19. `watchedPercent` has nothing to show for no fraction: the return is
+ *     null for `undefined` and `NaN`.
  *
  * Out of scope: a Turkish-locale `i` in `initials` (the result follows the
  * runtime's locale through `toLocaleUpperCase`), and which variant a given
@@ -46,11 +54,13 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  countLabel,
   episodeLabel,
   formatClock,
   formatRuntime,
   initials,
   placeholderVariant,
+  watchedPercent,
 } from "./format";
 
 /** The number of placeholder variants `placeholderVariant` chooses between. */
@@ -223,5 +233,53 @@ describe("formatClock", () => {
   ])("shows 0:00 for $label", ({ seconds }) => {
     // Asserts: the returned string.
     expect(formatClock(seconds)).toBe("0:00");
+  });
+});
+
+describe("countLabel", () => {
+  it.each([
+    { count: 1, text: "1 season" },
+    { count: 0, text: "0 seasons" },
+    { count: 2, text: "2 seasons" },
+    { count: 12, text: "12 seasons" },
+  ])("labels $count as $text", ({ count, text }) => {
+    // Asserts: the returned string.
+    expect(countLabel(count, "season", "seasons")).toBe(text);
+  });
+
+  it.each([
+    { count: 1, text: "1 title matches" },
+    { count: 3, text: "3 titles match" },
+  ])("labels $count with an agreeing verb as $text", ({ count, text }) => {
+    // Asserts: the returned string.
+    expect(countLabel(count, "title matches", "titles match")).toBe(text);
+  });
+});
+
+describe("watchedPercent", () => {
+  it.each([
+    { fraction: 0, percent: 0 },
+    { fraction: 0.25, percent: 25 },
+    { fraction: 0.333, percent: 33 },
+    { fraction: 1, percent: 100 },
+  ])("rounds $fraction to $percent", ({ fraction, percent }) => {
+    // Asserts: the return.
+    expect(watchedPercent(fraction)).toBe(percent);
+  });
+
+  it.each([
+    { fraction: -0.5, percent: 0 },
+    { fraction: 1.7, percent: 100 },
+  ])("clamps $fraction to $percent", ({ fraction, percent }) => {
+    // Asserts: the return.
+    expect(watchedPercent(fraction)).toBe(percent);
+  });
+
+  it.each([
+    { label: "undefined", fraction: undefined },
+    { label: "NaN", fraction: Number.NaN },
+  ])("returns null for $label", ({ fraction }) => {
+    // Asserts: the return is null.
+    expect(watchedPercent(fraction)).toBeNull();
   });
 });

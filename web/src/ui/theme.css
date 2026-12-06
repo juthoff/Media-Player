@@ -62,6 +62,10 @@
      fixed top bar's height, which pages leave clear above their content. */
   --page-gutter: clamp(1rem, 4vw, 3.75rem);
   --topbar-height: 4.25rem;
+  /* How many cards a row shows across: a sliver of the next one on narrow
+     screens, so the row reads as scrollable; widened by the breakpoints
+     below. TitleRow.css and Skeleton.css's row both read it. */
+  --row-visible: 2.3;
 
   /* Shape and depth. */
   --radius-sm: 2px;
@@ -80,6 +84,30 @@
   --duration-slow: 320ms;
   /* Material 3's standard easing curve. */
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+@media (min-width: 37.5rem) {
+  :root {
+    --row-visible: 3.2;
+  }
+}
+
+@media (min-width: 56rem) {
+  :root {
+    --row-visible: 4;
+  }
+}
+
+@media (min-width: 80rem) {
+  :root {
+    --row-visible: 5;
+  }
+}
+
+@media (min-width: 112rem) {
+  :root {
+    --row-visible: 6;
+  }
 }
 
 *,

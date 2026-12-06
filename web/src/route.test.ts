@@ -1,22 +1,21 @@
 /**
- * Tests for `parsePlayRoute`, which reads the item to play out of the URL hash,
- * `isAdminPairingRoute`, which recognises the operator's pairing screen, and
- * `parseRoute` / `routeHash`, which map every hash the app knows to a route
- * and back (#1302, ADR 0036).
+ * Tests for `parseRoute` / `routeHash`, which map every hash the app knows to
+ * a route and back (#1302, ADR 0036). The play and admin readers it builds on
+ * are private to `route.ts` (#1340), so they are tested through it.
  *
  * Scenarios and the attributes each one checks:
- * 1. A play hash names the item: the returned `type` and `id` for a movie and
- *    for an episode whose id is percent-encoded.
- * 2. Anything else is not a play route: the return is `null` for an empty
+ * 1. A play hash names the item: the route's `page` and its item's `type`
+ *    and `id` for a movie and for an episode whose id is percent-encoded.
+ * 2. Anything else is not a play route: the route is home for an empty
  *    hash, a bare `#` or `#/`, an unknown item type, a missing or empty id, a
  *    trailing extra segment, a different first segment, and a malformed
  *    percent-encoding.
- * 3. An id that is, or decodes to, a dot segment is refused: the return is
- *    `null` for a literal `..`, a literal `.`, and `%2e%2e` / `%2E`, on both
+ * 3. An id that is, or decodes to, a dot segment is refused: the route is
+ *    home for a literal `..`, a literal `.`, and `%2e%2e` / `%2E`, on both
  *    item types.
- * 4. Exactly `#/admin/pairing` is the admin pairing route (#1007): the return
- *    of `isAdminPairingRoute` is `true`.
- * 5. Nothing else is: the return of `isAdminPairingRoute` is `false` for an
+ * 4. Exactly `#/admin/pairing` is the admin pairing route (#1007): the route
+ *    returned.
+ * 5. Nothing else is: the route's `page` is not `admin-pairing` for an
  *    empty hash, a trailing slash, a query, the bare `#/admin`, a play route,
  *    and the route in upper case.
  * 6. An empty hash, a bare `#` and `#/` are home: the route `parseRoute`
@@ -31,9 +30,9 @@
  * 9. `#/title/{movie|series}/{id}` opens a title: the route's `page`, `type`
  *    and decoded `id`; an empty id, an extra segment, a malformed
  *    percent-encoding, a dot-segment id and an `episode` type return `home`.
- * 10. `#/play/...` follows `parsePlayRoute` exactly: the route's `page` and
- *     `item` for a movie and an encoded episode id, and `home` for every hash
- *     `parsePlayRoute` refuses.
+ * 10. `#/play/...` plays its item: the route's `page` and `item` for a movie
+ *     and an encoded episode id, and `home` for every refused play hash of
+ *     scenarios 2 and 3.
  * 11. `#/admin/pairing` exactly is the admin route: the route returned, and
  *     `home` for a trailing slash and the bare `#/admin`.
  * 12. Any other hash is home: the route returned for an unknown page, the
@@ -66,18 +65,12 @@
  */
 import { describe, expect, it } from "vitest";
 
-import {
-  isAdminPairingRoute,
-  parsePlayRoute,
-  parseRoute,
-  type Route,
-  routeHash,
-} from "./route";
+import { parseRoute, type Route, routeHash } from "./route";
 
 /** The route every hash the app does not recognise falls back to. */
 const HOME: Route = { page: "home" };
 
-/** Play-shaped hashes `parsePlayRoute` refuses (scenarios 2 and 3), which `parseRoute` must send home. */
+/** Play-shaped hashes that are no play route (scenarios 2 and 3), which `parseRoute` must send home. */
 const REFUSED_PLAY_HASHES = [
   "#/play/series/1",
   "#/play/movie/",
@@ -88,20 +81,20 @@ const REFUSED_PLAY_HASHES = [
   "#/play/episode/.",
 ];
 
-describe("parsePlayRoute", () => {
+describe("parseRoute on a play hash", () => {
   it("reads a movie id from #/play/movie/{id}", () => {
-    // Asserts: returned type and id.
-    expect(parsePlayRoute("#/play/movie/42")).toEqual({
-      type: "movie",
-      id: "42",
+    // Asserts: the returned route's page and item type and id.
+    expect(parseRoute("#/play/movie/42")).toEqual({
+      page: "play",
+      item: { type: "movie", id: "42" },
     });
   });
 
   it("decodes a percent-encoded episode id from #/play/episode/{id}", () => {
-    // Asserts: returned type and the decoded id.
-    expect(parsePlayRoute("#/play/episode/a%2Fb")).toEqual({
-      type: "episode",
-      id: "a/b",
+    // Asserts: the returned route's page, item type and decoded id.
+    expect(parseRoute("#/play/episode/a%2Fb")).toEqual({
+      page: "play",
+      item: { type: "episode", id: "a/b" },
     });
   });
 
@@ -115,9 +108,9 @@ describe("parsePlayRoute", () => {
     "#/play/movie/1/extra",
     "#/other/movie/1",
     "#/play/movie/%E0%A4%A",
-  ])("returns null for %j", (hash) => {
-    // Asserts: the return is null.
-    expect(parsePlayRoute(hash)).toBeNull();
+  ])("reads %j as no play route, but home", (hash) => {
+    // Asserts: the returned route.
+    expect(parseRoute(hash)).toEqual(HOME);
   });
 
   it.each([
@@ -125,16 +118,16 @@ describe("parsePlayRoute", () => {
     "#/play/movie/%2E",
     "#/play/movie/..",
     "#/play/episode/.",
-  ])("returns null for the dot-segment id in %j", (hash) => {
-    // Asserts: the return is null.
-    expect(parsePlayRoute(hash)).toBeNull();
+  ])("reads the dot-segment id in %j as home", (hash) => {
+    // Asserts: the returned route.
+    expect(parseRoute(hash)).toEqual(HOME);
   });
 });
 
-describe("isAdminPairingRoute", () => {
+describe("parseRoute on the admin pairing hash", () => {
   it("recognises exactly #/admin/pairing", () => {
-    // Asserts: the return is true.
-    expect(isAdminPairingRoute("#/admin/pairing")).toBe(true);
+    // Asserts: the returned route.
+    expect(parseRoute("#/admin/pairing")).toEqual({ page: "admin-pairing" });
   });
 
   it.each([
@@ -144,9 +137,9 @@ describe("isAdminPairingRoute", () => {
     "#/admin",
     "#/play/movie/1",
     "#/ADMIN/PAIRING",
-  ])("returns false for %j", (hash) => {
-    // Asserts: the return is false.
-    expect(isAdminPairingRoute(hash)).toBe(false);
+  ])("does not read %j as the admin pairing route", (hash) => {
+    // Asserts: the returned route's page.
+    expect(parseRoute(hash).page).not.toBe("admin-pairing");
   });
 });
 
@@ -213,17 +206,13 @@ describe("parseRoute", () => {
   it.each([
     { hash: "#/play/movie/42", item: { type: "movie", id: "42" } },
     { hash: "#/play/episode/a%2Fb", item: { type: "episode", id: "a/b" } },
-  ])(
-    "reads $hash as playing the item parsePlayRoute names",
-    ({ hash, item }) => {
-      // Asserts: the returned route's page and item, and that item equals parsePlayRoute's.
-      expect(parseRoute(hash)).toEqual({ page: "play", item });
-      expect(parsePlayRoute(hash)).toEqual(item);
-    },
-  );
+  ])("reads $hash as playing its item", ({ hash, item }) => {
+    // Asserts: the returned route's page and item.
+    expect(parseRoute(hash)).toEqual({ page: "play", item });
+  });
 
   it.each(REFUSED_PLAY_HASHES)(
-    "reads %j, which parsePlayRoute refuses, as home",
+    "reads the refused play hash %j as home",
     (hash) => {
       // Asserts: the returned route.
       expect(parseRoute(hash)).toEqual(HOME);

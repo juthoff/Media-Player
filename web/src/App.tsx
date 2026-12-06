@@ -16,6 +16,7 @@ import { PlayerPage } from "./player/PlayerPage";
 import { type PageRoute, parseRoute, type Route, routeHash } from "./route";
 import { TopBar } from "./shell/TopBar";
 import { useScrolled } from "./shell/useScrolled";
+import { AuthPage } from "./ui/AuthPage";
 
 /**
  * Builds the client the app talks to the server with: the browser's `fetch`,
@@ -105,20 +106,16 @@ export function App(): ReactElement {
   const scrolled = useScrolled();
   if (route.page === "admin-pairing") {
     return (
-      // `.auth-page` here and below is ui/authScreen.css's, which the two
-      // pairing views import; App.css does not define it.
-      <main className="auth-page">
-        <h1 className="auth-page__brand">Media Player</h1>
+      <AuthPage>
         <AdminPairingPage client={client} />
-      </main>
+      </AuthPage>
     );
   }
   if (!paired) {
     return (
-      <main className="auth-page">
-        <h1 className="auth-page__brand">Media Player</h1>
+      <AuthPage>
         <PairingPage client={client} onPaired={() => setPaired(true)} />
-      </main>
+      </AuthPage>
     );
   }
   if (route.page === "play") {

@@ -18,21 +18,21 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import type { ReactElement } from "react";
 import { fn } from "storybook/test";
 
+import { AuthPage } from "../ui/AuthPage";
 import { PairingView, type PairingViewState } from "./PairingView";
 
 /**
- * The page the card sits on, as `App` draws it; the app name is a paragraph
- * here, so a story adds no heading of its own.
+ * The page the card sits on, as `App` draws it, bare: a story adds no
+ * landmark and no heading of its own.
  *
  * @param Story - The story being decorated.
  * @returns The story on the page.
  */
-function AuthPage(Story: () => ReactElement): ReactElement {
+function OnAuthPage(Story: () => ReactElement): ReactElement {
   return (
-    <div className="auth-page">
-      <p className="auth-page__brand">Media Player</p>
+    <AuthPage bare>
       <Story />
-    </div>
+    </AuthPage>
   );
 }
 
@@ -52,7 +52,7 @@ const FIXTURE_CODE = "dc-fixture-7Kq2";
 const meta = {
   title: "PairingView",
   component: PairingView,
-  decorators: [AuthPage],
+  decorators: [OnAuthPage],
   parameters: { layout: "fullscreen" },
   args: {
     state: NAMING,

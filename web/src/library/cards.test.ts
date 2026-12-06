@@ -34,6 +34,9 @@
  * 8. An id is percent-encoded into every link: `href`, `infoHref` and
  *    `playHref` for an id holding `/`.
  * 9. A frameless title in progress still gets no image: `imageUrl`.
+ * 10. `boundImageUrl` hands out the client's `imageUrl` bound to the client
+ *     (#1340), so a card builder can call it detached: the URL it returns
+ *     for a client whose `imageUrl` reads `this`.
  *
  * Out of scope: how the card draws these props (`ui/TitleCard.test.tsx`).
  * Both functions are pure, so they have no side effects beyond the calls to
@@ -45,7 +48,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createApiClient } from "../api/client";
 import { routeHash } from "../route";
 import type { LibraryTitle } from "./buildRows";
-import { continueCardItem, titleCardItem } from "./cards";
+import { boundImageUrl, continueCardItem, titleCardItem } from "./cards";
 
 /** A movie as `listMovies` lists it. */
 type MovieSummary = components["schemas"]["MovieSummary"];
@@ -309,5 +312,27 @@ describe("continueCardItem", () => {
     expect(item.href).toBe("#/play/movie/a%2Fb");
     expect(item.playHref).toBe("#/play/movie/a%2Fb");
     expect(item.infoHref).toBe("#/title/movie/a%2Fb");
+  });
+});
+
+describe("boundImageUrl", () => {
+  it("calls the client's imageUrl on the client, even when called detached", () => {
+    // Asserts: the URL the detached function returns.
+    const client = {
+      base: "/media",
+      /**
+       * Builds a URL from the client's own base, so it fails unbound.
+       *
+       * @param id - The frame's id.
+       * @returns The URL under `base`.
+       */
+      imageUrl(this: { base: string }, id: string): string {
+        return `${this.base}/img/${id}`;
+      },
+    };
+
+    const imageUrl = boundImageUrl(client);
+
+    expect(imageUrl("img-1")).toBe("/media/img/img-1");
   });
 });

@@ -3,7 +3,12 @@ import "./TitleCard.css";
 
 import type { ReactElement } from "react";
 
-import { formatRuntime, initials, placeholderVariant } from "./format";
+import {
+  formatRuntime,
+  initials,
+  placeholderVariant,
+  watchedPercent,
+} from "./format";
 import { FrameImage } from "./FrameImage";
 import { InfoIcon, PlayIcon } from "./icons";
 import { IsolatedText } from "./IsolatedText";
@@ -44,19 +49,6 @@ export interface TitleCardProps {
 }
 
 /**
- * Clamps a watched fraction to a whole percentage.
- *
- * @param progress - The fraction watched.
- * @returns 0 to 100, or null when there is nothing to show.
- */
-function percent(progress: number | undefined): number | null {
-  if (progress === undefined || Number.isNaN(progress)) {
-    return null;
-  }
-  return Math.round(Math.min(1, Math.max(0, progress)) * 100);
-}
-
-/**
  * One title as a landscape 16:9 card (ADR 0036): the frame a scan cached, the
  * title drawn as text over a gradient, an optional episode label and progress
  * bar. A title with no frame, or one that fails to load, gets a generated
@@ -80,7 +72,7 @@ function percent(progress: number | undefined): number | null {
  *   title={movie.title}
  *   href={routeHash({ page: "title", type: "movie", id: movie.id })}
  *   playHref={routeHash({ page: "play", item: { type: "movie", id: movie.id } })}
- *   imageUrl={movie.imageId && client.imageUrl(movie.imageId)}
+ *   imageUrl={frameUrl(movie.imageId, boundImageUrl(client))}
  *   placeholderSeed={movie.id}
  * />
  * ```
@@ -101,7 +93,7 @@ export function TitleCard({
   tabIndex = 0,
   edge,
 }: TitleCardProps): ReactElement {
-  const watched = percent(progress);
+  const watched = watchedPercent(progress);
   const runtime = formatRuntime(durationSeconds);
   const shownGenres = (genres ?? []).slice(0, MAX_GENRES);
   const hasYear = year !== undefined && year !== null;

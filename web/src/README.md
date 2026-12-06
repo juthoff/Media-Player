@@ -14,8 +14,8 @@ The React components Vite bundles into `web/dist`. `index.html` loads `main.tsx`
 | `App.test.tsx` | The pairing screen without a token, a pairing that leads to playback, the admin screen paired or not and an issue through it, home loading the three listings, a title's detail over the page with the page inert and Close leaving it by Back or by replacing the hash, each library page under the bar, the Movies grid and the search results drawn from the listings, the bar hidden on the player, the page kept beneath a title, search navigation, playing with the stored token, and unpairing on a 401. |
 | `App.stories.tsx` | The shell's workshop story. |
 | `App.stories.test.tsx` | Renders every App story and checks the heading. |
-| `route.ts` | `parseRoute(hash)`: the `Route` a hash names — home, series, movies, search, a title's detail, play (with `?start=resume` or `begin`), admin — with home for anything else. `routeHash(route)` builds the hash back. `parsePlayRoute` and `isAdminPairingRoute` are the two original readers it builds on. |
-| `route.test.ts` | Every route shape and its malformed variants, the hashes `routeHash` builds, and the round trip. |
+| `route.ts` | `parseRoute(hash)`: the `Route` a hash names — home, series, movies, search, a title's detail, play (with `?start=resume` or `begin`), admin — with home for anything else. `routeHash(route)` builds the hash back. These two are the module's whole interface; its readers for a play path and the admin hash are private to it. |
+| `route.test.ts` | Every route shape and its malformed variants, all through `parseRoute`, the hashes `routeHash` builds, and the round trip. |
 | `stylesheets.test.ts` | Every component stylesheet loads nothing from elsewhere, writes no hex colour and declares no token of its own. |
 | `admin/` | The operator's screen that issues pairing codes. See [`admin/README.md`](admin/README.md). |
 | `api/` | The typed API client and the device token. See [`api/README.md`](api/README.md). |

@@ -1,6 +1,8 @@
 import type { components } from "@media-player/api-client";
 
-/** A series as `getSeries` answers it, seasons and episodes in order. */
+import { orderedSeasons } from "./seasonOrder";
+
+/** A series as `getSeries` answers it. */
 type Series = components["schemas"]["Series"];
 /** One season of a series, with its episodes. */
 type Season = components["schemas"]["Season"];
@@ -32,9 +34,13 @@ export interface EpisodePick {
  * listings say nothing of finished episodes, so a viewer who finished an
  * episode and has none in progress starts from the first again.
  *
+ * "First" is by number (`orderedSeasons`, the order the player's
+ * `nextEpisode` follows too), never the answer's own order; the returned
+ * season is that ordered copy, with its episodes sorted.
+ *
  * Pure: the same series and listing give the same pick.
  *
- * @param series - The series with its seasons and episodes, in order.
+ * @param series - The series with its seasons and episodes, in any order.
  * @param continueWatching - The titles in progress, most recent first.
  * @returns The pick, or null for a series with no episodes.
  *
@@ -48,11 +54,12 @@ export function primaryEpisode(
   series: Series,
   continueWatching: readonly ContinueWatchingItem[],
 ): EpisodePick | null {
+  const seasons = orderedSeasons(series);
   const located = new Map<
     string,
     { episode: EpisodeSummary; season: Season }
   >();
-  for (const season of series.seasons) {
+  for (const season of seasons) {
     for (const episode of season.episodes) {
       located.set(episode.id, { episode, season });
     }
@@ -65,9 +72,8 @@ export function primaryEpisode(
     }
   }
   const season =
-    series.seasons.find(
-      (each) => each.number >= 1 && each.episodes.length > 0,
-    ) ?? series.seasons.find((each) => each.episodes.length > 0);
+    seasons.find((each) => each.number >= 1 && each.episodes.length > 0) ??
+    seasons.find((each) => each.episodes.length > 0);
   const episode = season?.episodes[0];
   return season === undefined || episode === undefined
     ? null

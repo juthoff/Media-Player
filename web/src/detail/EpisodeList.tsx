@@ -2,10 +2,10 @@ import type { components } from "@media-player/api-client";
 import { type ReactElement, useId, useState } from "react";
 
 import type { ApiClient } from "../api/client";
-import { frameUrl } from "../library/cards";
+import { boundImageUrl, frameUrl } from "../library/cards";
 import { useLibrary } from "../library/LibraryProvider";
 import { routeHash } from "../route";
-import { formatRuntime } from "../ui/format";
+import { formatRuntime, watchedPercent } from "../ui/format";
 import { FrameImage } from "../ui/FrameImage";
 import { IsolatedText } from "../ui/IsolatedText";
 
@@ -154,14 +154,12 @@ function EpisodeItem({
   progress,
   client,
 }: EpisodeItemProps): ReactElement {
-  const imageUrl = frameUrl(episode.imageId, (id) => client.imageUrl(id));
+  const imageUrl = frameUrl(episode.imageId, boundImageUrl(client));
   const runtime = formatRuntime(episode.durationSeconds);
+  // A zero duration has no fraction to show, rather than a division by zero.
   const watched =
     progress !== undefined && progress.durationSeconds > 0
-      ? Math.round(
-          Math.min(1, progress.positionSeconds / progress.durationSeconds) *
-            100,
-        )
+      ? watchedPercent(progress.positionSeconds / progress.durationSeconds)
       : null;
   const hasAbsolute =
     episode.absoluteNumber !== undefined && episode.absoluteNumber !== null;

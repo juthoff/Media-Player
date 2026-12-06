@@ -3,7 +3,11 @@ import "./HomePage.css";
 import { type ReactElement, useMemo } from "react";
 
 import { buildRows, libraryTitles } from "../library/buildRows";
-import { continueCardItem, titleCardItem } from "../library/cards";
+import {
+  boundImageUrl,
+  continueCardItem,
+  titleCardItem,
+} from "../library/cards";
 import { LibraryGate } from "../library/LibraryGate";
 import { useLibrary } from "../library/LibraryProvider";
 import { pickBillboard } from "../library/pickBillboard";
@@ -79,8 +83,7 @@ function HomeContent(): ReactElement {
     );
   }
 
-  /** Frame URLs from the client, bound so a card can call it on its own. */
-  const imageUrl = (id: string): string => client.imageUrl(id);
+  const imageUrl = boundImageUrl(client);
   return (
     <>
       {featured !== null && (

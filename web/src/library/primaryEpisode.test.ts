@@ -25,6 +25,9 @@
  *    seasons that hold none even with an item in progress.
  * 9. The inputs are left alone: the series and the list deep-equal copies
  *    taken before the call.
+ * 10. The answer's order is not trusted (#1340): for seasons listed 2, 0, 1
+ *     with their episodes out of order, the returned `episode.id` and
+ *     `season.id` are the lowest-numbered episode of season 1.
  *
  * Out of scope: rendering the pick (`detail/TitleDetail.test.tsx`). The
  * function is pure, so it has no side effects beyond scenario 9.
@@ -239,5 +242,20 @@ describe("primaryEpisode", () => {
 
     expect(FULL).toEqual(seriesBefore);
     expect(list).toEqual(listBefore);
+  });
+
+  it("orders seasons and episodes by number, not by the answer's order", () => {
+    // Asserts: episode.id, season.id and progress.
+    const shuffled = series([
+      season(2, [episode("e-21", 2, 1)]),
+      season(0, [episode("e-01", 0, 1)]),
+      season(1, [episode("e-12", 1, 2), episode("e-11", 1, 1)]),
+    ]);
+
+    const pick = primaryEpisode(shuffled, []);
+
+    expect(pick?.episode.id).toBe("e-11");
+    expect(pick?.season.id).toBe("season-1");
+    expect(pick?.progress).toBeNull();
   });
 });

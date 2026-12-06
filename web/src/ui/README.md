@@ -9,7 +9,7 @@ from outside the app must use.
 | Path | |
 |---|---|
 | `theme.css` | The client's one stylesheet (#1301): the design tokens on `:root`, `color-scheme: dark`, the page and control defaults, the accent focus ring and reduced motion. Imported by `../main.tsx` and by the workshop's `preview.ts`. |
-| `theme.test.ts` | Every token declared, colours as `#rrggbb` and the accent pinned, the scheme, the body on the tokens, the focus ring, reduced motion, WCAG AA contrast for each pair the theme draws together, nothing loaded from elsewhere, and the three places that load the sheet or announce the scheme. |
+| `theme.test.ts` | Every token declared, colours as `#rrggbb` and the accent pinned, the scheme, the body on the tokens, the focus ring, reduced motion, WCAG AA contrast for each pair the theme draws together, nothing loaded from elsewhere, the three places that load the sheet or announce the scheme, and `--row-visible` at each breakpoint. |
 | `IsolatedText.tsx` | `IsolatedText({ text })`: renders an untrusted string as text inside `<bdi dir="auto">`, isolated and paint-clipped (#370). |
 | `IsolatedText.test.tsx` | Markup shown literally, the `bdi` and its style, a pairing code staying outside a Hebrew name's isolate, stacked combining marks, an end-of-ayah mark before digits, an escaped override token in an RTL path, and the empty string. |
 | `IsolatedText.stories.tsx` | One story per kind of string above. |
@@ -18,17 +18,19 @@ from outside the app must use.
 | `icons.test.tsx` | Every icon is one hidden, unfocusable `<svg>` drawn in the current colour, and takes an extra class. |
 | `buttons.css` | The buttons every screen shares: `.button` with `--primary` (accent), `--secondary` (translucent) and `--quiet` (outlined), and `.round-button` for a card's icon actions. |
 | `authScreen.css` | The pairing and admin screens (#1312): `.auth-page` (the app name over a faint accent glow, the card centred) and `.auth-card` (stacked fields, a large monospaced `__code`, the `__divider` "or", the `__waiting` dots, `__error`, `__outcome`, `__meta` and `__actions`). |
-| `format.ts` | `formatRuntime` (`1 h 31 min`), `formatClock` (`31:20`, `1:02:03`), `episodeLabel` (`S2:E4`), `initials` and `placeholderVariant` for a frameless title's placeholder. |
-| `format.test.ts` | Rounding and the empty cases of each helper, whole code points in initials, and the variant's range and spread. |
+| `AuthPage.tsx` | `AuthPage({ children, bare })` (#1340): the page the pairing and admin cards sit on, and the one place the app's name is drawn — `main` with an `h1` in `App`, a `div` with a paragraph (`bare`) in their stories. Imports `authScreen.css`. |
+| `AuthPage.test.tsx` | The landmark, heading and brand in the app, none of them when bare, and the card after the brand. |
+| `format.ts` | `formatRuntime` (`1 h 31 min`), `formatClock` (`31:20`, `1:02:03`), `episodeLabel` (`S2:E4`), `countLabel` (`1 season`, `3 titles match`), `watchedPercent` (a progress bar's clamped whole percentage, used by `TitleCard` and the detail's episodes), `initials` and `placeholderVariant` for a frameless title's placeholder. |
+| `format.test.ts` | Rounding and the empty cases of each helper, singular and plural counts, the percentage's rounding and clamping, whole code points in initials, and the variant's range and spread. |
 | `FrameImage.tsx` | `FrameImage({ src, className, placeholderClassName, placeholderText, lazy })` (#1338): a decorative video frame that gets `<className>--loaded` once it loads, so the caller's CSS fades it in, and a `span` placeholder when there is no URL or it fails. It keeps the failed and loaded URLs, not flags, so a new URL starts over. Used by `TitleCard`, the billboard, the detail's backdrop and its episodes. |
 | `FrameImage.test.tsx` | The placeholder without a URL, the decorative image, the loaded class, the fallback on error, a new URL starting over, and lazy loading on request. |
 | `TitleCard.tsx` | `TitleCard`: one title as a 16:9 card (#1303) — the frame lazily loaded or a generated placeholder, the title as isolated text over a scrim, an optional episode label and progress bar, and on hover or focus an enlarged card with Play, More info, year, runtime and three genres. |
-| `TitleCard.css` | The card's look, the frame's fade-in once loaded, the hover delay, the inward growth at a row's edges, reduced motion, and the six placeholder gradients. |
+| `TitleCard.css` | The card's look, the frame's fade-in once loaded, the hover delay (`--card-hover-delay`, declared on `.title-card`), the inward growth at a row's edges, reduced motion, and the six placeholder gradients. |
 | `TitleCard.test.tsx` | The links and their names, the image and both placeholder paths, the loaded mark per frame, the details shown and omitted, the progress bar's clamping, the episode label, and markup as text. |
 | `TitleCard.stories.tsx` | With and without a frame, a broken frame, progress, an episode, a long right-to-left title, and expanded. |
 | `TitleCard.stories.test.tsx` | Renders every story and checks the state it is about. |
 | `TitleRow.tsx` | `TitleRow({ heading, items })`: a heading and one sideways-scrolling line of cards (#1304) — paging arrows on pointer hover that hide at the ends, swipe with scroll snap on touch, one tab stop with ←, →, Home and End on the keyboard, and the end cards growing inward. The heading is isolated text, since a genre's is server text. Nothing for an empty row. |
-| `TitleRow.css` | How many cards fit across per viewport width, the snap, the room a growing card needs, and the arrows (absent on touch screens). |
+| `TitleRow.css` | The cards' width from the theme's `--row-visible`, the snap, the room a growing card needs, and the arrows (absent on touch screens). |
 | `TitleRow.test.tsx` | The region and list, the cards in order with their props, the edge classes, roving focus with each key, which arrows show for each scroll position, and paging by one view with or without motion. |
 | `TitleRow.stories.tsx` | A short row, a long row, and a long row scrolled to the middle. |
 | `TitleRow.stories.test.tsx` | Renders every story and counts its cards. |
@@ -72,6 +74,7 @@ change to this one file.
 | `--space-1` … `--space-8` | `0.25rem` … `4rem` | Gaps and padding: 1–3 inside a control, 4–5 between controls, 6–8 between sections. |
 | `--page-gutter` | `clamp(1rem, 4vw, 3.75rem)` | The page's side margin: rows, grids, the hero's text and the top bar all align to it. |
 | `--topbar-height` | `4.25rem` | The fixed top bar's height; a page that starts below the bar pads its top by it. |
+| `--row-visible` | `2.3`, then `3.2` / `4` / `5` / `6` from `37.5rem` / `56rem` / `80rem` / `112rem` | How many cards a row shows across: `TitleRow` and the row skeleton. The fraction leaves a sliver of the next card showing, so a narrow row reads as scrollable. |
 | `--radius-sm` / `-md` / `-lg` | `2px` / `4px` / `8px` | sm for badges, md for cards and controls, lg for dialogs and menus. |
 | `--radius-pill` | `999px` | Fully rounded chips and pill buttons. |
 | `--shadow-1` / `--shadow-2` | small / large | 1 lifts a surface off the page; 2 a raised surface, such as an expanded card or a menu. |
@@ -111,7 +114,9 @@ from its bottom edge and ride above the text beside it.
   from `'self'` too. A component sheet uses plain class names prefixed with the component's name
   (`.topbar__link`), reads only tokens, writes no hex colour, loads nothing and declares no token
   of its own — `../stylesheets.test.ts` holds every sheet to that. A layout value several screens
-  share (`--page-gutter`) becomes a token here instead.
+  share (`--page-gutter`, `--row-visible`) becomes a token here instead; a value one sheet
+  repeats stays a custom property of that component, outside the token families
+  (`--card-hover-delay` on `.title-card`).
 - **Native controls stay native.** `color-scheme: dark` makes the browser draw its own buttons,
   fields, selects and scrollbars dark; the sheet only makes them inherit the page's font. A screen
   that wants a styled control styles it with the tokens itself.

@@ -1,14 +1,15 @@
 import "../ui/buttons.css";
 import "./Billboard.css";
 
-import { type ReactElement, useEffect, useId, useState } from "react";
+import { type ReactElement, useId } from "react";
 
 import type { ApiClient } from "../api/client";
 import type { LibraryTitle } from "../library/buildRows";
-import { frameUrl } from "../library/cards";
+import { boundImageUrl, frameUrl } from "../library/cards";
 import { primaryEpisode } from "../library/primaryEpisode";
+import { type LoadedTitle, useTitle } from "../library/useTitle";
 import { routeHash } from "../route";
-import { formatRuntime } from "../ui/format";
+import { countLabel, formatRuntime } from "../ui/format";
 import { FrameImage } from "../ui/FrameImage";
 import { InfoIcon, PlayIcon } from "../ui/icons";
 import { IsolatedText } from "../ui/IsolatedText";
@@ -18,12 +19,30 @@ const MAX_GENRES = 3;
 
 /** What the billboard learnt from the title's detail. */
 interface Detail {
-  /** `type/id` of the title it belongs to, so a new title never shows an old one's. */
-  key: string;
   /** The description, when the title has one. */
   description: string | undefined;
   /** For a series, the episode Play starts; undefined for a movie or an empty series. */
   episodeId: string | undefined;
+}
+
+/**
+ * What the billboard draws from a fetched title: its description and, for a
+ * series, the episode Play starts.
+ *
+ * @param loaded - The title's detail.
+ * @returns The description and episode.
+ */
+function detailOf(loaded: LoadedTitle): Detail {
+  return loaded.type === "movie"
+    ? {
+        description: loaded.movie.description ?? undefined,
+        episodeId: undefined,
+      }
+    : {
+        description: loaded.series.description ?? undefined,
+        // With no progress given, the first regular episode, else the first at all.
+        episodeId: primaryEpisode(loaded.series, [])?.episode.id,
+      };
 }
 
 /** Props for {@link Billboard}. */
@@ -41,7 +60,7 @@ export interface BillboardProps {
  * and More info.
  *
  * The listings carry no description, so the billboard fetches the title's
- * detail once (`getMovie` or `getSeries`); until it answers, or if it fails,
+ * detail once (`getMovie` or `getSeries`, through `useTitle`); until it answers, or if it fails,
  * the billboard simply has no description. A series' Play opens its detail
  * until the detail names its first episode, then plays that.
  *
@@ -56,37 +75,10 @@ export interface BillboardProps {
 export function Billboard({ title, client }: BillboardProps): ReactElement {
   const headingId = useId();
   const { summary } = title;
-  const key = `${title.type}/${summary.id}`;
-  const [detail, setDetail] = useState<Detail | null>(null);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    const request =
-      title.type === "movie"
-        ? client.getMovie(summary.id, signal).then((movie) => ({
-            description: movie.description ?? undefined,
-            episodeId: undefined,
-          }))
-        : client.getSeries(summary.id, signal).then((series) => ({
-            description: series.description ?? undefined,
-            // With no progress given, the first regular episode, else the first at all.
-            episodeId: primaryEpisode(series, [])?.episode.id,
-          }));
-    request.then(
-      (found) => {
-        if (!signal.aborted) {
-          setDetail({ key, ...found });
-        }
-      },
-      () => {
-        // A description is a nicety: without it the billboard still works.
-      },
-    );
-    return () => controller.abort();
-  }, [client, title.type, summary.id, key]);
-
-  const current = detail?.key === key ? detail : null;
+  // Loading or failed is simply no detail: a description is a nicety, and
+  // without it the billboard still works.
+  const { state } = useTitle(client, title.type, summary.id);
+  const current = state.status === "ready" ? detailOf(state.title) : null;
   const titleRoute = routeHash({
     page: "title",
     type: title.type,
@@ -101,14 +93,14 @@ export function Billboard({ title, client }: BillboardProps): ReactElement {
             page: "play",
             item: { type: "episode", id: current.episodeId },
           });
-  const imageUrl = frameUrl(summary.imageId, (id) => client.imageUrl(id));
+  const imageUrl = frameUrl(summary.imageId, boundImageUrl(client));
   const runtime =
     title.type === "movie"
       ? formatRuntime(title.summary.durationSeconds)
       : null;
   const seasons =
     title.type === "series"
-      ? `${title.summary.seasonCount} ${title.summary.seasonCount === 1 ? "season" : "seasons"}`
+      ? countLabel(title.summary.seasonCount, "season", "seasons")
       : null;
   const genres = (summary.genres ?? []).slice(0, MAX_GENRES);
   const hasYear = summary.year !== undefined && summary.year !== null;

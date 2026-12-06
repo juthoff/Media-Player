@@ -21,9 +21,9 @@ a season picker and the episode list.
 
 ```
 App ── #/title/{type}/{id} ──► .app-shell (made inert by the detail)  +  <TitleDetail type id onClose/>
-                                                                ├── getMovie | getSeries (abortable, retryable)
+                                                                ├── useTitle: getMovie | getSeries (abortable, retryable)
                                                                 ├── useLibrary(): client, continueWatching
-                                                                ├── movie: progress ──► Play | Resume + Start over
+                                                                ├── movie: resumePosition(progress) ──► Play | Resume + Start over
                                                                 └── series: primaryEpisode(series, continueWatching)
                                                                             ──► Play S1:E1 | Resume S2:E4 + Start over
                                                                             <EpisodeList/> on the pick's season

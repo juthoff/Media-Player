@@ -7,6 +7,9 @@
  */
 
 .title-card {
+  /* How long a pointer rests on a card before it expands; see the hover rules. */
+  --card-hover-delay: 350ms;
+
   position: relative;
   min-width: 0;
 }
@@ -32,10 +35,13 @@
   transform-origin: right center;
 }
 
+/* The frame fades in once it has loaded, over the surface colour, so cards do
+   not pop in one by one as a row scrolls. */
 .title-card__frame {
   position: relative;
   display: block;
   aspect-ratio: 16 / 9;
+  background-color: var(--color-surface);
   color: var(--color-text);
   text-decoration: none;
 }
@@ -56,12 +62,6 @@
   inset: 0;
   width: 100%;
   height: 100%;
-}
-
-/* The frame fades in once it has loaded, over the surface colour, so cards do
-   not pop in one by one as a row scrolls. */
-.title-card__frame {
-  background-color: var(--color-surface);
 }
 
 .title-card__image {
@@ -232,19 +232,19 @@
   .title-card:hover .title-card__body {
     transform: scale(1.08);
     box-shadow: var(--shadow-2);
-    transition-delay: 350ms;
+    transition-delay: var(--card-hover-delay);
   }
 
   .title-card:hover .title-card__details {
     visibility: visible;
     opacity: 1;
     transform: none;
-    transition-delay: 350ms;
+    transition-delay: var(--card-hover-delay);
   }
 
   .title-card:hover .title-card__label {
     opacity: 0;
-    transition-delay: 350ms;
+    transition-delay: var(--card-hover-delay);
   }
 
   .title-card:hover .title-card__actions {

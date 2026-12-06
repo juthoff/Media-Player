@@ -39,6 +39,9 @@
  *      import `import "../src/ui/theme.css"`
  *  12. the document — checks: `index.html` holds
  *      `<meta name="color-scheme" content="dark"`
+ *  13. cards across a row — checks: `:root`'s `--row-visible` is `2.3`, and
+ *      inside each `@media (min-width: …)` block `:root` sets it to `3.2`,
+ *      `4`, `5` and `6` at 37.5, 56, 80 and 112rem (#1340)
  *
  * Out of scope: how a browser renders the tokens (checked by eye in the
  * workshop and a dev serve), the components that will consume them, and
@@ -91,6 +94,7 @@ const TOKENS = [
   "--space-8",
   "--page-gutter",
   "--topbar-height",
+  "--row-visible",
   "--radius-sm",
   "--radius-md",
   "--radius-lg",
@@ -546,5 +550,34 @@ describe("theme.css loading", () => {
   it("is announced by a color-scheme meta tag in index.html", () => {
     // Attributes checked: a <meta name="color-scheme" content="dark"> tag
     expect(indexHtml).toMatch(/<meta\s+name="color-scheme"\s+content="dark"/);
+  });
+});
+
+describe("theme.css layout", () => {
+  /**
+   * Scenario 13: how many cards a row shows across is one token, widened at
+   * each breakpoint, so `TitleRow` and its skeleton cannot drift apart.
+   */
+  it("widens --row-visible at each breakpoint", () => {
+    // Attributes checked: the top-level :root value of --row-visible, and
+    // its value on :root inside each @media (min-width: …) block
+    const blocks = splitBlocks(readThemeCss());
+    const widths = Object.fromEntries(
+      blocks
+        .filter((block) => /^@media\s*\(\s*min-width\s*:/i.test(block.prelude))
+        .map((block) => [
+          block.prelude.replace(/\s+/g, " "),
+          declarationsFor(splitBlocks(block.body), ":root").get(
+            "--row-visible",
+          ),
+        ]),
+    );
+    expect(rootTokens(readThemeCss()).get("--row-visible")).toBe("2.3");
+    expect(widths).toEqual({
+      "@media (min-width: 37.5rem)": "3.2",
+      "@media (min-width: 56rem)": "4",
+      "@media (min-width: 80rem)": "5",
+      "@media (min-width: 112rem)": "6",
+    });
   });
 });

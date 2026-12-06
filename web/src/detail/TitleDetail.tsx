@@ -9,15 +9,21 @@ import {
   useId,
   useLayoutEffect,
   useRef,
-  useState,
 } from "react";
 
 import { ApiError } from "../api/client";
-import { frameUrl } from "../library/cards";
+import { boundImageUrl, frameUrl } from "../library/cards";
 import { useLibrary } from "../library/LibraryProvider";
 import { primaryEpisode } from "../library/primaryEpisode";
+import { resumePosition } from "../library/resumePosition";
+import { type LoadedTitle, useTitle } from "../library/useTitle";
 import { routeHash } from "../route";
-import { episodeLabel, formatClock, formatRuntime } from "../ui/format";
+import {
+  countLabel,
+  episodeLabel,
+  formatClock,
+  formatRuntime,
+} from "../ui/format";
 import { FrameImage } from "../ui/FrameImage";
 import { CloseIcon, PlayIcon } from "../ui/icons";
 import { IsolatedText } from "../ui/IsolatedText";
@@ -28,17 +34,6 @@ import { EpisodeList } from "./EpisodeList";
 
 /** A movie as `getMovie` answers it. */
 type Movie = components["schemas"]["Movie"];
-/** A series as `getSeries` answers it. */
-type Series = components["schemas"]["Series"];
-
-/** The title the detail fetched, tagged with what it is. */
-type Loaded =
-  { type: "movie"; movie: Movie } | { type: "series"; series: Series };
-
-/** Where the detail's request is, for the title it was made for. */
-type Fetch =
-  | { key: string; status: "ready"; title: Loaded }
-  | { key: string; status: "error"; error: unknown };
 
 /** Props for {@link TitleDetail}. */
 export interface TitleDetailProps {
@@ -54,7 +49,7 @@ export interface TitleDetailProps {
  * A title's More info view (ADR 0036, #1306): a modal dialog drawn over the
  * page it was opened from, at `#/title/{movie|series}/{id}`.
  *
- * It fetches the title (`getMovie` or `getSeries`) and shows its frame as a
+ * It fetches the title (`getMovie` or `getSeries`, through `useTitle`) and shows its frame as a
  * backdrop, its name, facts, genres and description, and the button that
  * plays it: Play, or Resume with the position plus Start over for a title in
  * progress. A series adds a season picker and the selected season's episodes;
@@ -84,31 +79,7 @@ export function TitleDetail({
   const headingId = useId();
   const closeButton = useRef<HTMLButtonElement>(null);
   const overlay = useRef<HTMLDivElement>(null);
-  const [attempt, setAttempt] = useState(0);
-  const [fetched, setFetched] = useState<Fetch | null>(null);
-  const key = `${type}/${id}/${attempt}`;
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    const request: Promise<Loaded> =
-      type === "movie"
-        ? client.getMovie(id, signal).then((movie) => ({ type, movie }))
-        : client.getSeries(id, signal).then((series) => ({ type, series }));
-    request.then(
-      (title) => {
-        if (!signal.aborted) {
-          setFetched({ key, status: "ready", title });
-        }
-      },
-      (error: unknown) => {
-        if (!signal.aborted) {
-          setFetched({ key, status: "error", error });
-        }
-      },
-    );
-    return () => controller.abort();
-  }, [client, type, id, key]);
+  const { state: current, retry } = useTitle(client, type, id);
 
   // While open, everything beside the dialog — the top bar and the page — is
   // inert, so Tab, clicks and assistive technology stay inside it. Focus moves
@@ -160,10 +131,9 @@ export function TitleDetail({
     return () => root.classList.remove("has-modal");
   }, []);
 
-  const current = fetched?.key === key ? fetched : null;
   let name: { "aria-labelledby": string } | { "aria-label": string };
   let content: ReactNode;
-  if (current === null) {
+  if (current.status === "loading") {
     name = { "aria-label": "Loading title" };
     content = (
       <>
@@ -182,13 +152,7 @@ export function TitleDetail({
       );
     } else {
       name = { "aria-label": "Title details" };
-      content = (
-        <LoadFailure
-          error={error}
-          what="title"
-          onRetry={() => setAttempt((previous) => previous + 1)}
-        />
-      );
+      content = <LoadFailure error={error} what="title" onRetry={retry} />;
     }
   } else {
     name = { "aria-labelledby": headingId };
@@ -218,7 +182,7 @@ export function TitleDetail({
 /** Props for {@link LoadedDetail}. */
 interface LoadedDetailProps {
   /** The fetched title. */
-  title: Loaded;
+  title: LoadedTitle;
   /** The id the title's heading carries, which names the dialog. */
   headingId: string;
 }
@@ -235,9 +199,7 @@ function LoadedDetail({ title, headingId }: LoadedDetailProps): ReactElement {
   const continueWatching =
     state.status === "ready" ? state.data.continueWatching : [];
   const summary = title.type === "movie" ? title.movie : title.series;
-  const imageUrl = frameUrl(summary.imageId, (imageId) =>
-    client.imageUrl(imageId),
-  );
+  const imageUrl = frameUrl(summary.imageId, boundImageUrl(client));
   const pick =
     title.type === "series"
       ? primaryEpisode(title.series, continueWatching)
@@ -256,10 +218,8 @@ function LoadedDetail({ title, headingId }: LoadedDetailProps): ReactElement {
     }
   } else {
     const { seasonCount, episodeCount } = title.series;
-    facts.push(`${seasonCount} ${seasonCount === 1 ? "season" : "seasons"}`);
-    facts.push(
-      `${episodeCount} ${episodeCount === 1 ? "episode" : "episodes"}`,
-    );
+    facts.push(countLabel(seasonCount, "season", "seasons"));
+    facts.push(countLabel(episodeCount, "episode", "episodes"));
   }
   const paragraphs = (summary.description ?? "")
     .split("\n")
@@ -347,22 +307,18 @@ interface MovieActionsProps {
 
 /**
  * A movie's buttons: Resume from its position and Start over when it is in
- * progress, otherwise Play.
+ * progress by the player's own rule (`resumePosition`), otherwise Play.
  *
  * @param props - The movie.
  * @returns The buttons.
  */
 function MovieActions({ movie }: MovieActionsProps): ReactElement {
-  const { progress } = movie;
-  const started =
-    progress !== undefined &&
-    !progress.completed &&
-    progress.positionSeconds > 0;
+  const position = resumePosition(movie.progress);
   return (
     <PlayActions
       item={{ type: "movie", id: movie.id }}
       label={null}
-      resumeAt={started ? progress.positionSeconds : null}
+      resumeAt={position > 0 ? position : null}
     />
   );
 }

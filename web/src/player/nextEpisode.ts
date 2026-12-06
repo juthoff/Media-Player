@@ -1,6 +1,7 @@
 import type { components } from "@media-player/api-client";
 
-import { frameUrl } from "../library/cards";
+import { frameUrl, type ImageUrl } from "../library/cards";
+import { orderedSeasons } from "../library/seasonOrder";
 import { routeHash } from "../route";
 import { episodeLabel } from "../ui/format";
 
@@ -33,8 +34,9 @@ export interface NextUp {
  * season that has any; null after the last episode, and for an id the
  * series does not hold.
  *
- * Seasons and episodes are ordered by number here rather than trusted in
- * the answer's order, and the input is never changed. Specials (season 0)
+ * Seasons and episodes are ordered by number (`library/seasonOrder`, the
+ * order `primaryEpisode` uses too) rather than trusted in the answer's
+ * order, and the input is never changed. Specials (season 0)
  * form their own chain: the last special leads nowhere, and a regular
  * season's last episode skips them. A season placed only by its files'
  * embedded tags, with no folder and no title, is an ordinary season.
@@ -52,14 +54,7 @@ export function nextEpisode(
   series: Series,
   episodeId: string,
 ): EpisodeSummary | null {
-  const seasons = [...series.seasons]
-    .sort((a, b) => a.number - b.number)
-    .map((season) => ({
-      number: season.number,
-      episodes: [...season.episodes].sort(
-        (a, b) => a.episodeNumber - b.episodeNumber,
-      ),
-    }));
+  const seasons = orderedSeasons(series);
   const seasonIndex = seasons.findIndex((season) =>
     season.episodes.some((episode) => episode.id === episodeId),
   );
@@ -91,19 +86,16 @@ export function nextEpisode(
  * and frame.
  *
  * @param episode - The next episode.
- * @param imageUrl - Builds a frame's URL from its id, as `ApiClient.imageUrl`.
+ * @param imageUrl - Builds a frame's URL from its id: `boundImageUrl(client)`.
  * @returns The offer; `imageUrl` is left out when the episode has no frame,
  *   or one whose id the client refuses.
  *
  * @example
  * ```ts
- * toNextUp(episode, client.imageUrl).href; // "#/play/episode/e-31"
+ * toNextUp(episode, boundImageUrl(client)).href; // "#/play/episode/e-31"
  * ```
  */
-export function toNextUp(
-  episode: EpisodeSummary,
-  imageUrl: (id: string) => string,
-): NextUp {
+export function toNextUp(episode: EpisodeSummary, imageUrl: ImageUrl): NextUp {
   const next: NextUp = {
     id: episode.id,
     title: episode.title,

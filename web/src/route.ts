@@ -4,23 +4,15 @@ import type { PlaybackItem } from "./player/usePlayback";
 const PLAY_ROUTE = /^#\/play\/(movie|episode)\/([^/]+)$/;
 
 /**
- * Reads the item to play out of a URL hash of the form `#/play/{type}/{id}`.
- *
- * A hash route keeps the app a single static document with no router
- * dependency; the library pages will decide on routing proper.
+ * Reads the item to play out of a URL hash of the form `#/play/{type}/{id}`,
+ * with no query: {@link parseRoute}'s reader for play routes.
  *
  * @param hash - `window.location.hash`, including the leading `#`.
  * @returns The item, with its id percent-decoded, or null when the hash is
  *   not a play route, its id is not valid percent-encoding, or the id decodes
  *   to the dot segment `.` or `..`.
- *
- * @example
- * ```ts
- * parsePlayRoute("#/play/episode/a%2Fb"); // { type: "episode", id: "a/b" }
- * parsePlayRoute("#/library");            // null
- * ```
  */
-export function parsePlayRoute(hash: string): PlaybackItem | null {
+function parsePlayRoute(hash: string): PlaybackItem | null {
   const match = PLAY_ROUTE.exec(hash);
   const type = match?.[1];
   const encodedId = match?.[2];
@@ -61,14 +53,8 @@ const ADMIN_PAIRING_ROUTE = "#/admin/pairing";
  *
  * @param hash - `window.location.hash`, including the leading `#`.
  * @returns True only for `#/admin/pairing`.
- *
- * @example
- * ```ts
- * isAdminPairingRoute("#/admin/pairing");  // true
- * isAdminPairingRoute("#/admin/pairing/"); // false
- * ```
  */
-export function isAdminPairingRoute(hash: string): boolean {
+function isAdminPairingRoute(hash: string): boolean {
   return hash === ADMIN_PAIRING_ROUTE;
 }
 
@@ -125,7 +111,8 @@ const HOME: Route = { page: "home" };
 
 /**
  * Reads the screen a URL hash names. Hash routing keeps the app one static
- * document, so the server needs no fallback for unknown paths (ADR 0031).
+ * document with no router dependency, so the server needs no fallback for
+ * unknown paths (ADR 0031).
  *
  * @param hash - `window.location.hash`, including the leading `#`.
  * @returns The route; any hash it does not recognise, malformed ids included,

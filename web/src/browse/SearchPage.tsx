@@ -3,10 +3,11 @@ import "./BrowsePage.css";
 import { type ReactElement, useMemo } from "react";
 
 import { libraryTitles } from "../library/buildRows";
-import { titleCardItem } from "../library/cards";
+import { boundImageUrl, titleCardItem } from "../library/cards";
 import { LibraryGate } from "../library/LibraryGate";
 import { useLibrary } from "../library/LibraryProvider";
 import { searchTitles } from "../library/matchTitle";
+import { countLabel } from "../ui/format";
 import { IsolatedText } from "../ui/IsolatedText";
 import { Notice } from "../ui/Notice";
 import { GridSkeleton } from "../ui/Skeleton";
@@ -89,15 +90,12 @@ function SearchResults({ query }: SearchResultsProps): ReactElement {
     );
   }
 
-  /** Frame URLs from the client, bound so a card can call it on its own. */
-  const imageUrl = (id: string): string => client.imageUrl(id);
+  const imageUrl = boundImageUrl(client);
   return (
     <>
       <p className="browse__summary" role="status">
-        {results.length === 1
-          ? "1 title matches"
-          : `${results.length} titles match`}{" "}
-        “<IsolatedText text={query} />
+        {countLabel(results.length, "title matches", "titles match")} “
+        <IsolatedText text={query} />
         ”.
       </p>
       <TitleGrid

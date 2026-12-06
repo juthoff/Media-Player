@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import type { ApiClient } from "../api/client";
+import { boundImageUrl } from "../library/cards";
 import { nextEpisode, type NextUp, toNextUp } from "./nextEpisode";
 
 /**
@@ -51,7 +52,7 @@ export function useNextEpisode(
             next:
               episode === null
                 ? null
-                : toNextUp(episode, (imageId) => client.imageUrl(imageId)),
+                : toNextUp(episode, boundImageUrl(client)),
           });
         }
       },
