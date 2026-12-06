@@ -57,8 +57,8 @@ title. The keyboard drives all of it.
 | `Player.stories.test.tsx` | Renders every story: one `<video>` on the story's URL, fixture URLs only, markup shown as text, nothing stored. |
 | `usePlayback.ts` | `usePlayback(client, item, start?)`: loads the title and a stream URL in parallel, starts at the title's saved position unless it is finished or `start` is `begin`, renews the URL after a media error, and maps failures to `unpaired`, `not-found`, `not-playable` or `failed`. A loaded state carries the overlay's `context`: the name, an episode's series and `S2:E4`, and the Back route to the title's detail; and `runtimeSeconds`, the probed `mediaInfo.durationSeconds`. |
 | `usePlayback.test.ts` | The state machine against a fake client: parallel load, the start position, the probed runtime, renewal, the one-renewal cap, error mapping, abort on unmount and on an item change. |
-| `useProgressRecorder.ts` | `useProgressRecorder(client, item, runtimeSeconds?)`: turns the player's `PlaybackSample`s into `upsertProgress` calls (#1309), clamped to the shorter of the element's length and the probed runtime (#1333), `completed` only at the end, one ordinary request at a time with only the latest kept, and the hidden and unmount samples sent at once with `keepalive`. Failures are dropped. |
-| `useProgressRecorder.test.ts` | Each reason's request, clamping to the element's length and to the probed runtime, the samples not worth sending, the single-in-flight rule, keepalive overtaking, failures that neither retry nor escape, and a new item. |
+| `useProgressRecorder.ts` | `useProgressRecorder(client, item, runtimeSeconds?)`: turns the player's `PlaybackSample`s into `upsertProgress` calls (#1309), clamped to the shorter of the element's length and the probed runtime (#1333), `completed` only at the end, one ordinary request at a time with only the latest kept and aborted after `PROGRESS_TIMEOUT_MS` (10 s), and the hidden and unmount samples sent at once with `keepalive`, aborting the ordinary request on its way (#1332). Failures and aborts are dropped. |
+| `useProgressRecorder.test.ts` | Each reason's request, clamping to the element's length and to the probed runtime, the samples not worth sending, the single-in-flight rule, keepalive overtaking, failures that neither retry nor escape, a new item, and, on fake timers, the timeout and the keepalive abort. |
 | `PlayerPage.tsx` | `PlayerView({ state, subtitles?, audio?, onSample? })`, the stateless rendering of each state, and `PlayerPage({ client, item, start? })`, which feeds it from `usePlayback`, `useSubtitle` and `useAudio` and records progress through `useProgressRecorder`. |
 | `PlayerPage.test.tsx` | Each state's markup, the media callbacks, and the page end to end: load, play, renew, a default subtitle shown and turned off, a remembered audio language enabled, resume and start over, a progress PUT that never carries the stream URL and fails quietly, the ended PUT clamped to the probed runtime, and no URL in storage or the console. |
 | `PlayerPage.stories.tsx` | One story per state: `Loading`, `Playing`, `PlayingWithSubtitles`, `PlayingWithAudio`, `Renewing`, `FetchError`, `NotPlayable`, `Unpaired`, from fixture states. |
@@ -122,6 +122,14 @@ pagehide, tab hidden, unmount ┘                                               
 `Player` decides when to sample, and only once metadata has loaded; `useProgressRecorder` decides
 what reaches the server. The next sample is never more than ten seconds away, so a failed request
 is simply dropped. The stream URL is never part of a sample.
+
+An ordinary request still unanswered after `PROGRESS_TIMEOUT_MS`, one sample interval, is aborted
+and frees the slot at once, so a hung request never holds back the newer sample kept behind it
+(#1332). A keepalive request overtakes: it aborts the ordinary request on its way and drops the kept
+sample, since both carry an older position that could otherwise land after it and overwrite it. A
+sample taken after it, once the tab is back, is newer and goes out as usual. An abort is a client-side
+guarantee only: a request the server already received may still be applied, which only a server-side
+ordering (a sequence number in the contract) could rule out.
 
 The server refuses a position past the title's probed runtime with a 400, and a browser can report
 a duration a fraction of a second longer than ffprobe did. So `PlayerPage` hands the recorder the

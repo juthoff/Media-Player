@@ -7,6 +7,15 @@ import type { PlaybackItem } from "./usePlayback";
 export const PROGRESS_INTERVAL_MS = 10_000;
 
 /**
+ * How long an ordinary progress request may go unanswered before it is
+ * aborted, in ms (#1332). One sample interval: by then the next periodic
+ * sample is due with a newer position, so waiting longer for the old one
+ * only holds that back, while a LAN request that takes this long is hung
+ * rather than slow.
+ */
+export const PROGRESS_TIMEOUT_MS = PROGRESS_INTERVAL_MS;
+
+/**
  * Why the player took a sample: the periodic tick while playing, a pause, the
  * end of a seek, the end of the title, the tab being hidden or closed, or the
  * player being left.
@@ -27,12 +36,20 @@ export interface PlaybackSample {
 /** The smallest position worth recording: a title barely opened is not in progress. */
 const MIN_POSITION_SECONDS = 1;
 
+/** An ordinary request on its way. */
+interface OrdinaryRequest {
+  /** Aborts it: on its timeout, or when a keepalive request overtakes it. */
+  controller: AbortController;
+  /** Its timeout, cleared once it settles or is overtaken. */
+  timer: ReturnType<typeof setTimeout>;
+}
+
 /** The recorder's state for one item. */
 interface RecorderState {
   /** The item it belongs to, `type/id`. */
   key: string;
-  /** Whether an ordinary request is on its way. */
-  inFlight: boolean;
+  /** The ordinary request on its way, or null when none is. */
+  ordinary: OrdinaryRequest | null;
   /** The latest update that arrived while one was on its way, sent when it settles. */
   kept: ProgressUpdate | null;
   /**
@@ -90,13 +107,19 @@ function toUpdate(
  * - at most one ordinary request at a time: samples that arrive meanwhile
  *   are not queued up, only the latest is kept and sent once the request
  *   settles;
+ * - an ordinary request unanswered after {@link PROGRESS_TIMEOUT_MS} is
+ *   aborted and counts as settled (#1332), so a hung request cannot hold
+ *   recording back;
  * - a sample taken as the tab is hidden or closed, or the player is left, is
  *   sent at once with `keepalive`, even while another is on its way, since
- *   the page may be gone before that one settles; after the title ended, it
- *   keeps the finished mark until the viewer seeks or plays on;
- * - a failed request is dropped, never retried on its own and never
- *   surfaced: the next sample, ten seconds later at most, carries a newer
- *   position anyway.
+ *   the page may be gone before that one settles; it aborts the ordinary
+ *   request on its way and drops the kept sample, so neither an older
+ *   position landing late nor a kept one sent after it can overwrite the
+ *   position it carries (#1332); after the title ended, it keeps the
+ *   finished mark until the viewer seeks or plays on;
+ * - a failed or aborted request is dropped, never retried on its own and
+ *   never surfaced: the next sample, ten seconds later at most, carries a
+ *   newer position anyway.
  *
  * Positions are clamped to the shorter of the element's length and
  * `runtimeSeconds`, the probed runtime the server checks them against
@@ -129,7 +152,7 @@ export function useProgressRecorder(
   const key = `${type}/${id}`;
   const stateRef = useRef<RecorderState>({
     key,
-    inFlight: false,
+    ordinary: null,
     kept: null,
     finished: false,
   });
@@ -139,7 +162,7 @@ export function useProgressRecorder(
       let state = stateRef.current;
       if (state.key !== key) {
         // A new item: whatever the old one had on its way settles unheard.
-        state = { key, inFlight: false, kept: null, finished: false };
+        state = { key, ordinary: null, kept: null, finished: false };
         stateRef.current = state;
       }
       const update = toUpdate(sample, runtimeSeconds);
@@ -148,40 +171,71 @@ export function useProgressRecorder(
       }
 
       /**
-       * Sends one update; failures are swallowed, so nothing escapes as an
-       * unhandled rejection or reaches the console.
+       * Sends one update; failures and aborts are swallowed, so nothing
+       * escapes as an unhandled rejection or reaches the console.
        *
        * @param body - The update.
        * @param keepalive - Whether the request may outlive the page.
+       * @param signal - Aborts the request.
        * @returns A promise that settles, never rejecting, with the request.
        */
-      const put = (body: ProgressUpdate, keepalive: boolean): Promise<void> =>
-        client.upsertProgress(type, id, body, { keepalive }).then(
+      const put = (
+        body: ProgressUpdate,
+        keepalive: boolean,
+        signal?: AbortSignal,
+      ): Promise<void> =>
+        client.upsertProgress(type, id, body, { keepalive, signal }).then(
           () => undefined,
           () => undefined,
         );
 
       /**
-       * Sends an ordinary update and, once it settles, the one kept meanwhile.
+       * Sends an ordinary update under a timeout and, once it settles or
+       * times out, the one kept meanwhile.
        *
        * @param body - The update.
        */
       const sendOrdinary = (body: ProgressUpdate): void => {
-        state.inFlight = true;
-        void put(body, false).then(() => {
-          if (stateRef.current !== state) {
+        const controller = new AbortController();
+        /**
+         * Frees the slot and sends the kept update, once per request, and
+         * only while this request still holds the slot: one overtaken by a
+         * keepalive request, or left behind by a new item, settles unheard.
+         */
+        const settle = (): void => {
+          if (
+            stateRef.current !== state ||
+            state.ordinary?.controller !== controller
+          ) {
             return;
           }
-          state.inFlight = false;
+          clearTimeout(state.ordinary.timer);
+          state.ordinary = null;
           const next = state.kept;
           state.kept = null;
           if (next !== null) {
             sendOrdinary(next);
           }
-        });
+        };
+        const timer = setTimeout(() => {
+          // Settles at once rather than on the abort's rejection, so a
+          // client that ignored the signal could not keep the slot.
+          controller.abort();
+          settle();
+        }, PROGRESS_TIMEOUT_MS);
+        state.ordinary = { controller, timer };
+        void put(body, false, controller.signal).then(settle);
       };
 
       if (sample.reason === "hidden" || sample.reason === "unmount") {
+        // The closing update overtakes: the ordinary request on its way would
+        // carry an older position, and so would the kept one.
+        const overtaken = state.ordinary;
+        if (overtaken !== null) {
+          state.ordinary = null;
+          clearTimeout(overtaken.timer);
+          overtaken.controller.abort();
+        }
         state.kept = null;
         void put(
           state.finished ? { ...update, completed: true } : update,
@@ -192,7 +246,7 @@ export function useProgressRecorder(
       // INVARIANT: every ordinary sample sets or clears the mark. At the end a
       // browser fires `pause` before `ended` (HTML media spec), so `ended` wins.
       state.finished = update.completed === true;
-      if (state.inFlight) {
+      if (state.ordinary !== null) {
         state.kept = update;
         return;
       }

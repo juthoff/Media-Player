@@ -4,7 +4,9 @@
  * samples are not worth sending, and how it keeps to one request in flight.
  *
  * The client is a fake whose `upsertProgress` returns a promise the test
- * settles by hand, so the in-flight window is observable.
+ * settles by hand, so the in-flight window is observable; like `fetch`, it
+ * rejects with an `AbortError` once the request's signal aborts. The timeout
+ * scenarios run on fake timers.
  *
  * Scenarios and the attributes each one checks:
  * 1. An ordinary sample becomes one update: for `interval`, `pause` and
@@ -71,6 +73,30 @@
  *     NaN.
  * 21. A runtime that arrives on a rerender counts for the next sample: the
  *     `ended` update after the runtime changes from absent to known.
+ * 22. An ordinary request unanswered for `PROGRESS_TIMEOUT_MS` is aborted
+ *     and frees the recorder (#1332): its signal's `aborted` 1 ms before and
+ *     at the timeout, the call count and `positionSeconds` of the kept sample
+ *     sent at the timeout, the call count after the aborted request's late
+ *     rejection, and the call count of a sample taken after a timeout with
+ *     nothing kept.
+ * 23. The timeout frees the recorder even when the client ignores the abort:
+ *     the call count and `positionSeconds` of the kept sample at the
+ *     timeout, and the call count once the ignored request resolves late
+ *     while a newer one holds the slot.
+ * 24. A request answered in time is not aborted and leaves no timer: its
+ *     signal's `aborted` and `vi.getTimerCount()` after it resolves and once
+ *     the timeout has passed.
+ * 25. A `hidden` or `unmount` sample aborts the ordinary request in flight:
+ *     that request's signal's `aborted`, the keepalive call's update,
+ *     `keepalive` and `signal` (none), and `vi.getTimerCount()` right after.
+ * 26. No ordinary request carries an older sample after a keepalive one:
+ *     with a newer sample sent after the keepalive and another kept behind
+ *     it, the call count and the positions sent once the aborted request
+ *     rejects late (the newer one still holds the slot), then the kept
+ *     sample's `positionSeconds` once the newer one resolves.
+ * 27. An abort is not surfaced: for a timeout and for a keepalive overtaking,
+ *     the calls to every console method, and no unhandled rejection (Vitest
+ *     fails the run on one).
  *
  * Out of scope: the HTTP request itself (`api/client.test.ts`), and when the
  * player emits samples (`Player.test.tsx`).
@@ -84,6 +110,7 @@ import { fakeClient } from "../api/fakeClient";
 import type { PlaybackItem } from "./usePlayback";
 import {
   type PlaybackSample,
+  PROGRESS_TIMEOUT_MS,
   type SampleReason,
   useProgressRecorder,
 } from "./useProgressRecorder";
@@ -149,18 +176,24 @@ interface FakeRecorderClient {
 }
 
 /**
- * Builds a {@link FakeRecorderClient}. Every other operation fails the
+ * Builds a {@link FakeRecorderClient}. Like `fetch`, a request rejects with
+ * an `AbortError` once its signal aborts. Every other operation fails the
  * scenario if called.
  *
  * @returns The fake and its recorded deferreds.
  */
 function recorderClient(): FakeRecorderClient {
   const pending: Deferred<Progress>[] = [];
-  const upsertProgress = vi.fn<ApiClient["upsertProgress"]>(() => {
-    const next = deferred<Progress>();
-    pending.push(next);
-    return next.promise;
-  });
+  const upsertProgress = vi.fn<ApiClient["upsertProgress"]>(
+    (_type, _id, _update, options) => {
+      const next = deferred<Progress>();
+      pending.push(next);
+      options?.signal?.addEventListener("abort", () => {
+        next.reject(new DOMException("The request was aborted.", "AbortError"));
+      });
+      return next.promise;
+    },
+  );
   return { client: fakeClient({ upsertProgress }), upsertProgress, pending };
 }
 
@@ -274,7 +307,36 @@ function callOf(
   return call;
 }
 
+/**
+ * The abort signal the `index`th `upsertProgress` call carried, failing the
+ * test if it carried none.
+ *
+ * @param fake - The fake client.
+ * @param index - Which call, zero-based.
+ * @returns The call's signal.
+ */
+function signalOf(fake: FakeRecorderClient, index: number): AbortSignal {
+  const signal = callOf(fake, index)[3]?.signal;
+  if (signal === undefined) {
+    throw new Error(`expected upsertProgress call #${index} to carry a signal`);
+  }
+  return signal;
+}
+
+/**
+ * Advances the fake clock inside `act`, letting the handlers it fires and
+ * the promises they settle run.
+ *
+ * @param ms - How far to advance, in ms.
+ */
+async function advance(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -678,5 +740,145 @@ describe("useProgressRecorder with the probed runtime", () => {
       positionSeconds: 5460.5,
       completed: true,
     });
+  });
+});
+
+describe("useProgressRecorder timeouts and keepalive overtaking (#1332)", () => {
+  it("aborts an ordinary request unanswered at the timeout and sends the kept sample", async () => {
+    // Asserts: signal aborted 1 ms before and at the timeout; call count and kept positionSeconds at the timeout; call count after the late rejection; call count of a sample after a timeout with nothing kept.
+    vi.useFakeTimers();
+    const fake = recorderClient();
+    const { result } = renderRecorder(fake);
+    send(result.current, sample("interval", 10));
+    send(result.current, sample("interval", 20));
+
+    await advance(PROGRESS_TIMEOUT_MS - 1);
+    expect(signalOf(fake, 0).aborted).toBe(false);
+    expect(fake.upsertProgress).toHaveBeenCalledTimes(1);
+
+    await advance(1);
+    expect(signalOf(fake, 0).aborted).toBe(true);
+    expect(fake.upsertProgress).toHaveBeenCalledTimes(2);
+    expect(callOf(fake, 1)[2].positionSeconds).toBe(20);
+
+    // The second request also hangs; its abort frees the recorder with nothing kept.
+    await advance(PROGRESS_TIMEOUT_MS);
+    expect(signalOf(fake, 1).aborted).toBe(true);
+    expect(fake.upsertProgress).toHaveBeenCalledTimes(2);
+
+    send(result.current, sample("interval", 30));
+    expect(fake.upsertProgress).toHaveBeenCalledTimes(3);
+    expect(callOf(fake, 2)[2].positionSeconds).toBe(30);
+  });
+
+  it("frees the recorder at the timeout even when the client ignores the abort", async () => {
+    // Asserts: call count and positionSeconds of the kept sample at the timeout; call count after the ignored request resolves late.
+    vi.useFakeTimers();
+    const pending: Deferred<Progress>[] = [];
+    const upsertProgress = vi.fn<ApiClient["upsertProgress"]>(() => {
+      const next = deferred<Progress>();
+      pending.push(next);
+      return next.promise;
+    });
+    const fake: FakeRecorderClient = {
+      client: fakeClient({ upsertProgress }),
+      upsertProgress,
+      pending,
+    };
+    const { result } = renderRecorder(fake);
+    send(result.current, sample("interval", 10));
+    send(result.current, sample("interval", 20));
+
+    await advance(PROGRESS_TIMEOUT_MS);
+    expect(fake.upsertProgress).toHaveBeenCalledTimes(2);
+    expect(callOf(fake, 1)[2].positionSeconds).toBe(20);
+
+    send(result.current, sample("interval", 30));
+    await settle(() => nth(pending, 0).resolve(PROGRESS));
+    expect(fake.upsertProgress).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not abort a request answered in time and leaves no timer", async () => {
+    // Asserts: signal aborted and vi.getTimerCount() after it resolves and once the timeout has passed.
+    vi.useFakeTimers();
+    const fake = recorderClient();
+    const { result } = renderRecorder(fake);
+    send(result.current, sample("interval", 10));
+    expect(vi.getTimerCount()).toBe(1);
+
+    await advance(PROGRESS_TIMEOUT_MS - 1);
+    await settle(() => nth(fake.pending, 0).resolve(PROGRESS));
+    expect(vi.getTimerCount()).toBe(0);
+
+    await advance(PROGRESS_TIMEOUT_MS);
+    expect(signalOf(fake, 0).aborted).toBe(false);
+    expect(fake.upsertProgress).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["hidden", "unmount"] as const)(
+    "aborts the ordinary request in flight when a %s sample is sent",
+    (reason) => {
+      // Asserts: the ordinary request's signal aborted; the keepalive call's signal; vi.getTimerCount().
+      vi.useFakeTimers();
+      const fake = recorderClient();
+      const { result } = renderRecorder(fake);
+      send(result.current, sample("interval", 10));
+
+      send(result.current, sample(reason, 15));
+
+      expect(signalOf(fake, 0).aborted).toBe(true);
+      const [, , update, options] = callOf(fake, 1);
+      expect(update.positionSeconds).toBe(15);
+      expect(options?.keepalive).toBe(true);
+      expect(options?.signal).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it("sends no older sample after a keepalive, and a late abort does not free a newer request's slot", async () => {
+    // Asserts: call count after the aborted request rejects; call count after a newer request goes out, another is kept and the aborted one rejects late; kept positionSeconds once the newer resolves.
+    const fake = recorderClient();
+    const { result } = renderRecorder(fake);
+    send(result.current, sample("interval", 10));
+    send(result.current, sample("interval", 20));
+    send(result.current, sample("hidden", 25));
+
+    // The tab comes back: a newer sample goes out, and one more is kept behind it.
+    send(result.current, sample("interval", 30));
+    send(result.current, sample("interval", 40));
+    expect(fake.upsertProgress).toHaveBeenCalledTimes(3);
+
+    // The aborted request's rejection lands only now.
+    await settle(() => undefined);
+    expect(fake.upsertProgress).toHaveBeenCalledTimes(3);
+    expect(
+      fake.upsertProgress.mock.calls.map(
+        ([, , update]) => update.positionSeconds,
+      ),
+    ).toEqual([10, 25, 30]);
+
+    await settle(() => nth(fake.pending, 2).resolve(PROGRESS));
+    expect(fake.upsertProgress).toHaveBeenCalledTimes(4);
+    expect(callOf(fake, 3)[2].positionSeconds).toBe(40);
+  });
+
+  it("surfaces neither a timeout nor a keepalive abort", async () => {
+    // Asserts: the calls to every console method after a timeout abort and a keepalive abort.
+    vi.useFakeTimers();
+    const spies = CONSOLE_METHODS.map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => undefined),
+    );
+    const fake = recorderClient();
+    const { result } = renderRecorder(fake);
+    send(result.current, sample("interval", 10));
+    await advance(PROGRESS_TIMEOUT_MS);
+
+    send(result.current, sample("interval", 20));
+    send(result.current, sample("unmount", 21));
+    await settle(() => undefined);
+
+    expect(signalOf(fake, 0).aborted).toBe(true);
+    expect(signalOf(fake, 1).aborted).toBe(true);
+    expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
   });
 });
