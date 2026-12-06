@@ -8,14 +8,16 @@ administrator issued for it. A browser without a token sees this instead of the 
 
 | Path | |
 |---|---|
-| `PairingView.tsx` | `PairingView({ state, onDeviceNameChange, onPair, onStartOver, onIssuedCodeChange, onClaimCode })`: the stateless screen, one rendering per `PairingViewState` (#1004), with the issued-code form (#1008), drawn as the themed card of `ui/authScreen.css` (#1312). |
-| `PairingView.test.tsx` | The name field and its limits, submitting, the issued-code field, its button and its two errors with the rate limit's wait, the already-running notice, the user code and the isolated name, each end state's own message and its "Start over", the retry delay, the unsaved state's advice and its orphaned-device sentence, paired, and nothing stored or fetched. |
-| `PairingView.stories.tsx` | One story per state, including a typed, a checking, a rejected and a rate-limited issued code, and a press refused because another view is pairing. |
+| `PairingView.tsx` | `PairingView({ state, homeScreenHint, onDeviceNameChange, onPair, onStartOver, onIssuedCodeChange, onClaimCode })`: the stateless screen, one rendering per `PairingViewState` (#1004), with the issued-code form (#1008) and the optional Add to Home Screen hint (#1298), drawn as the themed card of `ui/authScreen.css` (#1312). |
+| `PairingView.test.tsx` | The name field and its limits, submitting, the issued-code field, its button and its two errors with the rate limit's wait, the already-running notice, the user code and the isolated name, each end state's own message and its "Start over", the retry delay, the unsaved state's advice and its orphaned-device sentence, paired, the Home Screen hint in every state or none, and nothing stored or fetched. |
+| `PairingView.stories.tsx` | One story per state, including a typed, a checking, a rejected and a rate-limited issued code, a press refused because another view is pairing, and naming with the Home Screen hint. |
 | `PairingView.stories.test.tsx` | Renders every story and checks what each one promises. |
-| `PairingPage.tsx` | `PairingPage({ client, onPaired })`: the container that runs one attempt, `startPairing` → `pollForToken` (#1005) or `claimPairing` with an issued code (#1008), then `writeDeviceToken` → `onPaired()`, or `unsaved` when the browser refuses the token (#1288), one per tab. |
-| `PairingPage.test.tsx` | The prefilled name, the trimmed name sent once, the code shown and the poll's options, the token stored before `onPaired`, a token storage refuses, each ending, Start over, abort on unmount, the per-tab lock and the notice a refused press shows, StrictMode, and the issued code: claimed once, each answer's error, a 429's wait, never persisted. |
+| `PairingPage.tsx` | `PairingPage({ client, onPaired, suggestHomeScreen })`: the container that runs one attempt, `startPairing` → `pollForToken` (#1005) or `claimPairing` with an issued code (#1008), then `writeDeviceToken` → `onPaired()`, or `unsaved` when the browser refuses the token (#1288), one per tab; it decides the Home Screen hint once, from the browser unless told (#1298). |
+| `PairingPage.test.tsx` | The prefilled name, the trimmed name sent once, the code shown and the poll's options, the token stored before `onPaired`, a token storage refuses, each ending, Start over, abort on unmount, the per-tab lock and the notice a refused press shows, StrictMode, the issued code: claimed once, each answer's error, a 429's wait, never persisted, and the Home Screen hint, told or read from a stubbed browser. |
 | `deviceName.ts` | `guessDeviceName(userAgent)`: "Safari on iPhone" and the like, the name field's starting value. |
 | `deviceName.test.ts` | Real user agents of each browser and platform, the unknown cases, and the length bound. |
+| `standalone.ts` | `HOME_SCREEN_HINT`, the hint's one text, and `readBrowserEnvironment()`, `isStandalone(env)`, `isSafari(userAgent)` and `shouldSuggestHomeScreen(env)`: whether to show it (#1298), here and in the shell's banner. |
+| `standalone.test.ts` | Each standalone signal alone, both and neither; Safari on iPhone, iPad and Mac; the browsers that also say `Safari/` or `Version/`; the decision; and the globals read, present or missing. |
 
 ## How it works
 
@@ -107,6 +109,22 @@ screen in place of every route while it is false; `route.ts` knows nothing of pa
   token mid-session (a 401 with the code `unauthorized`), `App` forgets it and sets `paired` false,
   so this screen replaces the page or the player at once, without a reload. A proxy's 401 (#1331)
   keeps the token and the page.
+- **Safari is told to add the app to the Home Screen** (#1298). Safari deletes a site's
+  `localStorage`, the device token with it, after seven days of Safari use without a visit, unless
+  the site runs as a Home Screen web app, which keeps its own storage
+  ([ADR 0026](../../../docs/decisions/0026-keep-the-device-token-in-localstorage.md)). So in Safari,
+  when neither `navigator.standalone` nor `display-mode: standalone` says the page is a web app,
+  every state of the card, paired included, ends with "Safari forgets this pairing after a week
+  without a visit. On iPhone or iPad, add Media Player to your Home Screen so this device stays
+  paired." It is plain text, not a live region: the same advice in every state is not news.
+  `standalone.ts` keeps the detection narrow and pure: Safari is a user agent with `Version/` and
+  `Safari/` and none of the other iOS browsers' own marks (`CriOS/`, `FxiOS/`, `EdgiOS/`, `OPiOS/`)
+  or `Chrome/` or `Android`; only `readBrowserEnvironment` touches the globals. `App` calls it once
+  on mount and passes the answer as `suggestHomeScreen`; a `PairingPage` given none calls it
+  itself, so tests and stories inject the answer. Once paired, the same text shows as the shell's
+  dismissible banner below the top bar ([`../shell/README.md`](../shell/README.md)), because the
+  card is gone the moment `onPaired` runs. It is only a hint: no Service Worker
+  (`.claude/rules/web.md`) and no storage grant on plain HTTP.
 - **The name is the user's to choose.** It is what the approver sees, so the field is prefilled
   with a guess and capped at the contract's 64 characters; a blank name cannot be submitted. On the
   waiting screen it is rendered through [`IsolatedText`](../ui/README.md).

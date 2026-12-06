@@ -34,6 +34,10 @@
  * 13. `CodeRetryAfter` says when to retry the code and keeps it (#1289): the
  *     text `Try again in` inside the element with role `alert`, and the code
  *     field's `value` (the story's own `args.state.issuedCode`).
+ * 14. `HomeScreenHint` suggests adding Media Player to the Home Screen
+ *     (#1298): the story's `args.homeScreenHint` (true), the text `add Media
+ *     Player to your Home Screen`, and the name field, so it is the naming
+ *     screen; `Naming` shows no such text.
  *
  * Out of scope: message wording and callback behaviour (`PairingView.test.tsx`),
  * and the Storybook UI and its addons, which run in the Storybook dev server
@@ -59,6 +63,7 @@ const EXPECTED_STORIES = [
   "FailedRetryAfter",
   "GaveUp",
   "HaveACode",
+  "HomeScreenHint",
   "Naming",
   "Paired",
   "Refused",
@@ -121,7 +126,7 @@ afterEach(() => {
 });
 
 describe("PairingView stories", () => {
-  it("declares exactly AlreadyRunning, Claiming, CodeRejected, CodeRetryAfter, Expired, Failed, FailedRetryAfter, GaveUp, HaveACode, Naming, Paired, Refused, Starting, Unsaved, Waiting and WaitingRtlName", () => {
+  it("declares exactly AlreadyRunning, Claiming, CodeRejected, CodeRetryAfter, Expired, Failed, FailedRetryAfter, GaveUp, HaveACode, HomeScreenHint, Naming, Paired, Refused, Starting, Unsaved, Waiting and WaitingRtlName", () => {
     // Asserts: the sorted names of the composed stories.
     expect(Object.keys(composed).sort()).toEqual(EXPECTED_STORIES);
   });
@@ -256,6 +261,27 @@ describe("PairingView stories", () => {
         name: "Pair this device",
       }).disabled,
     ).toBe(false);
+  });
+
+  it("renders HomeScreenHint on the naming screen with the Add to Home Screen hint, and Naming without it", () => {
+    // Asserts: the story's args.homeScreenHint; the hint text; the Device name field; absence of the hint text in Naming.
+    const Story = composed.HomeScreenHint;
+    expect(Story, "HomeScreenHint").toBeDefined();
+    expect(Story.args.homeScreenHint).toBe(true);
+
+    render(<Story />);
+
+    expect(
+      screen.getByText(/add Media Player to your Home Screen/),
+    ).not.toBeNull();
+    expect(screen.getByRole("textbox", { name: "Device name" })).not.toBeNull();
+    cleanup();
+
+    render(<composed.Naming />);
+
+    expect(
+      screen.queryByText(/add Media Player to your Home Screen/),
+    ).toBeNull();
   });
 
   it("persists nothing to web storage when any story renders", () => {

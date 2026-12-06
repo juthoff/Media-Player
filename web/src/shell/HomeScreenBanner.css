@@ -1,0 +1,33 @@
+/*
+ * The Add to Home Screen banner (#1298): fixed just below the fixed top bar,
+ * across the page's gutters, over the page rather than pushing it down, so
+ * home's hero keeps its place under the bar. Under the bar (z-index 20) and
+ * the title detail (100). The pairing card's hint shape in the accent colour,
+ * on a solid surface so it stays readable over artwork. Tokens only; see
+ * ../ui/README.md.
+ */
+
+.home-screen-banner {
+  position: fixed;
+  top: var(--topbar-height);
+  right: var(--page-gutter);
+  left: var(--page-gutter);
+  z-index: 19;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-left: 3px solid var(--color-accent);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface);
+  box-shadow: var(--shadow-2);
+}
+
+.home-screen-banner__text {
+  flex: 1 1 16rem;
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--font-size-sm);
+}

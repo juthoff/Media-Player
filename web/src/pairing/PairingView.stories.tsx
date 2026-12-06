@@ -3,7 +3,9 @@
  * shows: naming the device, starting, a code from an administrator (typed,
  * being checked, rejected, rate limited with a wait), a press refused because another view of the tab
  * is already pairing, waiting for approval (with a
- * left-to-right and a right-to-left name), the five end states, and paired.
+ * left-to-right and a right-to-left name), the five end states, paired, and
+ * naming with the Add to Home Screen hint Safari shows outside a Home Screen
+ * web app.
  *
  * The view is stateless, so every story is a fixture state; typing and the
  * buttons log actions but change nothing, and nothing is stored or fetched.
@@ -76,6 +78,15 @@ export const Naming: Story = {};
 /** `startPairing` in flight: the button is disabled. */
 export const Starting: Story = {
   args: { state: { ...NAMING, starting: true } },
+};
+
+/**
+ * Naming in Safari outside a Home Screen web app (#1298): the card ends with
+ * the suggestion to add Media Player to the Home Screen, so the pairing
+ * survives Safari's seven-day storage cleanup.
+ */
+export const HomeScreenHint: Story = {
+  args: { homeScreenHint: true },
 };
 
 /** A code from an administrator typed in, ready to use. */

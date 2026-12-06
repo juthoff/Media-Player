@@ -4,6 +4,7 @@ import "../ui/authScreen.css";
 import { type FormEvent, type ReactElement, useId } from "react";
 
 import { IsolatedText } from "../ui/IsolatedText";
+import { HOME_SCREEN_HINT } from "./standalone";
 
 /**
  * The longest device name the contract's `PairingRequest.deviceName` accepts,
@@ -73,6 +74,13 @@ export interface PairingViewProps {
   onIssuedCodeChange: (code: string) => void;
   /** Called once when the user asks to pair with the issued code. */
   onClaimCode: () => void;
+  /**
+   * Whether to suggest adding Media Player to the Home Screen, under every
+   * state (#1298): true in Safari outside a Home Screen web app, where the
+   * stored token can be cleared after a week without a visit. `PairingPage`
+   * decides; the view only draws it. Off when omitted.
+   */
+  homeScreenHint?: boolean;
 }
 
 /** What each {@link PairingViewState} `codeError` says, when no wait was named. */
@@ -147,6 +155,10 @@ const UNSAVED_DETAIL =
  * and monospaced, three pulsing dots while it waits (decoration, hidden from
  * assistive technology), and an "or" between the two ways to pair.
  *
+ * With `homeScreenHint`, every state ends with a suggestion to add Media
+ * Player to the Home Screen (#1298). It is plain text, not a live region:
+ * advice that stays the same through every state is not news to announce.
+ *
  * @example
  * ```tsx
  * <PairingView
@@ -164,6 +176,9 @@ export function PairingView(props: PairingViewProps): ReactElement {
     <section className="auth-card" aria-labelledby="pairing-heading">
       <h2 id="pairing-heading">Pair this device</h2>
       {body(props)}
+      {props.homeScreenHint === true && (
+        <p className="auth-card__hint">{HOME_SCREEN_HINT}</p>
+      )}
     </section>
   );
 }

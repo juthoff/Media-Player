@@ -70,3 +70,15 @@ script can read.
   operations `listDevices` and `revokeDevice` do. Accepted: the token lived only in page memory and
   the server keeps only its hash, so the orphan grants nothing to anyone, and it needs no contract
   change.
+- Safari can lose the token without anyone revoking it (#1298). Its tracking prevention deletes a
+  site's script-writable storage, `localStorage` included, after seven days of Safari use without a
+  visit to the site, so a tab left alone for a week or two comes back unpaired and has to pair
+  again, with another approval and another device record. A web app added to the Home Screen keeps
+  its own storage and is exempt. The web client therefore shows a short hint, in Safari only and
+  only when the page is not running standalone (`navigator.standalone`, or a match for
+  `display-mode: standalone`), to add Media Player to the Home Screen so the device stays paired
+  (`web/src/pairing/standalone.ts`), in two places: on the pairing card, and once paired as a
+  banner below the top bar of every library page, which the viewer can dismiss (remembered under
+  `media-player.home-screen-hint-dismissed`; a storage that refuses it shows the banner again on the
+  next load). The player and the admin screen show neither. It is advice, not a fix: a Service Worker or a persistent
+  storage grant is not available on plain HTTP (0006), and a user who ignores the hint re-pairs.

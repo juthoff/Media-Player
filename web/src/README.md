@@ -9,9 +9,9 @@ The React components Vite bundles into `web/dist`. `index.html` loads `main.tsx`
 |---|---|
 | `main.tsx` | Entry point. Imports the theme (`ui/theme.css`), then mounts `App` into `#root` inside `StrictMode`. |
 | `vite-env.d.ts` | Vite's client types, so a `.css` or `?raw` import type-checks. |
-| `App.tsx` | The application shell: the admin screen on `#/admin/pairing`, else the pairing screen while no device token is stored, else the screen the route names — the full-viewport player, or a library page under the top bar, with a title's detail drawn over the last page shown. Builds the API client, whose `onUnauthorized` (the server's own 401) forgets the token and shows the pairing screen at once, without a reload (#1330). |
+| `App.tsx` | The application shell: the admin screen on `#/admin/pairing`, else the pairing screen while no device token is stored, else the screen the route names — the full-viewport player, or a library page under the top bar, with a title's detail drawn over the last page shown. Builds the API client, whose `onUnauthorized` (the server's own 401) forgets the token and shows the pairing screen at once, without a reload (#1330). Decides once whether to suggest the Home Screen and shows the dismissible banner below the top bar (#1298). |
 | `App.css` | The page frames: library pages start below the fixed bar (home runs under it), the player is black and full-viewport. |
-| `App.test.tsx` | The pairing screen without a token, a pairing that leads to playback, the admin screen paired or not and an issue through it, home loading the three listings, a title's detail over the page with the page inert and Close leaving it by Back or by replacing the hash, each library page under the bar, the Movies grid and the search results drawn from the listings, the bar hidden on the player, the page kept beneath a title, search navigation, playing with the stored token, the server's own 401 bringing the pairing screen back without a reload, and a proxy's 401 keeping the token and showing the ordinary failure. |
+| `App.test.tsx` | The pairing screen without a token, a pairing that leads to playback, the admin screen paired or not and an issue through it, home loading the three listings, a title's detail over the page with the page inert and Close leaving it by Back or by replacing the hash, each library page under the bar, the Movies grid and the search results drawn from the listings, the bar hidden on the player, the page kept beneath a title, search navigation, playing with the stored token, the server's own 401 bringing the pairing screen back without a reload, and a proxy's 401 keeping the token and showing the ordinary failure, and the Home Screen banner: where it shows, standalone or not, dismissed and remembered, and shown again when storage refuses the dismissal. |
 | `App.stories.tsx` | The shell's workshop story. |
 | `App.stories.test.tsx` | Renders every App story and checks the heading. |
 | `route.ts` | `parseRoute(hash)`: the `Route` a hash names — home, series, movies, search, a title's detail, play (with `?start=resume` or `begin`), admin — with home for anything else. `routeHash(route)` builds the hash back. These two are the module's whole interface; its readers for a play path and the admin hash are private to it. |
@@ -25,7 +25,7 @@ The React components Vite bundles into `web/dist`. `index.html` loads `main.tsx`
 | `library/` | The library's listings, loaded once and shared by the library pages, and the pure functions that turn them into rows, cards and a featured title. See [`library/README.md`](library/README.md). |
 | `player/` | The full-viewport player: its playback state, the `<video>`, the client's own overlay and keyboard shortcuts, and the Audio & subtitles panel. See [`player/README.md`](player/README.md). |
 | `pairing/` | The device-pairing screen. See [`pairing/README.md`](pairing/README.md). |
-| `shell/` | The fixed top bar and its scroll signal. See [`shell/README.md`](shell/README.md). |
+| `shell/` | The fixed top bar, its scroll signal, and the Add to Home Screen banner below it. See [`shell/README.md`](shell/README.md). |
 | `ui/` | The dark theme's tokens (`theme.css`) and shared primitives: `IsolatedText`, which every untrusted server string is rendered through, and the client's own icons. See [`ui/README.md`](ui/README.md). |
 
 ## How it works
@@ -35,7 +35,8 @@ index.html ──► main.tsx ──createRoot──► <App/> ──#/play/{typ
                                            ├── #/admin/pairing ──► admin/<AdminPairingPage/>
                                            ├── no device token ──► pairing/<PairingPage/>
                                            ├── #/, #/series, #/movies, #/search?q= ──► library/<LibraryProvider/>
-                                           │       └── shell/<TopBar/> + the page (#/ is home/<HomePage/>,
+                                           │       └── shell/<TopBar/> + shell/<HomeScreenBanner/> (Safari tab, not dismissed)
+                                           │           + the page (#/ is home/<HomePage/>,
                                            │           #/movies and #/series browse/<BrowsePage/>, #/search browse/<SearchPage/>)
                                            ├── #/title/{movie|series}/{id} ──► detail/<TitleDetail/> over the last page
                                            └── api/createApiClient(fetch, readDeviceToken, onUnauthorized)
@@ -47,6 +48,13 @@ mid-session, `App` forgets it and leaves whatever page or player was showing for
 screen, in the same render tree, with no reload. A 401 from a proxy in front of the server (Home
 Assistant Ingress, #1331) carries no `unauthorized` code, so it neither unpairs nor reads as "not
 paired": the page or the player shows its ordinary could-not-load failure and the token is kept.
+
+Safari may clear the stored token after a week without a visit unless the page runs from the Home
+Screen (ADR 0026, #1298). `App` decides once, at mount, whether this browser should be told so
+(`pairing/standalone.ts`; the `suggestHomeScreen` prop overrides it for tests and stories), and
+passes the answer to the pairing screen and, on the library pages, shows
+`shell/<HomeScreenBanner/>` below the top bar until the viewer dismisses it
+(`shell/homeScreenHintDismissal.ts`). The player and the admin screen have no top bar, so no banner.
 The admin screen's 401 judges the typed admin token, never the device's, so it unpairs nothing.
 
 Routing is a hash parsed by `route.ts`; `App` re-renders on `hashchange`. It is deliberately not a

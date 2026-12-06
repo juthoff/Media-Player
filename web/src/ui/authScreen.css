@@ -207,6 +207,16 @@
   font-size: var(--font-size-sm);
 }
 
+/* Advice rather than an error (#1298): the error's shape in the accent colour. */
+.auth-card__hint {
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--color-accent);
+  border-radius: var(--radius-sm);
+  background-color: color-mix(in srgb, var(--color-accent) 12%, transparent);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
 .auth-card__outcome {
   display: flex;
   flex-direction: column;

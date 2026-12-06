@@ -12,8 +12,17 @@ import { TitleDetail } from "./detail/TitleDetail";
 import { HomePage } from "./home/HomePage";
 import { LibraryProvider } from "./library/LibraryProvider";
 import { PairingPage } from "./pairing/PairingPage";
+import {
+  readBrowserEnvironment,
+  shouldSuggestHomeScreen,
+} from "./pairing/standalone";
 import { PlayerPage } from "./player/PlayerPage";
 import { type PageRoute, parseRoute, type Route, routeHash } from "./route";
+import { HomeScreenBanner } from "./shell/HomeScreenBanner";
+import {
+  readHomeScreenHintDismissed,
+  writeHomeScreenHintDismissed,
+} from "./shell/homeScreenHintDismissal";
 import { TopBar } from "./shell/TopBar";
 import { useScrolled } from "./shell/useScrolled";
 import { AuthPage } from "./ui/AuthPage";
@@ -57,6 +66,16 @@ function useHash(): string {
   return hash;
 }
 
+/** Props for {@link App}. */
+export interface AppProps {
+  /**
+   * Whether to suggest adding Media Player to the Home Screen (#1298); when
+   * omitted, `shouldSuggestHomeScreen` of the running browser, read once on
+   * mount. Tests and stories pass it rather than stubbing the browser.
+   */
+  suggestHomeScreen?: boolean;
+}
+
 /**
  * The application shell: the top-level component `main.tsx` mounts.
  *
@@ -80,6 +99,15 @@ function useHash(): string {
  * (#1007), paired or not: it authorises with the admin token the operator
  * types, never with the device token, so it sits outside the gate.
  *
+ * In Safari outside a Home Screen web app, which may clear the stored token
+ * after a week without a visit (ADR 0026), the pairing card and every library
+ * page suggest adding Media Player to the Home Screen (#1298). On the pages it
+ * is a {@link HomeScreenBanner} below the top bar, until the viewer dismisses
+ * it; the player and the admin screen have no top bar and show no banner.
+ *
+ * @param props - See {@link AppProps}; `main.tsx` passes none.
+ * @returns The screen for the current route.
+ *
  * @example
  * ```tsx
  * <StrictMode>
@@ -87,7 +115,7 @@ function useHash(): string {
  * </StrictMode>
  * ```
  */
-export function App(): ReactElement {
+export function App({ suggestHomeScreen }: AppProps = {}): ReactElement {
   // Read once: pairing sets it, and the server's own 401 clears it.
   const [paired, setPaired] = useState(() => readDeviceToken() !== null);
   // INVARIANT: one client for the app's life; usePlayback restarts its load on
@@ -100,6 +128,22 @@ export function App(): ReactElement {
       setPaired(false);
     }),
   );
+  // Decided once: neither the browser nor its display mode changes under a page.
+  const [homeScreenHint] = useState(
+    () =>
+      suggestHomeScreen ?? shouldSuggestHomeScreen(readBrowserEnvironment()),
+  );
+  const [hintDismissed, setHintDismissed] = useState(
+    readHomeScreenHintDismissed,
+  );
+  /**
+   * Hides the banner now and remembers it. Storage that refuses the write
+   * still hides it for this page; it shows again on the next load.
+   */
+  const dismissHint = (): void => {
+    writeHomeScreenHintDismissed();
+    setHintDismissed(true);
+  };
   const route = parseRoute(useHash());
   // The page a title's detail is drawn over: the last page route shown, or
   // home when a title link was opened directly. Adjusted during render, so the
@@ -125,7 +169,11 @@ export function App(): ReactElement {
   if (!paired) {
     return (
       <AuthPage>
-        <PairingPage client={client} onPaired={() => setPaired(true)} />
+        <PairingPage
+          client={client}
+          onPaired={() => setPaired(true)}
+          suggestHomeScreen={homeScreenHint}
+        />
       </AuthPage>
     );
   }
@@ -170,6 +218,9 @@ export function App(): ReactElement {
           solid={scrolled || page.page !== "home"}
           onQueryChange={showSearch}
         />
+        {homeScreenHint && !hintDismissed && (
+          <HomeScreenBanner onDismiss={dismissHint} />
+        )}
         <main
           className={
             page.page === "home" ? "app-page app-page--home" : "app-page"

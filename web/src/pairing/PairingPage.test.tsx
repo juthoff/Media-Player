@@ -95,13 +95,22 @@
  *     generic `Could not check the code. Try again.` and of the rejection
  *     text, and the field's `value`; the hint survives an edit of the name
  *     field and goes with an edit of the code.
+ * 22. The Add to Home Screen hint follows the browser (#1298): with
+ *     `suggestHomeScreen` true, the hint text on the naming screen and, after
+ *     an approved claim, beside `This device is paired`; with it false, the
+ *     absence of the hint in both; with it omitted, the hint for a stubbed
+ *     Safari `navigator.userAgent` in the browser, and its absence when a
+ *     stubbed `navigator.standalone` or `matchMedia("(display-mode:
+ *     standalone)")` says the page runs from the Home Screen, and for jsdom's
+ *     own user agent.
  *
  * The per-tab lock is module state, so every test unmounts all it rendered in
  * `afterEach`, which aborts and releases any attempt left in flight.
  *
  * Out of scope: the poll's own timing and retry rules (`api/pairing.test.ts`),
  * HTTP (`api/client.test.ts`), how each state is drawn (`PairingView.test.tsx`),
- * and the guess itself (`deviceName.test.ts`).
+ * the guess itself (`deviceName.test.ts`), and every browser the hint's
+ * detection tells apart (`standalone.test.ts`).
  */
 import type { components } from "@media-player/api-client";
 import {
@@ -186,11 +195,17 @@ const END_MESSAGES = {
   "gave-up": /Could not reach the server/,
 } as const;
 
+/** The Add to Home Screen hint, matched anywhere in an element's own text (#1298). */
+const HOME_SCREEN_HINT = /add Media Player to your Home Screen/;
+
 afterEach(() => {
   // Vitest globals are off, so Testing Library cannot register its auto-cleanup;
   // see web/src/README.md "How it works". Unmounting also releases the per-tab lock.
   cleanup();
   vi.restoreAllMocks();
+  // Neither exists in jsdom; scenario 22 defines them for one test.
+  Reflect.deleteProperty(navigator, "standalone");
+  Reflect.deleteProperty(window, "matchMedia");
   localStorage.clear();
   sessionStorage.clear();
 });
@@ -1175,6 +1190,115 @@ describe("PairingPage", () => {
       expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBe(CLAIMED.token);
       expect(first.onPaired).toHaveBeenCalledTimes(1);
       expect(second.onPaired).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("Add to Home Screen hint", () => {
+    /**
+     * Renders a page with `suggestHomeScreen` set as given.
+     *
+     * @param suggestHomeScreen - The prop, or undefined to leave it out.
+     * @returns The fakes the page was given.
+     */
+    function renderWithHint(suggestHomeScreen: boolean | undefined): Fakes {
+      const fake = fakes();
+      render(
+        <PairingPage
+          client={fake.client}
+          onPaired={vi.fn<() => void>()}
+          defaultDeviceName={DEVICE_NAME}
+          poll={fake.poll}
+          {...(suggestHomeScreen === undefined ? {} : { suggestHomeScreen })}
+        />,
+      );
+      return fake;
+    }
+
+    /**
+     * Claims an issued code and lets the server approve it, which leaves the
+     * page in its paired state.
+     *
+     * @param fake - The page's fakes.
+     */
+    async function claimAndApprove(fake: Fakes): Promise<void> {
+      const claims = deferClaims(fake);
+      typeAndUseCode(ISSUED_CODE);
+      await act(async () => {
+        nth(claims, 0).resolve({ status: "approved", token: CLAIMED });
+      });
+      expect(screen.getByText(/This device is paired/)).not.toBeNull();
+    }
+
+    it("shows the hint while naming and once paired when told to suggest the Home Screen", async () => {
+      // Asserts: the hint text on the naming screen; This device is paired and the hint text after an approved claim.
+      const fake = renderWithHint(true);
+
+      expect(screen.getByText(HOME_SCREEN_HINT)).not.toBeNull();
+
+      await claimAndApprove(fake);
+
+      expect(screen.getByText(HOME_SCREEN_HINT)).not.toBeNull();
+    });
+
+    it("shows no hint while naming or once paired when told not to", async () => {
+      // Asserts: absence of the hint text on the naming screen and after an approved claim.
+      const fake = renderWithHint(false);
+
+      expect(screen.queryByText(HOME_SCREEN_HINT)).toBeNull();
+
+      await claimAndApprove(fake);
+
+      expect(screen.queryByText(HOME_SCREEN_HINT)).toBeNull();
+    });
+
+    it("shows the hint by itself in Safari in the browser", () => {
+      // Asserts: the hint text with a stubbed Safari user agent and neither standalone signal.
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(IPHONE_UA);
+
+      renderWithHint(undefined);
+
+      expect(screen.getByText(HOME_SCREEN_HINT)).not.toBeNull();
+    });
+
+    it.each([
+      {
+        label: "navigator.standalone",
+        stub: (): void => {
+          Object.defineProperty(navigator, "standalone", {
+            configurable: true,
+            value: true,
+          });
+        },
+      },
+      {
+        label: "display-mode: standalone",
+        stub: (): void => {
+          Object.defineProperty(window, "matchMedia", {
+            configurable: true,
+            value: (query: string) => ({
+              matches: query === "(display-mode: standalone)",
+            }),
+          });
+        },
+      },
+    ])(
+      "shows no hint by itself in Safari running from the Home Screen by $label",
+      ({ stub }) => {
+        // Asserts: absence of the hint text with a stubbed Safari user agent and one standalone signal.
+        vi.spyOn(navigator, "userAgent", "get").mockReturnValue(IPHONE_UA);
+        stub();
+
+        renderWithHint(undefined);
+
+        expect(screen.queryByText(HOME_SCREEN_HINT)).toBeNull();
+      },
+    );
+
+    it("shows no hint by itself outside Safari", () => {
+      // Asserts: absence of the hint text under jsdom's own user agent.
+      renderWithHint(undefined);
+
+      expect(screen.queryByText(HOME_SCREEN_HINT)).toBeNull();
     });
   });
 

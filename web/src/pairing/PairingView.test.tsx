@@ -90,9 +90,17 @@
  *     the absence of `Could not check the code. Try again.`; `Try again in 1
  *     second.` for 1; the generic message for 0; and for a `rejected` code,
  *     `That code was not accepted.` with no `Try again in`.
+ * 27. With `homeScreenHint`, every state, paired and naming included, says to
+ *     add Media Player to the Home Screen so the pairing is kept (#1298): per
+ *     state, the element found by the exact hint text, and that it is neither
+ *     an `alert` nor a `status`, so it is not announced as news.
+ * 28. Without `homeScreenHint`, or with it false, no state shows the hint
+ *     (#1298): per state, the absence of the hint text.
  *
  * Out of scope: how the states follow one another and the API calls behind
- * them (the pairing hook that drives this view), the wording of a
+ * them (the pairing hook that drives this view), whether this browser should
+ * be told to add the page to the Home Screen (`standalone.test.ts`), the
+ * wording of a
  * `retryAfterSeconds` other than 30 (singular or zero is not specified), and
  * the Storybook stories (`PairingView.stories.test.tsx`).
  */
@@ -161,6 +169,10 @@ const CODE_FAILED = "Could not check the code. Try again.";
 /** The exact message a press refused by another view's running attempt shows. */
 const ALREADY_RUNNING =
   "Pairing is already running in another view of this tab. Try again once it ends.";
+
+/** The exact Add to Home Screen hint a Safari tab not running standalone shows (#1298). */
+const HOME_SCREEN_HINT =
+  "Safari forgets this pairing after a week without a visit. On iPhone or iPad, add Media Player to your Home Screen so this device stays paired.";
 
 /** The naming state, the only one that offers the code field. */
 type NamingState = Extract<PairingViewState, { status: "naming" }>;
@@ -881,6 +893,53 @@ describe("PairingView", () => {
       expect(screen.getByText(/This device is paired/)).not.toBeNull();
       expect(screen.queryAllByRole("button").length).toBe(0);
     });
+  });
+
+  describe("Add to Home Screen hint", () => {
+    it.each(EVERY_STATE)(
+      "suggests the Home Screen in the $status state when asked to",
+      (state) => {
+        // Asserts: the element holding the exact hint text; it is not inside an alert or a status region.
+        render(
+          <PairingView
+            state={state}
+            homeScreenHint
+            onDeviceNameChange={vi.fn<(name: string) => void>()}
+            onPair={vi.fn<() => void>()}
+            onStartOver={vi.fn<() => void>()}
+            onIssuedCodeChange={vi.fn<(code: string) => void>()}
+            onClaimCode={vi.fn<() => void>()}
+          />,
+        );
+
+        const hint = screen.getByText(HOME_SCREEN_HINT);
+        expect(hint.textContent).toBe(HOME_SCREEN_HINT);
+        expect(hint.closest('[role="alert"], [role="status"]')).toBeNull();
+      },
+    );
+
+    it.each(EVERY_STATE)(
+      "says nothing of the Home Screen in the $status state by default or when told not to",
+      (state) => {
+        // Asserts: absence of the hint text without homeScreenHint and with it false.
+        renderView(state);
+        expect(screen.queryByText(HOME_SCREEN_HINT)).toBeNull();
+        cleanup();
+
+        render(
+          <PairingView
+            state={state}
+            homeScreenHint={false}
+            onDeviceNameChange={vi.fn<(name: string) => void>()}
+            onPair={vi.fn<() => void>()}
+            onStartOver={vi.fn<() => void>()}
+            onIssuedCodeChange={vi.fn<(code: string) => void>()}
+            onClaimCode={vi.fn<() => void>()}
+          />,
+        );
+        expect(screen.queryByText(HOME_SCREEN_HINT)).toBeNull();
+      },
+    );
   });
 
   it.each(EVERY_STATE)(

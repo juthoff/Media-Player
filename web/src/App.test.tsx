@@ -101,6 +101,19 @@
  *     absence of the textbox `Device name`; on the player, the `alert`
  *     role's text (`Couldn't load this title. Try again later.`); in both,
  *     the stored value under `DEVICE_TOKEN_KEY` (unchanged).
+ * 26. Paired, the Add to Home Screen banner sits below the top bar on every
+ *     library page and nowhere else (#1298): with `suggestHomeScreen` true,
+ *     on `#/` and `#/movies`, the `complementary` landmark named `Add to Home
+ *     Screen` holding `HOME_SCREEN_HINT`, after the top bar's `<header>` and
+ *     before the `main` landmark in document order; on `#/play/movie/42` and
+ *     `#/admin/pairing`, its absence; with `suggestHomeScreen` false, its
+ *     absence. Left to decide for itself, with a stubbed Safari
+ *     `navigator.userAgent`: shown in the browser, absent when a stubbed
+ *     `navigator.standalone` or `matchMedia("(display-mode: standalone)")`
+ *     says the page runs from the Home Screen. Dismiss hides it, stores `1`
+ *     under `media-player.home-screen-hint-dismissed`, and a remount keeps it
+ *     hidden; with `Storage.prototype.setItem` refusing, Dismiss still hides
+ *     it, nothing is stored under that key, and a remount shows it again.
  *
  * The document path is reset to `/` and real timers restored after each test
  * as well.
@@ -118,6 +131,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
+import { HOME_SCREEN_HINT } from "./pairing/standalone";
 
 /**
  * The `localStorage` key the device token lives under. Spelled out rather
@@ -217,6 +231,9 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
   localStorage.clear();
   sessionStorage.clear();
+  // Neither exists in jsdom; scenario 26 defines them for one test.
+  Reflect.deleteProperty(navigator, "standalone");
+  Reflect.deleteProperty(window, "matchMedia");
 });
 
 /**
@@ -851,6 +868,167 @@ describe("App", () => {
         ).toBe(0);
       },
     );
+  });
+
+  describe("Add to Home Screen banner (#1298)", () => {
+    /** The key the dismissal is kept under; `homeScreenHintDismissal.test.ts` pins it. */
+    const DISMISSED_KEY = "media-player.home-screen-hint-dismissed";
+
+    /** An iPhone Safari user agent. */
+    const SAFARI_UA =
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
+
+    /**
+     * Mounts the app paired on `hash`, with `suggestHomeScreen` set as given.
+     *
+     * @param hash - The URL hash to start on.
+     * @param suggestHomeScreen - The prop, or undefined to leave it out.
+     * @returns The render result.
+     */
+    function renderWithHint(
+      hash: string,
+      suggestHomeScreen: boolean | undefined,
+    ): ReturnType<typeof render> {
+      vi.stubGlobal("fetch", vi.fn<typeof fetch>(libraryServer));
+      localStorage.setItem(DEVICE_TOKEN_KEY, SEEDED_TOKEN);
+      window.location.hash = hash;
+      return render(
+        <App
+          {...(suggestHomeScreen === undefined ? {} : { suggestHomeScreen })}
+        />,
+      );
+    }
+
+    /**
+     * Returns the banner, or null when it is not shown.
+     *
+     * @returns The complementary landmark named `Add to Home Screen`.
+     */
+    function banner(): HTMLElement | null {
+      return screen.queryByRole("complementary", {
+        name: "Add to Home Screen",
+      });
+    }
+
+    it.each(["#/", "#/movies"])(
+      "shows the banner below the top bar and above the page on %s",
+      (hash) => {
+        // Asserts: the banner and its hint text; it follows the header and precedes main in document order.
+        const { container } = renderWithHint(hash, true);
+
+        const shown = banner();
+        expect(shown).not.toBeNull();
+        expect(
+          within(shown as HTMLElement).getByText(HOME_SCREEN_HINT).textContent,
+        ).toBe(HOME_SCREEN_HINT);
+        const header = container.querySelector("header") as HTMLElement;
+        expect(
+          header.compareDocumentPosition(shown as HTMLElement) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+        ).not.toBe(0);
+        expect(
+          (shown as HTMLElement).compareDocumentPosition(
+            screen.getByRole("main"),
+          ) & Node.DOCUMENT_POSITION_FOLLOWING,
+        ).not.toBe(0);
+      },
+    );
+
+    it.each(["#/play/movie/42", ADMIN_PAIRING_HASH])(
+      "shows no banner on %s, which has no top bar",
+      (hash) => {
+        // Asserts: absence of the banner.
+        renderWithHint(hash, true);
+
+        expect(banner()).toBeNull();
+      },
+    );
+
+    it("shows no banner when told not to suggest the Home Screen", () => {
+      // Asserts: absence of the banner.
+      renderWithHint("#/", false);
+
+      expect(banner()).toBeNull();
+    });
+
+    it("shows the banner by itself in Safari in the browser", () => {
+      // Asserts: the banner with a stubbed Safari user agent.
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(SAFARI_UA);
+
+      renderWithHint("#/", undefined);
+
+      expect(banner()).not.toBeNull();
+    });
+
+    it.each([
+      {
+        label: "navigator.standalone",
+        stub: (): void => {
+          Object.defineProperty(navigator, "standalone", {
+            configurable: true,
+            value: true,
+          });
+        },
+      },
+      {
+        label: "display-mode: standalone",
+        stub: (): void => {
+          Object.defineProperty(window, "matchMedia", {
+            configurable: true,
+            value: (query: string) => ({
+              matches: query === "(display-mode: standalone)",
+            }),
+          });
+        },
+      },
+    ])(
+      "shows no banner by itself in Safari running from the Home Screen by $label",
+      ({ stub }) => {
+        // Asserts: absence of the banner with a stubbed Safari user agent and one standalone signal.
+        vi.spyOn(navigator, "userAgent", "get").mockReturnValue(SAFARI_UA);
+        stub();
+
+        renderWithHint("#/", undefined);
+
+        expect(banner()).toBeNull();
+      },
+    );
+
+    it("hides the banner on Dismiss and keeps it hidden after a remount", () => {
+      // Asserts: absence of the banner after Dismiss; the stored value under the dismissal key; absence after a remount.
+      renderWithHint("#/", true);
+
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+
+      expect(banner()).toBeNull();
+      expect(localStorage.getItem(DISMISSED_KEY)).toBe("1");
+
+      cleanup();
+      renderWithHint("#/", true);
+
+      expect(banner()).toBeNull();
+    });
+
+    it("hides the banner on Dismiss but shows it again after a remount when storage refuses the dismissal", () => {
+      // Asserts: absence of the banner after Dismiss; nothing stored under the dismissal key; the banner after a remount.
+      renderWithHint("#/", true);
+      const setItem = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation(() => {
+          throw new DOMException("quota", "QuotaExceededError");
+        });
+
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+
+      expect(banner()).toBeNull();
+      setItem.mockRestore();
+      expect(localStorage.getItem(DISMISSED_KEY)).toBeNull();
+
+      cleanup();
+      renderWithHint("#/", true);
+
+      expect(banner()).not.toBeNull();
+    });
   });
 
   describe("a title's detail (#1306)", () => {

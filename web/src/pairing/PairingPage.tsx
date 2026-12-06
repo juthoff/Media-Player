@@ -9,6 +9,7 @@ import {
 } from "../api/pairing";
 import { guessDeviceName } from "./deviceName";
 import { PairingView, type PairingViewState } from "./PairingView";
+import { readBrowserEnvironment, shouldSuggestHomeScreen } from "./standalone";
 
 /**
  * The controller of this tab's running pairing attempt, or null: set when one
@@ -46,6 +47,12 @@ export interface PairingPageProps {
   defaultDeviceName?: string;
   /** The poll to run; {@link pollForToken} unless a test injects another. */
   poll?: (options: PollOptions) => Promise<PollOutcome>;
+  /**
+   * Whether to suggest adding Media Player to the Home Screen (#1298); when
+   * omitted, {@link shouldSuggestHomeScreen} of the running browser, read once
+   * on mount.
+   */
+  suggestHomeScreen?: boolean;
 }
 
 /** The naming state's own fields, without the two fields the page keeps apart. */
@@ -130,6 +137,10 @@ function claimError(
  * The issued code is a credential until it is claimed, so it is held in this
  * component's state only: never in the URL, storage or a log.
  *
+ * In Safari outside a Home Screen web app every state, paired included,
+ * suggests adding Media Player to the Home Screen (#1298), since Safari
+ * clears a tab's stored token after a week without a visit (ADR 0026).
+ *
  * @example
  * ```tsx
  * <PairingPage client={client} onPaired={() => setPaired(true)} />
@@ -140,9 +151,15 @@ export function PairingPage({
   onPaired,
   defaultDeviceName,
   poll = pollForToken,
+  suggestHomeScreen,
 }: PairingPageProps): ReactElement {
   const [deviceName, setDeviceName] = useState(
     () => defaultDeviceName ?? guessDeviceName(navigator.userAgent),
+  );
+  // Read once: neither the browser nor its display mode changes under a page.
+  const [homeScreenHint] = useState(
+    () =>
+      suggestHomeScreen ?? shouldSuggestHomeScreen(readBrowserEnvironment()),
   );
   const [issuedCode, setIssuedCode] = useState("");
   const [phase, setPhase] = useState<Phase>(IDLE);
@@ -326,6 +343,7 @@ export function PairingPage({
   return (
     <PairingView
       state={viewState}
+      homeScreenHint={homeScreenHint}
       onDeviceNameChange={(name) => {
         attempt.current?.abort();
         setDeviceName(name);
