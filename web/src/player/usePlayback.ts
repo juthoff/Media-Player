@@ -1,7 +1,7 @@
 import type { components } from "@media-player/api-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { type ApiClient, ApiError, UNAUTHORIZED_CODE } from "../api/client";
+import { type ApiClient, ApiError, isUnpaired } from "../api/client";
 import { resumePosition } from "../library/resumePosition";
 import { type PlayStart, routeHash } from "../route";
 import { episodeLabel } from "../ui/format";
@@ -174,7 +174,7 @@ function errorKind(error: unknown): PlaybackErrorKind {
   switch (error.status) {
     case 401:
       // Only the server's own 401 unpairs; a proxy's (#1331) keeps the token.
-      return error.code === UNAUTHORIZED_CODE ? "unpaired" : "failed";
+      return isUnpaired(error) ? "unpaired" : "failed";
     case 404:
       return "not-found";
     case 409:

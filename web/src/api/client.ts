@@ -40,12 +40,11 @@ const UNKNOWN_CODE = "unknown";
  * token: the code the server's own 401 carries, which a proxy's 401 does not.
  * A 401 means "this browser is not paired" only with this code (#1331).
  *
+ * Test for it with {@link isUnpaired}.
+ *
  * @example
  * ```ts
- * const unpaired =
- *   error instanceof ApiError &&
- *   error.status === 401 &&
- *   error.code === UNAUTHORIZED_CODE;
+ * if (isUnpaired(error)) showPairing();
  * ```
  */
 export const UNAUTHORIZED_CODE = "unauthorized";
@@ -97,6 +96,29 @@ export class ApiError extends Error {
       this.retryAfterSeconds = retryAfterSeconds;
     }
   }
+}
+
+/**
+ * Whether a failure is the server's own refusal of the device token: a 401
+ * carrying {@link UNAUTHORIZED_CODE}, which means this browser is not paired.
+ * A proxy's 401 carries no such code and keeps the token (#1331), so it is an
+ * ordinary failure. The one place this test is written (#1391).
+ *
+ * @param error - Whatever a request rejected with.
+ * @returns True only for an {@link ApiError} with status 401 and that code.
+ *
+ * @example
+ * ```ts
+ * isUnpaired(new ApiError(401, UNAUTHORIZED_CODE)); // true
+ * isUnpaired(new ApiError(401, "unknown")); // false: a proxy's 401
+ * ```
+ */
+export function isUnpaired(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 401 &&
+    error.code === UNAUTHORIZED_CODE
+  );
 }
 
 /**

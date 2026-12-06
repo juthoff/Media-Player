@@ -8,7 +8,7 @@ device token that authorises it. Everything in `web/` that reaches `/api/v1` goe
 | Path | |
 |---|---|
 | `client.ts` | `createApiClient({ fetch, getToken, onUnauthorized, base })`: `getMovie`, `getEpisode`, `getSeries`, the listings `listMovies`, `listSeries` and `listContinueWatching`, `createStreamUrl`, `getSubtitle` (WebVTT as text), `upsertProgress` (a `PUT`, with an optional `keepalive` for a closing page), the unauthenticated `startPairing` and `claimPairing`, and `issuePairing` behind an explicit admin token, typed from `@media-player/api-client`, plus `imageUrl(id)`, the unauthenticated `getImage` URL for an `<img src>` (ADR 0010). A non-2xx answer becomes `ApiError { status, code, retryAfterSeconds? }`. |
-| `client.test.ts` | Paths and id encoding, the Bearer header (never the URL), the `Accept` type, error mapping, 401 handling (only the server's own `unauthorized` 401 calls `onUnauthorized`, never a proxy's), `startPairing`'s and `claimPairing`'s bodies, missing token header and `Retry-After`, `issuePairing`'s admin bearer (never the device token, never stored or logged, no `onUnauthorized` on 401/403), and nothing written to the console. |
+| `client.test.ts` | Paths and id encoding, the Bearer header (never the URL), the `Accept` type, error mapping, 401 handling (only the server's own `unauthorized` 401 calls `onUnauthorized`, never a proxy's), `startPairing`'s and `claimPairing`'s bodies, missing token header and `Retry-After`, `issuePairing`'s admin bearer (never the device token, never stored or logged, no `onUnauthorized` on 401/403), and nothing written to the console; `isUnpaired` true only for a 401 carrying `unauthorized`. |
 | `documentBase.ts` | `documentBase(pathname)`: the page's directory without its trailing slash, the `base` `App` passes to the client. |
 | `documentBase.test.ts` | The root, a file at the root, the Ingress prefix with and without `index.html`, and leading slashes collapsed so no base starts with `//` (which would send the token to another host). |
 | `fakeClient.ts` | `fakeClient(overrides)`: an `ApiClient` for tests and stories whose every operation fails loudly unless the scenario supplies it, so a fake keeps compiling as the client grows. Never imported by the app. |
@@ -28,8 +28,9 @@ App ──createApiClient──► client.getMovie(id) ──fetch──► GET 
 
 `fetch` is injected, so tests and stories run against a fake with no network and no mocking library.
 `App` passes the browser's own `fetch` and wires the server's 401 to `clearDeviceToken` and to
-leaving for the pairing screen (#1330). `UNAUTHORIZED_CODE` is exported so `ui/LoadFailure` and
-`player/usePlayback` read "not paired" from the same code, never from a 401 status alone. Each operation's
+leaving for the pairing screen (#1330). `isUnpaired(error)` is exported so `ui/LoadFailure` and
+`player/usePlayback` read "not paired" through one test — a 401 carrying `UNAUTHORIZED_CODE` — never
+from a 401 status alone (#1391). Each operation's
 return type is read from the contract's `paths[...].get.responses[200]`, so `make generate`
 followed by `tsc` finds every caller a contract change breaks.
 

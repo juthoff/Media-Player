@@ -185,6 +185,12 @@
  *     10 and 54). `getToken` is re-read only for that 401: on a 500, a 404 and
  *     a proxy's plain-text 401 it is called once, with the rejection's
  *     `status` and `code` and zero calls to `onUnauthorized`.
+ * 56. `isUnpaired` recognises only the server's own refusal of the device
+ *     token (#1391): its boolean answer is true for an `ApiError` with
+ *     `status` 401 and `code` `UNAUTHORIZED_CODE`, and false for a 401 with
+ *     another `code` (`session_expired`) or the `unknown` code a body without
+ *     one maps to (a proxy's 401, #1331), for a 403 carrying
+ *     `UNAUTHORIZED_CODE`, and for a plain `Error`, a string and `undefined`.
  *
  * Out of scope: the response body's shape (the server is trusted to answer per
  * the contract; the generated types describe it), and retries, which the
@@ -194,7 +200,12 @@
 import type { components } from "@media-player/api-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError, createApiClient } from "./client";
+import {
+  ApiError,
+  UNAUTHORIZED_CODE,
+  createApiClient,
+  isUnpaired,
+} from "./client";
 
 /** A movie as `getMovie` answers it. */
 type Movie = components["schemas"]["Movie"];
@@ -2518,5 +2529,34 @@ describe("createApiClient: a late 401 for a token since replaced", () => {
     expect((error as ApiError).status).toBe(status);
     expect((error as ApiError).code).toBe(code);
     expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+});
+
+describe("isUnpaired", () => {
+  it("answers true for the server's own 401 carrying UNAUTHORIZED_CODE", () => {
+    // Asserts: isUnpaired's answer for ApiError(401, UNAUTHORIZED_CODE).
+    expect(isUnpaired(new ApiError(401, UNAUTHORIZED_CODE))).toBe(true);
+  });
+
+  it.each([
+    {
+      label: "a 401 with another code",
+      error: new ApiError(401, "session_expired"),
+    },
+    // A body with no code maps to "unknown", as a proxy's 401 does (#1331).
+    {
+      label: "a 401 with no code",
+      error: new ApiError(401, "unknown"),
+    },
+    {
+      label: "a 403 carrying UNAUTHORIZED_CODE",
+      error: new ApiError(403, UNAUTHORIZED_CODE),
+    },
+    { label: "a plain Error", error: new Error("unauthorized") },
+    { label: "a string", error: UNAUTHORIZED_CODE },
+    { label: "undefined", error: undefined },
+  ])("answers false for $label", ({ error }) => {
+    // Asserts: isUnpaired's answer is false.
+    expect(isUnpaired(error)).toBe(false);
   });
 });

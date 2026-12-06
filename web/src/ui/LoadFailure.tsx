@@ -1,6 +1,6 @@
 import type { ReactElement } from "react";
 
-import { ApiError, UNAUTHORIZED_CODE } from "../api/client";
+import { isUnpaired } from "../api/client";
 import { Notice } from "./Notice";
 
 /** Props for {@link LoadFailure}. */
@@ -38,11 +38,7 @@ export function LoadFailure({
 }: LoadFailureProps): ReactElement {
   // Only the server's own 401 means unpaired; a proxy's 401 (#1331) leaves
   // the token in place, so it is an ordinary failure Try again can fix.
-  if (
-    error instanceof ApiError &&
-    error.status === 401 &&
-    error.code === UNAUTHORIZED_CODE
-  ) {
+  if (isUnpaired(error)) {
     return (
       <Notice
         tone="error"
