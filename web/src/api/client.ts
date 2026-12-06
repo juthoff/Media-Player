@@ -475,7 +475,8 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
    * @returns The successful response.
    * @throws {ApiError} On a non-2xx answer, or when there is no device token.
    *   `onUnauthorized` is called first for a missing token, and for a 401
-   *   whose body carries the code `unauthorized`; any other 401 is not the
+   *   whose body carries the code `unauthorized`, unless the browser holds a
+   *   different token by the time it arrives; any other 401 is not the
    *   server's own (a proxy's, ADR 0032) and does not call it.
    */
   async function send(
@@ -510,8 +511,14 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       // Only the server's own refusal forgets the token. A proxy in front of
       // it, Home Assistant Ingress with an expired session say, can answer 401
       // too, with its own body; that is an ordinary failure, not an unpairing.
+      // A refusal of a token this browser has since replaced (a late answer
+      // to a request sent before it paired again) says nothing about the new
+      // one, so it does not forget it.
       if (response.status === 401 && code === UNAUTHORIZED_CODE) {
-        options.onUnauthorized?.();
+        const held = options.getToken();
+        if (held === null || held === token) {
+          options.onUnauthorized?.();
+        }
       }
       throw new ApiError(response.status, code);
     }

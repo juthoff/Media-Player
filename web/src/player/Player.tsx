@@ -644,10 +644,12 @@ export function Player({
       if (action.type !== "escape" && isField(event.target)) {
         return;
       }
-      if (action.type === "toggle-play" && event.key === " ") {
-        if (isActivatable(event.target)) {
-          return;
-        }
+      if (
+        action.type === "toggle-play" &&
+        event.key === " " &&
+        isActivatable(event.target)
+      ) {
+        return;
       }
       event.preventDefault();
       // A held key repeats keydown: seeking and volume should follow, a toggle

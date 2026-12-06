@@ -193,7 +193,8 @@ function EpisodeItem({
   const runtime = formatRuntime(episode.durationSeconds);
   // A finished episode is all watched, wherever it stopped (the server calls
   // 95% finished); a zero duration has no fraction to show, rather than a
-  // division by zero.
+  // division by zero. Only the episode's own Progress has `completed`: a
+  // continue-watching entry lists an unfinished title and carries none.
   const watched =
     progress === undefined
       ? null

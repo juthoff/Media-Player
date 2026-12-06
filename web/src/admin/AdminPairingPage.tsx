@@ -120,6 +120,7 @@ export function AdminPairingPage({
     const recheck = (): void => {
       if (
         document.visibilityState === "visible" &&
+        // Negated, as in `issue`, so an unparseable expiresAt (NaN) expires.
         !(Date.parse(shownExpiresAt) - now() > 0)
       ) {
         clearTimeout(expiry.current);

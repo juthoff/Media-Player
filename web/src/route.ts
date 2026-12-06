@@ -42,21 +42,12 @@ function decodeId(segment: string): string | null {
   return id === "." || id === ".." ? null : id;
 }
 
-/** The admin screen's hash, matched exactly. */
-const ADMIN_PAIRING_ROUTE = "#/admin/pairing";
-
 /**
- * Whether a URL hash opens the admin screen that issues pairing codes (#1007).
- *
- * Matched exactly, with no parameters: nothing the screen handles (the admin
- * token, the issued code) may ever travel in the URL.
- *
- * @param hash - `window.location.hash`, including the leading `#`.
- * @returns True only for `#/admin/pairing`.
+ * The hash of the admin screen that issues pairing codes (#1007), matched
+ * exactly, with no parameters: nothing the screen handles (the admin token,
+ * the issued code) may ever travel in the URL.
  */
-function isAdminPairingRoute(hash: string): boolean {
-  return hash === ADMIN_PAIRING_ROUTE;
-}
+const ADMIN_PAIRING_ROUTE = "#/admin/pairing";
 
 /** A page the top bar links to, and what a title's detail is drawn over. */
 export type PageRoute =
@@ -137,7 +128,7 @@ export function parseRoute(hash: string): Route {
   if (hash === "#/series") {
     return { page: "series" };
   }
-  if (isAdminPairingRoute(hash)) {
+  if (hash === ADMIN_PAIRING_ROUTE) {
     return { page: "admin-pairing" };
   }
   const search = SEARCH_ROUTE.exec(hash);

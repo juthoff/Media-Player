@@ -176,6 +176,15 @@
  *     could send (a plain-text or HTML body, a JSON body with another `code`
  *     or none) still rejects with an `ApiError` carrying `status` 401 and
  *     the body's `code` (or `unknown`), and calls `onUnauthorized` zero times.
+ * 55. A late refusal of a token the browser has since replaced does not
+ *     unpair it: for `getMovie` and `upsertProgress`, a request sent with one
+ *     token (its `Authorization` header) whose JSON 401 `unauthorized` arrives
+ *     after `getToken` switched to another rejects with an `ApiError` 401
+ *     `unauthorized` and calls `onUnauthorized` zero times; when `getToken`
+ *     answers null by then it calls it once (an unchanged token is scenario
+ *     10 and 54). `getToken` is re-read only for that 401: on a 500, a 404 and
+ *     a proxy's plain-text 401 it is called once, with the rejection's
+ *     `status` and `code` and zero calls to `onUnauthorized`.
  *
  * Out of scope: the response body's shape (the server is trusted to answer per
  * the contract; the generated types describe it), and retries, which the
@@ -2405,4 +2414,109 @@ describe("createApiClient: a 401 that is not the server's own (#1331)", () => {
       expect(onUnauthorized).not.toHaveBeenCalled();
     },
   );
+});
+
+/** The token this browser holds after pairing again while a request was in flight. */
+const REPLACEMENT_TOKEN = "device-token-4567";
+
+describe("createApiClient: a late 401 for a token since replaced", () => {
+  it.each([
+    {
+      call: "getMovie",
+      request: (client: ReturnType<typeof createApiClient>) =>
+        client.getMovie("42"),
+    },
+    {
+      call: "upsertProgress",
+      request: (client: ReturnType<typeof createApiClient>) =>
+        client.upsertProgress("movie", "42", { positionSeconds: 12 }),
+    },
+  ])(
+    "$call does not forget the new token when the old one's refusal arrives after it was replaced",
+    async ({ request }) => {
+      // Asserts: Authorization header sent, error class, status 401, code unauthorized, number of onUnauthorized calls.
+      let held: string | null = TOKEN;
+      const fetchMock = vi.fn<typeof fetch>(async () => {
+        held = REPLACEMENT_TOKEN;
+        return jsonResponse(401, {
+          code: "unauthorized",
+          message: SERVER_MESSAGE,
+        });
+      });
+      const onUnauthorized = vi.fn();
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => held,
+        onUnauthorized,
+      });
+
+      const error = await rejectionOf(request(client));
+
+      expect(seenRequest(fetchMock, 0).headers.get("Authorization")).toBe(
+        `Bearer ${TOKEN}`,
+      );
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(401);
+      expect((error as ApiError).code).toBe("unauthorized");
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    },
+  );
+
+  it("still reports the refusal when the token was cleared before it arrived", async () => {
+    // Asserts: error class, status 401, code unauthorized, number of onUnauthorized calls.
+    let held: string | null = TOKEN;
+    const onUnauthorized = vi.fn();
+    const client = createApiClient({
+      fetch: async () => {
+        held = null;
+        return jsonResponse(401, { code: "unauthorized" });
+      },
+      getToken: () => held,
+      onUnauthorized,
+    });
+
+    const error = await rejectionOf(client.getMovie("42"));
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(401);
+    expect((error as ApiError).code).toBe("unauthorized");
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    {
+      label: "a 500",
+      body: () => jsonResponse(500, { code: "internal" }),
+      status: 500,
+      code: "internal",
+    },
+    {
+      label: "a 404",
+      body: () => jsonResponse(404, { code: "not_found" }),
+      status: 404,
+      code: "not_found",
+    },
+    {
+      label: "a proxy's plain-text 401",
+      body: () => new Response("401: Unauthorized", { status: 401 }),
+      status: 401,
+      code: "unknown",
+    },
+  ])("reads the token only once for $label", async ({ body, status, code }) => {
+    // Asserts: number of getToken calls, error status and code, number of onUnauthorized calls.
+    const getToken = vi.fn((): string | null => TOKEN);
+    const onUnauthorized = vi.fn();
+    const client = createApiClient({
+      fetch: async () => body(),
+      getToken,
+      onUnauthorized,
+    });
+
+    const error = await rejectionOf(client.getMovie("42"));
+
+    expect(getToken).toHaveBeenCalledTimes(1);
+    expect((error as ApiError).status).toBe(status);
+    expect((error as ApiError).code).toBe(code);
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
 });
