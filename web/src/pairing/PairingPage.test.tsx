@@ -60,10 +60,10 @@
  *     code was not accepted.`, the field's `value`, `onPaired`'s call count,
  *     the stored token (none), and the code's absence from web storage and
  *     `location.href`.
- * 15. A `500`, a `503`, a `429` and a network `TypeError` fail the check: the
- *     text `Could not check the code. Try again.`, the absence of the
- *     rejection text, the field's `value`, `onPaired`'s call count and the
- *     stored token (none).
+ * 15. A `500`, a `503`, a `429` without a `Retry-After` and a network
+ *     `TypeError` fail the check: the text `Could not check the code. Try
+ *     again.`, the absence of the rejection text and of any `Try again in`,
+ *     the field's `value`, `onPaired`'s call count and the stored token (none).
  * 16. Editing the code after an error clears it, and the new code can be
  *     used: the absence of the error text, the field's `value`, and
  *     `claimPairing`'s call count and last code argument.
@@ -89,6 +89,12 @@
  *     page's code field keeps its `value`; and once the first attempt has
  *     ended, a new Pair on the second page clears the text and starts
  *     (`startPairing`'s call count).
+ * 21. A rate-limited claim says when to retry (#1289): after a `429` whose
+ *     `retryAfterSeconds` is 30, the exact text `Could not check the code.
+ *     Try again in 30 seconds.` in the code's `alert`, the absence of the
+ *     generic `Could not check the code. Try again.` and of the rejection
+ *     text, and the field's `value`; the hint survives an edit of the name
+ *     field and goes with an edit of the code.
  *
  * The per-tab lock is module state, so every test unmounts all it rendered in
  * `afterEach`, which aborts and releases any attempt left in flight.
@@ -162,6 +168,9 @@ const CODE_REJECTED = "That code was not accepted.";
 
 /** The message a code that could not be checked shows. */
 const CODE_FAILED = "Could not check the code. Try again.";
+
+/** The message a code whose check hit the rate limit with a 30-second wait shows. */
+const CODE_RATE_LIMITED = "Could not check the code. Try again in 30 seconds.";
 
 /** The message a press shows when another view of this tab is already pairing. */
 const ALREADY_RUNNING =
@@ -858,8 +867,8 @@ describe("PairingPage", () => {
         answer: (claim) => claim.reject(new ApiError(503, "unavailable")),
       },
       {
-        label: "a 429",
-        answer: (claim) => claim.reject(new ApiError(429, "rate_limited", 30)),
+        label: "a 429 without a Retry-After",
+        answer: (claim) => claim.reject(new ApiError(429, "rate_limited")),
       },
       {
         label: "a network TypeError",
@@ -962,7 +971,7 @@ describe("PairingPage", () => {
     it.each(FAILURES)(
       "says the code could not be checked after $label and keeps it in the field",
       async ({ answer }) => {
-        // Asserts: text Could not check the code. Try again.; absence of the rejection text; code field value; onPaired call count; stored token.
+        // Asserts: text Could not check the code. Try again.; absence of the rejection text and of any Try again in; code field value; onPaired call count; stored token.
         const { fake, onPaired } = renderPage();
         const claims = deferClaims(fake);
 
@@ -973,11 +982,44 @@ describe("PairingPage", () => {
 
         expect(screen.getByText(CODE_FAILED)).not.toBeNull();
         expect(screen.queryByText(CODE_REJECTED)).toBeNull();
+        expect(screen.queryByText(/Try again in/)).toBeNull();
         expect(codeField().value).toBe(ISSUED_CODE);
         expect(onPaired).not.toHaveBeenCalled();
         expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBeNull();
       },
     );
+
+    it("says when to retry the code after a 429 that names a wait", async () => {
+      // Asserts: exact text of the alert Could not check the code. Try again in 30 seconds.; absence of the generic failure text and of the rejection text; code field value.
+      const { fake } = renderPage();
+      const claims = deferClaims(fake);
+
+      typeAndUseCode(ISSUED_CODE);
+      await act(async () => {
+        nth(claims, 0).reject(new ApiError(429, "rate_limited", 30));
+      });
+
+      expect(screen.getByRole("alert").textContent).toBe(CODE_RATE_LIMITED);
+      expect(screen.queryByText(CODE_FAILED)).toBeNull();
+      expect(screen.queryByText(CODE_REJECTED)).toBeNull();
+      expect(codeField().value).toBe(ISSUED_CODE);
+    });
+
+    it("keeps the code's retry wait when only the name is edited, and drops it with an edit of the code", async () => {
+      // Asserts: the rate-limited text after an edit of the name field; absence of any Try again in after an edit of the code field.
+      const { fake } = renderPage();
+      const claims = deferClaims(fake);
+      typeAndUseCode(ISSUED_CODE);
+      await act(async () => {
+        nth(claims, 0).reject(new ApiError(429, "rate_limited", 30));
+      });
+
+      fireEvent.change(nameField(), { target: { value: "Kitchen" } });
+      expect(screen.getByText(CODE_RATE_LIMITED)).not.toBeNull();
+
+      fireEvent.change(codeField(), { target: { value: "dc-other" } });
+      expect(screen.queryByText(/Try again in/)).toBeNull();
+    });
 
     it("claims a code typed in groups of four without its spaces", () => {
       // Asserts: claimPairing's code argument.

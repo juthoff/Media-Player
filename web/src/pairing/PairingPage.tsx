@@ -90,18 +90,25 @@ function endPhase(outcome: Exclude<PollOutcome["outcome"], "approved">): Phase {
  * Whether a failed claim of an issued code means the server will never accept
  * it: a 4xx other than the rate limit (unknown, expired, already claimed, or
  * malformed). A 429, a 5xx or a network failure says nothing about the code,
- * so the same code may work later.
+ * so the same code may work later; a 429 keeps the server's `Retry-After`, as
+ * a rate-limited `startPairing` does, so the error can say how long (#1289).
  *
  * @param error - What `claimPairing` rejected with.
- * @returns The `codeError` to show.
+ * @returns The `codeError` to show, with `codeRetryAfterSeconds` when the
+ *   server named a wait.
  */
-function claimError(error: unknown): "rejected" | "failed" {
-  return error instanceof ApiError &&
-    error.status >= 400 &&
-    error.status < 500 &&
-    error.status !== 429
-    ? "rejected"
-    : "failed";
+function claimError(
+  error: unknown,
+): Pick<NamingPhase, "codeError" | "codeRetryAfterSeconds"> {
+  if (!(error instanceof ApiError)) {
+    return { codeError: "failed" };
+  }
+  if (error.status >= 400 && error.status < 500 && error.status !== 429) {
+    return { codeError: "rejected" };
+  }
+  return error.retryAfterSeconds === undefined
+    ? { codeError: "failed" }
+    : { codeError: "failed", codeRetryAfterSeconds: error.retryAfterSeconds };
 }
 
 /**
@@ -290,7 +297,7 @@ export function PairingPage({
           signal,
         );
       } catch (error) {
-        show(signal, { ...IDLE, codeError: claimError(error) });
+        show(signal, { ...IDLE, ...claimError(error) });
         return;
       }
       if (signal.aborted) {
@@ -322,10 +329,15 @@ export function PairingPage({
       onDeviceNameChange={(name) => {
         attempt.current?.abort();
         setDeviceName(name);
-        // The name has nothing to do with the code, so the code's error stays.
+        // The name has nothing to do with the code, so the code's error, and
+        // the wait it names, stay.
         setPhase((previous) =>
           previous.status === "naming"
-            ? { ...IDLE, codeError: previous.codeError }
+            ? {
+                ...IDLE,
+                codeError: previous.codeError,
+                codeRetryAfterSeconds: previous.codeRetryAfterSeconds,
+              }
             : IDLE,
         );
       }}

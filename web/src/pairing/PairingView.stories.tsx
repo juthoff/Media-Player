@@ -1,7 +1,7 @@
 /**
  * Storybook stories for {@link PairingView}, one per state the pairing screen
  * shows: naming the device, starting, a code from an administrator (typed,
- * being checked, rejected), a press refused because another view of the tab
+ * being checked, rejected, rate limited with a wait), a press refused because another view of the tab
  * is already pairing, waiting for approval (with a
  * left-to-right and a right-to-left name), the five end states, and paired.
  *
@@ -92,6 +92,21 @@ export const Claiming: Story = {
 export const CodeRejected: Story = {
   args: {
     state: { ...NAMING, issuedCode: FIXTURE_CODE, codeError: "rejected" },
+  },
+};
+
+/**
+ * Checking the code hit the rate limit, and the server named its wait
+ * (#1289); the code stays in the field to be used once the wait is over.
+ */
+export const CodeRetryAfter: Story = {
+  args: {
+    state: {
+      ...NAMING,
+      issuedCode: FIXTURE_CODE,
+      codeError: "failed",
+      codeRetryAfterSeconds: 30,
+    },
   },
 };
 

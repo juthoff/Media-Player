@@ -83,6 +83,13 @@
  *     `disabled` flags of `Pair this device` and `Use code` (false) and the
  *     code field's `value`; without it, the absence of that text and of any
  *     `alert`.
+ * 26. A failed check says when to retry only when the server said so
+ *     (#1289): with `codeError` `failed` and `codeRetryAfterSeconds` 30, the
+ *     exact text `Could not check the code. Try again in 30 seconds.` of the
+ *     `alert`, the code field's accessible description (the same text) and
+ *     the absence of `Could not check the code. Try again.`; `Try again in 1
+ *     second.` for 1; the generic message for 0; and for a `rejected` code,
+ *     `That code was not accepted.` with no `Try again in`.
  *
  * Out of scope: how the states follow one another and the API calls behind
  * them (the pairing hook that drives this view), the wording of a
@@ -196,6 +203,11 @@ const EVERY_STATE: PairingViewState[] = [
   naming({ issuedCode: ISSUED_CODE, claiming: true }),
   naming({ issuedCode: ISSUED_CODE, codeError: "rejected" }),
   naming({ issuedCode: ISSUED_CODE, codeError: "failed" }),
+  naming({
+    issuedCode: ISSUED_CODE,
+    codeError: "failed",
+    codeRetryAfterSeconds: 30,
+  }),
   naming({ issuedCode: ISSUED_CODE, alreadyRunning: true }),
   { status: "waiting", deviceName: "Living room iPad", userCode: USER_CODE },
   { status: "refused" },
@@ -637,6 +649,67 @@ describe("PairingView", () => {
       expect(codeField().value).toBe(ISSUED_CODE);
       expect(screen.queryByText(CODE_REJECTED)).toBeNull();
       expect(screen.queryByText(CODE_FAILED)).toBeNull();
+    });
+  });
+
+  describe("code check rate limited", () => {
+    it("says when to retry the code when the server named a wait", () => {
+      // Asserts: exact alert text; the code field's accessible description; absence of the generic failure text.
+      renderView(
+        naming({
+          issuedCode: ISSUED_CODE,
+          codeError: "failed",
+          codeRetryAfterSeconds: 30,
+        }),
+      );
+
+      const expected = "Could not check the code. Try again in 30 seconds.";
+      expect(screen.getByRole("alert").textContent).toBe(expected);
+      const describedBy = codeField().getAttribute("aria-describedby") ?? "";
+      expect(document.getElementById(describedBy)?.textContent).toBe(expected);
+      expect(screen.queryByText(CODE_FAILED)).toBeNull();
+    });
+
+    it("says one second in the singular", () => {
+      // Asserts: exact alert text for codeRetryAfterSeconds 1.
+      renderView(
+        naming({
+          issuedCode: ISSUED_CODE,
+          codeError: "failed",
+          codeRetryAfterSeconds: 1,
+        }),
+      );
+
+      expect(screen.getByRole("alert").textContent).toBe(
+        "Could not check the code. Try again in 1 second.",
+      );
+    });
+
+    it("falls back to the generic message for a wait that has passed", () => {
+      // Asserts: exact alert text for codeRetryAfterSeconds 0.
+      renderView(
+        naming({
+          issuedCode: ISSUED_CODE,
+          codeError: "failed",
+          codeRetryAfterSeconds: 0,
+        }),
+      );
+
+      expect(screen.getByRole("alert").textContent).toBe(CODE_FAILED);
+    });
+
+    it("names no wait for a rejected code", () => {
+      // Asserts: exact alert text for a rejected code given a wait; absence of any Try again in.
+      renderView(
+        naming({
+          issuedCode: ISSUED_CODE,
+          codeError: "rejected",
+          codeRetryAfterSeconds: 30,
+        }),
+      );
+
+      expect(screen.getByRole("alert").textContent).toBe(CODE_REJECTED);
+      expect(screen.queryByText(/Try again in/)).toBeNull();
     });
   });
 

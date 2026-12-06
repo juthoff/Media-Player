@@ -32,7 +32,9 @@ const MAX_ISSUED_CODE_LENGTH = 320;
  * `naming` also carries the code an administrator issued (#1008): the code
  * typed so far, whether `claimPairing` is checking it, and why the last one
  * failed, `rejected` (the server will never accept it) or `failed` (it could
- * not be checked, so the same code may work later).
+ * not be checked, so the same code may work later). `codeRetryAfterSeconds`
+ * is the server's `Retry-After` from a rate-limited check, which a `failed`
+ * error then words as the wait (#1289).
  *
  * `alreadyRunning` marks a press of either button that started nothing
  * because another view in the same tab is already pairing (#1287). The form
@@ -46,6 +48,7 @@ export type PairingViewState =
       issuedCode: string;
       claiming: boolean;
       codeError?: "rejected" | "failed";
+      codeRetryAfterSeconds?: number;
       alreadyRunning?: boolean;
     }
   | { status: "waiting"; deviceName: string; userCode: string }
@@ -72,11 +75,34 @@ export interface PairingViewProps {
   onClaimCode: () => void;
 }
 
-/** What each {@link PairingViewState} `codeError` says. */
+/** What each {@link PairingViewState} `codeError` says, when no wait was named. */
 const CODE_ERRORS = {
   rejected: "That code was not accepted.",
   failed: "Could not check the code. Try again.",
 } as const;
+
+/** What a `failed` code error says before the wait, when the server named one. */
+const CODE_FAILED_PREFIX = "Could not check the code.";
+
+/**
+ * Words a code error: a `failed` check with a wait still to come names it
+ * (#1289), as the `failed` end state does; otherwise the fixed message. A
+ * `rejected` code will never work, so no wait is offered for it.
+ *
+ * @param codeError - Why the last code did not pair the device.
+ * @param retryAfterSeconds - The server's `Retry-After`, when it named one.
+ * @returns The sentence to show.
+ */
+function codeErrorMessage(
+  codeError: "rejected" | "failed",
+  retryAfterSeconds: number | undefined,
+): string {
+  const hint =
+    codeError === "failed" ? retryHint(retryAfterSeconds) : undefined;
+  return hint === undefined
+    ? CODE_ERRORS[codeError]
+    : `${CODE_FAILED_PREFIX} ${hint}`;
+}
 
 /**
  * What a press refused by the tab's one-attempt lock says, and the way on:
@@ -175,6 +201,7 @@ function body({
             issuedCode={state.issuedCode}
             busy={busy}
             codeError={state.codeError}
+            codeRetryAfterSeconds={state.codeRetryAfterSeconds}
             onIssuedCodeChange={onIssuedCodeChange}
             onClaimCode={onClaimCode}
           />
@@ -320,6 +347,8 @@ interface IssuedCodeFormProps {
   busy: boolean;
   /** Why the last code did not pair the device, if it did not. */
   codeError: "rejected" | "failed" | undefined;
+  /** The server's `Retry-After` from a rate-limited check, if it named one. */
+  codeRetryAfterSeconds: number | undefined;
   /** Called on every edit of the field. */
   onIssuedCodeChange: (code: string) => void;
   /** Called when the form is submitted with a usable code. */
@@ -342,6 +371,7 @@ function IssuedCodeForm({
   issuedCode,
   busy,
   codeError,
+  codeRetryAfterSeconds,
   onIssuedCodeChange,
   onClaimCode,
 }: IssuedCodeFormProps): ReactElement {
@@ -382,7 +412,7 @@ function IssuedCodeForm({
       </button>
       {codeError !== undefined && (
         <p id={errorId} className="auth-card__error" role="alert">
-          {CODE_ERRORS[codeError]}
+          {codeErrorMessage(codeError, codeRetryAfterSeconds)}
         </p>
       )}
     </form>

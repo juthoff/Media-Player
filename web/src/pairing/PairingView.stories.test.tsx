@@ -31,6 +31,9 @@
  *     Pair usable (#1287): the text `Pairing is already running in another
  *     view of this tab.` inside the element with role `alert`, and the
  *     `disabled` flag of `Pair this device` (false).
+ * 13. `CodeRetryAfter` says when to retry the code and keeps it (#1289): the
+ *     text `Try again in` inside the element with role `alert`, and the code
+ *     field's `value` (the story's own `args.state.issuedCode`).
  *
  * Out of scope: message wording and callback behaviour (`PairingView.test.tsx`),
  * and the Storybook UI and its addons, which run in the Storybook dev server
@@ -50,6 +53,7 @@ const EXPECTED_STORIES = [
   "AlreadyRunning",
   "Claiming",
   "CodeRejected",
+  "CodeRetryAfter",
   "Expired",
   "Failed",
   "FailedRetryAfter",
@@ -91,7 +95,9 @@ function useCodeButton(): HTMLButtonElement {
  * @param name - The story's export name.
  * @returns The code the story shows in the field.
  */
-function storyIssuedCode(name: "HaveACode" | "CodeRejected"): string {
+function storyIssuedCode(
+  name: "HaveACode" | "CodeRejected" | "CodeRetryAfter",
+): string {
   const Story = composed[name];
   expect(Story, name).toBeDefined();
   const state = Story.args.state;
@@ -115,7 +121,7 @@ afterEach(() => {
 });
 
 describe("PairingView stories", () => {
-  it("declares exactly AlreadyRunning, Claiming, CodeRejected, Expired, Failed, FailedRetryAfter, GaveUp, HaveACode, Naming, Paired, Refused, Starting, Unsaved, Waiting and WaitingRtlName", () => {
+  it("declares exactly AlreadyRunning, Claiming, CodeRejected, CodeRetryAfter, Expired, Failed, FailedRetryAfter, GaveUp, HaveACode, Naming, Paired, Refused, Starting, Unsaved, Waiting and WaitingRtlName", () => {
     // Asserts: the sorted names of the composed stories.
     expect(Object.keys(composed).sort()).toEqual(EXPECTED_STORIES);
   });
@@ -204,6 +210,18 @@ describe("PairingView stories", () => {
     render(<composed.CodeRejected />);
 
     expect(screen.getByText("That code was not accepted.")).not.toBeNull();
+    expect(codeField().value).toBe(issuedCode);
+  });
+
+  it("renders CodeRetryAfter saying when to retry the code, with the code still in the field", () => {
+    // Asserts: the text Try again in within the element with role alert; code field value equals the story's issuedCode.
+    const issuedCode = storyIssuedCode("CodeRetryAfter");
+
+    render(<composed.CodeRetryAfter />);
+
+    expect(
+      within(screen.getByRole("alert")).getByText(/Try again in/),
+    ).not.toBeNull();
     expect(codeField().value).toBe(issuedCode);
   });
 

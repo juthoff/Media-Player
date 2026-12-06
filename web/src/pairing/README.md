@@ -9,11 +9,11 @@ administrator issued for it. A browser without a token sees this instead of the 
 | Path | |
 |---|---|
 | `PairingView.tsx` | `PairingView({ state, onDeviceNameChange, onPair, onStartOver, onIssuedCodeChange, onClaimCode })`: the stateless screen, one rendering per `PairingViewState` (#1004), with the issued-code form (#1008), drawn as the themed card of `ui/authScreen.css` (#1312). |
-| `PairingView.test.tsx` | The name field and its limits, submitting, the issued-code field, its button and its two errors, the already-running notice, the user code and the isolated name, each end state's own message and its "Start over", the retry delay, the unsaved state's advice and its orphaned-device sentence, paired, and nothing stored or fetched. |
-| `PairingView.stories.tsx` | One story per state, including a typed, a checking and a rejected issued code, and a press refused because another view is pairing. |
+| `PairingView.test.tsx` | The name field and its limits, submitting, the issued-code field, its button and its two errors with the rate limit's wait, the already-running notice, the user code and the isolated name, each end state's own message and its "Start over", the retry delay, the unsaved state's advice and its orphaned-device sentence, paired, and nothing stored or fetched. |
+| `PairingView.stories.tsx` | One story per state, including a typed, a checking, a rejected and a rate-limited issued code, and a press refused because another view is pairing. |
 | `PairingView.stories.test.tsx` | Renders every story and checks what each one promises. |
 | `PairingPage.tsx` | `PairingPage({ client, onPaired })`: the container that runs one attempt, `startPairing` → `pollForToken` (#1005) or `claimPairing` with an issued code (#1008), then `writeDeviceToken` → `onPaired()`, or `unsaved` when the browser refuses the token (#1288), one per tab. |
-| `PairingPage.test.tsx` | The prefilled name, the trimmed name sent once, the code shown and the poll's options, the token stored before `onPaired`, a token storage refuses, each ending, Start over, abort on unmount, the per-tab lock and the notice a refused press shows, StrictMode, and the issued code: claimed once, each answer's error, never persisted. |
+| `PairingPage.test.tsx` | The prefilled name, the trimmed name sent once, the code shown and the poll's options, the token stored before `onPaired`, a token storage refuses, each ending, Start over, abort on unmount, the per-tab lock and the notice a refused press shows, StrictMode, and the issued code: claimed once, each answer's error, a 429's wait, never persisted. |
 | `deviceName.ts` | `guessDeviceName(userAgent)`: "Safari on iPhone" and the like, the name field's starting value. |
 | `deviceName.test.ts` | Real user agents of each browser and platform, the unknown cases, and the length bound. |
 
@@ -30,6 +30,7 @@ naming ──Pair──► naming (starting) ──startPairing──► waiting
 ```
 naming ──Use code──► naming (claiming) ──claimPairing──► approved
                             ├─ pending, or a 4xx but 429 ──► naming, "not accepted"
+                            ├─ 429 with Retry-After ──────► naming, "could not check", "try again in N s"
                             └─ 429, 5xx, network ─────────► naming, "could not check"
 ```
 
@@ -81,7 +82,10 @@ screen in place of every route while it is false; `route.ts` knows nothing of pa
   `issuePairing` approves the code when it issues it, so one `claimPairing` either returns the token
   or never will: no poll. A code still `pending` came from some device's own attempt, so it counts as
   rejected. A rejected code stays in the field to be corrected; a `failed` one (rate limit, server
-  error, network) may work as it is. The code is a credential until claimed: it lives in the page's
+  error, network) may work as it is. A rate-limited claim keeps the server's `Retry-After` as
+  `codeRetryAfterSeconds` and says "Could not check the code. Try again in N seconds." (#1289), the
+  same wait the Pair route's `failed` shows, so both routes tell the user how long to wait. An edit
+  of the name keeps the code's error and its wait; an edit of the code clears both. The code is a credential until claimed: it lives in the page's
   state only, and its field is neither autocompleted, spell-checked nor auto-capitalised (it is
   case-sensitive). Whitespace is removed before the claim, since no code contains any and the admin
   screen shows codes in groups of four.
