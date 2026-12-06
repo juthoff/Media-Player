@@ -5,6 +5,7 @@ import {
   AdminPairingView,
   type AdminPairingViewState,
 } from "./AdminPairingView";
+import { isPast } from "./isPast";
 
 /** What {@link AdminPairingPage} needs. */
 export interface AdminPairingPageProps {
@@ -120,11 +121,9 @@ export function AdminPairingPage({
     const recheck = (): void => {
       if (
         document.visibilityState === "visible" &&
-        // Negated, as in `issue`, so an unparseable expiresAt (NaN) expires.
-        !(Date.parse(shownExpiresAt) - now() > 0)
+        isPast(shownExpiresAt, now())
       ) {
-        clearTimeout(expiry.current);
-        expiry.current = undefined;
+        stopExpiry();
         setPhase(EXPIRED);
       }
     };
@@ -151,16 +150,12 @@ export function AdminPairingPage({
       if (signal.aborted) {
         return;
       }
-      // The server's expiry on this browser's clock: a skewed clock shows the
-      // code for a little too long or too short. The server is the judge
-      // either way; this only keeps a dead code off the screen.
-      const remaining = Date.parse(issued.expiresAt) - now();
-      // Also catches an unparseable expiresAt (NaN): a code of unknown
-      // lifetime is not shown.
-      if (!(remaining > 0)) {
+      const issuedAt = now();
+      if (isPast(issued.expiresAt, issuedAt)) {
         setPhase(EXPIRED);
         return;
       }
+      const remaining = Date.parse(issued.expiresAt) - issuedAt;
       setPhase({
         status: "issued",
         deviceCode: issued.deviceCode,

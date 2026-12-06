@@ -14,6 +14,8 @@ every `startPairing` slot (#362, #555).
 | `AdminPairingView.stories.tsx` | One story per state, both Copy outcomes and a right-to-left name. |
 | `AdminPairingView.stories.test.tsx` | Renders every story and checks what each one promises. |
 | `AdminPairingPage.tsx` | `AdminPairingPage({ client, clipboard?, now? })`: the container that calls `issuePairing`, drops the code at its expiry (re-checked when the tab becomes visible) and copies it, and forgets the admin token on Done. |
+| `isPast.ts` | `isPast(expiresAt, now)`: whether a code's expiry is reached on this browser's clock, true for an unparseable one; the one test the issue step and the visibility recheck share (#1395). |
+| `isPast.test.ts` | Before, at and after the expiry, and an unparseable `expiresAt`. |
 | `AdminPairingPage.test.tsx` | Issuing once, each error and its wording, Copy with and without a clipboard, expiry on an injected clock and on the tab becoming visible again, Done clearing the token, the focus after Issue, Done and expiry, Copy announced through one status node, abort and listener removal on unmount, and neither credential in the URL, storage, the console or the page once a code is shown. |
 
 ## How it works

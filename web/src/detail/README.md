@@ -16,6 +16,8 @@ a season picker and the episode list.
 | `TitleDetail.stories.tsx` | A movie unstarted and started, a series with several seasons, a season with a title, an absolute-numbered season, loading, and not found. |
 | `TitleDetail.stories.test.tsx` | The story names, one dialog each, the state each story is about, `data:` frames and no web storage. |
 | `EpisodeList.tsx` | `EpisodeList({ series, initialSeasonId, continueWatching })`: the season picker over the seasons that have episodes, in number order, and the picked season's episodes in number order (nothing when no season has one), each a link that plays it with its number (and absolute number), frame, title, runtime, progress (a decorative bar, the percentage at the end of the link's name; its continue-watching entry, else its own `progress`, full when finished) and description. `seasonName(season)` is an option's text. |
+| `watchedOf.ts` | `watchedOf(progress)`: the percentage an episode's bar shows — 100 when finished, the rounded share of the duration otherwise, null without progress or for a zero duration (#1395). |
+| `watchedOf.test.ts` | No progress, a zero duration, a finished episode wherever it stopped, an unfinished own record and a continue-watching entry. |
 
 ## How it works
 

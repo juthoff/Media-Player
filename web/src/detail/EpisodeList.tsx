@@ -6,9 +6,10 @@ import { boundImageUrl, frameUrl } from "../library/cards";
 import { useLibrary } from "../library/LibraryProvider";
 import { orderedSeasons } from "../library/seasonOrder";
 import { routeHash } from "../route";
-import { formatRuntime, watchedPercent } from "../ui/format";
+import { formatRuntime } from "../ui/format";
 import { FrameImage } from "../ui/FrameImage";
 import { IsolatedText } from "../ui/IsolatedText";
+import { watchedOf } from "./watchedOf";
 
 /** A series as `getSeries` answers it. */
 type Series = components["schemas"]["Series"];
@@ -191,18 +192,7 @@ function EpisodeItem({
 }: EpisodeItemProps): ReactElement {
   const imageUrl = frameUrl(episode.imageId, boundImageUrl(client));
   const runtime = formatRuntime(episode.durationSeconds);
-  // A finished episode is all watched, wherever it stopped (the server calls
-  // 95% finished); a zero duration has no fraction to show, rather than a
-  // division by zero. Only the episode's own Progress has `completed`: a
-  // continue-watching entry lists an unfinished title and carries none.
-  const watched =
-    progress === undefined
-      ? null
-      : "completed" in progress && progress.completed
-        ? 100
-        : progress.durationSeconds > 0
-          ? watchedPercent(progress.positionSeconds / progress.durationSeconds)
-          : null;
+  const watched = watchedOf(progress);
   const hasAbsolute =
     episode.absoluteNumber !== undefined && episode.absoluteNumber !== null;
   return (
