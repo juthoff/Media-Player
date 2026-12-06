@@ -9,7 +9,7 @@ administrator issued for it. A browser without a token sees this instead of the 
 | Path | |
 |---|---|
 | `PairingView.tsx` | `PairingView({ state, onDeviceNameChange, onPair, onStartOver, onIssuedCodeChange, onClaimCode })`: the stateless screen, one rendering per `PairingViewState` (#1004), with the issued-code form (#1008), drawn as the themed card of `ui/authScreen.css` (#1312). |
-| `PairingView.test.tsx` | The name field and its limits, submitting, the issued-code field, its button and its two errors, the user code and the isolated name, each end state's own message and its "Start over", the retry delay, the unsaved state's advice, paired, and nothing stored or fetched. |
+| `PairingView.test.tsx` | The name field and its limits, submitting, the issued-code field, its button and its two errors, the user code and the isolated name, each end state's own message and its "Start over", the retry delay, the unsaved state's advice and its orphaned-device sentence, paired, and nothing stored or fetched. |
 | `PairingView.stories.tsx` | One story per state, including a typed, a checking and a rejected issued code. |
 | `PairingView.stories.test.tsx` | Renders every story and checks what each one promises. |
 | `PairingPage.tsx` | `PairingPage({ client, onPaired })`: the container that runs one attempt, `startPairing` → `pollForToken` (#1005) or `claimPairing` with an issued code (#1008), then `writeDeviceToken` → `onPaired()`, or `unsaved` when the browser refuses the token (#1288), one per tab. |
@@ -64,6 +64,13 @@ screen in place of every route while it is false; `route.ts` knows nothing of pa
   `writeDeviceToken`. Letting the app in then would send every request without a token, so the page
   shows `unsaved` and never calls `onPaired`. The issued token is lost with the page (nothing else
   may hold it), so the way out is to allow storage and start over, which pairs anew.
+- **The refused token's device is left orphaned, and said so** (#1314). The server registered the
+  device when it issued the token, so the record outlives the page, and starting over adds a second
+  one. The page does not revoke it; the `unsaved` text tells the user an administrator can revoke
+  the unused device, through the admin API's `listDevices` and `revokeDevice` (there is no device
+  screen yet). Accepted in
+  [ADR 0026](../../../docs/decisions/0026-keep-the-device-token-in-localstorage.md): only the
+  token's hash is on the server, so the orphan grants nothing.
 - **No automatic restart.** All pairing operations share one per-address budget on the server
   (#361), so only the user starts a new attempt, with "Start over".
 - **An issued code is its own route, not a step of the attempt** (#1008). An administrator's

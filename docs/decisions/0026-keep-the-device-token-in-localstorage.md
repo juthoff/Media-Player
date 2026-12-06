@@ -63,3 +63,10 @@ script can read.
 - A device pairing screen that calls `startPairing` / `claimPairing` writes the token through
   `writeDeviceToken`. Until it exists, a token can be placed by hand from the browser's developer
   tools for a manual check.
+- A browser that refuses to store a token the server has just issued orphans a device record
+  (#1314): the server registered the device and keeps the token's hash, but nothing holds the token,
+  and starting over pairs again under a second record. The pairing screen does not revoke it with
+  the just-issued token; it says an administrator can remove the unused device, which the admin
+  operations `listDevices` and `revokeDevice` do. Accepted: the token lived only in page memory and
+  the server keeps only its hash, so the orphan grants nothing to anyone, and it needs no contract
+  change.

@@ -73,7 +73,9 @@
  * 24. Unsaved says why and what to do, in one status region (#1288): the
  *     exact texts `This browser would not keep the pairing.` and `Private
  *     browsing or full storage can cause this. Allow this site to store data,
- *     then start over.`, each found inside the element with role `status`.
+ *     then start over. The server has already registered this device, so an
+ *     administrator can revoke the unused one.` (#1314), each found inside
+ *     the element with role `status`.
  *
  * Out of scope: how the states follow one another and the API calls behind
  * them (the pairing hook that drives this view), the wording of a
@@ -131,7 +133,7 @@ const UNSAVED_MESSAGE = "This browser would not keep the pairing.";
 
 /** The exact detail the `unsaved` end state shows beside its message. */
 const UNSAVED_DETAIL =
-  "Private browsing or full storage can cause this. Allow this site to store data, then start over.";
+  "Private browsing or full storage can cause this. Allow this site to store data, then start over. The server has already registered this device, so an administrator can revoke the unused one.";
 
 /** A code an administrator issued through `issuePairing`, as pasted into the field. */
 const ISSUED_CODE = "dc-issued-7Rk3wPz9";
@@ -710,7 +712,7 @@ describe("PairingView", () => {
     });
 
     it("says why an unsaved pairing failed and what to do, in the same status region as its message", () => {
-      // Asserts: the exact message and the exact detail, each found within the element with role status.
+      // Asserts: the exact message and the exact detail (orphaned-device sentence included, #1314), each found within the element with role status.
       renderView({ status: "unsaved" });
 
       const region = screen.getByRole("status");

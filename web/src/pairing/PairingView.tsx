@@ -89,10 +89,12 @@ const END_MESSAGES = {
 /**
  * What a browser that refused to store the token can do about it. The usual
  * causes are a private window or full storage, and only the user can lift
- * either before starting over.
+ * either before starting over. The server already registered the device when
+ * it issued the token, so that record is orphaned; an administrator can
+ * revoke it (`listDevices`, `revokeDevice`), an accepted consequence (#1314).
  */
 const UNSAVED_DETAIL =
-  "Private browsing or full storage can cause this. Allow this site to store data, then start over.";
+  "Private browsing or full storage can cause this. Allow this site to store data, then start over. The server has already registered this device, so an administrator can revoke the unused one.";
 
 /**
  * The device-pairing screen, drawn entirely from its props (#1004): it holds
