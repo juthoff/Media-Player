@@ -278,14 +278,29 @@
  * 87. While paused a touch tap neither plays nor hides the controls, which
  *     stay as they always do while paused: `player-overlay--hidden` and the
  *     calls to `play`.
- * 88. Clicks and taps on the overlay act as the control hit and nothing more:
- *     a mouse click on Play and on the title calls `play` once (from the
- *     button) and a touch tap on the bottom bar leaves the controls shown.
+ * 88. Clicks on the overlay act as the control hit and nothing more, and a
+ *     touch tap on a bar's empty part hides shown controls (#1389): a mouse
+ *     click on Play and on the title calls `play` once (from the button), and
+ *     a touch tap on the bottom bar itself while playing sets
+ *     `player-overlay--hidden`.
  * 89. A touch press the browser cancels (a drag it takes over for panning,
  *     #1390) leaves no press behind, so the next bare click counts as a mouse
  *     click: while paused, the calls to `play` and `player-overlay--hidden`
  *     before and after that click; while playing with the controls shown, the
  *     calls to `pause` and `player-overlay--hidden` after it.
+ * 90. A touch or pen tap on an empty part of a bar hides shown controls the
+ *     way a tap on the video does, and nothing else on a bar does (#1389):
+ *     a. a touch tap on the top bar itself and a pen tap on the timeline
+ *        wrapper while playing: `player-overlay--hidden` after each, and the
+ *        calls to `play` and `pause`;
+ *     b. a touch tap on the Back link, on the title and on the Mute button
+ *        while playing: `player-overlay--hidden` after each, and the video's
+ *        `muted` after the Mute tap;
+ *     c. a mouse click on the bottom bar itself while playing:
+ *        `player-overlay--hidden` and the calls to `play` and `pause`;
+ *     d. a touch press on the bottom bar the browser cancels, then a bare
+ *        click on it while playing: `player-overlay--hidden` and the calls to
+ *        `play` and `pause`.
  */
 import type { components } from "@media-player/api-client";
 import {
@@ -3242,8 +3257,24 @@ describe("Player click and tap on the video", () => {
     expect(play).not.toHaveBeenCalled();
   });
 
-  it("leaves clicks and taps on the overlay to the control they hit", () => {
-    // Asserts: play call count after mouse clicks on Play and on the title; player-overlay--hidden after a touch tap on the bottom bar.
+  /**
+   * Returns the overlay part matching `selector` inside `root`, failing the
+   * test if there is none.
+   *
+   * @param root - The player's root.
+   * @param selector - The part's CSS selector, such as `.player-overlay__top`.
+   * @returns The part.
+   */
+  function overlayPart(root: HTMLElement, selector: string): HTMLElement {
+    const part = root.querySelector<HTMLElement>(selector);
+    if (part === null) {
+      throw new Error(`expected ${selector} inside div.player`);
+    }
+    return part;
+  }
+
+  it("leaves mouse clicks on the overlay to the control they hit and hides on a touch tap on the bottom bar", () => {
+    // Asserts: play call count after mouse clicks on Play and on the title; player-overlay--hidden after a touch tap on the bottom bar itself while playing.
     const { play } = stubPlayback();
     const { video, root } = renderPlayer();
 
@@ -3253,12 +3284,74 @@ describe("Player click and tap on the video", () => {
     expect(play).toHaveBeenCalledTimes(1);
 
     setPlaying(video, true);
-    const bottom = root.querySelector(".player-overlay__bottom");
-    if (bottom === null) {
-      throw new Error("expected the overlay's bottom bar");
-    }
-    tap(bottom, "touch");
     expect(overlayHidden(root)).toBe(false);
+    tap(overlayPart(root, ".player-overlay__bottom"), "touch");
+    expect(overlayHidden(root)).toBe(true);
+  });
+
+  it("hides shown controls on a touch tap on the top bar and a pen tap on the timeline", () => {
+    // Asserts: player-overlay--hidden after each tap; play and pause call counts.
+    const { play, pause } = stubPlayback();
+    const { video, root } = renderPlayer();
+    setPlaying(video, true);
+    expect(overlayHidden(root)).toBe(false);
+
+    tap(overlayPart(root, ".player-overlay__top"), "touch");
+    expect(overlayHidden(root)).toBe(true);
+
+    // A tap on the video brings the controls back so the pen tap starts from shown.
+    tap(video, "touch");
+    expect(overlayHidden(root)).toBe(false);
+    tap(overlayPart(root, ".player-overlay__timeline"), "pen");
+    expect(overlayHidden(root)).toBe(true);
+
+    expect(play).not.toHaveBeenCalled();
+    expect(pause).not.toHaveBeenCalled();
+  });
+
+  it("keeps the controls shown on a touch tap on the Back link, the title or a control button", () => {
+    // Asserts: player-overlay--hidden after each tap; video.muted after the Mute tap.
+    stubPlayback();
+    const { video, root } = renderPlayer();
+    setPlaying(video, true);
+
+    tap(screen.getByRole("link", { name: "Back" }), "touch");
+    expect(overlayHidden(root)).toBe(false);
+
+    tap(screen.getByRole("heading", { level: 2 }), "touch");
+    expect(overlayHidden(root)).toBe(false);
+
+    tap(button("Mute"), "touch");
+    expect(video.muted).toBe(true);
+    expect(overlayHidden(root)).toBe(false);
+  });
+
+  it("does nothing on a mouse click on a bar's empty part", () => {
+    // Asserts: player-overlay--hidden after the click; play and pause call counts.
+    const { play, pause } = stubPlayback();
+    const { video, root } = renderPlayer();
+    setPlaying(video, true);
+
+    tap(overlayPart(root, ".player-overlay__bottom"), "mouse");
+    expect(overlayHidden(root)).toBe(false);
+    expect(play).not.toHaveBeenCalled();
+    expect(pause).not.toHaveBeenCalled();
+  });
+
+  it("keeps the controls shown on a bare click after a cancelled touch press on the bottom bar", () => {
+    // Asserts: player-overlay--hidden after the bare click that follows a touch pointerdown and pointercancel; play and pause call counts.
+    const { play, pause } = stubPlayback();
+    const { video, root } = renderPlayer();
+    setPlaying(video, true);
+    const bottom = overlayPart(root, ".player-overlay__bottom");
+
+    fireEvent.pointerDown(bottom, { pointerType: "touch" });
+    fireEvent.pointerCancel(bottom, { pointerType: "touch" });
+    fireEvent.click(bottom);
+
+    expect(overlayHidden(root)).toBe(false);
+    expect(play).not.toHaveBeenCalled();
+    expect(pause).not.toHaveBeenCalled();
   });
 
   it("plays on a bare click after a cancelled touch press while paused", () => {

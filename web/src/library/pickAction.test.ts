@@ -4,12 +4,12 @@
  *
  * Scenarios and the attributes each one checks:
  * 1. A pick with no progress plays from the start: the returned `label`
- *    (`Play S2:E4`), `href` (the play route without a start), `resume`
- *    (false) and `startOverHref` (null).
+ *    (`Play S2:E4`), `href` (the play route without a start) and
+ *    `startOverHref` (null).
  * 2. A pick in progress resumes: the returned `label` (`Resume S2:E4`),
- *    `href` (the play route with `start: "resume"`), `resume` (true) and
- *    `startOverHref` (the play route with `start: "begin"`), for the
- *    episode's own progress and for a continue-watching entry.
+ *    `href` (the play route with `start: "resume"`) and `startOverHref`
+ *    (the play route with `start: "begin"`), for the episode's own progress
+ *    and for a continue-watching entry.
  * 3. A special is labelled by its season 0: the returned `label` for S0:E1.
  *
  * Out of scope: how the buttons are drawn (`home/Billboard.test.tsx`,
@@ -90,11 +90,10 @@ const ITEM = { type: "episode", id: "e-1" } as const;
 
 describe("pickAction", () => {
   it("plays a pick without progress from the start", () => {
-    // Asserts: label, href, resume and startOverHref.
+    // Asserts: label, href and startOverHref.
     expect(pickAction(pick(2, 4, null))).toEqual({
       label: "Play S2:E4",
       href: routeHash({ page: "play", item: ITEM }),
-      resume: false,
       startOverHref: null,
     });
   });
@@ -103,11 +102,10 @@ describe("pickAction", () => {
     { label: "its own progress", progress: OWN },
     { label: "a continue-watching entry", progress: LISTED },
   ])("resumes a pick in progress by $label", ({ progress }) => {
-    // Asserts: label, href, resume and startOverHref.
+    // Asserts: label, href and startOverHref.
     expect(pickAction(pick(2, 4, progress))).toEqual({
       label: "Resume S2:E4",
       href: routeHash({ page: "play", item: ITEM, start: "resume" }),
-      resume: true,
       startOverHref: routeHash({ page: "play", item: ITEM, start: "begin" }),
     });
   });

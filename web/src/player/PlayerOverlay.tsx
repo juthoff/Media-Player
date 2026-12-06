@@ -3,6 +3,7 @@ import "./PlayerOverlay.css";
 
 import {
   type MouseEvent,
+  type PointerEvent,
   type ReactElement,
   type ReactNode,
   useId,
@@ -76,6 +77,16 @@ export interface PlayerOverlayProps {
    * link does. The `href` stays either way, for a middle-click or a new tab.
    */
   onNext?: (() => void) | undefined;
+  /**
+   * A press on the top or bottom bar, wherever it lands in it (#1389);
+   * `Player` notes it for the click that follows.
+   */
+  onBarPointerDown?:
+    ((event: PointerEvent<HTMLDivElement>) => void) | undefined;
+  /** A press on a bar that the browser cancelled, so no click follows it. */
+  onBarPointerCancel?: (() => void) | undefined;
+  /** A click on the top or bottom bar, wherever it lands in it (#1389). */
+  onBarClick?: ((event: MouseEvent<HTMLDivElement>) => void) | undefined;
 }
 
 /**
@@ -139,8 +150,17 @@ export function PlayerOverlay({
   panel,
   nextHref,
   onNext,
+  onBarPointerDown,
+  onBarPointerCancel,
+  onBarClick,
 }: PlayerOverlayProps): ReactElement {
   const panelId = useId();
+  /** What each bar hands to `Player`: its presses and clicks (#1389). */
+  const barHandlers = {
+    onPointerDown: onBarPointerDown,
+    onPointerCancel: onBarPointerCancel,
+    onClick: onBarClick,
+  };
 
   /**
    * Hands a Next episode click to `onNext`, given one, in place of the
@@ -163,7 +183,10 @@ export function PlayerOverlay({
         visible ? "player-overlay" : "player-overlay player-overlay--hidden"
       }
     >
-      <div className="player-overlay__top">
+      {/* INVARIANT: Player's BAR_CONTENT lists what in a bar owns its
+          presses; a new kind of interactive child in either bar must match
+          it, or a touch tap on it hides the controls (#1389). */}
+      <div className="player-overlay__top" {...barHandlers}>
         <a
           className="player-overlay__back round-button"
           href={heading.backHref}
@@ -217,7 +240,7 @@ export function PlayerOverlay({
         </button>
       </div>
 
-      <div className="player-overlay__bottom">
+      <div className="player-overlay__bottom" {...barHandlers}>
         {panelOpen && hasPanel && (
           <div
             id={panelId}

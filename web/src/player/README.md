@@ -168,7 +168,11 @@ before it routes on (from the overlay's link only within the Up next window), an
   cannot leak into a later click that has no press of its own (#1390).
   The handler sits on the `<video>`, whose siblings are the overlay and the Up next card, so a
   click on a control never reaches it. The overlay's middle lets pointers through to the video;
-  its top and bottom bars do not while shown.
+  its top and bottom bars do not while shown, so they hand their presses and clicks to `Player`
+  (`onBarPointerDown`, `onBarPointerCancel`, `onBarClick`): a touch or pen tap on a bar's empty
+  part — its gradient or a wrapper, not a control, the title or the panel — hides shown controls as
+  a tap on the video does, and a mouse click there does nothing (#1389). A bar's press is kept apart
+  from the video's, so neither reaches the other's click.
 - **A field owns its keys.** Shortcuts are ignored while a slider, select or text field has focus,
   except Escape, and Space is left to a focused button, which it already activates. A link is
   not a button: Space does not follow it but scrolls the page, so on a focused link, as anywhere

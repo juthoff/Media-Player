@@ -83,6 +83,31 @@ interface MediaState {
   muted: boolean;
 }
 
+/**
+ * What on an overlay bar is not its empty part: the controls, the title and
+ * the Audio & subtitles panel, each of which owns its own presses (#1389).
+ */
+const BAR_CONTENT =
+  "a, button, input, select, textarea, label, h2, [role=group]";
+
+/**
+ * Whether a press on an overlay bar landed on its empty part: the bar's own
+ * gradient or a wrapper around its controls, not a control, the title or the
+ * panel (#1389).
+ *
+ * @param target - The press's target.
+ * @param bar - The bar the press landed on; the search stops there, so what
+ *   the player happens to be mounted inside never counts.
+ * @returns True for the bar's empty part.
+ */
+function isEmptyBarTarget(target: EventTarget, bar: Element): boolean {
+  if (!(target instanceof Element)) {
+    return false;
+  }
+  const content = target.closest(BAR_CONTENT);
+  return content === null || !bar.contains(content);
+}
+
 /** A press on the video, kept for the click that follows it (#1327). */
 interface VideoPress {
   /** The press's `pointerType`: `mouse`, `touch` or `pen`. */
@@ -414,6 +439,9 @@ export function Player({
   // whether the controls showed before it woke them. Cleared by that click,
   // or by a `pointercancel` when no click will come (#1390).
   const press = useRef<VideoPress | null>(null);
+  // The same for a press on an overlay bar's empty part (#1389), kept apart
+  // so a bar press never reaches a later click on the video.
+  const barPress = useRef<VideoPress | null>(null);
   // Read at render: a browser either offers element full screen, or (iPhone)
   // only the video's own, or neither.
   const canElementFullscreen =
@@ -579,6 +607,38 @@ export function Player({
     if (last === null || last.pointerType === "mouse") {
       togglePlay();
     } else if (last.controlsShown) {
+      hide();
+    }
+  }
+
+  /**
+   * Notes a press on one of the overlay's bars, as the video's own press is
+   * noted: its pointer type and whether the controls showed before the
+   * stage's `pointerdown` woke them (#1389). Only a press on the bar's empty
+   * part counts; one on a control or the title is that element's own.
+   *
+   * @param event - The bar's `pointerdown`.
+   */
+  function handleBarPointerDown(event: PointerEvent<HTMLDivElement>): void {
+    barPress.current = isEmptyBarTarget(event.target, event.currentTarget)
+      ? { pointerType: event.pointerType, controlsShown: visible }
+      : null;
+  }
+
+  /** Forgets a bar press the browser cancelled: no click follows it. */
+  function forgetBarPress(): void {
+    barPress.current = null;
+  }
+
+  /**
+   * A click on an overlay bar (#1389): a touch or pen tap on its empty part
+   * hides controls that were shown, as a tap on the video does. A mouse click
+   * there does nothing, and a click on a control is left to it.
+   */
+  function handleBarClick(): void {
+    const last = barPress.current;
+    barPress.current = null;
+    if (last !== null && last.pointerType !== "mouse" && last.controlsShown) {
       hide();
     }
   }
@@ -957,6 +1017,9 @@ export function Player({
         }
         nextHref={next?.href}
         onNext={upNextDue ? handOver : undefined}
+        onBarPointerDown={handleBarPointerDown}
+        onBarPointerCancel={forgetBarPress}
+        onBarClick={handleBarClick}
       />
       {next !== undefined && upNextShown && (
         <NextEpisodeCard

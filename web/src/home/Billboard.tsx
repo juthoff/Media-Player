@@ -88,8 +88,7 @@ function primaryAction(
   if (pick === null) {
     return { href: titleRoute, label: "Play" };
   }
-  const { href, label } = pickAction(pick);
-  return { href, label };
+  return pickAction(pick);
 }
 
 /** Props for {@link Billboard}. */

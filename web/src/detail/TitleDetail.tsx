@@ -15,7 +15,7 @@ import { ApiError } from "../api/client";
 import { boundImageUrl, frameUrl } from "../library/cards";
 import { useLibrary } from "../library/LibraryProvider";
 import { pickAction } from "../library/pickAction";
-import { type EpisodePick, primaryEpisode } from "../library/primaryEpisode";
+import { primaryEpisode } from "../library/primaryEpisode";
 import { resumePosition } from "../library/resumePosition";
 import { type LoadedTitle, useTitle } from "../library/useTitle";
 import { routeHash } from "../route";
@@ -249,7 +249,8 @@ function LoadedDetail({ title, headingId }: LoadedDetailProps): ReactElement {
             ) : pick === null ? (
               <p className="detail__no-episodes">No episodes yet.</p>
             ) : (
-              <SeriesActions pick={pick} />
+              // Worded and routed exactly as the home billboard's (#1392).
+              <PlayActions {...pickAction(pick)} />
             )}
           </div>
         </div>
@@ -329,27 +330,6 @@ function MovieActions({ movie }: MovieActionsProps): ReactElement {
       label="Play"
       startOverHref={null}
     />
-  );
-}
-
-/** Props for {@link SeriesActions}. */
-interface SeriesActionsProps {
-  /** The episode the series' button starts, from `primaryEpisode`. */
-  pick: EpisodePick;
-}
-
-/**
- * A series' buttons, worded and routed by `pickAction` exactly as the home
- * billboard's (#1392): `Resume S2:E3` and Start over for a pick in progress,
- * otherwise `Play S1:E1`.
- *
- * @param props - The pick.
- * @returns The buttons.
- */
-function SeriesActions({ pick }: SeriesActionsProps): ReactElement {
-  const { href, label, startOverHref } = pickAction(pick);
-  return (
-    <PlayActions href={href} label={label} startOverHref={startOverHref} />
   );
 }
 

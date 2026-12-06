@@ -8,8 +8,6 @@ export interface PickAction {
   label: string;
   /** The play route it opens, resuming when the pick is in progress. */
   href: string;
-  /** Whether the pick is in progress, so the button resumes it. */
-  resume: boolean;
   /** The route that plays the pick from the start; null unless it resumes. */
   startOverHref: string | null;
 }
@@ -39,13 +37,11 @@ export function pickAction(pick: EpisodePick): PickAction {
     ? {
         label: `Play ${episode}`,
         href: routeHash({ page: "play", item }),
-        resume: false,
         startOverHref: null,
       }
     : {
         label: `Resume ${episode}`,
         href: routeHash({ page: "play", item, start: "resume" }),
-        resume: true,
         startOverHref: routeHash({ page: "play", item, start: "begin" }),
       };
 }

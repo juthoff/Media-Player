@@ -155,6 +155,8 @@ export function AdminPairingPage({
         setPhase(EXPIRED);
         return;
       }
+      // Finite and positive: isPast, on the same clock reading, has already
+      // turned away an unparseable (NaN) or spent expiry.
       const remaining = Date.parse(issued.expiresAt) - issuedAt;
       setPhase({
         status: "issued",
