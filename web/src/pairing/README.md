@@ -82,8 +82,10 @@ screen in place of every route while it is false; `route.ts` knows nothing of pa
 - **Abort on unmount, start on a click.** The attempt's `AbortController` is aborted in the effect
   cleanup, and a late answer is ignored, so nothing is stored after the page is gone. Nothing starts
   in an effect, so StrictMode's simulated remount starts nothing twice.
-- **The pairing gate is not the revocation path.** A token revoked mid-session leaves `paired`
-  true; the player shows its own "unpaired" message, as before.
+- **The pairing gate is also the revocation path** (#1330). When the server itself refuses the
+  token mid-session (a 401 with the code `unauthorized`), `App` forgets it and sets `paired` false,
+  so this screen replaces the page or the player at once, without a reload. A proxy's 401 (#1331)
+  keeps the token and the page.
 - **The name is the user's to choose.** It is what the approver sees, so the field is prefilled
   with a guess and capped at the contract's 64 characters; a blank name cannot be submitted. On the
   waiting screen it is rendered through [`IsolatedText`](../ui/README.md).

@@ -19,8 +19,8 @@ export interface LibraryGateProps {
  * Draws a library page's content once the library's listings are loaded, and
  * the page's loading and failure states until then (#1337): the page's
  * skeleton while loading; then {@link LoadFailure} — a notice that the
- * browser is not paired after a 401, which only pairing again fixes,
- * otherwise a notice with Try again. Home and the grid pages share it, so
+ * browser is not paired after the server's own 401, which only pairing again
+ * fixes, otherwise (a proxy's 401 included) a notice with Try again. Home and the grid pages share it, so
  * they say the same thing.
  *
  * Accessibility (#1321): one visually hidden `status` is drawn in every

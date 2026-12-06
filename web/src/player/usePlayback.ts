@@ -1,7 +1,7 @@
 import type { components } from "@media-player/api-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { type ApiClient, ApiError } from "../api/client";
+import { type ApiClient, ApiError, UNAUTHORIZED_CODE } from "../api/client";
 import { resumePosition } from "../library/resumePosition";
 import { type PlayStart, routeHash } from "../route";
 import { episodeLabel } from "../ui/format";
@@ -66,7 +66,8 @@ export interface PlaybackItem {
 
 /**
  * Why a title cannot be played, as the page tells the viewer:
- * - `unpaired` — the API answered 401, or this browser holds no device token;
+ * - `unpaired` — the server itself answered 401 with the code `unauthorized`,
+ *   or this browser holds no device token; a proxy's 401 is `failed` (#1331);
  * - `not-found` — 404, the title left the library;
  * - `not-playable` — 409, the browser cannot direct-play the file (ADR 0005);
  * - `failed` — anything else, including a renewed URL that failed again at once.
@@ -172,7 +173,8 @@ function errorKind(error: unknown): PlaybackErrorKind {
   }
   switch (error.status) {
     case 401:
-      return "unpaired";
+      // Only the server's own 401 unpairs; a proxy's (#1331) keeps the token.
+      return error.code === UNAUTHORIZED_CODE ? "unpaired" : "failed";
     case 404:
       return "not-found";
     case 409:

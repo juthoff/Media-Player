@@ -9,9 +9,9 @@ The React components Vite bundles into `web/dist`. `index.html` loads `main.tsx`
 |---|---|
 | `main.tsx` | Entry point. Imports the theme (`ui/theme.css`), then mounts `App` into `#root` inside `StrictMode`. |
 | `vite-env.d.ts` | Vite's client types, so a `.css` or `?raw` import type-checks. |
-| `App.tsx` | The application shell: the admin screen on `#/admin/pairing`, else the pairing screen while no device token is stored, else the screen the route names — the full-viewport player, or a library page under the top bar, with a title's detail drawn over the last page shown. Builds the API client. |
+| `App.tsx` | The application shell: the admin screen on `#/admin/pairing`, else the pairing screen while no device token is stored, else the screen the route names — the full-viewport player, or a library page under the top bar, with a title's detail drawn over the last page shown. Builds the API client, whose `onUnauthorized` (the server's own 401) forgets the token and shows the pairing screen at once, without a reload (#1330). |
 | `App.css` | The page frames: library pages start below the fixed bar (home runs under it), the player is black and full-viewport. |
-| `App.test.tsx` | The pairing screen without a token, a pairing that leads to playback, the admin screen paired or not and an issue through it, home loading the three listings, a title's detail over the page with the page inert and Close leaving it by Back or by replacing the hash, each library page under the bar, the Movies grid and the search results drawn from the listings, the bar hidden on the player, the page kept beneath a title, search navigation, playing with the stored token, and unpairing on a 401. |
+| `App.test.tsx` | The pairing screen without a token, a pairing that leads to playback, the admin screen paired or not and an issue through it, home loading the three listings, a title's detail over the page with the page inert and Close leaving it by Back or by replacing the hash, each library page under the bar, the Movies grid and the search results drawn from the listings, the bar hidden on the player, the page kept beneath a title, search navigation, playing with the stored token, the server's own 401 bringing the pairing screen back without a reload, and a proxy's 401 keeping the token and showing the ordinary failure. |
 | `App.stories.tsx` | The shell's workshop story. |
 | `App.stories.test.tsx` | Renders every App story and checks the heading. |
 | `route.ts` | `parseRoute(hash)`: the `Route` a hash names — home, series, movies, search, a title's detail, play (with `?start=resume` or `begin`), admin — with home for anything else. `routeHash(route)` builds the hash back. These two are the module's whole interface; its readers for a play path and the admin hash are private to it. |
@@ -38,8 +38,16 @@ index.html ──► main.tsx ──createRoot──► <App/> ──#/play/{typ
                                            │       └── shell/<TopBar/> + the page (#/ is home/<HomePage/>,
                                            │           #/movies and #/series browse/<BrowsePage/>, #/search browse/<SearchPage/>)
                                            ├── #/title/{movie|series}/{id} ──► detail/<TitleDetail/> over the last page
-                                           └── api/createApiClient(fetch, readDeviceToken)
+                                           └── api/createApiClient(fetch, readDeviceToken, onUnauthorized)
+                                                   └── server's own 401 ──► clearDeviceToken + paired = false ──► pairing/<PairingPage/>
 ```
+
+The pairing gate is also the revocation path (#1330): when the server refuses the device token
+mid-session, `App` forgets it and leaves whatever page or player was showing for the pairing
+screen, in the same render tree, with no reload. A 401 from a proxy in front of the server (Home
+Assistant Ingress, #1331) carries no `unauthorized` code, so it neither unpairs nor reads as "not
+paired": the page or the player shows its ordinary could-not-load failure and the token is kept.
+The admin screen's 401 judges the typed admin token, never the device's, so it unpairs nothing.
 
 Routing is a hash parsed by `route.ts`; `App` re-renders on `hashchange`. It is deliberately not a
 router library: the library pages' routes — home, series, movies, search and a title's detail

@@ -27,7 +27,9 @@ App ──createApiClient──► client.getMovie(id) ──fetch──► GET 
 ```
 
 `fetch` is injected, so tests and stories run against a fake with no network and no mocking library.
-`App` passes the browser's own `fetch` and wires the server's 401 to `clearDeviceToken`. Each operation's
+`App` passes the browser's own `fetch` and wires the server's 401 to `clearDeviceToken` and to
+leaving for the pairing screen (#1330). `UNAUTHORIZED_CODE` is exported so `ui/LoadFailure` and
+`player/usePlayback` read "not paired" from the same code, never from a 401 status alone. Each operation's
 return type is read from the contract's `paths[...].get.responses[200]`, so `make generate`
 followed by `tsc` finds every caller a contract change breaks.
 

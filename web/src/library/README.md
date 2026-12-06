@@ -43,8 +43,10 @@ App ──► <LibraryProvider client> ──listMovies, listSeries, listContinu
 
 `App` puts the provider around the library pages only. Moving between them keeps the listings;
 opening the player unmounts the provider, so coming back loads them afresh and Continue watching
-shows where the viewer stopped. A 401 has already forgotten the device token through the client's
-`onUnauthorized`, so a page shows "not paired" rather than offering a retry.
+shows where the viewer stopped. The server's own 401 has already forgotten the device token through
+the client's `onUnauthorized`, and `App` swaps the pages for the pairing screen (#1330); a page that
+still shows such an error says "not paired" rather than offering a retry. A proxy's 401 (#1331) is
+an ordinary failure, with Try again.
 
 ## Design
 

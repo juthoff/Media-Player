@@ -15,8 +15,12 @@
  *    the empty library's text once they answer.
  * 3. A play hash plays the item with the stored device token: the video's
  *    `src`, and the `Authorization` header and URL of every `fetch` call.
- * 4. A 401 from the API unpairs this browser: the `alert` role's text and the
- *    stored value under `DEVICE_TOKEN_KEY`.
+ * 4. The server's own 401 (code `unauthorized`) mid-session unpairs this
+ *    browser and shows the pairing screen at once, in the same mounted app
+ *    with no reload (#1330), on the player and on home alike: the textbox
+ *    named `Device name`, the absence of the `navigation` landmark named
+ *    `Primary` and of any `<video>`, and the stored value under
+ *    `DEVICE_TOKEN_KEY` (gone).
  * 5. A `hashchange` to another play route switches titles: the `status` role's
  *    text and the number of `<video>` elements right after the change, then
  *    the video's `src` and the level-2 heading's text once the second movie
@@ -90,6 +94,13 @@
  * 24. A play link asking to begin starts from the start despite that
  *     progress: on `#/play/movie/42?start=begin`, the video's `currentTime`
  *     after `loadedmetadata` (0).
+ * 25. A 401 that is not the server's own (a proxy's, with no `unauthorized`
+ *     code, #1331) keeps the app and the token and shows the ordinary
+ *     failure: on home, the level-1 heading `Home`, the `alert` role's text
+ *     (`The library could not be loaded.`), the button `Try again`, and the
+ *     absence of the textbox `Device name`; on the player, the `alert`
+ *     role's text (`Couldn't load this title. Try again later.`); in both,
+ *     the stored value under `DEVICE_TOKEN_KEY` (unchanged).
  *
  * The document path is reset to `/` and real timers restored after each test
  * as well.
@@ -451,24 +462,27 @@ describe("App", () => {
     }
   });
 
-  it("forgets the device token and shows the unpaired alert when the API answers 401", async () => {
-    // Asserts: alert role text; stored value under DEVICE_TOKEN_KEY.
-    vi.stubGlobal(
-      "fetch",
-      vi.fn<typeof fetch>(async () =>
+  it.each([
+    { label: "the player", hash: PLAY_HASH },
+    { label: "home", hash: "#/" },
+  ])(
+    "shows the pairing screen without a reload and forgets the token when the server answers 401 on $label",
+    async ({ hash }) => {
+      // Asserts: Device name textbox; no nav named Primary; video count; stored value under DEVICE_TOKEN_KEY.
+      renderPaired(hash, async () =>
         jsonResponse(401, { code: "unauthorized", message: "bad token" }),
-      ),
-    );
-    localStorage.setItem(DEVICE_TOKEN_KEY, SEEDED_TOKEN);
-    window.location.hash = PLAY_HASH;
+      );
 
-    render(<App />);
-
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "This browser is not paired with the server yet.",
-    );
-    expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBeNull();
-  });
+      expect(
+        await screen.findByRole("textbox", { name: "Device name" }),
+      ).not.toBeNull();
+      expect(
+        screen.queryAllByRole("navigation", { name: "Primary" }).length,
+      ).toBe(0);
+      expect(document.querySelectorAll("video").length).toBe(0);
+      expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBeNull();
+    },
+  );
 
   it("switches to the second movie, through Loading…, when the hash changes to its play route", async () => {
     // Asserts: status text and video count right after the hashchange; video src and h2 text once loaded.
@@ -967,6 +981,39 @@ describe("App", () => {
       );
 
       expect(await positionAfterLoad(container)).toBe(0);
+    });
+  });
+
+  describe("a proxy's 401 (#1331, #1330)", () => {
+    /** A server behind a proxy that refuses every request with its own 401 page, carrying no contract code. */
+    const proxyRefusal: typeof fetch = async () =>
+      new Response("<html><body>401 Unauthorized</body></html>", {
+        status: 401,
+        headers: { "Content-Type": "text/html" },
+      });
+
+    it("keeps home and the token and offers Try again on the library", async () => {
+      // Asserts: level-1 heading Home; alert text; Try again button; no Device name textbox; stored token.
+      renderPaired("#/", proxyRefusal);
+
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain("The library could not be loaded.");
+      expect(screen.getByRole("button", { name: "Try again" })).not.toBeNull();
+      expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
+        "Home",
+      );
+      expect(screen.queryByRole("textbox", { name: "Device name" })).toBeNull();
+      expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBe(SEEDED_TOKEN);
+    });
+
+    it("keeps the player and the token and shows the ordinary failure", async () => {
+      // Asserts: alert text; stored token.
+      renderPaired(PLAY_HASH, proxyRefusal);
+
+      expect((await screen.findByRole("alert")).textContent).toBe(
+        "Couldn't load this title. Try again later.",
+      );
+      expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBe(SEEDED_TOKEN);
     });
   });
 });

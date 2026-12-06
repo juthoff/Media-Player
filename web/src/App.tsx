@@ -19,17 +19,19 @@ import { useScrolled } from "./shell/useScrolled";
 import { AuthPage } from "./ui/AuthPage";
 
 /**
- * Builds the client the app talks to the server with: the browser's `fetch`,
- * the stored device token, and forgetting that token on a 401 (ADR 0026).
+ * Builds the client the app talks to the server with: the browser's `fetch`
+ * and the stored device token (ADR 0026).
  *
+ * @param onUnauthorized - Called when the server itself refuses the device
+ *   token, or none is held; see `ApiClientOptions.onUnauthorized`.
  * @returns The client.
  */
-function browserClient(): ApiClient {
+function browserClient(onUnauthorized: () => void): ApiClient {
   return createApiClient({
     // Looked up per call, not captured, so a replaced global fetch is honoured.
     fetch: (input, init) => globalThis.fetch(input, init),
     getToken: readDeviceToken,
-    onUnauthorized: clearDeviceToken,
+    onUnauthorized,
     // Non-empty behind Home Assistant Ingress, which serves the page under a prefix (ADR 0032).
     base: documentBase(window.location.pathname),
   });
@@ -64,9 +66,12 @@ function useHash(): string {
  * full-viewport player with no top bar; home, `#/series`, `#/movies` and
  * `#/search?q=` show their page under the {@link TopBar}; a title's detail,
  * `#/title/{movie|series}/{id}`, is drawn over the last page shown, or home
- * when the link was opened directly. Anything else is home. A token revoked
- * mid-session does not bring the pairing screen back: the pages and the
- * player show their own "unpaired" message instead.
+ * when the link was opened directly. Anything else is home. When the server
+ * itself refuses the token mid-session (a 401 with the code `unauthorized`,
+ * a revoked token say), the token is forgotten and the pairing screen comes
+ * back at once, with no reload (#1330). A 401 from a proxy in front of the
+ * server (#1331) is not that: the token is kept, and the page or the player
+ * shows its ordinary could-not-load failure.
  *
  * Searching from the bar navigates to `#/search?q=`, pushing one history
  * entry from another page and replacing it while already on the search page.
@@ -83,12 +88,18 @@ function useHash(): string {
  * ```
  */
 export function App(): ReactElement {
+  // Read once: pairing sets it, and the server's own 401 clears it.
+  const [paired, setPaired] = useState(() => readDeviceToken() !== null);
   // INVARIANT: one client for the app's life; usePlayback restarts its load on
   // a new client. A lazy state initialiser is what guarantees one: React runs
-  // it once and never discards it, where useMemo is only a cache.
-  const [client] = useState(browserClient);
-  // Read once: pairing flips it, and nothing else does (see the doc comment).
-  const [paired, setPaired] = useState(() => readDeviceToken() !== null);
+  // it once and never discards it, where useMemo is only a cache. setPaired
+  // is stable, so the closure it captures stays valid for that whole life.
+  const [client] = useState(() =>
+    browserClient(() => {
+      clearDeviceToken();
+      setPaired(false);
+    }),
+  );
   const route = parseRoute(useHash());
   // The page a title's detail is drawn over: the last page route shown, or
   // home when a title link was opened directly. Adjusted during render, so the

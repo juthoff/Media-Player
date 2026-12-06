@@ -1,6 +1,6 @@
 import type { ReactElement } from "react";
 
-import { ApiError } from "../api/client";
+import { ApiError, UNAUTHORIZED_CODE } from "../api/client";
 import { Notice } from "./Notice";
 
 /** Props for {@link LoadFailure}. */
@@ -14,9 +14,10 @@ export interface LoadFailureProps {
 }
 
 /**
- * The notice a page shows when what it reads failed to load (#1337): after a
- * 401, that the browser is not paired, which only pairing again fixes, so
- * nothing is offered; after anything else, that the thing could not be
+ * The notice a page shows when what it reads failed to load (#1337): after the
+ * server's own 401 (code `unauthorized`), that the browser is not paired,
+ * which only pairing again fixes, so nothing is offered; after anything else,
+ * a proxy's 401 included (#1331), that the thing could not be
  * loaded, with Try again. The one place these texts are written, so home,
  * the grids and the detail say the same thing.
  *
@@ -35,7 +36,13 @@ export function LoadFailure({
   what,
   onRetry,
 }: LoadFailureProps): ReactElement {
-  if (error instanceof ApiError && error.status === 401) {
+  // Only the server's own 401 means unpaired; a proxy's 401 (#1331) leaves
+  // the token in place, so it is an ordinary failure Try again can fix.
+  if (
+    error instanceof ApiError &&
+    error.status === 401 &&
+    error.code === UNAUTHORIZED_CODE
+  ) {
     return (
       <Notice
         tone="error"

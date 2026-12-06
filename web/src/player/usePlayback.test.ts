@@ -99,6 +99,10 @@
  *     `mediaInfo.durationSeconds`.
  * 33. A renewal carries the probed runtime unchanged: `state.runtimeSeconds`
  *     while renewing and once renewed.
+ * 34. A 401 that is not the server's own (a proxy's, whose body carries no
+ *     `unauthorized` code, #1331) is an ordinary failure, not an unpairing:
+ *     `state` equals `error` / `failed` for such a 401 from the first stream
+ *     URL request and from a renewal.
  *
  * Every full-state `toEqual` above also expects `audioTracks: []`, the
  * fixtures' empty list, `runtimeSeconds` 5460.5, the fixtures' probed
@@ -692,6 +696,36 @@ describe("usePlayback", () => {
       expect(result.current.state).toEqual({ status: "error", kind });
     },
   );
+
+  it("maps a proxy's 401 from the first stream URL request to the failed error", async () => {
+    // Asserts: state equals error/failed.
+    const fake = fakeClient();
+    const failure = await apiError(401, "session_expired");
+
+    const { result } = renderPlayback(fake, MOVIE_ITEM);
+    await act(async () => {
+      nth(fake.metadata, 0).resolve(MOVIE);
+      nth(fake.streams, 0).reject(failure);
+    });
+
+    expect(result.current.state).toEqual({ status: "error", kind: "failed" });
+  });
+
+  it("maps a proxy's 401 from a renewal to the failed error", async () => {
+    // Asserts: state equals error/failed after the renewal fails.
+    const fake = fakeClient();
+    const failure = await apiError(401, "session_expired");
+    const { result } = await renderReady(fake);
+    act(() => {
+      result.current.onMediaError(5);
+    });
+
+    await act(async () => {
+      nth(fake.streams, 1).reject(failure);
+    });
+
+    expect(result.current.state).toEqual({ status: "error", kind: "failed" });
+  });
 
   it("aborts both requests on unmount and stays quiet when they settle late", async () => {
     // Asserts: aborted flag of both signals; console.error call count after late settling.

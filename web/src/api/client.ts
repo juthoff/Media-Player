@@ -38,8 +38,17 @@ const UNKNOWN_CODE = "unknown";
 /**
  * The contract's `Error.code` for a missing, malformed, unknown or revoked
  * token: the code the server's own 401 carries, which a proxy's 401 does not.
+ * A 401 means "this browser is not paired" only with this code (#1331).
+ *
+ * @example
+ * ```ts
+ * const unpaired =
+ *   error instanceof ApiError &&
+ *   error.status === 401 &&
+ *   error.code === UNAUTHORIZED_CODE;
+ * ```
  */
-const UNAUTHORIZED_CODE = "unauthorized";
+export const UNAUTHORIZED_CODE = "unauthorized";
 
 /**
  * A non-2xx answer from the API, or a request refused locally because this
@@ -634,7 +643,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       // can only earn a 401. onUnauthorized is not called, since this device's
       // own token is not what is missing.
       if (adminToken === "") {
-        throw new ApiError(401, "unauthorized");
+        throw new ApiError(401, UNAUTHORIZED_CODE);
       }
       const body: IssueOperation["requestBody"]["content"]["application/json"] =
         { deviceName };

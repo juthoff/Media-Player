@@ -51,8 +51,8 @@ export interface LibraryProviderProps {
  * moving between home, the browse pages and search does not fetch again.
  *
  * The three requests run in parallel; any one failing fails the library with
- * its error (a 401 has already unpaired the browser through the client's
- * `onUnauthorized`). `retry` loads all three again. Unmounting aborts what is
+ * its error (the server's own 401 has already unpaired the browser through
+ * the client's `onUnauthorized`, #1330). `retry` loads all three again. Unmounting aborts what is
  * still in flight.
  *
  * @param props - The client and the pages.
