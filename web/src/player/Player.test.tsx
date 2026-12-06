@@ -223,12 +223,26 @@
  *     `timeupdate` and 15 s more, the `ended` samples (none), `location.hash`
  *     (unchanged), the `fireEvent` return value, and the link named
  *     `Next episode` (still there).
- * 75. With the panel open and the card showing, Escape closes only the panel
- *     and a second one dismisses the card: the group named
- *     `Audio & subtitles` and the region after each, and `location.hash`.
+ * 75. With the panel open and the card due, Escape closes only the panel,
+ *     which brings the hidden card back, and a second one dismisses it: the
+ *     region while the panel is open, the group named `Audio & subtitles` and
+ *     the region after each Escape, and `location.hash`.
  * 76. One Escape peels one layer, panel, card, full screen, then the player:
  *     after each of four Escapes, the group, the region, the number of calls
  *     to `exitFullscreen`, and `location.hash`.
+ *
+ * The Up next card and the open panel (#1336), in the next-episode setup
+ * above:
+ * 77. The card yields to the open panel, whether it was showing first or
+ *     comes due while the panel is open: the region (absent) and the hidden
+ *     region's `hidden` attribute with the panel open, and the announcer's
+ *     text when it comes due under the panel.
+ * 78. The countdown runs on under the panel and hands over on time: the
+ *     number in the hidden card's `Playing in {n}` after 4 s, and the `ended`
+ *     samples and `location.hash` once its ten seconds are up.
+ * 79. Closing the panel brings the card back where its countdown is: the
+ *     region, its `hidden` attribute and the number in `Playing in {n}` after
+ *     the panel button closes the panel.
  */
 import type { components } from "@media-player/api-client";
 import {
@@ -2549,13 +2563,24 @@ describe("Player next episode", () => {
   }
 
   /**
+   * The "Up next" card whether or not it is hidden, or null while none is
+   * rendered. Found by its label, since a hidden element has no accessible
+   * name to query by role.
+   *
+   * @returns The `<section>` labelled `Up next`, hidden ones included.
+   */
+  function anyUpNext(): HTMLElement | null {
+    return document.querySelector<HTMLElement>('section[aria-label="Up next"]');
+  }
+
+  /**
    * The number the card's `Playing in {n}` shows, failing the test without a
    * card.
    *
+   * @param region - The card to read; the shown card by default.
    * @returns The number, or null when the text is absent.
    */
-  function countdown(): number | null {
-    const region = upNext();
+  function countdown(region: HTMLElement | null = upNext()): number | null {
     if (region === null) {
       throw new Error("expected the Up next card");
     }
@@ -2788,13 +2813,14 @@ describe("Player next episode", () => {
   });
 
   it("closes the open panel on Escape before it dismisses the card", () => {
-    // Asserts: the group named Audio & subtitles and the region after each of two Escapes; location.hash.
+    // Asserts: the region with the panel open; the group named Audio & subtitles and the region after each of two Escapes; location.hash.
     window.location.hash = PLAY_HASH;
     const { video } = renderWithNext({
       subtitles: cKeySubtitles(1, vi.fn()),
     });
     moveTo(video, SAMPLE_DURATION - 10);
     openPanel();
+    expect(upNext()).toBeNull();
 
     press("Escape");
     expect(screen.queryByRole("group", { name: PANEL })).toBeNull();
@@ -2837,6 +2863,73 @@ describe("Player next episode", () => {
     press("Escape");
     expect(exit).toHaveBeenCalledTimes(1);
     expect(window.location.hash).toBe("#/title/movie/42");
+  });
+
+  it("hides the card while the panel is open, whether it was showing first or comes due under it", () => {
+    // Asserts: the region and the hidden region's hidden attribute with the panel open; the announcer's text when it comes due under the panel.
+    const { video } = renderWithNext({
+      subtitles: cKeySubtitles(1, vi.fn()),
+    });
+    moveTo(video, SAMPLE_DURATION - 15);
+    expect(upNext()).not.toBeNull();
+
+    openPanel();
+    expect(upNext()).toBeNull();
+    expect(anyUpNext()?.hasAttribute("hidden")).toBe(true);
+    cleanup();
+
+    const later = renderWithNext({
+      subtitles: cKeySubtitles(1, vi.fn()),
+    });
+    moveTo(later.video, SAMPLE_DURATION - 30);
+    openPanel();
+    moveTo(later.video, SAMPLE_DURATION - 15);
+    expect(upNext()).toBeNull();
+    expect(anyUpNext()?.hasAttribute("hidden")).toBe(true);
+    expect(announcer(later.root).textContent).toBe(
+      "Next episode in 10 seconds.",
+    );
+  });
+
+  it("keeps counting under the open panel and hands over on time", () => {
+    // Asserts: the hidden card's number after 4 s; the ended samples and location.hash once ten seconds are up.
+    window.location.hash = PLAY_HASH;
+    const onSample = vi.fn<(sample: PlaybackSample) => void>();
+    const { video } = renderWithNext({
+      onSample,
+      subtitles: cKeySubtitles(1, vi.fn()),
+    });
+    setPlaying(video, true);
+    moveTo(video, SAMPLE_DURATION - 15);
+    openPanel();
+
+    advance(4_000);
+    expect(countdown(anyUpNext())).toBe(6);
+    expect(endedSamples(onSample)).toEqual([]);
+
+    advance(6_000);
+    expect(endedSamples(onSample)).toEqual([
+      sampleAt("ended", SAMPLE_DURATION - 15),
+    ]);
+    expect(window.location.hash).toBe(NEXT.href);
+  });
+
+  it("brings the card back where its countdown is when the panel closes", () => {
+    // Asserts: the region, its hidden attribute and its number after the panel button closes the panel.
+    const { video } = renderWithNext({
+      subtitles: cKeySubtitles(1, vi.fn()),
+    });
+    setPlaying(video, true);
+    moveTo(video, SAMPLE_DURATION - 15);
+    openPanel();
+    advance(3_000);
+
+    fireEvent.click(screen.getByRole("button", { name: PANEL }));
+
+    const card = upNext();
+    expect(card).not.toBeNull();
+    expect(card?.hasAttribute("hidden")).toBe(false);
+    expect(countdown()).toBe(7);
   });
 });
 

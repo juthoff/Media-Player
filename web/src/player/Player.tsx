@@ -265,7 +265,8 @@ export const UP_NEXT_LEAD_SECONDS = 20;
  * {@link NextEpisodeCard} appears {@link UP_NEXT_LEAD_SECONDS} before the end
  * (or at the end of a shorter file), counting down while the video plays or
  * has ended. The hand-over records this episode as finished, then routes to
- * the next; a dismissed card stays away for this title.
+ * the next; a dismissed card stays away for this title. While the Audio &
+ * subtitles panel is open the card is hidden, its countdown running on.
  *
  * Accessibility: every control is a named button, link or slider; actions
  * are announced through one polite status that is always in the page; the
@@ -529,9 +530,9 @@ export function Player({
   }
 
   /**
-   * Escape, one layer per press (#1324): closes the panel, else dismisses a
-   * showing Up next card as its own button does, else leaves full screen,
-   * else leaves the player.
+   * Escape, one layer per press (#1324): closes the panel (which brings back
+   * an Up next card hidden under it), else dismisses a showing Up next card
+   * as its own button does, else leaves full screen, else leaves the player.
    */
   function escape(): void {
     if (panelShown) {
@@ -898,6 +899,10 @@ export function Player({
           ended={ended}
           onPlay={handOver}
           onDismiss={dismissUpNext}
+          // Both sit above the controls on the right, so the card yields to
+          // the open panel (#1336). It stays mounted, so its countdown and the
+          // hand-over keep their time, and closing the panel brings it back.
+          hidden={panelShown}
         />
       )}
       {/* Always in the page, so a screen reader hears every change to it. */}

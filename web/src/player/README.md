@@ -13,7 +13,7 @@ title. The keyboard drives all of it.
 |---|---|
 | `Player.tsx` | `Player({ title, context?, streamUrl, onError?, onLoaded?, startAt?, resume?, subtitles?, audio?, onSample?, next? })`: the full-viewport stage, a `<video>` without native controls on the signed URL and the `PlayerOverlay` over it, fed from the element's events; the controls, the keyboard shortcuts, auto-hide, full screen (Safari's own player on an iPhone), one polite announcer, media errors and resuming at `startAt`; with `subtitles`, one `<track>` on the loaded Blob URL; with `audio`, the chosen `audioTracks` entry enabled, and the audio menu offered when the browser's list lines up; with `onSample`, the progress samples; with `next`, the Next episode link and the Up next card from `UP_NEXT_LEAD_SECONDS` (20) before the end. |
 | `Player.css` | The black stage filling the viewport, the letterboxed video, the idle cursor, and the subtitle-failure notice. |
-| `Player.test.tsx` | The `<video>` attributes, the title rendered as text, the URL never logged or stored, the error, seek and resume hooks, the subtitle `<track>` and menu, the audio menu against a stubbed `audioTracks`, the overlay fed from media events, every control, full screen in each kind of browser, every shortcut and where it is ignored, auto-hide with fake timers, the announcer, when the panel exists, the progress samples, and the Next episode link, the Up next card's timing, countdown, hand-over, dismissal and announcement, and Escape peeling the panel, the card, full screen and the player one per press. |
+| `Player.test.tsx` | The `<video>` attributes, the title rendered as text, the URL never logged or stored, the error, seek and resume hooks, the subtitle `<track>` and menu, the audio menu against a stubbed `audioTracks`, the overlay fed from media events, every control, full screen in each kind of browser, every shortcut and where it is ignored, auto-hide with fake timers, the announcer, when the panel exists, the progress samples, and the Next episode link, the Up next card's timing, countdown, hand-over, dismissal and announcement, the card hidden under the open panel and counting on, and Escape peeling the panel, the card, full screen and the player one per press. |
 | `PlayerOverlay.tsx` | `PlayerOverlay(props)`: the stateless controls — Back, the title line (`Series · S2:E4 · Episode`), play or pause and the ten-second skips, the scrubber with its buffered range and time as text, elapsed and remaining, mute and volume, Next episode (given `nextHref`), full screen, and the Audio & subtitles panel. |
 | `PlayerOverlay.css` | The gradient top and bottom bars, the centre buttons, the drawn track under an invisible range input, the panel card, the fade when idle, and the narrow layout. |
 | `PlayerOverlay.test.tsx` | Every control's name, value, value text and callback, the heading's parts and isolation, the clamped widths, the panel's wiring, and statelessness. |
@@ -23,10 +23,11 @@ title. The keyboard drives all of it.
 | `nextEpisode.test.ts` | Gaps, season boundaries, empty seasons, the last episode, unknown ids, specials kept apart, seasons placed by embedded tags, unsorted input left unchanged, and `toNextUp`'s offer. |
 | `useNextEpisode.ts` | `useNextEpisode(client, episodeId, seriesId)`: `getSeries` once the episode's series is known, and its `NextUp`; null for a movie, while loading and on any failure, which is never surfaced. |
 | `useNextEpisode.test.ts` | The lookup against a fake client: the offer, none after the last episode, no request for a movie, quiet failures, aborts on unmount and on new ids, and no stale answer. |
-| `NextEpisodeCard.tsx` | `NextEpisodeCard({ next, running, ended, onPlay, onDismiss, seconds? })`: the Up next region — frame, label, title, a ten-second countdown that holds while not running or while the tab is hidden, Play now, and Watch credits (Cancel once ended). |
-| `NextEpisodeCard.test.tsx` | The card's content, the countdown with fake timers, holding and resuming, one hand-over, Play now, the dismiss button's two names, and no timer left after unmount. |
-| `NextEpisodeCard.stories.tsx` | `Counting`, `WithoutFrame`, `Ended` and `UntrustedTitle`, on the player's stage. |
-| `NextEpisodeCard.stories.test.tsx` | Renders every story: the story names, the frame or none, each button, markup shown as text, nothing stored. |
+| `NextEpisodeCard.tsx` | `NextEpisodeCard({ next, running, ended, onPlay, onDismiss, seconds?, hidden? })`: the Up next region — frame, label, title, a ten-second countdown that holds while not running or while the tab is hidden, Play now, and Watch credits (Cancel once ended); with `hidden`, mounted and counting but out of sight. |
+| `NextEpisodeCard.css` | The raised card in the lower right above the controls, the draining countdown bar, and `[hidden]` overriding its `display`. |
+| `NextEpisodeCard.test.tsx` | The card's content, the countdown with fake timers, holding and resuming, one hand-over, Play now, the dismiss button's two names, no timer left after unmount, and a hidden card counting on. |
+| `NextEpisodeCard.stories.tsx` | `Counting`, `WithoutFrame`, `Ended`, `HiddenUnderPanel` (over the overlay with its panel open) and `UntrustedTitle`, on the player's stage. |
+| `NextEpisodeCard.stories.test.tsx` | Renders every story: the story names, the frame or none, each button, the card hidden under the open panel, markup shown as text, nothing stored. |
 | `playerKeys.ts` | `playerKeyAction(event)`: the shortcut a key names — Space/K, ←/→, ↑/↓, F, M, C, Escape — or none, and never with Alt, Control or Command held. |
 | `playerKeys.test.ts` | Each key, both cases, modifiers, and keys that are not shortcuts. |
 | `useAutoHide.ts` | `useAutoHide(active, delayMs?)`: whether the controls are shown, hiding them three seconds after the last `wake` while `active`. |
@@ -163,6 +164,14 @@ before it routes on, and `App` keys the player by its item, so the next episode 
 - **Escape steps out one level at a time:** the panel, then a showing Up next card (dismissed as
   its own button does, so the countdown stops and it stays away for this title, #1324), then full
   screen, then the player, to the title's detail.
+- **The Up next card yields to the open panel** (#1336). Both sit above the controls on the
+  right, so near the end of an episode they would overlap. While the panel is open the card is
+  hidden (`hidden`, out of sight and out of the accessibility tree) but stays mounted: its
+  countdown keeps running and the hand-over happens on time, as it would for a viewer who is not
+  touching anything, and closing the panel brings the card back with the seconds that are left.
+  Holding the countdown instead would let a panel left open keep an episode from ever handing
+  over. It is still announced once when it comes due, panel open or not. So Escape with both
+  closes the panel, which shows the card again, and a second Escape dismisses it.
 - **On an iPhone, full screen is Safari's own player.** iOS has no element full screen, so the
   button calls `webkitEnterFullscreen` and Safari's native controls take over until it closes.
 - **Whether the audio menu shows is derived, not stored** (#1272). The element's list is read on

@@ -41,6 +41,10 @@
  *     four-second countdown.
  * 14. The countdown hands over through the latest `onPlay`: after a rerender
  *     with a new callback, each callback's call count once it runs out.
+ * 15. A `hidden` card stays mounted out of sight and keeps counting (#1336):
+ *     the region (absent from the accessibility tree), the hidden region's
+ *     `hidden` attribute, the number after 4 s, `onPlay`'s call count once it
+ *     runs out, and the `hidden` attribute after a rerender without it.
  *
  * Out of scope: when the player shows the card and what playing means there
  * (`Player.test.tsx`), and the look (checked by eye in the workshop).
@@ -141,6 +145,8 @@ interface CardProps {
   onDismiss: () => void;
   /** The countdown's start, when not the default. */
   seconds?: number;
+  /** Whether the card is out of sight. */
+  hidden?: boolean;
 }
 
 /**
@@ -386,5 +392,26 @@ describe("NextEpisodeCard", () => {
 
     expect(props.onPlay).not.toHaveBeenCalled();
     expect(latest).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a hidden card mounted out of sight and counting", () => {
+    // Asserts: the region; the hidden region's hidden attribute; the number after 4 s; onPlay calls once it runs out; the attribute after a rerender without hidden.
+    const { props, rerender } = renderCard({ hidden: true });
+
+    expect(screen.queryByRole("region", { name: "Up next" })).toBeNull();
+    // A hidden element has no accessible name, so it is found by its label.
+    const region = document.querySelector('section[aria-label="Up next"]');
+    expect(region?.hasAttribute("hidden")).toBe(true);
+
+    advance(4_000);
+    expect(/Playing in (\d+)/.exec(region?.textContent ?? "")?.[1]).toBe("6");
+
+    rerender(<NextEpisodeCard {...props} hidden={false} />);
+    expect(card().hasAttribute("hidden")).toBe(false);
+    expect(countdown()).toBe(6);
+
+    rerender(<NextEpisodeCard {...props} hidden />);
+    advance(6_000);
+    expect(props.onPlay).toHaveBeenCalledTimes(1);
   });
 });

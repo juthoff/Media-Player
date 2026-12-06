@@ -33,6 +33,12 @@ export interface NextEpisodeCardProps {
   onDismiss: () => void;
   /** Where the countdown starts; {@link NEXT_EPISODE_COUNTDOWN_SECONDS} by default. */
   seconds?: number;
+  /**
+   * Keeps the card mounted but out of sight, and out of the accessibility
+   * tree, while something else holds its corner (#1336); the countdown is
+   * unaffected. False by default.
+   */
+  hidden?: boolean;
 }
 
 /**
@@ -64,11 +70,14 @@ function usePageVisible(): boolean {
  * and holds otherwise; it calls `onPlay` once. Play now plays at once (its
  * `href` stays for a middle click, but a plain click goes through `onPlay`,
  * so the hand-over is recorded first). Watch credits, or Cancel once the
- * episode has ended, calls `onDismiss`.
+ * episode has ended, calls `onDismiss`. With `hidden`, the card stays mounted
+ * but is not drawn, so its countdown carries on and it comes back where it
+ * left off.
  *
  * Accessibility: a region named "Up next"; the title is isolated text; the
  * changing number is not a live region, since the player announces the
- * card once when it appears.
+ * card once when it appears. A `hidden` card is out of the accessibility
+ * tree and the tab order.
  *
  * @param props - The offer, the countdown's state and the two actions.
  * @returns The card.
@@ -85,6 +94,7 @@ export function NextEpisodeCard({
   onPlay,
   onDismiss,
   seconds = NEXT_EPISODE_COUNTDOWN_SECONDS,
+  hidden = false,
 }: NextEpisodeCardProps): ReactElement {
   const [remaining, setRemaining] = useState(seconds);
   const visible = usePageVisible();
@@ -130,7 +140,7 @@ export function NextEpisodeCard({
   }
 
   return (
-    <section className="next-episode" aria-label="Up next">
+    <section className="next-episode" aria-label="Up next" hidden={hidden}>
       <div className="next-episode__frame">
         {next.imageUrl !== undefined && (
           <img

@@ -4,8 +4,8 @@
  *
  * Scenarios and the attributes each one checks:
  * 1. The module declares exactly the expected stories: the sorted names of
- *    the composed stories are `Counting`, `Ended`, `UntrustedTitle` and
- *    `WithoutFrame`.
+ *    the composed stories are `Counting`, `Ended`, `HiddenUnderPanel`,
+ *    `UntrustedTitle` and `WithoutFrame`.
  * 2. `Counting` is the card before the end, with a frame, counting: the region
  *    named `Up next`, its one `<img>` with `alt` "", the `Playing in {n}`
  *    text, the link named `Play now`, and the button named `Watch credits`
@@ -19,6 +19,9 @@
  *    elements beyond the frame (at most one, each with `alt` "").
  * 6. Rendering any story persists nothing: per story, `localStorage.length`
  *    and `sessionStorage.length`.
+ * 7. `HiddenUnderPanel` shows the open panel and keeps the card out of sight
+ *    (#1336): the group named `Audio & subtitles`, the region named `Up next`
+ *    (absent), and the `hidden` attribute of the section labelled `Up next`.
  *
  * Out of scope: the look (checked by eye in the workshop), and the card's
  * behaviour (`NextEpisodeCard.test.tsx`).
@@ -36,6 +39,7 @@ const composed = composeStories(stories);
 const EXPECTED_STORIES = [
   "Counting",
   "Ended",
+  "HiddenUnderPanel",
   "UntrustedTitle",
   "WithoutFrame",
 ];
@@ -58,7 +62,7 @@ function card(): HTMLElement {
 }
 
 describe("NextEpisodeCard stories", () => {
-  it("declares exactly Counting, Ended, UntrustedTitle and WithoutFrame", () => {
+  it("declares exactly Counting, Ended, HiddenUnderPanel, UntrustedTitle and WithoutFrame", () => {
     // Asserts: the sorted names of the composed stories.
     expect(Object.keys(composed).sort()).toEqual(EXPECTED_STORIES);
   });
@@ -114,6 +118,21 @@ describe("NextEpisodeCard stories", () => {
     expect(images.map((image) => image.getAttribute("alt"))).toEqual(
       images.map(() => ""),
     );
+  });
+
+  it("renders HiddenUnderPanel with the panel open and the card out of sight", () => {
+    // Asserts: the group named Audio & subtitles; the region named Up next; the hidden attribute of the section labelled Up next.
+    render(<composed.HiddenUnderPanel />);
+
+    expect(
+      screen.getByRole("group", { name: "Audio & subtitles" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Up next" })).toBeNull();
+    expect(
+      document
+        .querySelector('section[aria-label="Up next"]')
+        ?.hasAttribute("hidden"),
+    ).toBe(true);
   });
 
   it("persists nothing to web storage when any story renders", () => {

@@ -26,6 +26,15 @@
   animation: next-episode-in var(--duration-slow) var(--ease-standard);
 }
 
+/*
+ * Out of sight while the player's panel holds this corner (#1336). The rule
+ * above sets `display`, which would otherwise beat the `hidden` attribute;
+ * shown again, the card slides back in.
+ */
+.next-episode[hidden] {
+  display: none;
+}
+
 .next-episode__frame {
   position: relative;
   flex: none;

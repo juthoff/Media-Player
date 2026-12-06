@@ -1,7 +1,8 @@
 /**
  * Storybook stories for {@link NextEpisodeCard}: counting down before the
- * end with a frame, the same without one, after the end, and a title holding
- * markup. Drawn on the player's black stage. `NextEpisodeCard.stories.test.tsx`
+ * end with a frame, the same without one, after the end, hidden under the
+ * open Audio & subtitles panel, and a title holding markup. Drawn on the
+ * player's black stage. `NextEpisodeCard.stories.test.tsx`
  * renders each story.
  *
  * @example
@@ -18,6 +19,9 @@ import { fn } from "storybook/test";
 import { fixtureFrame } from "../ui/fixtureFrame";
 import { NextEpisodeCard } from "./NextEpisodeCard";
 import type { NextUp } from "./nextEpisode";
+import { PlayerOverlay } from "./PlayerOverlay";
+import { SubtitleMenu } from "./SubtitleMenu";
+import { FIXTURE_SUBTITLE_TRACKS } from "./SubtitleMenu.stories";
 
 /** The next episode every story offers unless it says otherwise. */
 const FIXTURE_NEXT: NextUp = {
@@ -79,6 +83,54 @@ export const WithoutFrame: Story = {
 
 /** After the end: the dismiss button reads Cancel. */
 export const Ended: Story = { args: { ended: true } };
+
+/**
+ * Near the end with the Audio & subtitles panel open (#1336): the player hides
+ * the card while the panel holds its corner, counting on underneath. Turn the
+ * `hidden` control off to see the overlap it avoids.
+ */
+export const HiddenUnderPanel: Story = {
+  args: { running: true, hidden: true },
+  render: (args) => (
+    <>
+      <PlayerOverlay
+        heading={{
+          name: "Service of All the Dead",
+          seriesTitle: "Inspector Morse",
+          episodeLabel: "S1:E2",
+          backHref: "#/title/series/fixture-series",
+        }}
+        playing
+        currentTime={3110}
+        duration={3125}
+        bufferedEnd={3125}
+        volume={0.8}
+        muted={false}
+        fullscreen={false}
+        canFullscreen
+        visible
+        panelOpen
+        hasPanel
+        onTogglePlay={fn()}
+        onSkip={fn()}
+        onSeek={fn()}
+        onVolume={fn()}
+        onToggleMute={fn()}
+        onToggleFullscreen={fn()}
+        onTogglePanel={fn()}
+        panel={
+          <SubtitleMenu
+            tracks={FIXTURE_SUBTITLE_TRACKS}
+            selected={0}
+            onSelect={fn()}
+          />
+        }
+        nextHref={FIXTURE_NEXT.href}
+      />
+      <NextEpisodeCard {...args} />
+    </>
+  ),
+};
 
 /** A title holding markup, shown as text. */
 export const UntrustedTitle: Story = {
