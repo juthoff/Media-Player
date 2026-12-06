@@ -1,8 +1,8 @@
 /**
  * Tests for `matchTitle.ts`, the search page's matching (#1307, ADR 0036):
  * `foldForSearch` reduces a string to the form titles and queries are
- * compared in, `matchTitle` says whether one title matches a query, and
- * `searchTitles` picks and orders the library's matches.
+ * compared in, and `searchTitles` picks and orders the library's matches;
+ * scenarios 4-8 search a single title to check what matches.
  *
  * Scenarios and the attributes each one checks:
  * 1. Folding removes accents, lower-cases, collapses whitespace and trims:
@@ -13,7 +13,7 @@
  *    string for Hebrew with niqqud and Arabic with harakat.
  * 3. Folding a blank string gives the empty string: the returned string for
  *    `""`, spaces only, and a lone combining mark.
- * 4. A blank query matches nothing: `matchTitle`'s result for `""`, spaces
+ * 4. A blank query matches nothing: whether a lone title is found for `""`, spaces
  *    only, and a lone combining mark.
  * 5. Matching ignores case and accents both ways: the result for a plain
  *    query against an accented title, an accented upper-case query against a
@@ -48,7 +48,7 @@ import type { components } from "@media-player/api-client";
 import { describe, expect, it } from "vitest";
 
 import type { LibraryTitle } from "./buildRows";
-import { foldForSearch, matchTitle, searchTitles } from "./matchTitle";
+import { foldForSearch, searchTitles } from "./matchTitle";
 
 /** A movie as `listMovies` lists it. */
 type MovieSummary = components["schemas"]["MovieSummary"];
@@ -135,6 +135,18 @@ function series(id: string, title: string): LibraryTitle {
 }
 
 /**
+ * Whether `searchTitles` finds a lone title for a query: scenarios 4-8
+ * check matching one title at a time through the function the page calls.
+ *
+ * @param title - The title.
+ * @param query - What the viewer typed.
+ * @returns True when the title is found.
+ */
+function matches(title: string, query: string): boolean {
+  return searchTitles([movie("m", title)], query).length === 1;
+}
+
+/**
  * Each title's type and id, in order.
  *
  * @param titles - The titles.
@@ -186,50 +198,50 @@ describe("foldForSearch", () => {
   });
 });
 
-describe("matchTitle", () => {
+describe("searchTitles matching one title", () => {
   it("matches nothing for a blank query", () => {
     // Asserts: the result for "", spaces only and a lone combining mark.
-    expect(matchTitle("Heat", "")).toBe(false);
-    expect(matchTitle("Heat", "   ")).toBe(false);
-    expect(matchTitle("Heat", COMBINING_ACUTE)).toBe(false);
+    expect(matches("Heat", "")).toBe(false);
+    expect(matches("Heat", "   ")).toBe(false);
+    expect(matches("Heat", COMBINING_ACUTE)).toBe(false);
   });
 
   it("ignores case and accents in both the title and the query", () => {
     // Asserts: the result for each title and query pair.
-    expect(matchTitle(AMELIE, "amelie")).toBe(true);
-    expect(matchTitle("amelie", `AM${CAPITAL_E_ACUTE}LIE`)).toBe(true);
-    expect(matchTitle(AMELIE, AMELIE_DECOMPOSED)).toBe(true);
-    expect(matchTitle(AMELIE_DECOMPOSED, AMELIE)).toBe(true);
+    expect(matches(AMELIE, "amelie")).toBe(true);
+    expect(matches("amelie", `AM${CAPITAL_E_ACUTE}LIE`)).toBe(true);
+    expect(matches(AMELIE, AMELIE_DECOMPOSED)).toBe(true);
+    expect(matches(AMELIE_DECOMPOSED, AMELIE)).toBe(true);
   });
 
   it("matches the query anywhere in the title, whitespace folded on both sides", () => {
     // Asserts: the result for a middle word, a padded multi-space query, a spaced-out title and a miss.
-    expect(matchTitle("The Third Man", "third")).toBe(true);
-    expect(matchTitle("The Third Man", "  third   MAN ")).toBe(true);
-    expect(matchTitle("The  Third\tMan", "third man")).toBe(true);
-    expect(matchTitle("The Third Man", "heat")).toBe(false);
+    expect(matches("The Third Man", "third")).toBe(true);
+    expect(matches("The Third Man", "  third   MAN ")).toBe(true);
+    expect(matches("The  Third\tMan", "third man")).toBe(true);
+    expect(matches("The Third Man", "heat")).toBe(false);
   });
 
   it("treats regular-expression metacharacters in the query literally", () => {
     // Asserts: the result for (, .*, [ and a+b against titles with and without them; no throw.
-    expect(matchTitle("(500) Days of Summer", "(")).toBe(true);
-    expect(matchTitle("Heat", "(")).toBe(false);
-    expect(matchTitle("Dot.*Star", ".*")).toBe(true);
-    expect(matchTitle("Heat", ".*")).toBe(false);
-    expect(matchTitle("[REC]", "[")).toBe(true);
-    expect(() => matchTitle("Heat", "[")).not.toThrow();
-    expect(matchTitle("Heat", "[")).toBe(false);
-    expect(matchTitle("Plan a+b", "a+b")).toBe(true);
-    expect(matchTitle("aab", "a+b")).toBe(false);
+    expect(matches("(500) Days of Summer", "(")).toBe(true);
+    expect(matches("Heat", "(")).toBe(false);
+    expect(matches("Dot.*Star", ".*")).toBe(true);
+    expect(matches("Heat", ".*")).toBe(false);
+    expect(matches("[REC]", "[")).toBe(true);
+    expect(() => matches("Heat", "[")).not.toThrow();
+    expect(matches("Heat", "[")).toBe(false);
+    expect(matches("Plan a+b", "a+b")).toBe(true);
+    expect(matches("aab", "a+b")).toBe(false);
   });
 
   it("matches right-to-left titles with right-to-left queries, pointed or not", () => {
     // Asserts: the result for Hebrew and Arabic in both directions, and a miss.
-    expect(matchTitle(SHALOM_POINTED, SHALOM)).toBe(true);
-    expect(matchTitle(SHALOM, SHALOM_POINTED)).toBe(true);
-    expect(matchTitle(`${KITAB} ${SALAM_VOWELLED}`, SALAM)).toBe(true);
-    expect(matchTitle(SALAM, SALAM_VOWELLED)).toBe(true);
-    expect(matchTitle(KITAB, SALAM)).toBe(false);
+    expect(matches(SHALOM_POINTED, SHALOM)).toBe(true);
+    expect(matches(SHALOM, SHALOM_POINTED)).toBe(true);
+    expect(matches(`${KITAB} ${SALAM_VOWELLED}`, SALAM)).toBe(true);
+    expect(matches(SALAM, SALAM_VOWELLED)).toBe(true);
+    expect(matches(KITAB, SALAM)).toBe(false);
   });
 });
 

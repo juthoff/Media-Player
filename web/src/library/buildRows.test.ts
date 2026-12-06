@@ -32,6 +32,12 @@
  *     `titles` (`type` and `summary.id`).
  * 12. The input is not mutated: building from deeply frozen listings does
  *     not throw, and the listings serialise the same afterwards.
+ * 13. `tagTitles` tags every summary with the type given, in order, around
+ *     the very summary objects, in a new array (#1339): each result's `type`
+ *     and `summary` identity; an empty listing.
+ * 14. `TITLE_COLLATOR`, the one collator every page sorts with, orders
+ *     numbers as numbers and ignores case and accents (#1339): a sorted list
+ *     of numbered titles; the comparison of `AMELIE` with `Amélie`.
  *
  * Out of scope: rendering the rows (`home/HomePage.test.tsx`) and the cards'
  * props (`cards.test.ts`). The function is pure, so it has no side effects to
@@ -46,6 +52,8 @@ import {
   type LibraryData,
   MAX_GENRE_ROWS,
   MIN_GENRE_TITLES,
+  tagTitles,
+  TITLE_COLLATOR,
 } from "./buildRows";
 
 /** A movie as `listMovies` lists it. */
@@ -399,5 +407,35 @@ describe("buildRows", () => {
 
     expect(() => buildRows(data)).not.toThrow();
     expect(JSON.stringify(data)).toBe(before);
+  });
+});
+
+describe("tagTitles", () => {
+  it("tags each summary with its type, in the order given, around the same objects", () => {
+    // Asserts: each result's type; each summary's identity with its input; a new array; an empty listing.
+    const movies = [movie("m2", "Zulu"), movie("m1", "Alien")];
+    const shows = [series("s1", "Bergerac")];
+
+    const tagged = tagTitles("movie", movies);
+
+    expect(tagged.map((title) => title.type)).toEqual(["movie", "movie"]);
+    tagged.forEach((title, index) => expect(title.summary).toBe(movies[index]));
+    expect(tagged).not.toBe(movies);
+    expect(tagTitles("series", shows)).toEqual([
+      { type: "series", summary: shows[0] },
+    ]);
+    expect(tagTitles("movie", [])).toEqual([]);
+  });
+});
+
+describe("TITLE_COLLATOR", () => {
+  it("orders numbers as numbers and ignores case and accents", () => {
+    // Asserts: the sorted order of numbered titles; equality across case and a precomposed accent.
+    expect(
+      ["Episode 10", "episode 2", "Episode 1"].sort(TITLE_COLLATOR.compare),
+    ).toEqual(["Episode 1", "episode 2", "Episode 10"]);
+    expect(
+      TITLE_COLLATOR.compare("AMELIE", `Am${String.fromCodePoint(0xe9)}lie`),
+    ).toBe(0);
   });
 });

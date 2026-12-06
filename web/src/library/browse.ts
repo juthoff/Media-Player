@@ -1,10 +1,10 @@
-import { genreKey, type LibraryData, type LibraryTitle } from "./buildRows";
-
-/** Orders titles and genres the way a person reads them: case, accents and digits aside. */
-const COLLATOR = new Intl.Collator(undefined, {
-  numeric: true,
-  sensitivity: "base",
-});
+import {
+  genreKey,
+  tagTitles,
+  TITLE_COLLATOR,
+  type LibraryData,
+  type LibraryTitle,
+} from "./buildRows";
 
 /** One choice of a browse page's genre picker. */
 export interface GenreOption {
@@ -31,12 +31,12 @@ export function titlesOfKind(
   data: LibraryData,
   kind: "movies" | "series",
 ): LibraryTitle[] {
-  const titles: LibraryTitle[] =
+  const titles =
     kind === "movies"
-      ? data.movies.map((summary) => ({ type: "movie", summary }))
-      : data.series.map((summary) => ({ type: "series", summary }));
+      ? tagTitles("movie", data.movies)
+      : tagTitles("series", data.series);
   return titles.sort((a, b) =>
-    COLLATOR.compare(a.summary.title, b.summary.title),
+    TITLE_COLLATOR.compare(a.summary.title, b.summary.title),
   );
 }
 
@@ -65,7 +65,7 @@ export function genreOptions(titles: readonly LibraryTitle[]): GenreOption[] {
     }
   }
   return [...options.values()].sort((a, b) =>
-    COLLATOR.compare(a.label, b.label),
+    TITLE_COLLATOR.compare(a.label, b.label),
   );
 }
 

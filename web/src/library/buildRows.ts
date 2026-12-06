@@ -45,11 +45,70 @@ export const MIN_GENRE_TITLES = 3;
 /** The most genre rows the home page shows: the largest genres win. */
 export const MAX_GENRE_ROWS = 8;
 
-/** Orders titles and headings the way a person reads them: case, accents and digits aside. */
-const COLLATOR = new Intl.Collator(undefined, {
+/**
+ * Orders titles, genres and headings the way a person reads them: case,
+ * accents and digits aside, so `Episode 2` sorts before `Episode 10`. The one
+ * collator every library page sorts with.
+ *
+ * @example
+ * ```ts
+ * ["Episode 10", "episode 2"].sort(TITLE_COLLATOR.compare); // ["episode 2", "Episode 10"]
+ * ```
+ */
+export const TITLE_COLLATOR = new Intl.Collator(undefined, {
   numeric: true,
   sensitivity: "base",
 });
+
+/**
+ * Tags movies as library titles.
+ *
+ * @param type - `"movie"`.
+ * @param summaries - Movies as `listMovies` lists them.
+ * @returns The tagged titles, in the order given.
+ */
+export function tagTitles(
+  type: "movie",
+  summaries: readonly MovieSummary[],
+): LibraryTitle[];
+/**
+ * Tags series as library titles.
+ *
+ * @param type - `"series"`.
+ * @param summaries - Series as `listSeries` lists them.
+ * @returns The tagged titles, in the order given.
+ */
+export function tagTitles(
+  type: "series",
+  summaries: readonly SeriesSummary[],
+): LibraryTitle[];
+/**
+ * Tags summaries of one kind with their type, so movies and series can share
+ * a row, a grid or a search. The one place a {@link LibraryTitle} is built.
+ * Pure: a new array of new tags around the same summary objects.
+ *
+ * @param type - What the summaries are.
+ * @param summaries - Movies or series, as their listing gives them.
+ * @returns The tagged titles, in the order given.
+ *
+ * @example
+ * ```ts
+ * tagTitles("series", data.series).map((t) => t.type); // ["series", …]
+ * ```
+ */
+export function tagTitles(
+  type: LibraryTitle["type"],
+  summaries: readonly (MovieSummary | SeriesSummary)[],
+): LibraryTitle[] {
+  // The overloads pair the type with its summaries, so the cast only restates
+  // what a caller already had to prove. A movie needs none: every field of
+  // MovieSummary is optional or shared, so either summary already fits it.
+  return summaries.map((summary) =>
+    type === "movie"
+      ? { type, summary }
+      : { type, summary: summary as SeriesSummary },
+  );
+}
 
 /**
  * A genre's key: its spelling trimmed and lower-cased, so `Drama`, `drama`
@@ -83,11 +142,8 @@ interface GenreBucket {
  */
 export function libraryTitles(data: LibraryData): LibraryTitle[] {
   return [
-    ...data.movies.map((summary): LibraryTitle => ({ type: "movie", summary })),
-    ...data.series.map((summary): LibraryTitle => ({
-      type: "series",
-      summary,
-    })),
+    ...tagTitles("movie", data.movies),
+    ...tagTitles("series", data.series),
   ];
 }
 
@@ -152,7 +208,8 @@ export function buildRows(data: LibraryData): HomeRow[] {
     .filter(([, bucket]) => bucket.titles.size >= MIN_GENRE_TITLES)
     .sort(
       ([, a], [, b]) =>
-        b.titles.size - a.titles.size || COLLATOR.compare(a.heading, b.heading),
+        b.titles.size - a.titles.size ||
+        TITLE_COLLATOR.compare(a.heading, b.heading),
     )
     .slice(0, MAX_GENRE_ROWS);
   for (const [key, bucket] of genres) {
@@ -161,7 +218,7 @@ export function buildRows(data: LibraryData): HomeRow[] {
       id: `genre:${key}`,
       heading: bucket.heading,
       titles: [...bucket.titles.values()].sort((a, b) =>
-        COLLATOR.compare(a.summary.title, b.summary.title),
+        TITLE_COLLATOR.compare(a.summary.title, b.summary.title),
       ),
     });
   }
@@ -170,7 +227,7 @@ export function buildRows(data: LibraryData): HomeRow[] {
       kind: "titles",
       id: "movies",
       heading: "Movies",
-      titles: data.movies.map((summary) => ({ type: "movie", summary })),
+      titles: tagTitles("movie", data.movies),
     });
   }
   if (data.series.length > 0) {
@@ -178,7 +235,7 @@ export function buildRows(data: LibraryData): HomeRow[] {
       kind: "titles",
       id: "series",
       heading: "Series",
-      titles: data.series.map((summary) => ({ type: "series", summary })),
+      titles: tagTitles("series", data.series),
     });
   }
   return rows;

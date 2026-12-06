@@ -1,4 +1,4 @@
-import type { LibraryTitle } from "./buildRows";
+import { TITLE_COLLATOR, type LibraryTitle } from "./buildRows";
 
 /**
  * Every combining mark: accents, Hebrew points, Arabic harakat. A fixed
@@ -8,12 +8,6 @@ const COMBINING_MARKS = /\p{M}/gu;
 
 /** Any run of whitespace, no-break spaces included. */
 const WHITESPACE = /\s+/gu;
-
-/** Orders results the way a person reads them: case, accents and digits aside. */
-const COLLATOR = new Intl.Collator(undefined, {
-  numeric: true,
-  sensitivity: "base",
-});
 
 /**
  * Folds a title or a query to the form search compares: decomposed (NFD),
@@ -39,31 +33,12 @@ export function foldForSearch(text: string): string {
 }
 
 /**
- * Whether a title matches a search query (#1307): the folded title contains
- * the folded query, so case and accents do not matter either way. The query
- * is compared as text, never as a pattern, so `(` or `.*` mean themselves. A
- * blank query matches nothing.
- *
- * @param title - The title.
- * @param query - What the viewer typed.
- * @returns True when the title matches.
- *
- * @example
- * ```ts
- * matchTitle("Amélie", "AMELIE"); // true
- * matchTitle("Heat", ".*");       // false
- * ```
- */
-export function matchTitle(title: string, query: string): boolean {
-  const folded = foldForSearch(query);
-  return folded !== "" && foldForSearch(title).includes(folded);
-}
-
-/**
- * The titles a search query finds, movies and series mixed: those whose title
- * starts with the query first, then those that contain it elsewhere, each
- * group in reading order (numbers as numbers). Pure; the input is not
- * changed.
+ * The titles a search query finds (#1307), movies and series mixed: a title
+ * matches when its folded form contains the folded query, so case and accents
+ * do not matter either way, and the query is compared as text, never as a
+ * pattern, so `(` or `.*` mean themselves. Those whose title starts with the
+ * query come first, then those that contain it elsewhere, each group in
+ * reading order (numbers as numbers). Pure; the input is not changed.
  *
  * @param titles - Every title of the library.
  * @param query - What the viewer typed.
@@ -101,6 +76,6 @@ export function searchTitles(
    * @returns The collator's comparison.
    */
   const byName = (a: LibraryTitle, b: LibraryTitle): number =>
-    COLLATOR.compare(a.summary.title, b.summary.title);
+    TITLE_COLLATOR.compare(a.summary.title, b.summary.title);
   return [...prefix.sort(byName), ...inner.sort(byName)];
 }
