@@ -1,4 +1,16 @@
 /**
+ * The longest device name the contract's `PairingRequest.deviceName` accepts,
+ * measured after the server's stripping: the one limit both the pairing form
+ * and the admin's issuing form stop their name field at (#1393).
+ *
+ * @example
+ * ```tsx
+ * <input maxLength={MAX_DEVICE_NAME_LENGTH} />
+ * ```
+ */
+export const MAX_DEVICE_NAME_LENGTH = 64;
+
+/**
  * Browsers to recognise, in the order they are tested: Edge and Chrome on iOS
  * both claim `Safari/` too, and Edge claims `Chrome/`, so the more specific
  * marks come first.

@@ -12,10 +12,7 @@ import { TitleDetail } from "./detail/TitleDetail";
 import { HomePage } from "./home/HomePage";
 import { LibraryProvider } from "./library/LibraryProvider";
 import { PairingPage } from "./pairing/PairingPage";
-import {
-  readBrowserEnvironment,
-  shouldSuggestHomeScreen,
-} from "./pairing/standalone";
+import { decideHomeScreenHint } from "./pairing/standalone";
 import { PlayerPage } from "./player/PlayerPage";
 import { type PageRoute, parseRoute, type Route, routeHash } from "./route";
 import { HomeScreenBanner } from "./shell/HomeScreenBanner";
@@ -128,10 +125,8 @@ export function App({ suggestHomeScreen }: AppProps = {}): ReactElement {
       setPaired(false);
     }),
   );
-  // Decided once: neither the browser nor its display mode changes under a page.
-  const [homeScreenHint] = useState(
-    () =>
-      suggestHomeScreen ?? shouldSuggestHomeScreen(readBrowserEnvironment()),
+  const [homeScreenHint] = useState(() =>
+    decideHomeScreenHint(suggestHomeScreen),
   );
   const [hintDismissed, setHintDismissed] = useState(
     readHomeScreenHintDismissed,

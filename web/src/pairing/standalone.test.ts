@@ -27,6 +27,10 @@
  * 6. `readBrowserEnvironment` copes with a browser that has neither
  *    `navigator.standalone` nor `matchMedia` (jsdom has neither):
  *    `navigatorStandalone` undefined and `displayModeStandalone` false.
+ * 7. `decideHomeScreenHint` is the one fallback `App` and `PairingPage` share
+ *    (#1393): the returned flag equals an explicit override, true or false,
+ *    even in Safari in the browser; without one it reads the browser (true for
+ *    Safari in the browser, false for Chrome on a Mac).
  *
  * Out of scope: how the hint is drawn (`PairingView.test.tsx`) and who
  * decides to show it (`PairingPage.test.tsx`); whether Safari really clears
@@ -36,6 +40,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   type BrowserEnvironment,
+  decideHomeScreenHint,
   isSafari,
   isStandalone,
   readBrowserEnvironment,
@@ -256,4 +261,33 @@ describe("readBrowserEnvironment", () => {
     expect(read.navigatorStandalone).toBeUndefined();
     expect(read.displayModeStandalone).toBe(false);
   });
+});
+
+describe("decideHomeScreenHint", () => {
+  it.each([true, false])(
+    "keeps an explicit %s whatever the browser",
+    (given) => {
+      // Asserts: the returned flag equals the override, in Safari in the browser (which alone would suggest).
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(IPHONE_SAFARI);
+
+      expect(decideHomeScreenHint(given)).toBe(given);
+    },
+  );
+
+  it.each([
+    {
+      label: "Safari in the browser",
+      userAgent: IPHONE_SAFARI,
+      expected: true,
+    },
+    { label: "Chrome on a Mac", userAgent: MAC_CHROME, expected: false },
+  ])(
+    "reads the browser without an override: $label",
+    ({ userAgent, expected }) => {
+      // Asserts: the returned flag, from the stubbed user agent with neither standalone signal.
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
+
+      expect(decideHomeScreenHint(undefined)).toBe(expected);
+    },
+  );
 });

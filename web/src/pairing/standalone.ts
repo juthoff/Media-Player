@@ -111,6 +111,25 @@ export function shouldSuggestHomeScreen(env: BrowserEnvironment): boolean {
 }
 
 /**
+ * Decides once whether a page shows the Home Screen hint: an explicit choice
+ * wins (stories and tests pass one), otherwise the running browser decides
+ * through {@link shouldSuggestHomeScreen}. The one fallback `App` and
+ * `PairingPage` share (#1393); neither the browser nor its display mode
+ * changes under a page, so callers keep the answer for the page's life.
+ *
+ * @param suggest - The caller's explicit choice; undefined to read the browser.
+ * @returns True when the hint should show.
+ *
+ * @example
+ * ```ts
+ * const [hint] = useState(() => decideHomeScreenHint(suggestHomeScreen));
+ * ```
+ */
+export function decideHomeScreenHint(suggest: boolean | undefined): boolean {
+  return suggest ?? shouldSuggestHomeScreen(readBrowserEnvironment());
+}
+
+/**
  * Reads the {@link BrowserEnvironment} from the running browser. The one place
  * that touches the globals; a browser that lacks `navigator.standalone` or
  * `matchMedia` (jsdom lacks both) reads as not standalone.

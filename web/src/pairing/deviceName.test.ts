@@ -16,6 +16,8 @@
  * 5. The name fits the contract's 64-character `deviceName`: the returned
  *    string's `length` for every user agent above and for a 10 000-character
  *    one.
+ * 6. `MAX_DEVICE_NAME_LENGTH`, the one limit both pairing forms cap their
+ *    field at (#1393), is the contract's 64: its value.
  *
  * Out of scope: iPadOS 13+ in its default desktop mode, which sends a
  * Macintosh user agent and is therefore named as a Mac (nothing in the string
@@ -25,10 +27,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { guessDeviceName } from "./deviceName";
-
-/** The longest `deviceName` the contract accepts. */
-const MAX_DEVICE_NAME_LENGTH = 64;
+import { guessDeviceName, MAX_DEVICE_NAME_LENGTH } from "./deviceName";
 
 /** One row of the user-agent table: a label, the string, and the expected name. */
 interface Case {
@@ -116,6 +115,13 @@ const PARTLY_UNKNOWN: Case[] = [
     expected: "Web browser",
   },
 ];
+
+describe("MAX_DEVICE_NAME_LENGTH", () => {
+  it("is the contract's 64-character limit", () => {
+    // Asserts: the exported value.
+    expect(MAX_DEVICE_NAME_LENGTH).toBe(64);
+  });
+});
 
 describe("guessDeviceName", () => {
   it.each(KNOWN)("names $label as $expected", ({ userAgent, expected }) => {

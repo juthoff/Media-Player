@@ -11,13 +11,8 @@ import {
   useRef,
 } from "react";
 
+import { MAX_DEVICE_NAME_LENGTH } from "../pairing/deviceName";
 import { IsolatedText } from "../ui/IsolatedText";
-
-/**
- * The longest device name the contract's `PairingRequest.deviceName` accepts;
- * the field stops the operator there.
- */
-const MAX_DEVICE_NAME_LENGTH = 64;
 
 /**
  * What the admin pairing screen shows. `form` asks for the admin token and the

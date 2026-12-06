@@ -14,9 +14,9 @@ administrator issued for it. A browser without a token sees this instead of the 
 | `PairingView.stories.test.tsx` | Renders every story and checks what each one promises. |
 | `PairingPage.tsx` | `PairingPage({ client, onPaired, suggestHomeScreen })`: the container that runs one attempt, `startPairing` → `pollForToken` (#1005) or `claimPairing` with an issued code (#1008), then `writeDeviceToken` → `onPaired()`, or `unsaved` when the browser refuses the token (#1288), one per tab; it decides the Home Screen hint once, from the browser unless told (#1298). |
 | `PairingPage.test.tsx` | The prefilled name, the trimmed name sent once, the code shown and the poll's options, the token stored before `onPaired`, a token storage refuses, each ending, Start over, abort on unmount, the per-tab lock and the notice a refused press shows, StrictMode, the issued code: claimed once, each answer's error, a 429's wait, never persisted, and the Home Screen hint, told or read from a stubbed browser. |
-| `deviceName.ts` | `guessDeviceName(userAgent)`: "Safari on iPhone" and the like, the name field's starting value. |
-| `deviceName.test.ts` | Real user agents of each browser and platform, the unknown cases, and the length bound. |
-| `standalone.ts` | `HOME_SCREEN_HINT`, the hint's one text, and `readBrowserEnvironment()`, `isStandalone(env)`, `isSafari(userAgent)` and `shouldSuggestHomeScreen(env)`: whether to show it (#1298), here and in the shell's banner. |
+| `deviceName.ts` | `guessDeviceName(userAgent)`: "Safari on iPhone" and the like, the name field's starting value; and `MAX_DEVICE_NAME_LENGTH`, the contract's 64, which this form and `../admin`'s both cap their field at (#1393). |
+| `deviceName.test.ts` | Real user agents of each browser and platform, the unknown cases, the length bound, and the limit's value. |
+| `standalone.ts` | `HOME_SCREEN_HINT`, the hint's one text, and `readBrowserEnvironment()`, `isStandalone(env)`, `isSafari(userAgent)` and `shouldSuggestHomeScreen(env)`: whether to show it (#1298), here and in the shell's banner; `decideHomeScreenHint(suggest)`, the one fallback from an explicit choice to the browser that `PairingPage` and `App` share (#1393). |
 | `standalone.test.ts` | Each standalone signal alone, both and neither; Safari on iPhone, iPad and Mac; the browsers that also say `Safari/` or `Version/`; the decision; and the globals read, present or missing. |
 
 ## How it works

@@ -4,13 +4,8 @@ import "../ui/authScreen.css";
 import { type FormEvent, type ReactElement, useId } from "react";
 
 import { IsolatedText } from "../ui/IsolatedText";
+import { MAX_DEVICE_NAME_LENGTH } from "./deviceName";
 import { HOME_SCREEN_HINT } from "./standalone";
-
-/**
- * The longest device name the contract's `PairingRequest.deviceName` accepts,
- * measured after the server's stripping; the field stops the user there.
- */
-const MAX_DEVICE_NAME_LENGTH = 64;
 
 /**
  * The longest issued code the field takes: the contract's 256-character

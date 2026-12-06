@@ -9,7 +9,7 @@ import {
 } from "../api/pairing";
 import { guessDeviceName } from "./deviceName";
 import { PairingView, type PairingViewState } from "./PairingView";
-import { readBrowserEnvironment, shouldSuggestHomeScreen } from "./standalone";
+import { decideHomeScreenHint } from "./standalone";
 
 /**
  * The controller of this tab's running pairing attempt, or null: set when one
@@ -156,10 +156,8 @@ export function PairingPage({
   const [deviceName, setDeviceName] = useState(
     () => defaultDeviceName ?? guessDeviceName(navigator.userAgent),
   );
-  // Read once: neither the browser nor its display mode changes under a page.
-  const [homeScreenHint] = useState(
-    () =>
-      suggestHomeScreen ?? shouldSuggestHomeScreen(readBrowserEnvironment()),
+  const [homeScreenHint] = useState(() =>
+    decideHomeScreenHint(suggestHomeScreen),
   );
   const [issuedCode, setIssuedCode] = useState("");
   const [phase, setPhase] = useState<Phase>(IDLE);
