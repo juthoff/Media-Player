@@ -191,14 +191,15 @@ export function PairingPage({
   };
 
   /**
-   * Stores the token, then tells the app. In that order: App reads the token
-   * back as soon as `onPaired` runs. A browser that refuses to store it shows
-   * `unsaved` and the app is never told (#1288): its every request would go
-   * out without a token.
+   * Stores the issued token, then tells the app. In that order: App reads the
+   * token back as soon as `onPaired` runs. Named for what it does rather than
+   * the outcome, because the outcome is not always `paired` (#1315): a browser
+   * that refuses to store the token shows `unsaved` and the app is never told
+   * (#1288), since its every request would go out without a token.
    *
    * @param token - The device token the server issued.
    */
-  const paired = (token: string): void => {
+  const storeToken = (token: string): void => {
     if (!writeDeviceToken(token)) {
       setPhase({ status: "unsaved" });
       return;
@@ -253,7 +254,7 @@ export function PairingPage({
         return;
       }
       if (result.outcome === "approved") {
-        paired(result.token.token);
+        storeToken(result.token.token);
         return;
       }
       setPhase(endPhase(result.outcome));
@@ -287,7 +288,7 @@ export function PairingPage({
         return;
       }
       if (result.status === "approved") {
-        paired(result.token.token);
+        storeToken(result.token.token);
         return;
       }
       // An issued code is approved when it is issued; one that is still
