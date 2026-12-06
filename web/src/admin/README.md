@@ -13,15 +13,15 @@ every `startPairing` slot (#362, #555).
 | `AdminPairingView.test.tsx` | The password and name fields, submitting and its guards, each error, the grouped code, the expiry `<time>`, the isolated name, Copy and Done, the always-present copy status, focus moving only on a status change, and nothing stored or fetched. |
 | `AdminPairingView.stories.tsx` | One story per state, both Copy outcomes and a right-to-left name. |
 | `AdminPairingView.stories.test.tsx` | Renders every story and checks what each one promises. |
-| `AdminPairingPage.tsx` | `AdminPairingPage({ client, clipboard?, now? })`: the container that calls `issuePairing`, drops the code at its expiry and copies it. |
-| `AdminPairingPage.test.tsx` | Issuing once, each error and its wording, Copy with and without a clipboard, expiry on an injected clock, Done, the focus after Issue, Done and expiry, Copy announced through one status node, abort on unmount, and neither credential in the URL, storage, the console or the page once a code is shown. |
+| `AdminPairingPage.tsx` | `AdminPairingPage({ client, clipboard?, now? })`: the container that calls `issuePairing`, drops the code at its expiry (re-checked when the tab becomes visible) and copies it, and forgets the admin token on Done. |
+| `AdminPairingPage.test.tsx` | Issuing once, each error and its wording, Copy with and without a clipboard, expiry on an injected clock and on the tab becoming visible again, Done clearing the token, the focus after Issue, Done and expiry, Copy announced through one status node, abort and listener removal on unmount, and neither credential in the URL, storage, the console or the page once a code is shown. |
 
 ## How it works
 
 ```
 form ──Issue code──► form (issuing) ──issuePairing──► issued ──expiresAt passes──► form, "expired"
-                            ├─ 401/403 ──► form, "not accepted"       │
-                            └─ anything else ──► form, "try again"    └─ Done ──► form
+                            ├─ 401/403 ──► form, "not accepted"       │   (timer, or tab visible again)
+                            └─ anything else ──► form, "try again"    └─ Done ──► form, token cleared
 ```
 
 `App` renders `AdminPairingPage` whenever the hash is exactly `#/admin/pairing`, paired or not:
@@ -38,9 +38,20 @@ the grouping spaces before it claims it.
   honour where they ignore `off`. React copies a controlled input's value into its `value`
   attribute, so the view removes that attribute after every render and the token is never in the
   page's HTML. Once a code is shown the form is unmounted, so the token is not in the page at all.
+- **Done forgets the admin token** (#1291). The token stays in the page's state while a code is
+  shown, and through an error or an expired code, so the operator can try again without retyping
+  it. Done means the operator is finished, so it clears the token as well as the code: the form
+  returns with an empty `Admin token` field and the next code needs the token typed again. The
+  view's field is controlled by that state and the form is unmounted while a code is shown, so
+  nothing else holds it. No idle timeout was added: the page holds the token only while it is open.
 - **The code goes at its expiry.** A timer set for `expiresAt` (on an injectable clock) puts the
   form back with "expired", so a stale code is never on screen to be read out. Done drops it
-  earlier, and an `expiresAt` already past, or unparseable, is never shown.
+  earlier, and an `expiresAt` already past, or unparseable, is never shown. A hidden tab's timers
+  may be throttled, or held while the machine sleeps, so the timer can fire late; while a code is
+  shown the page also listens for `visibilitychange` and, when the tab becomes visible, compares
+  `expiresAt` with the clock again and shows the expired form at once if it has passed (#1291).
+  The listener exists only while a code is shown and is removed when it goes or the page unmounts.
+  The server refuses an expired code either way; this only keeps a dead one off the screen.
 - **Errors are fixed words.** A 401 or 403 judges the admin token; anything else says try again.
   An error's own message is never shown, since a fetch error can quote the request's headers.
 - **Copy may be unavailable.** `navigator.clipboard` exists only in a secure context, and the LAN

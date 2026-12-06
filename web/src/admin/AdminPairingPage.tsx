@@ -28,7 +28,8 @@ type FormPhase = Omit<
 
 /**
  * Where the page is. The admin token and the name live in their own state, so
- * they survive an issued code and the operator can issue another.
+ * they survive an error or an expired code and the operator can issue again;
+ * Done clears the token (#1291).
  */
 type Phase = FormPhase | Extract<AdminPairingViewState, { status: "issued" }>;
 
@@ -64,9 +65,12 @@ function issueError(error: unknown): "unauthorized" | "failed" {
  *
  * The admin token and the code are credentials, so both live in this
  * component's state only: never in the URL, storage or a log, and gone when
- * the page unmounts. The code is also dropped the moment it expires, with a
- * timer set for its `expiresAt`, and when the operator presses Done. A
- * request in flight is aborted on unmount and its late answer ignored.
+ * the page unmounts. Done drops both: the code, and the token, which the
+ * operator types again for the next code (#1291). The code is also dropped
+ * the moment it expires, with a timer set for its `expiresAt`, and checked
+ * again when the tab becomes visible, since a hidden tab's timer may fire
+ * late. A request in flight is aborted on unmount and its late answer
+ * ignored.
  *
  * @example
  * ```tsx
@@ -101,6 +105,31 @@ export function AdminPairingPage({
     clearTimeout(expiry.current);
     expiry.current = undefined;
   };
+
+  /** The shown code's `expiresAt`, or null while the form is shown. */
+  const shownExpiresAt = phase.status === "issued" ? phase.expiresAt : null;
+  // A hidden tab's timers may be throttled or held through sleep, so the
+  // expiry timer can fire late. While a code is shown, its expiry is checked
+  // again the moment the tab becomes visible, and a code already past it goes
+  // at once rather than when the late timer gets round to it.
+  useEffect(() => {
+    if (shownExpiresAt === null) {
+      return undefined;
+    }
+    /** Drops the code if the tab is visible again and the code has expired. */
+    const recheck = (): void => {
+      if (
+        document.visibilityState === "visible" &&
+        !(Date.parse(shownExpiresAt) - now() > 0)
+      ) {
+        clearTimeout(expiry.current);
+        expiry.current = undefined;
+        setPhase(EXPIRED);
+      }
+    };
+    document.addEventListener("visibilitychange", recheck);
+    return () => document.removeEventListener("visibilitychange", recheck);
+  }, [shownExpiresAt, now]);
 
   /** Issues one code; a second press while one is in flight does nothing. */
   const issue = async (): Promise<void> => {
@@ -210,6 +239,8 @@ export function AdminPairingPage({
       onCopy={() => void copy()}
       onDone={() => {
         stopExpiry();
+        // The operator is finished: the token is not kept for a next code.
+        setAdminToken("");
         setPhase(IDLE);
       }}
     />

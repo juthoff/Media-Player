@@ -42,10 +42,12 @@
  *    already past when the answer arrives shows the expired form at once;
  *    unmounting while a code is shown leaves no timer behind
  *    (`vi.getTimerCount()`) and `console.error` uncalled.
- * 7. Done returns to the form: the `<code>` element's absence, the absence of
- *    every error message (also after the old `expiresAt` passes), the
- *    `Admin token` field's `value` (kept, so another code can be issued) and
- *    `issuePairing`'s call count after a second Issue code.
+ * 7. Done returns to the form and forgets the admin token (#1291): the
+ *    `<code>` element's absence, the absence of every error message (also
+ *    after the old `expiresAt` passes), the `Admin token` field's `value`
+ *    (empty), the `Device name` field's `value` (kept), `Issue code`'s
+ *    `disabled` flag until the token is typed again, and `issuePairing`'s
+ *    call count and token argument after a second Issue code.
  * 8. Unmounting while issuing aborts the request and ignores its late answer:
  *    the `aborted` flag of the signal given to `issuePairing`, and
  *    `console.error`'s call count after the late answer.
@@ -66,6 +68,15 @@
  *     the `status` role's element and its `textContent` (empty) before Copy,
  *     and that the element after Copy resolves is the same node, now holding
  *     `Copied.`.
+ * 14. Expiry is re-checked when the tab becomes visible again (#1291), since a
+ *     hidden tab's timers may be throttled: with the clock moved to
+ *     `expiresAt` while hidden and the timer not yet fired, a
+ *     `visibilitychange` to `visible` removes the `<code>` element and shows
+ *     the `alert` role's `expired` text at once; a `visibilitychange` to
+ *     `hidden` leaves the code; a clock 1 ms short of `expiresAt` leaves the
+ *     code on `visible`; and unmounting removes the `visibilitychange`
+ *     listener (the handler given to `document.removeEventListener` is the
+ *     one given to `addEventListener`).
  *
  * Out of scope: HTTP and the empty-token refusal (`api/client.test.ts`), how
  * each state is drawn (`AdminPairingView.test.tsx`), and routing to the page
@@ -234,20 +245,42 @@ interface Rendered {
 }
 
 /**
- * Renders the page over fresh fakes, with `now` fixed at {@link NOW}.
+ * Renders the page over fresh fakes, with `now` fixed at {@link NOW} unless a
+ * test hands in a clock it moves itself.
  *
+ * @param now - The clock the page measures expiry on.
  * @returns The fakes, the container and `unmount`.
  */
-function renderPage(): Rendered {
+function renderPage(now: () => number = () => NOW): Rendered {
   const fake = fakes();
   const { container, unmount } = render(
     <AdminPairingPage
       client={fake.client}
       clipboard={fake.clipboard}
-      now={() => NOW}
+      now={now}
     />,
   );
   return { fake, container, unmount };
+}
+
+/**
+ * Sets `document.visibilityState` and dispatches `visibilitychange`, as a
+ * browser does when the tab is hidden or shown. The property is restored when
+ * the test finishes.
+ *
+ * @param state - The visibility the tab moves to.
+ */
+function setVisibility(state: DocumentVisibilityState): void {
+  Object.defineProperty(document, "visibilityState", {
+    value: state,
+    configurable: true,
+  });
+  onTestFinished(() => {
+    delete (document as { visibilityState?: unknown }).visibilityState;
+  });
+  act(() => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
 }
 
 /**
@@ -638,9 +671,58 @@ describe("AdminPairingPage", () => {
     });
   });
 
+  describe("expiry on becoming visible", () => {
+    it("shows the expired form at once when the tab becomes visible after expiresAt passed while hidden", async () => {
+      // Asserts: <code> present after the hidden change; absent after the visible change; alert textContent.
+      const clock = { at: NOW };
+      const { fake, container } = renderPage(() => clock.at);
+      await issue(fake);
+
+      setVisibility("hidden");
+      clock.at = NOW + LIFETIME_MS;
+      // The real timer is still 10 minutes out, as a throttled one would be.
+      expect(codeElement(container)?.textContent).toBe(GROUPED_CODE);
+
+      setVisibility("visible");
+
+      expect(codeElement(container)).toBeNull();
+      expect(screen.getByRole("alert").textContent).toBe(EXPIRED);
+    });
+
+    it("leaves a code that has not yet expired when the tab becomes visible", async () => {
+      // Asserts: <code> textContent after the visible change; absence of an alert.
+      const clock = { at: NOW };
+      const { fake, container } = renderPage(() => clock.at);
+      await issue(fake);
+
+      setVisibility("hidden");
+      clock.at = NOW + LIFETIME_MS - 1;
+      setVisibility("visible");
+
+      expect(codeElement(container)?.textContent).toBe(GROUPED_CODE);
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("removes its visibilitychange listener on unmount", async () => {
+      // Asserts: the handler document.removeEventListener receives for visibilitychange is the one addEventListener received.
+      const added = vi.spyOn(document, "addEventListener");
+      const removed = vi.spyOn(document, "removeEventListener");
+      const { fake, unmount } = renderPage();
+      await issue(fake);
+      const listener = added.mock.calls.find(
+        ([type]) => type === "visibilitychange",
+      )?.[1];
+      expect(listener).toBeDefined();
+
+      unmount();
+
+      expect(removed).toHaveBeenCalledWith("visibilitychange", listener);
+    });
+  });
+
   describe("done", () => {
-    it("returns to the form with no error and no code, keeping the token so another code can be issued", async () => {
-      // Asserts: absence of <code> and of every error message, also after expiresAt passes; Admin token value; issuePairing call count after a second Issue code.
+    it("returns to the form with no error and no code, and forgets the admin token", async () => {
+      // Asserts: absence of <code> and of every error message, also after expiresAt passes; Admin token value (empty); Device name value (kept); Issue code disabled until the token is retyped; issuePairing call count and token after a second Issue code.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const { fake, container } = renderPage();
       await issue(fake);
@@ -652,7 +734,9 @@ describe("AdminPairingPage", () => {
       for (const message of [UNAUTHORIZED, FAILED, EXPIRED]) {
         expect(screen.queryByText(message), message).toBeNull();
       }
-      expect(tokenField().value).toBe(ADMIN_TOKEN);
+      expect(tokenField().value).toBe("");
+      expect(nameField().value).toBe(TYPED_NAME);
+      expect(issueButton().disabled).toBe(true);
 
       act(() => {
         vi.advanceTimersByTime(LIFETIME_MS);
@@ -661,10 +745,13 @@ describe("AdminPairingPage", () => {
         expect(screen.queryByText(message), message).toBeNull();
       }
 
-      fireEvent.change(nameField(), { target: { value: "Bedroom TV" } });
+      fireEvent.click(issueButton());
+      expect(fake.issuePairing).toHaveBeenCalledTimes(1);
+
+      fireEvent.change(tokenField(), { target: { value: "admin-retyped" } });
       fireEvent.click(issueButton());
       expect(fake.issuePairing).toHaveBeenCalledTimes(2);
-      expect(fake.issuePairing.mock.calls[1]?.[1]).toBe(ADMIN_TOKEN);
+      expect(fake.issuePairing.mock.calls[1]?.[1]).toBe("admin-retyped");
     });
   });
 
