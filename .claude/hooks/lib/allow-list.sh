@@ -14,6 +14,8 @@
 #                                 these are pre-approved for writes and for tsc/tsx
 #   is_listed_any <abs-path>      path lies in a relative entry OR an ABSOLUTE entry under
 #                                 /private/tmp/claude-<uid>/; absolute entries only pre-approve tsc/tsx
+#   is_claude_scratchpad <path>   path is Claude Code's per-session scratchpad,
+#                                 /private/tmp/claude-<uid>/s/<digits>/scratchpad, or lies inside it
 #
 # Both predicates accept the /tmp alias, refuse any path containing a `..` or `.` component, and
 # ignore absolute entries that point at Claude Code's own state (the claude-<uid> root itself,
@@ -146,3 +148,22 @@ _allow_match() {
 
 is_listed_project() { _allow_match project "$1"; }
 is_listed_any() { _allow_match 'project abs' "$1"; }
+
+# Claude Code's own scratchpad: the harness hands each session
+# /private/tmp/claude-<uid>/s/<digits>/scratchpad and names it in the session's environment. The
+# digits are not in the hook input (its session_id is a UUID), so any session's scratchpad passes,
+# not only the caller's; every one of them belongs to this uid. The /tmp alias is accepted, a `..`
+# or `.` component or a newline is not, and the uid must be this user's.
+#
+#   is_claude_scratchpad /private/tmp/claude-501/s/458530993931/scratchpad/issue.json   # → 0
+#   is_claude_scratchpad /private/tmp/claude-501/s/458530993931/tool-results/r.txt      # → 1
+is_claude_scratchpad() {
+  local path root pattern
+  case "$1" in *$'\n'*) return 1 ;; esac
+  path=$(_allow_canonical "$1")
+  [ -z "$path" ] && return 1
+  root=$(tmp_root) || return 1
+  # The root is /private/tmp/claude-<digits>: no character in it is special to a regex.
+  pattern="^$root/s/[0-9]+/scratchpad(/.*)?\$"
+  [[ "$path" =~ $pattern ]]
+}

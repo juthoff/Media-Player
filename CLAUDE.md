@@ -105,12 +105,13 @@ because quoted text is where inline programs hide. The rules, each enforced by a
 - **Data files under a `scripts/` folder are never opened** (`block-scripts-data-reads.sh`);
   only code and `.md` there are.
 
-**Temporary files** live only in this repo's project tmp dir,
-`/private/tmp/claude-<uid>/<project dir with / as ->` (alias under `/tmp/`), and inside it only in
-the session's own `<session-id>/scratchpad` or in a subdirectory listed in
-`.claude/tmp-subdirs.allow`. The session's own scratchpad needs no listing: a redirect or `tee`
-into it passes `tmp-dir-guard.sh` silently. A new subdirectory is named in the plan first and then
-added to that file; the edit is the approval. Scratch scripts written there may not contain loops or path
+**Temporary files** live only in the session scratchpad Claude Code names in the environment,
+`/private/tmp/claude-<uid>/s/<id>/scratchpad`, or in a subdirectory of this repo's project tmp dir,
+`/private/tmp/claude-<uid>/<project dir with / as ->` (alias under `/tmp/`), listed in
+`.claude/tmp-subdirs.allow`. The scratchpad needs no listing: a Write there is allowed and a
+redirect or `tee` into it passes `tmp-dir-guard.sh` silently. A write anywhere else in the project
+tmp dir is denied, with those two places as the reason, rather than prompting. A new subdirectory is named in the plan first and then
+added to that file; the edit is the approval. Scratch scripts written in either place may not contain loops or path
 variables (`scratch-script-guard.sh`); a `tsc`/`tsx` run on listed paths is pre-approved
 (`allow-scratch-ts.sh`).
 

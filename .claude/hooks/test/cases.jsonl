@@ -64,14 +64,14 @@
 {"expect":"deny","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"mktemp -d"}}
 {"expect":"deny","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"ls /tmp/foo"}}
 {"expect":"deny","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"make test > TMP_ROOT/other/log.txt"}}
-{"expect":"ask","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"mkdir -p TMP_PREFIX/unlisted"}}
-{"expect":"ask","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"make test > TMP_ALIAS/unlisted/log.txt"}}
+{"expect":"deny","reason":"not in a listed subdirectory","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"mkdir -p TMP_PREFIX/unlisted"}}
+{"expect":"deny","reason":"not in a listed subdirectory","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"make test > TMP_ALIAS/unlisted/log.txt"}}
 {"expect":"pass","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"make test > TMP_PREFIX/630713f3-5753-4e0b-bd30-6f5027f4b9b4/scratchpad/hook-fixtures/log.txt 2>&1"}}
 {"expect":"pass","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"cat TMP_PREFIX/anything/x.log 2>/dev/null"}}
 {"expect":"pass","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"git status"}}
 {"expect":"deny","hook":"tmp-dir-guard","tool_name":"Write","tool_input":{"file_path":"/tmp/foo.txt","content":"x"}}
-{"expect":"ask","hook":"tmp-dir-guard","tool_name":"Write","tool_input":{"file_path":"TMP_PREFIX/unlisted/a.txt","content":"x"}}
-{"expect":"ask","hook":"tmp-dir-guard","tool_name":"Write","tool_input":{"file_path":"TMP_PREFIX/630713f3-5753-4e0b-bd30-6f5027f4b9b4/scratchpad/hook-fixtures/../x.txt","content":"x"}}
+{"expect":"deny","reason":"not in a listed subdirectory","hook":"tmp-dir-guard","tool_name":"Write","tool_input":{"file_path":"TMP_PREFIX/unlisted/a.txt","content":"x"}}
+{"expect":"deny","reason":"not in a listed subdirectory","hook":"tmp-dir-guard","tool_name":"Write","tool_input":{"file_path":"TMP_PREFIX/630713f3-5753-4e0b-bd30-6f5027f4b9b4/scratchpad/hook-fixtures/../x.txt","content":"x"}}
 {"expect":"allow","hook":"tmp-dir-guard","tool_name":"Write","tool_input":{"file_path":"TMP_PREFIX/630713f3-5753-4e0b-bd30-6f5027f4b9b4/scratchpad/hook-fixtures/a.txt","content":"x"}}
 {"expect":"allow","hook":"tmp-dir-guard","tool_name":"Edit","tool_input":{"file_path":"TMP_ALIAS/630713f3-5753-4e0b-bd30-6f5027f4b9b4/scratchpad/hook-fixtures/a.txt","old_string":"x","new_string":"y"}}
 {"expect":"allow","hook":"tmp-dir-guard","tool_name":"Read","tool_input":{"file_path":"TMP_PREFIX/some-session/tool-results/r.txt"}}
@@ -83,16 +83,37 @@
 {"expect":"ask","hook":"tmp-dir-guard","tool_name":"Write","tool_input":{"file_path":"TMP_ROOT/ts-scratch-example/a.ts","content":"x"}}
 {"expect":"allow","hook":"tmp-dir-guard","tool_name":"Write","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b","tool_input":{"file_path":"TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/pr-body.md"}}
 {"expect":"allow","hook":"tmp-dir-guard","tool_name":"Edit","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b","tool_input":{"file_path":"TMP_ALIAS/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/x.json"}}
-{"expect":"ask","hook":"tmp-dir-guard","tool_name":"Write","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b","tool_input":{"file_path":"TMP_PREFIX/5ca043ca-74ca-420f-99f0-645c875a57a9/scratchpad/pr-body.md"}}
-{"expect":"ask","hook":"tmp-dir-guard","tool_name":"Write","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b","tool_input":{"file_path":"TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/../../other/x"}}
-{"expect":"ask","hook":"tmp-dir-guard","tool_name":"Write","session_id":"../x","tool_input":{"file_path":"TMP_PREFIX/../x/scratchpad/y"}}
-{"expect":"ask","hook":"tmp-dir-guard","tool_name":"Write","tool_input":{"file_path":"TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/no-session.md"}}
+{"expect":"deny","reason":"not in a listed subdirectory","hook":"tmp-dir-guard","tool_name":"Write","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b","tool_input":{"file_path":"TMP_PREFIX/5ca043ca-74ca-420f-99f0-645c875a57a9/scratchpad/pr-body.md"}}
+{"expect":"deny","reason":"not in a listed subdirectory","hook":"tmp-dir-guard","tool_name":"Write","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b","tool_input":{"file_path":"TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/../../other/x"}}
+{"expect":"deny","reason":"not in a listed subdirectory","hook":"tmp-dir-guard","tool_name":"Write","session_id":"../x","tool_input":{"file_path":"TMP_PREFIX/../x/scratchpad/y"}}
+{"expect":"deny","reason":"not in a listed subdirectory","hook":"tmp-dir-guard","tool_name":"Write","tool_input":{"file_path":"TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/no-session.md"}}
 {"expect":"pass","hook":"tmp-dir-guard","tool_name":"Bash","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b","tool_input":{"command":"go -C PROJECT_DIR/server test ./internal/naming/ -count=1 -v > TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/after.txt 2>&1; tail -5 TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/after.txt"}}
 {"expect":"pass","hook":"tmp-dir-guard","tool_name":"Bash","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b","tool_input":{"command":"npx tsc --noEmit 2>&1 | tee TMP_ALIAS/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/tsc.log"}}
 {"expect":"pass","hook":"tmp-dir-guard","tool_name":"Bash","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b","tool_input":{"command":"mkdir -p TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/probe"}}
-{"expect":"ask","hook":"tmp-dir-guard","tool_name":"Bash","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b","tool_input":{"command":"make test > TMP_PREFIX/5ca043ca-74ca-420f-99f0-645c875a57a9/scratchpad/log.txt 2>&1"}}
-{"expect":"ask","hook":"tmp-dir-guard","tool_name":"Bash","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b","tool_input":{"command":"make test > TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/../../other/log.txt"}}
-{"expect":"ask","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"make test > TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/log.txt 2>&1"}}
+{"expect":"deny","reason":"not in a listed subdirectory","hook":"tmp-dir-guard","tool_name":"Bash","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b","tool_input":{"command":"make test > TMP_PREFIX/5ca043ca-74ca-420f-99f0-645c875a57a9/scratchpad/log.txt 2>&1"}}
+{"expect":"deny","reason":"not in a listed subdirectory","hook":"tmp-dir-guard","tool_name":"Bash","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b","tool_input":{"command":"make test > TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/../../other/log.txt"}}
+{"expect":"deny","reason":"not in a listed subdirectory","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"make test > TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/log.txt 2>&1"}}
+{"expect":"allow","hook":"tmp-dir-guard","tool_name":"Write","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b","tool_input":{"file_path":"TMP_ROOT/s/458530993931/scratchpad/issue.json","content":"x"}}
+{"expect":"allow","hook":"tmp-dir-guard","tool_name":"Edit","tool_input":{"file_path":"TMP_ROOT_ALIAS/s/458530993931/scratchpad/sub/x.json","old_string":"x","new_string":"y"}}
+{"expect":"allow","hook":"tmp-dir-guard","tool_name":"Read","tool_input":{"file_path":"TMP_ROOT/s/458530993931/scratchpad/issue.json"}}
+{"expect":"pass","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"make test > TMP_ROOT/s/458530993931/scratchpad/log.txt 2>&1"}}
+{"expect":"pass","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"mkdir -p TMP_ROOT_ALIAS/s/458530993931/scratchpad/probe"}}
+{"expect":"pass","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"ls TMP_ROOT/s/458530993931/scratchpad"}}
+{"expect":"deny","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"ls TMP_ROOT/s"}}
+{"expect":"deny","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"make test > TMP_ROOT/s/458530993931/tool-results/log.txt"}}
+{"expect":"deny","hook":"tmp-dir-guard","tool_name":"Write","tool_input":{"file_path":"TMP_ROOT/s/458530993931/scratchpad/../../other/x","content":"x"}}
+{"expect":"deny","hook":"tmp-dir-guard","tool_name":"Write","tool_input":{"file_path":"TMP_ROOT/s/458530993931/scratchpad/./x","content":"x"}}
+{"expect":"deny","hook":"tmp-dir-guard","tool_name":"Write","tool_input":{"file_path":"TMP_ROOT/s/abc/scratchpad/x","content":"x"}}
+{"expect":"deny","hook":"tmp-dir-guard","tool_name":"Write","tool_input":{"file_path":"TMP_ROOT/s/458530993931/tool-results/x","content":"x"}}
+{"expect":"deny","hook":"tmp-dir-guard","tool_name":"Write","tool_input":{"file_path":"TMP_ROOT/s/458530993931/scratchpadx/y","content":"x"}}
+{"expect":"deny","hook":"tmp-dir-guard","tool_name":"Write","tool_input":{"file_path":"TMP_ROOT/s/458530993931/scratchpad/a\nb","content":"x"}}
+{"expect":"deny","hook":"tmp-dir-guard","tool_name":"Write","tool_input":{"file_path":"/private/tmp/claude-0/s/458530993931/scratchpad/x","content":"x"}}
+{"expect":"deny","hook":"tmp-dir-guard","tool_name":"Read","tool_input":{"file_path":"TMP_ROOT/s/458530993931/tool-results/r.txt"}}
+{"expect":"deny","reason":"Write it in your session scratchpad","hook":"tmp-dir-guard","tool_name":"Write","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b","tool_input":{"file_path":"TMP_PREFIX/644391041844/scratchpad/issue.json","content":"x"}}
+{"expect":"deny","reason":"session scratchpad","hook":"tmp-dir-guard","tool_name":"Write","tool_input":{"file_path":"/tmp/foo.txt","content":"x"}}
+{"expect":"deny","hook":"scratch-script-guard","tool_name":"Write","tool_input":{"file_path":"TMP_ROOT/s/458530993931/scratchpad/probe.sh","content":"#!/bin/sh\nfor f in a b; do echo f; done\n"}}
+{"expect":"deny","hook":"scratch-script-guard","tool_name":"Edit","tool_input":{"file_path":"TMP_ROOT_ALIAS/s/458530993931/scratchpad/probe.py","old_string":"x","new_string":"out = '/private/tmp/claude-501/x'\n"}}
+{"expect":"pass","hook":"scratch-script-guard","tool_name":"Write","tool_input":{"file_path":"TMP_ROOT/s/458530993931/scratchpad/probe.sh","content":"#!/bin/sh\necho hi\n"}}
 {"expect":"deny","hook":"scratch-script-guard","tool_name":"Write","tool_input":{"file_path":"TMP_PREFIX/s/a.py","content":"import json\nfor x in data:\n    print(x)\n"}}
 {"expect":"deny","hook":"scratch-script-guard","tool_name":"Write","tool_input":{"file_path":"TMP_PREFIX/s/a.py","content":"ids = [r['id'] for r in rows]\n"}}
 {"expect":"deny","hook":"scratch-script-guard","tool_name":"Write","tool_input":{"file_path":"TMP_PREFIX/s/a.py","content":"out = '/private/tmp/claude-501/x'\n"}}
@@ -730,7 +751,7 @@
 {"expect":"deny","reason":"deny-escaped-whitespace.sh could not check this call","hook":"deny-escaped-whitespace","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/perl-0ne-fails:STUB_PATH_TAIL"},"tool_input":{"command":"grep -n func\\ x f"}}
 {"expect":"deny","reason":"tmp-dir-guard.sh could not check this call","hook":"tmp-dir-guard","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/perl-0ne-fails:STUB_PATH_TAIL"},"tool_input":{"command":"git status"}}
 {"expect":"deny","reason":"deny-escaped-whitespace.sh could not check this call","hook":"deny-escaped-whitespace","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/perl-0ne-fails:STUB_PATH_TAIL"},"tool_input":{"command":"ls server"}}
-{"expect":"ask","hook":"tmp-dir-guard","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/perl-0ne-fails:STUB_PATH_TAIL"},"tool_input":{"command":"mkdir -p TMP_PREFIX/unlisted"}}
+{"expect":"deny","reason":"not in a listed subdirectory","hook":"tmp-dir-guard","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/perl-0ne-fails:STUB_PATH_TAIL"},"tool_input":{"command":"mkdir -p TMP_PREFIX/unlisted"}}
 {"expect":"deny","reason":"block-scripts-data-reads.sh could not check this call","hook":"block-scripts-data-reads","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-fails:STUB_PATH_TAIL"},"tool_input":{"command":"cat 'server/scripts/a b.csv'"}}
 {"expect":"deny","reason":"guard-local-only-staging.sh could not check this call","hook":"guard-local-only-staging","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-fails:STUB_PATH_TAIL"},"tool_input":{"command":"git add .env"}}
 {"expect":"deny","reason":"guard-local-only-staging.sh could not check this call","hook":"guard-local-only-staging","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-fails-on:STUB_PATH_TAIL","GREP_FAIL_ON":"stage"},"tool_input":{"command":"git add src/a.go"}}
@@ -786,11 +807,11 @@
 {"expect":"deny","reason":"tmp-dir-guard.sh could not check this call","hook":"tmp-dir-guard","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-fails:STUB_PATH_TAIL"},"tool_input":{"command":"ls server"}}
 {"expect":"deny","reason":"tmp-dir-guard.sh could not check this call","hook":"tmp-dir-guard","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-fails-on:STUB_PATH_TAIL","GREP_FAIL_ON":"mktemp"},"tool_input":{"command":"ls server"}}
 {"expect":"deny","reason":"tmp-dir-guard.sh could not check this call","hook":"tmp-dir-guard","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures/grep-fails-on:STUB_PATH_TAIL","GREP_FAIL_ON":"truncate"},"tool_input":{"command":"ls server"}}
-{"expect":"ask","hook":"tmp-dir-guard","tool_name":"Write","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b\n../x","tool_input":{"file_path":"TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/a.txt"}}
-{"expect":"ask","hook":"tmp-dir-guard","tool_name":"Write","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b\n../x","tool_input":{"file_path":"TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b\n../x/scratchpad/a.txt"}}
+{"expect":"deny","reason":"not in a listed subdirectory","hook":"tmp-dir-guard","tool_name":"Write","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b\n../x","tool_input":{"file_path":"TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/a.txt"}}
+{"expect":"deny","reason":"not in a listed subdirectory","hook":"tmp-dir-guard","tool_name":"Write","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b\n../x","tool_input":{"file_path":"TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b\n../x/scratchpad/a.txt"}}
 {"expect":"deny","reason":"Refusing mktemp","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"git status\nmktemp -d"}}
 {"expect":"pass","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"ls PROJECT_DIR/docs/no-mktemp-here"}}
-{"expect":"ask","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"git status\nmkdir -p TMP_PREFIX/unlisted"}}
+{"expect":"deny","reason":"not in a listed subdirectory","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"git status\nmkdir -p TMP_PREFIX/unlisted"}}
 {"expect":"pass","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"ls -l TMP_PREFIX/unlisted/rmdir.log"}}
 {"expect":"deny","reason":"ignore-file bypass flag","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg --ignore-files=x foo server"}}
 {"expect":"pass","hook":"block-sensitive-paths","tool_name":"Bash","tool_input":{"command":"rg -n x-uu server"}}

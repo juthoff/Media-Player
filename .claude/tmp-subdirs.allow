@@ -6,7 +6,9 @@
 # on: /private/tmp/claude-501/-Users-someone-git-Media-Player; the same entry also covers the
 # /tmp/claude-<uid>/... alias). Write/Edit/Bash writes there are pre-approved, and tsc/tsx runs on
 # them are pre-approved (allow-scratch-ts.sh). The current session's own <session_id>/scratchpad
-# is always writable and needs no entry.
+# is always writable and needs no entry, and so is Claude Code's session scratchpad outside the
+# project tmp dir, /private/tmp/claude-<uid>/s/<id>/scratchpad. A write to an unlisted subdirectory
+# is denied, not asked.
 #
 # Absolute entries may name any directory under /private/tmp/claude-<uid>/ (or /tmp/claude-<uid>/).
 # They pre-approve only tsc/tsx runs (allow-scratch-ts.sh); writes there still prompt.

@@ -3,8 +3,9 @@
 # PreToolUse(Edit|Write) hook — no loops and no path variables in Claude's scratch scripts.
 #
 # Applies only to script files (.sh .bash .zsh .py .js .mjs .cjs .ts .tsx .go .pl .pm .rb) under
-# the project tmp dir (lib/allow-list.sh derives it; alias under /tmp accepted). Repo sources are
-# not touched by it. The written text (`content` for Write, `new_string` for Edit) is refused when
+# the project tmp dir (lib/allow-list.sh derives it; alias under /tmp accepted) or in Claude Code's
+# session scratchpad, /private/tmp/claude-<uid>/s/<digits>/scratchpad, which tmp-dir-guard.sh lets
+# Claude write to. Repo sources are not touched by it. The written text (`content` for Write, `new_string` for Edit) is refused when
 # it contains
 #   - a loop: shell for/while/until/select; Python for/while and comprehensions; JS/TS for (...),
 #     for ... of/in, while (...), do {, .forEach(; Go for
@@ -33,7 +34,7 @@ prefix=$(tmp_prefix)
 prefix_alias=$(tmp_prefix_alias)
 case "$file" in
   "$prefix"/*|"$prefix_alias"/*) ;;
-  *) exit 0 ;;
+  *) is_claude_scratchpad "$file" || exit 0 ;;
 esac
 
 case "$file" in

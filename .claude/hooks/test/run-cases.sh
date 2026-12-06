@@ -19,8 +19,9 @@
 # (#1104).
 # The two block-cd pass cases under the #924 stubs are their controls: a stub that broke the
 # deadline.pl hand-off or the real-jq exec would still pass every deny case, so the perl-fails one
-# sends "" to stop before any perl. The tmp-dir-guard `mkdir -p` ask case under the #1098 stub is
-# its control: it reaches its decision without a `-0ne` step, so it fails if the stub broke the
+# sends "" to stop before any perl. The tmp-dir-guard `mkdir -p` deny case under the #1098 stub is
+# its control: it reaches its decision without a `-0ne` step, and its reason ("not in a listed
+# subdirectory") tells that deny from the fail-closed one, so it fails if the stub broke the
 # real-perl exec that lib/deadline.pl and lib/strip-shell-text.pl go through.
 # An optional "pad" object, {"word":"<w>","count":N}, appends <w> repeated N times to
 # .tool_input.command (after the token replacement below) and is dropped before the line reaches

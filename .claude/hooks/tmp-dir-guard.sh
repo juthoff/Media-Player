@@ -9,17 +9,23 @@
 #
 #   The current session's own scratchpad, <prefix>/<session_id>/scratchpad, counts as listed
 #   (session_id comes from the hook input and must look like a UUID); other sessions' do not.
+#   Claude Code's own scratchpad, /private/tmp/claude-<uid>/s/<digits>/scratchpad (the one a
+#   session's environment names), counts as listed too, for any session: the hook input does not
+#   carry its digits (lib/allow-list.sh, is_claude_scratchpad).
 #
-#   Read            under the prefix → allow; elsewhere under /tmp or /private/tmp → deny
-#   Edit / Write    in a listed subdir → allow; elsewhere under the prefix → ask;
+#   Read            under the prefix or in a scratchpad → allow; elsewhere under /tmp or
+#                   /private/tmp → deny
+#   Edit / Write    in a listed subdir or a scratchpad → allow; elsewhere under the prefix → deny,
+#                   naming the scratchpad and the allow-list as the places to write instead (an
+#                   ask here stopped unattended agents on a path they could have changed);
 #                   elsewhere under /tmp, /private/tmp or /var/folders → deny
 #   (absolute allow-list entries elsewhere under /private/tmp/claude-<uid> are for tsc/tsx only:
 #    writes there → ask; a tsc/tsx run on listed paths is let through, see lib/scratch-ts.sh)
 #   Bash            never allows. A path token under /tmp, /private/tmp or /var/folders outside the
-#                   prefix → deny; `mktemp` → deny (its random name only works through a
-#                   variable); a write-shaped command (mkdir/tee/cp/mv/touch/rm/ln/redirect) on a
-#                   prefix path outside the listed subdirs and the session's own scratchpad → ask;
-#                   into a listed subdir or that scratchpad → silent, so the allow rule decides
+#                   prefix and the scratchpads → deny; `mktemp` → deny (its random name only works
+#                   through a variable); a write-shaped command (mkdir/tee/cp/mv/touch/rm/ln/redirect)
+#                   on a prefix path outside the listed subdirs and the session's own scratchpad →
+#                   deny; into a listed subdir or a scratchpad → silent, so the allow rule decides
 #
 # Lexical guard only: a path assembled at runtime is not caught.
 #
@@ -81,12 +87,12 @@ is_tmp_path() {
   esac
 }
 
-ask_reason() {
-  printf "'%s' is in the project tmp dir but not in a listed subdirectory. Name the subdirectory in the plan, add it (relative to %s) to .claude/tmp-subdirs.allow, then retry." "$1" "$prefix"
+unlisted_reason() {
+  printf "'%s' is in the project tmp dir but not in a listed subdirectory. Write it in your session scratchpad instead (the /private/tmp/claude-<uid>/s/<id>/scratchpad directory your environment names), or in a subdirectory of %s listed in .claude/tmp-subdirs.allow; a new subdirectory is named in the plan and added to that file first." "$1" "$prefix"
 }
 
 deny_reason() {
-  printf "'%s' is outside the project tmp dir. Use only %s/<subdir named in the plan and listed in .claude/tmp-subdirs.allow>." "$1" "$prefix"
+  printf "'%s' is outside the project tmp dir and the session scratchpad. Use your session scratchpad (the /private/tmp/claude-<uid>/s/<id>/scratchpad directory your environment names) or %s/<subdir named in the plan and listed in .claude/tmp-subdirs.allow>." "$1" "$prefix"
 }
 
 case "$tool" in
@@ -97,8 +103,9 @@ case "$tool" in
     if [ -n "$rel" ]; then
       [ "$tool" = Read ] && decide allow "Project tmp dir — reads are pre-approved."
       is_writable "$file" && decide allow "Listed subdirectory of the project tmp dir (.claude/tmp-subdirs.allow) or this session's scratchpad."
-      decide ask "$(ask_reason "$file")"
+      decide deny "$(unlisted_reason "$file")"
     fi
+    is_claude_scratchpad "$file" && decide allow "Claude Code's session scratchpad (/private/tmp/claude-<uid>/s/<id>/scratchpad)."
     # an absolute allow-list entry (tsc/tsx scope) outside the project dir: writes still need a human
     is_listed_any "$file" && decide ask "'$file' is listed in .claude/tmp-subdirs.allow for tsc/tsx only; writing there needs approval."
     is_tmp_path "$file" && decide deny "$(deny_reason "$file")"
@@ -142,10 +149,11 @@ for tok in $tokens; do
   rel=$(relative_to_prefix "$tok")
   if [ -n "$rel" ]; then
     if [ "$writes" = 1 ] && ! is_writable "$tok"; then
-      decide ask "$(ask_reason "$tok")"
+      decide deny "$(unlisted_reason "$tok")"
     fi
     continue
   fi
+  is_claude_scratchpad "$tok" && continue
   is_tmp_path "$tok" && decide deny "$(deny_reason "$tok")"
 done
 
