@@ -21,9 +21,11 @@ const movieColumns = `id, library_id, media_file_id, title, year, duration_secon
 // movieSelectColumns is movieColumns qualified against the m alias, for a
 // query that joins media_file — movie and media_file both have an id and a
 // library_id column, so an unqualified select through that join would be
-// ambiguous.
-const movieSelectColumns = `m.id, m.library_id, m.media_file_id, m.title, m.year,
-	m.duration_seconds, m.image_id, m.description, m.added_at, m.updated_at`
+// ambiguous. Built from movieColumns rather than written out beside it, so
+// the two cannot drift and scanMovie reads either (#1417).
+// Being a var, it trips gosec G202 where a database/sql call concatenates it
+// directly: Get, hence its nolint, but not a query handed on to list.
+var movieSelectColumns = qualifyColumns("m", movieColumns)
 
 // MovieRepo reads and writes films.
 type MovieRepo struct {
@@ -101,6 +103,7 @@ func (r *MovieRepo) Upsert(ctx context.Context, movie library.Movie) (library.Mo
 // file the mount no longer has, any more than it could before issue #98, when
 // the row would already have been gone.
 func (r *MovieRepo) Get(ctx context.Context, id string) (library.Movie, error) {
+	//nolint:gosec // movieSelectColumns is built once from a constant; every value is bound
 	row := r.db.reader.QueryRowContext(ctx, `
 		SELECT `+movieSelectColumns+`
 		FROM movie m

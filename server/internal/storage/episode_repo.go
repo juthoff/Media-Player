@@ -22,9 +22,11 @@ const episodeColumns = `id, series_id, season_id, media_file_id, season_number,
 // episodeSelectColumns is episodeColumns qualified against the e alias, for a
 // query that joins media_file — episode and media_file both have an id
 // column, so an unqualified select through that join would be ambiguous.
-const episodeSelectColumns = `e.id, e.series_id, e.season_id, e.media_file_id, e.season_number,
-	e.episode_number, e.absolute_number, e.title, e.duration_seconds, e.image_id, e.description,
-	e.added_at, e.updated_at`
+// Built from episodeColumns rather than written out beside it, so the two
+// cannot drift and scanEpisode reads either (#1417).
+// Being a var, it trips gosec G202 where a database/sql call concatenates it
+// directly: Get, hence its nolint, but not a query handed on to list.
+var episodeSelectColumns = qualifyColumns("e", episodeColumns)
 
 // EpisodeRepo reads and writes episodes.
 //
@@ -227,6 +229,7 @@ func upsertOne(ctx context.Context, tx *sql.Tx, episode library.Episode, now tim
 // whose file is currently tombstoned, which reads as unknown rather than as
 // found-but-unplayable. See MovieRepo.Get's own doc for why.
 func (r *EpisodeRepo) Get(ctx context.Context, id string) (library.Episode, error) {
+	//nolint:gosec // episodeSelectColumns is built once from a constant; every value is bound
 	row := r.db.reader.QueryRowContext(ctx, `
 		SELECT `+episodeSelectColumns+`
 		FROM episode e

@@ -1,12 +1,13 @@
-// Tests for qualifyColumns and progressSelectColumns — the helper that turns a
-// column-list constant into its alias-prefixed form for a join, and the
-// prefixed copy of progressColumns ListEpisodesBySeries selects (#1400).
+// Tests for qualifyColumns and the three select lists built with it — the
+// helper that turns a column-list constant into its alias-prefixed form for a
+// join, and the prefixed copies of progressColumns (#1400), movieColumns and
+// episodeColumns (#1417) that the joined queries select.
 //
 // Placement note: like mediafile_args_internal_test.go, this is written as
-// `package storage` rather than `package storage_test`, because both symbols
-// under test are unexported, and the point of TestProgressSelectColumns is to
-// catch progressColumns and its prefixed copy drifting apart — something only
-// an internal test can see, since no external caller can read either list.
+// `package storage` rather than `package storage_test`, because every symbol
+// under test is unexported, and the point of TestSelectColumns is to catch a
+// column constant and its prefixed copy drifting apart — something only an
+// internal test can see, since no external caller can read either list.
 //
 // Scenarios:
 //  1. a list written across lines, with tabs and newlines between columns, is
@@ -24,13 +25,25 @@
 //     each prefixed with "p." — checks: the number of columns and each one by
 //     position, against an expectation derived from progressColumns itself so
 //     that adding a column there cannot leave the two out of step
+//  7. movieSelectColumns names exactly movieColumns' columns, in order, each
+//     prefixed with "m." — checks: the number of columns and each one by
+//     position, against an expectation derived from movieColumns itself
+//  8. episodeSelectColumns names exactly episodeColumns' columns, in order,
+//     each prefixed with "e." — checks: the number of columns and each one by
+//     position, against an expectation derived from episodeColumns itself
+//
+// Scenarios 6 to 8 also pin the separator: each select list is joined by a
+// comma and exactly one space, as qualifyColumns writes it, so a list
+// hand-wrapped across lines no longer splits into one entry per column.
 //
 // Out of scope:
 //   - An empty column list. No constant in this package is empty, and the
 //     issue specifies no result for one.
-//   - The query ListEpisodesBySeries runs with progressSelectColumns. Its rows
-//     are pinned through the public surface in repository_test.go (scenario 53)
-//     and progress_written_at_test.go (TestProgressWrittenAtListEpisodesBySeries).
+//   - The queries that select these lists. Their rows are pinned through the
+//     public surface: ListEpisodesBySeries' progress in repository_test.go
+//     (scenario 53) and progress_written_at_test.go
+//     (TestProgressWrittenAtListEpisodesBySeries), and the movie and episode
+//     reads through the join with media_file in repository_test.go.
 package storage
 
 import (
@@ -97,26 +110,68 @@ func TestQualifyColumns(t *testing.T) {
 	}
 }
 
-// TestProgressSelectColumns checks that progressSelectColumns is
-// progressColumns with every column prefixed by "p.". See the file header,
-// scenario 6.
-func TestProgressSelectColumns(t *testing.T) {
+// TestSelectColumns checks that each alias-qualified select list is its bare
+// column constant with every column prefixed by the alias and a dot, joined
+// by a comma and one space. See the file header, scenarios 6 to 8.
+func TestSelectColumns(t *testing.T) {
 	t.Parallel()
 
-	t.Run("names exactly progressColumns' columns, in order, prefixed with p.", func(t *testing.T) {
-		// Attributes checked: the number of columns progressSelectColumns names
-		// and each one by position.
-		t.Parallel()
+	tests := []struct {
+		name string
+		// alias is the table alias the select list should carry.
+		alias string
+		// bareName and bare are the column constant the list is derived from.
+		bareName, bare string
+		// selectName and selected are the alias-qualified list under test.
+		selectName, selected string
+		// scanner is the function that reads both lists' columns in order.
+		scanner string
+	}{
+		{
+			name:       "progressSelectColumns names exactly progressColumns' columns, in order, prefixed with p.",
+			alias:      "p",
+			bareName:   "progressColumns",
+			bare:       progressColumns,
+			selectName: "progressSelectColumns",
+			selected:   progressSelectColumns,
+			scanner:    "scanProgress",
+		},
+		{
+			name:       "movieSelectColumns names exactly movieColumns' columns, in order, prefixed with m.",
+			alias:      "m",
+			bareName:   "movieColumns",
+			bare:       movieColumns,
+			selectName: "movieSelectColumns",
+			selected:   movieSelectColumns,
+			scanner:    "scanMovie",
+		},
+		{
+			name:       "episodeSelectColumns names exactly episodeColumns' columns, in order, prefixed with e.",
+			alias:      "e",
+			bareName:   "episodeColumns",
+			bare:       episodeColumns,
+			selectName: "episodeSelectColumns",
+			selected:   episodeSelectColumns,
+			scanner:    "scanEpisode",
+		},
+	}
 
-		var want []string
-		for _, column := range strings.Split(progressColumns, ",") {
-			want = append(want, "p."+strings.TrimSpace(column))
-		}
-		got := strings.Split(progressSelectColumns, ", ")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the number of columns the select list names
+			// and each one by position.
+			t.Parallel()
 
-		if !slices.Equal(got, want) {
-			t.Errorf("progressSelectColumns names %q, want %q — it no longer matches "+
-				"progressColumns, the order scanProgress reads", got, want)
-		}
-	})
+			var want []string
+			for _, column := range strings.Split(tc.bare, ",") {
+				want = append(want, tc.alias+"."+strings.TrimSpace(column))
+			}
+			got := strings.Split(tc.selected, ", ")
+
+			if !slices.Equal(got, want) {
+				t.Errorf("%s names %q, want %q — it no longer matches %s, the order %s reads",
+					tc.selectName, got, want, tc.bareName, tc.scanner)
+			}
+		})
+	}
 }
