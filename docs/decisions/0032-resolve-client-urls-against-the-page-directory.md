@@ -7,6 +7,10 @@ Accepted, 2026-11-16, for
 [0031](0031-serve-the-web-client-outside-the-contract.md), which assumed the
 client is always served at `/`.
 
+A consequence was added 2026-12-05 for
+[#1271](https://github.com/juthoff/Media-Player/issues/1271), the decision unchanged: under
+Ingress the device token shares Home Assistant's origin, an accepted risk.
+
 ## Context
 
 Home Assistant's Ingress serves an add-on in its sidebar at
@@ -71,3 +75,11 @@ every root-absolute path. The server and the contract stay unaware of it.
 - Any URL the client builds later (for example an `<img src>` for an `imageId`)
   has to take the same `base`. Building it anywhere other than the client
   reintroduces the bug.
+- Behind Ingress the page's origin is Home Assistant's, not the add-on's, so the device token
+  [0026](0026-keep-the-device-token-in-localstorage.md) keeps in `localStorage` is readable by
+  every script Home Assistant's frontend runs (custom cards, other panels), and the add-on's
+  Content-Security-Policy, which governs only its own document, cannot keep them out (#1271).
+  Accepted: that script is installed by a Home Assistant administrator, who already holds the
+  add-on's `admin_token`; a leaked device token grants only library reads and streams, and
+  `revokeDevice` ends it. The LAN port is a separate origin with separate storage, for a household
+  that would rather not share it. 0026's consequences carry the full reasoning.

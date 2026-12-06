@@ -6,6 +6,13 @@ Accepted 2026-11-09, for [#641](https://github.com/juthoff/Media-Player/issues/6
 [0006](0006-lan-only-plain-http.md), whose consequence that authentication cannot lean on secure
 cookies or the Web Crypto API leaves open where a browser keeps the device token it is issued.
 
+Consequences added since acceptance, the decision unchanged: the device a refused write orphans
+([#1314](https://github.com/juthoff/Media-Player/issues/1314)), Safari's storage eviction
+([#1298](https://github.com/juthoff/Media-Player/issues/1298)), and, accepted 2026-12-05, the
+Home Assistant origin the token shares under Ingress
+([#1271](https://github.com/juthoff/Media-Player/issues/1271)); the pairing screen the fourth
+consequence anticipated now exists.
+
 ## Context
 
 `claimPairing` hands a device its token once. The token never expires — it ends only through
@@ -62,7 +69,8 @@ script can read.
   storage choice. That exposure was accepted in 0006 and is not changed here.
 - A device pairing screen that calls `startPairing` / `claimPairing` writes the token through
   `writeDeviceToken`. Until it exists, a token can be placed by hand from the browser's developer
-  tools for a manual check.
+  tools for a manual check. It now exists: `web/src/pairing/PairingPage.tsx` writes the token
+  through `writeDeviceToken` once a claim succeeds, so a hand-placed token is only a debugging aid.
 - A browser that refuses to store a token the server has just issued orphans a device record
   (#1314): the server registered the device and keeps the token's hash, but nothing holds the token,
   and starting over pairs again under a second record. The pairing screen does not revoke it with
@@ -82,3 +90,14 @@ script can read.
   `media-player.home-screen-hint-dismissed`; a storage that refuses it shows the banner again on the
   next load). The player and the admin screen show neither. It is advice, not a fix: a Service Worker or a persistent
   storage grant is not available on plain HTTP (0006), and a user who ignores the hint re-pairs.
+- Under Home Assistant Ingress ([0032](0032-resolve-client-urls-against-the-page-directory.md)) the
+  app's origin is Home Assistant's, so "the app's origin" in the first consequence includes every
+  script Home Assistant's frontend runs: custom cards, other panels, anything installed through
+  HACS (#1271). Any of them can read `media-player.device-token` from `localStorage`, whether or
+  not the Media Player panel is open. The add-on's Content-Security-Policy (#721) cannot help: it
+  governs only the add-on's own document, not Home Assistant's. Accepted, 2026-12-05: such script
+  is installed by a Home Assistant administrator, who already holds the add-on's `admin_token` and
+  can pair or revoke any device; a leaked device token grants library reads and streams, no more,
+  and `revokeDevice` ends it. A household that does not trust its frontend add-ons can use the LAN
+  port instead, whose origin, and therefore whose `localStorage`, is separate (a browser paired at
+  one is unpaired at the other).

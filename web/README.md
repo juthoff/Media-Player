@@ -4,11 +4,12 @@ A React + Vite PWA that browses the library and plays it back in the browser. It
 that exists ([ADR 0004](../docs/decisions/0004-react-pwa-instead-of-native-ios.md)), and it ships
 inside the server binary rather than being served separately.
 
-**Status: plays a title.** React 18, Vite and Vitest are wired up. `#/play/{movie|episode}/{id}`
-loads that title and a signed stream URL with the device token kept in `localStorage`
-([ADR 0026](../docs/decisions/0026-keep-the-device-token-in-localstorage.md)), plays it, and renews
-the URL once it expires. Pairing, which obtains that token, and the library pages are still to
-come. The client is M5.
+**Status: the streaming client.** React 18, Vite and Vitest are wired up. A device pairs on the
+pairing screen and keeps its token in `localStorage`
+([ADR 0026](../docs/decisions/0026-keep-the-device-token-in-localstorage.md)); the paired app
+offers a home page of a billboard and rows, Movies and Series grids, search and a title detail, and
+`#/play/{movie|episode}/{id}` plays a title from a signed stream URL it renews once it expires,
+records progress and counts down to the next episode. The client is M5.
 
 **Design: Netflix-inspired.** Layout, interaction and player controls follow Netflix's patterns —
 dark theme, a hero billboard and horizontal rows of landscape cards on home, a detail view with a
@@ -130,6 +131,16 @@ the server sees a request
 therefore builds with `base: "./"`, and the API client prefixes `documentBase(location.pathname)` to
 every path it sends and every stream URL it returns. A URL built anywhere outside the client, or
 written root-absolute (`/…`), works on the LAN port and breaks in the sidebar.
+
+**Under Ingress the device token shares Home Assistant's origin — an accepted risk.** The token in
+`localStorage` ([ADR 0026](../docs/decisions/0026-keep-the-device-token-in-localstorage.md)) is
+then readable by any script Home Assistant's frontend runs, custom cards and other panels included,
+and the add-on's Content-Security-Policy governs only its own document, so it cannot help (#1271).
+It is accepted rather than worked around: that script is installed by a Home Assistant
+administrator who already holds the add-on's admin token, a leaked device token reads and streams
+the library and nothing more, and `revokeDevice` ends it. The LAN port is a separate origin with its
+own storage. The reasoning is in the consequences of ADR 0026 and
+[ADR 0032](../docs/decisions/0032-resolve-client-urls-against-the-page-directory.md).
 
 ## Not covered here
 
