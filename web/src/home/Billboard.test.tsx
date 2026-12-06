@@ -67,9 +67,26 @@
  *     named Resume.
  * 20. A movie's Play is unchanged by continue-watching: the link named
  *     `Play`, its `href` (no `start`), and no link named Resume.
+ * 21. A movie in progress resumes once its detail answers, as the detail's
+ *     button does (#1398): the primary link named `Resume from 31:20`, its
+ *     `href` (`start=resume`) and `button--primary` class, no link named
+ *     `Play` or `Start over` (Start over stays on the detail), and the More
+ *     info link's `href`.
+ * 22. A movie with nothing to resume keeps Play once its detail answers: the
+ *     `href` of the link named `Play` (no `start`) and the number of links
+ *     named Resume or `Start over` (zero), for no progress, a finished movie
+ *     and a position of 0.
+ * 23. A movie in progress keeps Play while its detail is pending and when
+ *     the detail fails: the `href` of the link named `Play` (no `start`) and
+ *     the number of links named Resume (zero).
+ * 24. The billboard and the detail give the same movie in progress the same
+ *     primary button (#1398): the detail's `button--primary` link's
+ *     accessible name (`Resume from 31:20`) and `href`, and the billboard's
+ *     link of that name, its `href` and `button--primary` class.
  *
- * Out of scope: the billboard's look (checked by eye in Storybook) and how
- * the home page picks the title (`library/pickBillboard.test.ts`).
+ * Out of scope: the billboard's look (checked by eye in Storybook), how the
+ * home page picks the title (`library/pickBillboard.test.ts`), and a movie's
+ * route and resume position on their own (`library/movieAction.test.ts`).
  */
 import type { components } from "@media-player/api-client";
 import {
@@ -85,7 +102,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ApiClient } from "../api/client";
 import { fakeClient } from "../api/fakeClient";
+import { TitleDetail } from "../detail/TitleDetail";
 import type { LibraryTitle } from "../library/buildRows";
+import { LibraryProvider } from "../library/LibraryProvider";
 import { routeHash } from "../route";
 import { Billboard } from "./Billboard";
 
@@ -904,5 +923,198 @@ describe("Billboard resume (#1328)", () => {
       screen.getByRole("link", { name: "Play" }).getAttribute("href"),
     ).toBe(routeHash({ page: "play", item: { type: "movie", id: "m-1" } }));
     expect(screen.queryAllByRole("link", { name: /Resume/ }).length).toBe(0);
+  });
+});
+
+/** A viewer's position in a title, as a movie carries it. */
+type Progress = components["schemas"]["Progress"];
+
+/**
+ * Builds the progress of movie `m-1`, of 6240 seconds.
+ *
+ * @param positionSeconds - Where the viewer stopped.
+ * @param completed - Whether they finished it.
+ * @returns The progress.
+ */
+function movieProgress(positionSeconds: number, completed: boolean): Progress {
+  return {
+    itemType: "movie",
+    itemId: "m-1",
+    positionSeconds,
+    durationSeconds: 6240,
+    completed,
+    updatedAt: "2026-11-30T21:00:00Z",
+  };
+}
+
+/** {@link MOVIE} stopped at 31:20, so both the billboard and the detail resume it. */
+const MOVIE_IN_PROGRESS: Movie = {
+  ...MOVIE,
+  progress: movieProgress(1880, false),
+};
+
+/** The plain play route of movie `m-1`, which starts it from the beginning. */
+const PLAY_M1 = routeHash({ page: "play", item: { type: "movie", id: "m-1" } });
+
+/**
+ * The primary button of a billboard or a detail: the one link drawn as the
+ * accent.
+ *
+ * @param scope - The billboard's region or the detail's dialog.
+ * @returns The link.
+ */
+function primaryLink(scope: HTMLElement): HTMLElement {
+  const links = within(scope)
+    .getAllByRole("link")
+    .filter((link) => link.classList.contains("button--primary"));
+  expect(links.length).toBe(1);
+  return links[0] as HTMLElement;
+}
+
+describe("Billboard movie resume (#1398)", () => {
+  it("resumes a movie in progress from where it stopped once its detail answers", async () => {
+    // Asserts: the primary link's name, href (start=resume) and class; no Play or Start over link; More info href.
+    const getMovie = vi
+      .fn<ApiClient["getMovie"]>()
+      .mockResolvedValue(MOVIE_IN_PROGRESS);
+    render(
+      <Billboard
+        title={MOVIE_TITLE}
+        continueWatching={NONE}
+        client={billboardClient({ getMovie })}
+      />,
+    );
+
+    const resume = await screen.findByRole("link", {
+      name: "Resume from 31:20",
+    });
+    expect(resume.getAttribute("href")).toBe("#/play/movie/m-1?start=resume");
+    expect(resume.classList.contains("button--primary")).toBe(true);
+    expect(screen.queryAllByRole("link", { name: "Play" }).length).toBe(0);
+    expect(screen.queryAllByRole("link", { name: "Start over" }).length).toBe(
+      0,
+    );
+    expect(
+      screen.getByRole("link", { name: "More info" }).getAttribute("href"),
+    ).toBe(routeHash({ page: "title", type: "movie", id: "m-1" }));
+  });
+
+  it.each<{ label: string; changes: Partial<Movie> }>([
+    { label: "no progress", changes: {} },
+    {
+      label: "a finished movie",
+      changes: { progress: movieProgress(6000, true) },
+    },
+    {
+      label: "a position of 0",
+      changes: { progress: movieProgress(0, false) },
+    },
+  ])(
+    "keeps Play from the start for $label once the detail answers",
+    async ({ changes }) => {
+      // Asserts: the Play link's href (no start) after getMovie answered; no Resume or Start over link.
+      const getMovie = vi
+        .fn<ApiClient["getMovie"]>()
+        .mockResolvedValue({ ...MOVIE, ...changes });
+      const { container } = render(
+        <Billboard
+          title={MOVIE_TITLE}
+          continueWatching={NONE}
+          client={billboardClient({ getMovie })}
+        />,
+      );
+      // The description shows once getMovie answered, so the button had its chance to change.
+      await waitFor(() =>
+        expect(
+          container.querySelectorAll(".billboard__description").length,
+        ).toBe(1),
+      );
+
+      expect(
+        screen.getByRole("link", { name: "Play" }).getAttribute("href"),
+      ).toBe(PLAY_M1);
+      expect(screen.queryAllByRole("link", { name: /Resume/ }).length).toBe(0);
+      expect(screen.queryAllByRole("link", { name: "Start over" }).length).toBe(
+        0,
+      );
+    },
+  );
+
+  it("keeps Play from the start while a movie in progress is still loading", () => {
+    // Asserts: the Play link's href (no start) while getMovie is pending; no Resume link.
+    const getMovie = vi
+      .fn<ApiClient["getMovie"]>()
+      .mockReturnValue(new Promise<never>(() => undefined));
+    render(
+      <Billboard
+        title={MOVIE_TITLE}
+        continueWatching={NONE}
+        client={billboardClient({ getMovie })}
+      />,
+    );
+
+    expect(getMovie).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByRole("link", { name: "Play" }).getAttribute("href"),
+    ).toBe(PLAY_M1);
+    expect(screen.queryAllByRole("link", { name: /Resume/ }).length).toBe(0);
+  });
+
+  it("keeps Play from the start when a movie's detail fails", async () => {
+    // Asserts: the Play link's href (no start) after getMovie rejected; no Resume link.
+    const getMovie = vi
+      .fn<ApiClient["getMovie"]>()
+      .mockRejectedValue(new Error("offline"));
+    render(
+      <Billboard
+        title={MOVIE_TITLE}
+        continueWatching={NONE}
+        client={billboardClient({ getMovie })}
+      />,
+    );
+
+    await waitFor(() => expect(getMovie).toHaveBeenCalledTimes(1));
+    await flush();
+
+    expect(
+      screen.getByRole("link", { name: "Play" }).getAttribute("href"),
+    ).toBe(PLAY_M1);
+    expect(screen.queryAllByRole("link", { name: /Resume/ }).length).toBe(0);
+  });
+
+  it("gives a movie in progress the same primary button as its detail", async () => {
+    // Asserts: the detail's primary link name (Resume from 31:20) and href; the billboard's link of that name, its href and class.
+    const client = billboardClient({
+      getMovie: vi
+        .fn<ApiClient["getMovie"]>()
+        .mockResolvedValue(MOVIE_IN_PROGRESS),
+      listMovies: () => Promise.resolve({ items: [], total: 0 }),
+      listSeries: () => Promise.resolve({ items: [], total: 0 }),
+      listContinueWatching: () => Promise.resolve({ items: [], total: 0 }),
+    });
+
+    render(
+      <LibraryProvider client={client}>
+        <TitleDetail type="movie" id="m-1" onClose={() => undefined} />
+      </LibraryProvider>,
+    );
+    const dialog = await screen.findByRole("dialog", { name: "The Third Man" });
+    const inDetail = primaryLink(dialog);
+    const name = (inDetail.textContent ?? "").replace(/\s+/g, " ").trim();
+    const href = inDetail.getAttribute("href");
+    // The fixture really is in progress, so the two cannot agree on a plain Play.
+    expect(name).toBe("Resume from 31:20");
+    expect(within(dialog).getByRole("link", { name })).toBe(inDetail);
+    cleanup();
+
+    render(
+      <Billboard title={MOVIE_TITLE} continueWatching={NONE} client={client} />,
+    );
+    const onBillboard = await within(region("The Third Man")).findByRole(
+      "link",
+      { name },
+    );
+    expect(onBillboard.getAttribute("href")).toBe(href);
+    expect(onBillboard.classList.contains("button--primary")).toBe(true);
   });
 });

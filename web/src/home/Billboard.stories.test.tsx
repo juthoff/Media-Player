@@ -16,6 +16,8 @@
  *    `localStorage.length` and `sessionStorage.length`.
  * 6. `ResumedSeries` resumes its episode in progress (#1328): the `href` of
  *    the link named `Resume S1:E1`.
+ * 7. `ResumedMovie` resumes its movie in progress (#1398): the `href` of the
+ *    link named `Resume from 31:20`.
  *
  * Out of scope: the billboard's behaviour (`Billboard.test.tsx`), and the
  * Storybook UI and its addons, which run in the Storybook dev server rather
@@ -34,6 +36,7 @@ const composed = composeStories(stories);
 const EXPECTED_STORIES = [
   "LongRtlTitle",
   "Movie",
+  "ResumedMovie",
   "ResumedSeries",
   "Series",
   "WithoutImage",
@@ -48,7 +51,7 @@ afterEach(() => {
 });
 
 describe("Billboard stories", () => {
-  it("declares exactly LongRtlTitle, Movie, ResumedSeries, Series and WithoutImage", () => {
+  it("declares exactly LongRtlTitle, Movie, ResumedMovie, ResumedSeries, Series and WithoutImage", () => {
     // Asserts: the sorted names of the composed stories.
     expect(Object.keys(composed).sort()).toEqual(EXPECTED_STORIES);
   });
@@ -89,6 +92,16 @@ describe("Billboard stories", () => {
     expect(resume.getAttribute("href")).toBe(
       "#/play/episode/s-1-e-1?start=resume",
     );
+  });
+
+  it("resumes the movie in progress in ResumedMovie", async () => {
+    // Asserts: the href of the link named Resume from 31:20 once the fixture detail answered.
+    render(<composed.ResumedMovie />);
+
+    const resume = await screen.findByRole("link", {
+      name: "Resume from 31:20",
+    });
+    expect(resume.getAttribute("href")).toBe("#/play/movie/m-1?start=resume");
   });
 
   it("loads every story image from a data: URL", () => {

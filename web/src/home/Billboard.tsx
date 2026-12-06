@@ -7,11 +7,12 @@ import { type ReactElement, useId } from "react";
 import type { ApiClient } from "../api/client";
 import type { LibraryTitle } from "../library/buildRows";
 import { boundImageUrl, frameUrl } from "../library/cards";
+import { movieAction } from "../library/movieAction";
 import { pickAction } from "../library/pickAction";
 import { type EpisodePick, primaryEpisode } from "../library/primaryEpisode";
 import { type LoadedTitle, useTitle } from "../library/useTitle";
 import { routeHash } from "../route";
-import { countLabel, formatRuntime } from "../ui/format";
+import { countLabel, formatClock, formatRuntime } from "../ui/format";
 import { FrameImage } from "../ui/FrameImage";
 import { InfoIcon, PlayIcon } from "../ui/icons";
 import { IsolatedText } from "../ui/IsolatedText";
@@ -22,33 +23,43 @@ const MAX_GENRES = 3;
 /** A title in progress as `listContinueWatching` lists it. */
 type ContinueWatchingItem = components["schemas"]["ContinueWatchingItem"];
 
+/** A title's playback position as the API answers it. */
+type Progress = components["schemas"]["Progress"];
+
 /** What the billboard learnt from the title's detail. */
 interface Detail {
   /** The description, when the title has one. */
   description: string | undefined;
   /** For a series, the episode Play or Resume starts; null for a movie or an empty series. */
   pick: EpisodePick | null;
+  /** For a movie, its progress as `getMovie` answered it, if any; undefined for a series. */
+  progress: Progress | undefined;
 }
 
 /**
- * What the billboard draws from a fetched title: its description and, for a
- * series, the episode its primary button starts.
+ * What the billboard draws from a fetched title: its description and what
+ * its primary button goes by, a series' episode or a movie's progress.
  *
  * @param loaded - The title's detail.
  * @param continueWatching - The titles in progress, most recent first.
- * @returns The description and episode.
+ * @returns The description and the episode or progress.
  */
 function detailOf(
   loaded: LoadedTitle,
   continueWatching: readonly ContinueWatchingItem[],
 ): Detail {
   return loaded.type === "movie"
-    ? { description: loaded.movie.description ?? undefined, pick: null }
+    ? {
+        description: loaded.movie.description ?? undefined,
+        pick: null,
+        progress: loaded.movie.progress,
+      }
     : {
         description: loaded.series.description ?? undefined,
         // The detail's own rule (#1328): the episode in progress, else the
         // one after the last finished, else the first regular episode.
         pick: primaryEpisode(loaded.series, continueWatching),
+        progress: undefined,
       };
 }
 
@@ -61,30 +72,34 @@ interface PrimaryAction {
 }
 
 /**
- * The billboard's primary button: a movie's `Play`; for a series, the pick's
- * `pickAction`, the wording and route the detail uses too (#1392), and a
- * plain `Play` to its detail until the detail names an episode or when it
- * has none.
+ * The billboard's primary button, routed and worded as the detail's. A movie
+ * goes by `movieAction` (#1398): `Resume from 31:20` once the detail says it
+ * is in progress, else `Play` from the start, which is also what it says
+ * until the detail answers. A series goes by the pick's `pickAction`
+ * (#1392), with a plain `Play` to its detail until the detail names an
+ * episode or when it has none.
  *
  * @param title - The featured title.
- * @param pick - A series' episode from `primaryEpisode`, once known.
+ * @param detail - What the title's detail said, once it answered.
  * @param titleRoute - The title's detail route.
  * @returns The button's route and text.
  */
 function primaryAction(
   title: LibraryTitle,
-  pick: EpisodePick | null,
+  detail: Detail | null,
   titleRoute: string,
 ): PrimaryAction {
   if (title.type === "movie") {
+    const { href, resumeAt } = movieAction({
+      id: title.summary.id,
+      progress: detail?.progress,
+    });
     return {
-      href: routeHash({
-        page: "play",
-        item: { type: "movie", id: title.summary.id },
-      }),
-      label: "Play",
+      href,
+      label: resumeAt > 0 ? `Resume from ${formatClock(resumeAt)}` : "Play",
     };
   }
+  const pick = detail?.pick ?? null;
   if (pick === null) {
     return { href: titleRoute, label: "Play" };
   }
@@ -115,7 +130,9 @@ export interface BillboardProps {
  * the billboard simply has no description. A series' Play opens its detail
  * until the detail answers, then picks its episode as the detail's own Play
  * does (`primaryEpisode` with `continueWatching`, #1328): `Resume S1:E3` from
- * where it stopped for an episode in progress, otherwise `Play S1:E1`.
+ * where it stopped for an episode in progress, otherwise `Play S1:E1`. A
+ * movie's Play becomes `Resume from 31:20` once the detail says it is in
+ * progress, as the detail's own button reads (`movieAction`, #1398).
  * Start over is left to the detail, which More info opens.
  *
  * Accessibility: a region named by its level-2 heading, the title. The frame
@@ -148,7 +165,7 @@ export function Billboard({
     type: title.type,
     id: summary.id,
   });
-  const primary = primaryAction(title, current?.pick ?? null, titleRoute);
+  const primary = primaryAction(title, current, titleRoute);
   const imageUrl = frameUrl(summary.imageId, boundImageUrl(client));
   const runtime =
     title.type === "movie"

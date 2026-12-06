@@ -13,7 +13,7 @@ export interface PlayRoutes {
 
 /**
  * The play routes of a movie or an episode (#1397), built once for a series'
- * pick (`pickAction`) and a movie's buttons alike: the plain play route
+ * pick (`pickAction`) and a movie (`movieAction`) alike: the plain play route
  * for a title not in progress, else the route that resumes it with the one
  * that starts it over beside it.
  *

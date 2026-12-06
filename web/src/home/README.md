@@ -14,11 +14,11 @@ watching, Recently added (#1313), the library's common genres, every movie and e
 | `HomePage.test.tsx` | The hidden heading in every state, loading with its skeletons and status, the status kept mounted once loaded, the order of the billboard and the rows, progress on Continue watching, isolated genre headings, the empty notice, unpaired, and Try again. |
 | `HomePage.stories.tsx` | A full library, one with nothing in progress, an empty one, one still loading, and one whose listing failed. |
 | `HomePage.stories.test.tsx` | The story names, the rows each story shows, the skeleton, the empty and error notices, `data:` frames and no web storage. |
-| `Billboard.tsx` | `Billboard({ title, continueWatching, client })`: the featured title on its frame, faded from the left and the bottom, with its year, runtime or seasons, three genres, a clamped description fetched from its detail, Play (for a series `Play S1:E1`, or `Resume S1:E3` for an episode in progress, #1328, worded by `../library/pickAction` as the detail is, #1392) and More info. |
+| `Billboard.tsx` | `Billboard({ title, continueWatching, client })`: the featured title on its frame, faded from the left and the bottom, with its year, runtime or seasons, three genres, a clamped description fetched from its detail, Play (for a series `Play S1:E1`, or `Resume S1:E3` for an episode in progress, #1328, worded by `../library/pickAction` as the detail is, #1392; for a movie in progress `Resume from 31:20`, by `../library/movieAction` as the detail is, #1398) and More info. |
 | `Billboard.css` | The hero's layout and gradients, the accent placeholder, the frame's fade-in once loaded, and the narrow-screen layout with the frame on top. |
-| `Billboard.test.tsx` | The region and its isolated heading, frame and placeholder, the loaded mark per frame, year and genres, the links, the description fetched once and shown as text, a silent failure, a series' Play before and after its detail answers, a series resuming its episode in progress or else playing its first, a movie's Play untouched by continue-watching, and abort on unmount. |
-| `Billboard.stories.tsx` | A movie, a series, a series with an episode in progress, a title without a frame, and a long right-to-left title. |
-| `Billboard.stories.test.tsx` | The story names, one region each named by its heading, the placeholder, the resumed series' Resume link, `data:` frames and no web storage. |
+| `Billboard.test.tsx` | The region and its isolated heading, frame and placeholder, the loaded mark per frame, year and genres, the links, the description fetched once and shown as text, a silent failure, a series' Play before and after its detail answers, a series resuming its episode in progress or else playing its first, a movie's Play untouched by continue-watching, a movie in progress resuming once its detail answers (and Play for one unstarted, finished, still loading or failed), the same primary button as the detail's for that movie (#1398), and abort on unmount. |
+| `Billboard.stories.tsx` | A movie, a movie in progress, a series, a series with an episode in progress, a title without a frame, and a long right-to-left title. |
+| `Billboard.stories.test.tsx` | The story names, one region each named by its heading, the placeholder, the resumed series' and the resumed movie's Resume links, `data:` frames and no web storage. |
 | `fixtures.ts` | The stories' made-up library and a `fakeClient` answering it, frames as inline SVG, each title added at its own time so Recently added has an order to show. Never imported by the app. |
 
 ## How it works
@@ -41,7 +41,9 @@ description and, for a series, the episode Play starts; until that answers, or i
 billboard has no description and a series' Play opens its detail. The episode is the one the
 detail's own Play picks — `../library/primaryEpisode` given the library's continue-watching list
 and each episode's own progress — so a series in progress reads `Resume S1:E3` and resumes from
-where it stopped, and otherwise reads `Play S1:E1` (#1328).
+where it stopped, and otherwise reads `Play S1:E1` (#1328). A movie's Play goes by the progress its
+own detail carries (`../library/movieAction`, #1398): `Resume from 31:20` when it is in progress,
+and until the detail answers a plain `Play`.
 
 ## Design
 
@@ -61,7 +63,7 @@ where it stopped, and otherwise reads `Play S1:E1` (#1328).
 - **One level-1 heading, visually hidden.** The billboard's title is what a sighted viewer reads
   first; the billboard and each row are regions named by their level-2 headings.
 - **The billboard resumes, like the detail (#1328).** Its Play and the detail's never disagree on
-  which episode a series plays. It has no Start over of its own: More info opens the detail, which
+  which episode a series plays, nor on whether a movie resumes (#1398). It has no Start over of its own: More info opens the detail, which
   has one. The list comes in as a prop from `HomePage`, not from `useLibrary()`, so the billboard
   stays a plain component its tests and stories render without a provider.
 - **The description is a paragraph of its own with `dir="auto"`.** It has no neighbouring text for

@@ -1,7 +1,7 @@
 /**
- * Storybook stories for {@link Billboard}: a featured movie, a featured
- * series, a series with an episode in progress, a title with no frame, and a
- * long right-to-left title. Frames are
+ * Storybook stories for {@link Billboard}: a featured movie, a movie in
+ * progress, a featured series, a series with an episode in progress, a title
+ * with no frame, and a long right-to-left title. Frames are
  * inline SVG `data:` URLs and the details come from `fixtures.ts`.
  * `Billboard.stories.test.tsx` renders each story.
  *
@@ -49,6 +49,31 @@ type Story = StoryObj<typeof meta>;
 
 /** A framed movie with year, runtime, genres and a description. */
 export const Movie: Story = {};
+
+/**
+ * A movie in progress (#1398): once its detail answers, the primary button
+ * reads `Resume from 31:20` and resumes from where it stopped, as the
+ * detail's own does.
+ */
+export const ResumedMovie: Story = {
+  args: {
+    client: {
+      ...client,
+      // The fixture detail, stopped at 31:20.
+      getMovie: async (id, options) => ({
+        ...(await client.getMovie(id, options)),
+        progress: {
+          itemType: "movie",
+          itemId: id,
+          positionSeconds: 1880,
+          durationSeconds: 6000,
+          completed: false,
+          updatedAt: "2026-11-30T21:10:00Z",
+        },
+      }),
+    },
+  },
+};
 
 /** The first fixture series, framed. */
 const SERIES_SUMMARY = SERIES[0] ?? {

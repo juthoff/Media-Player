@@ -14,10 +14,9 @@ import {
 import { ApiError } from "../api/client";
 import { boundImageUrl, frameUrl } from "../library/cards";
 import { useLibrary } from "../library/LibraryProvider";
+import { movieAction } from "../library/movieAction";
 import { pickAction } from "../library/pickAction";
-import { playRoutes } from "../library/playRoutes";
 import { primaryEpisode } from "../library/primaryEpisode";
-import { resumePosition } from "../library/resumePosition";
 import { type LoadedTitle, useTitle } from "../library/useTitle";
 import { countLabel, formatClock, formatRuntime } from "../ui/format";
 import { FrameImage } from "../ui/FrameImage";
@@ -303,23 +302,25 @@ interface MovieActionsProps {
 
 /**
  * A movie's buttons: Resume from its position and Start over when it is in
- * progress by the player's own rule (`resumePosition`), otherwise Play.
+ * progress by the player's own rule (`resumePosition`, through `movieAction`,
+ * which the home billboard shares), otherwise Play.
  *
  * @param props - The movie.
  * @returns The buttons.
  */
 function MovieActions({ movie }: MovieActionsProps): ReactElement {
-  const position = resumePosition(movie.progress);
-  const routes = playRoutes({ type: "movie", id: movie.id }, position > 0);
+  // Routed and worded exactly as the home billboard's (#1398).
+  const { href, startOverHref, resumeAt } = movieAction(movie);
   return (
     <PlayActions
-      {...routes}
+      href={href}
+      startOverHref={startOverHref}
       label={
-        position > 0 ? (
+        resumeAt > 0 ? (
           <>
             Resume{" "}
             <span className="detail__resume-at">
-              from {formatClock(position)}
+              from {formatClock(resumeAt)}
             </span>
           </>
         ) : (
