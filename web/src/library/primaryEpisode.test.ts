@@ -50,6 +50,12 @@
  *     (null).
  * 16. An episode in progress beats the episode after a finished one, even a
  *     newer finished one: the returned `episode.id` and `progress`.
+ * 17. An unfinished position the player would not resume from — Infinity or
+ *     negative, as `resumePosition` rules (#1394) — is not in progress, like
+ *     scenario 13's 0: with nothing else watched, the returned `episode.id`
+ *     is the first regular episode and `progress` is null; and an Infinity
+ *     position newer than a genuine one does not outrank it, so the returned
+ *     `episode.id` and `progress` are the genuine one's.
  *
  * Out of scope: rendering the pick (`detail/TitleDetail.test.tsx`). The
  * function is pure, so it has no side effects beyond scenario 9.
@@ -376,6 +382,46 @@ describe("primaryEpisode", () => {
 
     expect(pick?.episode.id).toBe("e-11");
     expect(pick?.progress).toBeNull();
+  });
+
+  it.each([
+    { label: "Infinity", seconds: Number.POSITIVE_INFINITY },
+    { label: "negative", seconds: -5 },
+  ])(
+    "does not count an unfinished position of $label as in progress",
+    ({ seconds }) => {
+      // Asserts: episode.id and progress.
+      const pick = primaryEpisode(
+        withProgress(FULL, [
+          position("e-22", seconds, false, "2026-08-14T20:15:00Z"),
+        ]),
+        [],
+      );
+
+      expect(pick?.episode.id).toBe("e-11");
+      expect(pick?.progress).toBeNull();
+    },
+  );
+
+  it("picks a genuine position over a newer one of Infinity", () => {
+    // Asserts: episode.id and progress being the genuine episode's own Progress.
+    const genuine = position("e-21", 600, false, "2026-08-14T20:15:00Z");
+
+    const pick = primaryEpisode(
+      withProgress(FULL, [
+        position(
+          "e-12",
+          Number.POSITIVE_INFINITY,
+          false,
+          "2026-08-15T20:15:00Z",
+        ),
+        genuine,
+      ]),
+      [],
+    );
+
+    expect(pick?.episode.id).toBe("e-21");
+    expect(pick?.progress).toBe(genuine);
   });
 
   it.each([

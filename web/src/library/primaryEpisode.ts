@@ -1,6 +1,7 @@
 import type { components } from "@media-player/api-client";
 
 import { nextEpisode } from "../player/nextEpisode";
+import { resumePosition } from "./resumePosition";
 import { orderedSeasons } from "./seasonOrder";
 
 /** A series as `getSeries` answers it. */
@@ -69,7 +70,8 @@ function newest(played: readonly Played[]): Played | undefined {
  * Picks the episode a series' Play or Resume button starts (#1306, #1329):
  *
  * 1. the series' episode most recently played and not finished — listed in
- *    continue-watching, or carrying its own unfinished `progress` past 0;
+ *    continue-watching, or carrying its own unfinished `progress` that
+ *    `resumePosition` would resume from (a finite position past 0);
  *    the newest `updatedAt` wins, and the listing's order breaks a tie;
  * 2. otherwise the episode after the one most recently finished (its
  *    `progress.completed`), by the player's own `nextEpisode` rule, so it is
@@ -138,7 +140,9 @@ export function primaryEpisode(
     const played = { found, record: own, at: writtenAt(own.updatedAt) };
     if (own.completed) {
       finished.push(played);
-    } else if (own.positionSeconds > 0) {
+    } else if (resumePosition(own) > 0) {
+      // The player's own resume rule (#1394), so a position it would start
+      // over from (Infinity, negative) is never labelled Resume.
       watching.push(played);
     }
   }
