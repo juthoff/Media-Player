@@ -9,11 +9,11 @@ administrator issued for it. A browser without a token sees this instead of the 
 | Path | |
 |---|---|
 | `PairingView.tsx` | `PairingView({ state, onDeviceNameChange, onPair, onStartOver, onIssuedCodeChange, onClaimCode })`: the stateless screen, one rendering per `PairingViewState` (#1004), with the issued-code form (#1008), drawn as the themed card of `ui/authScreen.css` (#1312). |
-| `PairingView.test.tsx` | The name field and its limits, submitting, the issued-code field, its button and its two errors, the user code and the isolated name, each end state's own message and its "Start over", the retry delay, the unsaved state's advice and its orphaned-device sentence, paired, and nothing stored or fetched. |
-| `PairingView.stories.tsx` | One story per state, including a typed, a checking and a rejected issued code. |
+| `PairingView.test.tsx` | The name field and its limits, submitting, the issued-code field, its button and its two errors, the already-running notice, the user code and the isolated name, each end state's own message and its "Start over", the retry delay, the unsaved state's advice and its orphaned-device sentence, paired, and nothing stored or fetched. |
+| `PairingView.stories.tsx` | One story per state, including a typed, a checking and a rejected issued code, and a press refused because another view is pairing. |
 | `PairingView.stories.test.tsx` | Renders every story and checks what each one promises. |
 | `PairingPage.tsx` | `PairingPage({ client, onPaired })`: the container that runs one attempt, `startPairing` → `pollForToken` (#1005) or `claimPairing` with an issued code (#1008), then `writeDeviceToken` → `onPaired()`, or `unsaved` when the browser refuses the token (#1288), one per tab. |
-| `PairingPage.test.tsx` | The prefilled name, the trimmed name sent once, the code shown and the poll's options, the token stored before `onPaired`, a token storage refuses, each ending, Start over, abort on unmount, the per-tab lock, StrictMode, and the issued code: claimed once, each answer's error, never persisted. |
+| `PairingPage.test.tsx` | The prefilled name, the trimmed name sent once, the code shown and the poll's options, the token stored before `onPaired`, a token storage refuses, each ending, Start over, abort on unmount, the per-tab lock and the notice a refused press shows, StrictMode, and the issued code: claimed once, each answer's error, never persisted. |
 | `deviceName.ts` | `guessDeviceName(userAgent)`: "Safari on iPhone" and the like, the name field's starting value. |
 | `deviceName.test.ts` | Real user agents of each browser and platform, the unknown cases, and the length bound. |
 
@@ -36,6 +36,10 @@ naming ──Use code──► naming (claiming) ──claimPairing──► app
 ```
 approved ──writeDeviceToken──► stored ──► paired, onPaired()
                          └─── refused ──► unsaved (Start over)
+```
+
+```
+naming ──Pair or Use code, another view's attempt running──► naming, "already running" (#1287)
 ```
 
 `PairingView` draws one state and reports what the user did through its callbacks. It holds
@@ -86,6 +90,12 @@ screen in place of every route while it is false; `route.ts` knows nothing of pa
   read-only and both buttons disabled. It is released in `finally` and also the moment the attempt is
   aborted, so a page that unmounts mid-request frees the tab without waiting for the request. There
   is no cross-tab lock.
+- **A refused press says so** (#1287). Pair or Use code pressed in a second view while the first
+  view's attempt holds the lock starts nothing, but it is not silent: the second view's form gets
+  `alreadyRunning` and shows "Pairing is already running in another view of this tab. Try again
+  once it ends." as an `alert`, like the code's own errors. Its fields and buttons stay usable, so
+  the same press starts the attempt once the other has ended, which clears the notice; the first
+  view's attempt is untouched.
 - **Abort on unmount, start on a click.** The attempt's `AbortController` is aborted in the effect
   cleanup, and a late answer is ignored, so nothing is stored after the page is gone. Nothing starts
   in an effect, so StrictMode's simulated remount starts nothing twice.

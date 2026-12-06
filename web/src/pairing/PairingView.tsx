@@ -33,6 +33,10 @@ const MAX_ISSUED_CODE_LENGTH = 320;
  * typed so far, whether `claimPairing` is checking it, and why the last one
  * failed, `rejected` (the server will never accept it) or `failed` (it could
  * not be checked, so the same code may work later).
+ *
+ * `alreadyRunning` marks a press of either button that started nothing
+ * because another view in the same tab is already pairing (#1287). The form
+ * stays usable, so the same press works once that attempt has ended.
  */
 export type PairingViewState =
   | {
@@ -42,6 +46,7 @@ export type PairingViewState =
       issuedCode: string;
       claiming: boolean;
       codeError?: "rejected" | "failed";
+      alreadyRunning?: boolean;
     }
   | { status: "waiting"; deviceName: string; userCode: string }
   | { status: "refused" }
@@ -72,6 +77,14 @@ const CODE_ERRORS = {
   rejected: "That code was not accepted.",
   failed: "Could not check the code. Try again.",
 } as const;
+
+/**
+ * What a press refused by the tab's one-attempt lock says, and the way on:
+ * the buttons stay enabled, so pressing again once the other view's attempt
+ * has ended starts this one.
+ */
+const ALREADY_RUNNING =
+  "Pairing is already running in another view of this tab. Try again once it ends.";
 
 /**
  * The message each end state shows. Distinct on purpose: "refused" means
@@ -165,6 +178,11 @@ function body({
             onIssuedCodeChange={onIssuedCodeChange}
             onClaimCode={onClaimCode}
           />
+          {state.alreadyRunning === true && (
+            <p className="auth-card__error" role="alert">
+              {ALREADY_RUNNING}
+            </p>
+          )}
         </>
       );
     }

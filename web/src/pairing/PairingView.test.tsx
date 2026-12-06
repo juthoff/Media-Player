@@ -76,6 +76,13 @@
  *     then start over. The server has already registered this device, so an
  *     administrator can revoke the unused one.` (#1314), each found inside
  *     the element with role `status`.
+ * 25. A press refused because another view of this tab is already pairing
+ *     says so and leaves the way forward open (#1287): with `alreadyRunning`,
+ *     the element with role `alert` and its exact text `Pairing is already
+ *     running in another view of this tab. Try again once it ends.`, the
+ *     `disabled` flags of `Pair this device` and `Use code` (false) and the
+ *     code field's `value`; without it, the absence of that text and of any
+ *     `alert`.
  *
  * Out of scope: how the states follow one another and the API calls behind
  * them (the pairing hook that drives this view), the wording of a
@@ -144,6 +151,10 @@ const CODE_REJECTED = "That code was not accepted.";
 /** The message a code that could not be checked shows. */
 const CODE_FAILED = "Could not check the code. Try again.";
 
+/** The exact message a press refused by another view's running attempt shows. */
+const ALREADY_RUNNING =
+  "Pairing is already running in another view of this tab. Try again once it ends.";
+
 /** The naming state, the only one that offers the code field. */
 type NamingState = Extract<PairingViewState, { status: "naming" }>;
 
@@ -185,6 +196,7 @@ const EVERY_STATE: PairingViewState[] = [
   naming({ issuedCode: ISSUED_CODE, claiming: true }),
   naming({ issuedCode: ISSUED_CODE, codeError: "rejected" }),
   naming({ issuedCode: ISSUED_CODE, codeError: "failed" }),
+  naming({ issuedCode: ISSUED_CODE, alreadyRunning: true }),
   { status: "waiting", deviceName: "Living room iPad", userCode: USER_CODE },
   { status: "refused" },
   { status: "expired" },
@@ -625,6 +637,26 @@ describe("PairingView", () => {
       expect(codeField().value).toBe(ISSUED_CODE);
       expect(screen.queryByText(CODE_REJECTED)).toBeNull();
       expect(screen.queryByText(CODE_FAILED)).toBeNull();
+    });
+  });
+
+  describe("already running in another view", () => {
+    it("says pairing is already running in another view of this tab, as an alert, and leaves both buttons usable", () => {
+      // Asserts: the element with role alert and its exact text; Pair this device and Use code disabled flags; code field value.
+      renderView(naming({ issuedCode: ISSUED_CODE, alreadyRunning: true }));
+
+      expect(screen.getByRole("alert").textContent).toBe(ALREADY_RUNNING);
+      expect(pairButton().disabled).toBe(false);
+      expect(codeButton().disabled).toBe(false);
+      expect(codeField().value).toBe(ISSUED_CODE);
+    });
+
+    it("says nothing about another view when no press was refused", () => {
+      // Asserts: absence of the already-running text and of any alert.
+      renderView(naming({ issuedCode: ISSUED_CODE }));
+
+      expect(screen.queryByText(ALREADY_RUNNING)).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
     });
   });
 

@@ -80,6 +80,15 @@
  *     claim, the text `This browser would not keep the pairing`, the absence
  *     of `This device is paired`, `onPaired`'s call count (0), the stored
  *     token (none), and that `setItem` was asked to store the token.
+ * 20. A press the tab's lock refuses says so (#1287): with two pages mounted
+ *     and the first page's attempt in flight, after Pair and after Use code on
+ *     the second page, the text `Pairing is already running in another view
+ *     of this tab.` in the second page's `alert` and its absence from the
+ *     first page; the first page's attempt goes on (its user code shown, or
+ *     its claim's approval stored and `onPaired` called once); the second
+ *     page's code field keeps its `value`; and once the first attempt has
+ *     ended, a new Pair on the second page clears the text and starts
+ *     (`startPairing`'s call count).
  *
  * The per-tab lock is module state, so every test unmounts all it rendered in
  * `afterEach`, which aborts and releases any attempt left in flight.
@@ -153,6 +162,10 @@ const CODE_REJECTED = "That code was not accepted.";
 
 /** The message a code that could not be checked shows. */
 const CODE_FAILED = "Could not check the code. Try again.";
+
+/** The message a press shows when another view of this tab is already pairing. */
+const ALREADY_RUNNING =
+  /Pairing is already running in another view of this tab\./;
 
 /** The message the end state for a token the browser would not keep shows. */
 const UNSAVED_MESSAGE = /This browser would not keep the pairing/;
@@ -1063,6 +1076,63 @@ describe("PairingPage", () => {
       fireEvent.click(pairButton(second.container));
 
       expect(shared.startPairing).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("a press the tab's lock refuses", () => {
+    it("says pairing is already running when Pair is pressed on a second page, leaves the first attempt going, and starts once it has ended", async () => {
+      // Asserts: already-running text in the second page's alert and not in the first page; the first page's user code; startPairing call count; absence of the text after the second page's new Pair.
+      const shared = fakes();
+      const first = renderPage(shared);
+      const second = renderPage(shared);
+
+      fireEvent.click(pairButton(first.container));
+      fireEvent.click(pairButton(second.container));
+
+      expect(within(second.container).getByRole("alert").textContent).toMatch(
+        ALREADY_RUNNING,
+      );
+      expect(within(first.container).queryByText(ALREADY_RUNNING)).toBeNull();
+      expect(shared.startPairing).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        nth(shared.starts, 0).resolve(SESSION);
+      });
+      expect(
+        within(first.container).getByText(SESSION.userCode).textContent,
+      ).toBe(SESSION.userCode);
+
+      await endPoll(shared, { outcome: "refused" });
+      fireEvent.click(pairButton(second.container));
+
+      expect(within(second.container).queryByText(ALREADY_RUNNING)).toBeNull();
+      expect(shared.startPairing).toHaveBeenCalledTimes(2);
+    });
+
+    it("says pairing is already running when Use code is pressed on a second page, keeps the code, and leaves the first claim to pair", async () => {
+      // Asserts: already-running text in the second page's alert and not in the first page; the second page's code field value; claimPairing call count; the first claim's token stored and onPaired call count.
+      const shared = fakes();
+      const claims = deferClaims(shared);
+      const first = renderPage(shared);
+      const second = renderPage(shared);
+
+      typeAndUseCode(ISSUED_CODE, first.container);
+      typeAndUseCode("dc-other-code", second.container);
+
+      expect(within(second.container).getByRole("alert").textContent).toMatch(
+        ALREADY_RUNNING,
+      );
+      expect(within(first.container).queryByText(ALREADY_RUNNING)).toBeNull();
+      expect(codeField(second.container).value).toBe("dc-other-code");
+      expect(shared.claimPairing).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        nth(claims, 0).resolve({ status: "approved", token: CLAIMED });
+      });
+
+      expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBe(CLAIMED.token);
+      expect(first.onPaired).toHaveBeenCalledTimes(1);
+      expect(second.onPaired).not.toHaveBeenCalled();
     });
   });
 

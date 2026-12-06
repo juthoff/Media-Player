@@ -27,13 +27,17 @@
  *     `That code was not accepted.` and the code field's `value`.
  * 11. `Claiming` cannot be submitted twice or edited: the `disabled` flags of
  *     `Use code` and `Pair this device`, and the code field's `readOnly`.
+ * 12. `AlreadyRunning` says another view of this tab is pairing and leaves
+ *     Pair usable (#1287): the text `Pairing is already running in another
+ *     view of this tab.` inside the element with role `alert`, and the
+ *     `disabled` flag of `Pair this device` (false).
  *
  * Out of scope: message wording and callback behaviour (`PairingView.test.tsx`),
  * and the Storybook UI and its addons, which run in the Storybook dev server
  * rather than under Vitest.
  */
 import { composeStories } from "@storybook/react-vite";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import * as stories from "./PairingView.stories";
@@ -43,6 +47,7 @@ const composed = composeStories(stories);
 
 /** The story names the module is specified to export, sorted. */
 const EXPECTED_STORIES = [
+  "AlreadyRunning",
   "Claiming",
   "CodeRejected",
   "Expired",
@@ -110,7 +115,7 @@ afterEach(() => {
 });
 
 describe("PairingView stories", () => {
-  it("declares exactly Claiming, CodeRejected, Expired, Failed, FailedRetryAfter, GaveUp, HaveACode, Naming, Paired, Refused, Starting, Unsaved, Waiting and WaitingRtlName", () => {
+  it("declares exactly AlreadyRunning, Claiming, CodeRejected, Expired, Failed, FailedRetryAfter, GaveUp, HaveACode, Naming, Paired, Refused, Starting, Unsaved, Waiting and WaitingRtlName", () => {
     // Asserts: the sorted names of the composed stories.
     expect(Object.keys(composed).sort()).toEqual(EXPECTED_STORIES);
   });
@@ -215,6 +220,24 @@ describe("PairingView stories", () => {
       }).disabled,
     ).toBe(true);
     expect(codeField().readOnly).toBe(true);
+  });
+
+  it("renders AlreadyRunning saying another view of this tab is pairing, with Pair this device enabled", () => {
+    // Asserts: the already-running text within the element with role alert; disabled flag of Pair this device.
+    expect(composed.AlreadyRunning, "AlreadyRunning").toBeDefined();
+
+    render(<composed.AlreadyRunning />);
+
+    expect(
+      within(screen.getByRole("alert")).getByText(
+        /Pairing is already running in another view of this tab\./,
+      ),
+    ).not.toBeNull();
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: "Pair this device",
+      }).disabled,
+    ).toBe(false);
   });
 
   it("persists nothing to web storage when any story renders", () => {

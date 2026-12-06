@@ -1,7 +1,8 @@
 /**
  * Storybook stories for {@link PairingView}, one per state the pairing screen
  * shows: naming the device, starting, a code from an administrator (typed,
- * being checked, rejected), waiting for approval (with a
+ * being checked, rejected), a press refused because another view of the tab
+ * is already pairing, waiting for approval (with a
  * left-to-right and a right-to-left name), the five end states, and paired.
  *
  * The view is stateless, so every story is a fixture state; typing and the
@@ -92,6 +93,14 @@ export const CodeRejected: Story = {
   args: {
     state: { ...NAMING, issuedCode: FIXTURE_CODE, codeError: "rejected" },
   },
+};
+
+/**
+ * A press refused because another view of this tab is already pairing
+ * (#1287): the form stays usable for a press once that attempt has ended.
+ */
+export const AlreadyRunning: Story = {
+  args: { state: { ...NAMING, alreadyRunning: true } },
 };
 
 /** The user code to approve, with the device's name beside it. */

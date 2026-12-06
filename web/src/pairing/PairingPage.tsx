@@ -114,7 +114,8 @@ function claimError(error: unknown): "rejected" | "failed" {
  * it shows is drawn by {@link PairingView}.
  *
  * An attempt starts only when the user presses a button, never on mount, and
- * a second attempt in the same tab cannot start while one runs. The attempt's
+ * a second attempt in the same tab cannot start while one runs: its press
+ * shows that pairing is already running in another view (#1287). The attempt's
  * `AbortController` is aborted when the page unmounts, which ends the request
  * or poll in flight and releases the tab's lock; a late answer is then
  * ignored, so nothing is stored after the page is gone.
@@ -146,13 +147,21 @@ export function PairingPage({
   useEffect(() => () => attempt.current?.abort(), []);
 
   /**
-   * Takes the tab's lock for a new attempt.
+   * Takes the tab's lock for a new attempt. When another attempt holds it, the
+   * press starts nothing and the form says why (#1287), keeping whatever else
+   * it showed; the next press, once that attempt has ended, clears the notice.
    *
    * @returns The attempt's controller, or null when another attempt holds the
-   *   lock, in which case the press does nothing.
+   *   lock.
    */
   const begin = (): AbortController | null => {
     if (runningAttempt !== null) {
+      // Both buttons live only in the naming form, so the phase is naming.
+      setPhase((previous) =>
+        previous.status === "naming"
+          ? { ...previous, alreadyRunning: true }
+          : previous,
+      );
       return null;
     }
     const controller = new AbortController();
