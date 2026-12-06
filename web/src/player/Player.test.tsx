@@ -300,7 +300,12 @@
  *        `player-overlay--hidden` and the calls to `play` and `pause`;
  *     d. a touch press on the bottom bar the browser cancels, then a bare
  *        click on it while playing: `player-overlay--hidden` and the calls to
- *        `play` and `pause`.
+ *        `play` and `pause`;
+ *     e. a touch press on the bottom bar's empty part that no click follows,
+ *        then a touch tap on Mute, then a bare click on the bottom bar while
+ *        playing: the video's `muted` after the Mute tap and
+ *        `player-overlay--hidden` after the bare click (the control's press
+ *        replaced the stale one).
  */
 import type { components } from "@media-player/api-client";
 import {
@@ -3381,6 +3386,22 @@ describe("Player click and tap on the video", () => {
     fireEvent.click(video);
     expect(pause).toHaveBeenCalledTimes(1);
     expect(play).not.toHaveBeenCalled();
+    expect(overlayHidden(root)).toBe(false);
+  });
+
+  it("forgets a touch press on a bar's empty part once a control in the bar is pressed, so a later bare click on the bar keeps the controls shown", () => {
+    // Asserts: video.muted after the Mute tap; player-overlay--hidden after the bare click on the bottom bar.
+    stubPlayback();
+    const { video, root } = renderPlayer();
+    setPlaying(video, true);
+    const bottom = overlayPart(root, ".player-overlay__bottom");
+
+    // A touch press on the bar's empty part that no click and no cancel follows.
+    fireEvent.pointerDown(bottom, { pointerType: "touch" });
+    tap(button("Mute"), "touch");
+    expect(video.muted).toBe(true);
+    fireEvent.click(bottom);
+
     expect(overlayHidden(root)).toBe(false);
   });
 });

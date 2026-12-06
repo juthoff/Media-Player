@@ -78,15 +78,46 @@ export interface PlayerOverlayProps {
    */
   onNext?: (() => void) | undefined;
   /**
-   * A press on the top or bottom bar, wherever it lands in it (#1389);
-   * `Player` notes it for the click that follows.
+   * A press on the empty part of the top or bottom bar (#1389): the bar's
+   * own gradient or a wrapper around its controls. `Player` notes it for the
+   * click that follows.
    */
-  onBarPointerDown?:
+  onEmptyBarPointerDown?:
     ((event: PointerEvent<HTMLDivElement>) => void) | undefined;
-  /** A press on a bar that the browser cancelled, so no click follows it. */
+  /**
+   * A noted press that no click on a bar's empty part will follow: the
+   * browser cancelled it, or a press or click landed on a control, the title
+   * or the panel instead, which own theirs.
+   */
   onBarPointerCancel?: (() => void) | undefined;
-  /** A click on the top or bottom bar, wherever it lands in it (#1389). */
-  onBarClick?: ((event: MouseEvent<HTMLDivElement>) => void) | undefined;
+  /** A click on the empty part of the top or bottom bar (#1389). */
+  onEmptyBarClick?: ((event: MouseEvent<HTMLDivElement>) => void) | undefined;
+}
+
+/**
+ * What on an overlay bar is not its empty part: the controls, the title and
+ * the Audio & subtitles panel, each of which owns its own presses (#1389).
+ * It sits beside the bars' markup below, which it has to match (#1396).
+ */
+const BAR_CONTENT =
+  "a, button, input, select, textarea, label, h2, [role=group]";
+
+/**
+ * Whether a press on an overlay bar landed on its empty part: the bar's own
+ * gradient or a wrapper around its controls, not a control, the title or the
+ * panel (#1389).
+ *
+ * @param target - The press's target.
+ * @param bar - The bar the press landed on; the search stops there, so what
+ *   the player happens to be mounted inside never counts.
+ * @returns True for the bar's empty part.
+ */
+function isEmptyBarTarget(target: EventTarget, bar: Element): boolean {
+  if (!(target instanceof Element)) {
+    return false;
+  }
+  const content = target.closest(BAR_CONTENT);
+  return content === null || !bar.contains(content);
 }
 
 /**
@@ -150,16 +181,32 @@ export function PlayerOverlay({
   panel,
   nextHref,
   onNext,
-  onBarPointerDown,
+  onEmptyBarPointerDown,
   onBarPointerCancel,
-  onBarClick,
+  onEmptyBarClick,
 }: PlayerOverlayProps): ReactElement {
   const panelId = useId();
-  /** What each bar hands to `Player`: its presses and clicks (#1389). */
+  /**
+   * What each bar hands to `Player` (#1389, #1396): a press or click on its
+   * empty part as such, and one on its content as a press to forget, since
+   * the control, title or panel it landed on owns it.
+   */
   const barHandlers = {
-    onPointerDown: onBarPointerDown,
+    onPointerDown: (event: PointerEvent<HTMLDivElement>): void => {
+      if (isEmptyBarTarget(event.target, event.currentTarget)) {
+        onEmptyBarPointerDown?.(event);
+      } else {
+        onBarPointerCancel?.();
+      }
+    },
     onPointerCancel: onBarPointerCancel,
-    onClick: onBarClick,
+    onClick: (event: MouseEvent<HTMLDivElement>): void => {
+      if (isEmptyBarTarget(event.target, event.currentTarget)) {
+        onEmptyBarClick?.(event);
+      } else {
+        onBarPointerCancel?.();
+      }
+    },
   };
 
   /**
@@ -183,9 +230,8 @@ export function PlayerOverlay({
         visible ? "player-overlay" : "player-overlay player-overlay--hidden"
       }
     >
-      {/* INVARIANT: Player's BAR_CONTENT lists what in a bar owns its
-          presses; a new kind of interactive child in either bar must match
-          it, or a touch tap on it hides the controls (#1389). */}
+      {/* A new kind of interactive child in either bar must match
+          BAR_CONTENT above, or a touch tap on it hides the controls. */}
       <div className="player-overlay__top" {...barHandlers}>
         <a
           className="player-overlay__back round-button"
