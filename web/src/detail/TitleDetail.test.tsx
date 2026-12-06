@@ -74,10 +74,10 @@
  *     after a click on Try again (two), and the dialog named by the title.
  * 21. An unpaired browser is told so with no retry: the `p.notice__title` of
  *     the `.notice--error` and the number of buttons named `Try again` (zero).
- * 22. A series with no seasons draws no episode list; one whose only season
- *     is empty draws the picker over an empty list (current behaviour): the
- *     number of `list`s named `Episodes` and of elements labelled `Season`,
- *     and the list's own `listitem` count.
+ * 22. A series with no seasons, or whose every season is empty, draws no
+ *     Episodes section (#1326): the number of `heading`s and `list`s named
+ *     `Episodes` and of elements labelled `Season` (zero each), while the
+ *     hero still reads `No episodes yet.`.
  * 23. A click on the dimmed page closes, and a held Escape closes once: the
  *     number of `onClose` calls after a click on `.detail__scrim`, and after an
  *     Escape `keydown` with `repeat` set (zero) and one without (one).
@@ -97,6 +97,19 @@
  *     its frame's `error` event.
  * 27. A movie's own `durationSeconds` wins over its `mediaInfo`'s: the dialog's
  *     text holding `1 h 30 min` and not `1 h 44 min`.
+ * 28. A season with no episodes is not offered (#1326), so the picker never
+ *     lands on an empty list: each option's value with an empty season 1
+ *     between the specials and season 2 (`season-0`, `season-2`), the
+ *     select's `value` (`season-2`) and the list's own item count (three);
+ *     and with only the specials holding episodes, the single option's value
+ *     and the select's `value` (`season-0`).
+ * 29. Seasons and episodes follow their numbers, not the answer's order
+ *     (`orderedSeasons`, #1340), and the season shown first is the first
+ *     regular one, not the specials that sort before it: for seasons and
+ *     episodes answered shuffled, each option's value (`season-0`,
+ *     `season-1`, `season-2`), the select's `value` (`season-1`), and the
+ *     text of each episode link's number before and after picking season 2
+ *     (`E1`, `E2`; then `E1#25`, `E2#26`, `E3#27`).
  *
  * Out of scope: which episode is primary (`library/primaryEpisode.test.ts`),
  * the hash a link builds (`route.test.ts`), the clock and runtime text
@@ -1010,34 +1023,38 @@ describe("TitleDetail", () => {
   });
 
   describe("edge paths", () => {
-    it("draws no episode list for a series with no seasons", async () => {
-      // Asserts: the counts of lists named Episodes and of elements labelled Season.
-      const dialog = await renderSeries({
-        ...SERIES,
-        seasonCount: 0,
-        episodeCount: 0,
-        seasons: [],
-      });
+    it.each<{ label: string; seasons: Season[] }>([
+      { label: "no seasons", seasons: [] },
+      {
+        label: "only empty seasons",
+        seasons: [
+          { ...SPECIALS, episodeCount: 0, episodes: [] },
+          { ...SEASON_1, episodeCount: 0, episodes: [] },
+        ],
+      },
+    ])(
+      "draws no Episodes section for a series with $label",
+      async ({ seasons }) => {
+        // Asserts: the counts of headings and lists named Episodes and of elements labelled Season; the No episodes yet. text.
+        const dialog = await renderSeries({
+          ...SERIES,
+          seasonCount: seasons.length,
+          episodeCount: 0,
+          seasons,
+        });
 
-      expect(
-        within(dialog).queryAllByRole("list", { name: "Episodes" }).length,
-      ).toBe(0);
-      expect(within(dialog).queryAllByLabelText("Season").length).toBe(0);
-    });
-
-    it("draws the picker over an empty list for a series whose only season is empty (current behaviour)", async () => {
-      // Asserts: the select labelled Season and its value; the Episodes list's own item count.
-      const dialog = await renderSeries({
-        ...SERIES,
-        seasonCount: 1,
-        episodeCount: 0,
-        seasons: [{ ...SEASON_1, episodeCount: 0, episodes: [] }],
-      });
-
-      expect(seasonSelect(dialog).value).toBe("season-1");
-      const list = within(dialog).getByRole("list", { name: "Episodes" });
-      expect(within(list).queryAllByRole("listitem").length).toBe(0);
-    });
+        expect(
+          within(dialog).queryAllByRole("heading", { name: "Episodes" }).length,
+        ).toBe(0);
+        expect(
+          within(dialog).queryAllByRole("list", { name: "Episodes" }).length,
+        ).toBe(0);
+        expect(within(dialog).queryAllByLabelText("Season").length).toBe(0);
+        expect(within(dialog).getByText("No episodes yet.").textContent).toBe(
+          "No episodes yet.",
+        );
+      },
+    );
 
     it("closes on a click on the dimmed page, and once for a held Escape", async () => {
       // Asserts: onClose call count after a scrim click, a repeated Escape and a fresh Escape.
@@ -1153,6 +1170,74 @@ describe("TitleDetail", () => {
 
       expect(dialog.textContent).toContain("1 h 30 min");
       expect(dialog.textContent).not.toContain("1 h 44 min");
+    });
+
+    it("leaves a season with no episodes out of the picker", async () => {
+      // Asserts: each option's value; the select's value; the Episodes list's own item count.
+      const dialog = await renderSeries({
+        ...SERIES,
+        seasons: [
+          SPECIALS,
+          { ...SEASON_1, episodeCount: 0, episodes: [] },
+          SEASON_2,
+        ],
+      });
+
+      const select = seasonSelect(dialog);
+      expect(Array.from(select.options).map((option) => option.value)).toEqual([
+        "season-0",
+        "season-2",
+      ]);
+      expect(select.value).toBe("season-2");
+      expect(episodeItems(dialog).length).toBe(3);
+    });
+
+    it("opens on the specials when they are the only season with episodes", async () => {
+      // Asserts: each option's value; the select's value.
+      const dialog = await renderSeries({
+        ...SERIES,
+        seasons: [{ ...SEASON_1, episodeCount: 0, episodes: [] }, SPECIALS],
+      });
+
+      const select = seasonSelect(dialog);
+      expect(Array.from(select.options).map((option) => option.value)).toEqual([
+        "season-0",
+      ]);
+      expect(select.value).toBe("season-0");
+    });
+
+    it("orders seasons and episodes by number and opens on the first regular season", async () => {
+      // Asserts: each option's value; the select's value; each episode's number text before and after picking season 2.
+      const dialog = await renderSeries({
+        ...SERIES,
+        seasons: [
+          { ...SEASON_2, episodes: [...SEASON_2.episodes].reverse() },
+          SPECIALS,
+          { ...SEASON_1, episodes: [...SEASON_1.episodes].reverse() },
+        ],
+      });
+
+      /**
+       * The number shown on each of the list's episodes, in order.
+       *
+       * @returns Each item's `.detail__episode-number` text.
+       */
+      const numbers = (): (string | null | undefined)[] =>
+        episodeItems(dialog).map(
+          (item) => item.querySelector(".detail__episode-number")?.textContent,
+        );
+      const select = seasonSelect(dialog);
+      expect(Array.from(select.options).map((option) => option.value)).toEqual([
+        "season-0",
+        "season-1",
+        "season-2",
+      ]);
+      expect(select.value).toBe("season-1");
+      expect(numbers()).toEqual(["E1", "E2"]);
+
+      fireEvent.change(select, { target: { value: "season-2" } });
+
+      expect(numbers()).toEqual(["E1#25", "E2#26", "E3#27"]);
     });
   });
 });

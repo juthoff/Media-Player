@@ -4,6 +4,7 @@ import { type ReactElement, useId, useState } from "react";
 import type { ApiClient } from "../api/client";
 import { boundImageUrl, frameUrl } from "../library/cards";
 import { useLibrary } from "../library/LibraryProvider";
+import { orderedSeasons } from "../library/seasonOrder";
 import { routeHash } from "../route";
 import { formatRuntime, watchedPercent } from "../ui/format";
 import { FrameImage } from "../ui/FrameImage";
@@ -42,7 +43,7 @@ export function seasonName(season: Season): string {
 
 /** Props for {@link EpisodeList}. */
 export interface EpisodeListProps {
-  /** The series, seasons and episodes in order. */
+  /** The series, its seasons and episodes in any order. */
   series: Series;
   /** The season shown until the viewer picks one: the primary episode's. */
   initialSeasonId: string | undefined;
@@ -56,12 +57,18 @@ export interface EpisodeListProps {
  * number where the season has one), title, runtime, description and, when in
  * progress, how much is watched.
  *
+ * Seasons and episodes follow their numbers (`orderedSeasons`, #1340), not
+ * the answer's order, and a season with no episodes is not offered (#1326);
+ * a series with no episodes at all gets no section.
+ *
  * The season shown follows `initialSeasonId` until the viewer picks one, so
  * a listing that arrives after the series still opens on the episode to
- * resume.
+ * resume. Without one (or naming a season not offered) it opens on the first
+ * regular season (number 1 and up), else the first offered — never on the
+ * specials that sort first while a regular season has episodes.
  *
  * @param props - The series, the initial season and what is in progress.
- * @returns The section.
+ * @returns The section, or null when no season has an episode.
  *
  * @example
  * ```tsx
@@ -77,9 +84,28 @@ export function EpisodeList({
   const headingId = useId();
   const selectId = useId();
   const [chosen, setChosen] = useState<string | null>(null);
-  const seasonId = chosen ?? initialSeasonId ?? series.seasons[0]?.id;
-  const season = series.seasons.find((each) => each.id === seasonId);
-  // Also undefined for a series with no seasons.
+  // By number (#1340), and only seasons with episodes (#1326): an empty one
+  // is not offered, so the picker never lands on an empty list.
+  const offered = orderedSeasons(series).filter(
+    (each) => each.episodes.length > 0,
+  );
+  /**
+   * The offered season with this id.
+   *
+   * @param id - A season id, or nothing.
+   * @returns The season, or undefined when none is offered under that id.
+   */
+  const offeredById = (id: string | null | undefined): Season | undefined =>
+    offered.find((each) => each.id === id);
+  // The viewer's pick, else the primary episode's season, else the first
+  // regular season, so the specials that sort first are not where it opens.
+  const season =
+    offeredById(chosen) ??
+    offeredById(initialSeasonId) ??
+    offered.find((each) => each.number >= 1) ??
+    offered[0];
+  // Undefined when no season has an episode: no section at all, not a heading
+  // and a picker over nothing.
   if (season === undefined) {
     return null;
   }
@@ -105,7 +131,7 @@ export function EpisodeList({
           value={season.id}
           onChange={(event) => setChosen(event.target.value)}
         >
-          {series.seasons.map((each) => (
+          {offered.map((each) => (
             <option key={each.id} value={each.id}>
               {seasonName(each)}
             </option>
