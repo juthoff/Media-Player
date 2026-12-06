@@ -144,11 +144,14 @@ func (s *Server) UpsertProgress(w http.ResponseWriter, r *http.Request, pType ge
 	// Ordered by the sample time: a write older than the stored one is ignored
 	// in storage and answered with the stored position, as the contract says.
 	// A time before 1970 is no device's clock. Storage refuses one itself
-	// (storage.ErrWrittenAtRange, #1399); checking here first is what makes
-	// the answer a 400 naming the field rather than a 500.
+	// (storage.ErrWrittenAtRange, #1399); checking here first, against
+	// storage's own bound (#1419), is what makes the answer a 400 naming the
+	// field rather than a 500. The check is not left to storage alone because
+	// storage reads the zero time as "none sent": an explicit year-1 writtenAt
+	// would be applied there, and is refused here.
 	var writtenAt time.Time
 	if update.WrittenAt != nil {
-		if update.WrittenAt.Before(time.Unix(0, 0)) {
+		if update.WrittenAt.Before(storage.MinWrittenAt) {
 			s.invalid(w, r, "writtenAt must not be before 1970", "writtenAt")
 			return
 		}

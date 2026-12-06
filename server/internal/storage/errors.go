@@ -41,12 +41,12 @@ var (
 	ErrConflict = errors.New("storage: constraint violated")
 
 	// ErrWrittenAtRange reports that ProgressRepo.Upsert was handed a
-	// WrittenAt before 1970 (#1399). No device's clock reads that, and
-	// progress.written_at is ordered as fixed-width text, which is time order
-	// only while every stored year has four digits; a time before year 1
-	// would break the width. Nothing is written. It is the caller's value
-	// that is at fault, not the index: the API refuses the same range with a
-	// 400 before it reaches storage.
+	// WrittenAt before MinWrittenAt, 1970 (#1399). No device's clock reads
+	// that, and progress.written_at is ordered as fixed-width text, which is
+	// time order only while every stored year has four digits; a time before
+	// year 1 would break the width. Nothing is written. It is the caller's
+	// value that is at fault, not the index: the API refuses the same range
+	// with a 400 before it reaches storage.
 	ErrWrittenAtRange = errors.New("storage: writtenAt is before 1970")
 
 	// ErrIndexSymlink reports that the index, or one of the names SQLite uses

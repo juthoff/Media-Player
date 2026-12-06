@@ -48,6 +48,19 @@ const defaultContinueWatchingLimit = 50
 // would be read once and misused thereafter.
 const NoLimit = -1
 
+// MinWrittenAt is the earliest Progress.WrittenAt Upsert stores: the first
+// moment of 1970. One before it is refused with ErrWrittenAtRange.
+//
+// Exported so the bound is stated once (#1419): the API compares a client's
+// writtenAt against this same value to answer 400 with the field named, and a
+// second copy there that drifted would turn a value it let through into a 500.
+// A variable only because a time.Time cannot be a constant; nothing assigns it.
+//
+// INVARIANT: the year is also spelled out in prose nothing ties to this value,
+// and moves with it: ErrWrittenAtRange's text, the API's 400 message, and the
+// upsertProgress and writtenAt descriptions in contracts/openapi.yaml.
+var MinWrittenAt = time.Unix(0, 0).UTC()
+
 // ProgressRepo reads and writes playback positions.
 //
 // This is the one repository whose rows a rescan cannot rebuild. Nothing on
@@ -73,9 +86,10 @@ type ProgressRepo struct {
 // applied as it arrives; one without keeps the stored WrittenAt. A WrittenAt
 // ahead of the server's clock is stored as the server's present, so a device
 // whose clock runs fast cannot hold every other device's writes off until its
-// own time comes round. One before 1970 is refused with ErrWrittenAtRange and
-// nothing is written (#1399): together the two bounds keep every stored
-// written_at inside the four-digit years its text ordering depends on.
+// own time comes round. One before MinWrittenAt is refused with
+// ErrWrittenAtRange and nothing is written (#1399): together the two bounds
+// keep every stored written_at inside the four-digit years its text ordering
+// depends on.
 //
 // It deliberately does not check that the title exists. A position can outlive
 // the row it names — a rescan may have deleted and re-created it — and refusing
@@ -83,7 +97,7 @@ type ProgressRepo struct {
 func (r *ProgressRepo) Upsert(ctx context.Context, progress library.Progress) (library.Progress, error) {
 	written := progress.WrittenAt
 	// The zero time is "none was sent", which formatWrittenAt stores as NULL.
-	if !written.IsZero() && written.Before(time.Unix(0, 0)) {
+	if !written.IsZero() && written.Before(MinWrittenAt) {
 		return library.Progress{}, fmt.Errorf("writing playback progress: %w", ErrWrittenAtRange)
 	}
 	now := time.Now()

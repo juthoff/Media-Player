@@ -53,10 +53,16 @@
 //     stored row's
 //  14. exactly 1970-01-01T00:00:00Z, the lower bound, is accepted — checks:
 //     the returned and the read-back PositionSeconds and WrittenAt
+//  15. MinWrittenAt, the lower bound storage and the handler both compare
+//     against, is 1970-01-01T00:00:00Z — checks: storage.MinWrittenAt with
+//     Equal against a time built here, not from the constant (#1419)
 //
 // Scenarios 11 to 14 run their own index each, like the rest: the lower bound
 // on WrittenAt is storage's to hold, not only the handler's, because the text
 // comparison that orders writes is time order only for four-digit years.
+// Scenario 15 opens no index. Scenarios 11 and 14 already pin Upsert's
+// behaviour on either side of 1970, so together with 15 they pin it on either
+// side of MinWrittenAt, and no scenario repeats them against the constant.
 //
 // Out of scope:
 //   - The handler that turns a request's writtenAt into Progress.WrittenAt and
@@ -542,6 +548,25 @@ func TestProgressWrittenAtEpoch(t *testing.T) {
 			if !got.progress.WrittenAt.Equal(writtenAtEpoch) {
 				t.Errorf("%s WrittenAt = %v, want %v", got.what, got.progress.WrittenAt, writtenAtEpoch)
 			}
+		}
+	})
+}
+
+// TestProgressMinWrittenAt checks that the exported lower bound on WrittenAt
+// is the first moment of 1970. See the file header, scenario 15.
+func TestProgressMinWrittenAt(t *testing.T) {
+	t.Parallel()
+
+	t.Run("MinWrittenAt is 1970-01-01T00:00:00Z", func(t *testing.T) {
+		// Attributes checked: storage.MinWrittenAt, compared with Equal so its
+		// location does not matter, only the instant.
+		t.Parallel()
+
+		// Built from a calendar date rather than time.Unix(0, 0), the form the
+		// constant replaces, so the two are independent.
+		want := time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC)
+		if !storage.MinWrittenAt.Equal(want) {
+			t.Errorf("storage.MinWrittenAt = %v, want %v", storage.MinWrittenAt, want)
 		}
 	})
 }
