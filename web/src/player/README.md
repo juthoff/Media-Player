@@ -13,7 +13,7 @@ title. The keyboard drives all of it.
 |---|---|
 | `Player.tsx` | `Player({ title, context?, streamUrl, onError?, onLoaded?, startAt?, resume?, subtitles?, audio?, onSample?, next? })`: the full-viewport stage, a `<video>` without native controls on the signed URL and the `PlayerOverlay` over it, fed from the element's events; the controls, the keyboard shortcuts, auto-hide, full screen (Safari's own player on an iPhone), one polite announcer, media errors and resuming at `startAt`; with `subtitles`, one `<track>` on the loaded Blob URL; with `audio`, the chosen `audioTracks` entry enabled, and the audio menu offered when the browser's list lines up; with `onSample`, the progress samples; with `next`, the Next episode link and the Up next card from `UP_NEXT_LEAD_SECONDS` (20) before the end. |
 | `Player.css` | The black stage filling the viewport, the letterboxed video, the idle cursor, and the subtitle-failure notice. |
-| `Player.test.tsx` | The `<video>` attributes, the title rendered as text, the URL never logged or stored, the error, seek and resume hooks, the subtitle `<track>` and menu, the audio menu against a stubbed `audioTracks`, the overlay fed from media events, every control, full screen in each kind of browser, every shortcut and where it is ignored, auto-hide with fake timers, the announcer, when the panel exists, the progress samples, and the Next episode link, the Up next card's timing, countdown, hand-over, dismissal and announcement. |
+| `Player.test.tsx` | The `<video>` attributes, the title rendered as text, the URL never logged or stored, the error, seek and resume hooks, the subtitle `<track>` and menu, the audio menu against a stubbed `audioTracks`, the overlay fed from media events, every control, full screen in each kind of browser, every shortcut and where it is ignored, auto-hide with fake timers, the announcer, when the panel exists, the progress samples, and the Next episode link, the Up next card's timing, countdown, hand-over, dismissal and announcement, and Escape peeling the panel, the card, full screen and the player one per press. |
 | `PlayerOverlay.tsx` | `PlayerOverlay(props)`: the stateless controls — Back, the title line (`Series · S2:E4 · Episode`), play or pause and the ten-second skips, the scrubber with its buffered range and time as text, elapsed and remaining, mute and volume, Next episode (given `nextHref`), full screen, and the Audio & subtitles panel. |
 | `PlayerOverlay.css` | The gradient top and bottom bars, the centre buttons, the drawn track under an invisible range input, the panel card, the fade when idle, and the narrow layout. |
 | `PlayerOverlay.test.tsx` | Every control's name, value, value text and callback, the heading's parts and isolation, the clamped widths, the panel's wiring, and statelessness. |
@@ -160,8 +160,9 @@ before it routes on, and `App` keys the player by its item, so the next episode 
   except Escape, and Space is left to a focused button, which it already activates. A link is
   not a button: Space does not follow it but scrolls the page, so on a focused link, as anywhere
   else outside a field, Space toggles play (#1325).
-- **Escape steps out one level at a time:** the panel, then full screen, then the player, to the
-  title's detail.
+- **Escape steps out one level at a time:** the panel, then a showing Up next card (dismissed as
+  its own button does, so the countdown stops and it stays away for this title, #1324), then full
+  screen, then the player, to the title's detail.
 - **On an iPhone, full screen is Safari's own player.** iOS has no element full screen, so the
   button calls `webkitEnterFullscreen` and Safari's native controls take over until it closes.
 - **Whether the audio menu shows is derived, not stored** (#1272). The element's list is read on

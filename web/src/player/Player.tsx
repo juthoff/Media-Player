@@ -523,10 +523,21 @@ export function Player({
     }
   }
 
-  /** Escape: closes the panel, else leaves full screen, else leaves the player. */
+  /** Dismisses the Up next card for this title, stopping its countdown. */
+  function dismissUpNext(): void {
+    setUpNextDismissed(true);
+  }
+
+  /**
+   * Escape, one layer per press (#1324): closes the panel, else dismisses a
+   * showing Up next card as its own button does, else leaves full screen,
+   * else leaves the player.
+   */
   function escape(): void {
     if (panelShown) {
       setPanelOpen(false);
+    } else if (upNextShown) {
+      dismissUpNext();
     } else if (document.fullscreenElement != null) {
       document.exitFullscreen().catch(() => undefined);
     } else {
@@ -886,7 +897,7 @@ export function Player({
           running={media.playing || ended}
           ended={ended}
           onPlay={handOver}
-          onDismiss={() => setUpNextDismissed(true)}
+          onDismiss={dismissUpNext}
         />
       )}
       {/* Always in the page, so a screen reader hears every change to it. */}

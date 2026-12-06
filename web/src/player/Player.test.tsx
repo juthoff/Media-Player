@@ -216,6 +216,19 @@
  *     one between ranges.
  * 73. Space on any focused element but a button toggles play: the number of
  *     calls to `play` and the `fireEvent` return value for a focusable `div`.
+ *
+ * Escape and the Up next card (#1324), in the next-episode setup above:
+ * 74. Escape dismisses a showing card the way its own button does, stopping
+ *     the countdown, and stays: the region after Escape, after a later
+ *     `timeupdate` and 15 s more, the `ended` samples (none), `location.hash`
+ *     (unchanged), the `fireEvent` return value, and the link named
+ *     `Next episode` (still there).
+ * 75. With the panel open and the card showing, Escape closes only the panel
+ *     and a second one dismisses the card: the group named
+ *     `Audio & subtitles` and the region after each, and `location.hash`.
+ * 76. One Escape peels one layer, panel, card, full screen, then the player:
+ *     after each of four Escapes, the group, the region, the number of calls
+ *     to `exitFullscreen`, and `location.hash`.
  */
 import type { components } from "@media-player/api-client";
 import {
@@ -2749,6 +2762,81 @@ describe("Player next episode", () => {
     advance(15_000);
     expect(upNext()).toBeNull();
     expect(window.location.hash).toBe(hashBefore);
+  });
+
+  it("dismisses a showing card on Escape, stopping its countdown, and stays", () => {
+    // Asserts: the region after Escape, a later timeupdate, and 15 s more; the ended samples; location.hash; the Next episode link.
+    window.location.hash = PLAY_HASH;
+    const onSample = vi.fn<(sample: PlaybackSample) => void>();
+    const { video } = renderWithNext({ onSample });
+    setPlaying(video, true);
+    moveTo(video, SAMPLE_DURATION - 15);
+    expect(upNext()).not.toBeNull();
+
+    expect(press("Escape")).toBe(false);
+    expect(upNext()).toBeNull();
+    expect(window.location.hash).toBe(PLAY_HASH);
+
+    moveTo(video, SAMPLE_DURATION - 5);
+    advance(15_000);
+    expect(upNext()).toBeNull();
+    expect(endedSamples(onSample)).toEqual([]);
+    expect(window.location.hash).toBe(PLAY_HASH);
+    expect(
+      screen.getByRole("link", { name: "Next episode" }).getAttribute("href"),
+    ).toBe(NEXT.href);
+  });
+
+  it("closes the open panel on Escape before it dismisses the card", () => {
+    // Asserts: the group named Audio & subtitles and the region after each of two Escapes; location.hash.
+    window.location.hash = PLAY_HASH;
+    const { video } = renderWithNext({
+      subtitles: cKeySubtitles(1, vi.fn()),
+    });
+    moveTo(video, SAMPLE_DURATION - 10);
+    openPanel();
+
+    press("Escape");
+    expect(screen.queryByRole("group", { name: PANEL })).toBeNull();
+    expect(upNext()).not.toBeNull();
+    expect(window.location.hash).toBe(PLAY_HASH);
+
+    press("Escape");
+    expect(upNext()).toBeNull();
+    expect(window.location.hash).toBe(PLAY_HASH);
+  });
+
+  it("peels one layer per Escape: the panel, the card, full screen, then the player", () => {
+    // Asserts: after each of four Escapes, the group named Audio & subtitles, the region, exitFullscreen's call count and location.hash.
+    window.location.hash = PLAY_HASH;
+    stubRequestFullscreen();
+    const { exit, setFullscreenElement } = stubDocumentFullscreen();
+    const { video, root } = renderWithNext({
+      subtitles: cKeySubtitles(1, vi.fn()),
+    });
+    moveTo(video, SAMPLE_DURATION - 10);
+    setFullscreenElement(root);
+    openPanel();
+
+    press("Escape");
+    expect(screen.queryByRole("group", { name: PANEL })).toBeNull();
+    expect(upNext()).not.toBeNull();
+    expect(exit).not.toHaveBeenCalled();
+    expect(window.location.hash).toBe(PLAY_HASH);
+
+    press("Escape");
+    expect(upNext()).toBeNull();
+    expect(exit).not.toHaveBeenCalled();
+    expect(window.location.hash).toBe(PLAY_HASH);
+
+    press("Escape");
+    expect(exit).toHaveBeenCalledTimes(1);
+    expect(window.location.hash).toBe(PLAY_HASH);
+    setFullscreenElement(null);
+
+    press("Escape");
+    expect(exit).toHaveBeenCalledTimes(1);
+    expect(window.location.hash).toBe("#/title/movie/42");
   });
 });
 
