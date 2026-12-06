@@ -24,6 +24,9 @@
  *    `data:`.
  * 9. Rendering any story persists nothing: per story, `localStorage.length`
  *    and `sessionStorage.length`.
+ * 10. `SeriesFinishedEpisodes` shows finished episodes full and plays the
+ *    next one (#1387): the primary link named `Play S1:E4`, and the play links
+ *    of episodes 1 to 3 each holding `100% watched`.
  *
  * Out of scope: the detail's behaviour (`TitleDetail.test.tsx`), and the
  * Storybook UI and its addons, which run in the Storybook dev server rather
@@ -53,6 +56,7 @@ const EXPECTED_STORIES = [
   "MovieUnstarted",
   "NotFound",
   "SeasonWithTitle",
+  "SeriesFinishedEpisodes",
   "SeriesSeveralSeasons",
 ];
 
@@ -75,7 +79,7 @@ async function flush(): Promise<void> {
 }
 
 describe("TitleDetail stories", () => {
-  it("declares exactly the seven stories of the detail's states", () => {
+  it("declares exactly the eight stories of the detail's states", () => {
     // Asserts: the sorted names of the composed stories.
     expect(Object.keys(composed).sort()).toEqual(EXPECTED_STORIES);
   });
@@ -138,6 +142,21 @@ describe("TitleDetail stories", () => {
     expect(
       within(dialog).getByText("This title is not in the library.").textContent,
     ).toBe("This title is not in the library.");
+  });
+
+  it("shows finished episodes full and plays the next in SeriesFinishedEpisodes", async () => {
+    // Asserts: the primary link named Play S1:E4; the play links of S1:E1–E3 each holding 100% watched.
+    render(<composed.SeriesFinishedEpisodes />);
+
+    expect(
+      await screen.findByRole("link", { name: "Play S1:E4" }),
+    ).not.toBeNull();
+    for (const episode of [1, 2, 3]) {
+      const link = document.querySelector(
+        `a[href="#/play/episode/e-1-${episode}"]`,
+      );
+      expect(link?.textContent, `E${episode}`).toContain("100% watched");
+    }
   });
 
   it("loads every story image from a data: URL and persists nothing", async () => {

@@ -1,7 +1,7 @@
 /**
  * Storybook stories for {@link TitleDetail}: a movie not yet started and one
  * in progress, a series with several seasons and an episode in progress, a
- * season with a title, an absolute-numbered season, the loading state and a
+ * series with finished episodes, a season with a title, an absolute-numbered season, the loading state and a
  * title not in the library. Each story wraps the detail in its own
  * `LibraryProvider` over a fake client; frames are inline SVG `data:` URLs.
  * `TitleDetail.stories.test.tsx` renders each story.
@@ -248,6 +248,47 @@ export const SeriesSeveralSeasons: Story = {
           },
         ],
       )}
+    />
+  ),
+};
+
+/**
+ * A series watched into season 1: episodes 1 to 3 finished, so their bars are
+ * full, and the primary button plays the next one, `Play S1:E4` (#1387).
+ */
+export const SeriesFinishedEpisodes: Story = {
+  render: () => (
+    <Detail
+      type="series"
+      apiClient={client({
+        getSeries: () => {
+          const [first, second] = [season(1, 5), season(2, 4)];
+          return Promise.resolve(
+            series([
+              {
+                ...first,
+                episodes: first.episodes.map((episode) =>
+                  episode.episodeNumber > 3
+                    ? episode
+                    : {
+                        ...episode,
+                        progress: {
+                          itemType: "episode",
+                          itemId: episode.id,
+                          // Stopped in the credits: finished all the same.
+                          positionSeconds: (episode.durationSeconds ?? 0) - 90,
+                          durationSeconds: episode.durationSeconds ?? 0,
+                          completed: true,
+                          updatedAt: `2026-11-2${episode.episodeNumber}T21:10:00Z`,
+                        },
+                      },
+                ),
+              },
+              second,
+            ]),
+          );
+        },
+      })}
     />
   ),
 };
