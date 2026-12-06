@@ -1614,7 +1614,7 @@ func TestContract(t *testing.T) {
 		}{
 			{
 				schema: "ProgressUpdate",
-				want:   []string{"positionSeconds", "completed"},
+				want:   []string{"positionSeconds", "completed", "writtenAt"},
 			},
 			{
 				schema: "ScanRequest",

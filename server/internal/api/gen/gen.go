@@ -1360,6 +1360,22 @@ type ProgressUpdate struct {
 	//
 	// Example: 1830.25
 	PositionSeconds float64 `json:"positionSeconds"`
+
+	// WrittenAt When the client took this position, by its own clock: the order
+	// `upsertProgress` applies writes in. Send the moment the position
+	// was sampled, not the moment the request is sent, so a retried or
+	// delayed request keeps its place. A time ahead of the server's clock
+	// is read as the server's present, so a device whose clock runs fast
+	// cannot lock out every other device's writes; one whose clock runs
+	// slow may see its writes ignored until the stored one is older than
+	// its own. A time before 1970 is refused with `400`. Omit it to
+	// have the write applied as it arrives; the position stored keeps
+	// the `writtenAt` it had, so a late write sampled before that one
+	// is still ignored.
+	//
+	//
+	// Example: 2026-08-14T20:15:00.250Z
+	WrittenAt *time.Time `json:"writtenAt,omitempty"`
 }
 
 // ScanReport What a finished scan did. Present once a run has completed, and omitted

@@ -70,7 +70,10 @@ does for every file (#630), and `0018_cache_owner_indexes.sql` adds five partial
 `sidecar_subtitle`, each `WHERE <column> IS NOT NULL`, so the owner lookup `getImage` and
 `getSubtitle` run before serving a cached file is an index probe rather than a walk of all five
 tables that any made-up id could trigger — no backfill: `CREATE INDEX` builds from the rows already
-there (#680).
+there (#680). `0019_progress_written_at.sql` gives `progress` a nullable `written_at`, the client's
+sample time in a fixed-width UTC millisecond layout, which `upsertProgress` orders writes by so a late
+request cannot put a position back (#1388, ADR 0037) — no backfill: a stored row reads NULL, which
+accepts the next write whatever it carries, and a write without one leaves the stored value as it was.
 `0001` reserved the pairing tables by name and said why they were not written
 yet: their shape depended on how pairing worked, which the contract settled first.
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
 	"github.com/juthoff/Media-Player/server/internal/library"
@@ -39,6 +40,11 @@ type progressUpdate struct {
 	// Completed is the client's own verdict. Nil hands the decision to the
 	// server.
 	Completed *bool `json:"completed"`
+	// WrittenAt is when the client sampled the position, by its own clock: the
+	// order writes are applied in (#1388). Nil applies the write as it
+	// arrives. time.Time decodes only an RFC 3339 date-time, so anything else
+	// fails decodeBody and is refused like any other unreadable body.
+	WrittenAt *time.Time `json:"writtenAt"`
 }
 
 // ListContinueWatching serves the titles the household has started and not
@@ -135,6 +141,18 @@ func (s *Server) UpsertProgress(w http.ResponseWriter, r *http.Request, pType ge
 		completed = *update.Completed
 	}
 
+	// Ordered by the sample time: a write older than the stored one is ignored
+	// in storage and answered with the stored position, as the contract says.
+	// A time before 1970 is no device's clock, and one before year 1 in UTC
+	// would not fit storage's fixed-width layout, so both are refused here.
+	var writtenAt time.Time
+	if update.WrittenAt != nil {
+		if update.WrittenAt.Before(time.Unix(0, 0)) {
+			s.invalid(w, r, "writtenAt must not be before 1970", "writtenAt")
+			return
+		}
+		writtenAt = *update.WrittenAt
+	}
 	stored, err := s.db.Progress().Upsert(ctx, library.Progress{
 		UserID:          library.HouseholdUserID,
 		ItemType:        itemType,
@@ -142,6 +160,7 @@ func (s *Server) UpsertProgress(w http.ResponseWriter, r *http.Request, pType ge
 		PositionSeconds: position,
 		DurationSeconds: duration,
 		Completed:       completed,
+		WrittenAt:       writtenAt,
 	})
 	if err != nil {
 		s.internalError(w, r, err, "upsertProgress")

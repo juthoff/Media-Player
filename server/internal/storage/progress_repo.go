@@ -12,7 +12,12 @@ import (
 // progressColumns is the column list every progress query selects, in the order
 // scanProgress reads them.
 const progressColumns = `user_id, item_type, item_id, position_seconds,
-	duration_seconds, completed, updated_at`
+	duration_seconds, completed, updated_at, written_at`
+
+// progressByKey selects one title's position by the table's primary key: what
+// Get reads and what Upsert reads back inside its own write.
+const progressByKey = `SELECT ` + progressColumns + ` FROM progress
+	WHERE user_id = ? AND item_type = ? AND item_id = ?`
 
 // defaultContinueWatchingLimit is how many unfinished titles are returned when
 // a caller asks for no particular number.
@@ -49,47 +54,74 @@ type ProgressRepo struct {
 }
 
 // Upsert writes a playback position, replacing whatever was recorded for that
-// profile and title.
+// profile and title, and returns the position stored once it is done.
 //
 // It is idempotent by construction rather than by care: (user, item type, item
 // id) is the table's primary key, so the same position written twice is one row
-// either way and the last write wins.
+// either way.
+//
+// Writes are ordered by WrittenAt, the client's sample time (#1388): a write
+// whose WrittenAt is older than the stored one is ignored, and the stored
+// position comes back instead, so a request that arrives late cannot put a
+// position back. A write without one, or onto a row stored without one, is
+// applied as it arrives; one without keeps the stored WrittenAt. A WrittenAt
+// ahead of the server's clock is stored as the server's present, so a device
+// whose clock runs fast cannot hold every other device's writes off until its
+// own time comes round.
 //
 // It deliberately does not check that the title exists. A position can outlive
 // the row it names — a rescan may have deleted and re-created it — and refusing
 // the write would lose the only copy of something that cannot be recovered.
 func (r *ProgressRepo) Upsert(ctx context.Context, progress library.Progress) (library.Progress, error) {
-	stored := progress
-	stored.UpdatedAt = time.Now()
+	now := time.Now()
+	written := progress.WrittenAt
+	if written.After(now) {
+		written = now
+	}
 
+	var stored library.Progress
 	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		// The WHERE on DO UPDATE is what orders the writes: an older sample
+		// leaves the row as it is. written_at's fixed-width layout is what makes
+		// the text comparison a time comparison; a NULL on either side passes.
+		// An unstamped write keeps the stored written_at rather than clearing
+		// it, or a late, older stamped write could land over it afterwards.
+		// The >= is deliberate: an equal sample applies, so a repeated write
+		// stays idempotent (ADR 0037).
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO progress (`+progressColumns+`)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (user_id, item_type, item_id) DO UPDATE SET
 				position_seconds = excluded.position_seconds,
 				duration_seconds = excluded.duration_seconds,
 				completed = excluded.completed,
-				updated_at = excluded.updated_at`,
-			stored.UserID, string(stored.ItemType), stored.ItemID,
-			stored.PositionSeconds, stored.DurationSeconds, stored.Completed,
-			formatTime(stored.UpdatedAt))
+				updated_at = excluded.updated_at,
+				written_at = COALESCE(excluded.written_at, progress.written_at)
+			WHERE excluded.written_at IS NULL
+			   OR progress.written_at IS NULL
+			   OR excluded.written_at >= progress.written_at`,
+			progress.UserID, string(progress.ItemType), progress.ItemID,
+			progress.PositionSeconds, progress.DurationSeconds, progress.Completed,
+			formatTime(now), formatWrittenAt(written))
+		if err != nil {
+			return err
+		}
+		// Read back in the same transaction, so the answer is the row this write
+		// left, whether it applied or was ignored.
+		stored, err = scanProgress(tx.QueryRowContext(ctx, progressByKey,
+			progress.UserID, string(progress.ItemType), progress.ItemID))
 		return err
 	})
 	if err != nil {
 		return library.Progress{}, fmt.Errorf("writing playback progress: %w", err)
 	}
-
-	stored.UpdatedAt = stored.UpdatedAt.UTC().Truncate(time.Second)
 	return stored, nil
 }
 
 // Get returns the position recorded for one title, or ErrNotFound when the
 // profile has not watched it.
 func (r *ProgressRepo) Get(ctx context.Context, userID string, itemType library.ItemType, itemID string) (library.Progress, error) {
-	row := r.db.reader.QueryRowContext(ctx,
-		`SELECT `+progressColumns+` FROM progress
-		 WHERE user_id = ? AND item_type = ? AND item_id = ?`,
+	row := r.db.reader.QueryRowContext(ctx, progressByKey,
 		userID, string(itemType), itemID)
 
 	progress, err := scanProgress(row)
@@ -115,9 +147,11 @@ func (r *ProgressRepo) Get(ctx context.Context, userID string, itemType library.
 // row to an episode it has already listed, and a position whose episode it did
 // not list simply finds nothing to attach to.
 func (r *ProgressRepo) ListEpisodesBySeries(ctx context.Context, userID, seriesID string) ([]library.Progress, error) {
+	// INVARIANT: progressColumns, prefixed for the join; scanProgress reads
+	// this order.
 	rows, err := r.db.reader.QueryContext(ctx, `
 		SELECT p.user_id, p.item_type, p.item_id, p.position_seconds,
-		       p.duration_seconds, p.completed, p.updated_at
+		       p.duration_seconds, p.completed, p.updated_at, p.written_at
 		FROM progress p
 		JOIN episode e ON e.id = p.item_id
 		WHERE p.user_id = ? AND p.item_type = 'episode' AND e.series_id = ?
@@ -324,15 +358,20 @@ func scanProgress(row rowScanner) (library.Progress, error) {
 		progress library.Progress
 		itemType string
 		updated  string
+		written  sql.NullString
 	)
 	err := row.Scan(&progress.UserID, &itemType, &progress.ItemID,
-		&progress.PositionSeconds, &progress.DurationSeconds, &progress.Completed, &updated)
+		&progress.PositionSeconds, &progress.DurationSeconds, &progress.Completed,
+		&updated, &written)
 	if err != nil {
 		return library.Progress{}, err
 	}
 
 	progress.ItemType = library.ItemType(itemType)
 	if progress.UpdatedAt, err = parseTime(updated); err != nil {
+		return library.Progress{}, err
+	}
+	if progress.WrittenAt, err = parseWrittenAt(written); err != nil {
 		return library.Progress{}, err
 	}
 	return progress, nil

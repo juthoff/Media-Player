@@ -74,6 +74,11 @@ type Progress struct {
 	// UpdatedAt is when the position was last written. Continue-watching is
 	// ordered by this, most recent first.
 	UpdatedAt time.Time
+	// WrittenAt is when the client sampled the position, by its own clock
+	// (#1388): the order writes are applied in, so one older than the stored
+	// position is ignored. The zero time means the write carried none, and is
+	// applied as it arrives, keeping the stored one.
+	WrittenAt time.Time
 }
 
 // ContinueWatchingItem is an unfinished title, with enough of the title itself

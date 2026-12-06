@@ -83,6 +83,16 @@
 //     write left a position behind
 //  17. a position against a title the index does not hold is a 404 — checks: the
 //     status code, Error.Code, and that the identifier is not echoed
+//  38. a write sampled before the stored one is answered with the stored
+//     position — checks, for a newer sample, a late older one and a newer one
+//     again: the status code, Progress.PositionSeconds, and the position read
+//     back through getMovie (#1388)
+//  39. a writtenAt is read only when it is a date-time from 1970 on — checks,
+//     per value: the status code, Error.Code when refused, and whether a
+//     position was stored; two RFC 3339 forms and the first moment of 1970 are
+//     accepted, a word, a bare date, an impossible month, an empty string, a
+//     number, a time before 1970 and one before year 1 in UTC are refused
+//     (#1388)
 //
 // Scanning — TestScanHandlers:
 //  18. a request the scanner accepts is answered without waiting for it —
@@ -1859,6 +1869,117 @@ func TestProgressHandlers(t *testing.T) {
 			t.Errorf("the 404 body echoes the identifier that was asked for: %s", rec.Body)
 		}
 	})
+
+	t.Run("a write sampled before the stored one is answered with the stored position", func(t *testing.T) {
+		// Attributes checked: the status code and Progress.PositionSeconds of each
+		// PUT, and the position read back through getMovie after each.
+		t.Parallel()
+
+		// A request the client gave up on can land after the one that replaced
+		// it (#1388). Ordered by when the client sampled the position, the late
+		// one is ignored — and answered 200 with what is stored, because from the
+		// client's side nothing went wrong: a newer position is already there.
+		handler, movieID := newProgressEndpoint(t)
+		target := "/api/v1/progress/movie/" + movieID
+
+		steps := []struct {
+			name string
+			// body is the progress update as a client would send it.
+			body string
+			// want is the position the response and the index must hold after it.
+			want float64
+		}{
+			{
+				name: "the newer sample, arriving first",
+				body: `{"positionSeconds":600,"writtenAt":"2026-08-14T20:15:00.250Z"}`,
+				want: 600,
+			},
+			{
+				name: "an older sample, arriving late",
+				body: `{"positionSeconds":120,"writtenAt":"2026-08-14T20:14:59.250Z"}`,
+				want: 600,
+			},
+			{
+				name: "a sample newer than the stored one",
+				body: `{"positionSeconds":900,"writtenAt":"2026-08-14T20:15:01.250Z"}`,
+				want: 900,
+			},
+		}
+
+		// In sequence rather than as parallel subtests: each step's verdict
+		// depends on the one before it.
+		for _, step := range steps {
+			rec := send(t, handler, http.MethodPut, target, step.body)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PUT %s (%s) = %d, want %d (body: %s)",
+					step.body, step.name, rec.Code, http.StatusOK, rec.Body)
+			}
+
+			var answered gen.Progress
+			decodeJSON(t, rec, &answered)
+			if answered.PositionSeconds != step.want {
+				t.Errorf("PUT %s (%s): Progress.PositionSeconds = %v, want the stored %v",
+					step.body, step.name, answered.PositionSeconds, step.want)
+			}
+			if stored := storedPosition(t, handler, movieID); stored == nil || stored.PositionSeconds != step.want {
+				t.Errorf("after %s the film reports %v, want position %v", step.name, stored, step.want)
+			}
+		}
+	})
+
+	t.Run("a writtenAt is read only when it is a date-time", func(t *testing.T) {
+		t.Parallel()
+
+		// The two accepted rows are the control: they show the field is read at
+		// all, so a refusal below is about the value rather than about an
+		// undeclared field in a closed body.
+		tests := []struct {
+			name string
+			// writtenAt is the JSON value sent for the field.
+			writtenAt string
+			// want is the status the PUT must answer.
+			want int
+		}{
+			{name: "an RFC 3339 time in UTC with milliseconds", writtenAt: `"2026-08-14T20:15:00.250Z"`, want: http.StatusOK},
+			{name: "an RFC 3339 time with an offset", writtenAt: `"2026-08-14T22:15:00+02:00"`, want: http.StatusOK},
+			{name: "a word", writtenAt: `"yesterday"`, want: http.StatusBadRequest},
+			{name: "a date without a time", writtenAt: `"2026-08-14"`, want: http.StatusBadRequest},
+			{name: "a month that does not exist", writtenAt: `"2026-13-01T00:00:00Z"`, want: http.StatusBadRequest},
+			{name: "an empty string", writtenAt: `""`, want: http.StatusBadRequest},
+			{name: "a number of milliseconds", writtenAt: `1786738500250`, want: http.StatusBadRequest},
+			// Before 1970 no client clock is; year 0000 with an offset is a year
+			// before 1 in UTC, which would not fit the stored fixed width.
+			{name: "a time before 1970", writtenAt: `"1969-12-31T23:59:59.999Z"`, want: http.StatusBadRequest},
+			{name: "a time before year 1 in UTC", writtenAt: `"0000-01-01T00:00:00+01:00"`, want: http.StatusBadRequest},
+			{name: "the first moment of 1970", writtenAt: `"1970-01-01T00:00:00Z"`, want: http.StatusOK},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the status code, Error.Code when refused, and
+				// whether a position was stored.
+				t.Parallel()
+
+				handler, movieID := newProgressEndpoint(t)
+				body := `{"positionSeconds":120,"writtenAt":` + tc.writtenAt + `}`
+				rec := send(t, handler, http.MethodPut, "/api/v1/progress/movie/"+movieID, body)
+
+				if tc.want == http.StatusBadRequest {
+					assertRefusedBody(t, rec, "PUT "+body)
+					if stored := storedPosition(t, handler, movieID); stored != nil {
+						t.Errorf("a refused write left %v behind", stored)
+					}
+					return
+				}
+				if rec.Code != tc.want {
+					t.Fatalf("PUT %s = %d, want %d (body: %s)", body, rec.Code, tc.want, rec.Body)
+				}
+				if stored := storedPosition(t, handler, movieID); stored == nil || stored.PositionSeconds != 120 {
+					t.Errorf("after PUT %s the film reports %v, want position 120", body, stored)
+				}
+			})
+		}
+	})
 }
 
 // TestScanHandlers checks startScan and getScanStatus. See the file header for
@@ -2984,9 +3105,9 @@ func bodyEndpoints() []bodyEndpoint {
 					handler: handler,
 					method:  http.MethodPut,
 					target:  "/api/v1/progress/movie/" + movieID,
-					// Both fields, so that every name ProgressUpdate declares is
+					// Every field, so that every name ProgressUpdate declares is
 					// sent through the matrices below, the mis-cased one included.
-					body:     `{"positionSeconds":120,"completed":false}`,
+					body:     `{"positionSeconds":120,"completed":false,"writtenAt":"2026-08-14T20:15:00.250Z"}`,
 					accepted: http.StatusOK,
 					tookEffect: func(t *testing.T) bool {
 						return storedPosition(t, handler, movieID) != nil

@@ -68,7 +68,9 @@ interface RecorderState {
  * its runtime with a 400 and a browser may report a slightly longer length
  * than ffprobe did; a runtime that is not a positive finite number is
  * ignored. Only the end of the title sends `completed`, so the server decides
- * otherwise.
+ * otherwise. Every update carries `writtenAt`, the moment of the sample, which
+ * the server orders writes by, so a late request cannot overwrite a newer
+ * position (#1388).
  *
  * @param sample - The player's sample.
  * @param runtimeSeconds - The title's probed runtime, if known.
@@ -93,9 +95,12 @@ function toUpdate(
       ? Math.min(durationSeconds, runtimeSeconds)
       : durationSeconds;
   const position = Math.min(Math.max(0, positionSeconds), limit);
+  // Stamped now, when the sample is taken, not when it is sent: a kept update
+  // sent later must keep its place in the server's order (#1388).
+  const writtenAt = new Date().toISOString();
   return ended
-    ? { positionSeconds: position, completed: true }
-    : { positionSeconds: position };
+    ? { positionSeconds: position, completed: true, writtenAt }
+    : { positionSeconds: position, writtenAt };
 }
 
 /**

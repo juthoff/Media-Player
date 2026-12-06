@@ -55,6 +55,7 @@ kind: it gathers a decision first recorded in a code comment and the contract.
 | [0034](0034-pin-the-go-toolchain.md) | Pin the Go toolchain to an exact patch release in `go.mod` |
 | [0035](0035-keep-the-memlimit-trampoline-in-go.md) | Keep the memlimit trampoline in Go |
 | [0036](0036-model-the-web-client-on-a-streaming-service-ui.md) | Model the web client's design and controls on a streaming-service UI (Netflix) |
+| [0037](0037-order-progress-writes-by-client-time.md) | Order progress writes by the client's sample time |
 
 ## Writing a new one
 

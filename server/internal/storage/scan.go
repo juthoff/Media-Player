@@ -15,6 +15,40 @@ import (
 // make a value that has been round-tripped compare unequal to itself.
 const timeLayout = "2006-01-02T15:04:05Z"
 
+// writtenAtLayout is how progress.written_at is stored (#1388): like
+// timeLayout, but to the millisecond and always with three digits, so the
+// fixed width keeps text order equal to time order for samples a player takes
+// within one second.
+const writtenAtLayout = "2006-01-02T15:04:05.000Z"
+
+// formatWrittenAt renders a client's sample time for storage, in UTC and
+// truncated to the millisecond; the zero time, meaning none was sent, is NULL.
+func formatWrittenAt(t time.Time) sql.NullString {
+	if t.IsZero() {
+		return sql.NullString{}
+	}
+	// INVARIANT: text order is time order only for 4-digit years. Upsert clamps
+	// the future to now and api.UpsertProgress refuses anything before 1970; a
+	// direct caller must keep to that range.
+	return sql.NullString{
+		String: t.UTC().Truncate(time.Millisecond).Format(writtenAtLayout),
+		Valid:  true,
+	}
+}
+
+// parseWrittenAt reads a stored progress.written_at back; NULL is the zero
+// time. Its failure means the index row is damaged, as parseTime's does.
+func parseWrittenAt(v sql.NullString) (time.Time, error) {
+	if !v.Valid {
+		return time.Time{}, nil
+	}
+	t, err := time.Parse(writtenAtLayout, v.String)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("reading a stored sample time: %w", err)
+	}
+	return t, nil
+}
+
 // formatTime renders t for storage, in UTC and truncated to the second.
 func formatTime(t time.Time) string {
 	return t.UTC().Truncate(time.Second).Format(timeLayout)

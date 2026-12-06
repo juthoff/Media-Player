@@ -550,20 +550,28 @@ paths:
       description: |
         Creates or replaces the viewer's position in one title. Clients call this
         periodically during playback and once more when playback stops, so it is
-        idempotent: the last write for a title wins and repeating a write changes
-        nothing.
+        idempotent: repeating a write changes nothing.
+
+        Writes are ordered by `writtenAt`, the moment the client took the
+        position (see `ProgressUpdate`). A write whose `writtenAt` is older
+        than the one stored for the title is ignored and answered `200` with
+        the stored progress, so a request that arrives late — one the client
+        had already given up on, overtaken by a newer one — cannot put the
+        position back. A write without `writtenAt`, or onto a position stored
+        without one, is applied as it arrives: the last write wins.
 
         The position is the household's, not this device's (see `Progress`):
-        every paired device writes the same one, so the last write from any
+        every paired device writes the same one, so the newest write from any
         device wins, and the next device to open the title resumes from it.
 
         `400` covers everything about the request the server will not act on: a
         `type` that is neither `movie` nor `episode`, a body that is not a
-        `ProgressUpdate`, an absent `positionSeconds`, and a position that falls
-        outside the title's runtime. A title the index holds no runtime for is
-        refused the same way — there is nothing to hold the position against, and
-        storing it would mean returning a `durationSeconds` of zero, which shows
-        as a finished title rather than an unknown one. `404` means the title
+        `ProgressUpdate`, an absent `positionSeconds`, a `writtenAt` before
+        1970, and a position that falls outside the title's runtime. A title the
+        index holds no runtime for is refused the same way — there is nothing to
+        hold the position against, and storing it would mean returning a
+        `durationSeconds` of zero, which shows as a finished title rather than
+        an unknown one. `404` means the title
         itself is not indexed.
       tags:
         - playback
@@ -2321,6 +2329,22 @@ components:
             client that needs a definite answer should send the flag rather than
             predict it.
           example: false
+        writtenAt:
+          type: string
+          format: date-time
+          description: |
+            When the client took this position, by its own clock: the order
+            `upsertProgress` applies writes in. Send the moment the position
+            was sampled, not the moment the request is sent, so a retried or
+            delayed request keeps its place. A time ahead of the server's clock
+            is read as the server's present, so a device whose clock runs fast
+            cannot lock out every other device's writes; one whose clock runs
+            slow may see its writes ignored until the stored one is older than
+            its own. A time before 1970 is refused with `400`. Omit it to
+            have the write applied as it arrives; the position stored keeps
+            the `writtenAt` it had, so a late write sampled before that one
+            is still ignored.
+          example: "2026-08-14T20:15:00.250Z"
 
     Genres:
       type: array

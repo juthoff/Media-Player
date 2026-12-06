@@ -130,8 +130,9 @@ and frees the slot at once, so a hung request never holds back the newer sample 
 (#1332). A keepalive request overtakes: it aborts the ordinary request on its way and drops the kept
 sample, since both carry an older position that could otherwise land after it and overwrite it. A
 sample taken after it, once the tab is back, is newer and goes out as usual. An abort is a client-side
-guarantee only: a request the server already received may still be applied, which only a server-side
-ordering (a sequence number in the contract) could rule out.
+guarantee only: a request the server already received may still arrive after a newer one. So every
+update carries `writtenAt`, the moment its sample was taken (not sent), and the server ignores a write
+older than the one it holds (#1388): a late request can no longer put the position back.
 
 The server refuses a position past the title's probed runtime with a 400, and a browser can report
 a duration a fraction of a second longer than ffprobe did. So `PlayerPage` hands the recorder the

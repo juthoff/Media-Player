@@ -358,7 +358,7 @@ func TestHandWrittenBodyNames(t *testing.T) {
 		want []string
 	}{
 		{name: "scanRequest", body: scanRequest{}, want: []string{"libraryIds", "full", "allowEmptyRoot"}},
-		{name: "progressUpdate", body: progressUpdate{}, want: []string{"positionSeconds", "completed"}},
+		{name: "progressUpdate", body: progressUpdate{}, want: []string{"positionSeconds", "completed", "writtenAt"}},
 	}
 
 	for _, tc := range tests {

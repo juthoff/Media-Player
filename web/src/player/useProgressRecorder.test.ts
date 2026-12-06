@@ -97,6 +97,23 @@
  * 27. An abort is not surfaced: for a timeout and for a keepalive overtaking,
  *     the calls to every console method, and no unhandled rejection (Vitest
  *     fails the run on one).
+ * 28. Every ordinary update carries the moment it was sampled (#1388): for
+ *     `interval`, `pause`, `seeked` and `ended`, the update's `writtenAt` as
+ *     the ISO string of the fake clock at the sample.
+ * 29. A closing update carries its own sample time: for `hidden` and
+ *     `unmount`, the update's `writtenAt` and `keepalive` (true).
+ * 30. A kept sample keeps the time it was taken, not the time it is sent: the
+ *     first call's `writtenAt`, and the second call's whole update
+ *     (`positionSeconds`, `writtenAt` of the kept sample) once the first
+ *     resolves with the clock moved on.
+ * 31. A kept sample sent at the timeout keeps its own time: the second call's
+ *     `writtenAt`.
+ * 32. A closing update that keeps the finished mark carries its own time: the
+ *     update (`positionSeconds`, `completed` true, `writtenAt` of the closing
+ *     sample, not of the `ended` one).
+ *
+ * Every other scenario's whole-update assertion admits any string
+ * `writtenAt`, since every body carries one; 28 to 32 pin its value.
  *
  * Out of scope: the HTTP request itself (`api/client.test.ts`), and when the
  * player emits samples (`Player.test.tsx`).
@@ -161,6 +178,12 @@ const PROGRESS: Progress = {
   completed: false,
   updatedAt: "2026-08-14T20:15:00Z",
 };
+
+/**
+ * Stands for the `writtenAt` every update carries (#1388) in a scenario about
+ * something else; the scenarios in the `writtenAt` block pin its value.
+ */
+const ANY_WRITTEN_AT: unknown = expect.any(String);
 
 /** The console methods a failure might be reported through, which it must not be. */
 const CONSOLE_METHODS = ["log", "info", "warn", "error", "debug"] as const;
@@ -368,7 +391,11 @@ describe("useProgressRecorder", () => {
     send(result.current, sample("ended", DURATION));
 
     const [, , update, options] = callOf(fake, 0);
-    expect(update).toEqual({ positionSeconds: DURATION, completed: true });
+    expect(update).toEqual({
+      positionSeconds: DURATION,
+      completed: true,
+      writtenAt: ANY_WRITTEN_AT,
+    });
     expect(options?.keepalive).toBe(false);
   });
 
@@ -406,7 +433,11 @@ describe("useProgressRecorder", () => {
 
     send(result.current, sample("ended", -2));
 
-    expect(callOf(fake, 0)[2]).toEqual({ positionSeconds: 0, completed: true });
+    expect(callOf(fake, 0)[2]).toEqual({
+      positionSeconds: 0,
+      completed: true,
+      writtenAt: ANY_WRITTEN_AT,
+    });
   });
 
   it.each([0, -1])(
@@ -456,7 +487,11 @@ describe("useProgressRecorder", () => {
     send(result.current, sample("ended", 0));
 
     expect(fake.upsertProgress).toHaveBeenCalledTimes(1);
-    expect(callOf(fake, 0)[2]).toEqual({ positionSeconds: 0, completed: true });
+    expect(callOf(fake, 0)[2]).toEqual({
+      positionSeconds: 0,
+      completed: true,
+      writtenAt: ANY_WRITTEN_AT,
+    });
   });
 
   it("keeps one request in flight and sends only the latest sample once it resolves", async () => {
@@ -526,6 +561,7 @@ describe("useProgressRecorder", () => {
       expect(callOf(kept, 1)[2]).toEqual({
         positionSeconds: DURATION,
         completed: true,
+        writtenAt: ANY_WRITTEN_AT,
       });
 
       const sent = recorderClient();
@@ -535,6 +571,7 @@ describe("useProgressRecorder", () => {
       expect(callOf(sent, 1)[2]).toEqual({
         positionSeconds: DURATION,
         completed: true,
+        writtenAt: ANY_WRITTEN_AT,
       });
     },
   );
@@ -548,7 +585,10 @@ describe("useProgressRecorder", () => {
     send(result.current, sample("seeked", 60));
     send(result.current, sample("unmount", 61));
 
-    expect(callOf(fake, 2)[2]).toEqual({ positionSeconds: 61 });
+    expect(callOf(fake, 2)[2]).toEqual({
+      positionSeconds: 61,
+      writtenAt: ANY_WRITTEN_AT,
+    });
   });
 
   it("does not retry a failed update, never lets the failure escape or log, and sends the next sample normally", async () => {
@@ -618,7 +658,11 @@ describe("useProgressRecorder", () => {
     await settle(() => nth(fake.pending, 0).resolve(PROGRESS));
 
     const [, , update, options] = callOf(fake, 1);
-    expect(update).toEqual({ positionSeconds: DURATION, completed: true });
+    expect(update).toEqual({
+      positionSeconds: DURATION,
+      completed: true,
+      writtenAt: ANY_WRITTEN_AT,
+    });
     expect(options?.keepalive).toBe(false);
   });
 
@@ -633,7 +677,7 @@ describe("useProgressRecorder", () => {
 
     const [type, , update] = callOf(fake, 1);
     expect(type).toBe("episode");
-    expect(update).toEqual({ positionSeconds: 30 });
+    expect(update).toEqual({ positionSeconds: 30, writtenAt: ANY_WRITTEN_AT });
   });
 
   it("sends the next sample while a keepalive one is pending, and swallows that one's failure", async () => {
@@ -667,7 +711,10 @@ describe("useProgressRecorder with the probed runtime", () => {
 
     send(result.current, sample("interval", 5461, 5461.75));
 
-    expect(callOf(fake, 0)[2]).toEqual({ positionSeconds: 5460.5 });
+    expect(callOf(fake, 0)[2]).toEqual({
+      positionSeconds: 5460.5,
+      writtenAt: ANY_WRITTEN_AT,
+    });
   });
 
   it("clamps an ended sample past the probed runtime and still marks it completed", () => {
@@ -680,6 +727,7 @@ describe("useProgressRecorder with the probed runtime", () => {
     expect(callOf(fake, 0)[2]).toEqual({
       positionSeconds: 5460.5,
       completed: true,
+      writtenAt: ANY_WRITTEN_AT,
     });
   });
 
@@ -739,6 +787,7 @@ describe("useProgressRecorder with the probed runtime", () => {
     expect(callOf(fake, 0)[2]).toEqual({
       positionSeconds: 5460.5,
       completed: true,
+      writtenAt: ANY_WRITTEN_AT,
     });
   });
 });
@@ -881,4 +930,114 @@ describe("useProgressRecorder timeouts and keepalive overtaking (#1332)", () => 
     expect(signalOf(fake, 1).aborted).toBe(true);
     expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
   });
+});
+
+describe("useProgressRecorder writtenAt (#1388)", () => {
+  /** When the first sample of each scenario is taken. */
+  const T1 = Date.parse("2026-08-14T20:15:00.250Z");
+
+  /**
+   * Moves the fake clock to `ms` without firing any timer, so a scenario can
+   * take a sample at a known time without the request timeout running.
+   *
+   * @param ms - The epoch time, in ms.
+   */
+  function clockAt(ms: number): void {
+    vi.setSystemTime(ms);
+  }
+
+  it.each(["interval", "pause", "seeked", "ended"] as const)(
+    "stamps a %s update with the moment it was sampled",
+    (reason) => {
+      // Asserts: the update's writtenAt.
+      vi.useFakeTimers();
+      clockAt(T1);
+      const fake = recorderClient();
+      const { result } = renderRecorder(fake);
+
+      send(result.current, sample(reason, 120.5));
+
+      expect(callOf(fake, 0)[2].writtenAt).toBe(new Date(T1).toISOString());
+    },
+  );
+
+  it.each(["hidden", "unmount"] as const)(
+    "stamps a %s update with the moment it was sampled",
+    (reason) => {
+      // Asserts: the keepalive update's writtenAt and keepalive.
+      vi.useFakeTimers();
+      clockAt(T1);
+      const fake = recorderClient();
+      const { result } = renderRecorder(fake);
+
+      send(result.current, sample(reason, 300));
+
+      const [, , update, options] = callOf(fake, 0);
+      expect(update.writtenAt).toBe(new Date(T1).toISOString());
+      expect(options?.keepalive).toBe(true);
+    },
+  );
+
+  it("keeps a kept sample's own time, not the time it is sent", async () => {
+    // Asserts: the first and second calls' writtenAt, the second sent after the clock moved on.
+    vi.useFakeTimers();
+    const fake = recorderClient();
+    const { result } = renderRecorder(fake);
+    clockAt(T1);
+    send(result.current, sample("interval", 10));
+    clockAt(T1 + 3_000);
+    send(result.current, sample("interval", 13));
+
+    // The request settles well after the kept sample was taken: a writtenAt
+    // read now would rank the kept position as newer than it is.
+    clockAt(T1 + 7_000);
+    await settle(() => nth(fake.pending, 0).resolve(PROGRESS));
+
+    expect(fake.upsertProgress).toHaveBeenCalledTimes(2);
+    expect(callOf(fake, 0)[2].writtenAt).toBe(new Date(T1).toISOString());
+    expect(callOf(fake, 1)[2]).toEqual({
+      positionSeconds: 13,
+      writtenAt: new Date(T1 + 3_000).toISOString(),
+    });
+  });
+
+  it("keeps a kept sample's own time when the timeout sends it", async () => {
+    // Asserts: the writtenAt of the kept sample sent at the timeout.
+    vi.useFakeTimers();
+    const fake = recorderClient();
+    const { result } = renderRecorder(fake);
+    clockAt(T1);
+    send(result.current, sample("interval", 10));
+    // Advanced rather than set: setting the clock shifts pending timers with
+    // it, and this scenario needs the timeout to keep running from T1.
+    await advance(3_000);
+    send(result.current, sample("interval", 13));
+
+    await advance(PROGRESS_TIMEOUT_MS - 3_000);
+
+    expect(fake.upsertProgress).toHaveBeenCalledTimes(2);
+    expect(callOf(fake, 1)[2].writtenAt).toBe(
+      new Date(T1 + 3_000).toISOString(),
+    );
+  });
+
+  it.each(["hidden", "unmount"] as const)(
+    "stamps a %s update that keeps the finished mark with its own time",
+    (reason) => {
+      // Asserts: the closing update's positionSeconds, completed and writtenAt.
+      vi.useFakeTimers();
+      const fake = recorderClient();
+      const { result } = renderRecorder(fake);
+      clockAt(T1);
+      send(result.current, sample("ended", DURATION));
+      clockAt(T1 + 2_000);
+      send(result.current, sample(reason, DURATION));
+
+      expect(callOf(fake, 1)[2]).toEqual({
+        positionSeconds: DURATION,
+        completed: true,
+        writtenAt: new Date(T1 + 2_000).toISOString(),
+      });
+    },
+  );
 });

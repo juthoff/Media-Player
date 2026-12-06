@@ -195,6 +195,12 @@ const ERROR_MESSAGES: Record<PlaybackErrorKind, string> = {
 /** The console methods a stray log of a stream URL could go through. */
 const CONSOLE_METHODS = ["log", "info", "warn", "error", "debug"] as const;
 
+/**
+ * Any `writtenAt`: a progress body carries its sample's time (#1388), which
+ * `useProgressRecorder.test.ts` pins; here only its presence matters.
+ */
+const ANY_WRITTEN_AT: unknown = expect.any(String);
+
 afterEach(() => {
   // Vitest globals are off, so Testing Library cannot register its auto-cleanup;
   // see web/src/README.md "How it works".
@@ -1151,6 +1157,7 @@ describe("PlayerPage progress", () => {
     expect(typeof puts[0]?.body).toBe("string");
     expect(JSON.parse(puts[0]?.body as string)).toEqual({
       positionSeconds: 5400,
+      writtenAt: ANY_WRITTEN_AT,
     });
     const leaking = fetchMock.mock.calls.filter(
       ([input, init]) =>
@@ -1192,6 +1199,7 @@ describe("PlayerPage progress", () => {
     expect(JSON.parse(puts[0]?.body as string)).toEqual({
       positionSeconds: 5460.5,
       completed: true,
+      writtenAt: ANY_WRITTEN_AT,
     });
   });
 });

@@ -54,7 +54,9 @@
 // upsertProgress reads the title before it writes a position, because storage is
 // written never to refuse one: playback progress is the only thing in the index
 // a rescan cannot rebuild, so refusing a write there would lose the irreplaceable
-// value to protect a derived one.
+// value to protect a derived one. The order writes apply in is storage's: a
+// write carrying an older writtenAt than the stored one is ignored there, and
+// the handler answers it 200 with the stored position (#1388).
 //
 // The other is which roots a title may be shown from. The index keeps every
 // root a boot ever configured, because LibraryRepo.Sync never deletes one, and

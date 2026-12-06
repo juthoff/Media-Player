@@ -1,0 +1,27 @@
+-- 0019_progress_written_at.sql
+--
+-- What this changes: one nullable column, progress.written_at. No row is
+-- altered.
+--
+-- Why: issue #1388. A progress PUT the server has already received can still
+-- apply after a newer one, and the client cannot prevent that (#1332 only
+-- aborts its own requests). upsertProgress now carries writtenAt, the moment
+-- the client sampled the position, and a write older than the stored one is
+-- ignored. This column holds that moment for the row's current position.
+--
+-- Stored as TEXT in a fixed-width UTC layout to the millisecond
+-- (2006-01-02T15:04:05.000Z), unlike every other timestamp in the index, which
+-- is to the second: two samples a player takes a few hundred milliseconds
+-- apart must not compare equal, and the fixed width is what lets the upsert's
+-- WHERE compare two values as text and get time order.
+--
+-- NULL means no write to the row has carried one yet — every row before this
+-- migration, and rows only clients that do not send it have written. A write
+-- without one is applied as it arrives and leaves the stored value as it was;
+-- a row holding NULL accepts the next write whatever it carries.
+--
+-- Backfill: none. Existing rows keep NULL, which orders nothing, as above.
+--
+-- Ordering: after 0001, which creates progress.
+
+ALTER TABLE progress ADD COLUMN written_at TEXT;
