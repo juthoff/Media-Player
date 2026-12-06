@@ -64,6 +64,23 @@
  *     season 2's second when season 2's first was too; when every later
  *     episode was finished, the pick stays the one directly after (season 1's
  *     second), played from the start.
+ * 19. A continue-watching entry at a position the player would not resume
+ *     from — 0, Infinity or negative, as `resumePosition` rules (#1422) — is
+ *     not in progress: with nothing else watched, the returned `episode.id`
+ *     is the first regular episode (though the entry names a later one) and
+ *     `progress` is null.
+ * 20. Such a refused entry does not hide the episode's own usable progress:
+ *     the returned `episode.id`, and `progress` being the episode's own
+ *     `Progress` rather than the entry.
+ * 21. Such a refused entry does not outrank another episode in progress,
+ *     even when the entry is newer: the returned `episode.id` and `progress`
+ *     are the genuine one's.
+ * 22. With only a refused entry and a finished episode, the pick falls
+ *     through to the episode after the finished one: the returned
+ *     `episode.id`, `season.id` and `progress` (null).
+ * 23. End to end with `pickAction`, a series whose only entry sits at 0 is
+ *     offered from the start: the returned `label` (`Play S1:E1`), `href`
+ *     (the play route without a start) and `startOverHref` (null).
  *
  * Out of scope: rendering the pick (`detail/TitleDetail.test.tsx`). The
  * function is pure, so it has no side effects beyond scenario 9.
@@ -71,6 +88,8 @@
 import type { components } from "@media-player/api-client";
 import { describe, expect, it } from "vitest";
 
+import { routeHash } from "../route";
+import { pickAction } from "./pickAction";
 import { primaryEpisode } from "./primaryEpisode";
 
 /** A series as `getSeries` answers it. */
@@ -536,5 +555,78 @@ describe("primaryEpisode", () => {
 
     expect(pick?.episode.id).toBe("e-22");
     expect(pick?.progress).toBe(own);
+  });
+
+  it.each([
+    { label: "0", seconds: 0 },
+    { label: "Infinity", seconds: Number.POSITIVE_INFINITY },
+    { label: "negative", seconds: -5 },
+  ])(
+    "does not count a continue-watching entry at a position of $label as in progress",
+    ({ seconds }) => {
+      // Asserts: episode.id and progress.
+      const entry = {
+        ...inProgress("episode", "e-22"),
+        positionSeconds: seconds,
+      };
+
+      const pick = primaryEpisode(FULL, [entry]);
+
+      expect(pick?.episode.id).toBe("e-11");
+      expect(pick?.progress).toBeNull();
+    },
+  );
+
+  it("judges an episode by its own progress when its continue-watching entry sits at 0", () => {
+    // Asserts: episode.id, and progress being the episode's own Progress.
+    const entry = { ...inProgress("episode", "e-21"), positionSeconds: 0 };
+    const own = position("e-21", 300, false, "2026-08-14T20:15:00Z");
+
+    const pick = primaryEpisode(withProgress(FULL, [own]), [entry]);
+
+    expect(pick?.episode.id).toBe("e-21");
+    expect(pick?.progress).toBe(own);
+  });
+
+  it("picks a genuine position over a newer continue-watching entry at 0", () => {
+    // Asserts: episode.id and progress being the genuine episode's own Progress.
+    const entry = {
+      ...inProgress("episode", "e-12"),
+      positionSeconds: 0,
+      updatedAt: "2026-08-20T20:15:00Z",
+    };
+    const genuine = position("e-21", 900, false, "2026-08-14T20:15:00Z");
+
+    const pick = primaryEpisode(withProgress(FULL, [genuine]), [entry]);
+
+    expect(pick?.episode.id).toBe("e-21");
+    expect(pick?.progress).toBe(genuine);
+  });
+
+  it("picks the episode after the last finished one over a continue-watching entry at 0", () => {
+    // Asserts: episode.id, season.id and progress.
+    const entry = { ...inProgress("episode", "e-22"), positionSeconds: 0 };
+    const watched = withProgress(FULL, [
+      position("e-11", 2990, true, "2026-08-14T20:15:00Z"),
+    ]);
+
+    const pick = primaryEpisode(watched, [entry]);
+
+    expect(pick?.episode.id).toBe("e-12");
+    expect(pick?.season.id).toBe("season-1");
+    expect(pick?.progress).toBeNull();
+  });
+
+  it("offers Play, not Resume, for a series whose only continue-watching entry sits at 0", () => {
+    // Asserts: pickAction's label, href and startOverHref over the pick.
+    const entry = { ...inProgress("episode", "e-22"), positionSeconds: 0 };
+
+    const pick = primaryEpisode(FULL, [entry]);
+
+    expect(pick === null ? null : pickAction(pick)).toEqual({
+      label: "Play S1:E1",
+      href: routeHash({ page: "play", item: { type: "episode", id: "e-11" } }),
+      startOverHref: null,
+    });
   });
 });

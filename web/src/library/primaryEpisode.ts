@@ -70,8 +70,9 @@ function newest(played: readonly Played[]): Played | undefined {
  * Picks the episode a series' Play or Resume button starts (#1306, #1329):
  *
  * 1. the series' episode most recently played and not finished — listed in
- *    continue-watching, or carrying its own unfinished `progress` that
- *    `resumePosition` would resume from (a finite position past 0);
+ *    continue-watching, or carrying its own unfinished `progress` — at a
+ *    position `resumePosition` would resume from (finite and past 0; #1394
+ *    for its own progress, #1422 for a listed entry);
  *    the newest `updatedAt` wins, and the listing's order breaks a tie;
  * 2. otherwise the episode after the one most recently finished (its
  *    `progress.completed`), by the player's own `nextEpisode` rule, so it is
@@ -121,13 +122,19 @@ export function primaryEpisode(
   }
 
   // Continue-watching first, so its entry is the one kept for an episode both
-  // sources name, and its order breaks a tie.
+  // sources name, and its order breaks a tie. An entry the player would start
+  // over from (the server lists a position of 0) is passed by and not marked
+  // listed, so the episode's own progress is still judged below (#1422).
   const watching: Played[] = [];
   const listed = new Set<string>();
   for (const item of continueWatching) {
     const found =
       item.itemType === "episode" ? located.get(item.itemId) : undefined;
-    if (found !== undefined && !listed.has(item.itemId)) {
+    if (
+      found !== undefined &&
+      !listed.has(item.itemId) &&
+      resumePosition(item) > 0
+    ) {
       listed.add(item.itemId);
       watching.push({ found, record: item, at: writtenAt(item.updatedAt) });
     }

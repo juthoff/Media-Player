@@ -11,6 +11,10 @@
  *    Infinity, which `currentTime` throws on): the return is 0 for `NaN`,
  *    `Infinity` and `-Infinity`.
  * 4. A negative position starts over: the return is 0 for -5.
+ * 5. A continue-watching entry, which carries no `completed` (being listed
+ *    means unfinished), is judged by the same rule (#1422): the return is
+ *    its position for a whole and a fractional one, and 0 for 0, `NaN`,
+ *    `Infinity` and -5.
  *
  * Out of scope: how the player seeks to it (`player/usePlayback.test.ts`) and
  * how the detail draws it (`detail/TitleDetail.test.tsx`). The function is
@@ -23,6 +27,26 @@ import { resumePosition } from "./resumePosition";
 
 /** A title's progress as `getMovie` and `getEpisode` answer it. */
 type Progress = components["schemas"]["Progress"];
+
+/** A title in progress as `listContinueWatching` lists it. */
+type ContinueWatchingItem = components["schemas"]["ContinueWatchingItem"];
+
+/**
+ * Builds a continue-watching entry.
+ *
+ * @param positionSeconds - Where the viewer stopped.
+ * @returns The entry.
+ */
+function listed(positionSeconds: number): ContinueWatchingItem {
+  return {
+    itemType: "movie",
+    itemId: "m-1",
+    title: "The Wench Is Dead",
+    positionSeconds,
+    durationSeconds: 6000,
+    updatedAt: "2026-08-14T20:15:00Z",
+  };
+}
 
 /**
  * Builds a progress record.
@@ -73,4 +97,19 @@ describe("resumePosition", () => {
     // Asserts: the return is 0.
     expect(resumePosition(progress(-5))).toBe(0);
   });
+
+  it.each([
+    { position: 1880, want: 1880 },
+    { position: 12.5, want: 12.5 },
+    { position: 0, want: 0 },
+    { position: Number.NaN, want: 0 },
+    { position: Number.POSITIVE_INFINITY, want: 0 },
+    { position: -5, want: 0 },
+  ])(
+    "judges a continue-watching entry at $position by the same rule",
+    ({ position, want }) => {
+      // Asserts: the return.
+      expect(resumePosition(listed(position))).toBe(want);
+    },
+  );
 });
