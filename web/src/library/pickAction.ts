@@ -28,7 +28,6 @@ export interface PickAction {
  * ```
  */
 export function pickAction(pick: EpisodePick): PickAction {
-  const item = { type: "episode", id: pick.episode.id } as const;
   const episode = episodeLabel(
     pick.episode.seasonNumber,
     pick.episode.episodeNumber,
@@ -36,6 +35,6 @@ export function pickAction(pick: EpisodePick): PickAction {
   const resuming = pick.progress !== null;
   return {
     label: `${resuming ? "Resume" : "Play"} ${episode}`,
-    ...playRoutes(item, resuming),
+    ...playRoutes({ type: "episode", id: pick.episode.id }, resuming),
   };
 }

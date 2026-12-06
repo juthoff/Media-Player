@@ -309,7 +309,8 @@ interface MovieActionsProps {
  * @returns The buttons.
  */
 function MovieActions({ movie }: MovieActionsProps): ReactElement {
-  // Routed and worded exactly as the home billboard's (#1398).
+  // Routed as the home billboard's through movieAction; the words are built
+  // in both places and held equal by Billboard.test.tsx (#1398).
   const { href, startOverHref, resumeAt } = movieAction(movie);
   return (
     <PlayActions

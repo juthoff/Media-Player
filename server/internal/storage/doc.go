@@ -305,6 +305,16 @@
 // path, so it is safe to log beside a request; the path is in the Error record
 // the refusal writes once per pool.
 //
+// ErrWrittenAtRange is the eighth, and the only one that refuses a value a
+// caller passed in rather than reporting the index or the pool: a
+// Progress.WrittenAt before 1970, which ProgressRepo.Upsert turns away before
+// it writes anything (#1399). With Upsert's clamp of a future one to the
+// server's present, it keeps every stored progress.written_at inside the
+// four-digit years its fixed-width text ordering depends on. It arrives
+// wrapped only in the name of the step and its text names nothing of the
+// schema. No handler meets it today: the API checks the same range first, so
+// that a client is answered 400 with the field named.
+//
 // ErrNotFound is the only sentinel safe to render to a client as it stands —
 // it always arrives bare, and its message adds nothing to say. ErrConflict is
 // safe to match on with errors.Is but not to render: translate wraps it around

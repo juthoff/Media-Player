@@ -94,6 +94,8 @@ function primaryAction(
       id: title.summary.id,
       progress: detail?.progress,
     });
+    // The words are built here and in TitleDetail's MovieActions separately;
+    // only Billboard.test.tsx holds the two to the same text (#1398).
     return {
       href,
       label: resumeAt > 0 ? `Resume from ${formatClock(resumeAt)}` : "Play",

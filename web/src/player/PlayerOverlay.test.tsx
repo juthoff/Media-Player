@@ -60,19 +60,26 @@
  * 19. A press and a click on a bar's empty part (the top and bottom bar
  *     themselves, and the timeline, scrubber, track, elapsed, remaining,
  *     controls, volume and end wrappers in the bottom bar) are each handed on
- *     once: `onEmptyBarPointerDown`'s and `onEmptyBarClick`'s call counts, and
- *     the handed event's `target` and, for the press, `pointerType`.
- * 20. A press and a click on bar content are not: the Back link, the title
- *     `<h2>`, the episode label and an isolated name inside it, the Mute button
- *     and the icon inside it, the Seek and Volume sliders, the Next episode
- *     link, the Audio & subtitles and Full screen buttons, and the open panel
- *     and a button inside it: `onEmptyBarPointerDown`'s and
- *     `onEmptyBarClick`'s call counts (zero).
- * 21. A cancelled press anywhere on a bar is handed on: `onBarPointerCancel`'s
+ *     once and are no press to forget: `onEmptyBarPointerDown`'s and
+ *     `onEmptyBarClick`'s call counts, the handed event's `target` and, for
+ *     the press, `pointerType`, and `onForgetBarPress`'s call count (zero).
+ * 20. A press and a click on bar content are not, and each is handed on as a
+ *     press to forget instead (#1396): the Back link, the title `<h2>`, the
+ *     episode label and an isolated name inside it, the Mute button and the
+ *     icon inside it, the Seek and Volume sliders, the Next episode link, the
+ *     Audio & subtitles and Full screen buttons, and the open panel and a
+ *     button inside it: `onEmptyBarPointerDown`'s and `onEmptyBarClick`'s call
+ *     counts (zero), and `onForgetBarPress`'s after the press (one) and
+ *     after the click (two).
+ * 21. A cancelled press anywhere on a bar is handed on: `onForgetBarPress`'s
  *     call count after a `pointercancel` on each bar and on the Seek slider.
  * 22. The centre controls are not a bar: a press, a click and a cancel on the
  *     centre, its Play button and a skip button leave `onEmptyBarPointerDown`,
- *     `onEmptyBarClick` and `onBarPointerCancel` uncalled.
+ *     `onEmptyBarClick` and `onForgetBarPress` uncalled.
+ * 23. The three bar handlers are optional: with none of them given, a press,
+ *     a click and a cancel on each bar's empty part and on bar content throw
+ *     nothing: the `error` events the window reports (none), which is where
+ *     React reports a throw from an event handler.
  *
  * Out of scope: what the callbacks do to the video, auto-hide timing and the
  * keyboard (`Player.test.tsx`), the look (checked by eye in Storybook), and
@@ -499,7 +506,7 @@ describe("PlayerOverlay presses and clicks on the bars", () => {
       onEmptyBarPointerDown:
         vi.fn<(event: PointerEvent<HTMLDivElement>) => void>(),
       onEmptyBarClick: vi.fn<(event: MouseEvent<HTMLDivElement>) => void>(),
-      onBarPointerCancel: vi.fn<() => void>(),
+      onForgetBarPress: vi.fn<() => void>(),
     };
     const rendered = renderOverlay({
       heading: EPISODE_HEADING,
@@ -566,9 +573,13 @@ describe("PlayerOverlay presses and clicks on the bars", () => {
   ])(
     "hands on a press and a click on $label as the bar's empty part",
     ({ find }) => {
-      // Asserts: onEmptyBarPointerDown and onEmptyBarClick call counts (1 each); the handed events' target and the press's pointerType.
-      const { container, onEmptyBarPointerDown, onEmptyBarClick } =
-        renderBars();
+      // Asserts: onEmptyBarPointerDown and onEmptyBarClick call counts (1 each); the handed events' target and the press's pointerType; onForgetBarPress call count (0).
+      const {
+        container,
+        onEmptyBarPointerDown,
+        onEmptyBarClick,
+        onForgetBarPress,
+      } = renderBars();
       const target = find(container);
 
       fireEvent.pointerDown(target, { pointerType: "touch" });
@@ -580,6 +591,7 @@ describe("PlayerOverlay presses and clicks on the bars", () => {
       expect(press?.target).toBe(target);
       expect(press?.pointerType).toBe("touch");
       expect(onEmptyBarClick.mock.calls[0]?.[0].target).toBe(target);
+      expect(onForgetBarPress).not.toHaveBeenCalled();
     },
   );
 
@@ -630,30 +642,40 @@ describe("PlayerOverlay presses and clicks on the bars", () => {
       label: "a button inside the open panel",
       find: () => screen.getByRole("button", { name: "English" }),
     },
-  ])("does not hand on a press or a click on $label", ({ find }) => {
-    // Asserts: onEmptyBarPointerDown and onEmptyBarClick call counts (0 each).
-    const { container, onEmptyBarPointerDown, onEmptyBarClick } = renderBars();
-    const target = find(container);
+  ])(
+    "hands on a press and a click on $label only as a press to forget",
+    ({ find }) => {
+      // Asserts: onEmptyBarPointerDown and onEmptyBarClick call counts (0 each); onForgetBarPress call count after the press (1) and after the click (2).
+      const {
+        container,
+        onEmptyBarPointerDown,
+        onEmptyBarClick,
+        onForgetBarPress,
+      } = renderBars();
+      const target = find(container);
 
-    fireEvent.pointerDown(target, { pointerType: "touch" });
-    fireEvent.click(target);
+      fireEvent.pointerDown(target, { pointerType: "touch" });
+      expect(onForgetBarPress).toHaveBeenCalledTimes(1);
+      fireEvent.click(target);
+      expect(onForgetBarPress).toHaveBeenCalledTimes(2);
 
-    expect(onEmptyBarPointerDown).not.toHaveBeenCalled();
-    expect(onEmptyBarClick).not.toHaveBeenCalled();
-  });
+      expect(onEmptyBarPointerDown).not.toHaveBeenCalled();
+      expect(onEmptyBarClick).not.toHaveBeenCalled();
+    },
+  );
 
   it("hands on a cancelled press anywhere on a bar", () => {
-    // Asserts: onBarPointerCancel call count after a pointercancel on the top bar, the bottom bar and the Seek slider.
-    const { container, onBarPointerCancel } = renderBars();
+    // Asserts: onForgetBarPress call count after a pointercancel on the top bar, the bottom bar and the Seek slider.
+    const { container, onForgetBarPress } = renderBars();
 
     fireEvent.pointerCancel(only(container, ".player-overlay__top"));
-    expect(onBarPointerCancel).toHaveBeenCalledTimes(1);
+    expect(onForgetBarPress).toHaveBeenCalledTimes(1);
 
     fireEvent.pointerCancel(only(container, ".player-overlay__bottom"));
-    expect(onBarPointerCancel).toHaveBeenCalledTimes(2);
+    expect(onForgetBarPress).toHaveBeenCalledTimes(2);
 
     fireEvent.pointerCancel(slider("Seek"));
-    expect(onBarPointerCancel).toHaveBeenCalledTimes(3);
+    expect(onForgetBarPress).toHaveBeenCalledTimes(3);
   });
 
   it.each<{ label: string; find: FindTarget }>([
@@ -669,12 +691,12 @@ describe("PlayerOverlay presses and clicks on the bars", () => {
   ])(
     "hands on nothing for a press, a click or a cancel on $label",
     ({ find }) => {
-      // Asserts: onEmptyBarPointerDown, onEmptyBarClick and onBarPointerCancel call counts (0 each).
+      // Asserts: onEmptyBarPointerDown, onEmptyBarClick and onForgetBarPress call counts (0 each).
       const {
         container,
         onEmptyBarPointerDown,
         onEmptyBarClick,
-        onBarPointerCancel,
+        onForgetBarPress,
       } = renderBars();
       const target = find(container);
 
@@ -684,7 +706,64 @@ describe("PlayerOverlay presses and clicks on the bars", () => {
 
       expect(onEmptyBarPointerDown).not.toHaveBeenCalled();
       expect(onEmptyBarClick).not.toHaveBeenCalled();
-      expect(onBarPointerCancel).not.toHaveBeenCalled();
+      expect(onForgetBarPress).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each<{ label: string; find: FindTarget }>([
+    { label: "the top bar", find: (c) => only(c, ".player-overlay__top") },
+    {
+      label: "the bottom bar",
+      find: (c) => only(c, ".player-overlay__bottom"),
+    },
+    {
+      label: "the controls row",
+      find: (c) => only(c, ".player-overlay__controls"),
+    },
+    {
+      label: "the Back link",
+      find: () => screen.getByRole("link", { name: "Back" }),
+    },
+    {
+      label: "the title",
+      find: () => screen.getByRole("heading", { level: 2 }),
+    },
+    {
+      label: "the Mute button",
+      find: () => screen.getByRole("button", { name: "Mute" }),
+    },
+    { label: "the Seek slider", find: () => slider("Seek") },
+    {
+      label: "a button inside the open panel",
+      find: () => screen.getByRole("button", { name: "English" }),
+    },
+  ])(
+    "throws nothing on a press, a click or a cancel on $label without the bar handlers",
+    ({ find }) => {
+      // Asserts: the window's error events after a pointerdown, a click and a pointercancel (none).
+      // React reports a handler's throw as a window error event, not out of fireEvent.
+      const errors = vi.fn<(event: ErrorEvent) => void>();
+      window.addEventListener("error", errors);
+      try {
+        const { container } = renderOverlay({
+          heading: EPISODE_HEADING,
+          hasPanel: true,
+          panelOpen: true,
+          panel: <button type="button">English</button>,
+          nextHref: "#/play/episode/e-22",
+          onNext: vi.fn<() => void>(),
+          canFullscreen: true,
+        });
+        const target = find(container);
+
+        fireEvent.pointerDown(target, { pointerType: "touch" });
+        fireEvent.click(target);
+        fireEvent.pointerCancel(target);
+
+        expect(errors).not.toHaveBeenCalled();
+      } finally {
+        window.removeEventListener("error", errors);
+      }
     },
   );
 });

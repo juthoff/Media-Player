@@ -305,7 +305,23 @@
  *        then a touch tap on Mute, then a bare click on the bottom bar while
  *        playing: the video's `muted` after the Mute tap and
  *        `player-overlay--hidden` after the bare click (the control's press
- *        replaced the stale one).
+ *        cleared the stale one, #1396);
+ *     f. a touch tap on the Subtitles menu inside the open Audio & subtitles
+ *        panel and on the panel itself while playing:
+ *        `player-overlay--hidden` after each tap (the open panel keeps the
+ *        controls up regardless, so g is what tells the panel from a bar's
+ *        empty part);
+ *     g. a touch press on the Subtitles menu inside the open panel, or on the
+ *        panel itself, that no click follows, then Escape closes the panel,
+ *        then a bare click on the bottom bar while playing:
+ *        `player-overlay--hidden` after Escape and after the bare click (the
+ *        press on the panel noted nothing);
+ *     h. a touch press on the bottom bar's empty part that no click follows,
+ *        then a bare click on Mute, then a bare click on the bottom bar while
+ *        playing: the video's `muted` and `player-overlay--hidden` after the
+ *        Mute click and `player-overlay--hidden` after the bare click on the
+ *        bar (the control's click alone cleared the stale press, #1396;
+ *        before, that Mute click hid the controls).
  */
 import type { components } from "@media-player/api-client";
 import {
@@ -3402,6 +3418,93 @@ describe("Player click and tap on the video", () => {
     expect(video.muted).toBe(true);
     fireEvent.click(bottom);
 
+    expect(overlayHidden(root)).toBe(false);
+  });
+
+  /**
+   * Renders the player with subtitles, so it has an Audio & subtitles panel,
+   * plays it and opens the panel.
+   *
+   * @returns The `render` result, the video and the player's root.
+   */
+  function renderWithOpenPanel() {
+    const rendered = renderPlayer({
+      subtitles: {
+        tracks: SUBTITLE_TRACKS,
+        selected: 0,
+        onSelect: vi.fn(),
+        src: null,
+        failed: false,
+      },
+    });
+    setPlaying(rendered.video, true);
+    openPanel();
+    return rendered;
+  }
+
+  /**
+   * Returns the Subtitles menu inside the open panel.
+   *
+   * @returns The menu's `select`.
+   */
+  function subtitlesMenu(): HTMLElement {
+    return within(screen.getByRole("group", { name: PANEL })).getByRole(
+      "combobox",
+      { name: "Subtitles" },
+    );
+  }
+
+  it("keeps the controls shown on a touch tap on a menu inside the open Audio & subtitles panel and on the panel itself", () => {
+    // Asserts: player-overlay--hidden after each tap.
+    stubPlayback();
+    const { root } = renderWithOpenPanel();
+    expect(overlayHidden(root)).toBe(false);
+
+    tap(subtitlesMenu(), "touch");
+    expect(overlayHidden(root)).toBe(false);
+
+    tap(screen.getByRole("group", { name: PANEL }), "touch");
+    expect(overlayHidden(root)).toBe(false);
+  });
+
+  it.each<{ label: string; find: () => HTMLElement }>([
+    { label: "the Subtitles menu inside it", find: () => subtitlesMenu() },
+    {
+      label: "the panel itself",
+      find: () => screen.getByRole("group", { name: PANEL }),
+    },
+  ])(
+    "notes no bar press for a touch press on $label, so once Escape closes the panel a bare click on the bottom bar keeps the controls shown",
+    ({ find }) => {
+      // Asserts: player-overlay--hidden after Escape closes the panel and after the bare click on the bottom bar.
+      stubPlayback();
+      const { root } = renderWithOpenPanel();
+
+      // A touch press on the open panel that no click and no cancel follows.
+      fireEvent.pointerDown(find(), { pointerType: "touch" });
+      press("Escape");
+      expect(screen.queryByRole("group", { name: PANEL })).toBeNull();
+      expect(overlayHidden(root)).toBe(false);
+
+      fireEvent.click(overlayPart(root, ".player-overlay__bottom"));
+      expect(overlayHidden(root)).toBe(false);
+    },
+  );
+
+  it("keeps the controls shown on a bare click on Mute after a touch press on the bottom bar's empty part, and on a later bare click on that bar", () => {
+    // Asserts: video.muted and player-overlay--hidden after the bare Mute click; player-overlay--hidden after the bare click on the bottom bar.
+    stubPlayback();
+    const { video, root } = renderPlayer();
+    setPlaying(video, true);
+    const bottom = overlayPart(root, ".player-overlay__bottom");
+
+    // A touch press on the bar's empty part that no click and no cancel follows.
+    fireEvent.pointerDown(bottom, { pointerType: "touch" });
+    fireEvent.click(button("Mute"));
+    expect(video.muted).toBe(true);
+    expect(overlayHidden(root)).toBe(false);
+
+    fireEvent.click(bottom);
     expect(overlayHidden(root)).toBe(false);
   });
 });

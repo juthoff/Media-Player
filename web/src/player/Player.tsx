@@ -594,7 +594,9 @@ export function Player({
    *
    * @param event - The bar's `pointerdown`.
    */
-  function handleBarPointerDown(event: PointerEvent<HTMLDivElement>): void {
+  function handleEmptyBarPointerDown(
+    event: PointerEvent<HTMLDivElement>,
+  ): void {
     barPress.current = {
       pointerType: event.pointerType,
       controlsShown: visible,
@@ -615,7 +617,7 @@ export function Player({
    * there hides controls that were shown, as a tap on the video does. A
    * mouse click there does nothing.
    */
-  function handleBarClick(): void {
+  function handleEmptyBarClick(): void {
     const last = barPress.current;
     barPress.current = null;
     if (last !== null && last.pointerType !== "mouse" && last.controlsShown) {
@@ -997,9 +999,9 @@ export function Player({
         }
         nextHref={next?.href}
         onNext={upNextDue ? handOver : undefined}
-        onEmptyBarPointerDown={handleBarPointerDown}
-        onBarPointerCancel={forgetBarPress}
-        onEmptyBarClick={handleBarClick}
+        onEmptyBarPointerDown={handleEmptyBarPointerDown}
+        onForgetBarPress={forgetBarPress}
+        onEmptyBarClick={handleEmptyBarClick}
       />
       {next !== undefined && upNextShown && (
         <NextEpisodeCard

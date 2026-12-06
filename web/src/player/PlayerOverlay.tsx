@@ -89,7 +89,7 @@ export interface PlayerOverlayProps {
    * browser cancelled it, or a press or click landed on a control, the title
    * or the panel instead, which own theirs.
    */
-  onBarPointerCancel?: (() => void) | undefined;
+  onForgetBarPress?: (() => void) | undefined;
   /** A click on the empty part of the top or bottom bar (#1389). */
   onEmptyBarClick?: ((event: MouseEvent<HTMLDivElement>) => void) | undefined;
 }
@@ -182,7 +182,7 @@ export function PlayerOverlay({
   nextHref,
   onNext,
   onEmptyBarPointerDown,
-  onBarPointerCancel,
+  onForgetBarPress,
   onEmptyBarClick,
 }: PlayerOverlayProps): ReactElement {
   const panelId = useId();
@@ -196,15 +196,15 @@ export function PlayerOverlay({
       if (isEmptyBarTarget(event.target, event.currentTarget)) {
         onEmptyBarPointerDown?.(event);
       } else {
-        onBarPointerCancel?.();
+        onForgetBarPress?.();
       }
     },
-    onPointerCancel: onBarPointerCancel,
+    onPointerCancel: onForgetBarPress,
     onClick: (event: MouseEvent<HTMLDivElement>): void => {
       if (isEmptyBarTarget(event.target, event.currentTarget)) {
         onEmptyBarClick?.(event);
       } else {
-        onBarPointerCancel?.();
+        onForgetBarPress?.();
       }
     },
   };

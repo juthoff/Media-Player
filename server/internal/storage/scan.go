@@ -30,6 +30,8 @@ const writtenAtLayout = "2006-01-02T15:04:05.000Z"
 //
 //	qualifyColumns("p", "user_id, item_id") // "p.user_id, p.item_id"
 func qualifyColumns(alias, columns string) string {
+	// INVARIANT: columns holds bare column names only. An entry with a comma of
+	// its own, such as COALESCE(a, b), would be split inside the call.
 	names := strings.Split(columns, ",")
 	for i, name := range names {
 		names[i] = alias + "." + strings.TrimSpace(name)

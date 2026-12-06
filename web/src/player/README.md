@@ -174,7 +174,7 @@ before it routes on (from the overlay's link only within the Up next window), an
   part — its gradient or a wrapper, not a control, the title or the panel — hides shown controls as
   a tap on the video does, and a mouse click there does nothing (#1389). What counts as the empty
   part is decided in `PlayerOverlay`, by a selector beside the bars' own markup (#1396); a press or
-  click on a bar's content reaches `Player` only as a press to forget (`onBarPointerCancel`, with
+  click on a bar's content reaches `Player` only as a press to forget (`onForgetBarPress`, with
   the browser's own `pointercancel`), so a click on a control never acts on an earlier press that
   got no click. A bar's press is kept apart from the video's, so neither reaches the other's click.
 - **A field owns its keys.** Shortcuts are ignored while a slider, select or text field has focus,
