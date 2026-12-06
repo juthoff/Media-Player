@@ -2,7 +2,7 @@ import "./BrowsePage.css";
 
 import { type ReactElement, useMemo } from "react";
 
-import { libraryTitles } from "../library/buildRows";
+import { type LibraryTitle, libraryTitles } from "../library/buildRows";
 import { boundImageUrl, titleCardItem } from "../library/cards";
 import { LibraryGate } from "../library/LibraryGate";
 import { useLibrary } from "../library/LibraryProvider";
@@ -11,6 +11,7 @@ import { countLabel } from "../ui/format";
 import { IsolatedText } from "../ui/IsolatedText";
 import { Notice } from "../ui/Notice";
 import { GridSkeleton } from "../ui/Skeleton";
+import { useAfterFirstFrame } from "../ui/useAfterFirstFrame";
 import { TitleGrid } from "./TitleGrid";
 
 /** Props for {@link SearchPage}. */
@@ -28,8 +29,15 @@ export interface SearchPageProps {
  * A blank query asks for one; no match says so, echoing the query. The query
  * is shown only as isolated text, never parsed as markup or a pattern.
  *
- * Accessibility: a level-1 heading in every state; the result count is a
- * status, so a screen reader hears it change as the viewer types.
+ * Accessibility: a level-1 heading in every state. The result count is one
+ * persistent `status` (#1322), drawn right below the heading in every state
+ * and never remounted, so a screen reader hears it change as the viewer
+ * types: `N titles match “q”.` — also the visible summary above the grid —
+ * or `No titles match “q”.`, visually hidden beside the no-match notice, and
+ * nothing for a blank query or while the library loads or has failed, which
+ * the library gate's own status and notices speak for. Like the gate's, it is
+ * drawn empty until the frame after its first paint, since a region inserted
+ * with its text may not be announced.
  *
  * @param props - The query.
  * @returns The page.
@@ -41,21 +49,68 @@ export interface SearchPageProps {
  */
 export function SearchPage({ query }: SearchPageProps): ReactElement {
   const trimmed = query.trim();
+  const { state } = useLibrary();
+  const data = state.status === "ready" ? state.data : null;
+  // Null when there is nothing to count: a blank query, or no listings yet.
+  const results = useMemo(
+    () =>
+      data === null || trimmed === ""
+        ? null
+        : searchTitles(libraryTitles(data), trimmed),
+    [data, trimmed],
+  );
+  const announcing = useAfterFirstFrame();
+  const matching = results !== null && results.length > 0;
   return (
     <div className="browse">
       <header className="browse__header">
         <h1 className="page-title browse__title">Search</h1>
       </header>
+      <p
+        className={matching ? "browse__summary" : "visually-hidden"}
+        role="status"
+      >
+        {announcing && results !== null ? (
+          <CountText count={results.length} query={trimmed} />
+        ) : null}
+      </p>
       {trimmed === "" ? (
         <Notice tone="info" title="Search the library.">
           <p>Type part of a title in the search box.</p>
         </Notice>
       ) : (
         <LibraryGate skeleton={<GridSkeleton />}>
-          <SearchResults query={trimmed} />
+          <SearchResults query={trimmed} results={results ?? []} />
         </LibraryGate>
       )}
     </div>
+  );
+}
+
+/** Props for {@link CountText}. */
+interface CountTextProps {
+  /** How many titles match. */
+  count: number;
+  /** The query, trimmed and not blank. */
+  query: string;
+}
+
+/**
+ * What the count status says: `1 title matches “q”.`, `N titles match “q”.`
+ * or `No titles match “q”.`, the query as isolated text.
+ *
+ * @param props - The count and the query.
+ * @returns The sentence.
+ */
+function CountText({ count, query }: CountTextProps): ReactElement {
+  return (
+    <>
+      {count === 0
+        ? "No titles match"
+        : countLabel(count, "title matches", "titles match")}{" "}
+      “<IsolatedText text={query} />
+      ”.
+    </>
   );
 }
 
@@ -63,22 +118,19 @@ export function SearchPage({ query }: SearchPageProps): ReactElement {
 interface SearchResultsProps {
   /** The query, trimmed and not blank. */
   query: string;
+  /** The titles matching it, in the order they are shown. */
+  results: LibraryTitle[];
 }
 
 /**
- * The results of a non-blank query over the loaded listings: their count as
- * a status and the grid, or a notice that nothing matches.
+ * The results of a non-blank query over the loaded listings: the grid, or a
+ * notice that nothing matches. Their count is the page's status.
  *
- * @param props - The query.
+ * @param props - The query and its matches.
  * @returns The results.
  */
-function SearchResults({ query }: SearchResultsProps): ReactElement {
-  const { state, client } = useLibrary();
-  const data = state.status === "ready" ? state.data : null;
-  const results = useMemo(
-    () => (data === null ? [] : searchTitles(libraryTitles(data), query)),
-    [data, query],
-  );
+function SearchResults({ query, results }: SearchResultsProps): ReactElement {
+  const { client } = useLibrary();
   if (results.length === 0) {
     return (
       <Notice tone="info" title="No titles match.">
@@ -92,16 +144,9 @@ function SearchResults({ query }: SearchResultsProps): ReactElement {
 
   const imageUrl = boundImageUrl(client);
   return (
-    <>
-      <p className="browse__summary" role="status">
-        {countLabel(results.length, "title matches", "titles match")} “
-        <IsolatedText text={query} />
-        ”.
-      </p>
-      <TitleGrid
-        label="Results"
-        items={results.map((title) => titleCardItem(title, imageUrl))}
-      />
-    </>
+    <TitleGrid
+      label="Results"
+      items={results.map((title) => titleCardItem(title, imageUrl))}
+    />
   );
 }

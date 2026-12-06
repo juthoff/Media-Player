@@ -14,7 +14,8 @@
  *    role (the library's loading status stays mounted, empty), which counts
  *    them and quotes the query.
  * 4. `NoResults` says nothing matches: the `.notice--info`'s
- *    `p.notice__title` text (`No titles match.`).
+ *    `p.notice__title` text (`No titles match.`), and the text of the one
+ *    non-empty `status` role (`No titles match “Metropolis”.`, #1322).
  * 5. `EmptyQuery` asks for a query: the `.notice--info`'s `p.notice__title`
  *    text (`Search the library.`) and the number of lists (zero).
  * 6. Every image a story shows is fixture data: per story, once settled,
@@ -27,7 +28,7 @@
  * than under Vitest.
  */
 import { composeStories } from "@storybook/react-vite";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import * as stories from "./SearchPage.stories";
@@ -85,6 +86,18 @@ function itemCount(list: HTMLElement): number {
     .length;
 }
 
+/**
+ * The statuses that say something: the page's count status once it holds
+ * its sentence, never the gate's emptied loading status.
+ *
+ * @returns The `status` roles whose `textContent` is not empty.
+ */
+function nonEmptyStatuses(): HTMLElement[] {
+  return screen
+    .getAllByRole("status")
+    .filter((status) => status.textContent !== "");
+}
+
 describe("SearchPage stories", () => {
   it("declares exactly EmptyQuery, NoResults and Results", () => {
     // Asserts: the sorted names of the composed stories.
@@ -111,23 +124,29 @@ describe("SearchPage stories", () => {
     const list = await screen.findByRole("list", { name: "Results" });
     expect(itemCount(list)).toBeGreaterThan(0);
     // The gate's loading status stays mounted, empty, beside the count (#1321).
-    const counts = screen
-      .getAllByRole("status")
-      .filter((status) => status.textContent !== "");
-    expect(counts.length).toBe(1);
+    const counts = await waitFor(() => {
+      const spoken = nonEmptyStatuses();
+      expect(spoken.length).toBe(1);
+      return spoken;
+    });
     expect(counts[0]?.textContent).toMatch(
       /^(1 title matches|\d+ titles match) “.+”\.$/,
     );
   });
 
   it("says no titles match in NoResults", async () => {
-    // Asserts: the .notice--info's p.notice__title text.
+    // Asserts: the .notice--info's p.notice__title text; the one non-empty status's text.
     const { container } = render(<composed.NoResults />);
 
     await screen.findByText("No titles match.");
     expect(
       container.querySelector(".notice--info p.notice__title")?.textContent,
     ).toBe("No titles match.");
+    await waitFor(() =>
+      expect(nonEmptyStatuses().map((status) => status.textContent)).toEqual([
+        "No titles match “Metropolis”.",
+      ]),
+    );
   });
 
   it("asks for a query in EmptyQuery", async () => {

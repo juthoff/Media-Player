@@ -15,8 +15,8 @@ own.
 | `BrowsePage.test.tsx` | The heading in every state, loading, both failures, the empty kind, the grid's order and links, the picker's options, no picker without genres, filtering and back, and the initial genre known or not. |
 | `BrowsePage.stories.tsx` | Movies, Series, Movies opened on film noir, loading, and a library with no movies. |
 | `BrowsePage.stories.test.tsx` | The story names, each story's state, `data:` frames and no web storage. |
-| `SearchPage.tsx` | `SearchPage({ query })`: the titles matching the query, prefix matches first, with their count as a status; "Search the library." for a blank query; "No titles match." echoing the query. |
-| `SearchPage.test.tsx` | The heading in every state, a blank query in any library state, loading, both failures, the count's wording, the results' order and links, markup in the query shown as text, and no match. |
+| `SearchPage.tsx` | `SearchPage({ query })`: the titles matching the query, prefix matches first, under one persistent count status (#1322); "Search the library." for a blank query; "No titles match." echoing the query. |
+| `SearchPage.test.tsx` | The heading in every state, a blank query in any library state, loading, both failures, the count's wording, the results' order and links, markup in the query shown as text, no match, and the very same count status through a match, no match, a match again and a blank query. |
 | `SearchPage.stories.tsx` | Results, no results, and no query. |
 | `SearchPage.stories.test.tsx` | The story names, each story's state, `data:` frames and no web storage. |
 | `TitleGrid.tsx` | `TitleGrid({ label, items })`: cards in wrapping rows, a list named by `label`, every card its own tab stop. |
@@ -44,6 +44,17 @@ title's detail opened from a grid is drawn over it, so the picked genre survives
   dropping combining marks and lower-casing, so `amelie` finds `Amélie` and an unpointed Hebrew
   word finds a pointed one. The query is a substring, never a regular expression, so `(` or `.*`
   mean themselves and no input can make matching slow.
+- **One count status, never remounted (#1322).** A status inserted with its text already in it
+  is often not announced, so the search page draws one `role="status"` paragraph right below its
+  heading in every state — blank, loading, failed, matching, matching nothing — outside the
+  branches that swap the notice, the gate and the grid, and only its text changes: `N titles
+  match “q”.`, `No titles match “q”.`, or nothing for a blank query or while the library loads
+  or has failed (the gate's own status and notices speak then, so no two polite regions say the
+  same thing). Like `LibraryGate`'s, it is empty until the frame after its first paint
+  (`../ui/useAfterFirstFrame.ts`). The paragraph is also the visible summary above the grid: it
+  wears `browse__summary` while titles match and `visually-hidden` otherwise, where the
+  no-match notice already says it on screen. One element rather than a hidden status plus a
+  visible line, so a screen reader reading the page does not meet the count twice.
 - **The query is shown back as isolated text.** The count and the no-match notice render it
   through `IsolatedText`, so markup is shown literally and a right-to-left query cannot reorder
   the quotes around it.

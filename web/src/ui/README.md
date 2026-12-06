@@ -46,6 +46,8 @@ from outside the app must use.
 | `Notice.stories.test.tsx` | Renders every story and checks its tone, role and button. |
 | `LoadFailure.tsx` | `LoadFailure({ error, what, onRetry })` and `LoadingStatus({ text })` (#1337): the one wording of a failed load — not paired after a 401, otherwise "The library/title could not be loaded." with Try again — and the visually hidden status beside a skeleton. `LoadFailure` is used by `../library/LibraryGate` and the detail; `LoadingStatus` by the detail only, since the gate keeps its own persistent status (#1321). |
 | `LoadFailure.test.tsx` | The 401 notice without an action, the headline per `what` with Try again for any other error, and the hidden status. |
+| `useAfterFirstFrame.ts` | `useAfterFirstFrame()` (#1321, #1322): `false` until the animation frame after a component's first paint, then `true`, so a persistent live region (`../library/LibraryGate`, `../browse/SearchPage`) is drawn empty before it ever holds text. |
+| `useAfterFirstFrame.test.ts` | False until the frame and true after it, one frame asked for across rerenders, and the frame cancelled on an early unmount. |
 | `fixtureFrame.ts` | `fixtureFrame(hue, accentHue)`: a stand-in frame as an inline SVG `data:` URL, for stories only. |
 
 ## The theme

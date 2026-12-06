@@ -9,25 +9,28 @@
  * 2. A blank query asks for one, whatever the library's state: for `""` and
  *    spaces only, while loading, ready and failed, the one
  *    `.notice.notice--info`'s `p.notice__title` text (`Search the
- *    library.`), and the number of `list`s, `alert`s and `.skeleton--grid`
- *    elements (zero each).
- * 3. Loading with a query shows a status and the grid's skeleton: the one
- *    `status` role's `textContent` (exactly `Loading the library…`, once a
- *    frame has passed), the
- *    number of `.skeleton--grid` elements (one) and of `list`s (zero).
- * 4. An unpaired browser is told so, with no retry: the `.notice--error`'s
- *    `p.notice__title` text and the number of buttons named `Try again`
+ *    library.`), the number of `list`s, `alert`s and `.skeleton--grid`
+ *    elements (zero each), and the number of `status` roles (one: the count
+ *    status, its `textContent` empty).
+ * 3. Loading with a query shows a status and the grid's skeleton: the number
+ *    of `status` roles (two), the library's one's `textContent` (exactly
+ *    `Loading the library…`, once a frame has passed) and the count status's
+ *    (empty), the number of `.skeleton--grid` elements (one) and of `list`s
  *    (zero).
+ * 4. An unpaired browser is told so, with no retry: the `.notice--error`'s
+ *    `p.notice__title` text, the number of buttons named `Try again`
+ *    (zero), and the count status's `textContent` (empty).
  * 5. Any other failure offers a retry that loads again: the `.notice--error`'s
  *    `p.notice__title` text, the `Try again` button inside it, then after a
  *    click the number of calls to `listMovies` (two) and the list named
  *    `Results` once loaded.
- * 6. Matches are counted in a status, the query quoted as typed but trimmed,
- *    beside the library's loading status, which stays mounted (#1321): the
- *    number of `status` roles (two), and the `browse__summary` one's tag
- *    (`P`) and `textContent` for four matches
- *    (`4 titles match “heat”.`) and one (`1 title matches “Brief”.`), and the
- *    text of the `bdi` inside it.
+ * 6. Matches are counted in the count status — the `status` right after the
+ *    page's header — the query quoted as typed but trimmed, beside the
+ *    library's loading status, which stays mounted (#1321): the number of
+ *    `status` roles (two), the count status's tag (`P`), its
+ *    `browse__summary` class (shown) and `textContent`, once a frame has
+ *    passed, for four matches (`4 titles match “heat”.`) and one (`1 title
+ *    matches “Brief”.`), and the text of the `bdi` inside it.
  * 7. Matches are a grid of cards, movies and series mixed, prefix matches
  *    first: the list named `Results` (its tag `UL` and `title-grid` class),
  *    the card title text and link `href` of each direct `li`, in order, and
@@ -38,11 +41,19 @@
  * 9. A query nothing matches says so: the one `.notice.notice--info`'s
  *    `p.notice__title` text (`No titles match.`), the text of the `bdi`
  *    inside its `.notice__body` (the query, markup shown literally), the
- *    number of `i` elements in the notice (zero), and the number of lists
- *    named `Results` (zero).
+ *    number of `i` elements in the notice (zero), the number of lists
+ *    named `Results` (zero), and the count status's `visually-hidden` class,
+ *    `textContent` (`No titles match “<i>zzz</i>”.`), `bdi` text and number
+ *    of `i` elements (zero).
  * 10. A new query searches the listings already loaded: after a rerender with
  *     another query, the status's `textContent`, the card titles of the
  *     `Results` list, and the number of calls to `listMovies` (one).
+ * 11. One count status serves every query (#1322): through `heat`, `zzz`
+ *     (no match), `heat` and `""` (blank), the count status is the very node
+ *     found first, and its `textContent` (`4 titles match “heat”.`, `No titles
+ *     match “zzz”.`, `4 titles match “heat”.`, empty) and its class
+ *     (`browse__summary` while titles match, `visually-hidden` otherwise)
+ *     follow the query.
  *
  * Out of scope: the matching and ordering rules themselves
  * (`library/matchTitle.test.ts`), the card (`ui/TitleCard.test.tsx`) and the
@@ -224,19 +235,49 @@ function expectSearchHeading(): void {
 }
 
 /**
- * Finds the status that counts the matches. The library's loading status
- * stays mounted beside it, empty once loaded (#1321), so there are two.
+ * Finds the status that counts the matches (#1322): the one right after the
+ * page's header, drawn in every state of the page. The library's loading
+ * status, when the gate is drawn, comes after it (#1321).
  *
- * @returns The one `status` role with the `browse__summary` class.
+ * @returns The count status.
  */
 function countStatus(): HTMLElement {
-  const statuses = screen.getAllByRole("status");
-  expect(statuses.length).toBe(2);
-  const counts = statuses.filter((status) =>
-    status.classList.contains("browse__summary"),
+  const status = document.querySelector<HTMLElement>(
+    ".browse > header + [role=status]",
   );
-  expect(counts.length).toBe(1);
-  return counts[0] as HTMLElement;
+  expect(status).not.toBeNull();
+  return status as HTMLElement;
+}
+
+/**
+ * Checks that the count status and the library's loading status are the
+ * page's only two statuses, and returns the count status.
+ *
+ * @returns The count status.
+ */
+function countStatusBesideGate(): HTMLElement {
+  expect(screen.getAllByRole("status").length).toBe(2);
+  return countStatus();
+}
+
+/**
+ * Renders the search page again, inside a provider for the same client, for
+ * another query.
+ *
+ * @param rerender - The first render's `rerender`.
+ * @param client - The client the provider was first rendered with.
+ * @param query - The new query.
+ */
+function searchAgain(
+  rerender: ReturnType<typeof render>["rerender"],
+  client: ApiClient,
+  query: string,
+): void {
+  rerender(
+    <LibraryProvider client={client}>
+      <SearchPage query={query} />
+    </LibraryProvider>,
+  );
 }
 
 describe("SearchPage", () => {
@@ -260,7 +301,7 @@ describe("SearchPage", () => {
   ])(
     "asks for a query when it is $blank and the library is $state",
     async ({ query, client }) => {
-      // Asserts: h1 text; the one .notice--info's p.notice__title text; counts of lists, alerts and .skeleton--grid.
+      // Asserts: h1 text; the one .notice--info's p.notice__title text; counts of lists, alerts and .skeleton--grid; the one status is the empty count status.
       const { container } = renderSearch(client(), query);
       await flush();
 
@@ -273,24 +314,28 @@ describe("SearchPage", () => {
       expect(screen.queryAllByRole("list").length).toBe(0);
       expect(screen.queryAllByRole("alert").length).toBe(0);
       expect(container.querySelectorAll(".skeleton--grid").length).toBe(0);
+      expect(screen.getByRole("status")).toBe(countStatus());
+      expect(countStatus().textContent).toBe("");
     },
   );
 
   it("shows a loading status and the grid's skeleton while the library loads", async () => {
-    // Asserts: h1 text; the one status's text; count of .skeleton--grid; count of lists.
+    // Asserts: h1 text; status count; the library status's text; the count status's text; count of .skeleton--grid; count of lists.
     const { container } = renderSearch(pendingClient(), "heat");
 
     expectSearchHeading();
-    expect(screen.getAllByRole("status").length).toBe(1);
-    await waitFor(() =>
-      expect(screen.getByRole("status").textContent).toBe(LOADING),
-    );
+    const count = countStatusBesideGate();
+    const loading = screen
+      .getAllByRole("status")
+      .find((status) => status !== count);
+    await waitFor(() => expect(loading?.textContent).toBe(LOADING));
+    expect(count.textContent).toBe("");
     expect(container.querySelectorAll(".skeleton--grid").length).toBe(1);
     expect(screen.queryAllByRole("list").length).toBe(0);
   });
 
   it("tells an unpaired browser so, with no retry", async () => {
-    // Asserts: the .notice--error's p.notice__title text; h1 text; count of Try again buttons.
+    // Asserts: the .notice--error's p.notice__title text; h1 text; count of Try again buttons; the count status's text.
     const { client, listMovies } = libraryClient();
     listMovies.mockReset();
     listMovies.mockRejectedValue(new ApiError(401, "unauthorized"));
@@ -298,6 +343,7 @@ describe("SearchPage", () => {
     const { container } = renderSearch(client, "heat");
 
     await screen.findByRole("alert");
+    await flush();
     expect(
       container.querySelector(".notice--error p.notice__title")?.textContent,
     ).toBe("This browser is not paired with the server yet.");
@@ -305,6 +351,7 @@ describe("SearchPage", () => {
     expect(screen.queryAllByRole("button", { name: "Try again" }).length).toBe(
       0,
     );
+    expect(countStatus().textContent).toBe("");
   });
 
   it("offers to try again after any other failure, and loads again when asked", async () => {
@@ -332,13 +379,16 @@ describe("SearchPage", () => {
   });
 
   it("counts the matches in a status, quoting the trimmed query", async () => {
-    // Asserts: the status's tag and textContent; the text of the bdi inside it; h1 text.
+    // Asserts: status count; the count status's tag, class and textContent; the text of the bdi inside it; h1 text.
     renderSearch(libraryClient().client, "  heat ");
 
     await screen.findByRole("list", { name: "Results" });
-    const status = countStatus();
+    const status = countStatusBesideGate();
     expect(status.tagName).toBe("P");
-    expect(status.textContent).toBe("4 titles match “heat”.");
+    expect(status.classList.contains("browse__summary")).toBe(true);
+    await waitFor(() =>
+      expect(status.textContent).toBe("4 titles match “heat”."),
+    );
     expect(status.querySelector("bdi")?.textContent).toBe("heat");
     expectSearchHeading();
   });
@@ -348,8 +398,10 @@ describe("SearchPage", () => {
     renderSearch(libraryClient().client, " Brief ");
 
     await screen.findByRole("list", { name: "Results" });
-    const status = countStatus();
-    expect(status.textContent).toBe("1 title matches “Brief”.");
+    const status = countStatusBesideGate();
+    await waitFor(() =>
+      expect(status.textContent).toBe("1 title matches “Brief”."),
+    );
     expect(status.querySelector("bdi")?.textContent).toBe("Brief");
   });
 
@@ -387,13 +439,15 @@ describe("SearchPage", () => {
 
     await screen.findByRole("list", { name: "Results" });
     const status = countStatus();
-    expect(status.textContent).toBe("1 title matches “<b>x</b>”.");
+    await waitFor(() =>
+      expect(status.textContent).toBe("1 title matches “<b>x</b>”."),
+    );
     expect(status.querySelector("bdi")?.textContent).toBe("<b>x</b>");
     expect(status.querySelectorAll("b").length).toBe(0);
   });
 
   it("says no titles match, quoting the query as text", async () => {
-    // Asserts: the one .notice--info's p.notice__title text; the bdi text in its .notice__body; count of i elements in it; count of Results lists; h1 text.
+    // Asserts: the one .notice--info's p.notice__title text; the bdi text in its .notice__body; count of i elements in it; count of Results lists; h1 text; the count status's class, textContent, bdi text and count of i elements.
     const { container } = renderSearch(libraryClient().client, "<i>zzz</i>");
 
     await screen.findByText("No titles match.");
@@ -409,6 +463,13 @@ describe("SearchPage", () => {
     expect(notice.querySelectorAll("i").length).toBe(0);
     expect(screen.queryAllByRole("list", { name: "Results" }).length).toBe(0);
     expectSearchHeading();
+    const status = countStatusBesideGate();
+    expect(status.classList.contains("visually-hidden")).toBe(true);
+    await waitFor(() =>
+      expect(status.textContent).toBe("No titles match “<i>zzz</i>”."),
+    );
+    expect(status.querySelector("bdi")?.textContent).toBe("<i>zzz</i>");
+    expect(status.querySelectorAll("i").length).toBe(0);
   });
 
   it("searches the loaded listings again for a new query, without a request", async () => {
@@ -417,18 +478,43 @@ describe("SearchPage", () => {
     const { rerender } = renderSearch(client, "heat");
     await screen.findByRole("list", { name: "Results" });
 
-    rerender(
-      <LibraryProvider client={client}>
-        <SearchPage query="brief" />
-      </LibraryProvider>,
-    );
+    searchAgain(rerender, client, "brief");
 
-    expect(countStatus().textContent).toBe("1 title matches “brief”.");
+    await waitFor(() =>
+      expect(countStatus().textContent).toBe("1 title matches “brief”."),
+    );
     expect(
       gridItems(screen.getByRole("list", { name: "Results" })).map(
         (item) => item.querySelector(".title-card__title")?.textContent,
       ),
     ).toEqual(["Brief Encounter"]);
     expect(listMovies).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps one count status through matching, no match, matching again and a blank query", async () => {
+    // Asserts: the count status's node identity, textContent and class after each of heat, zzz, heat and "".
+    const { client } = libraryClient();
+    const { rerender } = renderSearch(client, "heat");
+    await screen.findByRole("list", { name: "Results" });
+    const status = countStatus();
+    await waitFor(() =>
+      expect(status.textContent).toBe("4 titles match “heat”."),
+    );
+    expect(status.classList.contains("browse__summary")).toBe(true);
+
+    searchAgain(rerender, client, "zzz");
+    expect(countStatus()).toBe(status);
+    expect(status.textContent).toBe("No titles match “zzz”.");
+    expect(status.classList.contains("visually-hidden")).toBe(true);
+
+    searchAgain(rerender, client, "heat");
+    expect(countStatus()).toBe(status);
+    expect(status.textContent).toBe("4 titles match “heat”.");
+    expect(status.classList.contains("browse__summary")).toBe(true);
+
+    searchAgain(rerender, client, "");
+    expect(countStatus()).toBe(status);
+    expect(status.textContent).toBe("");
+    expect(status.classList.contains("visually-hidden")).toBe(true);
   });
 });

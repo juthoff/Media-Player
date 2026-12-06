@@ -1,6 +1,7 @@
-import { type ReactElement, type ReactNode, useEffect, useState } from "react";
+import type { ReactElement, ReactNode } from "react";
 
 import { LoadFailure } from "../ui/LoadFailure";
+import { useAfterFirstFrame } from "../ui/useAfterFirstFrame";
 import { useLibrary } from "./LibraryProvider";
 
 /** What the gate's status says while the library loads. */
@@ -50,17 +51,8 @@ export function LibraryGate({
   const { state, retry } = useLibrary();
   // False until the frame after the gate is first painted, so the status is
   // in the page, empty, before it ever holds text; see the accessibility note
-  // above. A frame rather than the effect itself: the region is then painted
-  // and in the accessibility tree before its text changes.
-  const [announcing, setAnnouncing] = useState(false);
-  useEffect(() => {
-    const frame = requestAnimationFrame(() => {
-      setAnnouncing(true);
-    });
-    return () => {
-      cancelAnimationFrame(frame);
-    };
-  }, []);
+  // above.
+  const announcing = useAfterFirstFrame();
   const loading = state.status === "loading";
 
   let content: ReactNode;
