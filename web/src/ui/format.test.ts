@@ -46,6 +46,15 @@
  * 18. `watchedPercent` clamps to 0..100: the return for -0.5 and 1.7.
  * 19. `watchedPercent` has nothing to show for no fraction: the return is
  *     null for `undefined` and `NaN`.
+ * 20. `initials` takes whole graphemes (#1334): a letter followed by a
+ *     combining accent is one initial, upper-cased with its accent kept.
+ * 21. `initials` skips what draws nothing before a word's first letter
+ *     (#1334): the returned string for words led by a bidi isolate, a
+ *     zero-width joiner, a byte order mark and a lone combining mark.
+ * 22. `initials` counts only words with a letter or digit (#1334): a word of
+ *     a joiner or of punctuation is passed over for the next; `(500)` gives
+ *     `5`.
+ * 23. `initials` of a title of format characters only is empty (#1334).
  *
  * Out of scope: a Turkish-locale `i` in `initials` (the result follows the
  * runtime's locale through `toLocaleUpperCase`), and which variant a given
@@ -74,6 +83,21 @@ const CAPITAL_E_ACUTE = String.fromCodePoint(0x00c9);
 
 /** U+1D538 MATHEMATICAL DOUBLE-STRUCK CAPITAL A, one code point held as a surrogate pair. */
 const DOUBLE_STRUCK_A = String.fromCodePoint(0x1d538);
+
+/** U+0301 COMBINING ACUTE ACCENT. */
+const COMBINING_ACUTE = String.fromCodePoint(0x0301);
+
+/** U+2067 RIGHT-TO-LEFT ISOLATE, a format character that draws nothing. */
+const RIGHT_TO_LEFT_ISOLATE = String.fromCodePoint(0x2067);
+
+/** U+2069 POP DIRECTIONAL ISOLATE. */
+const POP_ISOLATE = String.fromCodePoint(0x2069);
+
+/** U+200D ZERO WIDTH JOINER. */
+const ZERO_WIDTH_JOINER = String.fromCodePoint(0x200d);
+
+/** U+FEFF ZERO WIDTH NO-BREAK SPACE (byte order mark), not whitespace to `\s`. */
+const BYTE_ORDER_MARK = String.fromCodePoint(0xfeff);
 
 describe("formatRuntime", () => {
   it.each([
@@ -169,6 +193,34 @@ describe("initials", () => {
   it("keeps a first letter outside the BMP whole rather than splitting its surrogate pair", () => {
     // Asserts: the returned string.
     expect(initials(`${DOUBLE_STRUCK_A}lpha Beta`)).toBe(`${DOUBLE_STRUCK_A}B`);
+  });
+
+  it("takes a letter with its combining accent as one initial", () => {
+    // Asserts: the returned string keeps the decomposed accent on its letter.
+    expect(initials(`e${COMBINING_ACUTE}lan vital`)).toBe(
+      `E${COMBINING_ACUTE}V`,
+    );
+  });
+
+  it.each([
+    { label: "a bidi isolate", prefix: RIGHT_TO_LEFT_ISOLATE },
+    { label: "a zero-width joiner", prefix: ZERO_WIDTH_JOINER },
+    { label: "a byte order mark", prefix: BYTE_ORDER_MARK },
+    { label: "a lone combining mark", prefix: COMBINING_ACUTE },
+  ])("skips $label before a word's first letter", ({ prefix }) => {
+    // Asserts: the returned string has no invisible or mark-only initial.
+    expect(initials(`${prefix}Noir ${prefix}City`)).toBe("NC");
+  });
+
+  it("skips a word that holds no letter or digit and takes the next", () => {
+    // Asserts: the returned string for a title with an invisible word and a punctuation word.
+    expect(initials(`${ZERO_WIDTH_JOINER} Noir - City`)).toBe("NC");
+    expect(initials("(500) Days of Summer")).toBe("5D");
+  });
+
+  it("is empty for a title of invisible characters only", () => {
+    // Asserts: the returned string.
+    expect(initials(`${RIGHT_TO_LEFT_ISOLATE}${POP_ISOLATE}`)).toBe("");
   });
 });
 

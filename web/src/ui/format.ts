@@ -124,25 +124,55 @@ export function watchedPercent(fraction: number | undefined): number | null {
   return Math.round(Math.min(1, Math.max(0, fraction)) * 100);
 }
 
+/** Splits text into user-perceived characters, so a letter keeps its accents. */
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** A grapheme that can lead an initial: one that starts with a letter or a digit. */
+const DRAWN_START = /^[\p{L}\p{N}]/u;
+
+/** Format characters (bidi controls, joiners): they draw nothing. */
+const FORMAT_CHARACTERS = /\p{Cf}/gu;
+
 /**
- * The letters a title's placeholder frame shows: the first character of each
- * of its first two words, uppercased. Characters are whole code points, so a
- * letter outside the Basic Multilingual Plane is never split.
+ * A word's initial: its first grapheme that starts with a letter or a digit,
+ * upper-cased and without format characters, so a bidi control, a joiner or
+ * a lone combining mark before it never becomes an invisible initial.
+ *
+ * @param word - One word of a title.
+ * @returns The initial, or null when the word has no letter or digit.
+ */
+function wordInitial(word: string): string | null {
+  for (const { segment } of GRAPHEMES.segment(word)) {
+    if (DRAWN_START.test(segment)) {
+      return segment.replace(FORMAT_CHARACTERS, "").toLocaleUpperCase();
+    }
+  }
+  return null;
+}
+
+/**
+ * The letters a title's placeholder frame shows: the first letter or digit of
+ * each of its first two words that have one, upper-cased (#1334). Initials
+ * are whole graphemes, so an accent stays on its letter and a letter outside
+ * the Basic Multilingual Plane is never split; format characters and lone
+ * combining marks are skipped, so the placeholder never shows an invisible or
+ * broken initial.
  *
  * @param title - The title; untrusted, and rendered as text.
- * @returns Up to two characters; empty for a blank title.
+ * @returns Up to two initials; empty when the title has no letter or digit.
  *
  * @example
  * ```ts
- * initials("The Third Man"); // "TT"
+ * initials("The Third Man");        // "TT"
+ * initials("(500) Days of Summer"); // "5D"
  * ```
  */
 export function initials(title: string): string {
   return title
-    .trim()
     .split(WORD_GAP)
+    .map(wordInitial)
+    .filter((initial): initial is string => initial !== null)
     .slice(0, 2)
-    .map((word) => (Array.from(word)[0] ?? "").toLocaleUpperCase())
     .join("");
 }
 
