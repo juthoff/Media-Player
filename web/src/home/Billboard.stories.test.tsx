@@ -14,6 +14,8 @@
  *    `src` starts with `data:`.
  * 5. Rendering any story persists nothing: per story,
  *    `localStorage.length` and `sessionStorage.length`.
+ * 6. `ResumedSeries` resumes its episode in progress (#1328): the `href` of
+ *    the link named `Resume S1:E1`.
  *
  * Out of scope: the billboard's behaviour (`Billboard.test.tsx`), and the
  * Storybook UI and its addons, which run in the Storybook dev server rather
@@ -29,7 +31,13 @@ import * as stories from "./Billboard.stories";
 const composed = composeStories(stories);
 
 /** The story names the module is specified to export, sorted. */
-const EXPECTED_STORIES = ["LongRtlTitle", "Movie", "Series", "WithoutImage"];
+const EXPECTED_STORIES = [
+  "LongRtlTitle",
+  "Movie",
+  "ResumedSeries",
+  "Series",
+  "WithoutImage",
+];
 
 afterEach(() => {
   // Vitest globals are off, so Testing Library cannot register its auto-cleanup;
@@ -40,7 +48,7 @@ afterEach(() => {
 });
 
 describe("Billboard stories", () => {
-  it("declares exactly LongRtlTitle, Movie, Series and WithoutImage", () => {
+  it("declares exactly LongRtlTitle, Movie, ResumedSeries, Series and WithoutImage", () => {
     // Asserts: the sorted names of the composed stories.
     expect(Object.keys(composed).sort()).toEqual(EXPECTED_STORIES);
   });
@@ -70,6 +78,16 @@ describe("Billboard stories", () => {
     expect(container.querySelectorAll("img").length).toBe(0);
     expect(container.querySelectorAll(".billboard__placeholder").length).toBe(
       1,
+    );
+  });
+
+  it("resumes the episode in progress in ResumedSeries", async () => {
+    // Asserts: the href of the link named Resume S1:E1 once the fixture detail answered.
+    render(<composed.ResumedSeries />);
+
+    const resume = await screen.findByRole("link", { name: "Resume S1:E1" });
+    expect(resume.getAttribute("href")).toBe(
+      "#/play/episode/s-1-e-1?start=resume",
     );
   });
 

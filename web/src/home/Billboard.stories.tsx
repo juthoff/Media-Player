@@ -1,6 +1,7 @@
 /**
  * Storybook stories for {@link Billboard}: a featured movie, a featured
- * series, a title with no frame, and a long right-to-left title. Frames are
+ * series, a series with an episode in progress, a title with no frame, and a
+ * long right-to-left title. Frames are
  * inline SVG `data:` URLs and the details come from `fixtures.ts`.
  * `Billboard.stories.test.tsx` renders each story.
  *
@@ -33,7 +34,11 @@ const MOVIE = MOVIES[0] ?? {
 const meta = {
   title: "Home/Billboard",
   component: Billboard,
-  args: { title: { type: "movie", summary: MOVIE }, client },
+  args: {
+    title: { type: "movie", summary: MOVIE },
+    continueWatching: [],
+    client,
+  },
   parameters: { layout: "fullscreen" },
 } satisfies Meta<typeof Billboard>;
 
@@ -45,20 +50,42 @@ type Story = StoryObj<typeof meta>;
 /** A framed movie with year, runtime, genres and a description. */
 export const Movie: Story = {};
 
+/** The first fixture series, framed. */
+const SERIES_SUMMARY = SERIES[0] ?? {
+  id: "s-1",
+  libraryId: "lib",
+  title: "Series",
+  seasonCount: 1,
+  episodeCount: 1,
+  addedAt: "2026-08-01T09:00:00Z",
+};
+
 /** A framed series: seasons in place of a runtime; Play starts its first episode. */
 export const Series: Story = {
+  args: { title: { type: "series", summary: SERIES_SUMMARY } },
+};
+
+/**
+ * A series with its episode in progress (#1328): the primary button reads
+ * `Resume S1:E1` and resumes from where it stopped.
+ */
+export const ResumedSeries: Story = {
   args: {
-    title: {
-      type: "series",
-      summary: SERIES[0] ?? {
-        id: "s-1",
-        libraryId: "lib",
-        title: "Series",
-        seasonCount: 1,
-        episodeCount: 1,
-        addedAt: "2026-08-01T09:00:00Z",
+    title: { type: "series", summary: SERIES_SUMMARY },
+    continueWatching: [
+      {
+        itemType: "episode",
+        // The one episode the fixture detail gives every series.
+        itemId: `${SERIES_SUMMARY.id}-e-1`,
+        title: "Pilot",
+        seriesTitle: SERIES_SUMMARY.title,
+        seasonNumber: 1,
+        episodeNumber: 1,
+        positionSeconds: 1900,
+        durationSeconds: 6000,
+        updatedAt: "2026-11-30T21:10:00Z",
       },
-    },
+    ],
   },
 };
 

@@ -91,6 +91,7 @@ function HomeContent(): ReactElement {
           // Keyed, so a newly featured title starts with no stale detail.
           key={`${featured.type}/${featured.summary.id}`}
           title={featured}
+          continueWatching={data?.continueWatching ?? []}
           client={client}
         />
       )}

@@ -26,8 +26,8 @@
  * 8. A series fetches its detail once, shows its description, and its Play
  *    leads to its detail until the detail answers, then to its first
  *    episode: the number and arguments of `getSeries` calls, the Play
- *    link's `href` before and after, the More info link's `href`, and the
- *    description's text.
+ *    link's `href` before and after (named `Play S1:E1` once it answered),
+ *    the More info link's `href`, and the description's text.
  * 9. A series with no episodes keeps Play on its detail: the Play link's
  *    `href` after `getSeries` answered, for no seasons and for a first
  *    season with no episodes.
@@ -40,9 +40,10 @@
  *     another image, the image's `src` and its `billboard__image--loaded`
  *     class (absent), then present again after that image's `load` event.
  * 13. A series' Play starts the first episode of the first regular season
- *     that has one (`primaryEpisode` with nothing in progress): the Play
- *     link's `href` for specials listed first, an empty first regular season,
- *     and specials only.
+ *     that has one (`primaryEpisode` with nothing in progress): the `href` of
+ *     the Play link named by the episode (`Play S1:E1`, `Play S2:E1`,
+ *     `Play S0:E1`) for specials listed first, an empty first regular
+ *     season, and specials only.
  * 14. A frame that fails to load gives way to the placeholder: the number of
  *     `<img>` and `.billboard__placeholder` elements after its `error` event.
  * 15. The facts line holds the year and a movie's runtime or a series' season
@@ -55,6 +56,17 @@
  * 17. A new title never shows the previous one's description: the
  *     `.billboard__description` count after a rerender with another movie
  *     whose detail is pending, and the Play link's `href`.
+ * 18. A series with an episode in progress resumes it, as the detail's Play
+ *     does (#1328), whether continue-watching lists it or only the episode's
+ *     own `progress` says so: the primary link named `Resume S1:E3`, its
+ *     `href` (`start=resume`) and `button--primary` class, and no link named
+ *     `Play S1:E1`.
+ * 19. A series nothing of which is in progress still plays its first
+ *     episode, another title's episode in continue-watching notwithstanding:
+ *     the `href` of the link named `Play S1:E1` (no `start`), and no link
+ *     named Resume.
+ * 20. A movie's Play is unchanged by continue-watching: the link named
+ *     `Play`, its `href` (no `start`), and no link named Resume.
  *
  * Out of scope: the billboard's look (checked by eye in Storybook) and how
  * the home page picks the title (`library/pickBillboard.test.ts`).
@@ -91,6 +103,9 @@ type MovieSummary = components["schemas"]["MovieSummary"];
 
 /** One season of a series, with its episodes. */
 type Season = components["schemas"]["Season"];
+
+/** A title in progress as `listContinueWatching` lists it. */
+type ContinueWatchingItem = components["schemas"]["ContinueWatchingItem"];
 
 /** The featured movie's summary, framed, with four genres. */
 const MOVIE_SUMMARY: MovieSummary = {
@@ -172,6 +187,9 @@ const SERIES: Series = {
   updatedAt: "2026-08-01T09:00:00Z",
 };
 
+/** A continue-watching listing with nothing in progress. */
+const NONE: readonly ContinueWatchingItem[] = [];
+
 /** The class the frame carries once it has loaded, so it fades in. */
 const LOADED = "billboard__image--loaded";
 
@@ -250,7 +268,11 @@ describe("Billboard", () => {
     const getMovie = vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE);
 
     render(
-      <Billboard title={MOVIE_TITLE} client={billboardClient({ getMovie })} />,
+      <Billboard
+        title={MOVIE_TITLE}
+        continueWatching={NONE}
+        client={billboardClient({ getMovie })}
+      />,
     );
 
     const section = region("The Third Man");
@@ -267,7 +289,11 @@ describe("Billboard", () => {
     const getMovie = vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE);
 
     render(
-      <Billboard title={MOVIE_TITLE} client={billboardClient({ getMovie })} />,
+      <Billboard
+        title={MOVIE_TITLE}
+        continueWatching={NONE}
+        client={billboardClient({ getMovie })}
+      />,
     );
 
     const section = region("The Third Man");
@@ -285,7 +311,11 @@ describe("Billboard", () => {
     const frameless: LibraryTitle = { type: "movie", summary };
 
     render(
-      <Billboard title={frameless} client={billboardClient({ getMovie })} />,
+      <Billboard
+        title={frameless}
+        continueWatching={NONE}
+        client={billboardClient({ getMovie })}
+      />,
     );
 
     const section = region("The Third Man");
@@ -298,7 +328,11 @@ describe("Billboard", () => {
     const getMovie = vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE);
 
     render(
-      <Billboard title={MOVIE_TITLE} client={billboardClient({ getMovie })} />,
+      <Billboard
+        title={MOVIE_TITLE}
+        continueWatching={NONE}
+        client={billboardClient({ getMovie })}
+      />,
     );
 
     const section = region("The Third Man");
@@ -315,7 +349,11 @@ describe("Billboard", () => {
     const getMovie = vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE);
 
     render(
-      <Billboard title={MOVIE_TITLE} client={billboardClient({ getMovie })} />,
+      <Billboard
+        title={MOVIE_TITLE}
+        continueWatching={NONE}
+        client={billboardClient({ getMovie })}
+      />,
     );
 
     const play = screen.getByRole("link", { name: "Play" });
@@ -332,7 +370,11 @@ describe("Billboard", () => {
     // Asserts: getMovie call count and arguments; .billboard__description text; b elements inside it.
     const getMovie = vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE);
     const { container } = render(
-      <Billboard title={MOVIE_TITLE} client={billboardClient({ getMovie })} />,
+      <Billboard
+        title={MOVIE_TITLE}
+        continueWatching={NONE}
+        client={billboardClient({ getMovie })}
+      />,
     );
 
     await waitFor(() =>
@@ -354,7 +396,11 @@ describe("Billboard", () => {
       .fn<ApiClient["getMovie"]>()
       .mockRejectedValue(new Error("offline"));
     const { container } = render(
-      <Billboard title={MOVIE_TITLE} client={billboardClient({ getMovie })} />,
+      <Billboard
+        title={MOVIE_TITLE}
+        continueWatching={NONE}
+        client={billboardClient({ getMovie })}
+      />,
     );
 
     await waitFor(() => expect(getMovie).toHaveBeenCalledTimes(1));
@@ -375,6 +421,7 @@ describe("Billboard", () => {
     const { container } = render(
       <Billboard
         title={SERIES_TITLE}
+        continueWatching={NONE}
         client={billboardClient({ getSeries })}
       />,
     );
@@ -397,7 +444,7 @@ describe("Billboard", () => {
 
     await waitFor(() =>
       expect(
-        screen.getByRole("link", { name: "Play" }).getAttribute("href"),
+        screen.getByRole("link", { name: "Play S1:E1" }).getAttribute("href"),
       ).toBe(
         routeHash({ page: "play", item: { type: "episode", id: "e-11" } }),
       ),
@@ -424,6 +471,7 @@ describe("Billboard", () => {
       render(
         <Billboard
           title={SERIES_TITLE}
+          continueWatching={NONE}
           client={billboardClient({ getSeries })}
         />,
       );
@@ -441,7 +489,11 @@ describe("Billboard", () => {
     // Asserts: img.billboard__image's billboard__image--loaded class before and after the load event.
     const getMovie = vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE);
     const { container } = render(
-      <Billboard title={MOVIE_TITLE} client={billboardClient({ getMovie })} />,
+      <Billboard
+        title={MOVIE_TITLE}
+        continueWatching={NONE}
+        client={billboardClient({ getMovie })}
+      />,
     );
     const image = container.querySelector("img.billboard__image");
     expect(image).not.toBeNull();
@@ -461,7 +513,7 @@ describe("Billboard", () => {
     const getMovie = vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE);
     const client = billboardClient({ getMovie });
     const { container, rerender } = render(
-      <Billboard title={MOVIE_TITLE} client={client} />,
+      <Billboard title={MOVIE_TITLE} continueWatching={NONE} client={client} />,
     );
     fireEvent.load(
       container.querySelector("img.billboard__image") as HTMLImageElement,
@@ -471,7 +523,9 @@ describe("Billboard", () => {
       summary: { ...MOVIE_SUMMARY, imageId: "img-m-1-new" },
     };
 
-    rerender(<Billboard title={reframed} client={client} />);
+    rerender(
+      <Billboard title={reframed} continueWatching={NONE} client={client} />,
+    );
 
     const image = container.querySelector("img.billboard__image");
     expect(image?.getAttribute("src")).toBe("/img/img-m-1-new");
@@ -492,7 +546,11 @@ describe("Billboard", () => {
       .fn<ApiClient["getMovie"]>()
       .mockReturnValue(new Promise<never>(() => undefined));
     const { unmount } = render(
-      <Billboard title={MOVIE_TITLE} client={billboardClient({ getMovie })} />,
+      <Billboard
+        title={MOVIE_TITLE}
+        continueWatching={NONE}
+        client={billboardClient({ getMovie })}
+      />,
     );
     const signal = getMovie.mock.calls[0]?.[1];
     expect(signal).toBeInstanceOf(AbortSignal);
@@ -530,40 +588,47 @@ function season(number: number, episodeIds: string[]): Season {
 }
 
 describe("Billboard edge paths", () => {
-  it.each<{ label: string; seasons: Season[]; episodeId: string }>([
+  it.each<{
+    label: string;
+    seasons: Season[];
+    episodeId: string;
+    name: string;
+  }>([
     {
       label: "specials listed first",
       seasons: [season(0, ["e-01"]), season(1, ["e-11", "e-12"])],
       episodeId: "e-11",
+      name: "Play S1:E1",
     },
     {
       label: "an empty first regular season",
       seasons: [season(0, ["e-01"]), season(1, []), season(2, ["e-21"])],
       episodeId: "e-21",
+      name: "Play S2:E1",
     },
     {
       label: "specials only",
       seasons: [season(0, ["e-01", "e-02"])],
       episodeId: "e-01",
+      name: "Play S0:E1",
     },
   ])(
     "plays $episodeId for a series with $label",
-    async ({ seasons, episodeId }) => {
-      // Asserts: the Play link's href once getSeries answered.
+    async ({ seasons, episodeId, name }) => {
+      // Asserts: the href of the Play link, named by its episode, once getSeries answered.
       const getSeries = vi
         .fn<ApiClient["getSeries"]>()
         .mockResolvedValue({ ...SERIES, seasons });
       render(
         <Billboard
           title={SERIES_TITLE}
+          continueWatching={NONE}
           client={billboardClient({ getSeries })}
         />,
       );
 
       await waitFor(() =>
-        expect(
-          screen.getByRole("link", { name: "Play" }).getAttribute("href"),
-        ).toBe(
+        expect(screen.getByRole("link", { name }).getAttribute("href")).toBe(
           routeHash({ page: "play", item: { type: "episode", id: episodeId } }),
         ),
       );
@@ -574,7 +639,11 @@ describe("Billboard edge paths", () => {
     // Asserts: img count and .billboard__placeholder count after the error event.
     const getMovie = vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE);
     render(
-      <Billboard title={MOVIE_TITLE} client={billboardClient({ getMovie })} />,
+      <Billboard
+        title={MOVIE_TITLE}
+        continueWatching={NONE}
+        client={billboardClient({ getMovie })}
+      />,
     );
     const section = region("The Third Man");
 
@@ -612,7 +681,9 @@ describe("Billboard edge paths", () => {
       getMovie: vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE),
       getSeries: vi.fn<ApiClient["getSeries"]>().mockResolvedValue(SERIES),
     });
-    const { container } = render(<Billboard title={title} client={client} />);
+    const { container } = render(
+      <Billboard title={title} continueWatching={NONE} client={client} />,
+    );
 
     expect(
       Array.from(container.querySelectorAll(".billboard__meta span")).map(
@@ -629,6 +700,7 @@ describe("Billboard edge paths", () => {
     const { container } = render(
       <Billboard
         title={{ type: "movie", summary }}
+        continueWatching={NONE}
         client={billboardClient({ getMovie })}
       />,
     );
@@ -642,7 +714,11 @@ describe("Billboard edge paths", () => {
       .fn<ApiClient["getMovie"]>()
       .mockResolvedValue({ ...MOVIE, description: "" });
     const { container } = render(
-      <Billboard title={MOVIE_TITLE} client={billboardClient({ getMovie })} />,
+      <Billboard
+        title={MOVIE_TITLE}
+        continueWatching={NONE}
+        client={billboardClient({ getMovie })}
+      />,
     );
 
     await waitFor(() => expect(getMovie).toHaveBeenCalledTimes(1));
@@ -661,7 +737,7 @@ describe("Billboard edge paths", () => {
       .mockReturnValue(new Promise<never>(() => undefined));
     const client = billboardClient({ getMovie });
     const { container, rerender } = render(
-      <Billboard title={MOVIE_TITLE} client={client} />,
+      <Billboard title={MOVIE_TITLE} continueWatching={NONE} client={client} />,
     );
     await waitFor(() =>
       expect(container.querySelectorAll(".billboard__description").length).toBe(
@@ -673,7 +749,9 @@ describe("Billboard edge paths", () => {
       summary: { ...MOVIE_SUMMARY, id: "m-2", title: "Odd Man Out" },
     };
 
-    rerender(<Billboard title={other} client={client} />);
+    rerender(
+      <Billboard title={other} continueWatching={NONE} client={client} />,
+    );
 
     expect(container.querySelectorAll(".billboard__description").length).toBe(
       0,
@@ -681,5 +759,150 @@ describe("Billboard edge paths", () => {
     expect(
       screen.getByRole("link", { name: "Play" }).getAttribute("href"),
     ).toBe(routeHash({ page: "play", item: { type: "movie", id: "m-2" } }));
+  });
+});
+
+/** Three episodes of series `s-1`, so a resumed one is not the first. */
+const THREE_EPISODES = [season(1, ["e-11", "e-12", "e-13"])];
+
+/**
+ * A continue-watching entry for an episode of series `s-1`.
+ *
+ * @param itemId - The episode's id.
+ * @param episodeNumber - Its number in season 1.
+ * @returns The entry, 10 minutes in.
+ */
+function watchingEpisode(
+  itemId: string,
+  episodeNumber: number,
+): ContinueWatchingItem {
+  return {
+    itemType: "episode",
+    itemId,
+    title: `Episode ${itemId}`,
+    seriesTitle: "Inspector Morse",
+    seasonNumber: 1,
+    episodeNumber,
+    positionSeconds: 600,
+    durationSeconds: 3000,
+    updatedAt: "2026-11-30T21:00:00Z",
+  };
+}
+
+describe("Billboard resume (#1328)", () => {
+  it.each<{
+    label: string;
+    seasons: Season[];
+    continueWatching: readonly ContinueWatchingItem[];
+  }>([
+    {
+      label: "its continue-watching entry",
+      seasons: THREE_EPISODES,
+      continueWatching: [watchingEpisode("m-9", 1), watchingEpisode("e-13", 3)],
+    },
+    {
+      label: "the episode's own progress",
+      seasons: [
+        {
+          ...season(1, ["e-11", "e-12", "e-13"]),
+          episodes: season(1, ["e-11", "e-12", "e-13"]).episodes.map(
+            (episode) =>
+              episode.id === "e-13"
+                ? {
+                    ...episode,
+                    progress: {
+                      itemType: "episode",
+                      itemId: "e-13",
+                      positionSeconds: 600,
+                      durationSeconds: 3000,
+                      completed: false,
+                      updatedAt: "2026-11-30T21:00:00Z",
+                    },
+                  }
+                : episode,
+          ),
+        },
+      ],
+      continueWatching: NONE,
+    },
+  ])(
+    "resumes a series' episode in progress from $label",
+    async ({ seasons, continueWatching }) => {
+      // Asserts: the name and href (with start=resume) of the primary link once getSeries answered; no link named Play S1:E1.
+      const getSeries = vi
+        .fn<ApiClient["getSeries"]>()
+        .mockResolvedValue({ ...SERIES, seasons });
+      render(
+        <Billboard
+          title={SERIES_TITLE}
+          continueWatching={continueWatching}
+          client={billboardClient({ getSeries })}
+        />,
+      );
+
+      const resume = await screen.findByRole("link", { name: "Resume S1:E3" });
+      expect(resume.getAttribute("href")).toBe(
+        routeHash({
+          page: "play",
+          item: { type: "episode", id: "e-13" },
+          start: "resume",
+        }),
+      );
+      expect(resume.classList.contains("button--primary")).toBe(true);
+      expect(screen.queryAllByRole("link", { name: "Play S1:E1" }).length).toBe(
+        0,
+      );
+    },
+  );
+
+  it("plays the first episode of a series nothing of which is in progress", async () => {
+    // Asserts: the Play S1:E1 link's href (no start) with another title's episode in continue-watching; no Resume link.
+    const getSeries = vi
+      .fn<ApiClient["getSeries"]>()
+      .mockResolvedValue({ ...SERIES, seasons: THREE_EPISODES });
+    render(
+      <Billboard
+        title={SERIES_TITLE}
+        continueWatching={[watchingEpisode("other-e-1", 1)]}
+        client={billboardClient({ getSeries })}
+      />,
+    );
+
+    const play = await screen.findByRole("link", { name: "Play S1:E1" });
+    expect(play.getAttribute("href")).toBe(
+      routeHash({ page: "play", item: { type: "episode", id: "e-11" } }),
+    );
+    expect(screen.queryAllByRole("link", { name: /Resume/ }).length).toBe(0);
+  });
+
+  it("keeps a movie's Play as it was, even with the movie in continue-watching", async () => {
+    // Asserts: the Play link's name and href (no start) after getMovie answered; no Resume link.
+    const getMovie = vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE);
+    const { container } = render(
+      <Billboard
+        title={MOVIE_TITLE}
+        continueWatching={[
+          {
+            itemType: "movie",
+            itemId: "m-1",
+            title: "The Third Man",
+            positionSeconds: 600,
+            durationSeconds: 6240,
+            updatedAt: "2026-11-30T21:00:00Z",
+          },
+        ]}
+        client={billboardClient({ getMovie })}
+      />,
+    );
+    await waitFor(() =>
+      expect(container.querySelectorAll(".billboard__description").length).toBe(
+        1,
+      ),
+    );
+
+    expect(
+      screen.getByRole("link", { name: "Play" }).getAttribute("href"),
+    ).toBe(routeHash({ page: "play", item: { type: "movie", id: "m-1" } }));
+    expect(screen.queryAllByRole("link", { name: /Resume/ }).length).toBe(0);
   });
 });
