@@ -243,6 +243,21 @@
  * 79. Closing the panel brings the card back where its countdown is: the
  *     region, its `hidden` attribute and the number in `Playing in {n}` after
  *     the panel button closes the panel.
+ *
+ * The overlay's Next episode and the Up next window (#1335), in the
+ * next-episode setup above:
+ * 80. Inside the window the link hands over as `Play now` does, navigating
+ *     once: the link's `href` (`next.href`), the `fireEvent` return value
+ *     (false: the link's own navigation is prevented), the `ended` samples
+ *     (one, at the position) and `location.hash` after the click.
+ * 81. Outside the window it is a plain link that records nothing: the link's
+ *     `href`, the `fireEvent` return value (true: the browser follows the
+ *     link), the `ended` samples (none) and `location.hash` after the click
+ *     (unchanged, since jsdom does not follow a synthetic click and the player
+ *     navigates nothing itself).
+ * 82. The window is the card's due window whether or not the card shows: with
+ *     the card dismissed and with it hidden under the open panel, the
+ *     `fireEvent` return value and the `ended` samples after the click.
  */
 import type { components } from "@media-player/api-client";
 import {
@@ -2930,6 +2945,76 @@ describe("Player next episode", () => {
     expect(card).not.toBeNull();
     expect(card?.hasAttribute("hidden")).toBe(false);
     expect(countdown()).toBe(7);
+  });
+
+  it("hands over from the overlay's Next episode inside the Up next window", () => {
+    // Asserts: the link's href; the fireEvent return value; the ended samples; location.hash after the click.
+    window.location.hash = PLAY_HASH;
+    const onSample = vi.fn<(sample: PlaybackSample) => void>();
+    const { video } = renderWithNext({ onSample });
+    moveTo(video, SAMPLE_DURATION - 10);
+    const link = screen.getByRole("link", { name: "Next episode" });
+    expect(link.getAttribute("href")).toBe(NEXT.href);
+
+    expect(fireEvent.click(link)).toBe(false);
+
+    expect(endedSamples(onSample)).toEqual([
+      sampleAt("ended", SAMPLE_DURATION - 10),
+    ]);
+    expect(window.location.hash).toBe(NEXT.href);
+  });
+
+  it("leaves the overlay's Next episode a plain link outside the Up next window", () => {
+    // Asserts: the link's href; the fireEvent return value; the ended samples; location.hash after the click.
+    window.location.hash = PLAY_HASH;
+    const onSample = vi.fn<(sample: PlaybackSample) => void>();
+    const { video } = renderWithNext({ onSample });
+    moveTo(video, 600);
+    const link = screen.getByRole("link", { name: "Next episode" });
+    expect(link.getAttribute("href")).toBe(NEXT.href);
+
+    // Not prevented: the browser follows the link itself. jsdom does not
+    // follow a synthetic click, so the hash staying put shows the player did
+    // not navigate on its own.
+    expect(fireEvent.click(link)).toBe(true);
+
+    expect(endedSamples(onSample)).toEqual([]);
+    expect(window.location.hash).toBe(PLAY_HASH);
+  });
+
+  it("hands over from the overlay inside the window with the card dismissed or under the panel", () => {
+    // Asserts: per case, the fireEvent return value and the ended samples after the click.
+    window.location.hash = PLAY_HASH;
+    const dismissed = vi.fn<(sample: PlaybackSample) => void>();
+    const first = renderWithNext({ onSample: dismissed });
+    moveTo(first.video, SAMPLE_DURATION - 15);
+    fireEvent.click(screen.getByRole("button", { name: "Watch credits" }));
+    expect(upNext()).toBeNull();
+
+    expect(
+      fireEvent.click(screen.getByRole("link", { name: "Next episode" })),
+    ).toBe(false);
+    expect(endedSamples(dismissed)).toEqual([
+      sampleAt("ended", SAMPLE_DURATION - 15),
+    ]);
+    cleanup();
+
+    window.location.hash = PLAY_HASH;
+    const underPanel = vi.fn<(sample: PlaybackSample) => void>();
+    const second = renderWithNext({
+      onSample: underPanel,
+      subtitles: cKeySubtitles(1, vi.fn()),
+    });
+    moveTo(second.video, SAMPLE_DURATION - 15);
+    openPanel();
+    expect(upNext()).toBeNull();
+
+    expect(
+      fireEvent.click(screen.getByRole("link", { name: "Next episode" })),
+    ).toBe(false);
+    expect(endedSamples(underPanel)).toEqual([
+      sampleAt("ended", SAMPLE_DURATION - 15),
+    ]);
   });
 });
 

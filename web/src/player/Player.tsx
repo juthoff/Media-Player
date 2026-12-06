@@ -267,6 +267,9 @@ export const UP_NEXT_LEAD_SECONDS = 20;
  * has ended. The hand-over records this episode as finished, then routes to
  * the next; a dismissed card stays away for this title. While the Audio &
  * subtitles panel is open the card is hidden, its countdown running on.
+ * Within that window (the card due, dismissed or hidden alike) the overlay's
+ * Next episode hands over the same way; before it, the link only navigates,
+ * so a title skipped mid-film keeps its place as in progress (#1335).
  *
  * Accessibility: every control is a named button, link or slider; actions
  * are announced through one polite status that is always in the page; the
@@ -311,8 +314,11 @@ export function Player({
     loaded &&
     media.duration > UP_NEXT_LEAD_SECONDS &&
     media.duration - media.currentTime <= UP_NEXT_LEAD_SECONDS;
-  const upNextShown =
-    next !== undefined && !upNextDismissed && (ended || nearEnd);
+  // The Up next window: when the card is due, whether or not it was dismissed
+  // or is hidden under the panel. Inside it, the overlay's Next episode hands
+  // over as Play now does (#1335); outside it, the link only navigates.
+  const upNextDue = next !== undefined && (ended || nearEnd);
+  const upNextShown = upNextDue && !upNextDismissed;
   // Announced once, as it first appears: adjusted during render, not in an
   // effect, so the announcement lands with the card.
   const [upNextAnnounced, setUpNextAnnounced] = useState(false);
@@ -722,7 +728,8 @@ export function Player({
   /**
    * Hands over to the next episode: records this one as finished, then
    * plays the next. The player is keyed by its item, so the route change
-   * mounts a fresh one.
+   * mounts a fresh one. Called by the Up next card and, within the Up next
+   * window only, by the overlay's Next episode.
    */
   function handOver(): void {
     if (next === undefined) {
@@ -891,6 +898,7 @@ export function Player({
           </>
         }
         nextHref={next?.href}
+        onNext={upNextDue ? handOver : undefined}
       />
       {next !== undefined && upNextShown && (
         <NextEpisodeCard

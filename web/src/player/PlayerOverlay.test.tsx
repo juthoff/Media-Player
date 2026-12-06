@@ -48,6 +48,10 @@
  *     open: the button and the group named `Audio & subtitles`.
  * 17. The overlay keeps no state of its own: the button named `Play` after a
  *     press that the props never answered.
+ * 18. Given `onNext`, a click on `Next episode` goes to it instead of the
+ *     link's own navigation, and without it the link navigates as any link
+ *     does (#1335): the link's `href` either way, the `fireEvent` return value
+ *     (false: default prevented) and `onNext`'s call count.
  *
  * Out of scope: what the callbacks do to the video, auto-hide timing and the
  * keyboard (`Player.test.tsx`), the look (checked by eye in Storybook), and
@@ -438,5 +442,22 @@ describe("PlayerOverlay", () => {
 
     expect(screen.getByRole("button", { name: "Play" })).toBeDefined();
     expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
+  });
+
+  it("hands a Next episode click to onNext instead of navigating, and leaves it a plain link without one", () => {
+    // Asserts: the link's href with and without onNext; the fireEvent return value (false: default prevented) and onNext's call count.
+    const onNext = vi.fn<() => void>();
+    renderOverlay({ nextHref: "#/play/episode/e-22", onNext });
+    const link = screen.getByRole("link", { name: "Next episode" });
+    expect(link.getAttribute("href")).toBe("#/play/episode/e-22");
+
+    expect(fireEvent.click(link)).toBe(false);
+    expect(onNext).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    renderOverlay({ nextHref: "#/play/episode/e-22" });
+    const plain = screen.getByRole("link", { name: "Next episode" });
+    expect(plain.getAttribute("href")).toBe("#/play/episode/e-22");
+    expect(fireEvent.click(plain)).toBe(true);
   });
 });

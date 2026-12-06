@@ -13,10 +13,10 @@ title. The keyboard drives all of it.
 |---|---|
 | `Player.tsx` | `Player({ title, context?, streamUrl, onError?, onLoaded?, startAt?, resume?, subtitles?, audio?, onSample?, next? })`: the full-viewport stage, a `<video>` without native controls on the signed URL and the `PlayerOverlay` over it, fed from the element's events; the controls, the keyboard shortcuts, auto-hide, full screen (Safari's own player on an iPhone), one polite announcer, media errors and resuming at `startAt`; with `subtitles`, one `<track>` on the loaded Blob URL; with `audio`, the chosen `audioTracks` entry enabled, and the audio menu offered when the browser's list lines up; with `onSample`, the progress samples; with `next`, the Next episode link and the Up next card from `UP_NEXT_LEAD_SECONDS` (20) before the end. |
 | `Player.css` | The black stage filling the viewport, the letterboxed video, the idle cursor, and the subtitle-failure notice. |
-| `Player.test.tsx` | The `<video>` attributes, the title rendered as text, the URL never logged or stored, the error, seek and resume hooks, the subtitle `<track>` and menu, the audio menu against a stubbed `audioTracks`, the overlay fed from media events, every control, full screen in each kind of browser, every shortcut and where it is ignored, auto-hide with fake timers, the announcer, when the panel exists, the progress samples, and the Next episode link, the Up next card's timing, countdown, hand-over, dismissal and announcement, the card hidden under the open panel and counting on, and Escape peeling the panel, the card, full screen and the player one per press. |
-| `PlayerOverlay.tsx` | `PlayerOverlay(props)`: the stateless controls — Back, the title line (`Series · S2:E4 · Episode`), play or pause and the ten-second skips, the scrubber with its buffered range and time as text, elapsed and remaining, mute and volume, Next episode (given `nextHref`), full screen, and the Audio & subtitles panel. |
+| `Player.test.tsx` | The `<video>` attributes, the title rendered as text, the URL never logged or stored, the error, seek and resume hooks, the subtitle `<track>` and menu, the audio menu against a stubbed `audioTracks`, the overlay fed from media events, every control, full screen in each kind of browser, every shortcut and where it is ignored, auto-hide with fake timers, the announcer, when the panel exists, the progress samples, and the Next episode link, the Up next card's timing, countdown, hand-over, dismissal and announcement, the card hidden under the open panel and counting on, the overlay's Next episode handing over only inside the Up next window, and Escape peeling the panel, the card, full screen and the player one per press. |
+| `PlayerOverlay.tsx` | `PlayerOverlay(props)`: the stateless controls — Back, the title line (`Series · S2:E4 · Episode`), play or pause and the ten-second skips, the scrubber with its buffered range and time as text, elapsed and remaining, mute and volume, Next episode (given `nextHref`; a click goes to `onNext` instead, given one), full screen, and the Audio & subtitles panel. |
 | `PlayerOverlay.css` | The gradient top and bottom bars, the centre buttons, the drawn track under an invisible range input, the panel card, the fade when idle, and the narrow layout. |
-| `PlayerOverlay.test.tsx` | Every control's name, value, value text and callback, the heading's parts and isolation, the clamped widths, the panel's wiring, and statelessness. |
+| `PlayerOverlay.test.tsx` | Every control's name, value, value text and callback, the heading's parts and isolation, the clamped widths, the panel's wiring, Next episode's click going to `onNext` given one and left to the link without, and statelessness. |
 | `PlayerOverlay.stories.tsx` | `Visible`, `Hidden`, `Paused`, `PanelOpen` and `Episode`, over a stand-in frame. |
 | `PlayerOverlay.stories.test.tsx` | Renders every story: the story names, each state, nothing stored. |
 | `nextEpisode.ts` | `nextEpisode(series, episodeId)`: the next episode by number in its season, else the first of the next season with any; specials (season 0) chain only among themselves; numbers are ordered by `../library/seasonOrder`, as `primaryEpisode` orders them. `toNextUp(episode, imageUrl)`: the `NextUp` offer — title, `S2:E4`, play route and frame. |
@@ -146,7 +146,7 @@ episode ready ──context.seriesId──► useNextEpisode ──getSeries─�
 
 For an episode, the page looks up its series and offers the episode after it: as Next episode in
 the overlay, and as the Up next card near the end. The hand-over records the episode as finished
-before it routes on, and `App` keys the player by its item, so the next episode mounts afresh.
+before it routes on (from the overlay's link only within the Up next window), and `App` keys the player by its item, so the next episode mounts afresh.
 
 ## Design
 
@@ -172,6 +172,13 @@ before it routes on, and `App` keys the player by its item, so the next episode 
   Holding the countdown instead would let a panel left open keep an episode from ever handing
   over. It is still announced once when it comes due, panel open or not. So Escape with both
   closes the panel, which shows the card again, and a second Escape dismisses it.
+- **Next episode counts the title finished only near its end** (#1335). Inside the Up next window
+  (the card due: `UP_NEXT_LEAD_SECONDS` from the end, or ended) the overlay's link hands over as
+  Play now does, recording `completed` before it routes on; the window is the card's due window
+  whether the card was dismissed or sits hidden under the panel, since a viewer in the credits has
+  watched the episode either way. Earlier, the link only navigates, so an episode skipped mid-film
+  keeps its place as in progress. It stays a real link with its `href` (the overlay's `onNext`
+  takes the click only while the window is open), so a middle-click or a new tab still works.
 - **On an iPhone, full screen is Safari's own player.** iOS has no element full screen, so the
   button calls `webkitEnterFullscreen` and Safari's native controls take over until it closes.
 - **Whether the audio menu shows is derived, not stored** (#1272). The element's list is read on

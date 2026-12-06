@@ -1,7 +1,12 @@
 import "../ui/buttons.css";
 import "./PlayerOverlay.css";
 
-import { type ReactElement, type ReactNode, useId } from "react";
+import {
+  type MouseEvent,
+  type ReactElement,
+  type ReactNode,
+  useId,
+} from "react";
 
 import { formatClock } from "../ui/format";
 import {
@@ -65,6 +70,12 @@ export interface PlayerOverlayProps {
   panel?: ReactNode;
   /** The route of the episode after this one; without it, no Next episode link. */
   nextHref?: string | undefined;
+  /**
+   * Takes over a click on Next episode instead of the link's own navigation,
+   * as the Up next card's Play now does; without it the link navigates as any
+   * link does. The `href` stays either way, for a middle-click or a new tab.
+   */
+  onNext?: (() => void) | undefined;
 }
 
 /**
@@ -86,7 +97,8 @@ function percent(part: number, whole: number): string {
  * the title line at the top, play or pause with ten-second skips in the
  * middle, and along the bottom the scrubber with its buffered range, the
  * elapsed and remaining time, mute and volume, Next episode (given
- * `nextHref`), the Audio & subtitles panel and full screen.
+ * `nextHref`; a click goes to `onNext` instead, given one), the Audio &
+ * subtitles panel and full screen.
  *
  * Stateless: `Player` owns the media state, the auto-hide timer and the
  * keyboard. Hidden controls only fade out and stay in the DOM and the tab
@@ -126,8 +138,23 @@ export function PlayerOverlay({
   onTogglePanel,
   panel,
   nextHref,
+  onNext,
 }: PlayerOverlayProps): ReactElement {
   const panelId = useId();
+
+  /**
+   * Hands a Next episode click to `onNext`, given one, in place of the
+   * link's navigation; without it the click is left to the browser.
+   *
+   * @param event - The link's click.
+   */
+  function handleNext(event: MouseEvent<HTMLAnchorElement>): void {
+    if (onNext !== undefined) {
+      event.preventDefault();
+      onNext();
+    }
+  }
+
   const length = duration > 0 ? duration : 0;
   const shownVolume = muted ? 0 : volume;
   return (
@@ -261,6 +288,7 @@ export function PlayerOverlay({
                 className="player-overlay__icon-button"
                 href={nextHref}
                 aria-label="Next episode"
+                onClick={handleNext}
               >
                 <NextEpisodeIcon />
               </a>
