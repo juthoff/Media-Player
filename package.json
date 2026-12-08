@@ -20,27 +20,18 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
-    "@redocly/cli": "2.82.0",
-    "eslint": "10.14.0",
-    "eslint-config-prettier": "10.1.8",
+    "@redocly/cli": "2.87.0",
+    "eslint": "10.16.0",
+    "eslint-config-prettier": "10.1.9",
     "eslint-plugin-react-hooks": "7.1.1",
-    "globals": "17.14.0",
-    "prettier": "3.9.10",
+    "globals": "17.15.0",
+    "prettier": "3.10.2",
     "typescript": "5.9.3",
-    "typescript-eslint": "8.72.2"
+    "typescript-eslint": "8.75.0"
   },
   "overrides": {
     "@joshwooding/vite-plugin-react-docgen-typescript": {
       "glob": "14.0.6"
-    },
-    "eslint": {
-      "minimatch": "11.0.10"
-    },
-    "@eslint/config-array": {
-      "minimatch": "11.0.10"
-    },
-    "@typescript-eslint/typescript-estree": {
-      "minimatch": "11.0.10"
     }
   }
 }
