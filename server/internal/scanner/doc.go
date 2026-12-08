@@ -1420,9 +1420,10 @@
 // truncated still withholds every anchor, so a season forced to absolute there
 // resolves against no anchor and its numbers are stored as written.
 //
-// New re-validates every mode this map names against overridableMode before
-// building a Scanner at all (#307), rather than trusting that whatever
-// assembled Options already went through config.Validate's identical check.
+// New re-validates every mode this map names against
+// library.NumberingMode.Overridable before building a Scanner at all (#307),
+// rather than trusting that whatever assembled Options already went through
+// config.Validate's check, which asks the same method.
 // cmd/mediaserver's path always does, today, but a second config-construction
 // path — the add-on's options schema, or a direct caller of this package —
 // would otherwise reach naming.ParseSeries with an unvalidated string and fail

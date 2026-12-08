@@ -154,8 +154,8 @@
 //     take from configuration — scanner.New, streaming.New, auth.New and
 //     api.New. Each refuses a nil index, logger or collaborator, or a value
 //     config.Config.Validate has already rejected: scanner.New's own
-//     numbering-override check is a deliberate copy of config's, kept in step
-//     and documented as such at config.go's overridableMode, and streaming.New's
+//     numbering-override check deliberately repeats config's, both asking
+//     library.NumberingMode.Overridable, and streaming.New's
 //     two lifetime refusals — negative, and past streaming.MaxLifetime — are
 //     the same two bounds Validate applies to config.Streaming.Lifetime before
 //     run ever reaches the constructor. So although run does now pass

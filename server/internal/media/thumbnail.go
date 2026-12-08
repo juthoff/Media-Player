@@ -9,10 +9,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/library"
 )
 
 const (
@@ -192,7 +193,7 @@ const (
 	// carries, a frame's and a subtitle track's alike: the one demuxer name
 	// ffmpeg gives the whole MP4 family. One constant rather than a literal at
 	// each argv, so the two cannot drift apart; thumbnailArgs' own comment on
-	// the flag says how the list relates to indexedContainers.
+	// the flag says how the list relates to library.IndexedContainers.
 	mp4FamilyDemuxers = "mov,mp4,m4a,3gp,3g2,mj2"
 )
 
@@ -263,10 +264,11 @@ const ExtractMemoryLimit = 640 << 20
 // server indexes and plays, whose demuxer ffmpeg would accept, but whose
 // Container reads "unknown" because containerFromExtension allowlists the two
 // the contract names — and they go without pictures rather than being extracted.
-// That is the price of one constant serving as both the served-field allowlist
-// and this test, and it costs a thumbnail rather than correctness.
+// That is the price of one list, library.IndexedContainer's, serving as both
+// the served-field allowlist and this test, and it costs a thumbnail rather
+// than correctness.
 func ExtractableContainer(container *string) bool {
-	return container != nil && slices.Contains(indexedContainers, *container)
+	return container != nil && library.IndexedContainer(*container)
 }
 
 // DecodableGeometry reports whether a frame of the given size is one this
@@ -823,10 +825,10 @@ func thumbnailArgs(offset time.Duration, streamIndex int, operand string) []stri
 		// Demuxer names rather than extensions, and this one string is the whole
 		// MP4 family — which is why m4v does not appear in it and is still
 		// accepted: ffprobe reports exactly this name for an .m4v file. So the
-		// list moves with indexedContainers, which media.ExtractableContainer
-		// answers from, but not by copying it: admitting a container there needs
-		// the demuxer that reads it named here, and the two vocabularies do not
-		// line up term for term.
+		// list moves with library.IndexedContainers, which
+		// media.ExtractableContainer answers from, but not by copying it:
+		// admitting a container there needs the demuxer that reads it named
+		// here, and the two vocabularies do not line up term for term.
 		"-format_whitelist", mp4FamilyDemuxers,
 		// -threads and -max_pixels stand before -i and must stay there. Both are codec
 		// options, so after the input they bind the MJPEG encoder instead of the

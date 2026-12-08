@@ -1,6 +1,52 @@
 package library
 
-import "time"
+import (
+	"slices"
+	"time"
+)
+
+// indexedContainers are the two containers the index carries, named the way
+// MediaFile.Container and the contract's container field name them: bare,
+// lower-case, and in the order a message that lists them reads.
+//
+// ffprobe cannot tell the two apart — one demuxer covers the whole MP4 family —
+// so a file's own extension supplies the name, which makes this the allowlist
+// that keeps a filename fragment out of a served field. It is also the list
+// internal/media.ExtractableContainer answers from, and the list
+// internal/config checks scan.extensions against at startup, so that an
+// operator who widens that setting to something ffprobe still accepts, such as
+// .mov or .3gp, is refused loudly instead of getting files that scan, probe
+// and stream but never get a thumbnail (#199).
+//
+// It is declared here, and read only through IndexedContainer and
+// IndexedContainers, because those two packages must agree on it and must not
+// import each other: config has no other reason to depend on a package that
+// shells out to ffprobe. Each used to keep its own copy of this pair for that
+// reason, moved together by convention rather than by the compiler. This
+// package imports nothing internal, so both can ask it instead (#1464).
+var indexedContainers = []string{"mp4", "m4v"}
+
+// IndexedContainer reports whether name is one of the containers the index
+// carries: exactly "mp4" or "m4v".
+//
+// The comparison is exact. A caller holding an extension strips the leading
+// dot and decides about case before asking — internal/media lower-cases a
+// filename's extension, internal/config has already refused an upper-case
+// setting — so "MP4" and ".mp4" are both false here rather than quietly
+// normalised on a caller's behalf.
+func IndexedContainer(name string) bool {
+	return slices.Contains(indexedContainers, name)
+}
+
+// IndexedContainers returns the names IndexedContainer accepts, mp4 before
+// m4v, for a caller that has to list them — config.Validate's message about
+// scan.extensions is the one that does.
+//
+// Each call returns a new slice, so nothing a caller does to the result can
+// change the rule for anyone else.
+func IndexedContainers() []string {
+	return slices.Clone(indexedContainers)
+}
 
 // MediaFile is one file on the mount, as the index knows it: where it lives,
 // what the last walk saw of it, and what ffprobe found inside it.

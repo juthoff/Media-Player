@@ -46,7 +46,7 @@ contains.
         ├──► webui/                   (the embedded PWA)
         └──► config/                  (read once at startup, passed down)
 
-      library/  ─── types only; imported by the packages above, imports none of them
+      library/  ─── types and shared rules only; imported by the packages above, imports none of them
       rootdir/  ─── opens a confined directory for api/, scanner/, media/ and streaming/; imports nothing internal
       addrgroup/ ── the address-group key for api/'s connection cap and storage/'s pairing cap; imports nothing internal
       fakeexec/ ─── stand-in executables for media/ and scanner/ tests only; imports nothing internal
@@ -76,9 +76,13 @@ is exempt in `api/`'s own route table
 ([ADR 0010](../../docs/decisions/0010-image-ids-are-the-capability.md)).
 
 The direction is the design. `library/` is the vocabulary every other package speaks and it performs
-no I/O, so it can be exercised without a filesystem, a database or an HTTP server. `config/` is read
-once and passed down rather than reached for, so nothing below it depends on where its values came
-from.
+no I/O, so it can be exercised without a filesystem, a database or an HTTP server. Because it
+imports nothing internal, it is also where a rule lives that two packages must agree on and must
+not import each other for: which numbering modes an operator may force
+(`NumberingMode.Overridable`, asked by `config/` and again by `scanner/`, whose options never
+depend on `config/`) and which containers the index carries (`IndexedContainer`, asked by `config/`
+and by `media/`, which `config/` has no other reason to import). `config/` is read once and passed
+down rather than reached for, so nothing below it depends on where its values came from.
 
 `api/` implements `api/gen.ServerInterface` — one method per `operationId`. When the
 contract gains an operation, `make generate` adds a method to that interface and the compiler points

@@ -10,10 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/library"
 )
 
 // Identity is the uid and gid every ffprobe and ffmpeg this package starts runs
@@ -917,9 +918,17 @@ func firstLine(s string) string {
 // as holding mp4 or m4v; anything else would put arbitrary bytes from a
 // filename in front of whoever renders it. The scanner filters on the same two
 // extensions, so the fallback is unreachable in production.
+//
+// The two are library.IndexedContainer's, the only two values Info.Container
+// may take for a file the server will serve: ffprobe cannot distinguish them,
+// so the extension supplies the answer, which makes that function the
+// allowlist that keeps a filename fragment out of a served field. The rule is
+// library's rather than this package's because internal/config checks
+// scan.extensions against it at startup (#199) and has no other reason to
+// import a package that shells out to ffprobe.
 func containerFromExtension(path string) string {
 	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(path), "."))
-	if slices.Contains(indexedContainers, ext) {
+	if library.IndexedContainer(ext) {
 		return ext
 	}
 	return unknownContainer

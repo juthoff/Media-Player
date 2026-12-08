@@ -250,16 +250,17 @@ type Scanner struct {
 // is required unconditionally rather than paired with Thumbnailer — see its
 // own field doc for why a Scanner with no thumbnailer still needs one.
 //
-// The NumberingOverrides check exists because config.Validate's own
-// allowlist (config.overridableMode) is one layer away from here: a
-// config.Config assembled without going through config.Load — the add-on's
-// options schema is one such path — could reach New with an override mode
-// that never went through Validate at all. Left unchecked, that string would
-// flow through naming.ParseSeries into a season row and trip the
-// numbering_mode CHECK constraint in migrations/0001_initial_schema.sql,
-// aborting the scan with a bare constraint error instead of this one. See
-// overridableMode's own doc for why the rule is duplicated here rather than
-// imported.
+// The NumberingOverrides check exists because config.Validate's own check of
+// the same modes is one layer away from here: a config.Config assembled
+// without going through config.Load — the add-on's options schema is one such
+// path — could reach New with an override mode that never went through
+// Validate at all. Left unchecked, that string would flow through
+// naming.ParseSeries into a season row and trip the numbering_mode CHECK
+// constraint in migrations/0001_initial_schema.sql, aborting the scan with a
+// bare constraint error instead of this one. The check is made twice, but
+// the rule it applies is stated once: both ask
+// library.NumberingMode.Overridable — see validateNumberingOverrides for why
+// neither package asks the other.
 //
 // A missing ffprobe or ffmpeg is deliberately not among them. Both are facts
 // about the machine, and cmd/mediaserver warns about each at startup rather than
@@ -349,8 +350,21 @@ func New(opts Options) (*Scanner, error) {
 }
 
 // validateNumberingOverrides checks every mode named in overrides against
-// overridableMode, independent of whether config.Validate already enforced
-// the identical rule for whatever built overrides in the first place (#307).
+// library.NumberingMode.Overridable, independent of whether config.Validate
+// already enforced the same rule for whatever built overrides in the first
+// place (#307).
+//
+// The rule is library's rather than internal/config's own because Options
+// carries no dependency on that package, the same way naming.Override's own
+// doc says naming.ParseSeries does not, so a caller of either can build valid
+// input without ever linking against config. Until #1464 that cost a second
+// copy of the allowlist here, kept in step with config's by nothing but
+// convention; library imports nothing internal, so both packages now ask it
+// and cannot disagree.
+//
+// Overridable is false for the empty string, and both call sites below test
+// for that first, since its meaning differs between a series-wide default (no
+// override) and a per-season entry (force detection).
 //
 // overrides is keyed by library name and then by series folder name, the
 // shape Options.NumberingOverrides itself documents. A zero-value Series or
@@ -367,7 +381,7 @@ func validateNumberingOverrides(overrides map[string]map[string]naming.Override)
 		for _, series := range slices.Sorted(maps.Keys(overrides[libName])) {
 			override := overrides[libName][series]
 
-			if override.Series != "" && !overridableMode(override.Series) {
+			if override.Series != "" && !override.Series.Overridable() {
 				return fmt.Errorf(
 					"scanner: numbering override for library %q series %q: mode %q is not one of season-relative, absolute",
 					libName, series, override.Series)
@@ -375,7 +389,7 @@ func validateNumberingOverrides(overrides map[string]map[string]naming.Override)
 
 			for _, season := range slices.Sorted(maps.Keys(override.Seasons)) {
 				mode := override.Seasons[season]
-				if mode != "" && !overridableMode(mode) {
+				if mode != "" && !mode.Overridable() {
 					return fmt.Errorf(
 						"scanner: numbering override for library %q series %q season %d: mode %q is not one of season-relative, absolute",
 						libName, series, season, mode)
@@ -384,23 +398,6 @@ func validateNumberingOverrides(overrides map[string]map[string]naming.Override)
 		}
 	}
 	return nil
-}
-
-// overridableMode reports whether m is a mode Options.NumberingOverrides may
-// force. It excludes library.NumberingAmbiguous, which is a detection result
-// rather than something meaningful to configure, and the empty string, which
-// callers check for separately since its meaning differs between a series-wide
-// default (no override) and a per-season entry (force detection) — see
-// validateNumberingOverrides.
-//
-// This mirrors config.overridableMode's identical allowlist rather than
-// importing internal/config to reuse it: Options carries no dependency on
-// that package, the same way naming.Override's own doc says naming.ParseSeries
-// does not, so a caller of either can build valid input without ever linking
-// against config. The two allowlists have to be kept in sync by hand as a
-// result — there is no compiler check that they agree.
-func overridableMode(m library.NumberingMode) bool {
-	return m == library.NumberingSeasonRelative || m == library.NumberingAbsolute
 }
 
 // Start admits a scan and returns the status describing it.

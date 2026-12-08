@@ -1930,8 +1930,9 @@ func TestThumbnails(t *testing.T) {
 		// library-wide document would make every file in the root a Matroska,
 		// and "ffmpeg was never run" would then hold regardless of which
 		// container triggered the skip: inverting media.ExtractableContainer's
-		// predicate, or emptying indexedContainers, would leave the scenario
-		// green either way (#197, flagged in review of #8).
+		// predicate, or emptying the list library.IndexedContainer answers
+		// from, would leave the scenario green either way (#197, flagged in
+		// review of #8).
 		db := openIndex(t)
 		probe := newFFprobe(t)
 		ffmpeg := newFFmpeg(t)

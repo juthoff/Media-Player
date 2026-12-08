@@ -1578,9 +1578,10 @@ func TestNew(t *testing.T) {
 				want: "image-id key",
 			},
 			{
-				// #307: config.Validate's own allowlist (config.overridableMode) is
-				// one layer away from here, and does not run for an Options built
-				// directly rather than through config.Load. Left unchecked, this
+				// #307: config.Validate's own check of the same rule
+				// (library.NumberingMode.Overridable) is one layer away from here,
+				// and does not run for an Options built directly rather than
+				// through config.Load. Left unchecked, this
 				// series-wide mode would reach naming.ParseSeries and then the
 				// numbering_mode CHECK constraint instead of failing here.
 				name: "a series-wide numbering override outside season-relative/absolute",

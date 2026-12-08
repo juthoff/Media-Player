@@ -46,8 +46,7 @@ const maxMemoryLimitMiB = math.MaxInt >> 20
 // Deliberately not imported from internal/streaming: config has no other
 // reason to depend on a package that pulls in internal/storage and, through
 // it, the SQLite driver, and one time.Duration literal is cheaper to keep in
-// step by hand than that layering would be — the same trade indexedContainers
-// below makes against internal/media. The two copies move together by
+// step by hand than that layering would be. The two copies move together by
 // convention rather than by the compiler; streaming.MaxLifetime's own doc
 // names the contract clause both constants exist to enforce, so a change to
 // one is a change to a value the other's doc already points at.
@@ -68,26 +67,10 @@ const maxStreamLifetime = time.Hour
 // lifetime cap, so the two streaming durations share one documented ceiling.
 const maxStreamIdleTimeout = time.Hour
 
-// indexedContainers are the extensions media.containerFromExtension resolves to
-// a named container instead of "unknown" — the same two the contract's
-// container field names, and the only two media.ExtractableContainer ever
-// answers true for. Validate checks scan.extensions against this list so that
-// an operator who widens it to something ffprobe still accepts, such as .mov or
-// .3gp, is refused at startup instead of getting files that scan, probe and
-// stream but never get a thumbnail (#199).
-//
-// Deliberately not imported from internal/media: config has no other reason to
-// depend on a package that shells out to ffprobe, and two three-byte literals
-// are cheaper to keep in step by hand than that layering would be. The two
-// copies move together by convention rather than by the compiler —
-// media.indexedContainers' doc comment points back here for the other half of
-// that promise.
-var indexedContainers = []string{"mp4", "m4v"}
-
-// joinExtensions renders containers, an indexedContainers-shaped list of bare
-// names, as the leading-dot, comma-separated form Validate's messages quote
-// scan.extensions in — so a problem about the setting names its offender the
-// same way the setting itself is written.
+// joinExtensions renders containers, a library.IndexedContainers-shaped list
+// of bare names, as the leading-dot, comma-separated form Validate's messages
+// quote scan.extensions in — so a problem about the setting names its offender
+// the same way the setting itself is written.
 func joinExtensions(containers []string) string {
 	quoted := make([]string, len(containers))
 	for i, c := range containers {
@@ -431,10 +414,11 @@ type Scan struct {
 	// leading-dot. This server plays files directly and never transcodes, so
 	// the list is short by design rather than by omission.
 	//
-	// Validate also refuses any extension outside indexedContainers: a file
-	// this server would index, probe and stream, but never generate a
-	// thumbnail for, is a gap this package would rather fail loudly on than
-	// leave the operator to notice as a permanently blank picture (#199).
+	// Validate also refuses any extension library.IndexedContainer does not
+	// name: a file this server would index, probe and stream, but never
+	// generate a thumbnail for, is a gap this package would rather fail loudly
+	// on than leave the operator to notice as a permanently blank picture
+	// (#199).
 	Extensions []string
 
 	// OnStartup starts one scan of every root as the server comes up, before
@@ -879,11 +863,18 @@ func (c Config) Validate() error {
 				"scan.extensions[%d]: %q must be lowercase and start with a dot", i, ext))
 			continue
 		}
-		if container := strings.TrimPrefix(ext, "."); !slices.Contains(indexedContainers, container) {
+		// library's own list rather than one restated here: it is the list
+		// media.containerFromExtension resolves to a named container instead of
+		// "unknown" and the only one media.ExtractableContainer answers true
+		// for, so an extension refused here is one that would have scanned,
+		// probed and streamed without ever getting a thumbnail (#199). Asked
+		// of library because this package has no other reason to depend on
+		// internal/media, which shells out to ffprobe.
+		if container := strings.TrimPrefix(ext, "."); !library.IndexedContainer(container) {
 			problems = append(problems, fmt.Errorf(
 				"scan.extensions[%d]: %q would index and stream but this server can only "+
 					"generate thumbnails for %s — see media.ExtractableContainer", i, ext,
-				joinExtensions(indexedContainers)))
+				joinExtensions(library.IndexedContainers())))
 		}
 	}
 	switch {
@@ -1021,10 +1012,9 @@ func hostNameByte(b byte) bool {
 // it — and the name a browser sends would still be a different one.
 //
 // internal/api keeps its own asciiLower for the request side, rather than
-// importing this package to share one, for the reason overridableMode gives
-// about internal/scanner: api.Options carries no dependency on
-// internal/config. The two must lowercase the same bytes, so change both
-// together.
+// importing this package to share one: api.Options carries no dependency on
+// internal/config, the same way scanner.Options does not. The two must
+// lowercase the same bytes, so change both together.
 func asciiLower(s string) string {
 	return strings.Map(func(r rune) rune {
 		if 'A' <= r && r <= 'Z' {
@@ -1140,7 +1130,7 @@ func validateNumberingOverrides(i int, lib Library) []error {
 		// Guarded on empty, unlike the season Mode check below: a series-wide
 		// mode is optional, and an entry that forces nothing at all is caught
 		// next. A season entry has no such optional reading — see there.
-		if series.Mode != "" && !overridableMode(series.Mode) {
+		if series.Mode != "" && !series.Mode.Overridable() {
 			problems = append(problems, fmt.Errorf(
 				"libraries[%d].numberingOverrides[%d].mode: %q is not one of season-relative, absolute",
 				i, j, series.Mode))
@@ -1167,7 +1157,7 @@ func validateNumberingOverrides(i int, lib Library) []error {
 				seenSeasons[season.Number] = k
 			}
 
-			if !overridableMode(season.Mode) {
+			if !season.Mode.Overridable() {
 				problems = append(problems, fmt.Errorf(
 					"libraries[%d].numberingOverrides[%d].seasons[%d].mode: %q is not one of "+
 						"season-relative, absolute", i, j, k, season.Mode))
@@ -1176,19 +1166,6 @@ func validateNumberingOverrides(i int, lib Library) []error {
 	}
 
 	return problems
-}
-
-// overridableMode reports whether m is a mode an operator may force. It
-// excludes library.NumberingAmbiguous, which is a detection result rather
-// than something meaningful to configure.
-//
-// internal/scanner keeps its own copy of this exact rule, in its own
-// overridableMode, rather than importing this package to reuse it (#307):
-// Options carries no dependency on internal/config, the same way
-// naming.Override's own doc says internal/naming does not. A change here has
-// no compiler-enforced twin there, so change both together.
-func overridableMode(m library.NumberingMode) bool {
-	return m == library.NumberingSeasonRelative || m == library.NumberingAbsolute
 }
 
 // normalize cleans the values that later code would otherwise have to keep

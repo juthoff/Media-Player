@@ -36,6 +36,23 @@ func (m NumberingMode) Valid() bool {
 	return m == NumberingSeasonRelative || m == NumberingAbsolute || m == NumberingAmbiguous
 }
 
+// Overridable reports whether m is a mode an operator may force on a series or
+// a season. It excludes NumberingAmbiguous, which is a detection result rather
+// than something meaningful to configure, and the empty string, which each
+// caller checks for separately because its meaning is the caller's: no
+// override on a series-wide entry, and on a per-season one either a mistake
+// (config.Validate) or a request for detection (scanner.New).
+//
+// The rule lives here so that it is stated once. internal/config applies it to
+// a configuration file and internal/scanner applies it again to its own
+// Options, because an Options value can be built without ever going through
+// config.Validate (#307) — and neither of those packages imports the other, so
+// each used to carry its own copy, kept equal by hand. This package imports
+// nothing internal, so both can ask it instead (#1464).
+func (m NumberingMode) Overridable() bool {
+	return m == NumberingSeasonRelative || m == NumberingAbsolute
+}
+
 // Movie is a film: one media file, standing on its own under a movie root.
 type Movie struct {
 	// ID is the opaque identifier the API exposes.
