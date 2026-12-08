@@ -10,6 +10,10 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/library"
 )
 
+// libraryColumns is the column list every query in this file selects, in the
+// order scanLibrary reads them.
+const libraryColumns = `id, name, type, path, created_at, updated_at`
+
 // LibraryRepo reads and writes the configured library roots.
 type LibraryRepo struct {
 	// db is the open index. Repositories hold nothing else: they are cheap
@@ -123,7 +127,7 @@ func syncOne(ctx context.Context, tx *sql.Tx, want library.Library, now time.Tim
 // identifier stable through the move, so every media_file, movie and series row
 // already pointing at it stays attached.
 func findRoot(ctx context.Context, tx *sql.Tx, want library.Library) (library.Library, bool, error) {
-	const query = `SELECT id, name, type, path, created_at, updated_at FROM library WHERE `
+	const query = `SELECT ` + libraryColumns + ` FROM library WHERE `
 
 	for _, lookup := range []struct {
 		where string
@@ -150,7 +154,7 @@ func findRoot(ctx context.Context, tx *sql.Tx, want library.Library) (library.Li
 // dropped root takes that instead.
 func (r *LibraryRepo) List(ctx context.Context) ([]library.Library, error) {
 	libraries, err := queryAll(ctx, r.db.reader, scanLibrary,
-		`SELECT id, name, type, path, created_at, updated_at FROM library ORDER BY name`)
+		`SELECT `+libraryColumns+` FROM library ORDER BY name`)
 	if err != nil {
 		return nil, fmt.Errorf("listing library roots: %w", translate(err))
 	}
@@ -160,7 +164,7 @@ func (r *LibraryRepo) List(ctx context.Context) ([]library.Library, error) {
 // Get returns one root by identifier, or ErrNotFound.
 func (r *LibraryRepo) Get(ctx context.Context, id string) (library.Library, error) {
 	row := r.db.reader.QueryRowContext(ctx,
-		`SELECT id, name, type, path, created_at, updated_at FROM library WHERE id = ?`, id)
+		`SELECT `+libraryColumns+` FROM library WHERE id = ?`, id)
 
 	lib, err := scanLibrary(row)
 	if err != nil {
@@ -171,8 +175,8 @@ func (r *LibraryRepo) Get(ctx context.Context, id string) (library.Library, erro
 
 // rowScanner is the part of *sql.Row and *sql.Rows the scan helpers need. It
 // lets one function serve both a single-row read and queryAll's loop over many,
-// which is what keeps the column list in this file written exactly once per
-// table.
+// which is what keeps the column list each table's queries select written
+// exactly once, as libraryColumns is in this file.
 type rowScanner interface {
 	// Scan reads the current row's columns into dest, in the order the query
 	// selected them, and reports sql.ErrNoRows when there is no row to read —
@@ -180,8 +184,8 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-// scanLibrary reads one library row in the column order every query in this
-// file selects.
+// scanLibrary reads one library row in the column order libraryColumns
+// declares.
 func scanLibrary(row rowScanner) (library.Library, error) {
 	var (
 		lib                  library.Library

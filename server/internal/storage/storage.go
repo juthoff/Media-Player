@@ -376,8 +376,25 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	writer.SetConnMaxIdleTime(0)
 	writer.SetConnMaxLifetime(0)
 
-	if err := writer.PingContext(ctx); err != nil {
+	// reader is declared ahead of the pool it will hold so that the cleanup below
+	// can see it. It stays nil until the reader pool is opened after migrating.
+	var reader *sql.DB
+	// succeeded is set only on the way to the final return. Until then every
+	// return closes what this Open has opened so far — the reader pool once it
+	// exists, then the writer — and discards the close errors: the error being
+	// returned is the one worth reporting.
+	succeeded := false
+	defer func() {
+		if succeeded {
+			return
+		}
+		if reader != nil {
+			reader.Close()
+		}
 		writer.Close()
+	}()
+
+	if err := writer.PingContext(ctx); err != nil {
 		return nil, fmt.Errorf("opening the index: %w", err)
 	}
 	// The identity of the file the writer just opened, read back by name. On a
@@ -385,7 +402,6 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	// Compared again before the seal; see the check there.
 	opened, err := os.Lstat(path)
 	if err != nil {
-		writer.Close()
 		return nil, fmt.Errorf("opening the index: reading back %s: %w", path, withoutPath(err))
 	}
 
@@ -393,7 +409,6 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 
 	applied, err := Migrate(ctx, writer, migrations.FS, opts.Logger)
 	if err != nil {
-		writer.Close()
 		return nil, err
 	}
 	if len(applied) > 0 {
@@ -416,10 +431,9 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	// Open returns. See sealedConnector.
 	readerConnector, err := newSealedConnector(path, true, opts.Logger)
 	if err != nil {
-		writer.Close()
 		return nil, fmt.Errorf("opening the index for reading: %w", err)
 	}
-	reader := sql.OpenDB(readerConnector)
+	reader = sql.OpenDB(readerConnector)
 	// INVARIANT: idle bound equal to the open bound and no lifetimes, here and on the writer.
 	// Both pools are sealed below, so a connection retired for idleness or age is gone for good.
 	reader.SetMaxOpenConns(maxReaders)
@@ -428,20 +442,14 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	reader.SetConnMaxLifetime(0)
 
 	if err := materialiseReaders(ctx, reader, maxReaders); err != nil {
-		reader.Close()
-		writer.Close()
 		return nil, fmt.Errorf("opening the index for reading: %w", err)
 	}
 	// Counted rather than trusted, because the seal below makes a shortfall
 	// permanent: a pool sealed one connection short stays that way until restart.
 	if open := writer.Stats().OpenConnections; open != 1 {
-		reader.Close()
-		writer.Close()
 		return nil, fmt.Errorf("opening the index: the writer holds %d connections, want 1", open)
 	}
 	if open := reader.Stats().OpenConnections; open != maxReaders {
-		reader.Close()
-		writer.Close()
 		return nil, fmt.Errorf("opening the index for reading: the reader holds %d connections, want %d",
 			open, maxReaders)
 	}
@@ -458,13 +466,9 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	// not timed against this check. A fresh snapshot, because looking again is
 	// the whole point of this one.
 	if err := refusePlantedIndex(statIndexPaths(path)); err != nil {
-		reader.Close()
-		writer.Close()
 		return nil, err
 	}
 	if now, err := os.Lstat(path); err != nil || !os.SameFile(opened, now) {
-		reader.Close()
-		writer.Close()
 		return nil, fmt.Errorf("opening the index: %s was replaced while it was being opened; "+
 			"restart to open whichever file is there now from the start", path)
 	}
@@ -474,6 +478,7 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	// would. From here on the driver is never handed the index path again.
 	writerConnector.seal(writer)
 	readerConnector.seal(reader)
+	succeeded = true
 	return db, nil
 }
 
@@ -1800,10 +1805,7 @@ func dsn(path string, readOnly bool) string {
 		pragmas = append(pragmas, "query_only(true)")
 	}
 
-	query := make(url.Values, len(pragmas))
-	for _, p := range pragmas {
-		query.Add("_pragma", p)
-	}
+	query := url.Values{"_pragma": pragmas}
 
 	// The driver applies the pragmas in sorted order rather than the order they
 	// appear here, so appending query_only last does not make it run last. The
