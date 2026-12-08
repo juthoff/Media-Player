@@ -11,7 +11,7 @@ title. The keyboard drives all of it.
 
 | Path | |
 |---|---|
-| `Player.tsx` | `Player({ title, context?, streamUrl, onError?, onLoaded?, startAt?, resume?, subtitles?, audio?, onSample?, next? })`: the full-viewport stage, a `<video>` without native controls on the signed URL and the `PlayerOverlay` over it, fed from the element's events; the controls, the keyboard shortcuts, auto-hide, full screen (Safari's own player on an iPhone), a click on the video (mouse: play/pause; touch: show or hide the controls), one polite announcer, media errors and resuming at `startAt`; with `subtitles`, one `<track>` on the loaded Blob URL; with `audio`, the chosen `audioTracks` entry enabled, and the audio menu offered when the browser's list lines up; with `onSample`, the progress samples; with `next`, the Next episode link and the Up next card from `UP_NEXT_LEAD_SECONDS` (20) before the end. It composes `useAudioSwitch`, `useAutoHide`, `usePressIntent` and `useProgressSampler`, and re-exports the type `PlayerAudio`, defined in `useAudioSwitch.ts`. |
+| `Player.tsx` | `Player({ title, context?, streamUrl, onError?, onLoaded?, startAt?, resume?, subtitles?, audio?, onSample?, next? })`: the full-viewport stage, a `<video>` without native controls on the signed URL and the `PlayerOverlay` over it, fed from the element's events; the controls, the keyboard shortcuts, auto-hide, full screen (Safari's own player on an iPhone), a click on the video (mouse: play/pause; touch: show or hide the controls), one polite announcer, media errors and resuming at `startAt`; with `subtitles`, one `<track>` on the loaded Blob URL; with `audio`, the chosen `audioTracks` entry enabled, and the audio menu offered when the browser's list lines up; with `onSample`, the progress samples; with `next`, the Next episode link and the Up next card from `UP_NEXT_LEAD_SECONDS` (20) before the end. It composes `useAudioSwitch`, `useFullscreen`, `useAutoHide`, `usePressIntent`, `usePlayerKeys` and `useProgressSampler`, takes its element commands from `mediaControls` and its mirrored state from `mediaStateOf`, and re-exports the type `PlayerAudio`, defined in `useAudioSwitch.ts`. |
 | `Player.css` | The black stage filling the viewport, the letterboxed video, the idle cursor, and the subtitle-failure notice. |
 | `Player.test.tsx` | The `<video>` attributes, the title rendered as text, the URL never logged or stored, the error, seek and resume hooks, the subtitle `<track>` and menu, the audio menu against a stubbed `audioTracks`, the overlay fed from media events, every control, full screen in each kind of browser, every shortcut and where it is ignored, auto-hide with fake timers, a mouse click on the video toggling play and a touch or pen tap only showing or hiding the controls, the announcer, when the panel exists, the progress samples, and the Next episode link, the Up next card's timing, countdown, hand-over, dismissal and announcement, the card hidden under the open panel and counting on, the overlay's Next episode handing over only inside the Up next window, and Escape peeling the panel, the card, full screen and the player one per press. |
 | `PlayerOverlay.tsx` | `PlayerOverlay(props)`: the stateless controls — Back, the title line (`Series · S2:E4 · Episode`), play or pause and the ten-second skips, the scrubber with its buffered range and time as text, elapsed and remaining, mute and volume, Next episode (given `nextHref`; a click goes to `onNext` instead, given one), full screen, and the Audio & subtitles panel. |
@@ -30,6 +30,14 @@ title. The keyboard drives all of it.
 | `NextEpisodeCard.stories.test.tsx` | Renders every story: the story names, the frame or none, each button, the card hidden under the open panel, markup shown as text, nothing stored. |
 | `playerKeys.ts` | `playerKeyAction(event)`: the shortcut a key names — Space/K, ←/→, ↑/↓, F, M, C, Escape — or none, and never with Alt, Control or Command held. |
 | `playerKeys.test.ts` | Each key, both cases, modifiers, and keys that are not shortcuts. |
+| `usePlayerKeys.ts` | `usePlayerKeys(handlers, wake)` (#1553): one document `keydown` listener for the player's life that wakes the controls on any key and hands the shortcut `playerKeyAction` names to the latest `PlayerKeyHandlers` — none from a field but Escape, no Space on a focused button, a held key repeating only seek and volume — preventing the default of a key it acts on. Two effects: keep the latest handler, then listen. |
+| `usePlayerKeys.test.ts` | Each key reaching only its handler with its step, `wake` on every key, fields keeping their keys but Escape, Space left to a button but not a link, the default prevented only when acting, held keys repeating seek and volume only, modifiers ignored, the latest handlers after a rerender, and nothing after unmount. |
+| `useFullscreen.ts` | `useFullscreen(stage, video)` (#1553): whether the stage is the document's full-screen element, following `fullscreenchange`; whether the browser offers element full screen or (iPhone) only Safari's player for the video; `toggleFullscreen`, and `leaveFullscreen` for Escape, which says whether there was full screen to leave. One effect. Also the `WebkitVideo` type. |
+| `useFullscreen.test.ts` | `fullscreenchange` to the stage, to another element and out; the listener removed on unmount; each kind of browser; the toggle entering, leaving, handing to Safari's player or doing nothing; refused requests swallowed; and `leaveFullscreen` with and without full screen. |
+| `mediaControls.ts` | `mediaControls(video, announce)` (#1553): the commands the controls and keys give the `<video>` — play or pause, seek clamped to the length, skip, volume clamped to 0–1 (unmuting when audible), a volume step from 0 while muted, mute — each announced where the viewer should hear it, and each doing nothing without an element. No state and no effect. |
+| `mediaControls.test.ts` | Each command against a `<video>`: play and pause with a refused play swallowed, the seek and volume clamps, unmuting only when audible, a step from 0 while muted, mute, each announcement's text, nothing without an element, and the ref read at the call. |
+| `mediaState.ts` | `MediaState`, `INITIAL_MEDIA` and `mediaStateOf(video)` (#1553): what the overlay draws, read off the element after one of its events, lengths and positions through `seconds`; and `bufferedEnd(video)`, the end of the buffered range around the position, else of the last one. Pure. |
+| `mediaState.test.ts` | The initial state; the buffered end with nothing buffered, around the position, on a range's edge and between ranges; and every field read off an element, unknown and endless values as 0. |
 | `mediaSeconds.ts` | `seconds(value)`: a media element's `duration` or `currentTime` as a finite, positive number, or 0; what `Player` mirrors and `useProgressSampler` reports as the length. |
 | `mediaSeconds.test.ts` | A positive finite value kept, and NaN, both infinities, zero and a negative number as 0. |
 | `useAutoHide.ts` | `useAutoHide(active)`: whether the controls are shown, hiding them three seconds after the last `wake` while `active`, or at once on `hide` until the next wake. |
@@ -218,14 +226,19 @@ before it routes on (from the overlay's link only within the Up next window), an
 - **Whether the audio menu shows is derived, not stored** (#1272). `useAudioSwitch` reads the
   element's list on every `loadedmetadata` and derives `aligned` in render; the menu shows while
   that list is as long as the server's. The switching stays in an effect, which sets no state.
-- **`Player` composes four hooks, and the order of their calls is the order of its effects.**
+- **`Player` composes six hooks, and the order of their calls is the order of its effects.**
   React runs a custom hook's effects at the position of its call. So `useAudioSwitch` comes first
   (enable the chosen track, then listen for the browser's own switch), then the player's own
-  subtitle-memory and `fullscreenchange` effects, `useAutoHide`'s countdown, the two keydown
-  effects, and `useProgressSampler` last (keep the latest `onSample`, the interval, then the hidden
-  and unmount samples). Moving a call moves its effects. `usePressIntent` has no effect; it is
-  called once `visible`, `hide` and `togglePlay` exist.
-- **The Up next window stays in `Player`.** It is derived in render from the media state `Player`
+  subtitle-memory effect, `useFullscreen`'s `fullscreenchange` listener, `useAutoHide`'s
+  countdown, `usePlayerKeys`' two keydown effects, and `useProgressSampler` last (keep the latest
+  `onSample`, the interval, then the hidden and unmount samples). Moving a call moves its effects.
+  `usePressIntent` has no effect; it is called once `visible`, `hide` and `togglePlay` exist.
+- **What has no effect is not a hook** (#1553). The element commands (`mediaControls`) and the
+  mirrored state (`mediaStateOf`) hold no state of their own and run nothing after render, so they
+  are a plain function and a pure one: `Player` builds the commands each render, around its
+  `<video>` ref and its one announcer, and hands them to the overlay and to `usePlayerKeys`.
+- **The Up next window stays in `Player`** (decided again for #1553). It is derived in render
+  from the media state `Player`
   mirrors, and its three flags are written by the player's own media handlers: `ended` by play,
   ended and seeked, `loaded` by the metadata load, the dismissal by Escape as well as the card. Its
   announcement goes through the player's one status. A hook for it would take the position, the

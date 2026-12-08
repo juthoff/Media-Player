@@ -11,8 +11,8 @@ import {
 import { routeHash } from "../route";
 import { AudioMenu } from "./AudioMenu";
 import { isNonEmpty } from "./languageMatch";
-import { seconds } from "./mediaSeconds";
-import { playerKeyAction, type PlayerKeyAction } from "./playerKeys";
+import { mediaControls } from "./mediaControls";
+import { INITIAL_MEDIA, type MediaState, mediaStateOf } from "./mediaState";
 import {
   NEXT_EPISODE_COUNTDOWN_SECONDS,
   NextEpisodeCard,
@@ -27,7 +27,9 @@ import {
 import { SubtitleMenu } from "./SubtitleMenu";
 import { type PlayerAudio, useAudioSwitch } from "./useAudioSwitch";
 import { useAutoHide } from "./useAutoHide";
+import { useFullscreen, type WebkitVideo } from "./useFullscreen";
 import type { MediaFailure, PlaybackContext } from "./usePlayback";
+import { usePlayerKeys } from "./usePlayerKeys";
 import { usePressIntent } from "./usePressIntent";
 import type { PlaybackSample } from "./useProgressRecorder";
 import { useProgressSampler } from "./useProgressSampler";
@@ -53,85 +55,6 @@ export interface PlayerSubtitles {
 // browser's track on it (`./useAudioSwitch`); re-exported for the player's
 // callers, which import the player's prop types from here.
 export type { PlayerAudio };
-
-/** The `<video>` state the overlay draws, mirrored from the element's events. */
-interface MediaState {
-  /** Whether it is playing. */
-  playing: boolean;
-  /** The position, in seconds. */
-  currentTime: number;
-  /** The length in seconds; 0 while unknown. */
-  duration: number;
-  /** Where the buffered range around the position ends. */
-  bufferedEnd: number;
-  /** The volume, 0 to 1. */
-  volume: number;
-  /** Whether it is muted. */
-  muted: boolean;
-}
-
-/** The media state before the element has reported anything. */
-const INITIAL_MEDIA: MediaState = {
-  playing: false,
-  currentTime: 0,
-  duration: 0,
-  bufferedEnd: 0,
-  volume: 1,
-  muted: false,
-};
-
-/** `HTMLVideoElement` with iOS Safari's own full-screen entry point. */
-interface WebkitVideo extends HTMLVideoElement {
-  /** Hands the video to Safari's native full-screen player (iPhone). */
-  webkitEnterFullscreen?: () => void;
-}
-
-/**
- * Where the buffered range holding the position ends: the range around
- * `currentTime`, else the last one.
- *
- * @param video - The element.
- * @returns The end, in seconds; 0 when nothing is buffered.
- */
-function bufferedEnd(video: HTMLVideoElement): number {
-  const { buffered, currentTime } = video;
-  if (buffered === undefined || buffered.length === 0) {
-    return 0;
-  }
-  for (let i = 0; i < buffered.length; i += 1) {
-    if (buffered.start(i) <= currentTime && currentTime <= buffered.end(i)) {
-      return buffered.end(i);
-    }
-  }
-  return buffered.end(buffered.length - 1);
-}
-
-/**
- * Whether a keydown came from a field that owns its keys: a text box, a
- * range slider or a select, where arrows and letters mean something already.
- *
- * @param target - The event's target.
- * @returns True for an input, select or textarea.
- */
-function isField(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLInputElement ||
-    target instanceof HTMLSelectElement ||
-    target instanceof HTMLTextAreaElement
-  );
-}
-
-/**
- * Whether a keydown came from a button, which Space already activates. A link
- * is not one: Space does not follow a link but scrolls the page, so on a
- * focused link, as on anything else that is not a field, Space toggles play.
- *
- * @param target - The event's target.
- * @returns True for a button.
- */
-function isActivatable(target: EventTarget | null): boolean {
-  return target instanceof HTMLButtonElement;
-}
 
 /**
  * Shows a newly mounted subtitle `<track>`. Its `default` attribute counts only
@@ -256,11 +179,17 @@ export const UP_NEXT_LEAD_SECONDS = 20;
  * A subtitle file that fails to load is announced as a `status`, and playback
  * carries on without it.
  *
- * Four hooks carry a concern each: `useAudioSwitch` the browser's audio
- * track, `useAutoHide` the idle fade, `usePressIntent` what a click on the
- * video or an empty bar means, `useProgressSampler` when to sample. A hook's
+ * Six hooks carry a concern each: `useAudioSwitch` the browser's audio
+ * track, `useFullscreen` full screen, `useAutoHide` the idle fade,
+ * `usePressIntent` what a click on the video or an empty bar means,
+ * `usePlayerKeys` the shortcuts, `useProgressSampler` when to sample. A hook's
  * effects run at the position of its call, so the order of the calls in the
- * body is the order of the player's effects.
+ * body is the order of the player's effects. The commands on the element
+ * (play, seek, volume, mute) are `mediaControls`, and the state mirrored from
+ * its events is `mediaStateOf`; neither has an effect. The Up next window
+ * stays here (#1553): it is derived from the media state and written by the
+ * player's own handlers, so a hook would only take that state in and hand
+ * setters back.
  *
  * @example
  * ```tsx
@@ -283,7 +212,6 @@ export function Player({
   const stage = useRef<HTMLDivElement>(null);
   const video = useRef<WebkitVideo>(null);
   const [media, setMedia] = useState<MediaState>(INITIAL_MEDIA);
-  const [fullscreen, setFullscreen] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
   const [announcement, setAnnouncement] = useState("");
   // The subtitle track last chosen in this player, for C to turn back on.
@@ -328,16 +256,9 @@ export function Player({
     }
   }, [subtitles?.selected]);
 
-  useEffect(() => {
-    /** Follows the document's full-screen element. */
-    const onChange = (): void =>
-      setFullscreen(
-        document.fullscreenElement != null &&
-          document.fullscreenElement === stage.current,
-      );
-    document.addEventListener("fullscreenchange", onChange);
-    return () => document.removeEventListener("fullscreenchange", onChange);
-  }, []);
+  // Full screen (`useFullscreen`): its `fullscreenchange` effect runs here.
+  const { fullscreen, canFullscreen, toggleFullscreen, leaveFullscreen } =
+    useFullscreen(stage, video);
 
   const hasAudioMenu = aligned && (audio?.tracks.length ?? 0) >= 2;
   const hasPanel = (subtitles?.tracks.length ?? 0) > 0 || hasAudioMenu;
@@ -345,13 +266,6 @@ export function Player({
   // `panelOpen` must not pin the controls on screen.
   const panelShown = panelOpen && hasPanel;
   const { visible, wake, hide } = useAutoHide(media.playing && !panelShown);
-  // Read at render: a browser either offers element full screen, or (iPhone)
-  // only the video's own, or neither.
-  const canElementFullscreen =
-    typeof document.documentElement.requestFullscreen === "function";
-  const canVideoFullscreen =
-    typeof (HTMLVideoElement.prototype as WebkitVideo).webkitEnterFullscreen ===
-    "function";
   const heading: PlaybackContext = context ?? {
     name: title,
     seriesTitle: null,
@@ -359,88 +273,9 @@ export function Player({
     backHref: routeHash({ page: "home" }),
   };
 
-  /** Plays when paused, pauses when playing. */
-  function togglePlay(): void {
-    const element = video.current;
-    if (element === null) {
-      return;
-    }
-    if (element.paused) {
-      setAnnouncement("Playing");
-      // A refused play (autoplay rules) leaves it paused; nothing to report.
-      element.play()?.catch(() => undefined);
-    } else {
-      setAnnouncement("Paused");
-      element.pause();
-    }
-  }
-
-  /**
-   * Moves the position to `to`, clamped to the video's length.
-   *
-   * @param to - The new position, in seconds.
-   */
-  function seekTo(to: number): void {
-    const element = video.current;
-    if (element === null) {
-      return;
-    }
-    const length = seconds(element.duration);
-    element.currentTime = Math.min(Math.max(0, to), length);
-  }
-
-  /**
-   * Moves the position by `by` seconds.
-   *
-   * @param by - Seconds, negative to go back.
-   */
-  function skip(by: number): void {
-    const element = video.current;
-    if (element !== null) {
-      seekTo(element.currentTime + by);
-    }
-  }
-
-  /**
-   * Sets the volume, clamped to 0–1, unmuting for any audible level.
-   *
-   * @param value - The new volume.
-   */
-  function setVolume(value: number): void {
-    const element = video.current;
-    if (element === null) {
-      return;
-    }
-    const volume = Math.min(1, Math.max(0, value));
-    element.volume = volume;
-    if (volume > 0) {
-      element.muted = false;
-    }
-    setAnnouncement(`Volume ${Math.round(volume * 100)}%`);
-  }
-
-  /** Mutes or unmutes. */
-  function toggleMute(): void {
-    const element = video.current;
-    if (element === null) {
-      return;
-    }
-    element.muted = !element.muted;
-    setAnnouncement(element.muted ? "Muted" : "Unmuted");
-  }
-
-  /** Enters or leaves full screen; on an iPhone, hands over to Safari's player. */
-  function toggleFullscreen(): void {
-    if (canElementFullscreen) {
-      if (document.fullscreenElement != null) {
-        document.exitFullscreen().catch(() => undefined);
-      } else {
-        stage.current?.requestFullscreen().catch(() => undefined);
-      }
-    } else if (canVideoFullscreen) {
-      video.current?.webkitEnterFullscreen?.();
-    }
-  }
+  // The commands the controls and the keys give the <video> (`mediaControls`).
+  const { togglePlay, seekTo, skip, setVolume, nudgeVolume, toggleMute } =
+    mediaControls(video, setAnnouncement);
 
   /**
    * Passes a menu choice on, remembering it for C.
@@ -502,89 +337,26 @@ export function Player({
       setPanelOpen(false);
     } else if (upNextShown) {
       dismissUpNext();
-    } else if (document.fullscreenElement != null) {
-      document.exitFullscreen().catch(() => undefined);
-    } else {
+    } else if (!leaveFullscreen()) {
+      // Not in full screen, so there was none to leave: leave the player.
       window.location.hash = heading.backHref;
     }
   }
 
-  /**
-   * Carries out a shortcut.
-   *
-   * @param action - What the key asks for.
-   */
-  function perform(action: PlayerKeyAction): void {
-    switch (action.type) {
-      case "toggle-play":
-        togglePlay();
-        return;
-      case "seek":
-        skip(action.by);
-        return;
-      case "volume": {
-        const element = video.current;
-        if (element !== null) {
-          // Muted counts as 0, as the slider shows it: ↑ unmutes one step up.
-          setVolume((element.muted ? 0 : element.volume) + action.by);
-        }
-        return;
-      }
-      case "fullscreen":
-        toggleFullscreen();
-        return;
-      case "mute":
-        toggleMute();
-        return;
-      case "subtitles":
-        toggleSubtitles();
-        return;
-      case "escape":
-        escape();
-        return;
-    }
-  }
-
-  // The latest `perform` and `wake`, so the one document listener below
-  // always acts on the current props and state.
-  const onKeyDown = useRef<(event: KeyboardEvent) => void>(() => undefined);
-  useEffect(() => {
-    onKeyDown.current = (event: KeyboardEvent): void => {
-      wake();
-      const action = playerKeyAction(event);
-      if (action === null) {
-        return;
-      }
-      // A field owns its keys, and Space already activates a button.
-      if (action.type !== "escape" && isField(event.target)) {
-        return;
-      }
-      if (
-        action.type === "toggle-play" &&
-        event.key === " " &&
-        isActivatable(event.target)
-      ) {
-        return;
-      }
-      event.preventDefault();
-      // A held key repeats keydown: seeking and volume should follow, a toggle
-      // should not flicker.
-      if (event.repeat && action.type !== "seek" && action.type !== "volume") {
-        return;
-      }
-      perform(action);
-    };
-  });
-  useEffect(() => {
-    /**
-     * Hands a keydown to the latest handler.
-     *
-     * @param event - Any keydown in the document.
-     */
-    const listener = (event: KeyboardEvent): void => onKeyDown.current(event);
-    document.addEventListener("keydown", listener);
-    return () => document.removeEventListener("keydown", listener);
-  }, []);
+  // The shortcuts (`usePlayerKeys`): its two keydown effects run here, and
+  // its listener always calls this render's handlers and `wake`.
+  usePlayerKeys(
+    {
+      togglePlay,
+      skip,
+      nudgeVolume,
+      toggleFullscreen,
+      toggleMute,
+      toggleSubtitles,
+      escape,
+    },
+    wake,
+  );
 
   // Progress samples (#1309): the interval while playing and the samples as
   // the tab is hidden or the player is left are `useProgressSampler`'s, whose
@@ -650,15 +422,7 @@ export function Player({
    * @param event - A media event.
    */
   function sync(event: SyntheticEvent<HTMLVideoElement>): void {
-    const element = event.currentTarget;
-    setMedia({
-      playing: !element.paused,
-      currentTime: seconds(element.currentTime),
-      duration: seconds(element.duration),
-      bufferedEnd: bufferedEnd(element),
-      volume: element.volume,
-      muted: element.muted,
-    });
+    setMedia(mediaStateOf(event.currentTarget));
   }
 
   // The chosen track's metadata, for the <track>'s srclang and label.
@@ -763,7 +527,7 @@ export function Player({
         volume={media.volume}
         muted={media.muted}
         fullscreen={fullscreen}
-        canFullscreen={canElementFullscreen || canVideoFullscreen}
+        canFullscreen={canFullscreen}
         visible={visible}
         panelOpen={panelShown}
         hasPanel={hasPanel}
