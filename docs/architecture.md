@@ -51,6 +51,7 @@ follow a Netflix-inspired design
 | `server/internal/auth/` | Device tokens, the pairing flow that issues them, and the admin token. |
 | `server/internal/config/` | Library roots, paths and secrets, as supplied by the add-on options. |
 | `server/internal/fakeexec/` | Test support only: stages the stand-in `ffprobe` and `ffmpeg` scripts tests exec. Never imported by shipped code. |
+| `server/internal/hostname/` | The rules for the name a request addresses the server by: ASCII-only lowercasing and the spelling names are compared in, the LAN-only zones public DNS cannot answer for, and which configured names sit under a public top-level domain. A leaf: it imports no other package of the module. |
 | `server/internal/library/` | The domain: movies, series, seasons, episodes. No I/O. |
 | `server/internal/media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection, including a file's embedded MP4 tags, thumbnail extraction, and the bounded conversion of a subtitle track or sidecar to WebVTT — and the bounded reader for a title's Kodi-style `.nfo` sidecar, which reads its plot and its `<genre>` elements, and the root-confined check of a subtitle file beside a video, which opens it without reading it. |
 | `server/internal/memlimit/` | A re-exec trampoline that bounds a child process's total virtual memory. |
@@ -270,7 +271,10 @@ the pairing rate limit. IP addresses, `localhost`, single-label names and names
 under `.local`, `.home.arpa` and `.internal` are answered without configuration,
 and anything else has to be listed; see
 [0017](decisions/0017-answer-only-to-host-names-public-dns-cannot-produce.md)
-and the [README](../README.md#configuration).
+and the [README](../README.md#configuration). The list of those zones and the
+spelling a name is compared in are defined once, in
+`server/internal/hostname/`, which the check, the configuration's validation
+and the startup warning about a listed public name all read.
 
 Both kinds of traffic share one listener, and it is bounded before either
 credential is looked at, because a connection that never sends a request is

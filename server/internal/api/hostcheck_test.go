@@ -37,6 +37,9 @@
 //  6. the configured names are copied and normalised — checks: that changing
 //     the caller's slice after New changes nothing, and that a configured name
 //     written in mixed case with a trailing dot matches its plain spelling
+//  7. a configured name is lowercased in ASCII only — checks: that a name
+//     configured with a Kelvin sign and uppercase ASCII letters answers its
+//     own lowercase spelling and refuses the one with an ASCII k
 //
 // Out of scope:
 //   - The parsing helpers on their own. hostcheck_internal_test.go has the edge
@@ -302,6 +305,32 @@ func TestHostCheck(t *testing.T) {
 			{host: "media.fritz.box", want: http.StatusOK},
 			{host: "kodi.fritz.box", want: http.StatusOK},
 			{host: rebindingHost, want: http.StatusMisdirectedRequest},
+		} {
+			if rec := serveHost(t, handler, http.MethodGet, "/healthz", "", tc.host); rec.Code != tc.want {
+				t.Errorf("GET /healthz with Host %q = %d, want %d", tc.host, rec.Code, tc.want)
+			}
+		}
+	})
+
+	t.Run("a configured name is lowercased in ASCII only", func(t *testing.T) {
+		// Attributes checked: the status of /healthz for a name configured
+		// with a Kelvin sign and uppercase ASCII letters, asked for in its own
+		// lowercase spelling and in the spelling Unicode case folding gives it.
+		t.Parallel()
+
+		// U+212A KELVIN SIGN, built from its code point so the source holds no
+		// character an editor could swap for the K it looks like.
+		kelvin := string(rune(0x212A))
+		handler := newHandler(t, api.Options{AllowedHosts: []string{kelvin + "ODI.Fritz.Box."}})
+
+		for _, tc := range []struct {
+			host string
+			want int
+		}{
+			{host: kelvin + "odi.fritz.box", want: http.StatusOK},
+			// What strings.ToLower would have stored. A resolver looks up a
+			// different name for it, so it is not the one configured.
+			{host: "kodi.fritz.box", want: http.StatusMisdirectedRequest},
 		} {
 			if rec := serveHost(t, handler, http.MethodGet, "/healthz", "", tc.host); rec.Code != tc.want {
 				t.Errorf("GET /healthz with Host %q = %d, want %d", tc.host, rec.Code, tc.want)

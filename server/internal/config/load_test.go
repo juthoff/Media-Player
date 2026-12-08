@@ -152,8 +152,12 @@
 //  41. the allowed hosts resolve from the file and the environment — checks:
 //     HTTP.AllowedHosts normalised from the file, replaced by a comma-separated
 //     variable with stray whitespace and an empty entry, left to the file by a
-//     blank variable; that a malformed entry is refused by its index, that the
-//     snake_case key is unknown, and that there is no flag
+//     blank variable; that a malformed entry is refused by its index; the whole
+//     error text for an entry outside ASCII, which quotes it with only its
+//     ASCII letters lowercased — a Kelvin sign kept, each byte that is not
+//     UTF-8 as a replacement character — and for an entry with a leading dot,
+//     which names the three zones that need none; that the snake_case key is
+//     unknown, and that there is no flag
 //  42. the trusted proxies resolve from the file and the environment, on the
 //     allowed hosts' terms (#85) — checks: HTTP.TrustedProxies trimmed from the
 //     file; replaced by a comma-separated MEDIAPLAYER_HTTP_TRUSTED_PROXIES
@@ -2518,6 +2522,74 @@ libraries:
 			_, err := config.Load(nil, envOf(map[string]string{config.EnvHTTPAllowedHosts: "a.lan,nas:8080"}), io.Discard)
 			if err == nil || !strings.Contains(err.Error(), "http.allowedHosts[1]") {
 				t.Fatalf("Load() = %v, want an error naming http.allowedHosts[1]", err)
+			}
+		})
+
+		t.Run("only the ASCII letters of an entry are lowercased", func(t *testing.T) {
+			// Attributes checked: the whole text of the error Load returns for an
+			// entry outside ASCII, which quotes the entry as normalising left it.
+			t.Parallel()
+
+			// Built from their code points, so the source holds no character an
+			// editor could swap for a lookalike: U+212A KELVIN SIGN, U+00C9 LATIN
+			// CAPITAL LETTER E WITH ACUTE and U+FFFD REPLACEMENT CHARACTER.
+			kelvin, eAcute, replacement := string(rune(0x212A)), string(rune(0x00C9)), string(rune(0xFFFD))
+
+			for _, tc := range []struct {
+				name string
+				// entry is the variable's value.
+				entry string
+				// want is the entry as the error must quote it.
+				want string
+			}{
+				{
+					// Unicode case mapping would turn the sign into k and the
+					// entry into an ASCII name no browser sends.
+					name:  "a Kelvin sign is not folded to k",
+					entry: kelvin + "ODI.Fritz.Box",
+					want:  kelvin + "odi.fritz.box",
+				},
+				{
+					name:  "an uppercase letter outside ASCII is left alone",
+					entry: " " + eAcute + "COLE.LAN. ",
+					want:  eAcute + "cole.lan",
+				},
+				{
+					name:  "each byte that is not UTF-8 is quoted as a replacement character",
+					entry: "A\xff\xfeB.LAN",
+					want:  "a" + replacement + replacement + "b.lan",
+				},
+				{
+					name:  "a byte that is not UTF-8 in an entry already in lowercase",
+					entry: "a\xffb.lan",
+					want:  "a" + replacement + "b.lan",
+				},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+
+					_, err := config.Load(nil, envOf(map[string]string{config.EnvHTTPAllowedHosts: tc.entry}), io.Discard)
+					want := fmt.Sprintf("http.allowedHosts[0]: %q is not ASCII; write an internationalised name "+
+						"in its xn-- form, which is what a browser sends", tc.want)
+					if err == nil || err.Error() != want {
+						t.Fatalf("Load() with %s=%q = %v, want the error %s",
+							config.EnvHTTPAllowedHosts, tc.entry, err, want)
+					}
+				})
+			}
+		})
+
+		t.Run("a suffix entry is refused, naming the zones that need none", func(t *testing.T) {
+			// Attributes checked: the whole text of the error Load returns for an
+			// entry with a leading dot, which lists the three zones the server
+			// answers without configuration.
+			t.Parallel()
+
+			_, err := config.Load(nil, envOf(map[string]string{config.EnvHTTPAllowedHosts: ".Fritz.Box"}), io.Discard)
+			const want = `http.allowedHosts[0]: ".fritz.box" starts with a dot; entries match exactly ` +
+				"— names under .local, .home.arpa and .internal need no entry"
+			if err == nil || err.Error() != want {
+				t.Fatalf("Load() = %v, want the error %s", err, want)
 			}
 		})
 

@@ -110,7 +110,10 @@
 // itself only, never a subdomain. Anything else is answered 421 with
 // misdirected_request, and the refusal is logged once at WARN naming the host,
 // stripped and capped, since that line is how an operator learns which name a
-// locked-out device is using.
+// locked-out device is using. Reading the name out of the Host value is this
+// package's; the spelling names are compared in and the list of LAN-only zones
+// are internal/hostname's, which internal/config and cmd/mediaserver ask too,
+// so a name the configuration accepts is one this check matches.
 //
 // The reason is DNS rebinding (#372, ADR 0017). ADR 0006's boundary is a
 // direct connection from the LAN, and a household browser sits inside it: a

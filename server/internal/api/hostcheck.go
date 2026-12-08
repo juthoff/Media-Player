@@ -5,14 +5,9 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
-)
 
-// lanOnlySuffixes are the zones under which no name can be resolved through
-// public DNS: .local is multicast DNS (RFC 6762), .home.arpa is reserved for
-// home networks (RFC 8375), and .internal is reserved by ICANN for private use.
-// A rebinding page's name has to be one its owner can publish, so none of
-// these can be it.
-var lanOnlySuffixes = []string{".local", ".home.arpa", ".internal"}
+	"github.com/juthoff/Media-Player/server/internal/hostname"
+)
 
 // checkHost refuses a request naming a host this server does not answer to,
 // before anything else looks at it.
@@ -45,7 +40,7 @@ func (s *Server) answersTo(host string) bool {
 	if !ok {
 		return false
 	}
-	if lanOnlyName(name) {
+	if hostname.LANOnly(name) {
 		return true
 	}
 	_, configured := s.allowedHosts[name]
@@ -59,7 +54,9 @@ func (s *Server) answersTo(host string) bool {
 // with an empty label, or a zone outside brackets.
 //
 // An IPv6 literal keeps its zone, still percent-encoded as a URL carries it;
-// lanOnlyName parses past it.
+// hostname.LANOnly parses past it. The lowercasing is hostname.Lower, the one
+// New's hostname.Normalize brings each configured name to, so a name from
+// here is looked up among them as it stands.
 func hostName(host string) (name string, ok bool) {
 	if strings.HasPrefix(host, "[") {
 		end := strings.IndexByte(host, ']')
@@ -72,8 +69,9 @@ func hostName(host string) (name string, ok bool) {
 		}
 		// Brackets exist only to set an IPv6 literal apart from its port, so
 		// anything else inside them is refused rather than judged as a name.
-		name = asciiLower(host[1:end])
-		if _, err := netip.ParseAddr(withoutZone(name)); err != nil || !strings.Contains(name, ":") {
+		name = hostname.Lower(host[1:end])
+		_, err := netip.ParseAddr(hostname.WithoutZone(name))
+		if err != nil || !strings.Contains(name, ":") {
 			return "", false
 		}
 		return name, true
@@ -95,73 +93,5 @@ func hostName(host string) (name string, ok bool) {
 	if name == "" || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".") || strings.Contains(name, "..") {
 		return "", false
 	}
-	return asciiLower(name), true
-}
-
-// lanOnlyName reports whether name, as hostName returns it, is one public DNS
-// could not have handed a browser: an IP address, localhost, a single label,
-// or a name under one of lanOnlySuffixes.
-//
-// An address is safe because a browser never resolves one — the origin is the
-// address itself, which a page on the internet cannot be served from while
-// also naming this server. A single label is safe because no registrable name
-// lacks a dot.
-func lanOnlyName(name string) bool {
-	if _, err := netip.ParseAddr(withoutZone(name)); err == nil {
-		return true
-	}
-	// Single labels are an accepted residual: a resolver's search suffix could
-	// resolve one through someone else's zone. ADR 0017, Consequences.
-	if name == "localhost" || !strings.Contains(name, ".") {
-		return true
-	}
-	for _, suffix := range lanOnlySuffixes {
-		if strings.HasSuffix(name, suffix) {
-			return true
-		}
-	}
-	return false
-}
-
-// withoutZone returns an IPv6 literal without its zone, or name unchanged when
-// it is not one.
-//
-// The zone is dropped before an address is parsed because netip.ParseAddr
-// refuses an empty one and the zone does not change which host is addressed.
-// Only a name with a colon can be an IPv6 literal, so no other name loses
-// anything after a %.
-func withoutZone(name string) string {
-	if !strings.Contains(name, ":") {
-		return name
-	}
-	address, _, _ := strings.Cut(name, "%")
-	return address
-}
-
-// asciiLower lowercases the ASCII letters in s and leaves every other byte as
-// it is.
-//
-// Not strings.ToLower, and comparisons are not strings.EqualFold: Unicode case
-// folding maps U+212A KELVIN SIGN to k, so a Host spelling a configured name
-// with one would be called that name while a resolver looks up a different
-// one. A browser sends a name in ASCII, punycode for anything else, so ASCII
-// is the only case that legitimately differs.
-//
-// internal/config has its own copy, which normalises http.allowedHosts before
-// New sees it; this package does not import config, so the two must be kept
-// lowercasing the same bytes by hand. New normalises again regardless, since
-// Options has callers that never went through config.
-func asciiLower(s string) string {
-	for i := 0; i < len(s); i++ {
-		if 'A' <= s[i] && s[i] <= 'Z' {
-			b := []byte(s)
-			for j := i; j < len(b); j++ {
-				if 'A' <= b[j] && b[j] <= 'Z' {
-					b[j] += 'a' - 'A'
-				}
-			}
-			return string(b)
-		}
-	}
-	return s
+	return hostname.Lower(name), true
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/juthoff/Media-Player/server/internal/hostname"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/naming"
 	"github.com/juthoff/Media-Player/server/internal/textsafe"
@@ -951,7 +952,7 @@ func (c Config) validateAllowedHosts() []error {
 		case strings.HasPrefix(host, "."):
 			problems = append(problems, fmt.Errorf(
 				"http.allowedHosts[%d]: %q starts with a dot; entries match exactly — "+
-					"names under .local, .home.arpa and .internal need no entry", i, host))
+					"names under %s need no entry", i, host, lanOnlyZones()))
 		case strings.ContainsAny(host, hostNameSyntax):
 			problems = append(problems, fmt.Errorf(
 				"http.allowedHosts[%d]: %q must be a host name alone, without a scheme, port, path or "+
@@ -997,22 +998,17 @@ func hostNameByte(b byte) bool {
 	return 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || '0' <= b && b <= '9' || b == '-' || b == '_'
 }
 
-// asciiLower lowercases the ASCII letters of s and nothing else. Not
-// strings.ToLower: Unicode case mapping turns U+212A KELVIN SIGN into k, which
-// would make a non-ASCII entry ASCII before validateAllowedHosts could refuse
-// it — and the name a browser sends would still be a different one.
+// lanOnlyZones renders hostname.LANOnlySuffixes, the zones the server answers
+// without an entry, as validateAllowedHosts' advice names them:
+// comma-separated, with "and" before the last. It reads the list the host
+// check itself asks, so the advice cannot name a zone the server would refuse.
 //
-// internal/api keeps its own asciiLower for the request side, rather than
-// importing this package to share one: api.Options carries no dependency on
-// internal/config, the same way scanner.Options does not. The two must
-// lowercase the same bytes, so change both together.
-func asciiLower(s string) string {
-	return strings.Map(func(r rune) rune {
-		if 'A' <= r && r <= 'Z' {
-			return r + ('a' - 'A')
-		}
-		return r
-	}, s)
+// It takes that list to hold two zones or more; internal/hostname's own test
+// pins the three it holds.
+func lanOnlyZones() string {
+	zones := hostname.LANOnlySuffixes()
+	last := len(zones) - 1
+	return strings.Join(zones[:last], ", ") + " and " + zones[last]
 }
 
 // validateLibraries checks the library roots, which carry most of what a human
@@ -1182,10 +1178,16 @@ func (c *Config) normalize() {
 	}
 	// Cloned for the same reason, and brought to the spelling a browser sends
 	// a name in — lowercase, without the root dot — so the server matches it
-	// with a plain lookup.
+	// with a plain lookup. hostname.Normalize gives the spelling internal/api
+	// reduces a request's name to, so the two cannot disagree on one.
+	//
+	// The round trip through []rune replaces each byte that is not UTF-8,
+	// which an environment variable can carry, with U+FFFD. Validate refuses
+	// such an entry either way; the replacement is what makes its message
+	// quote the entry as text rather than as escaped bytes.
 	c.HTTP.AllowedHosts = slices.Clone(c.HTTP.AllowedHosts)
 	for i, host := range c.HTTP.AllowedHosts {
-		c.HTTP.AllowedHosts[i] = strings.TrimSuffix(asciiLower(strings.TrimSpace(host)), ".")
+		c.HTTP.AllowedHosts[i] = hostname.Normalize(string([]rune(strings.TrimSpace(host))))
 	}
 	c.HTTP.TrustedProxies = trimmedClone(c.HTTP.TrustedProxies)
 	c.HTTP.TrustedHops = trimmedClone(c.HTTP.TrustedHops)

@@ -32,19 +32,18 @@ import (
 	"math"
 	"net"
 	"net/http"
-	"net/netip"
 	"os"
 	"os/signal"
 	"runtime"
 	"runtime/debug"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/api"
 	"github.com/juthoff/Media-Player/server/internal/auth"
 	"github.com/juthoff/Media-Player/server/internal/config"
+	"github.com/juthoff/Media-Player/server/internal/hostname"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
 	"github.com/juthoff/Media-Player/server/internal/memlimit"
@@ -985,41 +984,6 @@ func bareSeasonFolders(cfg config.Config) map[string]struct{} {
 	return optedIn
 }
 
-// privateTLDs are top-level labels that routers and home networks use and that
-// are not delegated in the public root zone, so no outside party can publish a
-// name under them. home, corp and mail are ones ICANN has declined to delegate;
-// test, example, invalid and localhost are reserved by RFC 2606 and RFC 6761;
-// lan, localdomain, intranet and private are simply undelegated conventions.
-// The three zones checkHost answers without configuration are left out, since
-// a name under them never needs an entry.
-var privateTLDs = map[string]bool{
-	"lan": true, "home": true, "corp": true, "mail": true, "localdomain": true,
-	"intranet": true, "private": true, "test": true, "example": true,
-	"invalid": true, "localhost": true,
-}
-
-// underPublicTLD reports whether host, an http.allowedHosts entry as
-// internal/config normalised it, ends in a label that is not one of
-// privateTLDs — the case where listing it reopens DNS rebinding for that name.
-// An address or a single label is never under a TLD at all.
-func underPublicTLD(host string) bool {
-	if _, err := netip.ParseAddr(host); err == nil {
-		return false
-	}
-	dot := strings.LastIndexByte(host, '.')
-	if dot < 0 {
-		return false
-	}
-	switch tld := host[dot+1:]; tld {
-	case "local", "internal":
-		return false
-	case "arpa":
-		return !strings.HasSuffix(host, ".home.arpa")
-	default:
-		return !privateTLDs[tld]
-	}
-}
-
 // warnAboutConfiguration reports the settings that are legal but probably not
 // what was intended, or that trade away a protection the household should know
 // it gave up, without refusing to start.
@@ -1167,7 +1131,11 @@ func warnAboutConnectionCaps(ctx context.Context, logger *slog.Logger, cfg confi
 }
 
 // warnAboutAllowedHosts is the part of warnAboutConfiguration that reports
-// each http.allowedHosts entry under a public top-level domain (underPublicTLD).
+// each http.allowedHosts entry under a public top-level domain, as
+// hostname.UnderPublicTLD rules on it. The zones its advice names are written
+// out here, .lan among them, which is a private label rather than one of the
+// LAN-only zones; TestWarnAboutAllowedHosts holds each to a zone the warning
+// stays quiet about.
 //
 // warnAboutConfiguration calls it after the stream lifetime and before the
 // library roots, which is where this warning stands in the boot log.
@@ -1178,7 +1146,7 @@ func warnAboutAllowedHosts(ctx context.Context, logger *slog.Logger, cfg config.
 	// through DNS over HTTPS before falling back to the router can be rebound
 	// through it (ADR 0017). Logged per entry so the household can see which.
 	for _, host := range cfg.HTTP.AllowedHosts {
-		if underPublicTLD(host) {
+		if hostname.UnderPublicTLD(host) {
 			logger.WarnContext(ctx,
 				"an allowed host name sits under a top-level domain that exists in public DNS; "+
 					"whoever controls that zone can publish the same name and rebind a browser to this "+

@@ -17,6 +17,7 @@ contains.
 | `auth/` | Device tokens and the pairing flow that issues them, plus the admin token. | real |
 | `config/` | Library roots, paths and secrets, as supplied by the add-on options. | real |
 | `fakeexec/` | Test support only: stages the stand-in `ffprobe`/`ffmpeg` scripts tests exec, without the `text file busy` race `os.WriteFile` has on Linux. Imported from `_test.go` files, never from shipped code. | real |
+| `hostname/` | The rules for the name a request addresses the server by: ASCII-only lowercasing and the spelling names are compared in, the LAN-only zones public DNS cannot answer for, and which configured names sit under a public top-level domain. **No I/O.** | real |
 | `library/` | The domain: movies, series, seasons, episodes. **No I/O.** | real |
 | `media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection, thumbnail extraction and subtitle conversion to WebVTT. | real |
 | `memlimit/` | A re-exec trampoline that bounds a child process's total virtual memory. | real |
@@ -51,6 +52,7 @@ contains.
       library/  ─── types and shared rules only; imported by the packages above, imports none of them
       rootdir/  ─── opens a confined directory for api/, scanner/, media/ and streaming/; imports nothing internal
       addrgroup/ ── the address-group key for api/'s connection cap and storage/'s pairing cap; imports nothing internal
+      hostname/ ─── host-name spelling and the LAN-only zones for api/'s host check, config/ and cmd/mediaserver/; imports nothing internal
       textsafe/ ─── strips, folds and escapes untrusted text for naming/, scanner/, media/, api/ and config/; imports nothing internal
       fakeexec/ ─── stand-in executables for media/ and scanner/ tests only; imports nothing internal
       realffmpeg/ ─ real-ffmpeg skip gates and fixtures for media/ and scanner/ tests only; imports nothing internal
@@ -85,8 +87,13 @@ imports nothing internal, it is also where a rule lives that two packages must a
 not import each other for: which numbering modes an operator may force
 (`NumberingMode.Overridable`, asked by `config/` and again by `scanner/`, whose options never
 depend on `config/`) and which containers the index carries (`IndexedContainer`, asked by `config/`
-and by `media/`, which `config/` has no other reason to import). `config/` is read once and passed
-down rather than reached for, so nothing below it depends on where its values came from.
+and by `media/`, which `config/` has no other reason to import). `hostname/` is a leaf for the same
+reason: `config/` normalises an allowed host name and `api/` matches a request's name against it,
+neither imports the other, and a spelling or a LAN-only zone the two disagreed on would lock an
+operator out by the name they had just added
+([ADR 0017](../../docs/decisions/0017-answer-only-to-host-names-public-dns-cannot-produce.md)).
+`config/` is read once and passed down rather than reached for, so nothing below it depends on
+where its values came from.
 
 `api/` implements `api/gen.ServerInterface` — one method per `operationId`. When the
 contract gains an operation, `make generate` adds a method to that interface and the compiler points

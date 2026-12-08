@@ -1,5 +1,5 @@
 // Tests for the helpers behind the host check: reading a name out of a Host
-// header, and deciding whether public DNS could have produced it.
+// header, and matching it against the configured ones.
 //
 // Placement note: package api rather than api_test, because the subjects are
 // unexported and several of these inputs never arrive through a real request —
@@ -13,12 +13,14 @@
 //     whether hostName accepted it and the name it returned, covering ports,
 //     brackets, case, one trailing dot and the shapes it refuses — brackets
 //     around anything but an IPv6 address, and a zone outside brackets
-//  2. a name is LAN-only when public DNS could not have produced it — checks,
-//     per name: lanOnlyName's answer, including names that end in an allowed
-//     suffix without being under it and Unicode lookalikes of localhost
-//  3. a configured name matches only its own ASCII spelling — checks:
+//  2. a configured name matches only its own ASCII spelling — checks:
 //     answersTo for a configured name in another case, and for a spelling that
 //     only Unicode case folding would turn into it
+//
+// Out of scope:
+//   - Which names are LAN-only, and how a name is lowercased. Those rules are
+//     internal/hostname's, tested there row by row; hostcheck_test.go asserts
+//     them through the whole chain.
 package api
 
 import "testing"
@@ -62,46 +64,6 @@ func TestHostName(t *testing.T) {
 			got, ok := hostName(tc.header)
 			if ok != tc.ok || got != tc.want {
 				t.Errorf("hostName(%q) = %q, %t; want %q, %t", tc.header, got, ok, tc.want, tc.ok)
-			}
-		})
-	}
-}
-
-// TestLANOnlyName checks which names count as ones public DNS could not have
-// produced.
-func TestLANOnlyName(t *testing.T) {
-	t.Parallel()
-
-	for _, tc := range []struct {
-		name string
-		want bool
-	}{
-		{name: "192.168.1.10", want: true},
-		{name: "::1", want: true},
-		{name: "fe80::1%25eth0", want: true},
-		{name: "fe80::1%eth0", want: true},
-		{name: "localhost", want: true},
-		{name: "mediaserver", want: true},
-		{name: "pi.local", want: true},
-		{name: "pi.home.arpa", want: true},
-		{name: "pi.internal", want: true},
-		{name: "a.b.local", want: true},
-		{name: "evil.example", want: false},
-		{name: "local", want: true},
-		{name: "evillocal", want: true},
-		{name: "evil.notlocal", want: false},
-		{name: "evil.xhome.arpa", want: false},
-		{name: "home.arpa", want: false},
-		{name: "localhost.evil.example", want: false},
-		{name: "192.168.1.10.nip.io", want: false},
-		{name: "ｌocalhost.example", want: false},
-		{name: "pi.ｌocal", want: false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			if got := lanOnlyName(tc.name); got != tc.want {
-				t.Errorf("lanOnlyName(%q) = %t, want %t", tc.name, got, tc.want)
 			}
 		})
 	}

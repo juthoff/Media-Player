@@ -63,6 +63,12 @@
 //     checks: the warning text and its limitMiB and recommendedMinMiB
 //     attributes for 1 and 63 MiB, and that no limitMiB attribute appears for
 //     0, 64 and 512 MiB
+//  14. an allowed host under a public top-level domain is reported, one line
+//     per such entry — through warnAboutAllowedHosts: checks the whole warning
+//     text and its host attribute for each of two public names, that the
+//     entries under a private label, a LAN-only zone, a single label and an
+//     address draw no line, and that every zone the text recommends is one the
+//     warning stays quiet about
 //
 // Out of scope:
 //   - The signing key, which used to be reported here and now belongs to
@@ -79,12 +85,15 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/config"
+	"github.com/juthoff/Media-Player/server/internal/hostname"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/streaming"
 )
@@ -570,6 +579,59 @@ func TestWarnAboutConfiguration(t *testing.T) {
 			}
 		})
 	}
+}
+
+// publicTLDWarning is the whole message of the boot warning about an allowed
+// host under a public top-level domain, advice included.
+const publicTLDWarning = "an allowed host name sits under a top-level domain that exists in public DNS; " +
+	"whoever controls that zone can publish the same name and rebind a browser to this " +
+	"server through it — prefer the address or a name under .lan, .home.arpa or .local"
+
+// TestWarnAboutAllowedHosts covers scenario 14 in the file header.
+func TestWarnAboutAllowedHosts(t *testing.T) {
+	t.Parallel()
+
+	t.Run("each entry under a public top-level domain is reported, and no other", func(t *testing.T) {
+		// Attributes checked: the whole text and host attribute of the line for
+		// each public name, and that those two lines are the whole log.
+		t.Parallel()
+
+		cfg := warnConfig(usableAdminToken)
+		cfg.HTTP.AllowedHosts = []string{
+			"media.fritz.box", "nas.lan", "pi.home.arpa", "pi.local", "pi.internal", "nas", "192.168.1.10",
+			"kodi.example.com",
+		}
+		logger, logged := warningLogger()
+
+		warnAboutAllowedHosts(t.Context(), logger, cfg)
+
+		got := logged.String()
+		for _, host := range []string{"media.fritz.box", "kodi.example.com"} {
+			if want := `level=WARN msg="` + publicTLDWarning + `" host=` + host + "\n"; !strings.Contains(got, want) {
+				t.Errorf("the log is %s, want it to carry the line %s", got, want)
+			}
+		}
+		if n := strings.Count(got, "\n"); n != 2 {
+			t.Errorf("the log carries %d lines, want exactly 2, one per public name: %s", n, got)
+		}
+	})
+
+	t.Run("every zone the warning recommends is one it stays quiet about", func(t *testing.T) {
+		// Attributes checked: the zones the text names, and
+		// hostname.UnderPublicTLD's answer for a name under each.
+		t.Parallel()
+
+		zones := regexp.MustCompile(`\.[a-z]+(?:\.[a-z]+)*`).FindAllString(publicTLDWarning, -1)
+		if want := []string{".lan", ".home.arpa", ".local"}; !slices.Equal(zones, want) {
+			t.Fatalf("the warning names the zones %q, want %q", zones, want)
+		}
+		for _, zone := range zones {
+			if hostname.UnderPublicTLD("nas" + zone) {
+				t.Errorf("hostname.UnderPublicTLD(%q) = true: the warning recommends a zone it would warn about",
+					"nas"+zone)
+			}
+		}
+	})
 }
 
 // childAsRootWarning is a substring the boot warning about ffprobe and ffmpeg

@@ -8,11 +8,11 @@ import (
 	"net/http"
 	"net/netip"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
 	"github.com/juthoff/Media-Player/server/internal/auth"
+	"github.com/juthoff/Media-Player/server/internal/hostname"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
 	"github.com/juthoff/Media-Player/server/internal/streaming"
@@ -246,9 +246,12 @@ func New(opts Options) (*Server, error) {
 	}
 	// Copied for the same reason, and normalised once here into the spelling
 	// hostName gives a request's name, so the check is a plain lookup.
+	// internal/config normalises http.allowedHosts the same way before it gets
+	// here; it is done regardless, since Options has callers that never went
+	// through config.
 	allowedHosts := make(map[string]struct{}, len(opts.AllowedHosts))
 	for _, host := range opts.AllowedHosts {
-		allowedHosts[asciiLower(strings.TrimSuffix(host, "."))] = struct{}{}
+		allowedHosts[hostname.Normalize(host)] = struct{}{}
 	}
 	s := &Server{
 		logger:       opts.Logger,

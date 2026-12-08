@@ -2502,37 +2502,6 @@ func TestRun(t *testing.T) {
 	})
 }
 
-// TestUnderPublicTLD checks which allowed-host entries are reported as sitting
-// under a top-level domain someone outside the household can publish names in.
-func TestUnderPublicTLD(t *testing.T) {
-	t.Parallel()
-
-	for _, tc := range []struct {
-		host string
-		want bool
-	}{
-		{host: "media.fritz.box", want: true},
-		{host: "nas.example.com", want: true},
-		{host: "pi.in-addr.arpa", want: true},
-		{host: "nas.lan", want: false},
-		{host: "nas.home", want: false},
-		{host: "nas.localdomain", want: false},
-		{host: "pi.home.arpa", want: false},
-		{host: "pi.local", want: false},
-		{host: "pi.internal", want: false},
-		{host: "nas", want: false},
-		{host: "192.168.1.10", want: false},
-	} {
-		t.Run(tc.host, func(t *testing.T) {
-			t.Parallel()
-
-			if got := underPublicTLD(tc.host); got != tc.want {
-				t.Errorf("underPublicTLD(%q) = %t, want %t", tc.host, got, tc.want)
-			}
-		})
-	}
-}
-
 // TestStartStartupScan checks the arm of startStartupScan that run cannot
 // reach: a Start the Scanner refuses. A Scanner that has been shut down is the
 // one refusal a real index can be put into on purpose, and its ErrClosed text

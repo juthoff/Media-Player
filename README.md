@@ -59,6 +59,7 @@ Media-Player/
 │   │   ├── auth/              # device tokens, pairing, the admin token
 │   │   ├── config/            # library roots, paths, secrets
 │   │   ├── fakeexec/          # test support: stand-in ffprobe / ffmpeg scripts
+│   │   ├── hostname/          # host-name spelling and the LAN-only zones the host check answers
 │   │   ├── library/           # domain: movies, series, seasons, episodes
 │   │   ├── media/             # ffprobe / ffmpeg wrappers
 │   │   ├── memlimit/          # trampoline that bounds a child process's memory
