@@ -9,7 +9,19 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/library"
 )
 
-// seriesColumns selects a series along with its two aggregate counts.
+// seriesBareColumns is the series table's own columns, unqualified, in the
+// order scanSeries reads them first: Upsert's INSERT column list, and the list
+// seriesColumnsLean qualifies, so a column added here is both written and read
+// (#1431).
+const seriesBareColumns = `id, library_id, folder_name, title, year, image_id,
+	description, added_at, updated_at`
+
+// seriesColumnsLean is seriesBareColumns qualified against the s alias: the
+// leading part of seriesColumns, before its aggregates.
+var seriesColumnsLean = qualifyColumns("s", seriesBareColumns)
+
+// seriesColumns selects a series — seriesColumnsLean — along with its
+// aggregates, in the order scanSeries reads them.
 //
 // The counts are subqueries rather than columns because a stored counter has to
 // be corrected on every scanner path that adds, removes or re-parents an
@@ -31,8 +43,7 @@ import (
 // max() over the stored text is the latest time because timeLayout is fixed
 // width, UTC and most-significant first. A series with no live episode falls
 // back to its own added_at rather than to NULL, so the column always scans.
-const seriesColumns = `s.id, s.library_id, s.folder_name, s.title, s.year, s.image_id,
-	s.description, s.added_at, s.updated_at,
+var seriesColumns = seriesColumnsLean + `,
 	COALESCE((SELECT max(episode.added_at) FROM episode
 	   JOIN media_file mf ON mf.id = episode.media_file_id AND mf.deleted_at IS NULL
 	  WHERE episode.series_id = s.id), s.added_at) AS newest_episode_added_at,
@@ -89,10 +100,8 @@ func (r *SeriesRepo) Upsert(ctx context.Context, series library.Series) (library
 			return err
 		}
 
-		// Spelled out rather than built from seriesColumns, which is alias-qualified
-		// and computes both counts: a column added there is never written unless added here.
 		_, err = tx.ExecContext(ctx, `
-			INSERT INTO series (id, library_id, folder_name, title, year, image_id, description, added_at, updated_at)
+			INSERT INTO series (`+seriesBareColumns+`)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET
 				title = excluded.title,
@@ -202,6 +211,7 @@ const liveEpisodeExists = `(
 // Get returns one series by identifier, with its counts, or ErrNotFound —
 // excluding one with no live episode. See liveEpisodeExists.
 func (r *SeriesRepo) Get(ctx context.Context, id string) (library.Series, error) {
+	//nolint:gosec // seriesColumns is built once from constants; every value is bound
 	row := r.db.reader.QueryRowContext(ctx,
 		`SELECT `+seriesColumns+` FROM series s WHERE s.id = ? AND `+liveEpisodeExists, id)
 

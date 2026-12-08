@@ -9,23 +9,30 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/library"
 )
 
-// seasonColumns selects a season along with its episode count, which is counted
-// rather than stored for the same reason the series counts are.
-const seasonColumns = `s.id, s.series_id, s.number, s.folder_name, s.title,
-	s.numbering_mode, s.description, s.added_at, s.updated_at,
-	(SELECT count(*) FROM episode
-	   JOIN media_file mf ON mf.id = episode.media_file_id AND mf.deleted_at IS NULL
-	  WHERE episode.season_id = s.id) AS episode_count`
+// seasonBareColumns is the season table's own columns, unqualified, in the
+// order scanSeasonLean reads them: Upsert's INSERT column list, and the one
+// list both select lists below are built from, so a column added here is both
+// written and read (#1431).
+const seasonBareColumns = `id, series_id, number, folder_name, title,
+	numbering_mode, description, added_at, updated_at`
 
-// seasonColumnsLean is seasonColumns without the correlated episode_count
-// subquery, for a caller that is never going to read library.Season.EpisodeCount.
+// seasonColumnsLean is seasonBareColumns qualified against the s alias — the
+// season without the correlated episode_count subquery seasonColumns adds, for
+// a caller that is never going to read library.Season.EpisodeCount.
 //
 // That subquery runs once per row a query returns, which for
 // ListByLibraryLean's caller would be a real cost paid for a column it never
 // reads. See ListByLibraryLean's own doc for the one caller this exists for
 // (#320).
-const seasonColumnsLean = `s.id, s.series_id, s.number, s.folder_name, s.title,
-	s.numbering_mode, s.description, s.added_at, s.updated_at`
+var seasonColumnsLean = qualifyColumns("s", seasonBareColumns)
+
+// seasonColumns selects a season along with its episode count, which is counted
+// rather than stored for the same reason the series counts are: seasonColumnsLean
+// with that count appended, in the order scanSeason reads them.
+var seasonColumns = seasonColumnsLean + `,
+	(SELECT count(*) FROM episode
+	   JOIN media_file mf ON mf.id = episode.media_file_id AND mf.deleted_at IS NULL
+	  WHERE episode.season_id = s.id) AS episode_count`
 
 // SeasonRepo reads and writes seasons.
 //
@@ -60,10 +67,8 @@ func (r *SeasonRepo) Upsert(ctx context.Context, season library.Season) (library
 			return err
 		}
 
-		// Spelled out rather than built from seasonColumns, which is alias-qualified
-		// and computes episode_count: a column added there is never written unless added here.
 		_, err = tx.ExecContext(ctx, `
-			INSERT INTO season (id, series_id, number, folder_name, title, numbering_mode, description, added_at, updated_at)
+			INSERT INTO season (`+seasonBareColumns+`)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET
 				folder_name = excluded.folder_name,

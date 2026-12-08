@@ -1,7 +1,8 @@
-// Tests for qualifyColumns and the three select lists built with it — the
+// Tests for qualifyColumns and the five select lists built with it — the
 // helper that turns a column-list constant into its alias-prefixed form for a
 // join, and the prefixed copies of progressColumns (#1400), movieColumns and
-// episodeColumns (#1417) that the joined queries select.
+// episodeColumns (#1417), seasonBareColumns and seriesBareColumns (#1431) that
+// the queries select.
 //
 // Placement note: like mediafile_args_internal_test.go, this is written as
 // `package storage` rather than `package storage_test`, because every symbol
@@ -31,8 +32,14 @@
 //  8. episodeSelectColumns names exactly episodeColumns' columns, in order,
 //     each prefixed with "e." — checks: the number of columns and each one by
 //     position, against an expectation derived from episodeColumns itself
+//  9. seasonColumnsLean names exactly seasonBareColumns' columns, in order,
+//     each prefixed with "s." — checks: as scenario 8, against
+//     seasonBareColumns, the list Upsert's INSERT also names
+//  10. seriesColumnsLean names exactly seriesBareColumns' columns, in order,
+//     each prefixed with "s." — checks: as scenario 8, against
+//     seriesBareColumns, the list Upsert's INSERT also names
 //
-// Scenarios 6 to 8 also pin the separator: each select list is joined by a
+// Scenarios 6 to 10 also pin the separator: each select list is joined by a
 // comma and exactly one space, as qualifyColumns writes it, so a list
 // hand-wrapped across lines no longer splits into one entry per column.
 //
@@ -112,7 +119,7 @@ func TestQualifyColumns(t *testing.T) {
 
 // TestSelectColumns checks that each alias-qualified select list is its bare
 // column constant with every column prefixed by the alias and a dot, joined
-// by a comma and one space. See the file header, scenarios 6 to 8.
+// by a comma and one space. See the file header, scenarios 6 to 10.
 func TestSelectColumns(t *testing.T) {
 	t.Parallel()
 
@@ -153,6 +160,24 @@ func TestSelectColumns(t *testing.T) {
 			selectName: "episodeSelectColumns",
 			selected:   episodeSelectColumns,
 			scanner:    "scanEpisode",
+		},
+		{
+			name:       "seasonColumnsLean names exactly seasonBareColumns' columns, in order, prefixed with s.",
+			alias:      "s",
+			bareName:   "seasonBareColumns",
+			bare:       seasonBareColumns,
+			selectName: "seasonColumnsLean",
+			selected:   seasonColumnsLean,
+			scanner:    "scanSeasonLean",
+		},
+		{
+			name:       "seriesColumnsLean names exactly seriesBareColumns' columns, in order, prefixed with s.",
+			alias:      "s",
+			bareName:   "seriesBareColumns",
+			bare:       seriesBareColumns,
+			selectName: "seriesColumnsLean",
+			selected:   seriesColumnsLean,
+			scanner:    "scanSeries, ahead of the aggregates,",
 		},
 	}
 
