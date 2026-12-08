@@ -215,6 +215,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
 	"github.com/juthoff/Media-Player/server/internal/auth"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 
 	// The driver behind the one raw connection this file opens; see
 	// duplicateUserCode. internal/storage registers it for its own pools, but a
@@ -432,16 +433,7 @@ func openIndexAt(t *testing.T) (*storage.DB, string) {
 	t.Helper()
 
 	path := filepath.Join(t.TempDir(), "index.db")
-	db, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
-	if err != nil {
-		t.Fatalf("opening the index: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("closing the index: %v", err)
-		}
-	})
-	return db, path
+	return storagetest.OpenAt(t, path), path
 }
 
 // duplicateUserCode copies the user code of the one open pairing attempt onto a
@@ -954,7 +946,7 @@ func TestPairingHandlers(t *testing.T) {
 		// to assert. It drives the authenticator only; the rate limit has its own.
 		now := time.Now()
 		db := openIndex(t)
-		credentials := newAuth(t, db, discardLogger(), auth.Options{
+		credentials := newAuth(t, db, storagetest.DiscardLogger(), auth.Options{
 			AdminToken: testAdminToken,
 			Now:        func() time.Time { return now },
 		})
@@ -1196,7 +1188,7 @@ func TestPairingHandlers(t *testing.T) {
 		// it had shown — and every request here comes from the one RemoteAddr
 		// httptest writes, which is exactly the case the per-address share is for.
 		db := openIndex(t)
-		credentials := newAuth(t, db, discardLogger(), auth.Options{
+		credentials := newAuth(t, db, storagetest.DiscardLogger(), auth.Options{
 			AdminToken:                     testAdminToken,
 			MaxOpenAttempts:                1,
 			MaxOpenAttemptsPerAddressGroup: -1,
@@ -1270,7 +1262,7 @@ func TestPairingHandlers(t *testing.T) {
 		// answers; if any of them had opened an attempt, the cap would be full and
 		// the JSON start at the end would be told to wait.
 		db := openIndex(t)
-		credentials := newAuth(t, db, discardLogger(), auth.Options{
+		credentials := newAuth(t, db, storagetest.DiscardLogger(), auth.Options{
 			AdminToken:                     testAdminToken,
 			MaxOpenAttempts:                1,
 			MaxOpenAttemptsPerAddressGroup: -1,
@@ -1486,7 +1478,7 @@ func TestPairingHandlers(t *testing.T) {
 		}
 
 		db := openIndex(t)
-		credentials := newAuth(t, db, discardLogger(), auth.Options{
+		credentials := newAuth(t, db, storagetest.DiscardLogger(), auth.Options{
 			AdminToken: testAdminToken,
 			Now:        clock,
 		})
@@ -1555,7 +1547,7 @@ func TestPairingHandlers(t *testing.T) {
 
 		logger, recorded := capturingLogger()
 		db := openIndex(t)
-		credentials := newAuth(t, db, discardLogger(), auth.Options{
+		credentials := newAuth(t, db, storagetest.DiscardLogger(), auth.Options{
 			AdminToken: testAdminToken,
 			Now:        clock,
 		})
@@ -1684,7 +1676,8 @@ func TestPairingHandlers(t *testing.T) {
 		// The fixture drops that index — see duplicateUserCode — so this is the
 		// handler's answer to the state a relaxed schema would allow.
 		db, path := openIndexAt(t)
-		credentials := newAuth(t, db, discardLogger(), auth.Options{AdminToken: testAdminToken})
+		credentials := newAuth(t, db, storagetest.DiscardLogger(),
+			auth.Options{AdminToken: testAdminToken})
 		handler := newHandler(t, api.Options{DB: db, Auth: credentials})
 		session := startSession(t, handler, "Kitchen tablet")
 		duplicateUserCode(t, path)
@@ -2230,7 +2223,8 @@ func TestIssuePairing(t *testing.T) {
 				t.Parallel()
 
 				db, path := openIndexAt(t)
-				credentials := newAuth(t, db, discardLogger(), auth.Options{AdminToken: tc.configured})
+				credentials := newAuth(t, db, storagetest.DiscardLogger(),
+					auth.Options{AdminToken: tc.configured})
 				handler := newHandler(t, api.Options{DB: db, Auth: credentials})
 
 				attempts, devices := indexRows(t, path, "pairing_attempt"), indexRows(t, path, "device")

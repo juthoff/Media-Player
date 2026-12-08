@@ -79,6 +79,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/auth"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // runDirect executes statements against the index through a connection of the
@@ -149,7 +150,7 @@ func closedService(t *testing.T) *auth.Service {
 
 	db, err := storage.Open(t.Context(), storage.Options{
 		Path:   filepath.Join(t.TempDir(), "index.db"),
-		Logger: discardLogger(),
+		Logger: storagetest.DiscardLogger(),
 	})
 	if err != nil {
 		t.Fatalf("opening the index: %v", err)
@@ -157,7 +158,7 @@ func closedService(t *testing.T) *auth.Service {
 
 	service, err := auth.New(auth.Options{
 		DB:         db,
-		Logger:     discardLogger(),
+		Logger:     storagetest.DiscardLogger(),
 		AdminToken: testAdminToken,
 		Now:        newClock().now,
 	})
@@ -178,19 +179,9 @@ func closedService(t *testing.T) *auth.Service {
 func reopenService(t *testing.T, path string, now func() time.Time) *auth.Service {
 	t.Helper()
 
-	db, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
-	if err != nil {
-		t.Fatalf("reopening the index at %s: %v", path, err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("closing the reopened index: %v", err)
-		}
-	})
-
 	service, err := auth.New(auth.Options{
-		DB:         db,
-		Logger:     discardLogger(),
+		DB:         storagetest.OpenAt(t, path),
+		Logger:     storagetest.DiscardLogger(),
 		AdminToken: testAdminToken,
 		Now:        now,
 	})

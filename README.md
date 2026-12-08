@@ -70,7 +70,7 @@ Media-Player/
 │   │   ├── rootdir/           # opens a library root or cache directory, confined
 │   │   ├── scanner/           # incremental walk and reconcile
 │   │   ├── storage/           # SQLite, migrations, repositories
-│   │   │   └── storagetest/   # test support: one-row index fixtures for other packages' tests
+│   │   │   └── storagetest/   # test support: scratch index and one-row fixtures for other tests
 │   │   ├── streaming/         # range serving, signed URLs
 │   │   ├── textsafe/          # strips, folds and escapes untrusted text before it is shown
 │   │   └── webui/             # go:embed of the built web assets

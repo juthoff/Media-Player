@@ -89,7 +89,6 @@ package streaming_test
 import (
 	"bytes"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -122,12 +121,6 @@ var staleModTime = time.Date(2019, 4, 5, 6, 7, 8, 0, time.UTC)
 // per optional field.
 func ptr[T any](v T) *T { return &v }
 
-// discardLogger is a logger that records nothing. New requires one, and only the
-// log-hygiene scenario cares what it says.
-func discardLogger() *slog.Logger {
-	return slog.New(slog.NewTextHandler(io.Discard, nil))
-}
-
 // openIndex opens a migrated, empty index in the test's own temporary directory
 // and closes it when the test ends.
 //
@@ -148,25 +141,12 @@ func openIndex(t *testing.T) *storage.DB {
 // connection is the only way to write a state internal/storage will not produce:
 // its reader pool is opened query_only and its writer is reachable only through
 // the repositories. resolve_test.go uses it to stage an index that contradicts
-// itself. Cleanup is registered with t.Cleanup because this helper returns long
-// before the test does.
+// itself. storagetest.OpenAt closes the index when the test ends.
 func openIndexOnDisk(t *testing.T) (*storage.DB, string) {
 	t.Helper()
 
 	path := filepath.Join(t.TempDir(), "index.db")
-	db, err := storage.Open(t.Context(), storage.Options{
-		Path:   path,
-		Logger: discardLogger(),
-	})
-	if err != nil {
-		t.Fatalf("opening the index: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("closing the index: %v", err)
-		}
-	})
-	return db, path
+	return storagetest.OpenAt(t, path), path
 }
 
 // seedRoot reconciles one configured library root into the index and returns it
@@ -246,7 +226,7 @@ func newStreamer(t *testing.T, opts streaming.Options) *streaming.Streamer {
 	t.Helper()
 
 	if opts.Logger == nil {
-		opts.Logger = discardLogger()
+		opts.Logger = storagetest.DiscardLogger()
 	}
 	if opts.Roots == nil && opts.DB != nil {
 		synced, err := opts.DB.Libraries().List(t.Context())
@@ -411,7 +391,7 @@ func TestStreamer(t *testing.T) {
 		}{
 			{
 				name: "no index, which every title is resolved through",
-				opts: streaming.Options{Logger: discardLogger()},
+				opts: streaming.Options{Logger: storagetest.DiscardLogger()},
 				want: "index",
 			},
 			{
@@ -421,12 +401,15 @@ func TestStreamer(t *testing.T) {
 			},
 			{
 				name: "a lifetime past the cap the contract puts on it",
-				opts: streaming.Options{DB: db, Logger: discardLogger(), Lifetime: streaming.MaxLifetime + time.Nanosecond},
+				opts: streaming.Options{
+					DB: db, Logger: storagetest.DiscardLogger(),
+					Lifetime: streaming.MaxLifetime + time.Nanosecond,
+				},
 				want: "exceeds",
 			},
 			{
 				name: "a negative lifetime, which would mint URLs that never work",
-				opts: streaming.Options{DB: db, Logger: discardLogger(), Lifetime: -time.Second},
+				opts: streaming.Options{DB: db, Logger: storagetest.DiscardLogger(), Lifetime: -time.Second},
 				want: "negative",
 			},
 		}

@@ -1,13 +1,33 @@
 // Package storagetest holds the index fixtures tests outside internal/storage
-// share: the one-row writes they stage a file or an episode with, and the
-// lookup they read a file's row back through by its path.
+// share: the scratch index a test opens and the logger that records nothing,
+// the one-row writes a test stages a file or an episode with, and the lookup
+// it reads a file's row back through by its path.
 //
 // It is test support in the way net/http/httptest is, and in the way
 // internal/fakeexec is here: an ordinary package so that tests in several
 // packages can share it, imported only from _test.go files and never from code
 // the server ships.
 //
-// # Why these three exist
+// # The scratch index
+//
+// Open and OpenAt are how a test gets an index: a real, migrated SQLite file,
+// opened through storage.Open with a logger that discards, and closed by a
+// cleanup that reports a failed Close on the test. Open puts the file in a
+// temporary directory of the test's own. OpenAt takes the path instead, for a
+// scenario that reads the same file over a connection of its own, or that
+// opens an index an earlier handle has already written.
+//
+// Both are for a scenario that needs an index and is not about opening one. A
+// test that reads what Open logged, that closes the index itself to stage one
+// that will not answer, or that has to have it closed before a helper
+// returns, calls storage.Open and says why.
+//
+// DiscardLogger is the logger Open and OpenAt hand storage.Open. It is
+// exported for the constructors a test builds beside its index — a scanner, a
+// streamer, an authenticator — which each require a logger most scenarios
+// never read.
+//
+// # The one-row fixtures
 //
 // The repositories once carried a one-row MediaFileRepo.Upsert, a one-row
 // EpisodeRepo.Upsert and a MediaFileRepo.GetByLocation. Nothing the server
@@ -18,25 +38,80 @@
 // stage one row at a time and still look one path up, and this package is
 // where that convenience lives now.
 //
-// Every function here goes through the calls the server itself makes —
-// MediaFileRepo.UpsertMany, EpisodeRepo.UpsertMany and
-// MediaFileRepo.ListByLibrary — and nothing else: the package opens no
-// connection of its own and reads no table directly. A fixture staged through
-// it is therefore a row the scanner could have written, and a row read through
-// it is one the scanner would have read.
+// UpsertMediaFile, UpsertEpisode and MediaFileByLocation go through the calls
+// the server itself makes — MediaFileRepo.UpsertMany, EpisodeRepo.UpsertMany
+// and MediaFileRepo.ListByLibrary — and nothing else: none of them reads a
+// table directly or reaches the index over a connection of its own. A fixture
+// staged through one is therefore a row the scanner could have written, and a
+// row read through one is a row the scanner would have read.
 //
-// internal/storage's own tests do not import this package. They reach the same
-// three forms, and a few more only they need, as methods a _test.go file in
-// that package declares on the repositories themselves.
+// internal/storage's own tests do not import this package. Open is their
+// subject, so they open their index through helpers of their own, and they
+// reach the three one-row forms, and a few more only they need, as methods a
+// _test.go file in that package declares on the repositories themselves.
 package storagetest
 
 import (
 	"context"
 	"fmt"
+	"io"
+	"log/slog"
+	"path/filepath"
+	"testing"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/storage"
 )
+
+// indexFileName is the name Open gives the index file inside the temporary
+// directory it creates.
+const indexFileName = "index.db"
+
+// DiscardLogger returns a logger that records nothing.
+//
+// It is a text handler over io.Discard at slog's default level, not
+// slog.DiscardHandler: a record at Info or above is still resolved and
+// formatted before it is dropped, so the attributes of a record a test logs —
+// a LogValuer's LogValue among them — run as they do under the server's own
+// handler.
+func DiscardLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+// Open opens a migrated, empty index in a temporary directory of the test's
+// own and closes it when the test ends.
+//
+// It is OpenAt for a path the caller has no use for. Each call takes a new
+// directory from t.TempDir, so two calls in one test yield two unrelated
+// indexes.
+func Open(t testing.TB) *storage.DB {
+	t.Helper()
+
+	return OpenAt(t, filepath.Join(t.TempDir(), indexFileName))
+}
+
+// OpenAt opens the index at path, creating and migrating it when the file is
+// not there yet, and closes it when the test ends.
+//
+// A failure to open ends the test through t.Fatalf. The Close is registered
+// with t.Cleanup, since the helper returns long before the test does, and a
+// Close that fails is reported through t.Errorf. The index is opened under
+// t.Context, which is cancelled before that cleanup runs; storage.Open reads
+// its context only while it opens, and Close takes none.
+func OpenAt(t testing.TB, path string) *storage.DB {
+	t.Helper()
+
+	db, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: DiscardLogger()})
+	if err != nil {
+		t.Fatalf("opening the index at %s: %v", path, err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("closing the index at %s: %v", path, err)
+		}
+	})
+	return db
+}
 
 // UpsertMediaFile writes one file's row and returns it as stored, carrying its
 // identifier and timestamps.

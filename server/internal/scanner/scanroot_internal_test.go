@@ -215,7 +215,7 @@ func TestScanRootAbandonsARootWhoseProbesCannotBeParsed(t *testing.T) {
 	lib := registeredRoot(t, db, "Filme", library.TypeMovie,
 		mediaTree(t, "Casablanca (1942).mp4", "Metropolis (1927).mp4"))
 	s := scanningScanner(t, t.Context(), db, proberPrinting(t, "not the document ffprobe prints\n"),
-		discardingLogger())
+		storagetest.DiscardLogger())
 
 	_, unmatched, _, err := s.scanRoot(t.Context(), lib, scanMode{}, map[string]struct{}{})
 	if !errors.Is(err, media.ErrMalformedOutput) {
@@ -580,7 +580,8 @@ func TestScanRootTagsEveryLookalikeClaimant(t *testing.T) {
 
 			db := liveIndex(t)
 			lib := registeredRoot(t, db, "Bibliothek", tc.kind, root)
-			s := scanningScanner(t, t.Context(), db, proberPrinting(t, cannedProbeDocument), discardingLogger())
+			s := scanningScanner(t, t.Context(), db, proberPrinting(t, cannedProbeDocument),
+				storagetest.DiscardLogger())
 
 			_, unmatched, collisions, err := s.scanRoot(t.Context(), lib, scanMode{}, map[string]struct{}{})
 			if err != nil {
@@ -668,7 +669,8 @@ func TestScanRootWritesAMovieRootsRowsInTheOrdinaryForm(t *testing.T) {
 
 	db := liveIndex(t)
 	lib := registeredRoot(t, db, "Filme", library.TypeMovie, root)
-	s := scanningScanner(t, t.Context(), db, proberPrinting(t, cannedProbeDocument), discardingLogger())
+	s := scanningScanner(t, t.Context(), db, proberPrinting(t, cannedProbeDocument),
+		storagetest.DiscardLogger())
 
 	_, unmatched, _, err := s.scanRoot(t.Context(), lib, scanMode{}, map[string]struct{}{})
 	if err != nil {

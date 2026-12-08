@@ -432,7 +432,7 @@ func (f *fakeFFmpeg) thumbnailer(t *testing.T) *media.Thumbnailer {
 
 	thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{
 		Binary: f.binary,
-		Logger: discardLogger(),
+		Logger: storagetest.DiscardLogger(),
 		// This fake logs what it was asked about to prove which files were
 		// extracted from and which were not; the argv self-check's own
 		// synthetic invocation would log an extra call against no real
@@ -555,7 +555,7 @@ func thumbnailingScanner(t *testing.T, db *storage.DB, probe *fakeFFprobe, ffmpe
 		DB:           db,
 		Prober:       probe.prober(t),
 		Extensions:   indexedExtensions,
-		Logger:       discardLogger(),
+		Logger:       storagetest.DiscardLogger(),
 		Thumbnailer:  ffmpeg.thumbnailer(t),
 		ThumbnailDir: cacheDir,
 	})
@@ -635,7 +635,7 @@ func concurrentThumbnailingScanner(
 		DB:                   db,
 		Prober:               probe.prober(t),
 		Extensions:           indexedExtensions,
-		Logger:               discardLogger(),
+		Logger:               storagetest.DiscardLogger(),
 		Thumbnailer:          ffmpeg.thumbnailer(t),
 		ThumbnailDir:         cacheDir,
 		ThumbnailConcurrency: thumbnailConcurrency,
@@ -2248,7 +2248,7 @@ func TestThumbnails(t *testing.T) {
 			DB:          openIndex(t),
 			Prober:      newFFprobe(t).prober(t),
 			Extensions:  indexedExtensions,
-			Logger:      discardLogger(),
+			Logger:      storagetest.DiscardLogger(),
 			Thumbnailer: newFFmpeg(t).thumbnailer(t),
 		})
 		if err == nil {

@@ -61,8 +61,6 @@ package scanner
 import (
 	"encoding/binary"
 	"errors"
-	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -72,6 +70,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // unregisteredLibraryID is the identifier of the root whose every write fails.
@@ -202,19 +201,8 @@ type blockingFixture struct {
 func newBlockingFixture(t *testing.T) blockingFixture {
 	t.Helper()
 
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	db, err := storage.Open(t.Context(), storage.Options{
-		Path:   filepath.Join(t.TempDir(), "index.db"),
-		Logger: logger,
-	})
-	if err != nil {
-		t.Fatalf("opening the index: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("closing the index: %v", err)
-		}
-	})
+	logger := storagetest.DiscardLogger()
+	db := storagetest.Open(t)
 
 	prober, err := media.New(media.Options{
 		Binary: probeScript(t), Logger: logger,

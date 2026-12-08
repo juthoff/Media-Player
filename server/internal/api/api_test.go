@@ -85,7 +85,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -97,6 +96,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 	"github.com/juthoff/Media-Player/server/internal/streaming"
 )
 
@@ -153,24 +153,11 @@ func (s *stubScanner) asked() []scanner.Request {
 //
 // A real SQLite file rather than a fake: the index is embedded, the handlers are
 // query-then-convert with nothing in between, and a mocked repository would
-// prove that the mock returns what the test put in it. Cleanup is registered
-// with t.Cleanup because this helper returns long before the test does.
+// prove that the mock returns what the test put in it.
 func openIndex(t *testing.T) *storage.DB {
 	t.Helper()
 
-	db, err := storage.Open(t.Context(), storage.Options{
-		Path:   filepath.Join(t.TempDir(), "index.db"),
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-	})
-	if err != nil {
-		t.Fatalf("opening the index: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("closing the index: %v", err)
-		}
-	})
-	return db
+	return storagetest.Open(t)
 }
 
 // testSigningKey is what every scenario that does not care about signing signs
@@ -201,7 +188,7 @@ func newStreamer(t *testing.T, db *storage.DB, key string, now func() time.Time,
 		db = openIndex(t)
 	}
 	if logger == nil {
-		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+		logger = storagetest.DiscardLogger()
 	}
 	synced, err := db.Libraries().List(t.Context())
 	if err != nil {
@@ -375,7 +362,7 @@ func newHandler(t *testing.T, opts api.Options) http.Handler {
 	t.Helper()
 
 	if opts.Logger == nil {
-		opts.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+		opts.Logger = storagetest.DiscardLogger()
 	}
 	if opts.DB == nil {
 		opts.DB = openIndex(t)
@@ -576,7 +563,7 @@ func TestServer(t *testing.T) {
 		// A streamer with no signing key is a different thing and is accepted:
 		// that server starts and browses, and only playback fails.
 		db := openIndex(t)
-		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		logger := storagetest.DiscardLogger()
 
 		tests := []struct {
 			name string

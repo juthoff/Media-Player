@@ -89,7 +89,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -98,7 +97,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
 	"github.com/juthoff/Media-Player/server/internal/auth"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
-	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 	"github.com/juthoff/Media-Player/server/internal/streaming"
 )
 
@@ -129,22 +128,11 @@ func (idleScanner) Status() scanner.Status {
 func testServer(t testing.TB) (*Server, *bytes.Buffer) {
 	t.Helper()
 
-	db, err := storage.Open(t.Context(), storage.Options{
-		Path:   filepath.Join(t.TempDir(), "index.db"),
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-	})
-	if err != nil {
-		t.Fatalf("opening the index: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("closing the index: %v", err)
-		}
-	})
+	db := storagetest.Open(t)
 
 	stream, err := streaming.New(streaming.Options{
 		DB:     db,
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Logger: storagetest.DiscardLogger(),
 		// No signing key. Nothing in this file reaches a playback handler — the
 		// middleware is the subject — so the streamer only has to exist.
 	})

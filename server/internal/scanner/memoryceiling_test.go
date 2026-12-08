@@ -43,6 +43,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/media"
 	"github.com/juthoff/Media-Player/server/internal/realffmpeg"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // memoryCeilingFilm is the fixture's name under the library root: a title the
@@ -70,24 +71,24 @@ func TestMemoryCeilingRefusalKeepsAnIndexedTitle(t *testing.T) {
 	roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
 	extensions := []string{".mkv"}
 
-	unlimited, err := media.New(media.Options{Logger: discardLogger()})
+	unlimited, err := media.New(media.Options{Logger: storagetest.DiscardLogger()})
 	if err != nil {
 		t.Fatalf("media.New() = %v, want a Prober", err)
 	}
 	first := runScan(t, scannerFrom(t, scanner.Options{
-		DB: db, Prober: unlimited, Extensions: extensions, Logger: discardLogger(),
+		DB: db, Prober: unlimited, Extensions: extensions, Logger: storagetest.DiscardLogger(),
 	}), scanner.Request{})
 	if first.State != scanner.StateCompleted {
 		t.Fatalf("first scan Status.State = %q (%s), want %q", first.State, first.Error, scanner.StateCompleted)
 	}
 	indexed := liveFile(t, db, roots[0].ID, memoryCeilingFilm)
 
-	bounded, err := media.New(media.Options{Logger: discardLogger(), MemoryLimit: ceiling})
+	bounded, err := media.New(media.Options{Logger: storagetest.DiscardLogger(), MemoryLimit: ceiling})
 	if err != nil {
 		t.Skipf("skipping: this ffprobe cannot start under %d MiB (media.New() = %v)", ceiling>>20, err)
 	}
 	rescan := runScan(t, scannerFrom(t, scanner.Options{
-		DB: db, Prober: bounded, Extensions: extensions, Logger: discardLogger(),
+		DB: db, Prober: bounded, Extensions: extensions, Logger: storagetest.DiscardLogger(),
 	}), scanner.Request{Full: true})
 	if rescan.State != scanner.StateCompleted {
 		t.Fatalf("rescan Status.State = %q (%s), want %q — one file the ceiling refused is not a "+

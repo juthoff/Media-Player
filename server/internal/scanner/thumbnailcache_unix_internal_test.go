@@ -46,6 +46,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // TestTightenCacheDirHandsBackARootOnlyForAnOpenableOwnedDirectory pins that a
@@ -187,9 +189,9 @@ func TestTightenCacheDirHandsBackARootOnlyForAnOpenableOwnedDirectory(t *testing
 			call := "tightenCacheDir"
 			if tc.viaThumbnailWrapper {
 				call = "tightenThumbnailDir"
-				root = tightenThumbnailDir(t.Context(), discardingLogger(), dir)
+				root = tightenThumbnailDir(t.Context(), storagetest.DiscardLogger(), dir)
 			} else {
-				root = tightenCacheDir(t.Context(), discardingLogger(), dir, tc.words)
+				root = tightenCacheDir(t.Context(), storagetest.DiscardLogger(), dir, tc.words)
 			}
 			if root != nil {
 				t.Cleanup(func() { _ = root.Close() })

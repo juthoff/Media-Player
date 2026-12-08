@@ -280,10 +280,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
-	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -351,19 +349,7 @@ func seriesFolders(libraryID string, sizes map[string]int) map[string]library.Me
 func reconciler(t *testing.T) (*Scanner, library.Library) {
 	t.Helper()
 
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	db, err := storage.Open(t.Context(), storage.Options{
-		Path:   filepath.Join(t.TempDir(), "index.db"),
-		Logger: logger,
-	})
-	if err != nil {
-		t.Fatalf("opening the index: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("closing the index: %v", err)
-		}
-	})
+	db := storagetest.Open(t)
 
 	roots, err := db.Libraries().Sync(t.Context(), []library.Library{
 		{Name: "Serien", Type: library.TypeSeries, Path: t.TempDir()},
@@ -371,7 +357,7 @@ func reconciler(t *testing.T) (*Scanner, library.Library) {
 	if err != nil {
 		t.Fatalf("seeding the series root: %v", err)
 	}
-	return &Scanner{db: db, logger: logger}, roots[0]
+	return &Scanner{db: db, logger: storagetest.DiscardLogger()}, roots[0]
 }
 
 // reconcile runs one pass over a synthetic library whose walk completed and

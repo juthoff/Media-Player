@@ -156,8 +156,6 @@ package auth_test
 import (
 	"database/sql"
 	"errors"
-	"io"
-	"log/slog"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -173,6 +171,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/auth"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 const (
@@ -248,32 +247,17 @@ func (c *testClock) advance(d time.Duration) {
 	c.at = c.at.Add(d)
 }
 
-// discardLogger is a logger that records nothing. New requires one, and no
-// scenario here is about what it says.
-func discardLogger() *slog.Logger {
-	return slog.New(slog.NewTextHandler(io.Discard, nil))
-}
-
 // openIndex opens a migrated, empty index in the test's own temporary directory
 // and returns it with the path it lives at.
 //
 // The path is returned because two scenarios read the file back through a
-// connection of their own. Cleanup is registered with t.Cleanup, since this
-// helper returns long before the test does.
+// connection of their own. storagetest.OpenAt closes the index when the test
+// ends.
 func openIndex(t *testing.T) (*storage.DB, string) {
 	t.Helper()
 
 	path := filepath.Join(t.TempDir(), "index.db")
-	db, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
-	if err != nil {
-		t.Fatalf("opening the index: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("closing the index: %v", err)
-		}
-	})
-	return db, path
+	return storagetest.OpenAt(t, path), path
 }
 
 // newService builds a Service over a fresh index, filling in whatever opts
@@ -292,7 +276,7 @@ func newService(t *testing.T, opts auth.Options) (*auth.Service, *testClock, str
 		opts.DB = db
 	}
 	if opts.Logger == nil {
-		opts.Logger = discardLogger()
+		opts.Logger = storagetest.DiscardLogger()
 	}
 	if opts.AdminToken == "" {
 		opts.AdminToken = testAdminToken
@@ -375,7 +359,7 @@ func TestService(t *testing.T) {
 		}{
 			{
 				name: "no index, which every credential is stored in",
-				opts: auth.Options{Logger: discardLogger()},
+				opts: auth.Options{Logger: storagetest.DiscardLogger()},
 				want: "index",
 			},
 			{
@@ -385,12 +369,14 @@ func TestService(t *testing.T) {
 			},
 			{
 				name: "a lifetime past the cap, which stops being the short-lived thing the flow rests on",
-				opts: auth.Options{DB: db, Logger: discardLogger(), Lifetime: auth.MaxLifetime + time.Second},
+				opts: auth.Options{
+					DB: db, Logger: storagetest.DiscardLogger(), Lifetime: auth.MaxLifetime + time.Second,
+				},
 				want: "lifetime",
 			},
 			{
 				name: "a negative lifetime, which would mint attempts that were never claimable",
-				opts: auth.Options{DB: db, Logger: discardLogger(), Lifetime: -time.Minute},
+				opts: auth.Options{DB: db, Logger: storagetest.DiscardLogger(), Lifetime: -time.Minute},
 				want: "lifetime",
 			},
 			// Issue #692: expires_at is stored to the second, so a lifetime under one
@@ -398,17 +384,21 @@ func TestService(t *testing.T) {
 			// fractional one would be truncated short of what was configured.
 			{
 				name: "a lifetime under a second, which could expire the attempt as it is opened",
-				opts: auth.Options{DB: db, Logger: discardLogger(), Lifetime: 500 * time.Millisecond},
+				opts: auth.Options{
+					DB: db, Logger: storagetest.DiscardLogger(), Lifetime: 500 * time.Millisecond,
+				},
 				want: "lifetime",
 			},
 			{
 				name: "a lifetime that is not a whole number of seconds, which would be truncated short",
-				opts: auth.Options{DB: db, Logger: discardLogger(), Lifetime: 1500 * time.Millisecond},
+				opts: auth.Options{
+					DB: db, Logger: storagetest.DiscardLogger(), Lifetime: 1500 * time.Millisecond,
+				},
 				want: "lifetime",
 			},
 			{
 				name: "a negative poll interval, which a device would be told to wait",
-				opts: auth.Options{DB: db, Logger: discardLogger(), PollInterval: -time.Second},
+				opts: auth.Options{DB: db, Logger: storagetest.DiscardLogger(), PollInterval: -time.Second},
 				want: "poll interval",
 			},
 		}
@@ -451,7 +441,9 @@ func TestService(t *testing.T) {
 					// came back with it.
 					t.Parallel()
 
-					service, err := auth.New(auth.Options{DB: db, Logger: discardLogger(), Lifetime: tc.lifetime})
+					service, err := auth.New(auth.Options{
+						DB: db, Logger: storagetest.DiscardLogger(), Lifetime: tc.lifetime,
+					})
 					if err != nil {
 						t.Fatalf("New() with a lifetime of %s = %v, want a service", tc.lifetime, err)
 					}
@@ -1237,7 +1229,7 @@ func TestService(t *testing.T) {
 			// token in with testAdminToken and this scenario is about the one
 			// deployment that has none.
 			db, _ := openIndex(t)
-			blank, err := auth.New(auth.Options{DB: db, Logger: discardLogger()})
+			blank, err := auth.New(auth.Options{DB: db, Logger: storagetest.DiscardLogger()})
 			if err != nil {
 				t.Fatalf("auth.New() with no admin token = %v, want a service — the add-on "+
 					"supervisor restarts a container that exits, so a missing variable must not "+
@@ -1787,7 +1779,8 @@ func TestServiceClockBackwards(t *testing.T) {
 		clock := newClock()
 
 		first, err := auth.New(auth.Options{
-			DB: db, Logger: discardLogger(), AdminToken: testAdminToken, Lifetime: before, Now: clock.now,
+			DB: db, Logger: storagetest.DiscardLogger(), AdminToken: testAdminToken,
+			Lifetime: before, Now: clock.now,
 		})
 		if err != nil {
 			t.Fatalf("auth.New() for the first service = %v, want a service", err)
@@ -1798,7 +1791,8 @@ func TestServiceClockBackwards(t *testing.T) {
 		}
 
 		restarted, err := auth.New(auth.Options{
-			DB: db, Logger: discardLogger(), AdminToken: testAdminToken, Lifetime: after, Now: clock.now,
+			DB: db, Logger: storagetest.DiscardLogger(), AdminToken: testAdminToken,
+			Lifetime: after, Now: clock.now,
 		})
 		if err != nil {
 			t.Fatalf("auth.New() for the restarted service = %v, want a service", err)

@@ -564,7 +564,7 @@ func seedPlayableMovie(t *testing.T, dataDir, libRoot, relPath string) string {
 
 	db, err := storage.Open(t.Context(), storage.Options{
 		Path:   filepath.Join(dataDir, "index.db"),
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Logger: storagetest.DiscardLogger(),
 	})
 	if err != nil {
 		t.Fatalf("opening an index to seed at %s: %v", dataDir, err)
@@ -2515,18 +2515,7 @@ func TestStartStartupScan(t *testing.T) {
 		// carries scanner.ErrClosed's text as its error, and that no line claims
 		// the scan was started.
 		ctx := context.Background()
-		db, err := storage.Open(ctx, storage.Options{
-			Path:   filepath.Join(t.TempDir(), "index.db"),
-			Logger: slog.New(slog.DiscardHandler),
-		})
-		if err != nil {
-			t.Fatalf("storage.Open() = %v", err)
-		}
-		t.Cleanup(func() {
-			if err := db.Close(); err != nil {
-				t.Errorf("db.Close() = %v", err)
-			}
-		})
+		db := storagetest.Open(t)
 
 		imageIDKey, err := library.DeriveImageIDKey([]byte("a signing key long enough to derive from"))
 		if err != nil {

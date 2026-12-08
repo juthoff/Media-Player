@@ -1,14 +1,14 @@
 // Tests for internal/storage/storagetest, the test-support package other
-// packages' tests stage a file or an episode row with and look a file's row up
-// by path through.
+// packages' tests open their index through, stage a file or an episode row
+// with and look a file's row up by path through.
 //
 // The helpers are fixtures, and a fixture that quietly does something other
 // than what its caller believes is a scenario elsewhere asserting on the wrong
 // row. So what is pinned here is the part each helper adds on top of the
-// repository call it wraps: which element of a one-row batch comes back, how a
-// refused row turns back into an error, and which row a path picks out of a
-// whole root — against a real SQLite file, since the constraints that refuse a
-// row are the schema's.
+// storage call it wraps: which element of a one-row batch comes back, how a
+// refused row turns back into an error, which row a path picks out of a whole
+// root, where a scratch index lies and when it is closed — against a real
+// SQLite file, since the constraints that refuse a row are the schema's.
 //
 // Package storagetest_test: every function under test is exported and is the
 // whole subject.
@@ -45,16 +45,46 @@
 //  11. a closed index fails the call — checks: a non-nil error that is not
 //     storage.ErrNotFound, and the zero MediaFile
 //
+// Scenarios, in TestOpen:
+//  12. the index is migrated and takes a write — checks: the roots
+//     Libraries().List reads back after a Sync
+//  13. two calls in one test yield unrelated indexes — checks: the number of
+//     roots the second index lists after the first was seeded
+//  14. the index is closed when the test that opened it ends — checks: the
+//     error Libraries().List returns through the handle after its subtest
+//
+// Scenarios, in TestOpenAt:
+//  15. the index is created at the path it was given — checks: that the path
+//     names a regular file
+//  16. an index already at the path is opened as it stands — checks: the
+//     roots a second handle lists after the first seeded them
+//  17. a path no index can be opened at fails the test — checks: that Fatalf
+//     was called, that OpenAt did not return, and that the message names the
+//     path
+//
+// Scenarios, in TestDiscardLogger:
+//  18. a record is formatted and then dropped — checks: Enabled at
+//     slog.LevelInfo, and that the LogValue of an attribute logged at that
+//     level was read
+//
 // Out of scope:
 //   - What UpsertMany and ListByLibrary do with a batch or a root of many
 //     rows, which internal/storage's own tests cover.
+//   - What storage.Open does with the path it is given — the directory it
+//     creates, the modes it sets, what it refuses — which is
+//     internal/storage's own subject.
 package storagetest_test
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
@@ -62,28 +92,11 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
-// openIndex opens a fresh index in the test's own temporary directory and
-// closes it when the test ends.
-func openIndex(t *testing.T) *storage.DB {
-	t.Helper()
-
-	db, err := storage.Open(t.Context(), storage.Options{
-		Path:   filepath.Join(t.TempDir(), "index.db"),
-		Logger: slog.New(slog.DiscardHandler),
-	})
-	if err != nil {
-		t.Fatalf("opening the index: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("closing the index: %v", err)
-		}
-	})
-	return db
-}
-
 // closedIndex returns an index that has already been closed, so every call
 // against it fails before it reaches a row.
+//
+// It calls storage.Open itself: storagetest.Open registers a cleanup that
+// closes the handle, and this one is closed before it is returned.
 func closedIndex(t *testing.T) *storage.DB {
 	t.Helper()
 
@@ -162,7 +175,7 @@ func TestUpsertMediaFile(t *testing.T) {
 		// row MediaFiles().Get reads back.
 		t.Parallel()
 
-		db := openIndex(t)
+		db := storagetest.Open(t)
 		films, _ := seedRoots(t, db)
 
 		stored, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
@@ -197,7 +210,7 @@ func TestUpsertMediaFile(t *testing.T) {
 		// SizeBytes after the second.
 		t.Parallel()
 
-		db := openIndex(t)
+		db := storagetest.Open(t)
 		films, _ := seedRoots(t, db)
 		first := seedFile(t, db, films, "Manitu.mp4")
 
@@ -224,7 +237,7 @@ func TestUpsertMediaFile(t *testing.T) {
 		// Attributes checked: MediaFile.ID and DeletedAt after the write.
 		t.Parallel()
 
-		db := openIndex(t)
+		db := storagetest.Open(t)
 		films, _ := seedRoots(t, db)
 		first := seedFile(t, db, films, "Manitu.mp4")
 		if err := db.MediaFiles().TombstoneMany(t.Context(), []string{first.ID}); err != nil {
@@ -249,7 +262,7 @@ func TestUpsertMediaFile(t *testing.T) {
 		// Attributes checked: the error and the MediaFile returned beside it.
 		t.Parallel()
 
-		db := openIndex(t)
+		db := storagetest.Open(t)
 
 		stored, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 			LibraryID: "lb_never_configured", RelativePath: "Manitu.mp4", Playable: true,
@@ -272,7 +285,7 @@ func TestUpsertEpisode(t *testing.T) {
 		// Episodes().Get reads back.
 		t.Parallel()
 
-		db := openIndex(t)
+		db := storagetest.Open(t)
 		_, shows := seedRoots(t, db)
 		season := seedSeason(t, db, shows)
 		file := seedFile(t, db, shows, "Dark/Staffel 01/01 - Geheimnisse.mp4")
@@ -302,7 +315,7 @@ func TestUpsertEpisode(t *testing.T) {
 		// beside it, and the series' episodes afterwards.
 		t.Parallel()
 
-		db := openIndex(t)
+		db := storagetest.Open(t)
 		_, shows := seedRoots(t, db)
 		season := seedSeason(t, db, shows)
 		holderFile := seedFile(t, db, shows, "Dark/Staffel 01/01 - Geheimnisse.mp4")
@@ -368,7 +381,7 @@ func TestMediaFileByLocation(t *testing.T) {
 		// same path under each of two roots.
 		t.Parallel()
 
-		db := openIndex(t)
+		db := storagetest.Open(t)
 		films, shows := seedRoots(t, db)
 		seedFile(t, db, films, "Amelie.mp4")
 		wanted := seedFile(t, db, films, "Manitu.mp4")
@@ -397,7 +410,7 @@ func TestMediaFileByLocation(t *testing.T) {
 		// Attributes checked: MediaFile.ID and DeletedAt.
 		t.Parallel()
 
-		db := openIndex(t)
+		db := storagetest.Open(t)
 		films, _ := seedRoots(t, db)
 		gone := seedFile(t, db, films, "Manitu.mp4")
 		if err := db.MediaFiles().TombstoneMany(t.Context(), []string{gone.ID}); err != nil {
@@ -422,7 +435,7 @@ func TestMediaFileByLocation(t *testing.T) {
 		// returned beside it.
 		t.Parallel()
 
-		db := openIndex(t)
+		db := storagetest.Open(t)
 		films, shows := seedRoots(t, db)
 		seedFile(t, db, films, "Manitu.mp4")
 
@@ -464,4 +477,197 @@ func TestMediaFileByLocation(t *testing.T) {
 			t.Errorf("MediaFileByLocation() returned %+v beside %v, want the zero MediaFile", got, err)
 		}
 	})
+}
+
+// listedRootIDs returns the identifier of every root db lists.
+func listedRootIDs(t *testing.T, db *storage.DB) []string {
+	t.Helper()
+
+	listed, err := db.Libraries().List(t.Context())
+	if err != nil {
+		t.Fatalf("Libraries().List() = %v, want nil", err)
+	}
+	ids := make([]string, len(listed))
+	for i, root := range listed {
+		ids[i] = root.ID
+	}
+	return ids
+}
+
+// TestOpen covers scenarios 12 to 14. See the file header.
+func TestOpen(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the index is migrated and takes a write", func(t *testing.T) {
+		// Attributes checked: the identifiers Libraries().List reads back.
+		t.Parallel()
+
+		db := storagetest.Open(t)
+		films, shows := seedRoots(t, db)
+
+		got := listedRootIDs(t, db)
+		if len(got) != 2 || !slices.Contains(got, films.ID) || !slices.Contains(got, shows.ID) {
+			t.Errorf("the index lists the roots %q after the write, want %q and %q",
+				got, films.ID, shows.ID)
+		}
+	})
+
+	t.Run("two calls in one test yield unrelated indexes", func(t *testing.T) {
+		// Attributes checked: the number of roots the unseeded index lists.
+		t.Parallel()
+
+		seeded, untouched := storagetest.Open(t), storagetest.Open(t)
+		seedRoots(t, seeded)
+
+		if got := listedRootIDs(t, untouched); len(got) != 0 {
+			t.Errorf("the second index lists the roots %q, want none: only the first was seeded",
+				got)
+		}
+	})
+
+	t.Run("the index is closed when the test that opened it ends", func(t *testing.T) {
+		// Attributes checked: the error from a read through the handle once the
+		// subtest that opened it has returned.
+		t.Parallel()
+
+		var db *storage.DB
+		opened := t.Run("the test that opened it", func(t *testing.T) {
+			db = storagetest.Open(t)
+			if _, err := db.Libraries().List(t.Context()); err != nil {
+				t.Fatalf("Libraries().List() while the test runs = %v, want nil", err)
+			}
+		})
+		if !opened {
+			return
+		}
+
+		if _, err := db.Libraries().List(t.Context()); err == nil {
+			t.Error("Libraries().List() after the test that opened the index ended = nil, want " +
+				"an error: Open registers the Close, and a handle left open keeps the " +
+				"temporary directory's files in use")
+		}
+	})
+}
+
+// recordingTB is a testing.TB whose Fatalf records its message and stops the
+// calling goroutine instead of failing the real test, so a test can assert on
+// OpenAt's failure path.
+type recordingTB struct {
+	testing.TB
+	// fatal is the formatted message of the last Fatalf call, empty if none.
+	fatal string
+	// fataled reports whether Fatalf was called.
+	fataled bool
+}
+
+// Helper does nothing; the recording TB has no output to attribute.
+func (r *recordingTB) Helper() {}
+
+// Fatalf records the formatted message and ends the calling goroutine, as
+// testing.T's Fatalf does.
+func (r *recordingTB) Fatalf(format string, args ...any) {
+	r.fataled = true
+	r.fatal = fmt.Sprintf(format, args...)
+	runtime.Goexit()
+}
+
+// TestOpenAt covers scenarios 15 to 17. See the file header.
+func TestOpenAt(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the index is created at the path it was given", func(t *testing.T) {
+		// Attributes checked: the type of the file at the path.
+		t.Parallel()
+
+		path := filepath.Join(t.TempDir(), "elsewhere.db")
+		storagetest.OpenAt(t, path)
+
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatalf("os.Lstat(%s) = %v, want the index OpenAt created there", path, err)
+		}
+		if !info.Mode().IsRegular() {
+			t.Errorf("%s has the mode %s, want a regular file", path, info.Mode())
+		}
+	})
+
+	t.Run("an index already at the path is opened as it stands", func(t *testing.T) {
+		// Attributes checked: the identifiers a second handle lists.
+		t.Parallel()
+
+		path := filepath.Join(t.TempDir(), "index.db")
+		films, shows := seedRoots(t, storagetest.OpenAt(t, path))
+
+		got := listedRootIDs(t, storagetest.OpenAt(t, path))
+		if len(got) != 2 || !slices.Contains(got, films.ID) || !slices.Contains(got, shows.ID) {
+			t.Errorf("the second handle lists the roots %q, want %q and %q as the first wrote them",
+				got, films.ID, shows.ID)
+		}
+	})
+
+	t.Run("a path no index can be opened at fails the test", func(t *testing.T) {
+		// Attributes checked: that Fatalf was called, that OpenAt did not return,
+		// and the path in the message.
+		t.Parallel()
+
+		// A regular file where the index's directory would have to be, which
+		// storage.Open cannot create a directory over.
+		blocker := filepath.Join(t.TempDir(), "not-a-directory")
+		if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+			t.Fatalf("staging %s: %v", blocker, err)
+		}
+		path := filepath.Join(blocker, "index.db")
+		rec := &recordingTB{TB: t}
+		returned := false
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			storagetest.OpenAt(rec, path)
+			returned = true
+		}()
+		<-done
+
+		if !rec.fataled {
+			t.Fatalf("OpenAt(%q) did not call Fatalf", path)
+		}
+		if returned {
+			t.Error("OpenAt returned normally after Fatalf")
+		}
+		if !strings.Contains(rec.fatal, path) {
+			t.Errorf("Fatalf message %q does not name %q", rec.fatal, path)
+		}
+	})
+}
+
+// readValue is a slog.LogValuer that records having been asked for its value.
+type readValue struct {
+	// read is set once LogValue has run.
+	read *bool
+}
+
+// LogValue marks the value as read and returns a fixed string.
+func (v readValue) LogValue() slog.Value {
+	*v.read = true
+	return slog.StringValue("read")
+}
+
+// TestDiscardLogger covers scenario 18. See the file header.
+func TestDiscardLogger(t *testing.T) {
+	// Attributes checked: Enabled at slog.LevelInfo, and whether the LogValue of
+	// a logged attribute ran.
+	t.Parallel()
+
+	logger := storagetest.DiscardLogger()
+	if !logger.Enabled(t.Context(), slog.LevelInfo) {
+		t.Error("DiscardLogger().Enabled(slog.LevelInfo) = false, want true: a record is " +
+			"formatted before it is dropped")
+	}
+
+	read := false
+	logger.InfoContext(t.Context(), "a record nothing reads", "value", readValue{read: &read})
+	if !read {
+		t.Error("the LogValue of a logged attribute never ran, want the record formatted: a " +
+			"handler that skips it leaves the attributes a test logs unexercised")
+	}
 }

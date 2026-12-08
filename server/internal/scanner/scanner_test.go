@@ -99,7 +99,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -175,12 +174,6 @@ const scanDeadline = raceDeadlineScale * hangDeadline
 // probe or a filename may say nothing about, so building an expected value
 // otherwise needs a named variable per field.
 func ptr[T any](v T) *T { return &v }
-
-// discardLogger is a logger that records nothing. New requires one, and most
-// scenarios here are not about what it says.
-func discardLogger() *slog.Logger {
-	return slog.New(slog.NewTextHandler(io.Discard, nil))
-}
 
 // logRecorder collects what a Scanner wrote, for what a scan does that leaves
 // no other trace: the warning it logs before it empties a root, the warning
@@ -299,16 +292,13 @@ func (r *logRecorder) messages(t *testing.T) []string {
 // openIndex opens a migrated, empty index inside the test's own temporary
 // directory and closes it when the test ends.
 //
-// Cleanup is registered with t.Cleanup rather than deferred by the caller,
-// because this helper returns long before the test does. SQLite is embedded, so
-// this is the real driver against a real file: the schema's cascades and unique
-// indexes are half of what a scan relies on, and a fake would prove that the
-// fake behaves.
+// SQLite is embedded, so this is the real driver against a real file: the
+// schema's cascades and unique indexes are half of what a scan relies on, and
+// a fake would prove that the fake behaves.
 func openIndex(t *testing.T) *storage.DB {
 	t.Helper()
 
-	db, _ := openIndexAt(t)
-	return db
+	return storagetest.Open(t)
 }
 
 // openIndexAt is openIndex plus the path the index file lives at, for a
@@ -322,19 +312,7 @@ func openIndexAt(t *testing.T) (*storage.DB, string) {
 	t.Helper()
 
 	path := filepath.Join(t.TempDir(), "index.db")
-	db, err := storage.Open(t.Context(), storage.Options{
-		Path:   path,
-		Logger: discardLogger(),
-	})
-	if err != nil {
-		t.Fatalf("opening the index: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("closing the index: %v", err)
-		}
-	})
-	return db, path
+	return storagetest.OpenAt(t, path), path
 }
 
 // backdateTombstone marks one media_file row gone at a given instant, through a
@@ -846,7 +824,7 @@ func (f *fakeFFprobe) proberWithTimeout(t *testing.T, timeout time.Duration) *me
 	prober, err := media.New(media.Options{
 		Binary:  f.binary,
 		Timeout: timeout,
-		Logger:  discardLogger(),
+		Logger:  storagetest.DiscardLogger(),
 		// This fake logs what it was asked about to prove which files were
 		// probed and which were not; the argv self-check's own synthetic
 		// invocation would log an extra call against no real file. See
@@ -1026,7 +1004,7 @@ func newScanner(t *testing.T, db *storage.DB, fake *fakeFFprobe) *scanner.Scanne
 func scannerFor(t *testing.T, db *storage.DB, prober *media.Prober) *scanner.Scanner {
 	t.Helper()
 
-	return scannerWith(t, db, prober, discardLogger())
+	return scannerWith(t, db, prober, storagetest.DiscardLogger())
 }
 
 // recordingScanner builds a Scanner over an index and a fake ffprobe whose log
@@ -1533,7 +1511,7 @@ func TestNew(t *testing.T) {
 		}{
 			{
 				name: "no index, which would panic on the first query rather than at startup",
-				opts: scanner.Options{Logger: discardLogger(), Extensions: indexedExtensions},
+				opts: scanner.Options{Logger: storagetest.DiscardLogger(), Extensions: indexedExtensions},
 				want: "index",
 			},
 			{
@@ -1543,7 +1521,7 @@ func TestNew(t *testing.T) {
 			},
 			{
 				name: "no extensions, which would report a whole library as unmatched",
-				opts: scanner.Options{DB: db, Logger: discardLogger()},
+				opts: scanner.Options{DB: db, Logger: storagetest.DiscardLogger()},
 				want: "extension",
 			},
 			{
@@ -1554,7 +1532,9 @@ func TestNew(t *testing.T) {
 				// of at the first scan. Required even with no Thumbnailer — see
 				// Options.ImageIDKey's own doc for why.
 				name: "no image-id key, which would make every thumbnail id reproducible",
-				opts: scanner.Options{DB: db, Logger: discardLogger(), Extensions: indexedExtensions},
+				opts: scanner.Options{
+					DB: db, Logger: storagetest.DiscardLogger(), Extensions: indexedExtensions,
+				},
 				want: "image-id key",
 			},
 			{
@@ -1563,7 +1543,8 @@ func TestNew(t *testing.T) {
 				// comparison.
 				name: "an empty, non-nil image-id key",
 				opts: scanner.Options{
-					DB: db, Logger: discardLogger(), Extensions: indexedExtensions, ImageIDKey: []byte{},
+					DB: db, Logger: storagetest.DiscardLogger(), Extensions: indexedExtensions,
+					ImageIDKey: []byte{},
 				},
 				want: "image-id key",
 			},
@@ -1573,7 +1554,7 @@ func TestNew(t *testing.T) {
 				// because library.ImageID would refuse it at every file.
 				name: "an image-id key that is not what DeriveImageIDKey returns",
 				opts: scanner.Options{
-					DB: db, Logger: discardLogger(), Extensions: indexedExtensions,
+					DB: db, Logger: storagetest.DiscardLogger(), Extensions: indexedExtensions,
 					ImageIDKey: []byte("a fixed key these scenarios all sign with"),
 				},
 				want: "image-id key",
@@ -1587,7 +1568,8 @@ func TestNew(t *testing.T) {
 				// numbering_mode CHECK constraint instead of failing here.
 				name: "a series-wide numbering override outside season-relative/absolute",
 				opts: scanner.Options{
-					DB: db, Logger: discardLogger(), Extensions: indexedExtensions, ImageIDKey: testImageIDKey,
+					DB: db, Logger: storagetest.DiscardLogger(), Extensions: indexedExtensions,
+					ImageIDKey: testImageIDKey,
 					NumberingOverrides: map[string]map[string]naming.Override{
 						"Serien": {"Firefly": {Series: "bogus"}},
 					},
@@ -1600,7 +1582,8 @@ func TestNew(t *testing.T) {
 				// validateNumberingOverrides and each needs its own case.
 				name: "a per-season numbering override outside season-relative/absolute",
 				opts: scanner.Options{
-					DB: db, Logger: discardLogger(), Extensions: indexedExtensions, ImageIDKey: testImageIDKey,
+					DB: db, Logger: storagetest.DiscardLogger(), Extensions: indexedExtensions,
+					ImageIDKey: testImageIDKey,
 					NumberingOverrides: map[string]map[string]naming.Override{
 						"Serien": {"Firefly": {Seasons: map[int]library.NumberingMode{1: "bogus"}}},
 					},
@@ -1656,7 +1639,8 @@ func TestNew(t *testing.T) {
 		indexed := mediaFileAt(t, db, roots[0].ID, "Der Schuh des Manitu (2001).mp4")
 
 		withoutProbe, err := scanner.New(scanner.Options{
-			DB: db, Extensions: indexedExtensions, Logger: discardLogger(), ImageIDKey: testImageIDKey,
+			DB: db, Extensions: indexedExtensions, Logger: storagetest.DiscardLogger(),
+			ImageIDKey: testImageIDKey,
 		})
 		if err != nil {
 			t.Fatalf("New() with no Prober = %v, want a Scanner: a deployment without ffprobe "+
@@ -1724,8 +1708,8 @@ func TestNew(t *testing.T) {
 		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
 
 		s, err := scanner.New(scanner.Options{
-			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
-			ImageIDKey: testImageIDKey,
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions,
+			Logger: storagetest.DiscardLogger(), ImageIDKey: testImageIDKey,
 		})
 		if err != nil {
 			t.Fatalf("New() with no Roots = %v, want a Scanner: an empty set of configured roots "+

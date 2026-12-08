@@ -41,6 +41,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // childIdentityFilm is the fixture's name under the library root.
@@ -78,7 +79,7 @@ func TestScanKeepsAFileTheChildCannotRead(t *testing.T) {
 	}
 	dropped, err := media.New(media.Options{
 		Binary: fake.binary,
-		Logger: discardLogger(),
+		Logger: storagetest.DiscardLogger(),
 		RunAs:  &child,
 		// As fakeFFprobe.proberWithTimeout: the self-checks would log calls
 		// against no real file.
@@ -88,7 +89,8 @@ func TestScanKeepsAFileTheChildCannotRead(t *testing.T) {
 		t.Fatalf("media.New(RunAs: %+v) with the fake ffprobe = %v, want a Prober", child, err)
 	}
 
-	rescan := runScan(t, scannerWith(t, db, dropped, discardLogger()), scanner.Request{Full: true})
+	rescan := runScan(t, scannerWith(t, db, dropped, storagetest.DiscardLogger()),
+		scanner.Request{Full: true})
 
 	if rescan.State != scanner.StateCompleted || rescan.Error != "" {
 		t.Fatalf("rescan Status.State = %q, Status.Error = %q, want %q and empty — one file the "+

@@ -841,9 +841,9 @@ func TestStatus(t *testing.T) {
 		filmRoot, archiveRoot := roots[0], roots[1]
 
 		first := runScan(t, scannerFrom(t, scanner.Options{
-			DB: db, Prober: probe.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
-			Thumbnailer: ffmpeg.thumbnailer(t), ThumbnailDir: cacheDir,
-			Roots: []string{films, archive},
+			DB: db, Prober: probe.prober(t), Extensions: indexedExtensions,
+			Logger: storagetest.DiscardLogger(), Thumbnailer: ffmpeg.thumbnailer(t),
+			ThumbnailDir: cacheDir, Roots: []string{films, archive},
 		}), scanner.Request{})
 		if first.State != scanner.StateCompleted {
 			t.Fatalf("the first scan ended %q (%s), want %q", first.State, first.Error,
@@ -1104,8 +1104,8 @@ func TestStatus(t *testing.T) {
 				films := writeTree(t, "Casablanca.mp4")
 				roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
 				s := scannerFrom(t, scanner.Options{
-					DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
-					Roots: tc.roots(t, films),
+					DB: db, Prober: fake.prober(t), Extensions: indexedExtensions,
+					Logger: storagetest.DiscardLogger(), Roots: tc.roots(t, films),
 				})
 
 				status := runScan(t, s, scanner.Request{})
@@ -1490,7 +1490,7 @@ func TestStatus(t *testing.T) {
 			DB:               db,
 			Prober:           fake.prober(t),
 			Extensions:       indexedExtensions,
-			Logger:           discardLogger(),
+			Logger:           storagetest.DiscardLogger(),
 			ProbeConcurrency: 16,
 		})
 
@@ -1672,7 +1672,7 @@ func TestStatus(t *testing.T) {
 			DB:               db,
 			Prober:           fake.prober(t),
 			Extensions:       indexedExtensions,
-			Logger:           discardLogger(),
+			Logger:           storagetest.DiscardLogger(),
 			ProbeConcurrency: 16,
 		})
 
@@ -1747,7 +1747,7 @@ func TestStatus(t *testing.T) {
 			DB:               db,
 			Prober:           fake.prober(t),
 			Extensions:       indexedExtensions,
-			Logger:           discardLogger(),
+			Logger:           storagetest.DiscardLogger(),
 			ProbeConcurrency: 16,
 		})
 
@@ -2174,7 +2174,8 @@ func TestStatus(t *testing.T) {
 		backdateTombstone(t, indexPath, reapable.ID, time.Now().Add(-365*24*time.Hour))
 
 		s := scannerFrom(t, scanner.Options{
-			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions,
+			Logger: storagetest.DiscardLogger(),
 		})
 
 		status := runScan(t, s, scanner.Request{})
@@ -2350,7 +2351,8 @@ func TestStatus(t *testing.T) {
 		}
 
 		s := scannerFrom(t, scanner.Options{
-			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions,
+			Logger: storagetest.DiscardLogger(),
 		})
 
 		status := runScan(t, s, scanner.Request{})
@@ -2453,7 +2455,8 @@ func TestStatus(t *testing.T) {
 		vanished := seedIndexedRow(t, db, roots[0].ID, "Vanished (1999).mp4")
 
 		s := scannerFrom(t, scanner.Options{
-			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions,
+			Logger: storagetest.DiscardLogger(),
 		})
 
 		status := runScan(t, s, scanner.Request{})
@@ -2546,7 +2549,8 @@ func TestStatus(t *testing.T) {
 		vanished := seedIndexedRow(t, db, roots[0].ID, "Vanished (1999).mp4")
 
 		s := scannerFrom(t, scanner.Options{
-			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions,
+			Logger: storagetest.DiscardLogger(),
 		})
 
 		status := runScan(t, s, scanner.Request{})
@@ -2626,7 +2630,8 @@ func TestStatus(t *testing.T) {
 		roots := seedRoots(t, db,
 			library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
 		s := scannerFrom(t, scanner.Options{
-			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions,
+			Logger: storagetest.DiscardLogger(),
 		})
 
 		if first := runScan(t, s, scanner.Request{}); first.State != scanner.StateCompleted {
@@ -2745,7 +2750,8 @@ func TestStatus(t *testing.T) {
 		shielded := seedIndexedRow(t, db, roots[0].ID, "Serien/Dark.mp4")
 
 		s := scannerFrom(t, scanner.Options{
-			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions,
+			Logger: storagetest.DiscardLogger(),
 		})
 
 		status := runScan(t, s, scanner.Request{})
@@ -2826,7 +2832,8 @@ func TestStatus(t *testing.T) {
 		roots := seedRoots(t, db,
 			library.Library{Name: "Serien", Type: library.TypeSeries, Path: root})
 		s := scannerFrom(t, scanner.Options{
-			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions,
+			Logger: storagetest.DiscardLogger(),
 		})
 
 		if first := runScan(t, s, scanner.Request{}); first.State != scanner.StateCompleted {
@@ -3145,7 +3152,8 @@ func TestStatus(t *testing.T) {
 		roots := seedRoots(t, db,
 			library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
 		s := scannerFrom(t, scanner.Options{
-			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions,
+			Logger: storagetest.DiscardLogger(),
 		})
 
 		if first := runScan(t, s, scanner.Request{}); first.State != scanner.StateCompleted {
@@ -3227,7 +3235,8 @@ func TestStatus(t *testing.T) {
 		roots := seedRoots(t, db,
 			library.Library{Name: "Serien", Type: library.TypeSeries, Path: root})
 		s := scannerFrom(t, scanner.Options{
-			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions,
+			Logger: storagetest.DiscardLogger(),
 		})
 
 		if first := runScan(t, s, scanner.Request{}); first.State != scanner.StateCompleted {
@@ -3297,7 +3306,8 @@ func TestStatus(t *testing.T) {
 		roots := seedRoots(t, db,
 			library.Library{Name: "Serien", Type: library.TypeSeries, Path: root})
 		s := scannerFrom(t, scanner.Options{
-			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions,
+			Logger: storagetest.DiscardLogger(),
 		})
 
 		if first := runScan(t, s, scanner.Request{}); first.State != scanner.StateCompleted {
@@ -3378,7 +3388,8 @@ func TestStatus(t *testing.T) {
 		roots := seedRoots(t, db,
 			library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
 		s := scannerFrom(t, scanner.Options{
-			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions,
+			Logger: storagetest.DiscardLogger(),
 		})
 
 		if first := runScan(t, s, scanner.Request{}); first.State != scanner.StateCompleted {
@@ -3435,7 +3446,8 @@ func TestStatus(t *testing.T) {
 		roots := seedRoots(t, db,
 			library.Library{Name: "Serien", Type: library.TypeSeries, Path: root})
 		s := scannerFrom(t, scanner.Options{
-			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions,
+			Logger: storagetest.DiscardLogger(),
 		})
 
 		if first := runScan(t, s, scanner.Request{}); first.State != scanner.StateCompleted {
@@ -3498,7 +3510,8 @@ func TestStatus(t *testing.T) {
 		roots := seedRoots(t, db,
 			library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
 		s := scannerFrom(t, scanner.Options{
-			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions,
+			Logger: storagetest.DiscardLogger(),
 		})
 
 		if first := runScan(t, s, scanner.Request{}); first.State != scanner.StateCompleted {

@@ -209,7 +209,7 @@ func (f *fakeConverterFFmpeg) converter(t *testing.T) *media.SubtitleConverter {
 
 	converter, err := media.NewSubtitleConverter(media.SubtitleConverterOptions{
 		Binary: f.binary,
-		Logger: discardLogger(),
+		Logger: storagetest.DiscardLogger(),
 		// The self-check's own invocation would log a line against no real
 		// input; see fakeFFmpeg.thumbnailer.
 		SkipArgvSelfCheck: true,
@@ -287,7 +287,7 @@ func convertingOptions(db *storage.DB, probe *fakeFFprobe, ffmpeg *fakeConverter
 		DB:                db,
 		Prober:            probe.prober(t),
 		Extensions:        indexedExtensions,
-		Logger:            discardLogger(),
+		Logger:            storagetest.DiscardLogger(),
 		SubtitleConverter: ffmpeg.converter(t),
 		SubtitleDir:       subtitleDir,
 		SubtitleIDKey:     testSubtitleIDKey,
@@ -885,13 +885,15 @@ func TestConverterRefusedAtConstruction(t *testing.T) {
 	}{
 		{
 			name: "a converter with nowhere to cache",
-			opts: scanner.Options{DB: db, Extensions: indexedExtensions, Logger: discardLogger(), ImageIDKey: testImageIDKey,
+			opts: scanner.Options{DB: db, Extensions: indexedExtensions,
+				Logger: storagetest.DiscardLogger(), ImageIDKey: testImageIDKey,
 				SubtitleConverter: ffmpeg.converter(t), SubtitleIDKey: testSubtitleIDKey},
 			want: "subtitle cache directory",
 		},
 		{
 			name: "a converter with no key to name with",
-			opts: scanner.Options{DB: db, Extensions: indexedExtensions, Logger: discardLogger(), ImageIDKey: testImageIDKey,
+			opts: scanner.Options{DB: db, Extensions: indexedExtensions,
+				Logger: storagetest.DiscardLogger(), ImageIDKey: testImageIDKey,
 				SubtitleConverter: ffmpeg.converter(t), SubtitleDir: newSubtitleDir(t)},
 			want: "subtitle-id key",
 		},

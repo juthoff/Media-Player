@@ -202,7 +202,7 @@ func TestWalkRootFailsWhenTheRootItselfCannotBeSearched(t *testing.T) {
 
 	s := &Scanner{
 		extensions: map[string]struct{}{".mp4": {}},
-		logger:     discardingLogger(),
+		logger:     storagetest.DiscardLogger(),
 		imageIDKey: testImageIDKey,
 	}
 	lib := library.Library{ID: unregisteredLibraryID, Name: "Filme", Type: library.TypeMovie, Path: root}
@@ -245,7 +245,7 @@ func TestWalkRootProtectsWhatItCannotSearch(t *testing.T) {
 	root := unsearchableTree(t, false)
 	s := &Scanner{
 		extensions: map[string]struct{}{".mp4": {}},
-		logger:     discardingLogger(),
+		logger:     storagetest.DiscardLogger(),
 		imageIDKey: testImageIDKey,
 	}
 	lib := library.Library{ID: unregisteredLibraryID, Name: "Filme", Type: library.TypeMovie, Path: root}
@@ -317,7 +317,7 @@ func TestScanRootDoesNotReadAnUnsearchableDirectoryAsRenamed(t *testing.T) {
 	}
 
 	s := scanningScanner(t, t.Context(), db, proberPrinting(t, cannedProbeDocument),
-		discardingLogger())
+		storagetest.DiscardLogger())
 
 	_, unmatched, _, err := s.scanRoot(t.Context(), lib, scanMode{}, map[string]struct{}{})
 	if err != nil {
@@ -394,7 +394,7 @@ func TestScanRootResurrectsATombstonedRowWhoseWalkedPathIsOnlyRetained(t *testin
 	}
 
 	s := scanningScanner(t, t.Context(), db, proberPrinting(t, cannedProbeDocument),
-		discardingLogger())
+		storagetest.DiscardLogger())
 
 	if _, _, _, err := s.scanRoot(t.Context(), lib, scanMode{}, map[string]struct{}{}); err != nil {
 		t.Fatalf("scanRoot() = %v, want nil", err)

@@ -102,13 +102,14 @@ package api
 import (
 	"bytes"
 	"errors"
-	"io"
 	"log/slog"
 	"net"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // queueListener is a net.Listener handing out connections a scenario queued, in
@@ -457,7 +458,7 @@ func TestConnLimiterCounts(t *testing.T) {
 
 	// Discarded rather than captured: nothing here asserts on a log line, and
 	// the refusal record has its own scenario in connlimit_test.go.
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	logger := storagetest.DiscardLogger()
 
 	t.Run("an address leaves no entry behind when its last connection closes", func(t *testing.T) {
 		// Attributes checked: the count for the address and the number of

@@ -53,14 +53,13 @@ package scanner
 import (
 	"context"
 	"errors"
-	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/juthoff/Media-Player/server/internal/fakeexec"
 	"github.com/juthoff/Media-Player/server/internal/media"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // proberPrinting stands ffprobe up as a script that prints stdout verbatim and
@@ -85,7 +84,7 @@ func proberPrinting(t *testing.T, stdout string) *media.Prober {
 
 	prober, err := media.New(media.Options{
 		Binary: binary,
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Logger: storagetest.DiscardLogger(),
 		// The script exits zero whatever it is handed, so the self-check would
 		// pass regardless — skipped for consistency with every other
 		// fake-ffprobe construction in this package.
@@ -108,7 +107,7 @@ func probeOnly(t *testing.T, prober *media.Prober) *Scanner {
 	return &Scanner{
 		prober:           prober,
 		probeConcurrency: defaultProbeConcurrency,
-		logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+		logger:           storagetest.DiscardLogger(),
 	}
 }
 
@@ -129,7 +128,7 @@ func TestProbeAllOnACancelledScan(t *testing.T) {
 	}
 	prober, err := media.New(media.Options{
 		Binary:            binary,
-		Logger:            slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Logger:            storagetest.DiscardLogger(),
 		SkipArgvSelfCheck: true,
 	})
 	if err != nil {

@@ -33,6 +33,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 func TestShutdownStopsWaitingWhenTheCallerGivesUp(t *testing.T) {
@@ -48,7 +50,7 @@ func TestShutdownStopsWaitingWhenTheCallerGivesUp(t *testing.T) {
 	s := &Scanner{
 		done:   done,
 		cancel: func() { cancelled = true },
-		logger: discardingLogger(),
+		logger: storagetest.DiscardLogger(),
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -80,7 +82,7 @@ func TestShutdownReturnsAtOnceWithNoRunInFlight(t *testing.T) {
 	t.Parallel()
 
 	cancelled := false
-	s := &Scanner{cancel: func() { cancelled = true }, logger: discardingLogger()}
+	s := &Scanner{cancel: func() { cancelled = true }, logger: storagetest.DiscardLogger()}
 
 	// A live context, so a nil error here can only mean the nil-done arm
 	// returned rather than a deadline expiring.

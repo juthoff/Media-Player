@@ -48,6 +48,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 	"github.com/juthoff/Media-Player/server/internal/streaming"
 )
 
@@ -77,7 +78,7 @@ func serveCaches(t *testing.T, db *storage.DB, scan *scanner.Scanner, root libra
 
 	stream, err := streaming.New(streaming.Options{
 		DB:         db,
-		Logger:     discardLogger(),
+		Logger:     storagetest.DiscardLogger(),
 		SigningKey: []byte("a signing key long enough for the streamer to accept"),
 		Roots:      []string{root.Path},
 	})
@@ -86,14 +87,14 @@ func serveCaches(t *testing.T, db *storage.DB, scan *scanner.Scanner, root libra
 	}
 	credentials, err := auth.New(auth.Options{
 		DB:         db,
-		Logger:     discardLogger(),
+		Logger:     storagetest.DiscardLogger(),
 		AdminToken: "an admin token long enough for the authenticator",
 	})
 	if err != nil {
 		t.Fatalf("auth.New() = %v, want an authenticator", err)
 	}
 	server, err := api.New(api.Options{
-		Logger:       discardLogger(),
+		Logger:       storagetest.DiscardLogger(),
 		DB:           db,
 		Scanner:      scan,
 		Streamer:     stream,
@@ -154,7 +155,7 @@ func TestAScanCachesUnderTheNameTheAPIServes(t *testing.T) {
 		DB:                db,
 		Prober:            probe.prober(t),
 		Extensions:        indexedExtensions,
-		Logger:            discardLogger(),
+		Logger:            storagetest.DiscardLogger(),
 		Thumbnailer:       newFFmpeg(t).thumbnailer(t),
 		ThumbnailDir:      thumbnailDir,
 		SubtitleConverter: newConverterFFmpeg(t).converter(t),

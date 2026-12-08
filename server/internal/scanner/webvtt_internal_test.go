@@ -76,7 +76,7 @@ func idleConverter(t *testing.T) (*media.SubtitleConverter, string) {
 
 	converter, err := media.NewSubtitleConverter(media.SubtitleConverterOptions{
 		Binary:            binary,
-		Logger:            discardingLogger(),
+		Logger:            storagetest.DiscardLogger(),
 		SkipArgvSelfCheck: true,
 	})
 	if err != nil {
@@ -99,7 +99,7 @@ func TestConvertSubtitlesDoesNothingForACancelledScan(t *testing.T) {
 		subtitleDir:          subtitleDir,
 		subtitleIDKey:        testImageIDKey,
 		thumbnailConcurrency: defaultThumbnailConcurrency,
-		logger:               discardingLogger(),
+		logger:               storagetest.DiscardLogger(),
 	}
 	indexed := map[string]library.MediaFile{
 		"Casablanca (1942).mp4": mediaFileWithRuntime("mf_one", "Casablanca (1942).mp4"),
@@ -137,7 +137,7 @@ func countingConverter(t *testing.T) (*media.SubtitleConverter, string) {
 
 	converter, err := media.NewSubtitleConverter(media.SubtitleConverterOptions{
 		Binary:            binary,
-		Logger:            discardingLogger(),
+		Logger:            storagetest.DiscardLogger(),
 		SkipArgvSelfCheck: true,
 	})
 	if err != nil {
@@ -296,7 +296,7 @@ func TestConvertSubtitlesSkipsACacheDirectoryItCannotOpen(t *testing.T) {
 		subtitleDir:          subtitleDir,
 		subtitleIDKey:        testImageIDKey,
 		thumbnailConcurrency: defaultThumbnailConcurrency,
-		logger:               discardingLogger(),
+		logger:               storagetest.DiscardLogger(),
 	}
 	produced := map[string]struct{}{}
 
@@ -353,7 +353,7 @@ func swappingConverter(t *testing.T, cacheDir, moved, elsewhere string) (*media.
 
 	converter, err := media.NewSubtitleConverter(media.SubtitleConverterOptions{
 		Binary:            binary,
-		Logger:            discardingLogger(),
+		Logger:            storagetest.DiscardLogger(),
 		SkipArgvSelfCheck: true,
 	})
 	if err != nil {
@@ -417,7 +417,7 @@ func TestConvertSubtitlesStaysInTheCheckedDirectoryAfterASwap(t *testing.T) {
 		subtitleDir:          cacheDir,
 		subtitleIDKey:        testImageIDKey,
 		thumbnailConcurrency: 1,
-		logger:               discardingLogger(),
+		logger:               storagetest.DiscardLogger(),
 	}
 	produced := map[string]struct{}{}
 

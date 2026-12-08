@@ -67,8 +67,6 @@
 package scanner
 
 import (
-	"io"
-	"log/slog"
 	"path/filepath"
 	"testing"
 	"time"
@@ -77,27 +75,21 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/media"
 	"github.com/juthoff/Media-Player/server/internal/naming"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
-
-// discardingLogger is the logger every fixture here uses.
-//
-// Named for what it does rather than shortened, and separate from the one
-// scanner_test.go's discardLogger returns, which is in the other test package.
-func discardingLogger() *slog.Logger {
-	return slog.New(slog.NewTextHandler(io.Discard, nil))
-}
 
 // closedIndex opens a real, migrated index and closes it, so that every call
 // against it fails the way a scan running into a closed handle would.
 //
 // The close is the fixture rather than an accident of teardown: no Cleanup is
-// registered, because closing twice is what would be the accident.
+// registered, because closing twice is what would be the accident. That is why
+// it calls storage.Open itself and not storagetest.Open, which registers one.
 func closedIndex(t *testing.T) *storage.DB {
 	t.Helper()
 
 	db, err := storage.Open(t.Context(), storage.Options{
 		Path:   filepath.Join(t.TempDir(), "index.db"),
-		Logger: discardingLogger(),
+		Logger: storagetest.DiscardLogger(),
 	})
 	if err != nil {
 		t.Fatalf("opening the index: %v", err)
@@ -117,7 +109,7 @@ func closedIndex(t *testing.T) *storage.DB {
 func deadScanner(t *testing.T) *Scanner {
 	t.Helper()
 
-	return &Scanner{db: closedIndex(t), logger: discardingLogger()}
+	return &Scanner{db: closedIndex(t), logger: storagetest.DiscardLogger()}
 }
 
 // seriesLibrary is a library value for a series root that has no row anywhere.
@@ -212,19 +204,7 @@ func TestApplyProbesMarksARetainedPathPresent(t *testing.T) {
 	// since the walk produced no files at all — only a name it could not stat.
 	t.Parallel()
 
-	db, err := storage.Open(t.Context(), storage.Options{
-		Path:   filepath.Join(t.TempDir(), "index.db"),
-		Logger: discardingLogger(),
-	})
-	if err != nil {
-		t.Fatalf("opening the index: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("closing the index: %v", err)
-		}
-	})
-	s := &Scanner{db: db, logger: discardingLogger()}
+	s := &Scanner{db: storagetest.Open(t), logger: storagetest.DiscardLogger()}
 
 	// The state a walk leaves for a file it listed but could not examine: the
 	// name is retained, no walkedFile is produced for it, and its stored row —

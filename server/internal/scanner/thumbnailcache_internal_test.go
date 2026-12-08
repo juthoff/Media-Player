@@ -107,6 +107,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/cachefile"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // idleThumbnailer returns a Thumbnailer over a script that would fail if it ever
@@ -128,7 +129,7 @@ func idleThumbnailer(t *testing.T) (*media.Thumbnailer, string) {
 
 	thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{
 		Binary: binary,
-		Logger: discardingLogger(),
+		Logger: storagetest.DiscardLogger(),
 		// The script rejects everything it is handed, so every self-check
 		// would refuse this binary at construction — which is the point of
 		// those checks and not what any scenario here is about.
@@ -167,7 +168,7 @@ func TestTightenThumbnailDirLeavesADirectoryItCannotOpen(t *testing.T) {
 	absent := filepath.Join(dir, "absent")
 
 	for _, path := range []string{file, absent} {
-		if root := tightenThumbnailDir(t.Context(), discardingLogger(), path); root != nil {
+		if root := tightenThumbnailDir(t.Context(), storagetest.DiscardLogger(), path); root != nil {
 			_ = root.Close()
 			t.Errorf("tightenThumbnailDir(%s) = a root, want nil: a path that cannot be opened as a "+
 				"directory has no checked descriptor to write through (#709)", path)
@@ -202,7 +203,7 @@ func TestThumbnailAllExtractsNothingForACancelledScan(t *testing.T) {
 		thumbnailer:          thumbnailer,
 		thumbnailDir:         cacheDir,
 		thumbnailConcurrency: defaultThumbnailConcurrency,
-		logger:               discardingLogger(),
+		logger:               storagetest.DiscardLogger(),
 		// A valid key, so the loop reaches the cancellation check under test
 		// rather than stopping at a refused one first.
 		imageIDKey: testImageIDKey,
@@ -265,7 +266,7 @@ func TestThumbnailAllStopsAtARefusedKey(t *testing.T) {
 		thumbnailer:          thumbnailer,
 		thumbnailDir:         filepath.Join(t.TempDir(), "thumbnails"),
 		thumbnailConcurrency: defaultThumbnailConcurrency,
-		logger:               discardingLogger(),
+		logger:               storagetest.DiscardLogger(),
 	}
 
 	current := map[string]library.MediaFile{
@@ -349,7 +350,7 @@ func TestWriteAtomicallyLandsInTheCheckedDirectory(t *testing.T) {
 		t.Fatalf("linking the cache path to its directory: %v", err)
 	}
 
-	root := tightenCacheDir(t.Context(), discardingLogger(), link, thumbnailWords)
+	root := tightenCacheDir(t.Context(), storagetest.DiscardLogger(), link, thumbnailWords)
 	if root == nil {
 		t.Fatalf("tightenCacheDir(%s) = nil, want a root on the directory it links to", link)
 	}
@@ -665,7 +666,7 @@ func swappingThumbnailer(t *testing.T, cacheDir, moved, elsewhere string) (*medi
 
 	thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{
 		Binary: binary,
-		Logger: discardingLogger(),
+		Logger: storagetest.DiscardLogger(),
 		// See idleThumbnailer: the self-checks would refuse a script.
 		SkipArgvSelfCheck: true,
 	})
@@ -709,7 +710,7 @@ func TestThumbnailAllStaysInTheCheckedDirectoryAfterASwap(t *testing.T) {
 		thumbnailer:          thumbnailer,
 		thumbnailDir:         cacheDir,
 		thumbnailConcurrency: 1,
-		logger:               discardingLogger(),
+		logger:               storagetest.DiscardLogger(),
 		imageIDKey:           testImageIDKey,
 	}
 

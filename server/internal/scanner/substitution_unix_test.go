@@ -108,7 +108,7 @@ func scannerWithConcurrency(t *testing.T, db *storage.DB, fake *fakeFFprobe, con
 		DB:               db,
 		Prober:           fake.prober(t),
 		Extensions:       indexedExtensions,
-		Logger:           discardLogger(),
+		Logger:           storagetest.DiscardLogger(),
 		ProbeConcurrency: concurrency,
 		ImageIDKey:       testImageIDKey,
 		Roots:            indexedRootPaths(t, db),

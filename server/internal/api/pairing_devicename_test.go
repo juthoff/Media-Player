@@ -39,8 +39,8 @@
 // failure this file exists to catch in the code under test. A table row's
 // scenario name says what is really there when the value itself cannot.
 //
-// The harness — newHandler, newAuth, openIndex, discardLogger, sendAs, doAs and
-// decodeJSON — lives in api_test.go and handlers_test.go; startPairing,
+// The harness — newHandler, newAuth, openIndex, sendAs, doAs and decodeJSON —
+// lives in api_test.go and handlers_test.go; startPairing,
 // approvePairing and assertAbsent live in pairing_test.go, as does
 // deviceNameMaxLength.
 //
@@ -133,6 +133,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/api"
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
 	"github.com/juthoff/Media-Player/server/internal/auth"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 const (
@@ -640,7 +641,7 @@ func TestStartPairingStripsDeviceName(t *testing.T) {
 		// the one RemoteAddr httptest writes, and leaving both bounds in force
 		// would leave the answer ambiguous about which produced it.
 		db := openIndex(t)
-		credentials := newAuth(t, db, discardLogger(), auth.Options{
+		credentials := newAuth(t, db, storagetest.DiscardLogger(), auth.Options{
 			AdminToken:                     testAdminToken,
 			MaxOpenAttempts:                1,
 			MaxOpenAttemptsPerAddressGroup: -1,

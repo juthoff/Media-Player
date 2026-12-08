@@ -74,7 +74,6 @@ package api_test
 import (
 	"bytes"
 	"context"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -85,6 +84,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/api"
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
 	"github.com/juthoff/Media-Player/server/internal/auth"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // openRoutes are the routes that may be reached with no credential at all,
@@ -160,12 +160,6 @@ func requestFor(pattern string) (method, target string) {
 		}
 	})
 	return method, target
-}
-
-// discardLogger is a logger that records nothing. Two scenarios build their own
-// authenticator and have to hand it one; neither is about what it says.
-func discardLogger() *slog.Logger {
-	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
 // capturingLogger returns a logger writing JSON into a buffer the caller can
@@ -423,7 +417,8 @@ func TestAuthentication(t *testing.T) {
 		// expire — so "the next request is refused" is the whole of what revoking
 		// means from a client's side.
 		db := openIndex(t)
-		credentials := newAuth(t, db, discardLogger(), auth.Options{AdminToken: testAdminToken})
+		credentials := newAuth(t, db, storagetest.DiscardLogger(),
+			auth.Options{AdminToken: testAdminToken})
 		handler := newHandler(t, api.Options{DB: db, Auth: credentials})
 		device := harness(t, handler).device
 		token := "Bearer " + harness(t, handler).deviceToken
@@ -519,7 +514,7 @@ func TestAuthentication(t *testing.T) {
 		// bargain: it fails closed, so nothing can be approved and therefore nothing
 		// new can pair, while a household that already paired keeps browsing.
 		db := openIndex(t)
-		credentials := newAuth(t, db, discardLogger(), auth.Options{})
+		credentials := newAuth(t, db, storagetest.DiscardLogger(), auth.Options{})
 		handler := newHandler(t, api.Options{DB: db, Auth: credentials})
 
 		// The token an operator believes they configured. Presenting it must not

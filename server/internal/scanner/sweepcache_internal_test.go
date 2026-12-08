@@ -83,6 +83,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/cachefile"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // The four shapes a cache directory can hold, spelled with the identifier width
@@ -106,19 +107,7 @@ const (
 func liveIndex(t *testing.T) *storage.DB {
 	t.Helper()
 
-	db, err := storage.Open(t.Context(), storage.Options{
-		Path:   filepath.Join(t.TempDir(), "index.db"),
-		Logger: discardingLogger(),
-	})
-	if err != nil {
-		t.Fatalf("opening the index: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("closing the index: %v", err)
-		}
-	})
-	return db
+	return storagetest.Open(t)
 }
 
 // sweeper builds a Scanner that has nothing but a cache directory and an index.
@@ -131,7 +120,9 @@ func sweeper(t *testing.T, db *storage.DB, cacheDir string) *Scanner {
 
 	// imageIDKey as New would insist, so a scenario that grows into deriving
 	// an id meets a valid key rather than a refusal.
-	return &Scanner{db: db, thumbnailDir: cacheDir, logger: discardingLogger(), imageIDKey: testImageIDKey}
+	return &Scanner{
+		db: db, thumbnailDir: cacheDir, logger: storagetest.DiscardLogger(), imageIDKey: testImageIDKey,
+	}
 }
 
 func TestSweepThumbnailsKeepsEverythingWhenTheIndexWillNotAnswer(t *testing.T) {
