@@ -9,9 +9,9 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/naming"
 )
 
-// reconcileMovies turns the files routeOf makes films into films: every file
-// of a movie root but those its embedded media kind routes elsewhere, and the
-// Movie-tagged files of a series root (#601).
+// reconcileMovies turns the files routeOf makes films, rp.routes.movies, into
+// films: every file of a movie root but those its embedded media kind routes
+// elsewhere, and the Movie-tagged files of a series root (#601).
 //
 // One file is one film. Each field is taken from the file's embedded tag when
 // it carries a usable one and from the path otherwise (#599): the title from
@@ -31,25 +31,19 @@ import (
 // of an untouched library from moving every updated_at in the table, and with it
 // what makes a client's "has anything changed" question answerable.
 //
-// images are the thumbnails this scan cached, keyed by media file identifier and
-// produced by thumbnailAll. A file missing from it means "keep whatever the row
-// holds", which carryImage is what applies. desc is what this scan's sidecars
-// said, keyed by the file's relative path and produced by readSidecars, and
-// consulted only for a file with no embedded description; a file missing from
-// it means "no description", which descriptions.resolveTagged applies — the
-// opposite rule, for the reason descriptions.resolve's doc gives.
-func (s *Scanner) reconcileMovies(
-	ctx context.Context,
-	lib library.Library,
-	current map[string]library.MediaFile,
-	index rootIndex,
-	images map[string]string,
-	desc *descriptions,
-) ([]finding, error) {
+// rp.images are the thumbnails this scan cached, keyed by media file
+// identifier and produced by thumbnailAll. A file missing from it means "keep
+// whatever the row holds", which carryImage is what applies. rp.desc is what
+// this scan's sidecars said, keyed by the file's relative path and produced by
+// readSidecars, and consulted only for a file with no embedded description; a
+// file missing from it means "no description", which
+// descriptions.resolveTagged applies — the opposite rule, for the reason
+// descriptions.resolve's doc gives.
+func (rp *rootPass) reconcileMovies(ctx context.Context) ([]finding, error) {
 	var findings []finding
 
-	for _, relPath := range slices.Sorted(maps.Keys(current)) {
-		file := current[relPath]
+	for _, relPath := range slices.Sorted(maps.Keys(rp.routes.movies)) {
+		file := rp.routes.movies[relPath]
 
 		parsed, unmatched := naming.ParseMovie(relPath)
 		tagTitle := naming.EmbeddedTitle(file.TagTitle)
@@ -65,7 +59,7 @@ func (s *Scanner) reconcileMovies(
 		}
 
 		want := library.Movie{
-			LibraryID:       lib.ID,
+			LibraryID:       rp.lib.ID,
 			MediaFileID:     file.ID,
 			Title:           parsed.Title,
 			Year:            parsed.Year,
@@ -80,7 +74,7 @@ func (s *Scanner) reconcileMovies(
 			want.Year = file.TagYear
 		}
 
-		have, known := index.movies[file.ID]
+		have, known := rp.index.movies[file.ID]
 		// This scan's image when it produced one, and otherwise whatever the row
 		// already held: Upsert writes every column it is given, so rebuilding a
 		// film's row must not throw away the picture a previous scan generated
@@ -89,15 +83,15 @@ func (s *Scanner) reconcileMovies(
 		// Genres are nil. The description's and the genres' stored values are
 		// only ever a fallback for a sidecar that could not be read — see
 		// descriptions.resolve.
-		want.ImageID = carryImage(images, file.ID, have.ImageID)
-		want.Description = desc.resolveTagged(relPath, file.TagDescription, have.Description)
-		want.Genres = desc.resolveGenres(relPath, file.TagGenre, have.Genres)
+		want.ImageID = carryImage(rp.images, file.ID, have.ImageID)
+		want.Description = rp.desc.resolveTagged(relPath, file.TagDescription, have.Description)
+		want.Genres = rp.desc.resolveGenres(relPath, file.TagGenre, have.Genres)
 
 		if known && movieUnchanged(have, want) {
 			continue
 		}
 
-		if _, err := s.db.Movies().Upsert(ctx, want); err != nil {
+		if _, err := rp.scanner.db.Movies().Upsert(ctx, want); err != nil {
 			return nil, err
 		}
 	}

@@ -66,14 +66,14 @@ const thumbnailFileMode = 0o640
 // is what enforces the floor on that path too.
 const thumbnailDirMode = 0o750
 
-// thumbnailAll makes sure every file in current has a cached thumbnail, and
+// thumbnailAll makes sure every file in rp.indexed has a cached thumbnail, and
 // returns the image identifier of each one that does, keyed by media file
 // identifier.
 //
 // Keyed by identifier rather than by relative path because the two title passes
 // hold the file at the line where the image is assigned, and because the series
-// path spells a relative path two ways — the root-relative key of current, and
-// the folder-stripped form handed to the parser. A key with one spelling cannot
+// path spells a relative path two ways — the root-relative key of rp.indexed,
+// and the folder-stripped form handed to the parser. A key with one spelling cannot
 // be looked up with the other by mistake.
 //
 // The identifier is derived from the file's own identity — library, path, size
@@ -156,24 +156,20 @@ const thumbnailDirMode = 0o750
 // A cancelled scan stops the loop and returns what it has rather than erroring:
 // the caller is shutting down, the titles it has already got are still worth
 // writing, and a worker that was interrupted is deliberately not logged.
-func (s *Scanner) thumbnailAll(
-	ctx context.Context,
-	lib library.Library,
-	current map[string]library.MediaFile,
-) (map[string]string, error) {
-	images := make(map[string]string, len(current))
-	if s.thumbnailer == nil {
+func (rp *rootPass) thumbnailAll(ctx context.Context) (map[string]string, error) {
+	images := make(map[string]string, len(rp.indexed))
+	if rp.scanner.thumbnailer == nil {
 		// This deployment has no ffmpeg. The scan indexes normally and generates
 		// nothing; the warning was written once at startup rather than once per
 		// file here.
 		return images, nil
 	}
 
-	if err := os.MkdirAll(s.thumbnailDir, thumbnailDirMode); err != nil {
+	if err := os.MkdirAll(rp.scanner.thumbnailDir, thumbnailDirMode); err != nil {
 		// One line for the whole root rather than one per file: if the cache
 		// directory cannot be created, every extraction below would fail
 		// identically and the reason is the same for all of them.
-		s.logger.WarnContext(ctx, "could not create the thumbnail cache directory",
+		rp.scanner.logger.WarnContext(ctx, "could not create the thumbnail cache directory",
 			"error", err)
 		return images, nil
 	}
@@ -181,7 +177,7 @@ func (s *Scanner) thumbnailAll(
 	// from a snapshot, or created by an earlier build under a looser umask, keeps
 	// whatever mode it carries — tightenThumbnailDir is what checks for that
 	// rather than trusting the mode just asked for.
-	cache := tightenThumbnailDir(ctx, s.logger, s.thumbnailDir)
+	cache := tightenThumbnailDir(ctx, rp.scanner.logger, rp.scanner.thumbnailDir)
 	if cache == nil {
 		// Warned about inside; one line for the whole root, as above.
 		return images, nil
@@ -193,7 +189,7 @@ func (s *Scanner) thumbnailAll(
 	var (
 		mu    sync.Mutex
 		wg    sync.WaitGroup
-		slots = make(chan struct{}, s.thumbnailConcurrency)
+		slots = make(chan struct{}, rp.scanner.thumbnailConcurrency)
 		// oversizedGeometry counts files skipped by the DecodableGeometry check
 		// below, for the one aggregated line logged after the loop rather than
 		// a line per file (#209). Read only after the loop below has finished —
@@ -209,8 +205,8 @@ func (s *Scanner) thumbnailAll(
 
 	// Sorted so that two scans of one unchanged library extract and log in the
 	// same order, the same reason reconcileSeries sorts its folders.
-	for _, relPath := range slices.Sorted(maps.Keys(current)) {
-		file := current[relPath]
+	for _, relPath := range slices.Sorted(maps.Keys(rp.indexed)) {
+		file := rp.indexed[relPath]
 		duration, usable := runtimeOf(file.DurationSeconds)
 		if !usable {
 			continue
@@ -283,7 +279,7 @@ func (s *Scanner) thumbnailAll(
 		// again wherever Extract is called below — the same reason relPath and
 		// duration are already locals here rather than repeated field reads.
 		streamIndex := *file.VideoStreamIndex
-		id, err := thumbnailID(s.imageIDKey, file)
+		id, err := thumbnailID(rp.scanner.imageIDKey, file)
 		if err != nil {
 			// A key fault fails every file alike, so there is no point trying
 			// the next one. Kept rather than returned so the workers already
@@ -320,7 +316,7 @@ func (s *Scanner) thumbnailAll(
 		wg.Go(func() {
 			defer func() { <-slots }()
 
-			image, err := s.thumbnailer.Extract(ctx, lib.Path, relPath, duration, streamIndex)
+			image, err := rp.scanner.thumbnailer.Extract(ctx, rp.lib.Path, relPath, duration, streamIndex)
 			if err != nil {
 				// Only Canceled is swallowed. It means Shutdown stopped the scan,
 				// so every worker in flight would report the same thing and a
@@ -336,8 +332,8 @@ func (s *Scanner) thumbnailAll(
 					// counterpart, it does not stop this pass — see that error's
 					// own comment for why an extraction that never happened only
 					// costs a picture, not the title's row.
-					s.logger.WarnContext(ctx, "could not generate a thumbnail",
-						"library", lib.Name, "file", relPath, "error", err)
+					rp.scanner.logger.WarnContext(ctx, "could not generate a thumbnail",
+						"library", rp.lib.Name, "file", relPath, "error", err)
 				}
 				return
 			}
@@ -348,8 +344,8 @@ func (s *Scanner) thumbnailAll(
 				// authentication, and the same "no path in the log" rule
 				// media.Extract's own errors already follow above applies to
 				// it too.
-				s.logger.WarnContext(ctx, "could not write a thumbnail to the cache",
-					"library", lib.Name, "file", relPath, "error", withoutPath(err))
+				rp.scanner.logger.WarnContext(ctx, "could not write a thumbnail to the cache",
+					"library", rp.lib.Name, "file", relPath, "error", withoutPath(err))
 				return
 			}
 
@@ -369,8 +365,8 @@ func (s *Scanner) thumbnailAll(
 	// per-file into log noise (#209). Guarded on the count so a root with
 	// nothing to report — the ordinary case — logs nothing at all.
 	if oversizedGeometry > 0 {
-		s.logger.WarnContext(ctx, "files declare a frame larger than this server will decode",
-			"library", lib.Name, "count", oversizedGeometry)
+		rp.scanner.logger.WarnContext(ctx, "files declare a frame larger than this server will decode",
+			"library", rp.lib.Name, "count", oversizedGeometry)
 	}
 
 	return images, keyErr

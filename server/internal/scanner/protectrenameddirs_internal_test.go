@@ -528,8 +528,10 @@ func TestProtectRenamedDirs(t *testing.T) {
 			s := &Scanner{logger: slog.New(slog.NewJSONHandler(&written, nil))}
 			hiddenBefore := maps.Clone(tc.walked.hiddenDirs)
 
-			got := s.protectRenamedDirs(t.Context(), renameTestLibrary, tc.walked,
-				rootIndex{files: tc.rows}, tc.skipped)
+			got := (&rootPass{
+				scanner: s, lib: renameTestLibrary, walked: tc.walked,
+				index: rootIndex{files: tc.rows}, skippedSet: tc.skipped,
+			}).protectRenamedDirs(t.Context())
 
 			var want []finding
 			for _, dir := range tc.want {

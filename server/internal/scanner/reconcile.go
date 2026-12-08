@@ -104,69 +104,146 @@ type rootIndex struct {
 	episodes map[string]library.Episode
 }
 
-// rootPass is the state the title passes of one root share during one scan:
-// what scanRoot's earlier passes settled about the root, held in one value so
-// that a pass takes it whole rather than each piece as its own parameter.
-// reconcileTitles and reconcileSeries are its methods, and reconcileTitles
-// runs reconcileSeries on the same pass.
+// rootPass is the state the passes of one root share during one scan: the
+// root, what the scan was asked to do with it, and everything each pass
+// settles for the ones after it, held in one value so that a pass takes it
+// whole rather than each piece as its own parameter. The passes are its
+// methods, and scanRoot calls them in order.
 //
-// scanRoot builds it, once per root per scan, after the removal pass, the
-// thumbnails and the sidecars have produced what it holds and immediately
-// before the titles are written. It lasts for that one call: nothing keeps it
-// once scanRoot returns, and no pass is shared between roots or scans.
+// scanRoot builds one per call, before the walk, and it lasts for that call:
+// nothing keeps it once scanRoot returns, and no pass is shared between roots
+// or scans.
 //
-// No method assigns a field, so every field holds the value scanRoot gave it
-// for as long as the pass lives. lib, routes, removed, images, desc and
-// reapable are read-only, and so is everything they refer to. What a method
-// may write is what the other three refer to, and each is the very object
-// scanRoot holds, so scanRoot sees the write once the method returns:
-// reconcileTitles deletes from index.movies and index.episodes and sets
-// plan.lost; reconcileSeries has plan record the lookalike collisions of its
-// parses and sets summary.AmbiguousSeasons. index.files, index.byPath,
-// index.series and index.seasons are read-only like the rest.
+// Every field is assigned by scanRoot and by nothing else, at most once, and
+// before the first pass that reads it. scanner, lib, mode, produced and summary
+// are set in the literal that builds the pass. Each of the others is set by one
+// statement of scanRoot, from what the pass that produces it returned, in the
+// order the fields are declared in; the field's own comment names the pass and
+// the first pass to read it. No method assigns a field: a method returns what
+// it produces and scanRoot stores it, so a field's value never changes under
+// the methods that read it. A field whose assignment a root's scan does not
+// reach keeps its zero value, and its comment says for which roots that is.
 //
-// Not safe for concurrent use, and nothing guards it: its methods run one
-// after the other on the goroutine scanRoot runs on. No worker goroutine
-// touches a field. thumbnailAll's workers fill images under that function's
-// own mutex, and it waits for every one of them before it returns the map
-// scanRoot puts here.
+// What a method may write is what a field refers to, and each such object is
+// the one every later reader of the field sees:
+//
+//   - protectRenamedDirs adds to skippedSet, and is its last writer.
+//   - applyProbes and removeVanished count into summary, and reconcileSeries
+//     sets its AmbiguousSeasons.
+//   - removeVanished has plan cache the scopes it asked about and count the
+//     rows it kept; reconcileTitles sets plan.lost; reconcileSeries has plan
+//     record the lookalike collisions of its parses.
+//   - reconcileTitles deletes from index.movies and index.episodes.
+//   - protectSurvivors and convertSubtitles add to produced, as scanRoot
+//     itself does for the thumbnails and, through untouched, for a root it
+//     returns untouched.
+//
+// Everything else a field holds or refers to is read-only once assigned.
+//
+// Not safe for concurrent use: scanRoot and the methods run one after the
+// other on one goroutine, and scanRoot assigns a field only between two
+// passes. Two passes start workers, thumbnailAll and convertSubtitles, and
+// each waits for every one of them before it returns, so no worker outlives
+// the statement that started it. A worker reads scanner, lib and produced,
+// none of which is assigned after the pass is built. The one thing a worker
+// writes is the map produced refers to, in convertSubtitles, under that
+// method's own mutex, which the method's own goroutine takes for the same map.
 type rootPass struct {
-	// scanner is the Scanner whose scan this is. A pass reaches the database,
-	// the logger and the Scanner's own helpers through it.
+	// scanner is the Scanner whose scan this is, set when the pass is built. A
+	// pass reaches the database, the logger and the Scanner's own settings and
+	// helpers through it.
 	scanner *Scanner
-	// lib is the root being reconciled, a copy of the one scanRoot was given.
+	// lib is the root being reconciled, a copy of the one scanRoot was given,
+	// set when the pass is built.
 	lib library.Library
-	// index is the snapshot loadRoot took of the root, a copy of scanRoot's
-	// rootIndex and so the same maps. reconcileTitles deletes from its movies
-	// and episodes, as those fields' own docs say.
-	index rootIndex
-	// plan is the root's series plan, the one scanRoot goes on to read its
-	// withheld folders and collisions from. Nil for a root with no series to
-	// write or prune, on which reconcileTitles never runs reconcileSeries.
-	plan *seriesPlan
-	// routes is the root's indexed files split by what each becomes, as
-	// routeFiles settled it. Its three maps are scanRoot's own.
-	routes routedFiles
-	// removed is the rows the removal pass tombstoned this scan, in path
-	// order. Nil when it tombstoned none, and for a root whose removal pass
-	// scanRoot skipped.
-	removed []library.MediaFile
-	// images is the thumbnails this scan cached, keyed by media file
-	// identifier, as thumbnailAll returned them.
-	images map[string]string
-	// desc is what the root's sidecars said, as readSidecars returned it. Nil
-	// for a root with no sidecars at all.
-	desc *descriptions
-	// summary is the root's summary, the one scanRoot returns. reconcileSeries
-	// sets its AmbiguousSeasons.
+	// mode is what the scan was asked to do, set when the pass is built.
+	// scanRoot reads allowEmptyRoot and full; discoverSubtitles reads full.
+	mode scanMode
+	// produced is the scan-wide set scanRoot was given, set when the pass is
+	// built: the image identifier of every frame and the name of every
+	// subtitle this root has in the caches, which the sweep spares. It
+	// outlives the pass, and only ever grows.
+	produced map[string]struct{}
+	// summary is the root's summary, which scanRoot returns a copy of, set
+	// when the pass is built. scanRoot sets its FilesSeen; applyProbes counts
+	// its FilesAdded and FilesUpdated, removeVanished its FilesRemoved, and
+	// reconcileSeries sets its AmbiguousSeasons.
 	summary *LibrarySummary
+	// walked is what walkRoot found under the root, assigned from its return.
+	// loadRoot is the first pass to read it. scanRoot returns before any pass
+	// reads it when the walk fails.
+	walked walkResult
+	// index is the snapshot loadRoot took of what the index held for the root
+	// before this scan wrote anything, assigned from its return.
+	// protectRenamedDirs is the first pass to read it. reconcileTitles deletes
+	// from its movies and episodes, as those fields' own docs say.
+	index rootIndex
+	// skippedSet is the relative paths a row's presence is not judged
+	// against, made by scanRoot from walked.skipped before protectRenamedDirs,
+	// which is the first pass to read it and the only one to add to it.
+	skippedSet skippedPrefixes
+	// probes is what probeAll read from every file this scan probed, keyed by
+	// relative path, assigned from its return. applyProbes is the first pass
+	// to read it.
+	probes map[string]probeResult
+	// current is the media_file row of every walked file the scan will build
+	// a title from, keyed by relative path, assigned from applyProbes' return.
+	// routeFiles is the first pass to read it.
+	current map[string]library.MediaFile
+	// present is the relative paths that count as still on the mount,
+	// assigned from applyProbes' return in the same statement as current.
+	// removeVanished is the first pass to read it; on a root whose removal
+	// pass scanRoot skips, protectSurvivors is.
+	present presentPaths
+	// routes is current split by what each file becomes, assigned from
+	// routeFiles' return. planSeries is the first pass to read it, and
+	// thumbnailAll, through indexed, on a root scanRoot plans no series for.
+	routes routedFiles
+	// plan is the root's series plan, assigned from planSeries' return.
+	// removeVanished is the first pass to read it, and reconcileTitles on a
+	// root whose removal pass scanRoot skips. Nil for a movie root with no
+	// episode to write and no series indexed, for which scanRoot does not
+	// call planSeries; removeVanished, reconcileTitles and scanRoot's own
+	// reads of it all take a nil plan.
+	plan *seriesPlan
+	// removed is the rows the removal pass tombstoned this scan, in path
+	// order, assigned from removeVanished's return. reconcileSeries is the
+	// only pass to read it. Nil when the pass tombstoned none, and for a root
+	// whose walk was truncated or spent its pruned-byte budget, for which
+	// scanRoot does not call removeVanished.
+	removed []library.MediaFile
+	// survivors is every row of index.files the removal pass left standing,
+	// assigned from removeVanished's return in the same statement as removed.
+	// For a root whose walk was truncated or spent its pruned-byte budget
+	// scanRoot assigns it index.files itself instead. protectSurvivors is the
+	// only pass to read it.
+	survivors []library.MediaFile
 	// reapable is removeVanished's set of media_file rows this walk confirmed
-	// gone, keyed by identifier. Nil for a root with no plan, and for one
-	// whose removal pass scanRoot skipped.
+	// gone, keyed by identifier, assigned from its return in the same
+	// statement as removed. writeEpisodes is the only pass to read it. Nil
+	// for a root with no plan, and for a root whose walk was truncated or
+	// spent its pruned-byte budget.
 	reapable map[string]struct{}
+	// indexed is every file that becomes a title, films and episodes
+	// together, keyed by relative path: routes.indexed(), assigned by scanRoot
+	// after protectSurvivors. thumbnailAll is the first pass to read it.
+	indexed map[string]library.MediaFile
+	// images is the thumbnails this scan cached, keyed by media file
+	// identifier, assigned from thumbnailAll's return. reconcileTitles is the
+	// first pass to read it.
+	images map[string]string
+	// desc is what the root's sidecars said, assigned from readSidecars'
+	// return. reconcileTitles is the first pass to read it. Nil for a root
+	// with no sidecars at all.
+	desc *descriptions
 }
 
 // scanRoot walks one root and reconciles it into the index.
+//
+// It builds the root's rootPass first and then runs the passes in order, each
+// a method of that pass but the walk and the probes, storing what a pass
+// returns on the pass in the statement that calls it; rootPass has the rule
+// for which statement assigns which field.
 //
 // The order of the passes is the design, and none of them commutes:
 //
@@ -189,12 +266,12 @@ type rootPass struct {
 //     whose whole budget went to entries this server does not index reports
 //     no files seen while being nothing like empty — refusing it would fail a
 //     scan that can otherwise complete. What it is told is the truncation
-//     itself: walked.truncated is passed to planSeries and reaches every
+//     itself: planSeries reads walked.truncated, which so reaches every
 //     parse of a series folder below it, because the cut is lexical while a
 //     season is numeric — it can take a whole season out of what the parser
 //     sees, and a season the parser never saw is not one the seasons that did
 //     arrive may have their numbering chained off. skippedSet, built below,
-//     is passed alongside it for the same reason: a season pruned by the
+//     is read alongside it for the same reason: a season pruned by the
 //     interior-directory skip two paragraphs up — or protected as dot-renamed
 //     by the check in the next bullet, which folds into the same set — is
 //     just as absent from what the parser sees as one a whole-root truncation
@@ -263,7 +340,7 @@ type rootPass struct {
 //     in the same scan rather than being reported ReasonEpisodeSlotHeld until
 //     MediaFileRepo.ReapTombstoned's retention window ran out (#375, ADR
 //     0013). That fix depends on this order: reconcileSeries run first would
-//     have no reapable set to consult. A root that skips the pass hands
+//     have no reapable set to consult. A root that skips the pass leaves
 //     reconcileSeries a nil one, and its tombstoned holders keep their slots.
 //   - Thumbnails are extracted after the removal and before the titles. After,
 //     so that no frame is grabbed from a file that has gone; before, because the
@@ -325,9 +402,19 @@ func (s *Scanner) scanRoot(
 	mode scanMode,
 	produced map[string]struct{},
 ) (LibrarySummary, []library.UnmatchedFile, map[string]naming.Collision, error) {
-	summary := LibrarySummary{LibraryID: lib.ID, Name: lib.Name, Type: lib.Type}
+	// The root's state for every pass below. From here on the body reads the
+	// root, the mode and produced off it, and stores each pass's product on it
+	// in the statement that calls the pass; rootPass has the rule.
+	rp := &rootPass{
+		scanner:  s,
+		lib:      lib,
+		mode:     mode,
+		produced: produced,
+		summary:  &LibrarySummary{LibraryID: lib.ID, Name: lib.Name, Type: lib.Type},
+	}
 
-	walked, err := s.walkRoot(ctx, lib)
+	var err error
+	rp.walked, err = s.walkRoot(ctx, rp.lib)
 	if err != nil {
 		// The walk never writes anything, so this root's referenced ids are
 		// exactly what the last successful scan left them. Its media_file rows
@@ -341,9 +428,9 @@ func (s *Scanner) scanRoot(
 		// queries failing for a reason of their own must not turn a root that
 		// wrote nothing into one this run cannot untangle. See
 		// rootUntouchedError.
-		files, listErr := s.db.MediaFiles().ListByLibrary(ctx, lib.ID)
+		files, listErr := s.db.MediaFiles().ListByLibrary(ctx, rp.lib.ID)
 		if listErr == nil {
-			return summary, nil, nil, untouched(s.imageIDKey, produced, files, err)
+			return *rp.summary, nil, nil, untouched(s.imageIDKey, rp.produced, files, err)
 		}
 		// The read will not answer either, so there is nothing to protect by
 		// and nothing distinguishes this root's untitled frames from ones a
@@ -354,12 +441,12 @@ func (s *Scanner) scanRoot(
 		// renders and what reaches an operator, so without this line nothing
 		// says the index read was the reason the sweep stayed off too.
 		s.logger.WarnContext(ctx, "could not read the index to protect a root's frames after its walk failed",
-			"library", lib.Name, "error", listErr)
-		return summary, nil, nil, err
+			"library", rp.lib.Name, "error", listErr)
+		return *rp.summary, nil, nil, err
 	}
 	// Retained entries count too: a file the walk could not stat is still a file
 	// on the mount, and the empty-root guard below turns on this being zero.
-	summary.FilesSeen = len(walked.files) + len(walked.retained)
+	rp.summary.FilesSeen = len(rp.walked.files) + len(rp.walked.retained)
 
 	// Ahead of loadRoot's own count and byte checks, not gated behind this
 	// scan's own completeness the way removeVanished is. Reaping acts only on a
@@ -387,22 +474,22 @@ func (s *Scanner) scanRoot(
 	// path again, so it comes back as a freshly-minted row rather than a
 	// resurrected one. ADR 0011 accepts this as the cost of the retention
 	// window closing mid-scan, not a bug in the ordering here.
-	if reaped, err := s.db.MediaFiles().ReapTombstoned(ctx, lib.ID, time.Now().Add(-mediaFileReapAfter)); err != nil {
-		return summary, nil, nil, err
+	if reaped, err := s.db.MediaFiles().ReapTombstoned(ctx, rp.lib.ID, time.Now().Add(-mediaFileReapAfter)); err != nil {
+		return *rp.summary, nil, nil, err
 	} else if reaped > 0 {
-		s.logger.InfoContext(ctx, "reaped tombstoned files", "library", lib.ID, "count", reaped)
+		s.logger.InfoContext(ctx, "reaped tombstoned files", "library", rp.lib.ID, "count", reaped)
 	}
 
 	// INVARIANT: taken before removeVanished deletes anything. reconcileSeries
 	// maps a removed file back to the series it belonged to through this
 	// snapshot, and after the removal that mapping exists nowhere else.
-	index, err := s.loadRoot(ctx, lib, walked)
+	rp.index, err = rp.loadRoot(ctx)
 	if err != nil {
 		// The read that would tell protectIndexed what to spare is exactly
 		// what failed, so there is nothing to protect by. Left unwrapped:
 		// blocking, on the same reasoning as the walk's own failed-index case
 		// above.
-		return summary, nil, nil, err
+		return *rp.summary, nil, nil, err
 	}
 
 	// Built once and shared with removeVanished and planSeries below,
@@ -410,9 +497,9 @@ func (s *Scanner) scanRoot(
 	// unrelated skip elsewhere in the root must never be read as covering for
 	// content the walk genuinely failed to find. See emptyRootRisk immediately
 	// below for why this distinction is load-bearing rather than cosmetic.
-	skippedSet := make(skippedPrefixes, len(walked.skipped))
-	for _, prefix := range walked.skipped {
-		skippedSet[prefix] = struct{}{}
+	rp.skippedSet = make(skippedPrefixes, len(rp.walked.skipped))
+	for _, prefix := range rp.walked.skipped {
+		rp.skippedSet[prefix] = struct{}{}
 	}
 
 	// A second source for skippedSet, folded in before it is used below: an
@@ -421,14 +508,13 @@ func (s *Scanner) scanRoot(
 	// skippedSet and returns a finding naming it, which joins this run's
 	// report below; its own doc has what tells a rename from a deletion and
 	// the walks it decides nothing on.
-	renameFindings := s.protectRenamedDirs(ctx, lib, walked, index, skippedSet)
+	renameFindings := rp.protectRenamedDirs(ctx)
 
 	// emptyRootRisk is true when at least one row this library already had is
 	// not accounted for by anything this walk saw — not sitting under a
 	// subtree the walk chose not to enumerate rather than one it looked at and
-	// found gone. The
-	// loop only checks that, not presence, and is only ever consulted below
-	// under summary.FilesSeen == 0 — which is what makes that safe rather
+	// found gone. The loop only checks that, not presence, and is only ever
+	// consulted below under summary.FilesSeen == 0 — which is what makes that safe rather
 	// than a shortcut that happens to work today: FilesSeen == 0 means
 	// walked.files and walked.retained are both empty, so applyProbes'
 	// present set (built later, from those two) is necessarily empty too,
@@ -451,8 +537,8 @@ func (s *Scanner) scanRoot(
 	// holds tombstones from earlier scans, overstated it outright (#564).
 	// emptyRootRisk is the same answer as a yes or no.
 	atRisk := 0
-	for _, stored := range index.files {
-		if stored.DeletedAt == nil && !underSkippedSubtree(stored.RelativePath, skippedSet) {
+	for _, stored := range rp.index.files {
+		if stored.DeletedAt == nil && !underSkippedSubtree(stored.RelativePath, rp.skippedSet) {
 			atRisk++
 		}
 	}
@@ -460,8 +546,8 @@ func (s *Scanner) scanRoot(
 
 	// FilesSeen counts indexed extensions only, so a root that walked cleanly but
 	// holds nothing this server plays is refused here too, not just an empty one.
-	if summary.FilesSeen == 0 && !walked.truncated && emptyRootRisk {
-		if !mode.allowEmptyRoot {
+	if rp.summary.FilesSeen == 0 && !rp.walked.truncated && emptyRootRisk {
+		if !rp.mode.allowEmptyRoot {
 			// The walk succeeded and found nothing where the index says there
 			// was something. On this deployment that is far likelier to be a
 			// mount that has not come back than a library somebody emptied, and
@@ -497,7 +583,7 @@ func (s *Scanner) scanRoot(
 			// Fires before removeVanished ever runs, so nothing has been
 			// deleted yet; see rootUntouchedError. index.files is already in
 			// hand, so untouched spares this root's untitled frames too.
-			return summary, nil, nil, untouched(s.imageIDKey, produced, index.files, errRootEmptied)
+			return *rp.summary, nil, nil, untouched(s.imageIDKey, rp.produced, rp.index.files, errRootEmptied)
 		}
 		// Logged before anything is deleted rather than after, so that a run
 		// interrupted partway through the removal still left the record of what
@@ -514,44 +600,45 @@ func (s *Scanner) scanRoot(
 		// here keeps the log honest about what happens next rather than
 		// requiring an operator to cross-reference ReasonPruneBudgetExhausted
 		// in the report to find out.
-		if walked.prunedIncomplete {
+		if rp.walked.prunedIncomplete {
 			s.logger.WarnContext(ctx, "a library root that walked to nothing also spent its pruned-byte budget; the request's allowance to empty it will not take effect until a scan reconciles cleanly",
-				"library", lib.Name, "files", atRisk)
+				"library", rp.lib.Name, "files", atRisk)
 		} else {
 			s.logger.WarnContext(ctx, "emptying a library root that walked to nothing, as the request allowed",
-				"library", lib.Name, "files", atRisk)
+				"library", rp.lib.Name, "files", atRisk)
 		}
 	}
 
-	targets := make([]walkedFile, 0, len(walked.files))
-	for _, found := range walked.files {
-		stored, known := index.byPath[found.relPath]
-		if !known || needsProbe(stored, found, mode.full) {
+	targets := make([]walkedFile, 0, len(rp.walked.files))
+	for _, found := range rp.walked.files {
+		stored, known := rp.index.byPath[found.relPath]
+		if !known || needsProbe(stored, found, rp.mode.full) {
 			targets = append(targets, found)
 		}
 	}
 
-	probes, err := s.probeAll(ctx, lib.Path, targets)
+	rp.probes, err = s.probeAll(ctx, rp.lib.Path, targets)
 	if err != nil {
 		// Every probe runs read-only; every database write happens afterwards
 		// in applyProbes, which an error here means was never reached. See
 		// rootUntouchedError. index.files is already in hand, so untouched
 		// spares this root's untitled frames too.
-		return summary, nil, nil, untouched(s.imageIDKey, produced, index.files, err)
+		return *rp.summary, nil, nil, untouched(s.imageIDKey, rp.produced, rp.index.files, err)
 	}
 
-	current, present, probeFindings, err := s.applyProbes(ctx, lib, walked, index, probes, &summary)
+	var probeFindings []finding
+	rp.current, rp.present, probeFindings, err = rp.applyProbes(ctx)
 	if err != nil {
 		// applyProbes is the first pass in this function that writes
 		// (MediaFiles().UpsertMany), so from here down a failure can have
 		// left rows behind and is never wrapped in rootUntouchedError.
-		return summary, nil, nil, err
+		return *rp.summary, nil, nil, err
 	}
 
 	// Each file's embedded media kind decides what it becomes, the root's type
 	// only the default for a file that names none (#601). Settled once here, so
 	// every pass below reads the same answer.
-	routes := s.routeFiles(ctx, lib, current, probes)
+	rp.routes = rp.routeFiles(ctx)
 
 	// The plan is built before the removal pass, because that pass asks it
 	// which vanished rows sit in a series folder, season or episode slot this
@@ -569,10 +656,9 @@ func (s *Scanner) scanRoot(
 	// its last writer, so a prefix added after this call would never reach the
 	// numbering it exists to protect. walked.prunedIncomplete travels alongside
 	// it, for the gap skippedSet alone cannot cover once it runs out: see
-	// planSeries' own doc for walkTruncated and prunedIncomplete (#295).
-	var plan *seriesPlan
-	if lib.Type == library.TypeSeries || len(routes.episodes) > 0 || len(index.series) > 0 {
-		plan = s.planSeries(lib, routes.episodes, walked.truncated, walked.prunedIncomplete, skippedSet, index)
+	// planSeries' own doc for walked.truncated and walked.prunedIncomplete (#295).
+	if rp.lib.Type == library.TypeSeries || len(rp.routes.episodes) > 0 || len(rp.index.series) > 0 {
+		rp.plan = rp.planSeries()
 	}
 
 	// A truncated walk is not proof that anything past its cut has left the
@@ -586,7 +672,7 @@ func (s *Scanner) scanRoot(
 	// because of this skip: rows past the cut keep the episodes that hang off
 	// them, so no season below the cut is left looking empty.
 	//
-	// walked.skipped is passed regardless of walked.truncated: an unreadable
+	// walked.skipped counts regardless of walked.truncated: an unreadable
 	// or over-deep interior directory is not a whole-root truncation, so it
 	// does not gate the removal pass the way the two whole-root bounds do —
 	// removeVanished still runs for the rest of an otherwise-untruncated root,
@@ -607,36 +693,35 @@ func (s *Scanner) scanRoot(
 	// gets, and one ReasonPruneBudgetExhausted finding records why, unless
 	// walked.truncated already recorded the identical consequence under
 	// ReasonWalkTruncated.
+	//
 	// survivors is what protectSurvivors below protects a frame for: every row
-	// index.files holds minus whichever it deleted. removeVanished computes
-	// both halves of that split together, and reapable with them in the same
-	// call (see its own doc), so this variable
-	// never has to be reassembled from index.files and removed the way it did
-	// before #289 — the two roots below that skip the removal pass entirely
-	// hand it index.files verbatim instead, on the same reasoning: nothing was
-	// deleted, so nothing needs partitioning out of it.
-	var removed []library.MediaFile
-	var survivors []library.MediaFile
-	// reapable stays nil for the two roots below that skip the removal pass:
-	// nothing there is confirmed gone, so no tombstoned slot holder may be
-	// reaped early on their account.
-	var reapable map[string]struct{}
+	// index.files holds minus whichever removeVanished deleted. removeVanished
+	// computes both halves of that split together, and reapable with them in
+	// the same call (see its own doc), so survivors is never reassembled from
+	// index.files and removed — the two roots below that skip the removal pass
+	// entirely hand it index.files verbatim instead, on the same reasoning:
+	// nothing was deleted, so nothing needs partitioning out of it.
+	//
+	// removed and reapable stay nil for the two roots below that skip the
+	// removal pass: nothing there is confirmed gone, so no series is stamped
+	// for a lost episode and no tombstoned slot holder may be reaped early on
+	// their account.
 	var pruneFindings []finding
 	switch {
-	case walked.truncated:
+	case rp.walked.truncated:
 		// ReasonWalkTruncated, appended above by the walk itself, already
 		// says nothing was removed this run.
 		// INVARIANT: this case stays first. The two flags are not exclusive —
 		// truncate sets both — and the order is what keeps pruneFindings empty
 		// whenever ReasonWalkTruncated was already written for the same run.
-		survivors = index.files
-	case walked.prunedIncomplete:
+		rp.survivors = rp.index.files
+	case rp.walked.prunedIncomplete:
 		pruneFindings = append(pruneFindings, finding{reason: ReasonPruneBudgetExhausted})
-		survivors = index.files
+		rp.survivors = rp.index.files
 	default:
-		removed, survivors, reapable, err = s.removeVanished(ctx, index, present, skippedSet, plan, &summary)
+		rp.removed, rp.survivors, rp.reapable, err = rp.removeVanished(ctx)
 		if err != nil {
-			return summary, nil, nil, err
+			return *rp.summary, nil, nil, err
 		}
 	}
 
@@ -654,8 +739,8 @@ func (s *Scanner) scanRoot(
 	//
 	// A key fault comes back bare, like every failure past applyProbes' first
 	// write, which keeps the sweep off.
-	if err := protectSurvivors(s.imageIDKey, produced, survivors, current, present); err != nil {
-		return summary, nil, nil, err
+	if err := rp.protectSurvivors(); err != nil {
+		return *rp.summary, nil, nil, err
 	}
 
 	// After the removal so that a file which has gone is not extracted for, and
@@ -670,48 +755,31 @@ func (s *Scanner) scanRoot(
 	// A skipped file is left out, after protectSurvivors has seen it in current
 	// and so declined to pin its frame: it has no title to show one, and the
 	// sweep collects whatever an earlier scan cached for it.
-	indexed := routes.indexed()
-	images, err := s.thumbnailAll(ctx, lib, indexed)
+	rp.indexed = rp.routes.indexed()
+	rp.images, err = rp.thumbnailAll(ctx)
 	if err != nil {
 		// The partial images are not folded into produced: the only error is a key
 		// fault, returned bare, so no sweep runs this scan for them to be spared from.
-		return summary, nil, nil, err
+		return *rp.summary, nil, nil, err
 	}
 	// Recorded for the sweep, which runs once every root is done. A frame is
 	// extracted for every indexed file, but only one that parses into a title
 	// gets a row to name it — so without this the sweep would collect the
 	// frame of every file it could not place, and the next scan would extract it
 	// again, for ever. The set only ever protects more than the rows do.
-	for _, id := range images {
-		produced[id] = struct{}{}
+	for _, id := range rp.images {
+		rp.produced[id] = struct{}{}
 	}
 
 	// After the removal pass, so a sidecar whose file has gone is an orphan
 	// rather than a description for a row about to be deleted, and before the
 	// titles, which are what write it. Read every scan — see readSidecars for
 	// the cost and the alternative it records.
-	desc := s.readSidecars(ctx, lib, walked.sidecars, indexed)
+	rp.desc = rp.readSidecars(ctx)
 
-	// Built here, once everything it holds is settled, and from this point the
-	// only readers of index, routes, removed, images, desc and reapable are its
-	// methods. What is read again below is lib, which no pass writes, and plan
-	// and summary, which the pass holds by pointer, so they are the same
-	// objects.
-	pass := &rootPass{
-		scanner:  s,
-		lib:      lib,
-		index:    index,
-		plan:     plan,
-		routes:   routes,
-		removed:  removed,
-		images:   images,
-		desc:     desc,
-		summary:  &summary,
-		reapable: reapable,
-	}
-	parseFindings, err := pass.reconcileTitles(ctx)
+	parseFindings, err := rp.reconcileTitles(ctx)
 	if err != nil {
-		return summary, nil, nil, err
+		return *rp.summary, nil, nil, err
 	}
 
 	// After the removal pass for the same reason as the sidecars, and after
@@ -719,16 +787,16 @@ func (s *Scanner) scanRoot(
 	// cannot also cost the root its titles: the subtitle rows hang off media
 	// files, and every file in indexed has had its id since applyProbes. An
 	// unchanged root costs one read here and no write.
-	if err := s.discoverSubtitles(ctx, lib, walked, indexed, skippedSet, mode.full); err != nil {
-		return summary, nil, nil, err
+	if err := rp.discoverSubtitles(ctx); err != nil {
+		return *rp.summary, nil, nil, err
 	}
 
 	// After the discovery pass, so the sidecar rows it converts are this
 	// scan's, and after applyProbes for the same reason about the track rows.
 	// Every name it converts or finds goes into produced, as every frame does
 	// (#607).
-	if err := s.convertSubtitles(ctx, lib, indexed, produced); err != nil {
-		return summary, nil, nil, err
+	if err := rp.convertSubtitles(ctx); err != nil {
+		return *rp.summary, nil, nil, err
 	}
 
 	// The accumulation order is what the deduplication below preserves: a file
@@ -778,13 +846,13 @@ func (s *Scanner) scanRoot(
 	// skipSubtree's doc) would still win over it — accepted on the same
 	// "unreachable in practice" grounds that fallback is already accepted on,
 	// not because the two are known never to coincide.
-	findings := slices.Concat(walked.findings, probeFindings, parseFindings, renameFindings, pruneFindings)
-	unmatched := attribute(lib.ID, time.Now(), dedupeFindings(findings, plan.withheldFolders()))
+	findings := slices.Concat(rp.walked.findings, probeFindings, parseFindings, renameFindings, pruneFindings)
+	unmatched := attribute(rp.lib.ID, time.Now(), dedupeFindings(findings, rp.plan.withheldFolders()))
 
-	if err := s.db.UnmatchedFiles().ReplaceForLibrary(ctx, lib.ID, unmatched); err != nil {
-		return summary, nil, nil, err
+	if err := s.db.UnmatchedFiles().ReplaceForLibrary(ctx, rp.lib.ID, unmatched); err != nil {
+		return *rp.summary, nil, nil, err
 	}
-	return summary, unmatched, plan.lookalikeCollisions(), nil
+	return *rp.summary, unmatched, rp.plan.lookalikeCollisions(), nil
 }
 
 // protectRenamedDirs decides which indexed directories a dot-rename has moved
@@ -792,9 +860,9 @@ func (s *Scanner) scanRoot(
 // reading the set takes its rows for vanished, and returns one
 // ReasonDirectoryRenamed finding per directory it protected.
 //
-// It decides from three things, all handed in and none read from the mount or
-// the database: index.files, the rows the index holds for the root, tombstoned
-// ones included; the live evidence the walk left — walked.files,
+// It decides from three things, all held by the pass and none read from the
+// mount or the database: index.files, the rows the index holds for the root,
+// tombstoned ones included; the live evidence the walk left — walked.files,
 // walked.findings, walked.retained and walked.skipped, each of which marks
 // every directory above it as still there; and walked.hiddenDirs, the
 // dot-prefixed directories the walk pruned. For each row it climbs the row's
@@ -805,12 +873,12 @@ func (s *Scanner) scanRoot(
 // that one directory: a renamed directory further up the same chain is not
 // reached by that row.
 //
-// skippedSet is the only argument it writes, and it only ever adds to it:
-// every prefix scanRoot put there from walked.skipped is left in place, and a
-// directory under one of them is left to that prefix rather than counted
-// here. walked and index are read and never changed. One WARN is logged per
-// call that protected anything, carrying lib.Name and the number of
-// directories; a call that protected nothing logs nothing.
+// skippedSet is the only thing of the pass it writes, and it only ever adds
+// to it: every prefix scanRoot put there from walked.skipped is left in
+// place, and a directory under one of them is left to that prefix rather than
+// counted here. walked and index are read and never changed. One WARN is
+// logged per call that protected anything, carrying lib.Name and the number
+// of directories; a call that protected nothing logs nothing.
 //
 // It leaves alone, without a finding: a row lying directly in the root, which
 // has no directory to climb; a directory with live evidence under it, and
@@ -818,20 +886,14 @@ func (s *Scanner) scanRoot(
 // prefix, whether scanRoot or an earlier row of this call put it there; and a
 // directory that is absent with no dot-prefixed sibling, which stays for the
 // removal pass to reap as an ordinary deletion. It decides
-// nothing at all, returning nil with skippedSet as it was handed in, when
+// nothing at all, returning nil with skippedSet as it found it, when
 // walked.hiddenDirs is empty, when walked.truncated is set, or when
 // walked.prunedIncomplete is set.
 //
 // The findings come back in map order, one per protected directory with the
 // directory's own relative path, and nil — not an empty slice — when nothing
 // was protected.
-func (s *Scanner) protectRenamedDirs(
-	ctx context.Context,
-	lib library.Library,
-	walked walkResult,
-	index rootIndex,
-	skippedSet skippedPrefixes,
-) []finding {
+func (rp *rootPass) protectRenamedDirs(ctx context.Context) []finding {
 	// A second source for skippedSet, folded in before scanRoot uses it: an
 	// indexed directory, at any depth, a dot-rename has moved out from under
 	// its own name. The walk reports the identical absence for that name
@@ -853,7 +915,7 @@ func (s *Scanner) protectRenamedDirs(
 	// to check against and is skipped entirely rather than run for nothing.
 	// A truncated walk is skipped for a different reason: none of
 	// skippedSet's three consumers in scanRoot decides anything on one —
-	// planSeries, the third, already has walkTruncated, which subsumes the
+	// planSeries, the third, already reads walked.truncated, which subsumes the
 	// set — so building against a partial hiddenDirs would still buy
 	// nothing — and not only a saving, since a cut leaves activeDirs equally
 	// partial, so a live directory past it would reach the report as
@@ -872,7 +934,7 @@ func (s *Scanner) protectRenamedDirs(
 	// block: everything that fills it is scoped to the block that needs
 	// walked.hiddenDirs.
 	var renameFindings []finding
-	if len(walked.hiddenDirs) > 0 && !walked.truncated && !walked.prunedIncomplete {
+	if len(rp.walked.hiddenDirs) > 0 && !rp.walked.truncated && !rp.walked.prunedIncomplete {
 		// activeDirs marks every directory the walk found some live
 		// evidence under — a file, a finding, a retained path, or a
 		// subtree it could not finish looking at — so that a rename check
@@ -884,22 +946,22 @@ func (s *Scanner) protectRenamedDirs(
 		// consequence: marking every ancestor of one live path means that
 		// if a directory is active, every one of its own ancestors is
 		// active too.
-		activeDirs := make(map[string]struct{}, len(walked.files))
+		activeDirs := make(map[string]struct{}, len(rp.walked.files))
 		markActiveAncestors := func(relPath string) {
 			for dir := range ancestorDirs(relPath) {
 				activeDirs[dir] = struct{}{}
 			}
 		}
-		for _, f := range walked.files {
+		for _, f := range rp.walked.files {
 			markActiveAncestors(f.relPath)
 		}
-		for _, f := range walked.findings {
+		for _, f := range rp.walked.findings {
 			markActiveAncestors(f.path)
 		}
-		for _, p := range walked.retained {
+		for _, p := range rp.walked.retained {
 			markActiveAncestors(p)
 		}
-		for _, p := range walked.skipped {
+		for _, p := range rp.walked.skipped {
 			markActiveAncestors(p)
 		}
 		// For each indexed row, walk its ancestor chain from its immediate
@@ -928,7 +990,7 @@ func (s *Scanner) protectRenamedDirs(
 		// carry however many rows the index holds under it, and the WARN
 		// reports directories, not rows.
 		renamedDirs := make(map[string]struct{})
-		for _, stored := range index.files {
+		for _, stored := range rp.index.files {
 			// The range runs out with no break when either the top of the
 			// chain was reached with nothing protecting it, or this was a
 			// bare top-level file to begin with — a file has no "under
@@ -952,11 +1014,11 @@ func (s *Scanner) protectRenamedDirs(
 				// inside this same range over index.files. Breaking is
 				// safe either way: the match catches path itself and
 				// everything already protected above it.
-				if underSkippedSubtree(path, skippedSet) {
+				if underSkippedSubtree(path, rp.skippedSet) {
 					break
 				}
-				if _, renamed := walked.hiddenDirs[dotSibling(path)]; renamed {
-					skippedSet[path] = struct{}{}
+				if _, renamed := rp.walked.hiddenDirs[dotSibling(path)]; renamed {
+					rp.skippedSet[path] = struct{}{}
 					renamedDirs[path] = struct{}{}
 					break
 				}
@@ -976,8 +1038,8 @@ func (s *Scanner) protectRenamedDirs(
 		// WARN reaches the add-on's own log, but the finding is what reaches
 		// the household, through the report this scan writes.
 		if len(renamedDirs) > 0 {
-			s.logger.WarnContext(ctx, "one or more directories were protected as dot-renamed rather than reconciled as removed",
-				"library", lib.Name, "protected", len(renamedDirs))
+			rp.scanner.logger.WarnContext(ctx, "one or more directories were protected as dot-renamed rather than reconciled as removed",
+				"library", rp.lib.Name, "protected", len(renamedDirs))
 			renameFindings = make([]finding, 0, len(renamedDirs))
 			for dir := range renamedDirs {
 				renameFindings = append(renameFindings, finding{dir, ReasonDirectoryRenamed})
@@ -1084,8 +1146,8 @@ func protectIndexed(key []byte, produced map[string]struct{}, files []library.Me
 // that a second deleting pass added between removeVanished and this call
 // could update one without the other and leave a deleted row looking like a
 // survivor here. For a root whose removal pass never ran at all — a
-// truncated walk, or one whose pruned-byte budget ran out — scanRoot passes
-// index.files itself as survivors: nothing was deleted, so nothing needed
+// truncated walk, or one whose pruned-byte budget ran out — scanRoot assigns
+// index.files itself to survivors: nothing was deleted, so nothing needed
 // partitioning out of it, and every row is a survivor by the same argument.
 //
 // A row reaches here for one of three underlying reasons, all folded into
@@ -1127,25 +1189,21 @@ func protectIndexed(key []byte, produced map[string]struct{}, files []library.Me
 // It returns thumbnailID's error, at the first file, for the reason
 // protectIndexed does: a survivor whose frame went unprotected is one the
 // sweep would delete, so the caller fails the root rather than carry on.
-func protectSurvivors(
-	key []byte,
-	produced map[string]struct{},
-	survivors []library.MediaFile,
-	current map[string]library.MediaFile,
-	present presentPaths,
-) error {
-	for _, file := range survivors {
-		if _, kept := current[file.RelativePath]; kept {
+//
+// Of the Scanner it reads the image identifier key and nothing else.
+func (rp *rootPass) protectSurvivors() error {
+	for _, file := range rp.survivors {
+		if _, kept := rp.current[file.RelativePath]; kept {
 			continue
 		}
-		if _, back := present[file.RelativePath]; file.DeletedAt != nil && !back {
+		if _, back := rp.present[file.RelativePath]; file.DeletedAt != nil && !back {
 			continue
 		}
-		id, err := thumbnailID(key, file)
+		id, err := thumbnailID(rp.scanner.imageIDKey, file)
 		if err != nil {
 			return err
 		}
-		produced[id] = struct{}{}
+		rp.produced[id] = struct{}{}
 	}
 	return nil
 }
@@ -1240,8 +1298,8 @@ const mediaFileReapAfter = 30 * 24 * time.Hour
 // Go — however many titles or files it holds under the two ceilings. A movie
 // root paid two before #601, when it could hold no series; the three extra
 // come back empty for an untagged one.
-func (s *Scanner) loadRoot(ctx context.Context, lib library.Library, walked walkResult) (rootIndex, error) {
-	count, pathBytes, err := s.db.MediaFiles().MeasureByLibrary(ctx, lib.ID)
+func (rp *rootPass) loadRoot(ctx context.Context) (rootIndex, error) {
+	count, pathBytes, err := rp.scanner.db.MediaFiles().MeasureByLibrary(ctx, rp.lib.ID)
 	if err != nil {
 		return rootIndex{}, err
 	}
@@ -1255,18 +1313,18 @@ func (s *Scanner) loadRoot(ctx context.Context, lib library.Library, walked walk
 		//
 		// The walk is the only evidence here, since probeAll runs after this read: a
 		// walked path a probe later rules gone is spared too, erring toward keeping.
-		walkedPaths := make(map[string]struct{}, len(walked.files)+len(walked.retained))
-		for _, found := range walked.files {
+		walkedPaths := make(map[string]struct{}, len(rp.walked.files)+len(rp.walked.retained))
+		for _, found := range rp.walked.files {
 			walkedPaths[found.relPath] = struct{}{}
 		}
-		for _, relPath := range walked.retained {
+		for _, relPath := range rp.walked.retained {
 			walkedPaths[relPath] = struct{}{}
 		}
 		spare := func(relativePath string) bool {
 			_, ok := walkedPaths[relativePath]
 			return ok
 		}
-		reaped, err := s.db.MediaFiles().ReapOldestTombstonedToFit(ctx, lib.ID, maxIndexedFiles, maxIndexedBytes, spare)
+		reaped, err := rp.scanner.db.MediaFiles().ReapOldestTombstonedToFit(ctx, rp.lib.ID, maxIndexedFiles, maxIndexedBytes, spare)
 		if err != nil {
 			return rootIndex{}, err
 		}
@@ -1275,28 +1333,28 @@ func (s *Scanner) loadRoot(ctx context.Context, lib library.Library, walked walk
 			// filling the share to push a household's tombstones out early: either
 			// way, these files lost the rest of their thirty days to come back.
 			// rows and pathBytes are the figures before the reap; the recount follows.
-			s.logger.WarnContext(ctx, "reaped tombstoned files before their retention window ran out, to bring a library root's index within what one scan will read",
-				"library", lib.ID, "reaped", reaped, "rows", count, "maxRows", maxIndexedFiles,
+			rp.scanner.logger.WarnContext(ctx, "reaped tombstoned files before their retention window ran out, to bring a library root's index within what one scan will read",
+				"library", rp.lib.ID, "reaped", reaped, "rows", count, "maxRows", maxIndexedFiles,
 				"pathBytes", pathBytes, "maxPathBytes", maxIndexedBytes)
-			if count, pathBytes, err = s.db.MediaFiles().MeasureByLibrary(ctx, lib.ID); err != nil {
+			if count, pathBytes, err = rp.scanner.db.MediaFiles().MeasureByLibrary(ctx, rp.lib.ID); err != nil {
 				return rootIndex{}, err
 			}
 		}
 	}
 	if count > maxIndexedFiles {
-		s.logger.WarnContext(ctx, "refusing to read a library root's index: it holds more rows than one scan will read",
-			"library", lib.ID, "rows", count, "maxRows", maxIndexedFiles)
+		rp.scanner.logger.WarnContext(ctx, "refusing to read a library root's index: it holds more rows than one scan will read",
+			"library", rp.lib.ID, "rows", count, "maxRows", maxIndexedFiles)
 		return rootIndex{}, errRootIndexTooLarge
 	}
 	if pathBytes > maxIndexedBytes {
 		// Logged with the row count too: pruning a byte trip back means finding
 		// the few rows with very long paths, not trimming rows at random.
-		s.logger.WarnContext(ctx, "refusing to read a library root's index: its paths run to more bytes than one scan will read",
-			"library", lib.ID, "rows", count, "pathBytes", pathBytes, "maxPathBytes", maxIndexedBytes)
+		rp.scanner.logger.WarnContext(ctx, "refusing to read a library root's index: its paths run to more bytes than one scan will read",
+			"library", rp.lib.ID, "rows", count, "pathBytes", pathBytes, "maxPathBytes", maxIndexedBytes)
 		return rootIndex{}, errRootIndexTooLarge
 	}
 
-	files, err := s.db.MediaFiles().ListByLibrary(ctx, lib.ID)
+	files, err := rp.scanner.db.MediaFiles().ListByLibrary(ctx, rp.lib.ID)
 	if err != nil {
 		return rootIndex{}, err
 	}
@@ -1310,13 +1368,13 @@ func (s *Scanner) loadRoot(ctx context.Context, lib library.Library, walked walk
 	// kind can make a film of a series root's file and an episode of a movie
 	// root's, and a file that changes kind between scans has to be found under
 	// the kind it was (#601).
-	movies, err := s.db.Movies().ListIncludingTombstoned(ctx, lib.ID)
+	movies, err := rp.scanner.db.Movies().ListIncludingTombstoned(ctx, rp.lib.ID)
 	if err != nil {
 		return rootIndex{}, err
 	}
 	index.movies = keyBy(movies, func(movie library.Movie) string { return movie.MediaFileID })
 
-	all, err := s.db.Series().ListIncludingTombstoned(ctx, lib.ID)
+	all, err := rp.scanner.db.Series().ListIncludingTombstoned(ctx, rp.lib.ID)
 	if err != nil {
 		return rootIndex{}, err
 	}
@@ -1326,7 +1384,7 @@ func (s *Scanner) loadRoot(ctx context.Context, lib library.Library, walked walk
 	// index.seasons, never reads library.Season.EpisodeCount, so there is
 	// nothing here to pay seasonColumns' correlated episode_count subquery for
 	// (#320).
-	seasons, err := s.db.Seasons().ListByLibraryLean(ctx, lib.ID)
+	seasons, err := rp.scanner.db.Seasons().ListByLibraryLean(ctx, rp.lib.ID)
 	if err != nil {
 		return rootIndex{}, err
 	}
@@ -1342,7 +1400,7 @@ func (s *Scanner) loadRoot(ctx context.Context, lib library.Library, walked walk
 		byNumber[season.Number] = season
 	}
 
-	episodes, err := s.db.Episodes().ListByLibraryIncludingTombstoned(ctx, lib.ID)
+	episodes, err := rp.scanner.db.Episodes().ListByLibraryIncludingTombstoned(ctx, rp.lib.ID)
 	if err != nil {
 		return rootIndex{}, err
 	}
@@ -1376,7 +1434,7 @@ func keyBy[K comparable, V any](values []V, keyOf func(V) K) map[K]V {
 // skipped is deliberately not in it, along with everything else that was never
 // enumerated. Absence from present is therefore not a claim that a file has
 // gone, and present is not the whole account of what is on the mount:
-// removeVanished is given scanRoot's skippedSet separately and leaves those
+// removeVanished reads the pass's skippedSet beside it and leaves those
 // rows standing. Any later reader of this set owes the same allowance,
 // because taking it as complete would delete every title behind one
 // unreadable directory.
@@ -1387,16 +1445,9 @@ func keyBy[K comparable, V any](values []V, keyOf func(V) K) map[K]V {
 // collect-then-write-once shape removeVanished's DeleteMany call already uses,
 // so a rescan that re-probes a root's worth of files commits once rather than
 // once per file.
-func (s *Scanner) applyProbes(
-	ctx context.Context,
-	lib library.Library,
-	walked walkResult,
-	index rootIndex,
-	probes map[string]probeResult,
-	summary *LibrarySummary,
-) (map[string]library.MediaFile, presentPaths, []finding, error) {
-	current := make(map[string]library.MediaFile, len(walked.files))
-	present := make(presentPaths, len(walked.files)+len(walked.retained))
+func (rp *rootPass) applyProbes(ctx context.Context) (map[string]library.MediaFile, presentPaths, []finding, error) {
+	current := make(map[string]library.MediaFile, len(rp.walked.files))
+	present := make(presentPaths, len(rp.walked.files)+len(rp.walked.retained))
 	var findings []finding
 
 	// pending collects this pass' rows for the single UpsertMany call below,
@@ -1416,14 +1467,14 @@ func (s *Scanner) applyProbes(
 
 	// A file the walk could not stat is still a file that is there. Marking it
 	// present is what stops a permission blip from deleting the title.
-	for _, relPath := range walked.retained {
+	for _, relPath := range rp.walked.retained {
 		present[relPath] = struct{}{}
 	}
 
-	for _, found := range walked.files {
-		stored, known := index.byPath[found.relPath]
+	for _, found := range rp.walked.files {
+		stored, known := rp.index.byPath[found.relPath]
 
-		result, probed := probes[found.relPath]
+		result, probed := rp.probes[found.relPath]
 		if !probed {
 			// INVARIANT: not probed implies already known, so stored is a real
 			// row rather than a zero value. Every path the index has not seen
@@ -1453,11 +1504,11 @@ func (s *Scanner) applyProbes(
 			continue
 		}
 
-		pending = append(pending, mediaFileFrom(lib.ID, found, result.info, now))
+		pending = append(pending, mediaFileFrom(rp.lib.ID, found, result.info, now))
 		pendingKnown = append(pendingKnown, known)
 	}
 
-	saved, err := s.db.MediaFiles().UpsertMany(ctx, pending)
+	saved, err := rp.scanner.db.MediaFiles().UpsertMany(ctx, pending)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -1465,9 +1516,9 @@ func (s *Scanner) applyProbes(
 		current[file.RelativePath] = file
 
 		if pendingKnown[i] {
-			summary.FilesUpdated++
+			rp.summary.FilesUpdated++
 		} else {
-			summary.FilesAdded++
+			rp.summary.FilesAdded++
 		}
 	}
 
@@ -1493,7 +1544,7 @@ func (s *Scanner) applyProbes(
 	for relPath := range present {
 		file, ok := current[relPath]
 		if !ok {
-			file, ok = index.byPath[relPath]
+			file, ok = rp.index.byPath[relPath]
 		}
 		if !ok || file.DeletedAt == nil {
 			continue
@@ -1501,7 +1552,7 @@ func (s *Scanner) applyProbes(
 		toResurrect = append(toResurrect, file.ID)
 	}
 	if len(toResurrect) > 0 {
-		if err := s.db.MediaFiles().ClearTombstones(ctx, toResurrect); err != nil {
+		if err := rp.scanner.db.MediaFiles().ClearTombstones(ctx, toResurrect); err != nil {
 			return nil, nil, nil, err
 		}
 		// Deliberately no index.byPath fallback here, unlike the loop above: this
@@ -1531,25 +1582,23 @@ func (s *Scanner) applyProbes(
 // own membership, a skipped prefix, an already-tombstoned deleted_at, or a
 // withheld lookalike scope left standing — plus reapable, a set cut across
 // that partition. removed and survivors are computed in the same range over
-// index.files below and
-// never anywhere else, so a row can never end up in both or in neither: they
-// are exactly complementary by construction, not by a caller reasoning about
-// the difference afterwards.
+// index.files below and never anywhere else, so a row can never end up in
+// both or in neither: they are exactly complementary by construction, not by
+// a caller reasoning about the difference afterwards.
 //
 // reapable holds the media_file identifiers this walk confirmed absent and
 // that are tombstoned once this returns: every row in removed, and every row
 // an earlier scan tombstoned whose path is still not present and not under a
 // skipped prefix. It never names a present row, a row under a skipped prefix,
-// or a live row plan.holds kept; plan is not consulted for a row already
+// or a live row rp.plan.holds kept; rp.plan is not consulted for a row already
 // tombstoned, which is no loss, since a withheld scope queues nothing that
 // could stall on its slot. writeEpisodes reaps a member early only when a
 // file this scan found present stalls on the slot that member's episode holds
 // (#375, ADR 0013); membership alone reaps nothing. It is non-nil, possibly
 // empty, on success for a root with a plan, and nil for one without — a movie
 // root with no series, whose films hold no slot to free — and on every error
-// return. scanRoot passes nil in
-// its place for a root that skips this pass, so nothing it did not confirm
-// gone is ever reaped early.
+// return. For a root that skips this pass scanRoot leaves the pass's reapable
+// nil, so nothing it did not confirm gone is ever reaped early.
 //
 // Tombstoning the media_file row — setting deleted_at rather than deleting it
 // — is deliberate, and the schema's cascade from media_file to the movie or
@@ -1574,7 +1623,7 @@ func (s *Scanner) applyProbes(
 // current. Unlike before #289, nothing needs to any more, either — survivors
 // is what a caller used to have to rebuild by subtracting removed from
 // index.files itself, a hand-maintained convention the type system never
-// checked. protectSurvivors now takes survivors directly and never touches
+// checked. protectSurvivors reads survivors directly and never touches
 // index.files at all, so there is no snapshot left for a caller to read as
 // current by mistake. The one obligation this cannot discharge on the type
 // system's behalf: a second media_file-tombstoning pass added below this
@@ -1595,10 +1644,10 @@ func (s *Scanner) applyProbes(
 // and still absent goes to survivors instead, for the identical reason a row
 // under a skipped prefix does: nothing about this scan says its state moved.
 //
-// skipped is scanRoot's skippedSet, shared with the emptyRootRisk check
-// above it rather than rebuilt here: a row under one of those prefixes is
-// left standing rather than tombstoned, whether or not this scan is
-// truncated overall. It carries two kinds of entry, for two different reasons
+// rp.skippedSet is shared with scanRoot's emptyRootRisk check rather than
+// rebuilt here: a row under one of those prefixes is left standing rather
+// than tombstoned, whether or not this scan is truncated overall. It carries
+// two kinds of entry, for two different reasons
 // a row under them is left standing. Most come from walkResult.skipped:
 // nothing below one of those paths was confirmed still there or confirmed
 // gone by the walk's end (see walkResult.skipped for the one case where part
@@ -1607,13 +1656,13 @@ func (s *Scanner) applyProbes(
 // finished looking for — and reading that as vanished would tombstone every
 // title an unreadable or over-deep interior directory happens to hold, on
 // the strength of a permission bit or a directory's own depth rather than
-// anything about the files themselves. The rest come from scanRoot's own
+// anything about the files themselves. The rest come from protectRenamedDirs'
 // dot-rename check: the opposite basis, positive evidence that the
 // directory is still there under a different, dot-prefixed name, rather
 // than the walk simply never having finished with it.
 //
-// plan is the root's seriesPlan, nil for a movie root with no series, and is the
-// fourth reason a row survives: one backing an episode inside a series
+// rp.plan is the root's seriesPlan, nil for a movie root with no series, and
+// is the fourth reason a row survives: one backing an episode inside a series
 // folder, season or episode slot this scan withheld for a lookalike name is
 // kept rather than tombstoned, since nothing in that scope is written while
 // the collision stands and a file renamed or moved within it would otherwise
@@ -1640,34 +1689,33 @@ func (s *Scanner) applyProbes(
 // under a skipped prefix, not already tombstoned, therefore newly vanished —
 // holds only against a complete account of what was never looked at, and
 // both of those leave one that is incomplete with nothing to say where.
-// scanRoot discharges that by skipping this pass for those roots rather than
-// by passing a flag in, so the obligation lives at the call site: calling it
-// anyway tombstones rows for files that are still on the mount, which stops
+// scanRoot discharges that by skipping this pass for those roots, and this
+// method reads neither flag, so the obligation lives at the call site: calling
+// it anyway tombstones rows for files that are still on the mount, which stops
 // them being served until a later scan clears the mistake — recoverable, per
 // #98, but still not something to do on an incomplete account — and it would
 // name those rows reapable, so a same-numbered file could reap one outright.
-// scanRoot passes index.files itself as survivors for those two roots
-// instead, and a nil reapable: nothing was tombstoned, so nothing needs
-// partitioning out of it, and nothing was confirmed gone.
-func (s *Scanner) removeVanished(
+// scanRoot assigns index.files itself to the pass's survivors for those two
+// roots instead, and leaves its reapable nil: nothing was tombstoned, so
+// nothing needs partitioning out of it, and nothing was confirmed gone.
+//
+// removed, survivors and reapable are this method's own results, not the
+// pass's fields of the same names, which it neither reads nor assigns:
+// scanRoot stores the three from what this returns.
+func (rp *rootPass) removeVanished(
 	ctx context.Context,
-	index rootIndex,
-	present presentPaths,
-	skipped skippedPrefixes,
-	plan *seriesPlan,
-	summary *LibrarySummary,
 ) (removed []library.MediaFile, survivors []library.MediaFile, reapable map[string]struct{}, err error) {
 	// Only a root with series has episode slots to free, so one with no plan
 	// builds no set that nothing would ever read.
-	if plan != nil {
+	if rp.plan != nil {
 		reapable = make(map[string]struct{})
 	}
-	for _, stored := range index.files {
-		if _, still := present[stored.RelativePath]; still {
+	for _, stored := range rp.index.files {
+		if _, still := rp.present[stored.RelativePath]; still {
 			survivors = append(survivors, stored)
 			continue
 		}
-		if underSkippedSubtree(stored.RelativePath, skipped) {
+		if underSkippedSubtree(stored.RelativePath, rp.skippedSet) {
 			survivors = append(survivors, stored)
 			continue
 		}
@@ -1698,7 +1746,7 @@ func (s *Scanner) removeVanished(
 		if err := ctx.Err(); err != nil {
 			return nil, nil, nil, err
 		}
-		if plan.holds(stored) {
+		if rp.plan.holds(stored) {
 			survivors = append(survivors, stored)
 			continue
 		}
@@ -1712,14 +1760,14 @@ func (s *Scanner) removeVanished(
 	for i, stored := range removed {
 		ids[i] = stored.ID
 	}
-	if err := s.db.MediaFiles().TombstoneMany(ctx, ids); err != nil {
+	if err := rp.scanner.db.MediaFiles().TombstoneMany(ctx, ids); err != nil {
 		return nil, nil, nil, err
 	}
 	// Counted and returned only once the batch commits: a caller reading
 	// removed treats every entry as newly gone, and protectSurvivors in
 	// particular stops pinning a row's cached frame on the strength of it
 	// appearing here.
-	summary.FilesRemoved += len(removed)
+	rp.summary.FilesRemoved += len(removed)
 	return removed, survivors, reapable, nil
 }
 

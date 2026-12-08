@@ -234,7 +234,10 @@ func TestSeriesPlanHolds(t *testing.T) {
 		}
 	}
 
-	plan := (&Scanner{}).planSeries(library.Library{Name: "Serien"}, current, false, false, nil, index)
+	plan := (&rootPass{
+		scanner: &Scanner{}, lib: library.Library{Name: "Serien"}, routes: routedFiles{episodes: current},
+		walked: walkResult{truncated: false, prunedIncomplete: false}, skippedSet: nil, index: index,
+	}).planSeries()
 
 	t.Run("a nil plan", func(t *testing.T) {
 		// Attributes checked: the bool holds returns.
@@ -310,7 +313,11 @@ func TestSeriesPlanHoldsShowKeyedRows(t *testing.T) {
 	for _, tc := range tests {
 		index.episodes[tc.stored.ID] = library.Episode{SeasonNumber: 1, EpisodeNumber: *tc.stored.TagEpisode}
 	}
-	plan := (&Scanner{}).planSeries(library.Library{Name: "Filme", Type: library.TypeMovie}, current, false, false, nil, index)
+	plan := (&rootPass{
+		scanner: &Scanner{}, lib: library.Library{Name: "Filme", Type: library.TypeMovie},
+		routes: routedFiles{episodes: current},
+		walked: walkResult{truncated: false, prunedIncomplete: false}, skippedSet: nil, index: index,
+	}).planSeries()
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -345,7 +352,11 @@ func TestPlanSeriesWithholdsAndCapsShows(t *testing.T) {
 
 	stored := tv("gone.mp4", composed, 3)
 	index := rootIndex{episodes: map[string]library.Episode{stored.ID: {SeasonNumber: 1, EpisodeNumber: 3}}}
-	plan := (&Scanner{}).planSeries(library.Library{Name: "Filme", Type: library.TypeMovie}, current, false, false, nil, index)
+	plan := (&rootPass{
+		scanner: &Scanner{}, lib: library.Library{Name: "Filme", Type: library.TypeMovie},
+		routes: routedFiles{episodes: current},
+		walked: walkResult{truncated: false, prunedIncomplete: false}, skippedSet: nil, index: index,
+	}).planSeries()
 
 	if got := slices.Sorted(maps.Keys(plan.shows)); !slices.Equal(got, []string{naming.ShowKey("Big")}) {
 		t.Errorf("shows = %v, want only the Big show, its lookalike neighbours withheld", got)
@@ -402,7 +413,7 @@ func TestRemoveVanishedConsultsTheSeriesPlan(t *testing.T) {
 		current[extras] = stored
 		reconcile(t, s, lib, current)
 
-		index, err := s.loadRoot(t.Context(), lib, walkResult{})
+		index, err := (&rootPass{scanner: s, lib: lib, walked: walkResult{}}).loadRoot(t.Context())
 		if err != nil {
 			t.Fatalf("loading the index: %v", err)
 		}
@@ -431,7 +442,9 @@ func TestRemoveVanishedConsultsTheSeriesPlan(t *testing.T) {
 		for relPath := range rescan {
 			present[relPath] = struct{}{}
 		}
-		gone, kept, _, err := s.removeVanished(t.Context(), index, present, nil, plan, summary)
+		gone, kept, _, err := (&rootPass{
+			scanner: s, index: index, present: present, skippedSet: nil, plan: plan, summary: summary,
+		}).removeVanished(t.Context())
 		if err != nil {
 			t.Fatalf("removeVanished() = %v", err)
 		}
@@ -451,7 +464,10 @@ func TestRemoveVanishedConsultsTheSeriesPlan(t *testing.T) {
 		t.Parallel()
 
 		s, lib, index, rescan := stage(t)
-		plan := s.planSeries(lib, rescan, false, false, nil, index)
+		plan := (&rootPass{
+			scanner: s, lib: lib, routes: routedFiles{episodes: rescan},
+			walked: walkResult{truncated: false, prunedIncomplete: false}, skippedSet: nil, index: index,
+		}).planSeries()
 
 		var summary LibrarySummary
 		removed, survivors := remove(t, s, index, rescan, plan, &summary)
@@ -526,7 +542,7 @@ func TestRemoveVanishedStopsParsingOnCancellation(t *testing.T) {
 	}
 	reconcile(t, s, lib, current)
 
-	index, err := s.loadRoot(t.Context(), lib, walkResult{})
+	index, err := (&rootPass{scanner: s, lib: lib, walked: walkResult{}}).loadRoot(t.Context())
 	if err != nil {
 		t.Fatalf("loading the index: %v", err)
 	}
@@ -544,7 +560,10 @@ func TestRemoveVanishedStopsParsingOnCancellation(t *testing.T) {
 		rescan[relPath] = current[relPath]
 		present[relPath] = struct{}{}
 	}
-	plan := s.planSeries(lib, rescan, false, false, nil, index)
+	plan := (&rootPass{
+		scanner: s, lib: lib, routes: routedFiles{episodes: rescan},
+		walked: walkResult{truncated: false, prunedIncomplete: false}, skippedSet: nil, index: index,
+	}).planSeries()
 
 	// Two Err calls pass and the third reports the cancellation. index.files
 	// is ordered by path, a present episode 1 is passed over before the check,
@@ -552,7 +571,9 @@ func TestRemoveVanishedStopsParsingOnCancellation(t *testing.T) {
 	ctx := &countdownContext{Context: t.Context(), limit: 2}
 
 	var summary LibrarySummary
-	removed, survivors, reapable, err := s.removeVanished(ctx, index, present, nil, plan, &summary)
+	removed, survivors, reapable, err := (&rootPass{
+		scanner: s, index: index, present: present, skippedSet: nil, plan: plan, summary: &summary,
+	}).removeVanished(ctx)
 
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("removeVanished() error = %v, want context.Canceled — the scan was cancelled before "+
@@ -623,7 +644,7 @@ func TestRemoveVanishedReportsReapableRows(t *testing.T) {
 		t.Fatalf("tombstoning the earlier scan's rows: %v", err)
 	}
 
-	index, err := s.loadRoot(t.Context(), lib, walkResult{})
+	index, err := (&rootPass{scanner: s, lib: lib, walked: walkResult{}}).loadRoot(t.Context())
 	if err != nil {
 		t.Fatalf("loading the index: %v", err)
 	}
@@ -647,10 +668,15 @@ func TestRemoveVanishedReportsReapableRows(t *testing.T) {
 		present[relPath] = struct{}{}
 	}
 	skipped := skippedPrefixSet("Heroes")
-	plan := s.planSeries(lib, rescan, false, false, skipped, index)
+	plan := (&rootPass{
+		scanner: s, lib: lib, routes: routedFiles{episodes: rescan},
+		walked: walkResult{truncated: false, prunedIncomplete: false}, skippedSet: skipped, index: index,
+	}).planSeries()
 
 	var summary LibrarySummary
-	gone, kept, reapable, err := s.removeVanished(t.Context(), index, present, skipped, plan, &summary)
+	gone, kept, reapable, err := (&rootPass{
+		scanner: s, index: index, present: present, skippedSet: skipped, plan: plan, summary: &summary,
+	}).removeVanished(t.Context())
 	if err != nil {
 		t.Fatalf("removeVanished() = %v, want nil", err)
 	}
@@ -698,7 +724,9 @@ func TestRemoveVanishedReportsReapableRows(t *testing.T) {
 
 	// The same pass with no plan, as a movie root runs it: movies hold no
 	// episode slot, so there is nothing for a reapable set to free.
-	_, _, movieReapable, err := s.removeVanished(t.Context(), index, present, skipped, nil, &summary)
+	_, _, movieReapable, err := (&rootPass{
+		scanner: s, index: index, present: present, skippedSet: skipped, plan: nil, summary: &summary,
+	}).removeVanished(t.Context())
 	if err != nil {
 		t.Fatalf("removeVanished() with a nil plan = %v, want nil", err)
 	}

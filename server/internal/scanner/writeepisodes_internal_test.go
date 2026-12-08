@@ -149,7 +149,9 @@ func TestWriteEpisodesKeepsADuplicateFindingPastTheSlotHeldCap(t *testing.T) {
 		return map[string]struct{}{holderPaths[0]: {}}
 	}
 
-	findings, changed, err := s.writeEpisodes(t.Context(), lib.ID, folder, queue, holders, parsed, nil)
+	findings, changed, err := (&rootPass{
+		scanner: s, lib: library.Library{ID: lib.ID}, reapable: nil,
+	}).writeEpisodes(t.Context(), folder, queue, holders, parsed)
 	if err != nil {
 		t.Fatalf("writeEpisodes() = %v, want nil: every refusal here is a slot conflict, which is "+
 			"a finding rather than a failed scan", err)
@@ -451,7 +453,9 @@ func TestWriteEpisodesReapsTombstonedHolder(t *testing.T) {
 
 			holders := func() map[episodeSlot]slotHolder { return holderMap }
 			parsedPaths := func() map[string]struct{} { return parsed }
-			findings, changed, err := s.writeEpisodes(t.Context(), lib.ID, folder, queue, holders, parsedPaths, reapable)
+			findings, changed, err := (&rootPass{
+				scanner: s, lib: library.Library{ID: lib.ID}, reapable: reapable,
+			}).writeEpisodes(t.Context(), folder, queue, holders, parsedPaths)
 			if err != nil {
 				t.Fatalf("writeEpisodes() = %v, want nil", err)
 			}

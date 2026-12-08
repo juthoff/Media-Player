@@ -405,46 +405,43 @@ func storedRow(rows []library.SidecarSubtitle, relPath string) (library.SidecarS
 // household has a video that plays either way. A read or write of the index
 // that fails comes back bare and fails the root, like every other pass past
 // applyProbes' first write.
-func (s *Scanner) discoverSubtitles(
-	ctx context.Context,
-	lib library.Library,
-	walked walkResult,
-	indexed map[string]library.MediaFile,
-	skipped skippedPrefixes,
-	full bool,
-) error {
-	stored, err := s.db.SidecarSubtitles().ListByLibrary(ctx, lib.ID)
+//
+// Of the pass it reads rp.walked — its subtitles and its two incompleteness
+// flags — rp.indexed, rp.skippedSet and rp.mode.full. plan is the subtitle
+// plan planSubtitles returns, a local, and not rp.plan, which it never reads.
+func (rp *rootPass) discoverSubtitles(ctx context.Context) error {
+	stored, err := rp.scanner.db.SidecarSubtitles().ListByLibrary(ctx, rp.lib.ID)
 	if err != nil {
 		return err
 	}
 
 	check := func(relPath string) (int64, time.Time, error) {
-		return media.CheckSubtitleSidecar(ctx, lib.Path, relPath)
+		return media.CheckSubtitleSidecar(ctx, rp.lib.Path, relPath)
 	}
 	// The same two conditions that skip removeVanished: a walk that did not
 	// reach the end of the root, or lost track of what it pruned, cannot say a
 	// subtitle file it did not list has gone.
-	removals := !walked.truncated && !walked.prunedIncomplete
-	plan, err := planSubtitles(walked.subtitles, indexed, stored, full, removals, skipped, check)
+	removals := !rp.walked.truncated && !rp.walked.prunedIncomplete
+	plan, err := planSubtitles(rp.walked.subtitles, rp.indexed, stored, rp.mode.full, removals, rp.skippedSet, check)
 	if err != nil {
 		return err
 	}
 
 	for _, failure := range plan.failures {
 		// The relative path, never the mount's, as readSidecars' lines carry.
-		s.logger.DebugContext(ctx, "a subtitle sidecar could not be recorded",
-			"library", lib.Name, "file", failure.relPath, "error", failure.err)
+		rp.scanner.logger.DebugContext(ctx, "a subtitle sidecar could not be recorded",
+			"library", rp.lib.Name, "file", failure.relPath, "error", failure.err)
 	}
 	if plan.unreadable > 0 {
-		s.logger.WarnContext(ctx, subtitleSidecarsUnreadableWarning, "library", lib.Name, "count", plan.unreadable)
+		rp.scanner.logger.WarnContext(ctx, subtitleSidecarsUnreadableWarning, "library", rp.lib.Name, "count", plan.unreadable)
 	}
 	if plan.capped > 0 {
-		s.logger.WarnContext(ctx, subtitleSidecarsCappedWarning,
-			"library", lib.Name, "count", plan.capped, "limit", maxSubtitleSidecarsPerFile)
+		rp.scanner.logger.WarnContext(ctx, subtitleSidecarsCappedWarning,
+			"library", rp.lib.Name, "count", plan.capped, "limit", maxSubtitleSidecarsPerFile)
 	}
 	if plan.budgeted > 0 {
-		s.logger.WarnContext(ctx, subtitleSidecarsBudgetWarning,
-			"library", lib.Name, "count", plan.budgeted, "limit", maxSubtitleSidecarBytesPerRoot)
+		rp.scanner.logger.WarnContext(ctx, subtitleSidecarsBudgetWarning,
+			"library", rp.lib.Name, "count", plan.budgeted, "limit", maxSubtitleSidecarBytesPerRoot)
 	}
-	return s.db.SidecarSubtitles().Apply(ctx, plan.upserts, plan.deletes)
+	return rp.scanner.db.SidecarSubtitles().Apply(ctx, plan.upserts, plan.deletes)
 }

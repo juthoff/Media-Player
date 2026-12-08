@@ -453,7 +453,11 @@ func TestReconcileSeriesFailsWhenTheStampIsCancelled(t *testing.T) {
 	var summary LibrarySummary
 	current := map[string]library.MediaFile{relPath: stored}
 	_, err = (&rootPass{
-		scanner: s, lib: lib, plan: s.planSeries(lib, current, false, false, nil, rootIndex{}),
+		scanner: s, lib: lib,
+		plan: (&rootPass{
+			scanner: s, lib: lib, routes: routedFiles{episodes: current},
+			walked: walkResult{truncated: false, prunedIncomplete: false}, skippedSet: nil, index: rootIndex{},
+		}).planSeries(),
 		routes: routedFiles{episodes: current}, removed: nil, index: rootIndex{}, images: nil, desc: nil,
 		summary: &summary, reapable: nil,
 	}).reconcileSeries(ctx)

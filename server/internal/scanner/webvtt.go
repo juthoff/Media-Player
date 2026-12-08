@@ -114,9 +114,9 @@ func recordedFailure(reason *string) bool {
 }
 
 // convertSubtitles makes sure every text subtitle track of every file in
-// indexed has a cached WebVTT file or a recorded reason it has none, names it
-// on its row, and adds every name it converted or found to produced for the
-// sweep to spare (#607, ADR 0019).
+// rp.indexed has a cached WebVTT file or a recorded reason it has none, names
+// it on its row, and adds every name it converted or found to rp.produced for
+// the sweep to spare (#607, ADR 0019).
 //
 // thumbnailAll's shape, with one difference that decides everything else: a
 // subtitle's name is derived from the converted bytes rather than from the
@@ -154,26 +154,21 @@ func recordedFailure(reason *string) bool {
 // still records what they finished — under conversionWriteGrace rather than
 // the scan's own context — because a name this run does not write is a
 // conversion the next run repeats.
-func (s *Scanner) convertSubtitles(
-	ctx context.Context,
-	lib library.Library,
-	indexed map[string]library.MediaFile,
-	produced map[string]struct{},
-) error {
-	if s.subtitleConverter == nil || ctx.Err() != nil {
+func (rp *rootPass) convertSubtitles(ctx context.Context) error {
+	if rp.scanner.subtitleConverter == nil || ctx.Err() != nil {
 		return nil
 	}
 	// New applies the same rule, so a refusal here is a Scanner built around
 	// it; checked once rather than discovered per track inside a worker.
-	if err := library.ValidateSubtitleIDKey(s.subtitleIDKey); err != nil {
+	if err := library.ValidateSubtitleIDKey(rp.scanner.subtitleIDKey); err != nil {
 		return err
 	}
 
-	tracks, err := s.db.SubtitleTracks().ListByLibrary(ctx, lib.ID)
+	tracks, err := rp.scanner.db.SubtitleTracks().ListByLibrary(ctx, rp.lib.ID)
 	if err != nil {
 		return err
 	}
-	sidecars, err := s.db.SidecarSubtitles().ListByLibrary(ctx, lib.ID)
+	sidecars, err := rp.scanner.db.SidecarSubtitles().ListByLibrary(ctx, rp.lib.ID)
 	if err != nil {
 		return err
 	}
@@ -182,8 +177,8 @@ func (s *Scanner) convertSubtitles(
 	// same order: by file, then the embedded tracks in stream order, then the
 	// sidecars in path order, which is how the two reads already return them.
 	var jobs []subtitleJob
-	for _, relPath := range slices.Sorted(maps.Keys(indexed)) {
-		file := indexed[relPath]
+	for _, relPath := range slices.Sorted(maps.Keys(rp.indexed)) {
+		file := rp.indexed[relPath]
 		for _, track := range tracks[file.ID] {
 			if media.WebVTTUnsupportedReason(track.Codec) != nil || recordedFailure(track.UnsupportedReason) {
 				continue
@@ -203,12 +198,12 @@ func (s *Scanner) convertSubtitles(
 		return nil
 	}
 
-	if err := os.MkdirAll(s.subtitleDir, thumbnailDirMode); err != nil {
+	if err := os.MkdirAll(rp.scanner.subtitleDir, thumbnailDirMode); err != nil {
 		// One line for the whole root, on thumbnailAll's reasoning.
-		s.logger.WarnContext(ctx, "could not create the subtitle cache directory", "error", err)
+		rp.scanner.logger.WarnContext(ctx, "could not create the subtitle cache directory", "error", err)
 		return nil
 	}
-	cache := tightenCacheDir(ctx, s.logger, s.subtitleDir, subtitleWords)
+	cache := tightenCacheDir(ctx, rp.scanner.logger, rp.scanner.subtitleDir, subtitleWords)
 	if cache == nil {
 		// A foreign owner or a directory that would not open, warned about
 		// inside; nothing is converted into it.
@@ -221,9 +216,9 @@ func (s *Scanner) convertSubtitles(
 	var (
 		mu    sync.Mutex
 		wg    sync.WaitGroup
-		slots = make(chan struct{}, s.thumbnailConcurrency)
+		slots = make(chan struct{}, rp.scanner.thumbnailConcurrency)
 		// trackResults and sidecarResults collect this run's results for the
-		// two writes after the loop, under mu like produced.
+		// two writes after the loop, under mu like rp.produced.
 		trackResults   []library.TrackConversion
 		sidecarResults []library.SidecarSubtitle
 	)
@@ -251,7 +246,7 @@ func (s *Scanner) convertSubtitles(
 			// Through cache, never by path, for thumbnailAll's reason (#709).
 			if _, err := cache.Stat(subtitleName(*job.name)); err == nil {
 				mu.Lock()
-				produced[*job.name] = struct{}{}
+				rp.produced[*job.name] = struct{}{}
 				mu.Unlock()
 				continue
 			}
@@ -269,44 +264,44 @@ func (s *Scanner) convertSubtitles(
 			var out []byte
 			var err error
 			if job.sidecar() {
-				out, err = s.subtitleConverter.ConvertSidecar(ctx, lib.Path, job.sidecarRelPath, job.codec)
+				out, err = rp.scanner.subtitleConverter.ConvertSidecar(ctx, rp.lib.Path, job.sidecarRelPath, job.codec)
 			} else {
-				out, err = s.subtitleConverter.ConvertTrack(ctx, lib.Path, job.fileRelPath, job.streamIndex)
+				out, err = rp.scanner.subtitleConverter.ConvertTrack(ctx, rp.lib.Path, job.fileRelPath, job.streamIndex)
 			}
 			if err != nil {
 				// Only Canceled is swallowed, on thumbnailAll's rule.
 				if errors.Is(err, context.Canceled) {
 					return
 				}
-				s.logger.WarnContext(ctx, "could not convert a subtitle",
-					append(job.attrs(lib), "error", withoutPath(err))...)
+				rp.scanner.logger.WarnContext(ctx, "could not convert a subtitle",
+					append(job.attrs(rp.lib), "error", withoutPath(err))...)
 				if reason := conversionFailure(err); reason != nil {
 					record(job, nil, reason)
 				}
 				return
 			}
-			name, err := library.SubtitleID(s.subtitleIDKey, media.WebVTTRecipe, out)
+			name, err := library.SubtitleID(rp.scanner.subtitleIDKey, media.WebVTTRecipe, out)
 			if err != nil {
 				// Unreachable after the check above: the key's length is all
 				// SubtitleID tests, and the slice is the caller's to keep.
-				s.logger.WarnContext(ctx, "could not name a converted subtitle",
-					append(job.attrs(lib), "error", err)...)
+				rp.scanner.logger.WarnContext(ctx, "could not name a converted subtitle",
+					append(job.attrs(rp.lib), "error", err)...)
 				return
 			}
 			// Two workers minting one name — two identical sidecars — race
 			// harmlessly here: each writes a temporary file and renames it over
 			// the other's, and the bytes are the same bytes.
 			if err := writeAtomically(cache, subtitleName(name), out); err != nil {
-				s.logger.WarnContext(ctx, "could not write a subtitle to the cache",
-					append(job.attrs(lib), "error", withoutPath(err))...)
+				rp.scanner.logger.WarnContext(ctx, "could not write a subtitle to the cache",
+					append(job.attrs(rp.lib), "error", withoutPath(err))...)
 				return
 			}
 			// Debug rather than info: a first scan writes one per track, which
 			// is the grain an operator reads only when chasing one file.
-			s.logger.DebugContext(ctx, "converted a subtitle", job.attrs(lib)...)
+			rp.scanner.logger.DebugContext(ctx, "converted a subtitle", job.attrs(rp.lib)...)
 
 			mu.Lock()
-			produced[name] = struct{}{}
+			rp.produced[name] = struct{}{}
 			mu.Unlock()
 			record(job, &name, nil)
 		})
@@ -322,10 +317,10 @@ func (s *Scanner) convertSubtitles(
 	// the conversions next run.
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), conversionWriteGrace)
 	defer cancel()
-	if err := s.db.SubtitleTracks().RecordConversions(writeCtx, trackResults); err != nil {
+	if err := rp.scanner.db.SubtitleTracks().RecordConversions(writeCtx, trackResults); err != nil {
 		return err
 	}
-	return s.db.SidecarSubtitles().RecordConversions(writeCtx, sidecarResults)
+	return rp.scanner.db.SidecarSubtitles().RecordConversions(writeCtx, sidecarResults)
 }
 
 // subtitleName returns the name, within the subtitle cache, the WebVTT file

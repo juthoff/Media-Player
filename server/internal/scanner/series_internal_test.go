@@ -411,7 +411,11 @@ func reconcileWalk(
 	// rather than compared away and dropped.
 	var summary LibrarySummary
 	findings, err := (&rootPass{
-		scanner: s, lib: lib, plan: s.planSeries(lib, current, walkTruncated, prunedIncomplete, skipped, rootIndex{}),
+		scanner: s, lib: lib,
+		plan: (&rootPass{
+			scanner: s, lib: lib, routes: routedFiles{episodes: current},
+			walked: walkResult{truncated: walkTruncated, prunedIncomplete: prunedIncomplete}, skippedSet: skipped, index: rootIndex{},
+		}).planSeries(),
 		routes: routedFiles{episodes: current}, removed: nil, index: rootIndex{}, images: nil, desc: nil,
 		summary: &summary, reapable: nil,
 	}).reconcileSeries(t.Context())
@@ -856,14 +860,13 @@ func TestReconcileSeriesTruncatedAnchor(t *testing.T) {
 		// all — the difference between a season a truncation cut away and one a
 		// walk that stopped short never reached.
 		seasonTwo bool
-		// walkTruncated is what scanRoot passes from its own walkResult.
+		// walkTruncated is the pass's walked.truncated.
 		walkTruncated bool
-		// prunedIncomplete is what scanRoot passes from its own
-		// walkResult.prunedIncomplete — a fourth way for season two to be
-		// missing from current, distinct from the other three: the walk ran to
-		// its own end and never even recorded season two as skipped, because
-		// its own maxPrunedBytes budget was already spent by the time it got
-		// there. #295's gap is exactly this case with skipped left empty: a
+		// prunedIncomplete is the pass's walked.prunedIncomplete — a fourth way
+		// for season two to be missing from current, distinct from the other
+		// three: the walk ran to its own end and never even recorded season two
+		// as skipped, because its own maxPrunedBytes budget was already spent by
+		// the time it got there. #295's gap is exactly this case with skipped left empty: a
 		// season invisible to both current and skipped at once.
 		prunedIncomplete bool
 		// skipped is scanRoot's own skippedSet, the interior directories a walk
@@ -1344,14 +1347,18 @@ func TestWriteEpisodesReportsExcludedFileNotDuplicate(t *testing.T) {
 			// shape.
 			delete(current, "Dark/Season 2/08 - Folge.mp4")
 
-			index, err := s.loadRoot(t.Context(), lib, walkResult{})
+			index, err := (&rootPass{scanner: s, lib: lib, walked: walkResult{}}).loadRoot(t.Context())
 			if err != nil {
 				t.Fatalf("loading the index between the two scans: %v", err)
 			}
 
 			var summary LibrarySummary
 			findings, err := (&rootPass{
-				scanner: s, lib: lib, plan: s.planSeries(lib, current, tc.walkTruncated, false, tc.skipped, index),
+				scanner: s, lib: lib,
+				plan: (&rootPass{
+					scanner: s, lib: lib, routes: routedFiles{episodes: current},
+					walked: walkResult{truncated: tc.walkTruncated, prunedIncomplete: false}, skippedSet: tc.skipped, index: index,
+				}).planSeries(),
 				routes: routedFiles{episodes: current}, removed: nil, index: index, images: nil, desc: nil,
 				summary: &summary, reapable: nil,
 			}).reconcileSeries(t.Context())
@@ -1462,7 +1469,7 @@ func TestWriteEpisodesResolvesShiftWithoutReporting(t *testing.T) {
 		},
 	})
 
-	index, err := s.loadRoot(t.Context(), lib, walkResult{})
+	index, err := (&rootPass{scanner: s, lib: lib, walked: walkResult{}}).loadRoot(t.Context())
 	if err != nil {
 		t.Fatalf("loading the index between the two scans: %v", err)
 	}
@@ -1472,7 +1479,11 @@ func TestWriteEpisodesResolvesShiftWithoutReporting(t *testing.T) {
 	// queue and free to move.
 	var summary LibrarySummary
 	findings, err := (&rootPass{
-		scanner: s, lib: lib, plan: s.planSeries(lib, current, false, false, nil, index),
+		scanner: s, lib: lib,
+		plan: (&rootPass{
+			scanner: s, lib: lib, routes: routedFiles{episodes: current},
+			walked: walkResult{truncated: false, prunedIncomplete: false}, skippedSet: nil, index: index,
+		}).planSeries(),
 		routes: routedFiles{episodes: current}, removed: nil, index: index, images: nil, desc: nil,
 		summary: &summary, reapable: nil,
 	}).reconcileSeries(t.Context())
@@ -1576,14 +1587,18 @@ func TestWriteEpisodesReportsSameScanDuplicateAsSuchNotAsSlotHeld(t *testing.T) 
 	}
 	current[winnerPath] = winner
 
-	index, err := s.loadRoot(t.Context(), lib, walkResult{})
+	index, err := (&rootPass{scanner: s, lib: lib, walked: walkResult{}}).loadRoot(t.Context())
 	if err != nil {
 		t.Fatalf("loading the index between the two scans: %v", err)
 	}
 
 	var summary LibrarySummary
 	findings, err := (&rootPass{
-		scanner: s, lib: lib, plan: s.planSeries(lib, current, false, false, nil, index),
+		scanner: s, lib: lib,
+		plan: (&rootPass{
+			scanner: s, lib: lib, routes: routedFiles{episodes: current},
+			walked: walkResult{truncated: false, prunedIncomplete: false}, skippedSet: nil, index: index,
+		}).planSeries(),
 		routes: routedFiles{episodes: current}, removed: nil, index: index, images: nil, desc: nil,
 		summary: &summary, reapable: nil,
 	}).reconcileSeries(t.Context())
@@ -1664,14 +1679,18 @@ func TestWriteEpisodesReportsFolderCapExclusionNotDuplicate(t *testing.T) {
 		current[path] = file
 	}
 
-	index, err := s.loadRoot(t.Context(), lib, walkResult{})
+	index, err := (&rootPass{scanner: s, lib: lib, walked: walkResult{}}).loadRoot(t.Context())
 	if err != nil {
 		t.Fatalf("loading the index between the two scans: %v", err)
 	}
 
 	var summary LibrarySummary
 	findings, err := (&rootPass{
-		scanner: s, lib: lib, plan: s.planSeries(lib, current, false, false, nil, index),
+		scanner: s, lib: lib,
+		plan: (&rootPass{
+			scanner: s, lib: lib, routes: routedFiles{episodes: current},
+			walked: walkResult{truncated: false, prunedIncomplete: false}, skippedSet: nil, index: index,
+		}).planSeries(),
 		routes: routedFiles{episodes: current}, removed: nil, index: index, images: nil, desc: nil,
 		summary: &summary, reapable: nil,
 	}).reconcileSeries(t.Context())
@@ -1815,14 +1834,18 @@ func TestWriteEpisodesAggregatesSlotHeldFloodPerFolder(t *testing.T) {
 				current[relPath] = stored
 			}
 
-			index, err := s.loadRoot(t.Context(), lib, walkResult{})
+			index, err := (&rootPass{scanner: s, lib: lib, walked: walkResult{}}).loadRoot(t.Context())
 			if err != nil {
 				t.Fatalf("loading the index between the two scans: %v", err)
 			}
 
 			var summary LibrarySummary
 			findings, err := (&rootPass{
-				scanner: s, lib: lib, plan: s.planSeries(lib, current, false, false, nil, index),
+				scanner: s, lib: lib,
+				plan: (&rootPass{
+					scanner: s, lib: lib, routes: routedFiles{episodes: current},
+					walked: walkResult{truncated: false, prunedIncomplete: false}, skippedSet: nil, index: index,
+				}).planSeries(),
 				routes: routedFiles{episodes: current}, removed: nil, index: index, images: nil, desc: nil,
 				summary: &summary, reapable: nil,
 			}).reconcileSeries(t.Context())
@@ -1951,14 +1974,18 @@ func TestWriteEpisodesReportsSeasonFolderLoserAsDuplicateNotSlotHeld(t *testing.
 	}
 	current[winnerPath] = winner
 
-	index, err := s.loadRoot(t.Context(), lib, walkResult{})
+	index, err := (&rootPass{scanner: s, lib: lib, walked: walkResult{}}).loadRoot(t.Context())
 	if err != nil {
 		t.Fatalf("loading the index between the two scans: %v", err)
 	}
 
 	var summary LibrarySummary
 	findings, err := (&rootPass{
-		scanner: s, lib: lib, plan: s.planSeries(lib, current, false, false, nil, index),
+		scanner: s, lib: lib,
+		plan: (&rootPass{
+			scanner: s, lib: lib, routes: routedFiles{episodes: current},
+			walked: walkResult{truncated: false, prunedIncomplete: false}, skippedSet: nil, index: index,
+		}).planSeries(),
 		routes: routedFiles{episodes: current}, removed: nil, index: index, images: nil, desc: nil,
 		summary: &summary, reapable: nil,
 	}).reconcileSeries(t.Context())
@@ -2081,14 +2108,18 @@ func TestWriteEpisodesDiscriminatesEachBlockedFileInOneStallBatch(t *testing.T) 
 	}
 	current[winnerPath] = winner
 
-	index, err := s.loadRoot(t.Context(), lib, walkResult{})
+	index, err := (&rootPass{scanner: s, lib: lib, walked: walkResult{}}).loadRoot(t.Context())
 	if err != nil {
 		t.Fatalf("loading the index between the two scans: %v", err)
 	}
 
 	var summary LibrarySummary
 	findings, err := (&rootPass{
-		scanner: s, lib: lib, plan: s.planSeries(lib, current, true, false, nil, index),
+		scanner: s, lib: lib,
+		plan: (&rootPass{
+			scanner: s, lib: lib, routes: routedFiles{episodes: current},
+			walked: walkResult{truncated: true, prunedIncomplete: false}, skippedSet: nil, index: index,
+		}).planSeries(),
 		routes: routedFiles{episodes: current}, removed: nil, index: index, images: nil, desc: nil,
 		summary: &summary, reapable: nil,
 	}).reconcileSeries(t.Context())
@@ -2168,14 +2199,18 @@ func addSeasonFile(t *testing.T, s *Scanner, lib library.Library, current map[st
 func rescan(t *testing.T, s *Scanner, lib library.Library, current map[string]library.MediaFile) []finding {
 	t.Helper()
 
-	index, err := s.loadRoot(t.Context(), lib, walkResult{})
+	index, err := (&rootPass{scanner: s, lib: lib, walked: walkResult{}}).loadRoot(t.Context())
 	if err != nil {
 		t.Fatalf("loading the index before a rescan: %v", err)
 	}
 
 	var summary LibrarySummary
 	findings, err := (&rootPass{
-		scanner: s, lib: lib, plan: s.planSeries(lib, current, false, false, nil, index),
+		scanner: s, lib: lib,
+		plan: (&rootPass{
+			scanner: s, lib: lib, routes: routedFiles{episodes: current},
+			walked: walkResult{truncated: false, prunedIncomplete: false}, skippedSet: nil, index: index,
+		}).planSeries(),
 		routes: routedFiles{episodes: current}, removed: nil, index: index, images: nil, desc: nil,
 		summary: &summary, reapable: nil,
 	}).reconcileSeries(t.Context())
@@ -2274,7 +2309,7 @@ func TestWriteEpisodesReportsStaleWithheldHolderAsSlotHeld(t *testing.T) {
 func storedEpisodeOf(t *testing.T, s *Scanner, lib library.Library, file library.MediaFile) (library.Episode, bool) {
 	t.Helper()
 
-	index, err := s.loadRoot(t.Context(), lib, walkResult{})
+	index, err := (&rootPass{scanner: s, lib: lib, walked: walkResult{}}).loadRoot(t.Context())
 	if err != nil {
 		t.Fatalf("loading the index to read %q's episode row: %v", file.RelativePath, err)
 	}
@@ -3108,7 +3143,11 @@ func TestReconcileSeriesNumberingOverride(t *testing.T) {
 
 			var summary LibrarySummary
 			if _, err := (&rootPass{
-				scanner: s, lib: lib, plan: s.planSeries(lib, current, false, false, nil, rootIndex{}),
+				scanner: s, lib: lib,
+				plan: (&rootPass{
+					scanner: s, lib: lib, routes: routedFiles{episodes: current},
+					walked: walkResult{truncated: false, prunedIncomplete: false}, skippedSet: nil, index: rootIndex{},
+				}).planSeries(),
 				routes: routedFiles{episodes: current}, removed: nil, index: rootIndex{}, images: nil, desc: nil,
 				summary: &summary, reapable: nil,
 			}).reconcileSeries(t.Context()); err != nil {
@@ -3385,7 +3424,7 @@ func TestLoadRootGroupsEverySeriesInTheRoot(t *testing.T) {
 			"episode under a season folder, and the index it leaves behind is the subject", findings)
 	}
 
-	index, err := s.loadRoot(t.Context(), lib, walkResult{})
+	index, err := (&rootPass{scanner: s, lib: lib, walked: walkResult{}}).loadRoot(t.Context())
 	if err != nil {
 		t.Fatalf("loadRoot() = %v, want the root's index", err)
 	}
@@ -3495,7 +3534,7 @@ func TestLoadRootOnAnUnscannedRoot(t *testing.T) {
 	// error here would abandon the root on the one run that has the most to do.
 	s, lib := reconciler(t)
 
-	index, err := s.loadRoot(t.Context(), lib, walkResult{})
+	index, err := (&rootPass{scanner: s, lib: lib, walked: walkResult{}}).loadRoot(t.Context())
 	if err != nil {
 		t.Fatalf("loadRoot() over a root nothing has scanned = %v, want an empty index — this is "+
 			"every root's first scan", err)
@@ -3545,7 +3584,7 @@ func TestLoadRootRefusesAnIndexOverTheCap(t *testing.T) {
 		}
 	}
 
-	index, err := s.loadRoot(t.Context(), lib, walkResult{})
+	index, err := (&rootPass{scanner: s, lib: lib, walked: walkResult{}}).loadRoot(t.Context())
 	if err != nil {
 		t.Fatalf("loadRoot() at exactly maxIndexedFiles rows = %v, want nil — the bound is a "+
 			"ceiling on what loadRoot will read, not on what an index is allowed to hold, and "+
@@ -3564,7 +3603,7 @@ func TestLoadRootRefusesAnIndexOverTheCap(t *testing.T) {
 		t.Fatalf("seeding the row that crosses the cap: %v", err)
 	}
 
-	index, err = s.loadRoot(t.Context(), lib, walkResult{})
+	index, err = (&rootPass{scanner: s, lib: lib, walked: walkResult{}}).loadRoot(t.Context())
 	if !errors.Is(err, errRootIndexTooLarge) {
 		t.Fatalf("loadRoot() one row past maxIndexedFiles = %v, want errRootIndexTooLarge — this "+
 			"is #233's own bound: an index a repeatedly-truncated root grew past what one scan "+
@@ -3582,7 +3621,7 @@ func TestLoadRootRefusesAnIndexOverTheCap(t *testing.T) {
 	// can ever bring the count back under the cap on its own, and a second
 	// call gets the identical answer rather than succeeding because the
 	// first one already paid the cost of finding out.
-	if _, err := s.loadRoot(t.Context(), lib, walkResult{}); !errors.Is(err, errRootIndexTooLarge) {
+	if _, err := (&rootPass{scanner: s, lib: lib, walked: walkResult{}}).loadRoot(t.Context()); !errors.Is(err, errRootIndexTooLarge) {
 		t.Errorf("loadRoot() called again over the cap = %v, want errRootIndexTooLarge again — "+
 			"an ordinary rescan does not get a root past this bound on its own", err)
 	}
@@ -3664,7 +3703,7 @@ func TestLoadRootRefusesAnIndexOverTheByteCap(t *testing.T) {
 		t.Fatalf("seeded %d path bytes, want exactly maxIndexedBytes = %d", seededBytes, maxIndexedBytes)
 	}
 
-	index, err := s.loadRoot(t.Context(), lib, walkResult{})
+	index, err := (&rootPass{scanner: s, lib: lib, walked: walkResult{}}).loadRoot(t.Context())
 	if err != nil {
 		t.Fatalf("loadRoot() at exactly maxIndexedBytes of stored path = %v, want nil — the bound "+
 			"is a ceiling on what loadRoot will read, and an off-by-one here would refuse a root "+
@@ -3689,7 +3728,7 @@ func TestLoadRootRefusesAnIndexOverTheByteCap(t *testing.T) {
 			runes, maxIndexedBytes)
 	}
 
-	index, err = s.loadRoot(t.Context(), lib, walkResult{})
+	index, err = (&rootPass{scanner: s, lib: lib, walked: walkResult{}}).loadRoot(t.Context())
 	if !errors.Is(err, errRootIndexTooLarge) {
 		t.Fatalf("loadRoot() one path past maxIndexedBytes (%d bytes in %d rows) = %v, want "+
 			"errRootIndexTooLarge — #524's bound: an index whose paths alone would cost more "+
@@ -3706,7 +3745,7 @@ func TestLoadRootRefusesAnIndexOverTheByteCap(t *testing.T) {
 	// The refusal does not self-heal, for the reason the row-count test
 	// gives: nothing scanRoot runs after a refused loadRoot can shrink the
 	// stored paths.
-	if _, err := s.loadRoot(t.Context(), lib, walkResult{}); !errors.Is(err, errRootIndexTooLarge) {
+	if _, err := (&rootPass{scanner: s, lib: lib, walked: walkResult{}}).loadRoot(t.Context()); !errors.Is(err, errRootIndexTooLarge) {
 		t.Errorf("loadRoot() called again over the byte cap = %v, want errRootIndexTooLarge again — "+
 			"an ordinary rescan does not get a root past this bound on its own", err)
 	}
@@ -3773,7 +3812,7 @@ func TestLoadRootReapsTombstonesOverTheByteCapOldestFirst(t *testing.T) {
 	oldest := stage(1, 3*24*time.Hour)
 	middle := stage(2, 2*24*time.Hour)
 
-	index, err := s.loadRoot(t.Context(), lib, walkResult{})
+	index, err := (&rootPass{scanner: s, lib: lib, walked: walkResult{}}).loadRoot(t.Context())
 	if err != nil {
 		t.Fatalf("loadRoot() over maxIndexedBytes by one tombstone's worth = %v, want nil — #376: "+
 			"three tombstones a few days old are not a reason to refuse the root for thirty days "+
@@ -3812,7 +3851,7 @@ func TestLoadRootReapsTombstonesOverTheByteCapOldestFirst(t *testing.T) {
 		t.Fatalf("seeding the wide live row: %v", err)
 	}
 
-	index, err = s.loadRoot(t.Context(), lib, walkResult{})
+	index, err = (&rootPass{scanner: s, lib: lib, walked: walkResult{}}).loadRoot(t.Context())
 	if !errors.Is(err, errRootIndexTooLarge) {
 		t.Fatalf("loadRoot() with the live rows alone over maxIndexedBytes = %v, want "+
 			"errRootIndexTooLarge — reaping every tombstone would not bring it within the bound", err)
@@ -3878,7 +3917,7 @@ func TestLoadRootSparesTombstonesTheWalkFoundAgain(t *testing.T) {
 		files:    []walkedFile{{relPath: oldest.RelativePath}},
 		retained: []string{middle.RelativePath},
 	}
-	index, err := s.loadRoot(t.Context(), lib, walked)
+	index, err := (&rootPass{scanner: s, lib: lib, walked: walked}).loadRoot(t.Context())
 	if err != nil {
 		t.Fatalf("loadRoot() = %v, want nil — the one unspared tombstone is enough to fit", err)
 	}
@@ -4070,13 +4109,17 @@ func TestReconcileSeriesLookalikeFolders(t *testing.T) {
 		rescan := func(t *testing.T) []finding {
 			t.Helper()
 
-			index, err := s.loadRoot(t.Context(), lib, walkResult{})
+			index, err := (&rootPass{scanner: s, lib: lib, walked: walkResult{}}).loadRoot(t.Context())
 			if err != nil {
 				t.Fatalf("loading the index before a rescan: %v", err)
 			}
 			var summary LibrarySummary
 			findings, err := (&rootPass{
-				scanner: s, lib: lib, plan: s.planSeries(lib, current, false, false, nil, index),
+				scanner: s, lib: lib,
+				plan: (&rootPass{
+					scanner: s, lib: lib, routes: routedFiles{episodes: current},
+					walked: walkResult{truncated: false, prunedIncomplete: false}, skippedSet: nil, index: index,
+				}).planSeries(),
 				routes: routedFiles{episodes: current}, removed: nil, index: index, images: nil, desc: nil,
 				summary: &summary, reapable: nil,
 			}).reconcileSeries(t.Context())
@@ -4237,7 +4280,10 @@ func TestReconcileSeriesCappedLookalikeFolders(t *testing.T) {
 
 			// planSeries is called directly rather than through reconcile, because
 			// the plan's withheld set is what scanRoot hands dedupeFindings.
-			plan := s.planSeries(lib, current, false, false, nil, rootIndex{})
+			plan := (&rootPass{
+				scanner: s, lib: lib, routes: routedFiles{episodes: current},
+				walked: walkResult{truncated: false, prunedIncomplete: false}, skippedSet: nil, index: rootIndex{},
+			}).planSeries()
 
 			wantRaw := slices.Sorted(slices.Values(tc.twins[:]))
 			if got := slices.Sorted(maps.Keys(plan.withheld)); !slices.Equal(got, wantRaw) {
@@ -4429,7 +4475,10 @@ func TestReconcileSeriesStopsParsingOnCancellation(t *testing.T) {
 		seasonEpisodes(t, s, lib, current, folder+"/Season 2", 1)
 		seasonEpisodes(t, s, lib, current, folder+"/Season 2"+combiningGraphemeJoiner, 1)
 	}
-	plan := s.planSeries(lib, current, false, false, nil, rootIndex{})
+	plan := (&rootPass{
+		scanner: s, lib: lib, routes: routedFiles{episodes: current},
+		walked: walkResult{truncated: false, prunedIncomplete: false}, skippedSet: nil, index: rootIndex{},
+	}).planSeries()
 
 	// Two Err calls pass and the third reports the cancellation. The loop
 	// visits folders in sorted order, so the calls land before Alpha's parse,

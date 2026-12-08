@@ -176,7 +176,7 @@ func (rp *rootPass) reconcileTitles(ctx context.Context) ([]finding, error) {
 		forget(id)
 	}
 
-	findings, err := rp.scanner.reconcileMovies(ctx, rp.lib, rp.routes.movies, rp.index, rp.images, rp.desc)
+	findings, err := rp.reconcileMovies(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -218,32 +218,27 @@ func kindChanges[T any](files map[string]library.MediaFile, old map[string]T, to
 	return changes
 }
 
-// routeFiles splits current by routeOf, and logs each file it skips and each
+// routeFiles splits rp.current by routeOf, and logs each file it skips and each
 // TV-Show-tagged file it cannot place as one.
 //
-// Both lines are written only for a file probed this scan — probes names it
+// Both lines are written only for a file probed this scan — rp.probes names it
 // and its row was written from the probe — because an unchanged file carries
 // the same tags into every rescan, and a line per file per scan would bury
 // the one that matters in a log nobody reads twice. A full scan probes every
 // file, so it logs every one of them again. The skip is Info, since a music
 // video in a film library is a choice the household made; the incomplete tag
 // set is Warn, since the file meant to be an episode and is not one.
-func (s *Scanner) routeFiles(
-	ctx context.Context,
-	lib library.Library,
-	current map[string]library.MediaFile,
-	probes map[string]probeResult,
-) routedFiles {
+func (rp *rootPass) routeFiles(ctx context.Context) routedFiles {
 	routes := routedFiles{
 		movies:   make(map[string]library.MediaFile),
 		episodes: make(map[string]library.MediaFile),
 		skipped:  make(map[string]library.MediaFile),
 	}
 	// Sorted so the log lines come out in the same order on every scan.
-	for _, relPath := range slices.Sorted(maps.Keys(current)) {
-		file := current[relPath]
-		route, _, missing := routeOf(file, lib.Type)
-		probed := probes[relPath].indexed
+	for _, relPath := range slices.Sorted(maps.Keys(rp.current)) {
+		file := rp.current[relPath]
+		route, _, missing := routeOf(file, rp.lib.Type)
+		probed := rp.probes[relPath].indexed
 
 		switch route {
 		case routeMovie:
@@ -255,14 +250,14 @@ func (s *Scanner) routeFiles(
 			// routeSkip comes only from a stik ClassifyKind recognised, so
 			// TagMediaKind is non-nil here.
 			if probed {
-				s.logger.InfoContext(ctx, "skipped a file tagged as a media kind this server does not index",
-					"library", lib.Name, "file", textsafe.EscapeControlAndBidi(relPath),
+				rp.scanner.logger.InfoContext(ctx, "skipped a file tagged as a media kind this server does not index",
+					"library", rp.lib.Name, "file", textsafe.EscapeControlAndBidi(relPath),
 					"kind", *file.TagMediaKind, "kindName", media.KindName(*file.TagMediaKind))
 			}
 		}
 		if missing != nil && probed {
-			s.logger.WarnContext(ctx, "a file tagged as a TV show kind lacks its show, season or episode tag, so it is indexed as its library's own type",
-				"library", lib.Name, "file", textsafe.EscapeControlAndBidi(relPath),
+			rp.scanner.logger.WarnContext(ctx, "a file tagged as a TV show kind lacks its show, season or episode tag, so it is indexed as its library's own type",
+				"library", rp.lib.Name, "file", textsafe.EscapeControlAndBidi(relPath),
 				"missing", strings.Join(missing, ","))
 		}
 	}

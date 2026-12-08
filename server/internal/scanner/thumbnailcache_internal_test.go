@@ -231,7 +231,7 @@ func TestThumbnailAllExtractsNothingForACancelledScan(t *testing.T) {
 	// accident of which one Go happened to take.
 	const attempts = 64
 	for range attempts {
-		images, err := s.thumbnailAll(ctx, lib, current)
+		images, err := (&rootPass{scanner: s, lib: lib, indexed: current}).thumbnailAll(ctx)
 		if err != nil {
 			t.Fatalf("thumbnailAll() = %v, want a cancelled scan to return no error", err)
 		}
@@ -276,7 +276,7 @@ func TestThumbnailAllStopsAtARefusedKey(t *testing.T) {
 	lib := library.Library{ID: unregisteredLibraryID, Name: "Filme", Type: library.TypeMovie,
 		Path: mediaTree(t, "Casablanca (1942).mp4", "Metropolis (1927).mp4")}
 
-	images, err := s.thumbnailAll(t.Context(), lib, current)
+	images, err := (&rootPass{scanner: s, lib: lib, indexed: current}).thumbnailAll(t.Context())
 
 	if !errors.Is(err, library.ErrNoImageIDKey) {
 		t.Errorf("thumbnailAll() under a nil key = %v, want ErrNoImageIDKey — a pass that cannot "+
@@ -736,7 +736,7 @@ func TestThumbnailAllStaysInTheCheckedDirectoryAfterASwap(t *testing.T) {
 	lib := library.Library{ID: unregisteredLibraryID, Name: "Filme", Type: library.TypeMovie,
 		Path: mediaTree(t, "Alpha.mp4", "Bravo.mp4", "Charlie.mp4")}
 
-	images, err := s.thumbnailAll(t.Context(), lib, current)
+	images, err := (&rootPass{scanner: s, lib: lib, indexed: current}).thumbnailAll(t.Context())
 	if err != nil {
 		t.Fatalf("thumbnailAll() = %v, want nil", err)
 	}

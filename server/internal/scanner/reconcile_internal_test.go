@@ -404,7 +404,10 @@ func TestProtectSurvivors(t *testing.T) {
 			t.Parallel()
 
 			produced := make(map[string]struct{})
-			if err := protectSurvivors(testImageIDKey, produced, tc.survivors, tc.current, nil); err != nil {
+			if err := (&rootPass{
+				scanner: &Scanner{imageIDKey: testImageIDKey}, produced: produced,
+				survivors: tc.survivors, current: tc.current, present: nil,
+			}).protectSurvivors(); err != nil {
 				t.Fatalf("protectSurvivors() = %v, want nil under a valid key", err)
 			}
 
@@ -428,7 +431,10 @@ func TestProtectSurvivors(t *testing.T) {
 		t.Parallel()
 
 		produced := map[string]struct{}{"already-there": {}}
-		err := protectSurvivors(testImageIDKey, produced, []library.MediaFile{survivor}, map[string]library.MediaFile{}, nil)
+		err := (&rootPass{
+			scanner: &Scanner{imageIDKey: testImageIDKey}, produced: produced,
+			survivors: []library.MediaFile{survivor}, current: map[string]library.MediaFile{}, present: nil,
+		}).protectSurvivors()
 		if err != nil {
 			t.Fatalf("protectSurvivors() = %v, want nil under a valid key", err)
 		}
@@ -452,7 +458,10 @@ func TestProtectSurvivors(t *testing.T) {
 		// alternative — a survivor's frame silently left out of produced — is
 		// one the very next sweep deletes.
 		produced := make(map[string]struct{})
-		err := protectSurvivors(nil, produced, []library.MediaFile{survivor}, map[string]library.MediaFile{}, nil)
+		err := (&rootPass{
+			scanner: &Scanner{imageIDKey: nil}, produced: produced,
+			survivors: []library.MediaFile{survivor}, current: map[string]library.MediaFile{}, present: nil,
+		}).protectSurvivors()
 		if !errors.Is(err, library.ErrNoImageIDKey) {
 			t.Errorf("protectSurvivors(nil key) = %v, want ErrNoImageIDKey", err)
 		}
@@ -534,7 +543,10 @@ func TestProtectSkipsTombstonedFiles(t *testing.T) {
 		{
 			name: "protectSurvivors",
 			protect: func(produced map[string]struct{}, files []library.MediaFile) error {
-				return protectSurvivors(testImageIDKey, produced, files, map[string]library.MediaFile{}, nil)
+				return (&rootPass{
+					scanner: &Scanner{imageIDKey: testImageIDKey}, produced: produced,
+					survivors: files, current: map[string]library.MediaFile{}, present: nil,
+				}).protectSurvivors()
 			},
 		},
 		{
@@ -617,7 +629,10 @@ func TestProtectSkipsTombstonedFiles(t *testing.T) {
 
 		produced := make(map[string]struct{})
 		present := presentPaths{gone.RelativePath: {}}
-		err := protectSurvivors(testImageIDKey, produced, []library.MediaFile{gone}, map[string]library.MediaFile{}, present)
+		err := (&rootPass{
+			scanner: &Scanner{imageIDKey: testImageIDKey}, produced: produced,
+			survivors: []library.MediaFile{gone}, current: map[string]library.MediaFile{}, present: present,
+		}).protectSurvivors()
 		if err != nil {
 			t.Fatalf("protectSurvivors() = %v, want nil under a valid key", err)
 		}

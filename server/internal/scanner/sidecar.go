@@ -164,9 +164,10 @@ func (d *descriptions) resolveGenres(key string, tag *string, stored []string) [
 	return nil
 }
 
-// readSidecars reads every Kodi-style .nfo the walk collected under one root
-// and returns what each said, keyed as descriptions documents, for the title
-// passes to look their rows up by through resolve (#583).
+// readSidecars reads every Kodi-style .nfo the walk collected under one root,
+// rp.walked.sidecars, and returns what each said, keyed as descriptions
+// documents, for the title passes to look their rows up by through resolve
+// (#583).
 //
 // Sequential and read-only: one bounded read per sidecar, no probing, no
 // database. It runs on every scan, by the household's choice — a sidecar is
@@ -177,8 +178,8 @@ func (d *descriptions) resolveGenres(key string, tag *string, stored []string) [
 // slow on this pass, not in the walk.
 //
 // A sidecar is keyed only to a title the index will hold. A media file's
-// sidecar matches by base name, and only a file in current; tvshow.nfo and
-// season.nfo match only a folder with a media file in current under it. An
+// sidecar matches by base name, and only a file in rp.indexed; tvshow.nfo and
+// season.nfo match only a folder with a media file in rp.indexed under it. An
 // orphan — a sidecar beside a file that has vanished, that the walk could
 // not stat, or that was never media, or a folder sidecar in a folder holding
 // nothing — is dropped before it is read, so it costs no read and can never
@@ -203,17 +204,12 @@ func (d *descriptions) resolveGenres(key string, tag *string, stored []string) [
 // which is not read at all. Never a finding, never a failed scan.
 // Cancellation returns what has been read so far; the title passes that
 // follow stop on the same context before they write any of it.
-func (s *Scanner) readSidecars(
-	ctx context.Context,
-	lib library.Library,
-	sidecars []string,
-	current map[string]library.MediaFile,
-) *descriptions {
-	if len(sidecars) == 0 {
+func (rp *rootPass) readSidecars(ctx context.Context) *descriptions {
+	if len(rp.walked.sidecars) == 0 {
 		return nil
 	}
 
-	index := indexForSidecars(current)
+	index := indexForSidecars(rp.indexed)
 	result := &descriptions{
 		text:       make(map[string]string),
 		genres:     make(map[string][]string),
@@ -221,11 +217,11 @@ func (s *Scanner) readSidecars(
 	}
 	heldBytes := 0
 	unreadable := 0
-	for _, relPath := range sidecars {
+	for _, relPath := range rp.walked.sidecars {
 		if ctx.Err() != nil {
 			return result
 		}
-		key, role, ok := sidecarKey(relPath, lib.Type, index)
+		key, role, ok := sidecarKey(relPath, rp.lib.Type, index)
 		if !ok {
 			continue
 		}
@@ -239,7 +235,7 @@ func (s *Scanner) readSidecars(
 			unreadable++
 			continue
 		}
-		sidecar, err := media.ReadSidecar(ctx, lib.Path, relPath)
+		sidecar, err := media.ReadSidecar(ctx, rp.lib.Path, relPath)
 		switch {
 		case err == nil:
 			// A sidecar holding genres and no plot is a read with no
@@ -262,20 +258,20 @@ func (s *Scanner) readSidecars(
 		case errors.Is(err, media.ErrNoDescription), errors.Is(err, media.ErrSidecarTooLarge):
 			// The sidecar's relative path, never the mount's: the same thing
 			// thumbnailAll's per-file lines carry, for the same reason.
-			s.logger.DebugContext(ctx, "a sidecar carried no description",
-				"library", lib.Name, "file", relPath, "error", err)
+			rp.scanner.logger.DebugContext(ctx, "a sidecar carried no description",
+				"library", rp.lib.Name, "file", relPath, "error", err)
 		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 			return result
 		default:
 			result.unreadable[key] = struct{}{}
 			unreadable++
-			s.logger.DebugContext(ctx, "a sidecar could not be read",
-				"library", lib.Name, "file", relPath, "error", err)
+			rp.scanner.logger.DebugContext(ctx, "a sidecar could not be read",
+				"library", rp.lib.Name, "file", relPath, "error", err)
 		}
 	}
 
 	if unreadable > 0 {
-		s.logger.WarnContext(ctx, sidecarsUnreadableWarning, "library", lib.Name, "count", unreadable)
+		rp.scanner.logger.WarnContext(ctx, sidecarsUnreadableWarning, "library", rp.lib.Name, "count", unreadable)
 	}
 	return result
 }

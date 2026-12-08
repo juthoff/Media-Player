@@ -207,7 +207,7 @@ const maxRootEpisodeSlotHeldFindings = 50
 // is.
 //
 // rp.reapable is removeVanished's set of media_file rows this walk confirmed
-// gone, passed through to every writeEpisodes call so a present file stalled
+// gone, which every writeEpisodes call reads so a present file stalled
 // on a slot one of them holds can take it in this scan (#375). It is nil for
 // a root whose removal pass scanRoot skipped, and then nothing is reaped
 // early. The cascade of such a reap is one more way this function deletes:
@@ -329,7 +329,7 @@ func (rp *rootPass) reconcileSeries(ctx context.Context) ([]finding, error) {
 	matchedSeries := make(map[string]struct{}, len(overridesForLib))
 	matchedSeasons := make(map[string]map[int]struct{}, len(overridesForLib))
 
-	// Sorted for the same reason planSeries sorts current's paths: a map's
+	// Sorted for the same reason planSeries sorts the episode paths: a map's
 	// iteration order is randomised and the log lines and report entries below
 	// would otherwise vary between two scans of one unchanged library. The
 	// paths within a folder need no further sorting here — planSeries appended
@@ -377,7 +377,7 @@ func (rp *rootPass) reconcileSeries(ctx context.Context) ([]finding, error) {
 			// first file stands in for it.
 			seriesDesc, reportPath = nil, rp.plan.shows[folder][0]
 		}
-		seriesID, changed, err := rp.scanner.upsertSeries(ctx, rp.lib, parsed, rp.index, rp.images, seriesDesc, rp.routes.episodes)
+		seriesID, changed, err := rp.upsertSeries(ctx, parsed, seriesDesc)
 		if err != nil {
 			return nil, err
 		}
@@ -418,7 +418,7 @@ func (rp *rootPass) reconcileSeries(ctx context.Context) ([]finding, error) {
 			if season.FolderName == "" {
 				seasonDesc = nil
 			}
-			seasonID, seasonChanged, err := rp.scanner.upsertSeason(ctx, seriesID, season, rp.index, seasonDesc, seasonKey)
+			seasonID, seasonChanged, err := rp.upsertSeason(ctx, seriesID, season, seasonDesc, seasonKey)
 			if err != nil {
 				return nil, err
 			}
@@ -426,10 +426,10 @@ func (rp *rootPass) reconcileSeries(ctx context.Context) ([]finding, error) {
 				touched[seriesID] = struct{}{}
 			}
 
-			queue = append(queue, pendingEpisodes(seriesID, seasonID, season, rp.routes.episodes, rp.index, rp.images, rp.desc)...)
+			queue = append(queue, rp.pendingEpisodes(seriesID, seasonID, season)...)
 		}
 
-		episodeFindings, episodeChanged, err := rp.scanner.writeEpisodes(ctx, rp.lib.ID, reportPath, queue, holders, parsedPaths, rp.reapable)
+		episodeFindings, episodeChanged, err := rp.writeEpisodes(ctx, reportPath, queue, holders, parsedPaths)
 		if err != nil {
 			return nil, err
 		}
@@ -465,8 +465,8 @@ func (rp *rootPass) reconcileSeries(ctx context.Context) ([]finding, error) {
 		findings = append(findings, finding{overflowFolder, ReasonEpisodeSlotHeldRootTruncated})
 	}
 
-	rp.scanner.logUnmatchedOverrides(ctx, rp.lib, overridesForLib, rp.plan.withheld, matchedSeries, matchedSeasons)
-	rp.scanner.logWithheld(ctx, rp.lib, len(rp.plan.withheld), withheldSeasons, withheldSlots, rp.plan.kept)
+	rp.logUnmatchedOverrides(ctx, overridesForLib, rp.plan.withheld, matchedSeries, matchedSeasons)
+	rp.logWithheld(ctx, len(rp.plan.withheld), withheldSeasons, withheldSlots, rp.plan.kept)
 
 	now := time.Now()
 	for _, seriesID := range slices.Sorted(maps.Keys(touched)) {
@@ -475,7 +475,7 @@ func (rp *rootPass) reconcileSeries(ctx context.Context) ([]finding, error) {
 		}
 	}
 
-	if err := rp.scanner.prune(ctx, rp.lib); err != nil {
+	if err := rp.prune(ctx); err != nil {
 		return nil, err
 	}
 
@@ -488,7 +488,7 @@ func (rp *rootPass) reconcileSeries(ctx context.Context) ([]finding, error) {
 }
 
 // logUnmatchedOverrides logs, once per configured entry, every numbering
-// override under lib.Name that reconcileSeries' own folder loop never
+// override under rp.lib.Name that reconcileSeries' own folder loop never
 // consulted this scan — a series overridesForLib names that no folder this
 // scan found matched, or, within an otherwise-matched series, a season
 // number its override names that no season naming.ParseSeries returned for
@@ -507,8 +507,9 @@ func (rp *rootPass) reconcileSeries(ctx context.Context) ([]finding, error) {
 // operator troubleshooting "my override doesn't seem to work" is the entire
 // audience this exists for (#306).
 //
-// overrides is s.numberingOverrides[lib.Name] — reconcileSeries' own
-// overridesForLib, passed in rather than looked up again. matchedSeries and
+// overrides is the Scanner's numberingOverrides for rp.lib.Name —
+// reconcileSeries' own overridesForLib, passed in rather than looked up
+// again. matchedSeries and
 // matchedSeasons are what reconcileSeries' folder loop built while it ran;
 // see their doc there. withheld is naming.ClaimSeriesFolders' set of lookalike
 // series folders, which the loop never reached: an override naming one did
@@ -516,9 +517,8 @@ func (rp *rootPass) reconcileSeries(ctx context.Context) ([]finding, error) {
 // unwritten, so nothing is logged for it (#414). Nil overrides, from a library
 // with none configured, makes this a no-op: ranging over a nil map yields
 // nothing to log.
-func (s *Scanner) logUnmatchedOverrides(
+func (rp *rootPass) logUnmatchedOverrides(
 	ctx context.Context,
-	lib library.Library,
 	overrides map[string]naming.Override,
 	withheld map[string]struct{},
 	matchedSeries map[string]struct{},
@@ -529,14 +529,14 @@ func (s *Scanner) logUnmatchedOverrides(
 			continue
 		}
 		if _, matched := matchedSeries[series]; !matched {
-			s.logger.InfoContext(ctx, "a configured numbering override matched no series folder",
-				"library", lib.Name, "series", series)
+			rp.scanner.logger.InfoContext(ctx, "a configured numbering override matched no series folder",
+				"library", rp.lib.Name, "series", series)
 			continue
 		}
 		for _, number := range slices.Sorted(maps.Keys(overrides[series].Seasons)) {
 			if _, matched := matchedSeasons[series][number]; !matched {
-				s.logger.InfoContext(ctx, "a configured numbering override matched no season",
-					"library", lib.Name, "series", series, "season", number)
+				rp.scanner.logger.InfoContext(ctx, "a configured numbering override matched no season",
+					"library", rp.lib.Name, "series", series, "season", number)
 			}
 		}
 	}
@@ -591,13 +591,13 @@ func markMatchedSeasons(
 // EscapeLookalikePath pass to write a combining grapheme joiner or a decomposed
 // accent out, so two folder names would read alike here exactly as they do on
 // the share. The report rows carry each path escaped, and are where to look.
-func (s *Scanner) logWithheld(ctx context.Context, lib library.Library, series, seasons, slots, kept int) {
+func (rp *rootPass) logWithheld(ctx context.Context, series, seasons, slots, kept int) {
 	if series == 0 && seasons == 0 && slots == 0 {
 		return
 	}
 
-	s.logger.WarnContext(ctx, "lookalike names withheld one or more series, seasons or episode slots; their indexed rows are kept unchanged until the collision is resolved",
-		"library", lib.Name, "series", series, "seasons", seasons, "slots", slots, "kept", kept)
+	rp.scanner.logger.WarnContext(ctx, "lookalike names withheld one or more series, seasons or episode slots; their indexed rows are kept unchanged until the collision is resolved",
+		"library", rp.lib.Name, "series", series, "seasons", seasons, "slots", slots, "kept", kept)
 }
 
 // seriesPlan is how a root's episode files group into series this scan — by
@@ -740,9 +740,9 @@ type writtenSlot struct {
 // withholds the lookalike folders, ready for both the removal pass and
 // reconcileSeries.
 //
-// current is the files routeFiles made episodes, and only those are grouped:
-// a file ffprobe refused is not an episode, and neither is one tagged as a
-// film or as a kind this server does not index. A file routeOf keys by show
+// rp.routes.episodes is the files routeFiles made episodes, and only those are
+// grouped: a file ffprobe refused is not an episode, and neither is one tagged
+// as a film or as a kind this server does not index. A file routeOf keys by show
 // goes to the show it embeds, wherever it sits, and every other one to its
 // first path segment as before (#601). The paths are sorted
 // before grouping because once a folder can overflow maxSeriesFolderFiles,
@@ -751,27 +751,31 @@ type writtenSlot struct {
 // order, so the first maxSeriesFolderFiles reached per folder are that
 // folder's first by path.
 //
-// walkTruncated is whether the root's own walk stopped short of the whole
-// mount — the caller's walkResult.truncated — and prunedIncomplete is whether
-// the walk instead ran to that end but spent maxPrunedBytes along the way —
-// the caller's walkResult.prunedIncomplete. Either, a folder's own cap, or a
-// skipped subtree below it makes that folder's parse truncated: each means its
-// file list may be missing a season naming.ParseSeries has no way to know was
-// ever there, so none may anchor-chain this run. See ParseSeries's own doc for
-// what that costs. The first two are statements about the root, so they
-// withhold the anchor from every series under it; the cap and skipped are
-// scoped to the folder they describe.
+// rp.walked.truncated is whether the root's own walk stopped short of the
+// whole mount, and rp.walked.prunedIncomplete is whether the walk instead ran
+// to that end but spent maxPrunedBytes along the way; nothing else of
+// rp.walked is read. Either, a folder's own cap, or a skipped subtree below
+// it makes that folder's parse truncated: each means its file list may be
+// missing a season naming.ParseSeries has no way to know was ever there, so
+// none may anchor-chain this run. See ParseSeries's own doc for what that
+// costs. The first two are statements about the root, so they withhold the
+// anchor from every series under it; the cap and rp.skippedSet are scoped to
+// the folder they describe.
 //
-// prunedIncomplete joining walkTruncated, rather than being read off skipped
-// alone, is what #295 closes. skipped is scanRoot's own skippedSet: the
-// relative path of every subtree the walk pruned rather than enumerated, plus
-// every directory scanRoot recognised as dot-renamed rather than deleted.
-// Nothing below such a path was enumerated, so a season that went missing that
-// way is missing from current too, while the walk may otherwise have run to
-// the end and the folder can be well under the cap. It is a complete account
-// only while the walk's maxPrunedBytes budget held; past it the walk stops
-// recording what it prunes, and rather than guess which folder an unrecorded
-// prefix belonged to, the root falls back to the answer walkTruncated gives.
+// prunedIncomplete joining truncated, rather than being read off rp.skippedSet
+// alone, is what #295 closes. rp.skippedSet is the relative path of every
+// subtree the walk pruned rather than enumerated, plus every directory
+// protectRenamedDirs recognised as dot-renamed rather than deleted. Nothing
+// below such a path was enumerated, so a season that went missing that way is
+// missing from rp.routes.episodes too, while the walk may otherwise have run
+// to the end and the folder can be well under the cap. It is a complete
+// account only while the walk's maxPrunedBytes budget held; past it the walk
+// stops recording what it prunes, and rather than guess which folder an
+// unrecorded prefix belonged to, the root falls back to the answer truncated
+// gives.
+//
+// rp.index is copied into the plan, so the plan reads the same maps the pass
+// does.
 //
 // Lookalike series folders are taken out of the grouping before anything else
 // reads it, so neither ParseSeries nor the override lookup ever sees them: each
@@ -785,27 +789,20 @@ type writtenSlot struct {
 // It parses nothing itself and writes nothing: the per-folder parse happens
 // later, through parse, either lazily for the removal pass's holds or for
 // every folder in reconcileSeries. The returned plan is never nil.
-func (s *Scanner) planSeries(
-	lib library.Library,
-	current map[string]library.MediaFile,
-	walkTruncated bool,
-	prunedIncomplete bool,
-	skipped skippedPrefixes,
-	index rootIndex,
-) *seriesPlan {
-	_, bareSeasonFolders := s.bareSeasonFolders[lib.Name]
+func (rp *rootPass) planSeries() *seriesPlan {
+	_, bareSeasonFolders := rp.scanner.bareSeasonFolders[rp.lib.Name]
 
 	plan := &seriesPlan{
 		folders:           make(map[string][]string),
 		shows:             make(map[string][]string),
-		rootType:          lib.Type,
+		rootType:          rp.lib.Type,
 		capped:            make(map[string]struct{}),
-		skipped:           make(map[string]struct{}, len(skipped)),
-		rootTruncated:     walkTruncated || prunedIncomplete,
-		overrides:         s.numberingOverrides[lib.Name],
+		skipped:           make(map[string]struct{}, len(rp.skippedSet)),
+		rootTruncated:     rp.walked.truncated || rp.walked.prunedIncomplete,
+		overrides:         rp.scanner.numberingOverrides[rp.lib.Name],
 		bareSeasonFolders: bareSeasonFolders,
 		embedded:          make(map[string]map[string]naming.Embedded),
-		index:             index,
+		index:             rp.index,
 		scopes:            make(map[string]withheldScope),
 	}
 
@@ -823,9 +820,9 @@ func (s *Scanner) planSeries(
 	// cappedShows is every show cut at maxSeriesFolderFiles, reported once each
 	// below at its first file's path, since a show key is no path.
 	cappedShows := make(map[string]struct{})
-	for _, relPath := range slices.Sorted(maps.Keys(current)) {
-		file := current[relPath]
-		if key, keyed := showKeyOf(file, lib.Type); keyed {
+	for _, relPath := range slices.Sorted(maps.Keys(rp.routes.episodes)) {
+		file := rp.routes.episodes[relPath]
+		if key, keyed := showKeyOf(file, rp.lib.Type); keyed {
 			// Capped like a folder, and for the same reason: one ParseShow call
 			// holds every file it is handed, and a share can tag any number of
 			// files with one show from anywhere in the root.
@@ -859,12 +856,13 @@ func (s *Scanner) planSeries(
 			continue
 		}
 		// The folder segment is stripped here and internal/naming joins it back
-		// on, so every path it returns is root-relative — the key current holds.
+		// on, so every path it returns is root-relative — the key
+		// rp.routes.episodes holds.
 		plan.folders[folder] = append(plan.folders[folder], below)
 
 		// Recorded for a capped file's predecessors only, like the path itself:
 		// a tag on a file the cap dropped describes nothing ParseSeries sees. TagShow
-		// is not among them: seriesShow reads it off current once episodes are placed.
+		// is not among them: seriesShow reads it off the file once episodes are placed.
 		if file.TagSeason != nil || file.TagEpisode != nil || file.TagTitle != nil {
 			embed(folder, below, file)
 		}
@@ -879,7 +877,7 @@ func (s *Scanner) planSeries(
 	withheld, lookalikes := naming.ClaimSeriesFolders(plan.folders)
 	plan.withheld = withheld
 	plan.withheldRendered = naming.NewRenderedSet(withheld)
-	plan.findings = plan.appendUnmatched(plan.findings, lookalikes, current, index)
+	plan.findings = plan.appendUnmatched(plan.findings, lookalikes, rp.routes.episodes, rp.index)
 	for folder := range withheld {
 		delete(plan.folders, folder)
 	}
@@ -890,12 +888,12 @@ func (s *Scanner) planSeries(
 	// indexed them while the collision stands.
 	withheldShows, showLookalikes := naming.ClaimShows(plan.shows)
 	plan.withheldShows = naming.NewRenderedSet(withheldShows)
-	plan.findings = plan.appendUnmatched(plan.findings, showLookalikes, current, index)
+	plan.findings = plan.appendUnmatched(plan.findings, showLookalikes, rp.routes.episodes, rp.index)
 	for key := range withheldShows {
 		delete(plan.shows, key)
 	}
 
-	// Reduced to skipped's top-level segments once here rather than searched
+	// Reduced to rp.skippedSet's top-level segments once here rather than searched
 	// per folder: a series folder is always a top-level segment itself, so the
 	// two only ever need to agree at that level, and a skipped season path
 	// several levels deep collapses to the one segment that can actually match.
@@ -903,7 +901,7 @@ func (s *Scanner) planSeries(
 	// folder both enumerated and skipped, from a handle that failed partway
 	// through a batched read — since Cut leaves a path with no separator
 	// unchanged as its own single segment.
-	for path := range skipped {
+	for path := range rp.skippedSet {
 		top, _, _ := strings.Cut(path, "/")
 		plan.skipped[top] = struct{}{}
 	}
@@ -1165,28 +1163,28 @@ func (p *seriesPlan) holdsLookalikeOf(name string, withheld naming.RenderedSet) 
 // scan. The fourth and fifth are the same shape with a narrower fallback — see
 // descriptions.resolve and resolveGenres.
 //
-// current is the root's indexed files by relative path, read for the tags of
-// the episodes parsed places.
-func (s *Scanner) upsertSeries(
+// rp.routes.episodes, the root's episode files by relative path, is read for
+// the tags of the episodes parsed places.
+//
+// desc is a parameter and rp.desc is never read here: reconcileSeries hands in
+// rp.desc for a series with a folder and nil for one keyed by show, which has
+// no tvshow.nfo.
+func (rp *rootPass) upsertSeries(
 	ctx context.Context,
-	lib library.Library,
 	parsed naming.ParsedSeries,
-	index rootIndex,
-	images map[string]string,
 	desc *descriptions,
-	current map[string]library.MediaFile,
 ) (string, bool, error) {
 	want := library.Series{
-		LibraryID:  lib.ID,
+		LibraryID:  rp.lib.ID,
 		FolderName: parsed.FolderName,
-		Title:      seriesShow(parsed, current),
+		Title:      seriesShow(parsed, rp.routes.episodes),
 		Year:       parsed.Year,
 	}
 
 	// A series with no row yet leaves have the zero Series, so each stored
 	// value below is nil: nothing to fall back to.
-	have, known := index.series[parsed.FolderName]
-	want.ImageID = seriesImage(parsed, current, index, images, have.ImageID)
+	have, known := rp.index.series[parsed.FolderName]
+	want.ImageID = seriesImage(parsed, rp.routes.episodes, rp.index, rp.images, have.ImageID)
 	want.Description = desc.resolve(parsed.FolderName, have.Description)
 	// No tag: a series has no file of its own to carry one, so this is the
 	// tvshow.nfo's list, or the stored one while it cannot be read.
@@ -1208,7 +1206,7 @@ func (s *Scanner) upsertSeries(
 		}
 	}
 
-	stored, err := s.db.Series().Upsert(ctx, want)
+	stored, err := rp.scanner.db.Series().Upsert(ctx, want)
 	if err != nil {
 		return "", false, err
 	}
@@ -1279,11 +1277,14 @@ func seriesShow(parsed naming.ParsedSeries, current map[string]library.MediaFile
 // descriptionKey arrives built rather than derived here, because it is the
 // season folder under the series folder and this function knows only the
 // season — the caller has both names in hand.
-func (s *Scanner) upsertSeason(
+//
+// desc is a parameter and rp.desc is never read here: reconcileSeries hands in
+// rp.desc for a season with a folder and nil for one without, which has no
+// season.nfo.
+func (rp *rootPass) upsertSeason(
 	ctx context.Context,
 	seriesID string,
 	parsed naming.ParsedSeason,
-	index rootIndex,
 	desc *descriptions,
 	descriptionKey string,
 ) (string, bool, error) {
@@ -1297,7 +1298,7 @@ func (s *Scanner) upsertSeason(
 
 	// A season with no row yet leaves have the zero Season, whose nil
 	// Description is nothing to fall back to.
-	have, known := index.seasons[seriesID][parsed.Number]
+	have, known := rp.index.seasons[seriesID][parsed.Number]
 	want.Description = desc.resolve(descriptionKey, have.Description)
 	if known && have.FolderName == want.FolderName &&
 		samePtr(have.Title, want.Title) && have.NumberingMode == want.NumberingMode &&
@@ -1305,7 +1306,7 @@ func (s *Scanner) upsertSeason(
 		return have.ID, false, nil
 	}
 
-	stored, err := s.db.Seasons().Upsert(ctx, want)
+	stored, err := rp.scanner.db.Seasons().Upsert(ctx, want)
 	if err != nil {
 		return "", false, err
 	}
@@ -1334,23 +1335,18 @@ type pendingEpisode struct {
 // file's embedded tag ahead of its .nfo (descriptions.resolveTagged and
 // descriptions.resolveGenres), each weighed on its own.
 //
-// images are this scan's thumbnails, keyed by media file identifier, and an
-// episode missing from it keeps whatever its row already held. desc is this
+// rp.images are this scan's thumbnails, keyed by media file identifier, and an
+// episode missing from it keeps whatever its row already held. rp.desc is this
 // scan's sidecar texts, keyed by the file's relative path, and an episode
 // with no embedded description that is missing from it has none — see
-// descriptions.resolve for why the two fall back differently.
-func pendingEpisodes(
-	seriesID, seasonID string,
-	parsed naming.ParsedSeason,
-	current map[string]library.MediaFile,
-	index rootIndex,
-	images map[string]string,
-	desc *descriptions,
-) []pendingEpisode {
+// descriptions.resolve for why the two fall back differently. The file behind
+// each episode is looked up in rp.routes.episodes, and its stored row in
+// rp.index.episodes.
+func (rp *rootPass) pendingEpisodes(seriesID, seasonID string, parsed naming.ParsedSeason) []pendingEpisode {
 	queue := make([]pendingEpisode, 0, len(parsed.Episodes))
 
 	for _, parsedEpisode := range parsed.Episodes {
-		file, indexed := current[parsedEpisode.Path]
+		file, indexed := rp.routes.episodes[parsedEpisode.Path]
 		if !indexed {
 			// Unreachable: only indexed paths are handed to the parser. Skipped
 			// rather than assumed, because an episode with no file to play from
@@ -1369,7 +1365,7 @@ func pendingEpisodes(
 			DurationSeconds: file.DurationSeconds,
 		}
 
-		have, known := index.episodes[file.ID]
+		have, known := rp.index.episodes[file.ID]
 		// This scan's image when it produced one, and otherwise whatever the row
 		// already held: Upsert writes every column it is given, so rewriting an
 		// episode must not throw away the thumbnail a previous scan generated for
@@ -1378,9 +1374,9 @@ func pendingEpisodes(
 		// Genres are nil. The description's and the genres' stored values are
 		// only ever a fallback for a sidecar that could not be read — see
 		// descriptions.resolve.
-		want.ImageID = carryImage(images, file.ID, have.ImageID)
-		want.Description = desc.resolveTagged(parsedEpisode.Path, file.TagDescription, have.Description)
-		want.Genres = desc.resolveGenres(parsedEpisode.Path, file.TagGenre, have.Genres)
+		want.ImageID = carryImage(rp.images, file.ID, have.ImageID)
+		want.Description = rp.desc.resolveTagged(parsedEpisode.Path, file.TagDescription, have.Description)
+		want.Genres = rp.desc.resolveGenres(parsedEpisode.Path, file.TagGenre, have.Genres)
 
 		if known && episodeUnchanged(have, want) {
 			continue
@@ -1579,10 +1575,10 @@ func incumbentReason(item naming.Unmatched, current map[string]library.MediaFile
 // holds its slot, and a file renamed while keeping its number stalls on its
 // own old row. So at the first pass that stalls outright — every queued row
 // blocked, after an ascending pass — the holders of the blocked slots that
-// reapable names are reaped through MediaFileRepo.ReapTombstonedIDs under
-// libraryID, the cascade takes their episode rows, the call counts as having
+// rp.reapable names are reaped through MediaFileRepo.ReapTombstonedIDs under
+// rp.lib.ID, the cascade takes their episode rows, the call counts as having
 // changed the series, and the queue is retried; only if nothing was reaped is
-// the stall reported (#375, ADR 0013). reapable is removeVanished's set of
+// the stall reported (#375, ADR 0013). rp.reapable is removeVanished's set of
 // rows a complete walk confirmed gone, nil for a root whose removal pass was
 // skipped, and the storage call reaps only rows still tombstoned, so neither a
 // file this walk did not look for nor one resurrected since can lose its row
@@ -1605,7 +1601,7 @@ func incumbentReason(item naming.Unmatched, current map[string]library.MediaFile
 // budget ran out — leaves every row it would have deleted standing and still
 // holding whatever slot it held (see scanRoot), and a file under a subtree
 // the walk pruned is absent from current the same way a season is (see
-// planSeries' skipped parameter) — every case, the file never enters this
+// planSeries on rp.skippedSet) — every case, the file never enters this
 // queue, so if some other file's target slot is the one it holds, that link
 // of the chain cannot free. A tombstoned holder is the same kind of link when
 // either of the last two cases kept it out of reapable, since the reap above
@@ -1662,14 +1658,12 @@ func incumbentReason(item naming.Unmatched, current map[string]library.MediaFile
 // still be dropped from the report behind that root's one
 // ReasonEpisodeSlotHeldRootTruncated finding (#464). A
 // naming.ReasonDuplicateEpisode finding is outside that budget too.
-func (s *Scanner) writeEpisodes(
+func (rp *rootPass) writeEpisodes(
 	ctx context.Context,
-	libraryID string,
 	folder string,
 	queue []pendingEpisode,
 	holders func() map[episodeSlot]slotHolder,
 	parsedPaths func() map[string]struct{},
-	reapable map[string]struct{},
 ) ([]finding, bool, error) {
 	changed := false
 	// reapTried caps the early reap at one per call, which is what keeps the
@@ -1712,7 +1706,7 @@ func (s *Scanner) writeEpisodes(
 		for i, item := range queue {
 			episodes[i] = item.episode
 		}
-		results, err := s.db.Episodes().UpsertMany(ctx, episodes)
+		results, err := rp.scanner.db.Episodes().UpsertMany(ctx, episodes)
 		if err != nil {
 			return nil, changed, err
 		}
@@ -1753,8 +1747,8 @@ func (s *Scanner) writeEpisodes(
 			// whatever is still blocked afterwards.
 			if !reapTried {
 				reapTried = true
-				if ids := reapableHolders(blocked, holders, reapable); len(ids) > 0 {
-					reaped, err := s.db.MediaFiles().ReapTombstonedIDs(ctx, libraryID, ids)
+				if ids := reapableHolders(blocked, holders, rp.reapable); len(ids) > 0 {
+					reaped, err := rp.scanner.db.MediaFiles().ReapTombstonedIDs(ctx, rp.lib.ID, ids)
 					if err != nil {
 						return nil, changed, err
 					}
@@ -1762,8 +1756,8 @@ func (s *Scanner) writeEpisodes(
 						// The reaped episode sat in a blocked file's season, so its
 						// series is the one reconcileSeries stamps for this.
 						changed = true
-						s.logger.InfoContext(ctx, "reaped tombstoned files holding a slot a present file claims",
-							"library", libraryID, "count", reaped)
+						rp.scanner.logger.InfoContext(ctx, "reaped tombstoned files holding a slot a present file claims",
+							"library", rp.lib.ID, "count", reaped)
 						queue = blocked
 						continue
 					}
@@ -1777,7 +1771,7 @@ func (s *Scanner) writeEpisodes(
 			// without either path changing (#599).
 			if !parkTried {
 				parkTried = true
-				parked, err := s.parkCycles(ctx, blocked, holders, parking)
+				parked, err := rp.scanner.parkCycles(ctx, blocked, holders, parking)
 				if err != nil {
 					return nil, changed, err
 				}
@@ -2077,19 +2071,19 @@ func episodeUnchanged(have, want library.Episode) bool {
 // argument through a different route: removeVanished leaves its rows
 // standing, so the seasons hanging off them are never emptied and never
 // collected here.
-func (s *Scanner) prune(ctx context.Context, lib library.Library) error {
-	seasons, err := s.db.Seasons().DeleteEmptyForLibrary(ctx, lib.ID)
+func (rp *rootPass) prune(ctx context.Context) error {
+	seasons, err := rp.scanner.db.Seasons().DeleteEmptyForLibrary(ctx, rp.lib.ID)
 	if err != nil {
 		return err
 	}
-	series, err := s.db.Series().DeleteEmptyForLibrary(ctx, lib.ID)
+	series, err := rp.scanner.db.Series().DeleteEmptyForLibrary(ctx, rp.lib.ID)
 	if err != nil {
 		return err
 	}
 
 	if seasons > 0 || series > 0 {
-		s.logger.InfoContext(ctx, "removed empty seasons and series",
-			"library", lib.Name, "seasons", seasons, "series", series)
+		rp.scanner.logger.InfoContext(ctx, "removed empty seasons and series",
+			"library", rp.lib.Name, "seasons", seasons, "series", series)
 	}
 	return nil
 }

@@ -110,7 +110,7 @@ func TestConvertSubtitlesDoesNothingForACancelledScan(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	if err := s.convertSubtitles(ctx, lib, indexed, map[string]struct{}{}); err != nil {
+	if err := (&rootPass{scanner: s, lib: lib, indexed: indexed, produced: map[string]struct{}{}}).convertSubtitles(ctx); err != nil {
 		t.Fatalf("convertSubtitles() = %v, want a cancelled scan to return no error", err)
 	}
 	if _, err := os.Stat(witness); !os.IsNotExist(err) {
@@ -192,7 +192,7 @@ func TestConvertSubtitlesKeepsWhatACancelledScanFinished(t *testing.T) {
 	}
 	indexed := map[string]library.MediaFile{"Casablanca (1942).mp4": file}
 
-	if err := s.convertSubtitles(ctx, lib, indexed, map[string]struct{}{}); err != nil {
+	if err := (&rootPass{scanner: s, lib: lib, indexed: indexed, produced: map[string]struct{}{}}).convertSubtitles(ctx); err != nil {
 		t.Fatalf("convertSubtitles() = %v, want a cancelled scan to return no error", err)
 	}
 	if !handler.hasFired() {
@@ -300,7 +300,7 @@ func TestConvertSubtitlesSkipsACacheDirectoryItCannotOpen(t *testing.T) {
 	}
 	produced := map[string]struct{}{}
 
-	if err := s.convertSubtitles(t.Context(), lib, indexed, produced); err != nil {
+	if err := (&rootPass{scanner: s, lib: lib, indexed: indexed, produced: produced}).convertSubtitles(t.Context()); err != nil {
 		t.Fatalf("convertSubtitles() = %v, want nil — a cache it cannot use is a warning, not a "+
 			"failed root", err)
 	}
@@ -418,7 +418,7 @@ func TestConvertSubtitlesStaysInTheCheckedDirectoryAfterASwap(t *testing.T) {
 	}
 	produced := map[string]struct{}{}
 
-	if err := s.convertSubtitles(t.Context(), lib, indexed, produced); err != nil {
+	if err := (&rootPass{scanner: s, lib: lib, indexed: indexed, produced: produced}).convertSubtitles(t.Context()); err != nil {
 		t.Fatalf("convertSubtitles() = %v, want nil", err)
 	}
 

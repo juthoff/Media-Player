@@ -149,7 +149,9 @@ func TestReconcileMoviesPropagatesAWriteFailure(t *testing.T) {
 		relPath: {ID: "mf_one", LibraryID: lib.ID, RelativePath: relPath},
 	}
 
-	findings, err := s.reconcileMovies(t.Context(), lib, current, rootIndex{}, nil, nil)
+	findings, err := (&rootPass{
+		scanner: s, lib: lib, routes: routedFiles{movies: current}, index: rootIndex{}, images: nil, desc: nil,
+	}).reconcileMovies(t.Context())
 	if err == nil {
 		t.Fatal("reconcileMovies() = nil error against a closed index, want the write failure — " +
 			"swallowing it would report a scan as complete over a library nothing was written to")
@@ -177,7 +179,9 @@ func TestRemoveVanishedDoesNotCountARefusedDeletion(t *testing.T) {
 	index := rootIndex{files: []library.MediaFile{{ID: "mf_gone", RelativePath: "Metropolis (1927).mp4"}}}
 
 	var summary LibrarySummary
-	removed, survivors, reapable, err := s.removeVanished(t.Context(), index, presentPaths{}, skippedPrefixes{}, nil, &summary)
+	removed, survivors, reapable, err := (&rootPass{
+		scanner: s, index: index, present: presentPaths{}, skippedSet: skippedPrefixes{}, plan: nil, summary: &summary,
+	}).removeVanished(t.Context())
 	if err == nil {
 		t.Fatal("removeVanished() = nil error against a closed index, want the delete failure")
 	}
@@ -229,9 +233,11 @@ func TestApplyProbesMarksARetainedPathPresent(t *testing.T) {
 	walked := walkResult{retained: []string{retained}}
 
 	var summary LibrarySummary
-	current, present, findings, err := s.applyProbes(t.Context(),
-		library.Library{ID: unregisteredLibraryID, Name: "Serien", Type: library.TypeSeries},
-		walked, rootIndex{}, nil, &summary)
+	current, present, findings, err := (&rootPass{
+		scanner: s,
+		lib:     library.Library{ID: unregisteredLibraryID, Name: "Serien", Type: library.TypeSeries},
+		walked:  walked, index: rootIndex{}, probes: nil, summary: &summary,
+	}).applyProbes(t.Context())
 	if err != nil {
 		t.Fatalf("applyProbes() = %v, want nil: a retained path is not a failure", err)
 	}
@@ -363,7 +369,10 @@ func TestReconcileSeriesPropagatesEachPassFailure(t *testing.T) {
 
 			findings, err := (&rootPass{
 				scanner: s, lib: seriesLibrary(),
-				plan:   s.planSeries(seriesLibrary(), current, false, false, nil, tc.index),
+				plan: (&rootPass{
+					scanner: s, lib: seriesLibrary(), routes: routedFiles{episodes: current},
+					walked: walkResult{truncated: false, prunedIncomplete: false}, skippedSet: nil, index: tc.index,
+				}).planSeries(),
 				routes: routedFiles{episodes: current}, removed: nil, index: tc.index, images: nil, desc: nil,
 				summary: &summary, reapable: nil,
 			}).reconcileSeries(t.Context())
@@ -430,8 +439,9 @@ func TestPendingEpisodesSkipsAnEpisodeWithNoIndexedFile(t *testing.T) {
 
 	// An empty file map: the parser placed the episode, and the scan holds no
 	// row for the path it placed.
-	queue := pendingEpisodes("se_one", "sn_one", parsed.Seasons[0],
-		map[string]library.MediaFile{}, rootIndex{}, nil, nil)
+	queue := (&rootPass{
+		routes: routedFiles{episodes: map[string]library.MediaFile{}}, index: rootIndex{}, images: nil, desc: nil,
+	}).pendingEpisodes("se_one", "sn_one", parsed.Seasons[0])
 	if len(queue) != 0 {
 		t.Errorf("pendingEpisodes() queued %d episodes for a path with no media_file row, want 0 — "+
 			"an episode row references a file, and writing one for a path this scan holds nothing "+
