@@ -23,17 +23,11 @@ import type { components, paths } from "@media-player/api-client";
 import { chromium, type Browser } from "playwright";
 import { afterAll, beforeAll, expect, test } from "vitest";
 
-import { createApiClient } from "../src/api/client";
+import { createApiClient, type ApiClient } from "../src/api/client";
 import { DEVICE_TOKEN_KEY } from "../src/api/deviceToken";
 
 /** The `getScanStatus` route; checked against the contract's `paths` so a rename fails `tsc`. */
 const SCAN_STATUS_PATH = "/api/v1/admin/scan/status" satisfies keyof paths;
-
-/** The `issuePairing` route; checked against the contract's `paths`. */
-const ISSUE_PAIRING_PATH = "/api/v1/admin/pairing" satisfies keyof paths;
-
-/** The `listMovies` route; checked against the contract's `paths`. */
-const MOVIES_PATH = "/api/v1/movies" satisfies keyof paths;
 
 /** How long the startup scan, including the server coming up, may take. */
 const SCAN_DEADLINE_MS = 60_000;
@@ -77,31 +71,46 @@ const origin = requiredEnv("MEDIAPLAYER_URL");
 const adminToken = requiredEnv("MEDIAPLAYER_ADMIN_TOKEN");
 
 /**
- * Sends one admin-authorised request and decodes its JSON answer.
+ * Reads the scan status with the admin token. `getScanStatus` is an admin
+ * operation the web client never calls, so its API client has no method for
+ * it; this is the one request here that is written out by hand.
  *
- * @param path - A contract path.
- * @param init - Method and body, when not a plain `GET`.
- * @returns The decoded body; the caller states its contract type.
+ * @returns The decoded status; not validated beyond its contract type.
  * @throws {Error} On a non-2xx answer, naming the path and status only.
  */
-async function adminJson(
-  path: string,
-  init: RequestInit = {},
-): Promise<unknown> {
-  const response = await fetch(origin + path, {
-    ...init,
+async function scanStatus(): Promise<components["schemas"]["ScanStatus"]> {
+  const response = await fetch(origin + SCAN_STATUS_PATH, {
     // A server that accepts the connection and never answers must not stall the poll past its deadline.
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     headers: {
       Authorization: `Bearer ${adminToken}`,
       Accept: "application/json",
-      "Content-Type": "application/json",
     },
   });
   if (!response.ok) {
-    throw new Error(`${path} answered ${response.status}`);
+    throw new Error(`${SCAN_STATUS_PATH} answered ${response.status}`);
   }
-  return response.json();
+  return (await response.json()) as components["schemas"]["ScanStatus"];
+}
+
+/**
+ * Builds the web client's own API client against the server under test.
+ *
+ * @param token - The device token its authorised operations send; null before
+ *   a device is paired, which the pairing operations do not need.
+ * @returns The client.
+ */
+function apiClient(token: string | null): ApiClient {
+  return createApiClient({
+    // The same per-request bound as the scan poll, so a request that never answers fails fast.
+    fetch: (input, init) =>
+      fetch(input, {
+        ...init,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      }),
+    getToken: () => token,
+    base: origin,
+  });
 }
 
 /**
@@ -116,9 +125,7 @@ async function waitForScan(): Promise<components["schemas"]["ScanStatus"]> {
   let last = "no answer";
   while (Date.now() < deadline) {
     try {
-      const status = (await adminJson(
-        SCAN_STATUS_PATH,
-      )) as components["schemas"]["ScanStatus"];
+      const status = await scanStatus();
       if (status.state === "completed" || status.state === "failed") {
         return status;
       }
@@ -133,28 +140,14 @@ async function waitForScan(): Promise<components["schemas"]["ScanStatus"]> {
 
 /**
  * Pairs a device the way the walkthrough does: an issued, already-approved
- * pairing, claimed once through the web client's own `claimPairing`.
+ * pairing, claimed once, both through the web client's own API client.
  *
  * @returns The device token.
+ * @throws {ApiError} When the server refuses either request.
  */
 async function pairDevice(): Promise<string> {
-  const body: components["schemas"]["PairingRequest"] = {
-    deviceName: "Playback check",
-  };
-  const issued = (await adminJson(ISSUE_PAIRING_PATH, {
-    method: "POST",
-    body: JSON.stringify(body),
-  })) as components["schemas"]["IssuedPairing"];
-  const client = createApiClient({
-    // The same per-request bound as the admin calls, so a claim that never answers fails fast.
-    fetch: (input, init) =>
-      fetch(input, {
-        ...init,
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      }),
-    getToken: () => null,
-    base: origin,
-  });
+  const client = apiClient(null);
+  const issued = await client.issuePairing("Playback check", adminToken);
   const claim = await client.claimPairing(issued.deviceCode);
   if (claim.status !== "approved") {
     throw new Error("an issued pairing was not approved on its first claim");
@@ -167,14 +160,11 @@ async function pairDevice(): Promise<string> {
  *
  * @param token - The device token.
  * @returns The clip's movie id.
+ * @throws {ApiError} When the server refuses the listing.
+ * @throws {Error} When no movie carries {@link CLIP_TITLE}.
  */
 async function clipId(token: string): Promise<string> {
-  const response = await fetch(origin + MOVIES_PATH, {
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-  });
-  expect(response.status).toBe(200);
-  const list = (await response.json()) as components["schemas"]["MovieList"];
+  const list = await apiClient(token).listMovies();
   const clip = list.items.find((movie) => movie.title === CLIP_TITLE);
   if (clip === undefined) {
     throw new Error(
@@ -212,7 +202,8 @@ test("the dev container plays a scanned clip in Chrome", async () => {
     throw new Error("the browser did not launch");
   }
   const page = await browser.newPage();
-  // The token goes in before the player route loads, as step 5 of the walkthrough does by hand.
+  // The first load only gives the page an origin to store the token under, as step 5 of the
+  // walkthrough does by hand.
   await page.goto(`${origin}/`);
   await page.evaluate(
     ([key, value]) => {
@@ -221,6 +212,9 @@ test("the dev container plays a scanned clip in Chrome", async () => {
     [DEVICE_TOKEN_KEY, token] as const,
   );
   await page.goto(`${origin}/#/play/movie/${encodeURIComponent(id)}`);
+  // The app decides whether it is paired once, when it loads, and going to a hash of the page
+  // already open does not load it again: without the reload it stays on the pairing screen.
+  await page.reload();
 
   const video = page.locator("video");
   await video.waitFor({ timeout: PLAY_DEADLINE_MS });

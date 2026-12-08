@@ -133,7 +133,8 @@ goes into the browser's storage from the developer console, and the title is ope
      http://localhost:8080/api/v1/items/movie/<id>/stream-url
    ```
 5. **Play it.** Open `http://localhost:8080/`, store the token from the developer console, then
-   open `http://localhost:8080/#/play/movie/<id>`:
+   open `http://localhost:8080/#/play/movie/<id>` and reload the page. The app reads the token
+   once, when it loads, so without the reload it stays on the pairing screen:
 
    ```
    localStorage.setItem("media-player.device-token", prompt("Device token"))
