@@ -81,6 +81,24 @@
  * 23. End to end with `pickAction`, a series whose only entry sits at 0 is
  *     offered from the start: the returned `label` (`Play S1:E1`), `href`
  *     (the play route without a start) and `startOverHref` (null).
+ * 24. When an episode has both an accepted continue-watching entry and its own
+ *     progress, the newer `updatedAt` wins (#1432). Own progress newer and
+ *     finished makes the episode finished, not watching: the returned
+ *     `episode.id`, `season.id` and `progress` (null) are the next episode's
+ *     by `nextEpisode`; and with another episode in progress (older than the
+ *     entry), the returned `episode.id` and `progress` are that one's.
+ * 25. Own progress newer and at 0 means the episode is not resumed from the
+ *     entry: with nothing else watched, the returned `episode.id` is the first
+ *     regular episode and `progress` is null, also when that first episode is
+ *     the one the entry names.
+ * 26. Own progress newer, unfinished and past 0: the returned `episode.id`,
+ *     and `progress` being the episode's own `Progress`, not the entry.
+ * 27. The entry newer than the episode's own progress, unfinished or
+ *     finished: the returned `episode.id`, and `progress` being the entry.
+ * 28. Equal `updatedAt`, own unfinished or finished: the entry is kept, so
+ *     the returned `episode.id` and `progress` being the entry.
+ * 29. An unreadable own `updatedAt` against a readable entry: the returned
+ *     `episode.id`, and `progress` being the entry.
  *
  * Out of scope: rendering the pick (`detail/TitleDetail.test.tsx`). The
  * function is pure, so it has no side effects beyond scenario 9.
@@ -629,4 +647,117 @@ describe("primaryEpisode", () => {
       startOverHref: null,
     });
   });
+
+  it("picks the episode after one whose own finished progress is newer than its continue-watching entry", () => {
+    // Asserts: episode.id, season.id and progress.
+    const entry = inProgress("episode", "e-12");
+    const watched = withProgress(FULL, [
+      position("e-12", 2990, true, "2026-08-15T20:15:00Z"),
+    ]);
+
+    const pick = primaryEpisode(watched, [entry]);
+
+    expect(pick?.episode.id).toBe("e-21");
+    expect(pick?.season.id).toBe("season-2");
+    expect(pick?.progress).toBeNull();
+  });
+
+  it("resumes another episode in progress over one whose own finished progress is newer than its entry", () => {
+    // Asserts: episode.id, and progress being the other episode's own Progress.
+    const entry = inProgress("episode", "e-12");
+    const other = position("e-22", 900, false, "2026-08-13T20:15:00Z");
+    const watched = withProgress(FULL, [
+      position("e-12", 2990, true, "2026-08-15T20:15:00Z"),
+      other,
+    ]);
+
+    const pick = primaryEpisode(watched, [entry]);
+
+    expect(pick?.episode.id).toBe("e-22");
+    expect(pick?.progress).toBe(other);
+  });
+
+  it.each([
+    { label: "a later episode", listed: "e-22" },
+    { label: "the first regular episode", listed: "e-11" },
+  ])(
+    "does not resume $label from its entry when its own newer progress sits at 0",
+    ({ listed }) => {
+      // Asserts: episode.id and progress.
+      const entry = inProgress("episode", listed);
+      const watched = withProgress(FULL, [
+        position(listed, 0, false, "2026-08-15T20:15:00Z"),
+      ]);
+
+      const pick = primaryEpisode(watched, [entry]);
+
+      expect(pick?.episode.id).toBe("e-11");
+      expect(pick?.progress).toBeNull();
+    },
+  );
+
+  it("resumes from an episode's own progress when it is newer than its continue-watching entry", () => {
+    // Asserts: episode.id, and progress being the episode's own Progress, not the entry.
+    const entry = inProgress("episode", "e-21");
+    const own = position("e-21", 900, false, "2026-08-15T20:15:00Z");
+
+    const pick = primaryEpisode(withProgress(FULL, [own]), [entry]);
+
+    expect(pick?.episode.id).toBe("e-21");
+    expect(pick?.progress).toBe(own);
+  });
+
+  it.each([
+    { label: "unfinished", seconds: 900, completed: false },
+    { label: "finished", seconds: 2990, completed: true },
+  ])(
+    "resumes from a continue-watching entry newer than the episode's own $label progress",
+    ({ seconds, completed }) => {
+      // Asserts: episode.id, and progress being the entry.
+      const entry = {
+        ...inProgress("episode", "e-21"),
+        updatedAt: "2026-08-15T20:15:00Z",
+      };
+      const own = position("e-21", seconds, completed, "2026-08-14T20:15:00Z");
+
+      const pick = primaryEpisode(withProgress(FULL, [own]), [entry]);
+
+      expect(pick?.episode.id).toBe("e-21");
+      expect(pick?.progress).toBe(entry);
+    },
+  );
+
+  it.each([
+    { label: "unfinished", seconds: 900, completed: false },
+    { label: "finished", seconds: 2990, completed: true },
+  ])(
+    "keeps the continue-watching entry when the episode's own $label progress has the same updatedAt",
+    ({ seconds, completed }) => {
+      // Asserts: episode.id, and progress being the entry.
+      const entry = inProgress("episode", "e-21");
+      const own = position("e-21", seconds, completed, entry.updatedAt);
+
+      const pick = primaryEpisode(withProgress(FULL, [own]), [entry]);
+
+      expect(pick?.episode.id).toBe("e-21");
+      expect(pick?.progress).toBe(entry);
+    },
+  );
+
+  it.each([
+    { label: "unfinished", seconds: 900, completed: false },
+    { label: "finished", seconds: 2990, completed: true },
+  ])(
+    "keeps the continue-watching entry over the episode's own $label progress with an unreadable updatedAt",
+    ({ seconds, completed }) => {
+      // Asserts: episode.id, and progress being the entry.
+      const entry = inProgress("episode", "e-21");
+      const own = position("e-21", seconds, completed, "not a date");
+
+      const pick = primaryEpisode(withProgress(FULL, [own]), [entry]);
+
+      expect(pick?.episode.id).toBe("e-21");
+      expect(pick?.progress).toBe(entry);
+    },
+  );
 });

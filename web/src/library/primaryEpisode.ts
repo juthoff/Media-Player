@@ -65,7 +65,10 @@ function newest(played: readonly Played[]): Played | undefined {
  *    continue-watching, or carrying its own unfinished `progress` — at a
  *    position `resumePosition` would resume from (finite and past 0; #1394
  *    for its own progress, #1422 for a listed entry);
- *    the newest `updatedAt` wins, and the listing's order breaks a tie;
+ *    the newest `updatedAt` wins, and the listing's order breaks a tie.
+ *    Where an episode has both, the newer of the two records stands for it
+ *    (#1432) — own progress finished since, or back at 0, leaves it out of
+ *    this rule — and a tie keeps the entry;
  * 2. otherwise the episode after the one most recently finished (its
  *    `progress.completed`), by the `nextEpisode` rule of `episodeChain`, so it
  *    is the episode the player's Up next would have offered: the next by
@@ -115,22 +118,31 @@ export function primaryEpisode(
 
   // Continue-watching first, so its entry is the one kept for an episode both
   // sources name, and its order breaks a tie. `taken` holds the episodes whose
-  // entry was accepted. An entry the player would start over from (the server
-  // lists a position of 0) is passed by and not taken, so the episode's own
-  // progress is still judged below (#1422).
+  // entry was accepted. An entry is passed by, and the episode's own progress
+  // judged below instead, when the player would start over from it (the server
+  // lists a position of 0; #1422) or when the episode's own progress was
+  // written after it: the newer record wins, so a pick agrees with the own
+  // progress the player resumes from (#1432). A tie, or an own `updatedAt`
+  // that cannot be read, keeps the entry.
   const watching: Played[] = [];
   const taken = new Set<string>();
   for (const item of continueWatching) {
     const found =
       item.itemType === "episode" ? located.get(item.itemId) : undefined;
     if (
-      found !== undefined &&
-      !taken.has(item.itemId) &&
-      resumePosition(item) > 0
+      found === undefined ||
+      taken.has(item.itemId) ||
+      resumePosition(item) <= 0
     ) {
-      taken.add(item.itemId);
-      watching.push({ found, record: item, at: parseInstant(item.updatedAt) });
+      continue;
     }
+    const at = parseInstant(item.updatedAt);
+    const own = found.episode.progress;
+    if (own !== undefined && parseInstant(own.updatedAt) > at) {
+      continue;
+    }
+    taken.add(item.itemId);
+    watching.push({ found, record: item, at });
   }
   const finished: Played[] = [];
   for (const found of located.values()) {
