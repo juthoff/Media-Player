@@ -237,12 +237,6 @@ func ParseSeries(folderName string, filePaths []string, truncated bool, override
 	groups, withheldSeasons, unmatched := groupBySeason(folder, filePaths, truncated, override.BareSeasonFolders, override.Embedded)
 	parsed.WithheldSeasons = withheldSeasons
 
-	// Mandatory rather than tidy: groupBySeason returns its groups in map order,
-	// which Go randomises. Without this the anchor chain below reads the seasons
-	// in a different order on every run and the modes vary between scans of one
-	// unchanged library.
-	slices.SortFunc(groups, func(a, b *seasonGroup) int { return cmp.Compare(a.number, b.number) })
-
 	prevMax := 0
 	for _, group := range groups {
 		forced := override.Series
@@ -259,16 +253,9 @@ func ParseSeries(folderName string, filePaths []string, truncated bool, override
 		// a lookalike beside season 1 would quietly renumber an untouched
 		// season 2 as well as withholding what it collided with (#399, #419).
 		if !group.withheld {
-			season, withheldSlots, rejected := group.resolve(prevMax, forced)
-			unmatched = append(unmatched, rejected...)
-
-			if season != nil {
-				parsed.Seasons = append(parsed.Seasons, *season)
-			}
-
 			// groups is already in season order and resolve sorts its slots, so
 			// appending keeps WithheldEpisodes ordered without a sort of its own.
-			parsed.WithheldEpisodes = append(parsed.WithheldEpisodes, withheldSlots...)
+			unmatched = appendResolved(&parsed, unmatched, group, prevMax, forced)
 		}
 
 		// The anchor is the highest number as written, not the highest
@@ -282,9 +269,26 @@ func ParseSeries(folderName string, filePaths []string, truncated bool, override
 		}
 	}
 
-	slices.SortFunc(unmatched, func(a, b Unmatched) int { return cmp.Compare(a.Path, b.Path) })
+	sortByPath(unmatched)
 
 	return parsed, unmatched
+}
+
+// appendResolved resolves group against prevMax and forced, appends the season
+// it yields, if any, to parsed.Seasons and its withheld slots to
+// parsed.WithheldEpisodes, and returns unmatched with the files it rejected
+// appended. group is never a withheld one: such a group has nothing to resolve.
+func appendResolved(parsed *ParsedSeries, unmatched []Unmatched, group *seasonGroup, prevMax int, forced library.NumberingMode) []Unmatched {
+	season, withheldSlots, rejected := group.resolve(prevMax, forced)
+	unmatched = append(unmatched, rejected...)
+
+	if season != nil {
+		parsed.Seasons = append(parsed.Seasons, *season)
+	}
+
+	parsed.WithheldEpisodes = append(parsed.WithheldEpisodes, withheldSlots...)
+
+	return unmatched
 }
 
 // anchorsNext reports whether the season numbered number sets the anchor the
@@ -574,9 +578,9 @@ type seasonClaim struct {
 // different season than its folder's makes no bid for the folder's number
 // (claimSeasonFolders).
 //
-// The groups come back in map order, which is randomised. Ordering them is the
-// caller's job, which is what makes the season order a property of ParseSeries
-// rather than of however the disk was walked.
+// The groups come back ascending by season number (seasonOrder), which is what
+// makes the season order a property of ParseSeries rather than of however the
+// disk was walked.
 func groupBySeason(seriesFolder string, filePaths []string, truncated, allowBare bool, embedded map[string]Embedded) (groups []*seasonGroup, withheld []int, unmatched []Unmatched) {
 	// Sorting up front is what makes the tie-breaks deterministic: the first
 	// file to claim an episode number keeps it — unless a lookalike of it
@@ -750,7 +754,18 @@ func groupBySeason(seriesFolder string, filePaths []string, truncated, allowBare
 	// the bare numbers it withholds in path order, inside the loop.
 	slices.Sort(withheld)
 
-	return slices.Collect(maps.Values(bySeason)), withheld, unmatched
+	return seasonOrder(bySeason), withheld, unmatched
+}
+
+// seasonOrder is the groups in bySeason, ascending by season number. Each group
+// is keyed by its own number, so no two share one and the order is total.
+//
+// Mandatory rather than tidy: a map yields its values in an order Go
+// randomises, and without this ParseSeries' anchor chain would read the seasons
+// in a different order on every run and the modes would vary between scans of
+// one unchanged library.
+func seasonOrder(bySeason map[int]*seasonGroup) []*seasonGroup {
+	return slices.SortedFunc(maps.Values(bySeason), func(a, b *seasonGroup) int { return cmp.Compare(a.number, b.number) })
 }
 
 // inWithheldFolder reports whether the season folder a path sits in — found,
@@ -1090,7 +1105,7 @@ func claimByRendering(folders map[string][]string, reason string, pathOf func(na
 		}
 	}
 
-	slices.SortFunc(unmatched, func(a, b Unmatched) int { return strings.Compare(a.Path, b.Path) })
+	sortByPath(unmatched)
 
 	return withheld, unmatched
 }
@@ -2587,12 +2602,14 @@ func rejectAll(filePaths []string) []Unmatched {
 		return nil
 	}
 
-	unmatched := make([]Unmatched, 0, len(filePaths))
-	for range filePaths {
-		unmatched = append(unmatched, Unmatched{Reason: ReasonPathNotRelative})
-	}
+	return slices.Repeat([]Unmatched{{Reason: ReasonPathNotRelative}}, len(filePaths))
+}
 
-	return unmatched
+// sortByPath orders unmatched by Path, byte by byte. The sort is not stable:
+// rows sharing a Path — a path handed in twice, or the pathless
+// ReasonPathNotRelative rows — are not held to the order they arrived in.
+func sortByPath(unmatched []Unmatched) {
+	slices.SortFunc(unmatched, func(a, b Unmatched) int { return strings.Compare(a.Path, b.Path) })
 }
 
 // cleanSegment normalises a name that has to be a single directory below a

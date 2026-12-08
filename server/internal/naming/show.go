@@ -1,8 +1,6 @@
 package naming
 
 import (
-	"cmp"
-	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -76,19 +74,13 @@ func ParseShow(key, show string, filePaths []string, embedded map[string]Embedde
 		addToSeason(bySeason, *entry.Season, nil, file)
 	}
 
-	groups := slices.SortedFunc(maps.Values(bySeason), func(a, b *seasonGroup) int { return cmp.Compare(a.number, b.number) })
-	for _, group := range groups {
+	for _, group := range seasonOrder(bySeason) {
 		// Every file is tagged, so the season is season-relative and neither the
 		// anchor nor a forced mode has anything to act on.
-		season, withheld, rejected := group.resolve(0, "")
-		unmatched = append(unmatched, rejected...)
-		if season != nil {
-			parsed.Seasons = append(parsed.Seasons, *season)
-		}
-		parsed.WithheldEpisodes = append(parsed.WithheldEpisodes, withheld...)
+		unmatched = appendResolved(&parsed, unmatched, group, 0, "")
 	}
 
-	slices.SortFunc(unmatched, func(a, b Unmatched) int { return cmp.Compare(a.Path, b.Path) })
+	sortByPath(unmatched)
 
 	return parsed, unmatched
 }
