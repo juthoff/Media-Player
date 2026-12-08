@@ -116,9 +116,11 @@ import type { components } from "@media-player/api-client";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { type ApiClient, ApiError, createApiClient } from "../api/client";
+import type { ApiClient } from "../api/client";
 import { fakeClient as unexpectedClient } from "../api/fakeClient";
 import type { PlayStart } from "../route";
+import { type Deferred, deferred, nth } from "../testing/async";
+import { apiError } from "../testing/fixtures";
 import {
   type PlaybackContext,
   type PlaybackItem,
@@ -133,31 +135,6 @@ type Episode = components["schemas"]["Episode"];
 
 /** A signed stream URL as `createStreamUrl` answers it. */
 type StreamUrl = components["schemas"]["StreamUrl"];
-
-/** A promise together with the functions that settle it. */
-interface Deferred<T> {
-  /** The pending promise handed to the hook. */
-  promise: Promise<T>;
-  /** Fulfils {@link Deferred.promise} with a value. */
-  resolve: (value: T) => void;
-  /** Rejects {@link Deferred.promise} with a reason. */
-  reject: (reason: unknown) => void;
-}
-
-/**
- * Creates a promise the test settles by hand.
- *
- * @returns The promise and its resolve and reject functions.
- */
-function deferred<T>(): Deferred<T> {
-  let resolve: (value: T) => void = () => undefined;
-  let reject: (reason: unknown) => void = () => undefined;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
 
 /** The probed media details both fixture titles share. */
 const MEDIA_INFO: Movie["mediaInfo"] = {
@@ -361,51 +338,6 @@ function fakeClient(): FakeClient {
     metadata,
     streams,
   };
-}
-
-/**
- * Returns the `index`th recorded deferred, failing the test if that call never
- * happened.
- *
- * @param list - The recorded deferreds.
- * @param index - Which call, zero-based.
- * @returns The deferred of that call.
- */
-function nth<T>(list: Deferred<T>[], index: number): Deferred<T> {
-  const entry = list[index];
-  if (entry === undefined) {
-    throw new Error(`expected call #${index} to have been made`);
-  }
-  return entry;
-}
-
-/**
- * Produces a real `ApiError` with the given status by running the real client
- * against a fake `fetch`, so the test does not depend on the error's
- * constructor.
- *
- * @param status - The HTTP status the fake server answers.
- * @param code - The error code in the body.
- * @returns The `ApiError` the client rejected with.
- */
-async function apiError(status: number, code: string): Promise<ApiError> {
-  const client = createApiClient({
-    fetch: async () =>
-      new Response(JSON.stringify({ code, message: "server text" }), {
-        status,
-        headers: { "Content-Type": "application/json" },
-      }),
-    getToken: () => "test-token",
-  });
-  try {
-    await client.getMovie("x");
-  } catch (error) {
-    if (error instanceof ApiError) {
-      return error;
-    }
-    throw error;
-  }
-  throw new Error(`expected an ApiError for status ${status}`);
 }
 
 /**

@@ -68,6 +68,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { isolatedTexts } from "../testing/dom";
 import { placeholderVariant } from "./format";
 import { TitleCard, type TitleCardProps } from "./TitleCard";
 
@@ -171,18 +172,6 @@ function frameName(): string {
     },
   });
   return found;
-}
-
-/**
- * Lists the `textContent` of every `<bdi dir="auto">` inside `root`.
- *
- * @param root - The element to search.
- * @returns Each isolate's text, in document order.
- */
-function isolatedTexts(root: HTMLElement): string[] {
-  return Array.from(root.querySelectorAll('bdi[dir="auto"]'), (bdi) =>
-    String(bdi.textContent),
-  );
 }
 
 describe("TitleCard", () => {

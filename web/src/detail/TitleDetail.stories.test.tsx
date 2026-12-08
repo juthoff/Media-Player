@@ -34,7 +34,6 @@
  */
 import { composeStories } from "@storybook/react-vite";
 import {
-  act,
   cleanup,
   render,
   screen,
@@ -43,6 +42,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { flush } from "../testing/async";
 import * as stories from "./TitleDetail.stories";
 
 /** Every story of `TitleDetail.stories`, composed with its meta and the default project annotations. */
@@ -70,13 +70,6 @@ afterEach(() => {
   localStorage.clear();
   sessionStorage.clear();
 });
-
-/** Lets pending promise callbacks and the renders they cause run. */
-async function flush(): Promise<void> {
-  await act(async () => {
-    await new Promise((settle) => setTimeout(settle, 0));
-  });
-}
 
 describe("TitleDetail stories", () => {
   it("declares exactly the eight stories of the detail's states", () => {

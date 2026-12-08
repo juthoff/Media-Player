@@ -111,16 +111,9 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import {
-  afterEach,
-  describe,
-  expect,
-  it,
-  onTestFinished,
-  vi,
-  type Mock,
-} from "vitest";
+import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 
+import { isolatedTexts, watchSubmits } from "../testing/dom";
 import { PairingView, type PairingViewState } from "./PairingView";
 
 /** The pairing code a waiting view shows in these tests. */
@@ -339,41 +332,6 @@ function nameForm(): HTMLFormElement {
   const form = nameField().form;
   expect(form).not.toBeNull();
   return form as HTMLFormElement;
-}
-
-/**
- * Records, for every `submit` event that bubbles to `document` during the
- * current test, whether its default action was prevented. React handles the
- * event at its root container first, so the flag is final by then. The
- * listener is removed when the test finishes, pass or fail.
- *
- * @returns The list the flags are appended to, one per submit.
- */
-function watchSubmits(): boolean[] {
-  const prevented: boolean[] = [];
-  /**
-   * Appends one submit's `defaultPrevented` flag.
-   *
-   * @param event - The submit event.
-   */
-  const listener = (event: Event): void => {
-    prevented.push(event.defaultPrevented);
-  };
-  document.addEventListener("submit", listener);
-  onTestFinished(() => document.removeEventListener("submit", listener));
-  return prevented;
-}
-
-/**
- * Returns the text of every `<bdi dir="auto">` isolate inside `container`.
- *
- * @param container - The element a render returned.
- * @returns Each isolate's `textContent`, in document order.
- */
-function isolatedTexts(container: HTMLElement): (string | null)[] {
-  return Array.from(container.querySelectorAll('bdi[dir="auto"]')).map(
-    (bdi) => bdi.textContent,
-  );
 }
 
 describe("PairingView", () => {

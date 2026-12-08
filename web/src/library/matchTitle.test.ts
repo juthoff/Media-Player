@@ -47,6 +47,7 @@
 import type { components } from "@media-player/api-client";
 import { describe, expect, it } from "vitest";
 
+import { deepFreeze } from "../testing/fixtures";
 import type { LibraryTitle } from "./buildRows";
 import { foldForSearch, searchTitles } from "./matchTitle";
 
@@ -160,22 +161,6 @@ function matches(title: string, query: string): boolean {
  */
 function ids(titles: readonly LibraryTitle[]): string[] {
   return titles.map((title) => `${title.type}/${title.summary.id}`);
-}
-
-/**
- * Freezes a value and everything reachable from it.
- *
- * @param value - The value to freeze.
- * @returns The same value, frozen throughout.
- */
-function deepFreeze<T>(value: T): T {
-  if (typeof value === "object" && value !== null) {
-    for (const child of Object.values(value)) {
-      deepFreeze(child);
-    }
-    Object.freeze(value);
-  }
-  return value;
 }
 
 describe("foldForSearch", () => {

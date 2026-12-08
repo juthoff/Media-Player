@@ -47,6 +47,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { createApiClient } from "../api/client";
 import { routeHash } from "../route";
+import { fakeImageUrl } from "../testing/fixtures";
 import type { LibraryTitle } from "./buildRows";
 import { boundImageUrl, continueCardItem, titleCardItem } from "./cards";
 
@@ -58,16 +59,6 @@ type SeriesSummary = components["schemas"]["SeriesSummary"];
 
 /** A title in progress as `listContinueWatching` lists it. */
 type ContinueWatchingItem = components["schemas"]["ContinueWatchingItem"];
-
-/**
- * A stand-in for `ApiClient.imageUrl` that shows which id it was given.
- *
- * @param id - The frame's id.
- * @returns A recognisable URL for it.
- */
-function fakeImageUrl(id: string): string {
-  return `/img/${id}`;
-}
 
 /** A framed movie with every optional field set. */
 const MOVIE: MovieSummary = {

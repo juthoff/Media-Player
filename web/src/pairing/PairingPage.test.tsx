@@ -126,6 +126,7 @@ import { afterEach, describe, expect, it, type MockInstance, vi } from "vitest";
 
 import { type ApiClient, ApiError, type ClaimResult } from "../api/client";
 import type { PollOptions, PollOutcome } from "../api/pairing";
+import { type Deferred, deferred, nth } from "../testing/async";
 import { guessDeviceName } from "./deviceName";
 import { PairingPage } from "./PairingPage";
 
@@ -209,47 +210,6 @@ afterEach(() => {
   localStorage.clear();
   sessionStorage.clear();
 });
-
-/** A promise together with the functions that settle it. */
-interface Deferred<T> {
-  /** The pending promise handed to the page. */
-  promise: Promise<T>;
-  /** Fulfils {@link Deferred.promise} with a value. */
-  resolve: (value: T) => void;
-  /** Rejects {@link Deferred.promise} with a reason. */
-  reject: (reason: unknown) => void;
-}
-
-/**
- * Creates a promise the test settles by hand.
- *
- * @returns The promise and its resolve and reject functions.
- */
-function deferred<T>(): Deferred<T> {
-  let resolve: (value: T) => void = () => undefined;
-  let reject: (reason: unknown) => void = () => undefined;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
-/**
- * Returns the `index`th recorded deferred, failing the test if that call never
- * happened.
- *
- * @param list - The recorded deferreds.
- * @param index - Which call, zero-based.
- * @returns The deferred of that call.
- */
-function nth<T>(list: Deferred<T>[], index: number): Deferred<T> {
-  const entry = list[index];
-  if (entry === undefined) {
-    throw new Error(`expected call #${index} to have been made`);
-  }
-  return entry;
-}
 
 /** A fake client and poll whose calls return promises the test settles. */
 interface Fakes {

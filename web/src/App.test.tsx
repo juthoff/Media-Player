@@ -132,6 +132,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 import { HOME_SCREEN_HINT } from "./pairing/standalone";
+import { jsonResponse } from "./testing/fixtures";
 
 /**
  * The `localStorage` key the device token lives under. Spelled out rather
@@ -235,20 +236,6 @@ afterEach(() => {
   Reflect.deleteProperty(navigator, "standalone");
   Reflect.deleteProperty(window, "matchMedia");
 });
-
-/**
- * Builds a response with a JSON body, the way the server answers.
- *
- * @param status - The HTTP status.
- * @param body - The value to serialise as the body.
- * @returns The response.
- */
-function jsonResponse(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
 
 /**
  * The URL a fetch call was made with, whatever form it was passed in.

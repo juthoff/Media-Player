@@ -33,9 +33,11 @@
  * than under Vitest.
  */
 import { composeStories } from "@storybook/react-vite";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { flush } from "../testing/async";
+import { itemCount } from "../testing/dom";
 import * as stories from "./BrowsePage.stories";
 
 /** Every story of `BrowsePage.stories`, composed with its meta and the default project annotations. */
@@ -58,13 +60,6 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
-/** Lets pending promise callbacks and the renders they cause run. */
-async function flush(): Promise<void> {
-  await act(async () => {
-    await new Promise((settle) => setTimeout(settle, 0));
-  });
-}
-
 /**
  * Waits until a story's library has answered: its grid skeleton is gone.
  *
@@ -75,17 +70,6 @@ async function settled(name: string): Promise<void> {
     expect(document.querySelector(".skeleton--grid"), name).toBeNull(),
   );
   await flush();
-}
-
-/**
- * The number of direct items of a grid.
- *
- * @param list - The grid's list element.
- * @returns How many `li` children it has.
- */
-function itemCount(list: HTMLElement): number {
-  return Array.from(list.children).filter((child) => child.tagName === "LI")
-    .length;
 }
 
 /**

@@ -106,6 +106,8 @@ import { TitleDetail } from "../detail/TitleDetail";
 import type { LibraryTitle } from "../library/buildRows";
 import { LibraryProvider } from "../library/LibraryProvider";
 import { routeHash } from "../route";
+import { deferred, flush } from "../testing/async";
+import { fakeImageUrl } from "../testing/fixtures";
 import { Billboard } from "./Billboard";
 
 /** A movie as `getMovie` answers it. */
@@ -218,47 +220,6 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
 });
-
-/**
- * A stand-in for `ApiClient.imageUrl` that shows which id it was given.
- *
- * @param id - The frame's id.
- * @returns A recognisable URL for it.
- */
-function fakeImageUrl(id: string): string {
-  return `/img/${id}`;
-}
-
-/**
- * A promise and the functions that settle it, for answering a request at a
- * moment the test chooses.
- */
-interface Deferred<T> {
-  /** The promise a mock returns. */
-  promise: Promise<T>;
-  /** Fulfils {@link promise}. */
-  resolve: (value: T) => void;
-}
-
-/**
- * Builds a {@link Deferred}.
- *
- * @returns The promise and its resolver.
- */
-function deferred<T>(): Deferred<T> {
-  let resolve: (value: T) => void = () => undefined;
-  const promise = new Promise<T>((settle) => {
-    resolve = settle;
-  });
-  return { promise, resolve };
-}
-
-/** Lets pending promise callbacks and the renders they cause run. */
-async function flush(): Promise<void> {
-  await act(async () => {
-    await new Promise((settle) => setTimeout(settle, 0));
-  });
-}
 
 /**
  * Builds a client for a billboard: the fake image URL, and `getMovie` and

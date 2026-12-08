@@ -61,7 +61,6 @@
  */
 import type { components } from "@media-player/api-client";
 import {
-  act,
   cleanup,
   fireEvent,
   render,
@@ -74,6 +73,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { type ApiClient, ApiError } from "../api/client";
 import { fakeClient } from "../api/fakeClient";
 import { LibraryProvider } from "../library/LibraryProvider";
+import { flush } from "../testing/async";
 import { SearchPage } from "./SearchPage";
 
 /** A movie as `listMovies` lists it. */
@@ -213,13 +213,6 @@ function renderSearch(
       <SearchPage query={query} />
     </LibraryProvider>,
   );
-}
-
-/** Lets pending promise callbacks and the renders they cause run. */
-async function flush(): Promise<void> {
-  await act(async () => {
-    await new Promise((settle) => setTimeout(settle, 0));
-  });
 }
 
 /**

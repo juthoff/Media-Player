@@ -170,6 +170,7 @@ import { type ApiClient, ApiError } from "../api/client";
 import { fakeClient } from "../api/fakeClient";
 import { LibraryProvider } from "../library/LibraryProvider";
 import { routeHash } from "../route";
+import { fakeImageUrl } from "../testing/fixtures";
 import { TitleDetail } from "./TitleDetail";
 
 /** A movie as `getMovie` answers it. */
@@ -425,16 +426,6 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
 });
-
-/**
- * A stand-in for `ApiClient.imageUrl` that shows which id it was given.
- *
- * @param id - The frame's id.
- * @returns A recognisable URL for it.
- */
-function fakeImageUrl(id: string): string {
-  return `/img/${id}`;
-}
 
 /**
  * Builds a client whose listings answer at once — no movies or series, and

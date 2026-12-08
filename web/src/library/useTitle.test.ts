@@ -31,6 +31,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ApiClient } from "../api/client";
 import { fakeClient } from "../api/fakeClient";
+import { type Deferred, deferred, nth } from "../testing/async";
 import { useTitle } from "./useTitle";
 
 /** A movie as `getMovie` answers it. */
@@ -38,46 +39,6 @@ type Movie = components["schemas"]["Movie"];
 
 /** A series as `getSeries` answers it. */
 type Series = components["schemas"]["Series"];
-
-/** A promise together with the functions that settle it. */
-interface Deferred<T> {
-  /** The pending promise handed to the hook. */
-  promise: Promise<T>;
-  /** Fulfils {@link Deferred.promise} with a value. */
-  resolve: (value: T) => void;
-  /** Rejects {@link Deferred.promise} with a reason. */
-  reject: (reason: unknown) => void;
-}
-
-/**
- * Creates a promise the test settles by hand.
- *
- * @returns The promise and its resolve and reject functions.
- */
-function deferred<T>(): Deferred<T> {
-  let resolve: (value: T) => void = () => undefined;
-  let reject: (reason: unknown) => void = () => undefined;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
-/**
- * Returns the `index`th recorded item, failing the test if it is missing.
- *
- * @param list - The recorded items.
- * @param index - Which one, zero-based.
- * @returns The item.
- */
-function nth<T>(list: T[], index: number): T {
-  const entry = list[index];
-  if (entry === undefined) {
-    throw new Error(`expected entry #${index}`);
-  }
-  return entry;
-}
 
 /** A movie the fake answers. */
 const MOVIE = {

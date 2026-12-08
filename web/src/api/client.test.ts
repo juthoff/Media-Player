@@ -200,6 +200,7 @@
 import type { components } from "@media-player/api-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { jsonResponse } from "../testing/fixtures";
 import {
   ApiError,
   UNAUTHORIZED_CODE,
@@ -271,20 +272,6 @@ const CONSOLE_METHODS = ["log", "info", "warn", "error", "debug"] as const;
 afterEach(() => {
   vi.restoreAllMocks();
 });
-
-/**
- * Builds a response with a JSON body, the way the server answers.
- *
- * @param status - The HTTP status.
- * @param body - The value to serialise as the body.
- * @returns The response.
- */
-function jsonResponse(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
 
 /** What one fetch call asked for, normalised from its arguments. */
 interface SeenRequest {

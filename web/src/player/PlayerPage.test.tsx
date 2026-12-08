@@ -101,9 +101,10 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { type ApiClient, ApiError, createApiClient } from "../api/client";
+import { type ApiClient, createApiClient } from "../api/client";
 import { DEVICE_TOKEN_KEY } from "../api/deviceToken";
 import { fakeClient } from "../api/fakeClient";
+import { apiError, jsonResponse } from "../testing/fixtures";
 // Type-only, so this file still loads, and its other tests still run, before
 // that module exists.
 import type { NextUp } from "./nextEpisode";
@@ -287,35 +288,6 @@ function resolvingClient(): {
     issuePairing: playerNeverPairs,
   };
   return { client, createStreamUrl };
-}
-
-/**
- * Produces a real `ApiError` with the given status by running the real client
- * against a fake `fetch`, so the test does not depend on the error's
- * constructor.
- *
- * @param status - The HTTP status the fake server answers.
- * @param code - The error code in the body.
- * @returns The `ApiError` the client rejected with.
- */
-async function apiError(status: number, code: string): Promise<ApiError> {
-  const client = createApiClient({
-    fetch: async () =>
-      new Response(JSON.stringify({ code, message: "server text" }), {
-        status,
-        headers: { "Content-Type": "application/json" },
-      }),
-    getToken: () => "test-token",
-  });
-  try {
-    await client.getMovie("x");
-  } catch (error) {
-    if (error instanceof ApiError) {
-      return error;
-    }
-    throw error;
-  }
-  throw new Error(`expected an ApiError for status ${status}`);
 }
 
 /**
@@ -1031,20 +1003,6 @@ function urlOf(input: Parameters<typeof fetch>[0]): string {
     : input instanceof URL
       ? input.href
       : input.url;
-}
-
-/**
- * Builds a response with a JSON body, the way the server answers.
- *
- * @param status - The HTTP status.
- * @param body - The value to serialise as the body.
- * @returns The response.
- */
-function jsonResponse(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
 }
 
 /**
