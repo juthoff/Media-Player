@@ -81,7 +81,7 @@ describe("IsolatedText", () => {
     const root = container.firstElementChild as HTMLElement;
     expect(root.tagName).toBe("BDI");
     expect(root.getAttribute("dir")).toBe("auto");
-    // jsdom 30 knows both unicode-bidi and contain, so getPropertyValue reads
+    // jsdom 31 knows both unicode-bidi and contain, so getPropertyValue reads
     // what React wrote through the CSSOM rather than a dropped declaration.
     expect(root.style.getPropertyValue("unicode-bidi")).toBe("isolate");
     expect(root.style.getPropertyValue("display")).toBe("inline-block");

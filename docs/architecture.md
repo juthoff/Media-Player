@@ -200,12 +200,22 @@ Two constraints hold across the whole pipeline:
   of the root `package.json`; a second package manager would produce a second
   lockfile and resolve them differently — see
   [0008](decisions/0008-npm-workspaces.md).
-- **The root `overrides` are advisory patches, each with an exit.** JSON holds
-  no comments, so their reasons live here (#912). `glob` 14.0.6 under
+- **The root `overrides` are patches, each with an exit.** JSON holds no
+  comments, so their reasons live here (#912). `glob` 14.0.6 under
   `@joshwooding/vite-plugin-react-docgen-typescript` clears GHSA-3g3m-2fjr-6pw4,
-  which no Storybook release fixes: every `@storybook/react-vite` up to 10.6.9
-  pins that plugin at `^0.7.0`. Drop it once Storybook takes the plugin at 0.9
-  or later, which does not use glob. `minimatch` needs no override:
+  which no Storybook release fixes: every `@storybook/react-vite` up to 11.0.3
+  names that plugin at `^0.7.0`. Since Storybook 11 it is an optional peer
+  dependency, loaded only by the deprecated builder docgen
+  (`typescript.reactDocgen: "react-docgen-typescript"`); `.storybook/main.ts`
+  keeps the default server-side docgen, so nothing installs the plugin and the
+  override is dormant until something does. Drop it once Storybook takes the
+  plugin at 0.9 or later, which does not use glob, or stops naming it.
+  `typescript` under `openapi-typescript` is `$typescript`, the root pin:
+  openapi-typescript 7.13.0, the latest, declares a `typescript` peer range of
+  `^5.x`, so without the override `npm ls` reports the hoisted 6.0.3 invalid.
+  The generator runs on 6.0.3 unchanged, which `make check-generated` proves by
+  regenerating the committed tree. Drop it once openapi-typescript's range
+  admits TypeScript 6. `minimatch` needs no override:
   GHSA-g3hv-75wg-m249 and GHSA-3924-r96c-gp9w are fixed in 11.0.10 (#1292),
   and every minimatch 11 in the lockfile is at or above it. The dependents'
   own ranges (`^11.0.5`, `^11.0.1`) would still admit an older one, so it is
