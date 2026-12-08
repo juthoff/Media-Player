@@ -46,6 +46,40 @@ storage and 89 films indexed:
   then **Check for updates** and **Update**, upgraded a running install with every saved option
   kept (see "Install on the Pi").
 
+On 2026-12-08 the identity Home Assistant forwards through Ingress was checked on the same Pi
+([#1294](https://github.com/juthoff/Media-Player/issues/1294)), under Home Assistant OS 18.5,
+Supervisor 2026.12.0 and Core 2026.12.0, for the device-grant decision of
+[#1293](https://github.com/juthoff/Media-Player/issues/1293). The requests were captured inside the
+add-on's own network namespace, so what is recorded here is what the server receives (see "Watching
+what reaches the add-on" below):
+
+- **Every Ingress request comes from `172.30.32.2`** and carries the logged-in Home Assistant user as
+  `X-Remote-User-Id` (32 hexadecimal characters), `X-Remote-User-Name` (the login name),
+  `X-Remote-User-Display-Name` and `X-Remote-User-Groups`, which is `system-admin` for an
+  administrator. #1293 did not name the groups header. Beside them come `X-Hass-Source:
+  core.ingress`, `X-Ingress-Path` and `X-Forwarded-Prefix` (both `/api/hassio_ingress/<token>`),
+  `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto`, and the browser's
+  `ingress_session` cookie. `Host` is the address the browser used for Home Assistant itself, port
+  `8123` included.
+- **A browser cannot forge that identity through Ingress.** A `fetch` from the panel sending its own
+  `X-Remote-User-Id`, `-Name`, `-Display-Name` and `-Groups` values reached the add-on with the
+  logged-in user's values only, each header once.
+- **On the host port `8080` the same headers arrive exactly as sent**, from the client's own LAN
+  address, never from `172.30.32.x`. A server that honours them only from the trusted proxy is
+  therefore not fooled by a LAN client.
+- **A non-admin user cannot reach the panel** while `panel_admin` keeps its default, `true`: the
+  sidebar has no entry, and the panel URL sends them to the login page. `panel_admin: false` was not
+  tried; whether it is needed depends on who may approve a device, which #1293 decides.
+- **The panel URL is `http://<home assistant>:8123/local_mediaplayer`**, with no `/hassio/ingress/`
+  and no Ingress token in it. Under this Supervisor the container is named `app_local_mediaplayer`.
+- **A fragment on the panel URL never reaches the add-on's page.** Opened in a browser already
+  logged in to Home Assistant, `/local_mediaplayer#/admin/pairing` keeps the fragment in Home
+  Assistant's own address bar, but the add-on's page opens at its start page. In a browser not yet
+  logged in, the login drops the fragment before that. A link through the panel therefore cannot
+  carry a user code to the approval page. The Companion app was not tried.
+- **`X-Forwarded-For` held only the browser's address.** The Supervisor did not append Core's
+  `172.30.32.1` on these requests (see "Behind Ingress" below).
+
 The add-on reaches a Supervisor as a local add-on: `make addon-context` assembles the add-on folder,
 and `push.sh` copies it over (see "Install on the Pi"). The Supervisor builds the image from that
 folder ([#714](https://github.com/juthoff/Media-Player/issues/714)). A release is published too: a
@@ -166,6 +200,23 @@ as Synology DSM's, only reports the NAS's state and makes no file reachable.
 
 The files must be readable by uid 2001, which the CIFS mount's default `file_mode=0755` already
 allows (see "`ffprobe` and `ffmpeg` run as `mediachild`" below).
+
+### Watching what reaches the add-on
+
+The server logs no request headers and no client address, so the Ingress checks above read the
+traffic itself. In the SSH add-on with protection mode off, a throwaway container that joins the
+add-on's network namespace prints one line per HTTP request the server receives, with the connecting
+address first:
+
+```
+docker ps --format "{{.Names}}" | grep -i mediaplayer
+docker run --rm -it --network container:app_local_mediaplayer nicolaka/netshoot tshark -l -i any -f "tcp dst port 8080" -Y http.request -T fields -e ip.src -e http.request.method -e http.request.uri -e http.request.line
+```
+
+The first command names the container; use its answer in the second. The output carries the
+`ingress_session` cookie and any device token in plain text, so it is never pasted into an issue
+as it is. Afterwards, `docker rmi nicolaka/netshoot` removes the image, and protection mode goes
+back on.
 
 ## Design
 
@@ -497,7 +548,9 @@ are lists of strings, which `options-to-config.jq` writes to `http.trustedProxie
 `http.trustedHops` when they are not empty.
 - `trusted_proxies` defaults to `172.30.32.2`, the Supervisor.
 - `trusted_hops` defaults to `172.30.32.1`, Core, whose address the Supervisor appends to the
-  header.
+  header. Under Supervisor 2026.12.0 the header held only the browser's address
+  ([#1294](https://github.com/juthoff/Media-Player/issues/1294)), so the entry had nothing to skip
+  there; it stays harmless either way.
 
 Core goes only under `trusted_hops`, because `.1` is the bridge gateway that every host-network
 process connects from. Any of them could forge the header if it were a trusted peer
