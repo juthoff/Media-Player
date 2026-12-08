@@ -907,15 +907,15 @@ func thumbnailArgs(offset time.Duration, streamIndex int, operand string) []stri
 // deadline effective against a process that ignores it — killing one still
 // leaves Wait blocked on the output pipes until the delay expires.
 //
-// file is handed to attachDescriptor, on the same terms Prober.run's own
-// comment states — it appends file to the ExtraFiles slice this assigns to
-// cmd.ExtraFiles and returns the matching /dev/fd/N operand together, so
-// thumbnailArgs' -i argument cannot drift from the index file actually
-// occupies (issue #325). That operand carries across the memory-limit
-// trampoline's own exec because os/exec leaves FD_CLOEXEC clear on an
-// ExtraFiles entry and Dispatch replaces its process image in place rather
-// than forking a new one. file stays the caller's: nothing here closes it or
-// reads from it.
+// file is handed to attachDescriptor through runFFmpeg and runCaptured, on the
+// terms runCaptured's own comment states — it appends file to the ExtraFiles
+// slice runCaptured assigns to cmd.ExtraFiles and returns the matching
+// /dev/fd/N operand together, so thumbnailArgs' -i argument cannot drift from
+// the index file actually occupies (issue #325). That operand carries across
+// the memory-limit trampoline's own exec because os/exec leaves FD_CLOEXEC
+// clear on an ExtraFiles entry and Dispatch replaces its process image in place
+// rather than forking a new one. file stays the caller's: nothing here closes
+// it or reads from it.
 //
 // The operand is not returned to Extract the way Prober.run returns its own,
 // because nothing on this side matches ffmpeg's stderr against it: an
@@ -929,62 +929,37 @@ func (t *Thumbnailer) run(ctx context.Context, file *os.File, offset time.Durati
 
 // runFFmpeg is the one exec every ffmpeg run in this package goes through —
 // Thumbnailer.run for a frame, SubtitleConverter's two methods for WebVTT. It
-// attaches file as the child's descriptor, builds the argv around the operand
-// that attachment yields, substitutes the memory-limit trampoline through
-// tr.builder (a direct exec for the zero trampoline), caps both output streams
-// and runs the child under ctx with an empty environment, as runAs when that is
-// set (childCmd).
+// leases the child's uid and hands the run to runCaptured, which attaches file
+// as the child's descriptor, builds the argv around the operand that
+// attachment yields through buildArgs, substitutes the memory-limit trampoline
+// through tr.builder (a direct exec for the zero trampoline), caps both output
+// streams and runs the child under ctx with an empty environment, as the
+// leased identity when runAs is set (childCmd).
 // stdoutLimit is the cap on what the child may print, maxImage for a frame
 // and MaxWebVTTBytes for a subtitle; stderr is always capped at maxStderr.
 // logger is the owner's, handed to runChild for the one diagnostic it can
 // raise, a skipped group kill (#1078).
 //
-// The child runs as a uid leased from childUIDs for runAs, held until runChild
-// returns (#1111). A ctx that ends while every uid of the range is leased
-// returns ctx.Err() with nothing started.
+// The child runs as a uid leased from childUIDs for runAs, taken right before
+// runCaptured builds the command and held until runCaptured returns, which is
+// after runChild has waited for the child (#1111). A ctx that ends while every
+// uid of the range is leased returns ctx.Err() with nothing started, alongside
+// empty buffers carrying the same caps a run would have had, so a caller may
+// read stderr whatever err says.
 //
 // A non-zero exit comes back in err uninterpreted, for the caller to classify
-// through ffmpegExit — except that a cancelled or expired ctx replaces it, so
-// the caller can tell a deadline from a verdict. Only on the failing path: a
-// run that finished a moment before the deadline produced usable output, and
-// throwing it away would turn a success into a retry.
+// through ffmpegExit — except that a cancelled or expired ctx replaces it, on
+// runCaptured's terms. The operand runCaptured returns is dropped: see
+// Thumbnailer.run for why nothing on the ffmpeg side reads it.
 func runFFmpeg(ctx context.Context, binary string, tr trampoline, runAs *Identity, logger *slog.Logger, file *os.File,
 	stdoutLimit int, buildArgs func(operand string) []string) (stdout, stderr *cappedBuffer, err error) {
-	stdout = &cappedBuffer{limit: stdoutLimit}
-	stderr = &cappedBuffer{limit: maxStderr}
-
 	leased, release, err := childUIDs.lease(ctx, runAs)
 	if err != nil {
-		return stdout, stderr, err
+		return &cappedBuffer{limit: stdoutLimit}, &cappedBuffer{limit: maxStderr}, err
 	}
 	defer release()
 
-	var extraFiles []*os.File
-	operand := attachDescriptor(&extraFiles, file)
-
-	// See Prober.run: the trampoline stands in for ffmpeg only when a memory
-	// limit was configured. cmd/mediaserver's real Thumbnailer and converter set
-	// one (ExtractMemoryLimit); one built with its MemoryLimit left at zero —
-	// every fake-backed test in this package — never takes it.
-	program, args := tr.builder(binary, buildArgs)(operand)
-	cmd := childCmd(ctx, program, args, leased)
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-	cmd.WaitDelay = waitDelay
-	// Assigned after attachDescriptor above, deliberately: this copies
-	// extraFiles' current header, so a later append into the same variable
-	// would leave cmd holding a shorter slice than operand names in args.
-	cmd.ExtraFiles = extraFiles
-
-	err = runChild(ctx, cmd, logger)
-	// A cancelled or expired context surfaces as a signal in err, which says
-	// nothing about which of the two it was; see the function comment for why
-	// only the failing path asks.
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return stdout, stderr, ctxErr
-		}
-	}
+	stdout, stderr, _, err = runCaptured(ctx, binary, tr, leased, logger, file, stdoutLimit, buildArgs)
 	return stdout, stderr, err
 }
 

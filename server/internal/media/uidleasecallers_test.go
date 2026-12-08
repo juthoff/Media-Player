@@ -7,8 +7,9 @@
 // of it that no other running child holds: Probe takes its lease before the
 // pre-fork readability check and holds it until it returns. The check itself
 // does not follow the lease: it judges every uid of the range (#1158), so the
-// verdict on a file never depends on which uid a run happened to get; runFFmpeg (Thumbnailer,
-// SubtitleConverter), runAndReportSelfCheck (behind runSelfCheck and
+// verdict on a file never depends on which uid a run happened to get;
+// runFFmpeg (Thumbnailer, SubtitleConverter, whose childCmd runs inside
+// runCaptured), runAndReportSelfCheck (behind runSelfCheck and
 // runTrampolineSelfCheck) and runDescriptorSelfCheck lease right before
 // childCmd and release once their child is done.
 //

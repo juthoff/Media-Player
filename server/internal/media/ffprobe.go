@@ -366,77 +366,28 @@ type probeDisposition struct {
 
 // run executes ffprobe against the already-open, already-verified file and
 // returns its captured output together with the operand its argv named that
-// file by.
+// file by. The exec itself is runCaptured's, with probeArgs as the argv
+// builder and stdout capped at maxStdout; see its comment for the descriptor,
+// trampoline, deadline and context-error mechanics this shares with every
+// ffmpeg run.
 //
 // A non-zero exit is returned in err rather than being interpreted here: the
 // caller reads the status out of it and builds the ProbeError, because the
 // reason for the failure is in the stdout it also receives.
 //
 // ctx already carries the per-probe deadline, applied by Probe so that the box
-// walk shares it. cmd.WaitDelay is what makes a deadline effective against a
-// process that ignores it — killing one still leaves Wait blocked on the output
-// pipes until the delay expires and they are closed.
+// walk shares it.
 //
-// file is handed to attachDescriptor, which appends it to the ExtraFiles
-// slice this assigns to cmd.ExtraFiles and returns the /dev/fd/N operand that
-// names it in the child's own descriptor table — see that function's own
-// comment for why building the two together is what keeps them from
-// drifting apart (issue #325). That operand is what probeArgs is built
-// around, and it comes back as the third result on every return path, the
-// failing ones included: output needs it precisely when the run failed, to
-// tell an ffprobe that could not open the operand itself apart from one that
-// could not open a name the file's own content pointed at. file stays the
-// caller's: nothing here closes it, reads from it, or moves its offset.
-//
-// It composes unchanged with the memory-limit trampoline below, and two
-// separate facts are what make that true. os/exec hands an ExtraFiles entry to
-// the child with FD_CLOEXEC clear, so a further exec inherits it rather than
-// closing it; and memlimit.Dispatch replaces the trampoline's own process
-// image in place with a raw execve rather than forking again. So the
-// descriptor this process handed the trampoline at fd 3 is the same open file
-// at fd 3 once the real ffprobe is running there.
+// The operand comes back on every return path, the failing ones included:
+// output needs it precisely when the run failed, to tell an ffprobe that could
+// not open the operand itself apart from one that could not open a name the
+// file's own content pointed at. file stays the caller's.
 //
 // runAs is the identity Probe leased from childUIDs for this run (#1111), not
-// p.runAs, which may name a whole range of uids.
+// p.runAs, which may name a whole range of uids; Probe holds that lease until
+// after this returns, so run takes none of its own.
 func (p *Prober) run(ctx context.Context, file *os.File, runAs *Identity) (stdout, stderr *cappedBuffer, operand string, err error) {
-	stdout = &cappedBuffer{limit: maxStdout}
-	stderr = &cappedBuffer{limit: maxStderr}
-
-	var extraFiles []*os.File
-	operand = attachDescriptor(&extraFiles, file)
-
-	// The trampoline stands in for ffprobe only when a memory limit was
-	// configured; every other caller of New leaves MemoryLimit zero and gets
-	// the direct form unchanged. The trampoline, built through
-	// trampoline.builder, is the one place that swap is decided, shared with
-	// checkProbeDescriptor so the check confirming a descriptor failure execs
-	// exactly as this probe did (#788, #805, #865).
-	binary, args := p.trampoline.builder(p.binary, probeArgs)(operand)
-	// childCmd empties the environment and applies the configured identity:
-	// see its comment for why each.
-	cmd := childCmd(ctx, binary, args, runAs)
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-	cmd.WaitDelay = waitDelay
-	// Assigned after every attachDescriptor call above, deliberately: this
-	// copies extraFiles' current header, so a later append into the same
-	// variable would leave cmd holding a shorter slice than the operand
-	// baked into args names.
-	cmd.ExtraFiles = extraFiles
-
-	err = runChild(ctx, cmd, p.logger)
-	// A cancelled or expired context surfaces as a signal in err, which says
-	// nothing about which of the two it was. Reporting the context's own error
-	// is what lets a caller distinguish its own cancellation from the timeout.
-	// Only on the failing path: a probe that finished cleanly a moment before the
-	// deadline produced a usable document, and throwing it away would turn a
-	// success into a retry.
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return stdout, stderr, operand, ctxErr
-		}
-	}
-	return stdout, stderr, operand, err
+	return runCaptured(ctx, p.binary, p.trampoline, runAs, p.logger, file, maxStdout, probeArgs)
 }
 
 // cappedBuffer accumulates the first limit bytes written to it and silently

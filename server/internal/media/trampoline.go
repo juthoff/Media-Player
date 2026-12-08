@@ -91,8 +91,8 @@ func (t trampoline) wrap(binary string, args []string) (program string, argv []s
 // operand to once attachDescriptor has said which /dev/fd/N the child's file
 // landed on: buildArgs makes binary's own argv around that operand, and t.wrap
 // decides what is actually exec'd. It is the one shape every descriptor-taking
-// exec site in this package builds through — Prober.run for every real probe,
-// runFFmpeg for every real extraction and conversion, and
+// exec site in this package builds through — runCaptured for every real probe
+// (Prober.run), extraction and conversion (runFFmpeg), and
 // runDescriptorSelfCheck's three callers — so a site that execs directly says
 // so by passing the zero trampoline rather than by skipping wrap (#865).
 //

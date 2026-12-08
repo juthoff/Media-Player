@@ -266,7 +266,7 @@ func (c *SubtitleConverter) convert(ctx context.Context, rootPath, name string,
 }
 
 // webvttArgs builds the argv every conversion runs. Like thumbnailArgs it names
-// no file: -i takes operand, the /dev/fd/N value runFFmpeg derived for the
+// no file: -i takes operand, the /dev/fd/N value runCaptured derived for the
 // descriptor it attached, and the safety argument thumbnailArgs makes for that
 // operand holds here unchanged.
 //

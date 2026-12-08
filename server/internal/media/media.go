@@ -246,8 +246,9 @@ const (
 // or fstats it — and it must still be open when the child is forked, since
 // that is when the descriptor is handed over.
 //
-// All three exec sites in this package go through it — Prober.run,
-// Thumbnailer.run and runDescriptorSelfCheck — rather than each
+// Both descriptor-taking exec sites in this package go through it —
+// runCaptured (behind Prober.run and runFFmpeg) and runDescriptorSelfCheck —
+// rather than each
 // independently writing cmd.ExtraFiles = []*os.File{file} and separately
 // trusting probeDescriptorPath to still name index 0, which is all that
 // coupled the slice to the argv before. Building the slice and reading the
@@ -261,6 +262,96 @@ func attachDescriptor(extraFiles *[]*os.File, file *os.File) string {
 	// this entry's 1-based position and the child sees it at fd 3 + (that
 	// position - 1) — descriptors 0-2 always being stdin/stdout/stderr.
 	return fmt.Sprintf("/dev/fd/%d", len(*extraFiles)+2)
+}
+
+// runCaptured is the process-capture sequence every real ffprobe and ffmpeg
+// run in this package goes through — Prober.run for a probe, runFFmpeg for a
+// frame or a WebVTT conversion. It attaches file as the child's descriptor,
+// builds the argv around the operand that attachment yields, substitutes the
+// memory-limit trampoline through tr.builder (a direct exec for the zero
+// trampoline), caps both output streams and runs the child under ctx with an
+// empty environment, as leased when that is set (childCmd). It returns the
+// captured output together with the operand the argv named file by.
+//
+// binary is the resolved ffprobe or ffmpeg, and buildArgs makes its argv
+// around the operand: probeArgs, or the argv builder runFFmpeg was handed.
+// stdoutLimit is the cap on what the child may print — maxStdout for a probe,
+// maxImage for a frame, MaxWebVTTBytes for a subtitle; stderr is always capped
+// at maxStderr. logger is the owner's, handed to runChild for the one
+// diagnostic it can raise, a skipped group kill (#1078).
+//
+// leased is the identity the child runs as, already leased from childUIDs by
+// the caller (#1111) — Probe for a probe, runFFmpeg for every ffmpeg run —
+// never a range: this takes no lease of its own, and the caller holds its
+// lease until this returns, which is after runChild has waited for the child.
+//
+// ctx already carries the caller's per-run deadline. cmd.WaitDelay is what
+// makes a deadline effective against a process that ignores it — killing one
+// still leaves Wait blocked on the output pipes until the delay expires and
+// they are closed.
+//
+// file is handed to attachDescriptor, which appends it to the ExtraFiles
+// slice this assigns to cmd.ExtraFiles and returns the /dev/fd/N operand that
+// names it in the child's own descriptor table — see that function's own
+// comment for why building the two together is what keeps them from drifting
+// apart (issue #325). That operand is what buildArgs is called with, and it
+// comes back as the third result on every return path, the failing ones
+// included. file stays the caller's: nothing here closes it, reads from it, or
+// moves its offset.
+//
+// It composes unchanged with the memory-limit trampoline, and two separate
+// facts are what make that true. os/exec hands an ExtraFiles entry to the
+// child with FD_CLOEXEC clear, so a further exec inherits it rather than
+// closing it; and memlimit.Dispatch replaces the trampoline's own process
+// image in place with a raw execve rather than forking again. So the
+// descriptor this process handed the trampoline at fd 3 is the same open file
+// at fd 3 once the real ffprobe or ffmpeg is running there.
+//
+// A non-zero exit comes back in err uninterpreted, for the caller to classify —
+// except that a cancelled or expired ctx replaces it, so the caller can tell a
+// deadline from a verdict. Only on the failing path: a run that finished a
+// moment before the deadline produced usable output, and throwing it away
+// would turn a success into a retry.
+func runCaptured(ctx context.Context, binary string, tr trampoline, leased *Identity, logger *slog.Logger, file *os.File,
+	stdoutLimit int, buildArgs func(operand string) []string) (stdout, stderr *cappedBuffer, operand string, err error) {
+	stdout = &cappedBuffer{limit: stdoutLimit}
+	stderr = &cappedBuffer{limit: maxStderr}
+
+	var extraFiles []*os.File
+	operand = attachDescriptor(&extraFiles, file)
+
+	// The trampoline stands in for the binary only when a memory limit was
+	// configured; every other caller of New, NewThumbnailer or
+	// NewSubtitleConverter leaves MemoryLimit zero and gets the direct form
+	// unchanged — cmd/mediaserver's real Thumbnailer and converter set one
+	// (ExtractMemoryLimit), every fake-backed test in this package does not.
+	// The trampoline, built through trampoline.builder, is the one place that
+	// swap is decided, shared with checkProbeDescriptor so the check confirming
+	// a descriptor failure execs exactly as a probe did (#788, #805, #865).
+	program, args := tr.builder(binary, buildArgs)(operand)
+	// childCmd empties the environment and applies the configured identity:
+	// see its comment for why each.
+	cmd := childCmd(ctx, program, args, leased)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	cmd.WaitDelay = waitDelay
+	// Assigned after every attachDescriptor call above, deliberately: this
+	// copies extraFiles' current header, so a later append into the same
+	// variable would leave cmd holding a shorter slice than the operand
+	// baked into args names.
+	cmd.ExtraFiles = extraFiles
+
+	err = runChild(ctx, cmd, logger)
+	// A cancelled or expired context surfaces as a signal in err, which says
+	// nothing about which of the two it was. Reporting the context's own error
+	// is what lets a caller distinguish its own cancellation from the timeout;
+	// see the function comment for why only the failing path asks.
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return stdout, stderr, operand, ctxErr
+		}
+	}
+	return stdout, stderr, operand, err
 }
 
 // Options configures New.
