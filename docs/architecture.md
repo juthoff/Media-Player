@@ -136,8 +136,8 @@ prevents breaking either one:
   contract. The list of trees, unlike the rule, is checked:
   `.gitattributes` registers each one as `linguist-generated`, and
   `server/generated_trees_test.go` fails when this hook, `format-on-edit.sh`,
-  the `paths:` of `.claude/rules/contract.md`, `.gitignore` or this section
-  names a different set.
+  the `paths:` of `.claude/rules/contract.md`, `.gitignore`, this section or
+  the `trees` array of `tools/check-generated.sh` names a different set.
 - **Generated output is committed**, alongside the contract change that produced
   it. A clone therefore builds without running any generator, and a diff shows
   what a contract change did to each client. `server/generated_output_test.go`

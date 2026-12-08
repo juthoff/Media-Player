@@ -35,9 +35,11 @@ set -euo pipefail
 # the same however it was invoked.
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 
-# The trees tools/generate.sh writes. server/generated_trees_test.go keeps the
-# repository's other lists of these trees in step; this script is not one of
-# them, so a new tree has to be added here by hand.
+# The trees tools/generate.sh writes. server/generated_trees_test.go fails when
+# this array names a different set than .gitattributes, the registry of
+# generated trees. Keep the list in this one `trees=(…)` array at the start of
+# a line: the test refuses a second array and any other assignment to trees,
+# an append included.
 trees=(server/internal/api/gen packages/api-client/src/generated)
 
 # Each generator overwrites only the file it names and never prunes, so a

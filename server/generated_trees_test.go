@@ -9,7 +9,7 @@
 //
 // The problem: the list of trees `make generate` rewrites —
 // server/internal/api/gen/** and packages/api-client/src/generated/** today — is
-// spelled out in six files, and nothing made them agree:
+// spelled out in seven files, and nothing made them agree:
 //
 //   - .gitattributes marks each one linguist-generated=true;
 //   - .claude/hooks/allow-tracked-source-edits.sh declines to auto-approve an
@@ -21,13 +21,16 @@
 //     contracts/** tree they are generated from;
 //   - .gitignore's "Deliberately NOT ignored" comment block records that each is
 //     committed on purpose;
-//   - docs/architecture.md's "Generated code" section names each one.
+//   - docs/architecture.md's "Generated code" section names each one;
+//   - tools/check-generated.sh empties and compares each one, through the words
+//     of its `trees=(…)` array.
 //
 // A tree only some of them know about is a tree that gets hand-edited without a
-// prompt, or one that reviewers see expanded in every diff.
+// prompt, one that reviewers see expanded in every diff, or one whose drift
+// from the contract `make check-generated` never looks at.
 //
-// .gitattributes is the registry: it is the one of the six that git itself
-// reads, and its entries are machine-readable by construction. The other five
+// .gitattributes is the registry: it is the one of the seven that git itself
+// reads, and its entries are machine-readable by construction. The other six
 // are compared against it as sets, in both directions — a tree missing from a
 // file and a tree only that file still lists are both drift.
 //
@@ -48,7 +51,7 @@
 //  5. the registry is real — checks: the registry parsed from the committed
 //     .gitattributes is non-empty and each entry is a directory under the
 //     repository root
-//  6. the other five agree with the registry — checks, per file: the trees the
+//  6. the other six agree with the registry — checks, per file: the trees the
 //     registry has that the file lacks, and the trees the file has that the
 //     registry lacks, each named in the failure alongside the file; a tree the
 //     file names because it is what the trees are generated from (contracts/ in
@@ -62,6 +65,11 @@
 //     quoted or not, as a sorted list; file items, `/**` items after the closing
 //     `---`, and a file without front matter or with unclosed front matter
 //     excluded; comment lines between items skipped
+//  9. check-script parsing — checks: the words of the `trees=(…)` array, as a
+//     sorted list, on one line or several, quoted or not; the text of the error
+//     returned when the script holds no such array, more than one, or any other
+//     assignment to `trees` (an append, an indexed element, an indented
+//     reassignment); an array under another name and one in a comment excluded
 //
 // Out of scope:
 //   - Whether the hook actually declines those edits at runtime. The hook suite
@@ -280,6 +288,45 @@ func generatedTreesFromRulePaths(body string) []string {
 		}
 	}
 	return nil
+}
+
+// checkScriptTrees matches the `trees=(…)` array of tools/check-generated.sh,
+// capturing the words between the parentheses. The assignment must start its
+// line, which keeps out an array of another name and one inside a function or
+// a comment; the words may run over several lines.
+var checkScriptTrees = regexp.MustCompile(`(?m)^trees=\(([^()]*)\)`)
+
+// checkScriptTreesAssignment matches any assignment to the script's `trees`
+// variable, at the start of a line or indented: a plain one, an appending one
+// (`trees+=`), an indexed one (`trees[2]=`), and each of those behind a
+// `declare`, `local`, `readonly` or `typeset` word and its options. A comment
+// line and a variable whose name merely ends in `trees` are not matched.
+var checkScriptTreesAssignment = regexp.MustCompile(
+	`(?m)^[ \t]*(?:(?:declare|local|readonly|typeset)[ \t]+(?:-\S+[ \t]+)*)?trees(?:\+|\[[^\]\n]*\])?=`)
+
+// generatedTreesFromCheckScript returns the words of the `trees=(…)` array in
+// tools/check-generated.sh, each one a directory the script empties, has
+// regenerated and asks git about. Quotes around a word are dropped. The script
+// works from that one array, so a body with no such array, or with more than
+// one, is reported as an error rather than read as an empty or a merged list.
+// So is a body that assigns to `trees` anywhere else — an append, an indexed
+// element, a reassignment inside a function — because the list the script
+// works from would then differ from the array read here.
+func generatedTreesFromCheckScript(body string) ([]string, error) {
+	arrays := checkScriptTrees.FindAllStringSubmatch(body, -1)
+	if len(arrays) != 1 {
+		return nil, fmt.Errorf("found %d `trees=(…)` arrays starting a line, want exactly one",
+			len(arrays))
+	}
+	if assignments := len(checkScriptTreesAssignment.FindAllString(body, -1)); assignments != 1 {
+		return nil, fmt.Errorf("found %d assignments to trees, want only the one array: "+
+			"an append or a second assignment changes the list after it is read", assignments)
+	}
+	trees := strings.Fields(arrays[0][1])
+	for i, tree := range trees {
+		trees[i] = strings.Trim(tree, `"'`)
+	}
+	return trees, nil
 }
 
 // sortedTrees returns a sorted copy of trees, with nil and empty both rendered
@@ -794,6 +841,124 @@ func TestGeneratedTreesFromRulePaths(t *testing.T) {
 	}
 }
 
+// TestGeneratedTreesFromCheckScript pins how the generated trees are read out
+// of the `trees=(…)` array of tools/check-generated.sh.
+func TestGeneratedTreesFromCheckScript(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the scenario, in plain English.
+		name string
+		// body is the script text handed to the parser.
+		body string
+		// want is the directories the parser must return, in any order, when
+		// wantErr is empty.
+		want []string
+		// wantErr is text the parser's error must hold; empty means the parser
+		// must not report one.
+		wantErr string
+	}{
+		{
+			name: "both words of a one-line array are returned",
+			body: `#!/usr/bin/env bash
+set -euo pipefail
+trees=(server/internal/api/gen packages/api-client/src/generated)
+for tree in "${trees[@]}"; do
+  rm -rf -- "$tree"
+done
+`,
+			want: []string{"packages/api-client/src/generated", "server/internal/api/gen"},
+		},
+		{
+			name: "an array spread over several lines is read whole",
+			body: `trees=(
+  server/internal/api/gen
+  packages/api-client/src/generated
+)
+`,
+			want: []string{"packages/api-client/src/generated", "server/internal/api/gen"},
+		},
+		{
+			name: "quotes around a word are dropped",
+			body: `trees=("server/internal/api/gen" 'packages/api-client/src/generated')` + "\n",
+			want: []string{"packages/api-client/src/generated", "server/internal/api/gen"},
+		},
+		{
+			name: "an empty array yields no trees",
+			body: "trees=()\n",
+			want: []string{},
+		},
+		{
+			name: "an array under another name is not the list",
+			body: "other_trees=(docs)\ntrees=(server/internal/api/gen)\n",
+			want: []string{"server/internal/api/gen"},
+		},
+		{
+			name: "an array in a comment line is not the list",
+			body: "# trees=(docs)\n  # trees+=(web/dist)\ntrees=(server/internal/api/gen)\n",
+			want: []string{"server/internal/api/gen"},
+		},
+		{
+			name:    "a script without the array is an error",
+			body:    "#!/usr/bin/env bash\nbash tools/generate.sh\n",
+			wantErr: "found 0 `trees=(…)` arrays",
+		},
+		{
+			name: "a second array is an error",
+			body: "trees=(server/internal/api/gen)\n" +
+				"trees=(packages/api-client/src/generated)\n",
+			wantErr: "found 2 `trees=(…)` arrays",
+		},
+		{
+			name:    "an append to the array is an error",
+			body:    "trees=(server/internal/api/gen)\ntrees+=(web/dist)\n",
+			wantErr: "found 2 assignments to trees",
+		},
+		{
+			name:    "an indexed element is an error",
+			body:    "trees=(server/internal/api/gen)\ntrees[1]=web/dist\n",
+			wantErr: "found 2 assignments to trees",
+		},
+		{
+			name: "an indented reassignment is an error",
+			body: `trees=(server/internal/api/gen)
+reset() {
+  local -a trees=(web/dist)
+}
+`,
+			wantErr: "found 2 assignments to trees",
+		},
+		{
+			name:    "empty input is an error",
+			body:    "",
+			wantErr: "found 0 `trees=(…)` arrays",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Attributes checked: the text of the error returned, and without one
+			// the sorted list of directories returned.
+			t.Parallel()
+
+			got, err := generatedTreesFromCheckScript(tt.body)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("generatedTreesFromCheckScript() = %q, %v; want an error holding %q",
+						got, err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("generatedTreesFromCheckScript() error = %v, want nil", err)
+			}
+			if sorted, want := sortedTrees(got), sortedTrees(tt.want); !slices.Equal(sorted, want) {
+				t.Errorf("generatedTreesFromCheckScript() = %q, want %q", sorted, want)
+			}
+		})
+	}
+}
+
 // generatedTreeRegistry parses the committed .gitattributes and fails when it
 // names no tree. An empty registry would make every agreement check below
 // compare nothing against nothing and pass.
@@ -829,8 +994,8 @@ func TestGeneratedTreeRegistry(t *testing.T) {
 }
 
 // TestGeneratedTreesAgree checks that the two hooks, the contract rule,
-// .gitignore and docs/architecture.md each name exactly the trees
-// .gitattributes registers.
+// .gitignore, docs/architecture.md and tools/check-generated.sh each name
+// exactly the trees .gitattributes registers.
 func TestGeneratedTreesAgree(t *testing.T) {
 	t.Parallel()
 
@@ -864,6 +1029,10 @@ func TestGeneratedTreesAgree(t *testing.T) {
 		{
 			rel:   "docs/architecture.md",
 			parse: infallible(generatedTreesFromArchitecture),
+		},
+		{
+			rel:   "tools/check-generated.sh",
+			parse: generatedTreesFromCheckScript,
 		},
 	}
 
