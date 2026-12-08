@@ -20,7 +20,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import type { PlaybackItem } from "../player/usePlayback";
+import type { PlaybackItem } from "../route";
 import { parseRoute } from "../route";
 import { playRoutes } from "./playRoutes";
 

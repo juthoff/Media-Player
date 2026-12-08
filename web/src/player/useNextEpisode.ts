@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 
 import type { ApiClient } from "../api/client";
 import { boundImageUrl } from "../library/cards";
-import { nextEpisode, type NextUp, toNextUp } from "./nextEpisode";
+import { nextEpisode } from "../library/episodeChain";
+import { type NextUp, toNextUp } from "./nextEpisode";
 
 /**
  * The episode to offer after the one playing (#1310), looked up with

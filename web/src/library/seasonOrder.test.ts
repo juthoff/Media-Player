@@ -1,6 +1,6 @@
 /**
  * Tests for `orderedSeasons`, the one ordering of a series' seasons and
- * episodes that `primaryEpisode` and the player's `nextEpisode` share (#1340).
+ * episodes that `primaryEpisode` and `nextEpisode` share (#1340).
  *
  * Scenarios and the attributes each one checks:
  * 1. Seasons are ordered by number, specials (0) first, whatever order the
@@ -14,7 +14,7 @@
  * 5. No seasons: the return is an empty array.
  *
  * Out of scope: which episode a series plays first (`primaryEpisode.test.ts`)
- * and which comes next (`player/nextEpisode.test.ts`).
+ * and which comes next (`episodeChain.test.ts`).
  */
 import type { components } from "@media-player/api-client";
 import { describe, expect, it } from "vitest";

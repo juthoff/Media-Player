@@ -39,7 +39,7 @@
  * 13. An unfinished position of 0 is not in progress: the returned
  *     `episode.id` is the first regular episode and `progress` is null.
  * 14. With nothing in progress, the episode after the most recently finished
- *     one is the pick, in the player's `nextEpisode` order (#1329): for two
+ *     one is the pick, in `episodeChain`'s `nextEpisode` order (#1329): for two
  *     finished episodes, the returned `episode.id`, `season.id` and
  *     `progress` (null) — season 2's first when season 1's last is the newer,
  *     and season 1's second when season 1's first is the newer even though

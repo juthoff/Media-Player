@@ -1,4 +1,4 @@
-import type { PlaybackItem } from "./player/usePlayback";
+import type { components } from "@media-player/api-client";
 
 /**
  * `#/play/{movie|episode}/{id}` and an optional query, with `id` one
@@ -75,6 +75,14 @@ export type PageRoute =
       /** The text the viewer searched for, decoded; untrusted. */
       query: string;
     };
+
+/** The title to play: the contract's item type and its id. */
+export interface PlaybackItem {
+  /** Whether `id` names a movie or an episode. */
+  type: components["schemas"]["ItemType"];
+  /** The item's id, as the API returns it. */
+  id: string;
+}
 
 /**
  * Every screen the client shows, as {@link parseRoute} reads it from the URL

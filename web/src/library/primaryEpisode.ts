@@ -1,6 +1,6 @@
 import type { components } from "@media-player/api-client";
 
-import { nextEpisode } from "../player/nextEpisode";
+import { nextEpisode } from "./episodeChain";
 import { parseInstant } from "./parseInstant";
 import { resumePosition } from "./resumePosition";
 import { orderedSeasons } from "./seasonOrder";
@@ -67,8 +67,8 @@ function newest(played: readonly Played[]): Played | undefined {
  *    for its own progress, #1422 for a listed entry);
  *    the newest `updatedAt` wins, and the listing's order breaks a tie;
  * 2. otherwise the episode after the one most recently finished (its
- *    `progress.completed`), by the player's own `nextEpisode` rule, so it is
- *    the episode the player's Up next would have offered: the next by
+ *    `progress.completed`), by the `nextEpisode` rule of `episodeChain`, so it
+ *    is the episode the player's Up next would have offered: the next by
  *    number, crossing into the next regular season, specials chaining only
  *    among themselves. Nothing comes after the last regular episode or the
  *    last special, and that falls through to 3;
@@ -81,9 +81,9 @@ function newest(played: readonly Played[]): Played | undefined {
  * every later one is finished, the pick is the one directly after, to be
  * played from the start.
  *
- * "First" is by number (`orderedSeasons`, the order the player's
- * `nextEpisode` follows too), never the answer's own order; the returned
- * season is that ordered copy, with its episodes sorted.
+ * "First" is by number (`orderedSeasons`, the order `nextEpisode` follows
+ * too), never the answer's own order; the returned season is that ordered
+ * copy, with its episodes sorted.
  *
  * Pure: the same series and listing give the same pick.
  *

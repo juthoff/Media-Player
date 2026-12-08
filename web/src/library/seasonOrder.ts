@@ -9,8 +9,8 @@ type Season = components["schemas"]["Season"];
  * A series' seasons in the one order the client uses (#1340): by season
  * number, specials (0) first, each season's episodes by episode number. The
  * answer's own order is not trusted, so which episode a series starts with
- * (`primaryEpisode`) and which one follows another (`player/nextEpisode`)
- * always agree.
+ * (`primaryEpisode`) and which one follows another (`episodeChain`'s
+ * `nextEpisode`) always agree.
  *
  * Pure: the series is left alone; each season is a copy with its episodes
  * sorted and every other field kept.

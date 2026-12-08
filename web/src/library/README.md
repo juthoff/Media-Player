@@ -24,7 +24,7 @@ Nothing here draws anything; the pages that do are in [`../home/`](../home/) and
 | `browse.test.ts` | Each kind tagged and ordered, numbers as numbers, an empty listing, genre keys and first spellings, blank genres skipped, filtering by any spelling, and inputs left alone. |
 | `matchTitle.ts` | `foldForSearch` and `searchTitles(titles, query)`: search that ignores case, accents and Hebrew or Arabic points, compares the query as text, and ranks titles starting with it first. Pure. |
 | `matchTitle.test.ts` | Folding, blank queries, both directions of case and accents, matches anywhere, regex characters as text, right-to-left titles, ranking, numeric order, and inputs left alone. |
-| `primaryEpisode.ts` | `primaryEpisode(series, continueWatching)`: the episode a series' Play or Resume starts — the one most recently played and not finished (from continue-watching or the episode's own `progress`, either at a position `resumePosition` would resume from, #1422), else the one after the most recently finished (the player's `nextEpisode`, #1329), walked past those finished too (#1386), else the first regular episode, else the first at all, by number — with its season and progress. Pure. |
+| `primaryEpisode.ts` | `primaryEpisode(series, continueWatching)`: the episode a series' Play or Resume starts — the one most recently played and not finished (from continue-watching or the episode's own `progress`, either at a position `resumePosition` would resume from, #1422), else the one after the most recently finished (`episodeChain.ts`'s `nextEpisode`, #1329), walked past those finished too (#1386), else the first regular episode, else the first at all, by number — with its season and progress. Pure. |
 | `primaryEpisode.test.ts` | The episode in progress (most recent first across both sources, other titles ignored, a position of 0, Infinity or below 0 not counted, as `resumePosition` rules, #1394, nor a continue-watching entry at such a position, which neither hides the episode's own progress nor beats a genuine one, #1422), the episode after the last finished (across a season, by recency, none after the last regular or special), in progress over finished, specials skipped, a season without episodes skipped, specials only, no episodes, and an answer listed out of order. |
 | `pickAction.ts` | `pickAction(pick)` (#1392): a series' primary button for its pick — `Resume S2:E3` resuming it with a Start over route beside, else `Play S1:E1` — the one wording the billboard and the detail share. Pure. |
 | `pickAction.test.ts` | A pick without progress, one in progress by its own record and by a continue-watching entry, and a special's label. |
@@ -32,8 +32,10 @@ Nothing here draws anything; the pages that do are in [`../home/`](../home/) and
 | `movieAction.test.ts` | A movie in progress, a fractional position, one past an hour, one unstarted, finished or with an unusable position, each with its words, and the routes of the movie given. |
 | `playRoutes.ts` | `playRoutes(item, resuming)` (#1397): the play routes of a movie or an episode — the plain route, or the one that resumes it with the Start over route beside — built once for `pickAction` and `movieAction`. Pure. |
 | `playRoutes.test.ts` | A movie and an episode, resuming and not, an id that needs encoding, and each route read back by `parseRoute`. |
-| `seasonOrder.ts` | `orderedSeasons(series)` (#1340): the seasons by number, specials first, each with its episodes by number — the one order `primaryEpisode` and the player's `nextEpisode` share. Pure. |
+| `seasonOrder.ts` | `orderedSeasons(series)` (#1340): the seasons by number, specials first, each with its episodes by number — the one order `primaryEpisode` and `nextEpisode` share. Pure. |
 | `seasonOrder.test.ts` | Seasons and episodes shuffled in the answer come out ordered, other fields kept, the input left alone, and no seasons. |
+| `episodeChain.ts` | `nextEpisode(series, episodeId)` (#1310): the episode after another — the next by number in its season, else the first of the next season with any; specials (season 0) chain only among themselves; numbers are ordered by `orderedSeasons`. The one chain `primaryEpisode` walks and the player's Up next offers. Pure. |
+| `episodeChain.test.ts` | Gaps, season boundaries, empty seasons, the last episode, unknown ids, specials kept apart, seasons placed by embedded tags, and unsorted input left unchanged. |
 | `resumePosition.ts` | `resumePosition(progress)` (#1340): where a title resumes — its position, or 0 when there is no progress, it is finished, or the position is not a finite, positive number. The player seeks by it; the detail shows Resume when it is above 0. It reads a continue-watching entry the same way (#1422). Pure. |
 | `resumePosition.test.ts` | A started title's position, no progress, finished, zero, non-finite and negative positions, and a continue-watching entry at each. |
 | `useTitle.ts` | `useTitle(client, type, id)` (#1340): fetches a title's detail with `getMovie` or `getSeries` and answers `loading`, `ready` with the title tagged movie or series, or `error`, with a `retry`. A new id aborts the old request. The billboard and the detail dialog both use it. |
@@ -86,12 +88,12 @@ an ordinary failure, with Try again.
   seeks by (`resumePosition`).
 - **"After the last finished" is the player's "next".** Continue-watching drops a finished title,
   so `primaryEpisode` reads finished episodes from the `progress` each episode of `getSeries`
-  carries (#1329) and hands the most recent one to the player's `nextEpisode`: a series opens on
-  the very episode the Up next card would have offered when that one ended. Episodes along that
-  chain that were finished too, watched out of order, are walked past to the first unfinished one;
-  when all are finished, the one directly after is played again from the start (#1386). That is the one
-  import here from a page directory; `nextEpisode` itself depends only on this directory, `route`
-  and `ui`, so there is no cycle.
+  carries (#1329) and hands the most recent one to `nextEpisode` (`episodeChain.ts`), the rule
+  the player's Up next follows too: a series opens on the very episode the Up next card would have
+  offered when that one ended. Episodes along that chain that were finished too, watched out of
+  order, are walked past to the first unfinished one; when all are finished, the one directly
+  after is played again from the start (#1386). The rule lives here and the player imports it:
+  nothing in this directory, tests included, imports from a page directory, so there is no cycle.
 - **The loading status is a live region that is already there (#1321).** A `status` inserted with
   its text in it is often not announced, so `LibraryGate` draws one visually hidden status outside
   its branches, mounted through loading, failure and ready alike, and changes only its text. The

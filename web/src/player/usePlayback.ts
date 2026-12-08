@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { type ApiClient, ApiError, isUnpaired } from "../api/client";
 import { resumePosition } from "../library/resumePosition";
-import { type PlayStart, routeHash } from "../route";
+import { type PlaybackItem, type PlayStart, routeHash } from "../route";
 import { episodeLabel } from "../ui/format";
 import type { AudioTrack } from "./audioChoice";
 import type { SubtitleTrack } from "./subtitleChoice";
@@ -56,13 +56,10 @@ const MEDIA_ERR_DECODE = 3;
  */
 const SAME_POSITION_SECONDS = 1;
 
-/** The title to play: the contract's item type and its id. */
-export interface PlaybackItem {
-  /** Whether `id` names a movie or an episode. */
-  type: components["schemas"]["ItemType"];
-  /** The item's id, as the API returns it. */
-  id: string;
-}
+// The title to play is defined beside the play route that carries it
+// (`../route`); re-exported for the player's modules, which import their
+// playback types from here.
+export type { PlaybackItem };
 
 /**
  * Why a title cannot be played, as the page tells the viewer:

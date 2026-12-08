@@ -1,7 +1,4 @@
-import { type Route, routeHash } from "../route";
-
-/** What a play route plays: a movie or an episode, by id. */
-type PlayItem = Extract<Route, { page: "play" }>["item"];
+import { type PlaybackItem, routeHash } from "../route";
 
 /** The routes of a title's primary button and its Start over. */
 export interface PlayRoutes {
@@ -28,7 +25,7 @@ export interface PlayRoutes {
  * //   startOverHref: "#/play/movie/42?start=begin" }
  * ```
  */
-export function playRoutes(item: PlayItem, resuming: boolean): PlayRoutes {
+export function playRoutes(item: PlaybackItem, resuming: boolean): PlayRoutes {
   return resuming
     ? {
         href: routeHash({ page: "play", item, start: "resume" }),

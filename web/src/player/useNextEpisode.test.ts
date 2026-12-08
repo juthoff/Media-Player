@@ -32,7 +32,7 @@
  *     without a frame: `result.current`'s `id` and `href`, the absence of an
  *     `imageUrl` key, and the calls to every console method.
  *
- * Out of scope: the ordering rule (`nextEpisode.test.ts`) and HTTP
+ * Out of scope: the ordering rule (`library/episodeChain.test.ts`) and HTTP
  * (`api/client.test.ts`); the `ApiError` here is produced by the real client
  * over a fake `fetch` so its shape stays the client's.
  */

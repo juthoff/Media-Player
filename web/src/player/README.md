@@ -19,9 +19,9 @@ title. The keyboard drives all of it.
 | `PlayerOverlay.test.tsx` | Every control's name, value, value text and callback, the heading's parts and isolation, the clamped widths, the panel's wiring, Next episode's click going to `onNext` given one and left to the link without, and statelessness. |
 | `PlayerOverlay.stories.tsx` | `Visible`, `Hidden`, `Paused`, `PanelOpen` and `Episode`, over a stand-in frame. |
 | `PlayerOverlay.stories.test.tsx` | Renders every story: the story names, each state, nothing stored. |
-| `nextEpisode.ts` | `nextEpisode(series, episodeId)`: the next episode by number in its season, else the first of the next season with any; specials (season 0) chain only among themselves; numbers are ordered by `../library/seasonOrder`, as `primaryEpisode` orders them. `toNextUp(episode, imageUrl)`: the `NextUp` offer — title, `S2:E4`, play route and frame. |
-| `nextEpisode.test.ts` | Gaps, season boundaries, empty seasons, the last episode, unknown ids, specials kept apart, seasons placed by embedded tags, unsorted input left unchanged, and `toNextUp`'s offer. |
-| `useNextEpisode.ts` | `useNextEpisode(client, episodeId, seriesId)`: `getSeries` once the episode's series is known, and its `NextUp`; null for a movie, while loading and on any failure, which is never surfaced. |
+| `nextEpisode.ts` | `NextUp`, what the player offers to play next, and `toNextUp(episode, imageUrl)`: that offer for an episode — title, `S2:E4`, play route and frame. Which episode comes next is `nextEpisode`, in `../library/episodeChain.ts`. |
+| `nextEpisode.test.ts` | `toNextUp`'s offer: with a frame, without one, an id percent-encoded beside an untrusted title, and a frame the client refuses. |
+| `useNextEpisode.ts` | `useNextEpisode(client, episodeId, seriesId)`: `getSeries` once the episode's series is known, the episode `../library/episodeChain.ts`'s `nextEpisode` names after it, and its `NextUp`; null for a movie, while loading and on any failure, which is never surfaced. |
 | `useNextEpisode.test.ts` | The lookup against a fake client: the offer, none after the last episode, no request for a movie, quiet failures, aborts on unmount and on new ids, and no stale answer. |
 | `NextEpisodeCard.tsx` | `NextEpisodeCard({ next, running, ended, onPlay, onDismiss, hidden? })`: the Up next region — frame, label, title, a ten-second countdown that holds while not running or while the tab is hidden, Play now, and Watch credits (Cancel once ended); with `hidden`, mounted and counting but out of sight. |
 | `NextEpisodeCard.css` | The raised card in the lower right above the controls, the draining countdown bar, and `[hidden]` overriding its `display`. |
@@ -56,7 +56,7 @@ title. The keyboard drives all of it.
 | `useSubtitle.test.ts` | The hook against a deferred fake client and stubbed `URL.createObjectURL`: choice, preference, Blob, revoke, abort, failure, unmount. |
 | `Player.stories.tsx` | The workshop stories `Default`, `LongTitle` and `UntrustedTitle`, all on the fixture `FIXTURE_STREAM_URL`. |
 | `Player.stories.test.tsx` | Renders every story: one `<video>` on the story's URL, fixture URLs only, markup shown as text, nothing stored. |
-| `usePlayback.ts` | `usePlayback(client, item, start?)`: loads the title and a stream URL in parallel, starts at the title's saved position unless it is finished or `start` is `begin`, renews the URL after a media error, and maps failures to `unpaired` (only the server's own 401, code `unauthorized`; a proxy's 401 is `failed`, #1331), `not-found`, `not-playable` or `failed`. A loaded state carries the overlay's `context`: the name, an episode's series and `S2:E4`, and the Back route to the title's detail; and `runtimeSeconds`, the probed `mediaInfo.durationSeconds`. |
+| `usePlayback.ts` | `usePlayback(client, item, start?)`: loads the title and a stream URL in parallel, starts at the title's saved position unless it is finished or `start` is `begin`, renews the URL after a media error, and maps failures to `unpaired` (only the server's own 401, code `unauthorized`; a proxy's 401 is `failed`, #1331), `not-found`, `not-playable` or `failed`. A loaded state carries the overlay's `context`: the name, an episode's series and `S2:E4`, and the Back route to the title's detail; and `runtimeSeconds`, the probed `mediaInfo.durationSeconds`. Re-exports the type `PlaybackItem`, defined in `../route.ts` beside the play route that carries it, for every player module. |
 | `usePlayback.test.ts` | The state machine against a fake client: parallel load, the start position, the probed runtime, renewal, the one-renewal cap, error mapping (a proxy's 401 is `failed`, not `unpaired`), abort on unmount and on an item change. |
 | `useProgressRecorder.ts` | `useProgressRecorder(client, item, runtimeSeconds?)`: turns the player's `PlaybackSample`s into `upsertProgress` calls (#1309), clamped to the shorter of the element's length and the probed runtime (#1333), `completed` only at the end, one ordinary request at a time with only the latest kept and aborted after `PROGRESS_TIMEOUT_MS` (10 s), and the hidden and unmount samples sent at once with `keepalive`, aborting the ordinary request on its way (#1332). Failures and aborts are dropped. |
 | `useProgressRecorder.test.ts` | Each reason's request, clamping to the element's length and to the probed runtime, the samples not worth sending, the single-in-flight rule, keepalive overtaking, failures that neither retry nor escape, a new item, and, on fake timers, the timeout and the keepalive abort. |
@@ -142,7 +142,7 @@ that is not a positive finite number is ignored and the element's length alone a
 element's length still gates sampling: no update goes out before it is known.
 
 ```
-episode ready ──context.seriesId──► useNextEpisode ──getSeries──► nextEpisode() ──► NextUp ──► <Player next>
+episode ready ──context.seriesId──► useNextEpisode ──getSeries──► library/episodeChain nextEpisode() ──► toNextUp() ──► NextUp ──► <Player next>
 <Player> 20 s before the end, or at ended ──► <NextEpisodeCard> ──10 s, or Play now──► onSample(ended) ──► location.hash = next.href
 ```
 
