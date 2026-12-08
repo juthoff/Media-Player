@@ -12,7 +12,8 @@ plays: `streaming/` issues short-lived HMAC-signed URLs and range-serves the ori
 them, never re-encoding anything. And it now authenticates: `auth/` runs the contract's two-code
 pairing flow, stores each device's token as a hash, and checks the credential on every request that
 needs one, with the admin token kept separate from a device's. `config/`, `library/`, `storage/`,
-`naming/`, `scanner/`, `api/`, `streaming/` and `auth/` are real, and so are both schema migrations.
+`naming/`, `scanner/`, `api/`, `streaming/` and `auth/` are real, and so are the schema migrations
+in `migrations/`.
 `media/` inspects a file with `ffprobe` and rules on whether it can be direct-played, grabs a
 frame with `ffmpeg` for the thumbnail a scan caches, and runs `ffmpeg` once more over each text
 subtitle track — embedded or a `.srt`, `.vtt` or `.ass` sidecar — for the WebVTT a scan caches
@@ -38,7 +39,7 @@ web client, which every path no operation claims is served from
 | `internal/` | Everything the server does. See [`internal/README.md`](internal/README.md). |
 | `migrations/` | SQLite schema migrations, and the `go:embed` that carries them into the binary. |
 | `go.mod`, `go.sum` | The module — `github.com/juthoff/Media-Player/server`, Go 1.26, with the toolchain pinned to an exact 1.26 patch release ([ADR 0034](../docs/decisions/0034-pin-the-go-toolchain.md)). The only Go module in the repository. |
-| `contract_test.go`, `generated_output_test.go`, `generated_trees_test.go`, `generate_script_test.go` | Repository-level checks. See below. |
+| the `_test.go` files beside `go.mod` | Repository-level checks: the contract, the generated trees, the scripts, the workflows, the Dockerfiles, the Makefile and the toolchain pins. See below. |
 | `testdata/openapi.yaml` | A committed symlink to `../../contracts/openapi.yaml`, through which every test that reads the contract opens it, so `go test`'s cache sees a contract edit (#33). See below. |
 
 Four direct dependencies, all deliberate: `github.com/oapi-codegen/runtime` (parameter binding,
@@ -114,6 +115,12 @@ The `package server_test` files below sit at the module root rather than inside 
 subject is a *repository* artifact rather than any Go code, and this is the only Go module `make
 test` runs. Each walks up to the repository root and skips loudly if the module was checked out
 without the surrounding repository.
+
+The table is a sample, not the list: it covers the files that guard the contract and the generated
+trees. The others follow the same pattern for the add-on and its manifest, the development image and
+compose file, the CI, audit and publish workflows, Dependabot, the Makefile, the lint configurations,
+the toolchain pins and the remaining scripts, and each one's file comment names what it checks. The
+`_helpers_test.go` files hold what several of them share.
 
 | File | Checks |
 |---|---|

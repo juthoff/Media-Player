@@ -80,7 +80,7 @@ no I/O, so it can be exercised without a filesystem, a database or an HTTP serve
 once and passed down rather than reached for, so nothing below it depends on where its values came
 from.
 
-`api/` implements `api/gen.ServerInterface` — nineteen methods, one per `operationId`. When the
+`api/` implements `api/gen.ServerInterface` — one method per `operationId`. When the
 contract gains an operation, `make generate` adds a method to that interface and the compiler points
 at the handler that does not exist yet. That is the whole mechanism by which a contract change
 propagates.
