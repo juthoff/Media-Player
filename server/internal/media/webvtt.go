@@ -242,7 +242,7 @@ func (c *SubtitleConverter) convert(ctx context.Context, rootPath, name string,
 
 	// The terminus for ffmpeg's diagnostics, as in Extract: first line only,
 	// and no further than this log.
-	if diagnostics := firstLine(string(stderr.Bytes())); diagnostics != "" {
+	if diagnostics := firstLine(stderr.String()); diagnostics != "" {
 		c.logger.WarnContext(ctx, "ffmpeg reported a problem", "path", path, "output", diagnostics)
 	}
 	if runErr != nil {

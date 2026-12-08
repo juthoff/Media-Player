@@ -1544,12 +1544,14 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 			result.sidecars = append(result.sidecars, relPath)
 			continue
 
-		case isSubtitleSidecar(entry.Name()):
-			// After the hidden check for the "._Foo.srt" reason, and before the
-			// extension check for the .nfo's: a subtitle file beside a video is
-			// one of its tracks (#606), not a file the household should be told
-			// cannot be played. An orphan is dropped by the discovery pass, not
-			// here, since only it has the videos to match against.
+		case subtitleCodec(entry.Name()) != "":
+			// A subtitle file the discovery pass records: one whose extension
+			// subtitleCodec names a format for. After the hidden check for the
+			// "._Foo.srt" reason, and before the extension check for the .nfo's:
+			// a subtitle file beside a video is one of its tracks (#606), not a
+			// file the household should be told cannot be played. An orphan is
+			// dropped by the discovery pass, not here, since only it has the
+			// videos to match against.
 			sub := walkedSubtitle{walkedFile: walkedFile{relPath: relPath}}
 			if info, infoErr := entry.Info(); infoErr == nil {
 				sub.size, sub.modTime, sub.statted = info.Size(), info.ModTime(), true
@@ -1653,18 +1655,14 @@ func isSidecar(name string) bool {
 // in ffprobe's codec names so a sidecar reads like an embedded track: SubRip,
 // WebVTT and Advanced SubStation Alpha, the three text formats ADR 0019
 // converts to WebVTT.
+//
+// INVARIANT: no value is empty. subtitleCodec answers "" for an extension
+// that is not listed, and the walk reads that answer as "not a subtitle
+// sidecar".
 var subtitleCodecs = map[string]string{
 	".srt": "subrip",
 	".vtt": "webvtt",
 	".ass": "ass",
-}
-
-// isSubtitleSidecar reports whether a filename is a subtitle file the
-// discovery pass records, on the lowercased extension for the reason indexes
-// folds it.
-func isSubtitleSidecar(name string) bool {
-	_, ok := subtitleCodecs[strings.ToLower(filepath.Ext(name))]
-	return ok
 }
 
 // isHidden reports whether a name is one the walk excludes outright: a

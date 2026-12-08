@@ -611,21 +611,12 @@ func (t *Thumbnailer) Binary() string { return t.binary }
 // probeDescriptorPath these days, never the file's own path — and those are
 // logged here regardless and go no further.
 func (t *Thumbnailer) Extract(ctx context.Context, rootPath, relPath string, duration time.Duration, streamIndex int) ([]byte, error) {
-	if !filepath.IsAbs(rootPath) {
-		return nil, errors.New("media: an absolute library root is required")
-	}
-	// The stored form, checked for the reason Probe checks it: the value has
-	// been through a database, and a corrupt row should be a refusal rather than
-	// a syscall.
-	//
-	// Cleaned before the locality check, for the reason Probe's identical line
-	// is (issue #327): IsLocal accepts a trailing separator or a non-escaping
-	// internal ".." uncleaned, and either shape still reaches os.Root as a
-	// multi-component path that fails with #326's ENOTDIR for a row nothing
-	// happened to.
-	name := filepath.Clean(filepath.FromSlash(relPath))
-	if !filepath.IsLocal(name) {
-		return nil, errors.New("media: a path inside the library root is required")
+	// The root and the stored form, checked as Probe checks them and for
+	// storedName's reason: the value has been through a database, and a corrupt
+	// row should be a refusal rather than a syscall.
+	name, err := storedName(rootPath, relPath)
+	if err != nil {
+		return nil, err
 	}
 	// streamIndex has been through the same database and the same rule applies:
 	// a negative one names no stream ffmpeg's -map could resolve, and refusing
@@ -665,7 +656,7 @@ func (t *Thumbnailer) Extract(ctx context.Context, rootPath, relPath string, dur
 	// nothing downstream of this package may see a path in any case. Only the
 	// first line, because a library of broken files would otherwise fill the
 	// add-on's journal.
-	if diagnostics := firstLine(string(stderr.Bytes())); diagnostics != "" {
+	if diagnostics := firstLine(stderr.String()); diagnostics != "" {
 		t.logger.WarnContext(ctx, "ffmpeg reported a problem", "path", path, "output", diagnostics)
 	}
 
@@ -685,7 +676,7 @@ func (t *Thumbnailer) Extract(ctx context.Context, rootPath, relPath string, dur
 	// zero-byte file, and because the identifier is derived and stable, nothing
 	// ever regenerates it.
 	image := stdout.Bytes()
-	if len(image) < len(jpegMagic) || !bytes.HasPrefix(image, jpegMagic) {
+	if !bytes.HasPrefix(image, jpegMagic) {
 		// A clean exit with no frame has two causes this package can tell
 		// apart from stderr's shape, and only one of them: the seek landed
 		// past the end of the stream, or thumbnailArgs' own -max_alloc

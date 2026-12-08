@@ -336,10 +336,10 @@ func parseUIDStatus(status []byte, uid uint32) (matches, zombie bool) {
 		case "State:":
 			zombie = strings.HasPrefix(fields[1], "Z")
 		case "Uid:":
-			for _, f := range fields[1:] {
-				if f == want {
-					matches = true
-				}
+			// Set and never cleared: a body with more than one Uid: line matches
+			// when any of them does.
+			if slices.Contains(fields[1:], want) {
+				matches = true
 			}
 		}
 	}

@@ -10,7 +10,7 @@
 //  1. tagValue finds a key whatever its case, prefers the exact lowercase
 //     spelling, settles two other spellings by byte order rather than by map
 //     order, and reports a value that is not a JSON string as absent — checks:
-//     the returned text and the found flag
+//     the returned text, which is empty for an absent tag
 //  2. cleanTagLine is cleanDescription with every whitespace run collapsed to
 //     one space, cut to maxTagLineRunes — checks: the returned text for
 //     newlines, tabs, control and bidi characters, text that is blank once
@@ -56,86 +56,81 @@ func TestTagValue(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name      string
-		tags      map[string]json.RawMessage
-		key       string
-		want      string
-		wantFound bool
+		name string
+		tags map[string]json.RawMessage
+		key  string
+		// want is the returned text, "" for a tag reported as absent.
+		want string
 	}{
 		{
-			name:      "the lowercase key ffprobe's mov demuxer prints",
-			tags:      rawTags("title", `"Der Schuh des Manitu"`),
-			key:       "title",
-			want:      "Der Schuh des Manitu",
-			wantFound: true,
+			name: "the lowercase key ffprobe's mov demuxer prints",
+			tags: rawTags("title", `"Der Schuh des Manitu"`),
+			key:  "title",
+			want: "Der Schuh des Manitu",
 		},
 		{
 			// Matroska and some taggers spell their keys in capitals, and the
 			// issue asks for the match not to care.
-			name:      "an uppercase key is the same tag",
-			tags:      rawTags("TITLE", `"Manitu"`),
-			key:       "title",
-			want:      "Manitu",
-			wantFound: true,
+			name: "an uppercase key is the same tag",
+			tags: rawTags("TITLE", `"Manitu"`),
+			key:  "title",
+			want: "Manitu",
 		},
 		{
-			name:      "the exact lowercase spelling wins over another one",
-			tags:      rawTags("TITLE", `"upper"`, "title", `"lower"`, "Title", `"mixed"`),
-			key:       "title",
-			want:      "lower",
-			wantFound: true,
+			name: "the exact lowercase spelling wins over another one",
+			tags: rawTags("TITLE", `"upper"`, "title", `"lower"`, "Title", `"mixed"`),
+			key:  "title",
+			want: "lower",
 		},
 		{
 			// Without the lowercase key there is no spelling the issue prefers,
 			// so the answer has to come from something other than Go's map
 			// order: the byte-wise smallest key, which puts capitals first.
-			name:      "two other spellings are settled by byte order",
-			tags:      rawTags("Title", `"mixed"`, "TITLE", `"upper"`),
-			key:       "title",
-			want:      "upper",
-			wantFound: true,
+			name: "two other spellings are settled by byte order",
+			tags: rawTags("Title", `"mixed"`, "TITLE", `"upper"`),
+			key:  "title",
+			want: "upper",
 		},
 		{
-			name:      "a key that is not there is absent",
-			tags:      rawTags("genre", `"Comedy"`),
-			key:       "title",
-			wantFound: false,
+			name: "a key that is not there is absent",
+			tags: rawTags("genre", `"Comedy"`),
+			key:  "title",
+			want: "",
 		},
 		{
-			name:      "no tags at all",
-			tags:      nil,
-			key:       "title",
-			wantFound: false,
+			name: "no tags at all",
+			tags: nil,
+			key:  "title",
+			want: "",
 		},
 		{
 			// ffprobe prints every tag as a string, but the document is decoded
 			// from a child process reading bytes nobody here wrote. A number
 			// where text belongs is a tag this package cannot read, not a reason
 			// to lose the probe.
-			name:      "a value that is not a JSON string is absent",
-			tags:      rawTags("title", `42`),
-			key:       "title",
-			wantFound: false,
+			name: "a value that is not a JSON string is absent",
+			tags: rawTags("title", `42`),
+			key:  "title",
+			want: "",
 		},
 		{
-			name:      "an object where text belongs is absent",
-			tags:      rawTags("title", `{"nested":"x"}`),
-			key:       "title",
-			wantFound: false,
+			name: "an object where text belongs is absent",
+			tags: rawTags("title", `{"nested":"x"}`),
+			key:  "title",
+			want: "",
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Attributes checked: the returned text and the found flag.
+			// Attributes checked: the returned text.
 			t.Parallel()
 
 			// Run repeatedly: a lookup that leaned on map iteration order would
 			// pass some runs of the tie-breaking rows and fail others.
 			for range 50 {
-				got, found := tagValue(tc.tags, tc.key)
-				if found != tc.wantFound || got != tc.want {
-					t.Fatalf("tagValue(%q) = (%q, %t), want (%q, %t)", tc.key, got, found, tc.want, tc.wantFound)
+				if got := tagValue(tc.tags, tc.key); got != tc.want {
+					t.Fatalf("tagValue(%q) = %q, want %q", tc.key, got, tc.want)
 				}
 			}
 		})

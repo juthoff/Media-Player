@@ -427,16 +427,12 @@ func (r *Report) droppedByTierAttrs() []any {
 // less, to decide whether a candidate outranks the worst entry a full report
 // already keeps.
 func (a unmatchedRank) compare(b unmatchedRank) int {
-	if a.priority != b.priority {
-		return cmp.Compare(a.priority, b.priority)
-	}
-	if a.root != b.root {
-		return cmp.Compare(a.root, b.root)
-	}
-	if a.anchor != b.anchor {
-		return cmp.Compare(a.anchor, b.anchor)
-	}
-	return cmp.Compare(a.path, b.path)
+	return cmp.Or(
+		cmp.Compare(a.priority, b.priority),
+		cmp.Compare(a.root, b.root),
+		cmp.Compare(a.anchor, b.anchor),
+		cmp.Compare(a.path, b.path),
+	)
 }
 
 // sameAnchor reports whether a and b sort at one anchor of one tier and root:

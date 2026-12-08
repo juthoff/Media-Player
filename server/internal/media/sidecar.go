@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -152,20 +151,17 @@ func ReadSidecar(ctx context.Context, rootPath, relPath string) (Sidecar, error)
 
 // localName is the checks every open of a file by its stored path makes
 // before it touches the share — a sidecar's, and a media file's in the
-// subtitle conversion: rootPath absolute, relPath cleaned and then checked
-// local, and ctx not yet done. It returns the cleaned, OS-separated name
-// openInRoot takes.
+// subtitle conversion: storedName's two, rootPath absolute and relPath
+// cleaned and then checked local, and after them ctx not yet done. It returns
+// the cleaned, OS-separated name openInRoot takes.
 //
-// Cleaned before the locality check, for the reason Extract's identical lines
-// give (#327). The errors name neither path, for the reason ReadSidecar's doc
-// gives.
+// The path checks come first, so a root or a path this package cannot vouch
+// for is refused as that even on a context that is already done. The errors
+// name neither path, for the reason ReadSidecar's doc gives.
 func localName(ctx context.Context, rootPath, relPath string) (string, error) {
-	if !filepath.IsAbs(rootPath) {
-		return "", errors.New("media: an absolute library root is required")
-	}
-	name := filepath.Clean(filepath.FromSlash(relPath))
-	if !filepath.IsLocal(name) {
-		return "", errors.New("media: a path inside the library root is required")
+	name, err := storedName(rootPath, relPath)
+	if err != nil {
+		return "", err
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -366,11 +362,11 @@ func cleanDescription(raw string) string {
 // package knows of writes UTF-16, so the cost is a text editor's rare
 // default rather than a library's worth of plots.
 func sidecarCharset(label string, input io.Reader) (io.Reader, error) {
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(label)), "utf-16") {
-		return nil, fmt.Errorf("media: the sidecar declares an unsupported encoding %q", label)
-	}
+	// One refusal for both: a label the index does not know, and UTF-16, which
+	// it does. The lookup comes first so both share the return; it only reads
+	// a table, so asking it about a UTF-16 label has no effect.
 	enc, err := htmlindex.Get(label)
-	if err != nil {
+	if err != nil || strings.HasPrefix(strings.ToLower(strings.TrimSpace(label)), "utf-16") {
 		return nil, fmt.Errorf("media: the sidecar declares an unsupported encoding %q", label)
 	}
 	return enc.NewDecoder().Reader(input), nil

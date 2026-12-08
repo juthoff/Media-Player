@@ -93,7 +93,11 @@ type subtitleFailure struct {
 }
 
 // subtitleCodec is the format a subtitle sidecar's extension names, as
-// subtitleCodecs spells it, or "" for a name isSubtitleSidecar refuses.
+// subtitleCodecs spells it, or "" for a name that is not a subtitle sidecar —
+// which is how the walk tells one from every other file. The match is on the
+// lowercased extension for the reason indexes folds it. name is a bare
+// filename or a slash-separated root-relative path; either gives the same
+// answer.
 func subtitleCodec(name string) string {
 	return subtitleCodecs[strings.ToLower(path.Ext(name))]
 }

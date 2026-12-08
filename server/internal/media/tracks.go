@@ -101,15 +101,6 @@ var convertibleSubtitleCodecs = []string{"mov_text", "subrip", "webvtt", "ass", 
 // something any scenario pins.
 const closedCaptionCodec = "eia_608"
 
-// isClosedCaptionCodec reports whether codec, as ffprobe names it, is closed
-// captions. Such a track describes sounds and speakers by its nature, and a
-// real c608 track comes back from ffprobe with no disposition flag set
-// (scenario 21 of integration_test.go, #633), so the codec has to be what
-// marks it hearing-impaired.
-func isClosedCaptionCodec(codec string) bool {
-	return codec == closedCaptionCodec
-}
-
 // WebVTTUnsupportedReason reports why a subtitle track with the given codec
 // cannot be converted to WebVTT, or nil when it can.
 //
@@ -148,7 +139,7 @@ func audioTracks(streams []probeStream) []AudioTrack {
 			Index:    *s.Index,
 			Codec:    reportedCodec(s),
 			Language: trackLanguage(s),
-			Title:    nonBlank(cleanTagLine(tagText(s, "title"))),
+			Title:    nonBlank(cleanTagLine(tagValue(s.Tags, "title"))),
 			Default:  s.Disposition.Default == 1,
 			Forced:   s.Disposition.Forced == 1,
 		}
@@ -178,22 +169,21 @@ func subtitleTracks(streams []probeStream) []SubtitleTrack {
 			Index:    *s.Index,
 			Codec:    reportedCodec(s),
 			Language: trackLanguage(s),
-			Title:    nonBlank(cleanTagLine(tagText(s, "title"))),
+			Title:    nonBlank(cleanTagLine(tagValue(s.Tags, "title"))),
 			Default:  s.Disposition.Default == 1,
 			Forced:   s.Disposition.Forced == 1,
+			// The codec, as ffprobe names it, counts beside the two dispositions:
+			// a closed-caption track describes sounds and speakers by its nature,
+			// and a real c608 track comes back from ffprobe with no disposition
+			// flag set (scenario 21 of integration_test.go, #633), so the codec
+			// has to be what marks it hearing-impaired.
 			HearingImpaired: s.Disposition.HearingImpaired == 1 || s.Disposition.Captions == 1 ||
-				isClosedCaptionCodec(s.CodecName),
+				s.CodecName == closedCaptionCodec,
 		}
 		track.UnsupportedReason = WebVTTUnsupportedReason(track.Codec)
 		tracks = append(tracks, track)
 	}
 	return tracks
-}
-
-// tagText is the stream's tag named key, or "" when it is absent or not text.
-func tagText(s *probeStream, key string) string {
-	value, _ := tagValue(s.Tags, key)
-	return value
 }
 
 // trackLanguage reads a stream's language tag as a canonical language code, or
@@ -202,7 +192,7 @@ func tagText(s *probeStream, key string) string {
 // carry the same label. The und ffmpeg's mp4 muxer writes on every track
 // nobody gave a language is refused there.
 func trackLanguage(s *probeStream) *string {
-	code, ok := naming.LanguageCode(tagText(s, "language"))
+	code, ok := naming.LanguageCode(tagValue(s.Tags, "language"))
 	if !ok {
 		return nil
 	}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"syscall"
 
 	"github.com/juthoff/Media-Player/server/internal/rootdir"
@@ -54,15 +55,16 @@ const osErrPathEscapes = "path escapes from parent"
 // sentinel itself, and depends on a precondition callers hold rather than on
 // anything checked here: os returns errPathEscapes for a name beginning with a
 // separator and for ".." components climbing above the root as well. Probe and
-// Extract both clean the name and then gate on filepath.IsLocal before they
-// ever reach openInRoot, so neither of those names arrives — they are refused
-// earlier, as the plain error Probe's own documentation describes for a stored
-// path that leaves its root. A future caller that drops that gate would
-// silently reclassify them as ErrNotRegularFile and change Probe's contract
-// without touching it. The Clean half of that gate matters as much as the
-// IsLocal half: IsLocal alone accepts a name that stays lexically inside the
-// root uncleaned too, and an uncleaned name reaching os.Root is what
-// intermediateNotDir's own doc comment used to warn about (issue #327).
+// Extract both take their name from storedName, which cleans it and then gates
+// on filepath.IsLocal, before they ever reach openInRoot, so neither of those
+// names arrives — they are refused earlier, as the plain error Probe's own
+// documentation describes for a stored path that leaves its root. A future
+// caller that drops that gate would silently reclassify them as
+// ErrNotRegularFile and change Probe's contract without touching it. The
+// Clean half of that gate matters as much as the IsLocal half: IsLocal alone
+// accepts a name that stays lexically inside the root uncleaned too, and an
+// uncleaned name reaching os.Root is what intermediateNotDir's own doc comment
+// used to warn about (issue #327).
 func escapesRoot(err error) bool {
 	var pathErr *fs.PathError
 	if !errors.As(err, &pathErr) {
@@ -91,8 +93,8 @@ func escapesRoot(err error) bool {
 // out — filepath.IsLocal accepts either uncleaned — would resolve a trailing
 // "regular file" component as if it needed to contain something and fail the
 // same way without any substitution at all. The walk never records such a
-// name, but a legacy or corrupted row could still carry one, so Probe and
-// Extract clean the name before the IsLocal gate rather than leaving that to
+// name, but a legacy or corrupted row could still carry one, so storedName
+// cleans the name before the IsLocal gate rather than leaving that to
 // this predicate (issue #327): what reaches openInRoot is either a name this
 // case cannot misfire on, or a real substitution.
 func intermediateNotDir(err error) bool {
@@ -109,6 +111,39 @@ func intermediateNotDir(err error) bool {
 // refactor that merges them outright.
 func resolutionRefused(err error) bool {
 	return escapesRoot(err) || intermediateNotDir(err)
+}
+
+// storedName is the two checks every open of a file by its stored path makes
+// before anything touches the share: rootPath absolute, and relPath cleaned
+// and then checked local. It returns the cleaned name in the operating
+// system's own form, which is the one openInRoot takes.
+//
+// relPath is the stored form: slash-relative and never escaping, as the
+// scanner's walk produces it. Checked anyway, because the value has been
+// through a database since then and a corrupt row should be a refusal rather
+// than a syscall.
+//
+// Cleaned before the locality check, not just converted: IsLocal accepts a
+// name that stays lexically inside the root even uncleaned — a trailing
+// separator, or an internal ".." that never climbs out — and either shape
+// still reaches os.Root as a multi-component path. That resolves a
+// "regular file" component as if it needed to contain something and
+// fails with the same ENOTDIR a real substitution produces, misreading a
+// row nothing happened to as issue #326's case. Clean collapses both
+// shapes to the single name they actually mean before either predicate
+// above ever sees the resulting error (issue #327).
+//
+// Both refusals are plain errors with one wording for every caller, and
+// neither names a path, on the rule pathFree states.
+func storedName(rootPath, relPath string) (string, error) {
+	if !filepath.IsAbs(rootPath) {
+		return "", errors.New("media: an absolute library root is required")
+	}
+	name := filepath.Clean(filepath.FromSlash(relPath))
+	if !filepath.IsLocal(name) {
+		return "", errors.New("media: a path inside the library root is required")
+	}
+	return name, nil
 }
 
 // openInRoot opens name beneath rootPath and returns it with the stat of the

@@ -682,25 +682,12 @@ func (p *Prober) notReadableByChild(ctx context.Context, child Identity, msg, pa
 // The whole call is bounded by Options.Timeout, applied to a context derived
 // from ctx, so a caller that cancels earlier still wins.
 func (p *Prober) Probe(ctx context.Context, rootPath, relPath string) (Info, error) {
-	if !filepath.IsAbs(rootPath) {
-		return Info{}, errors.New("media: an absolute library root is required")
-	}
-	// The stored form: slash-relative and never escaping, as the scanner's walk
-	// produces it. Checked anyway, because the value has been through a database
-	// since then and a corrupt row should be a refusal rather than a syscall.
-	//
-	// Cleaned before the locality check, not just converted: IsLocal accepts a
-	// name that stays lexically inside the root even uncleaned — a trailing
-	// separator, or an internal ".." that never climbs out — and either shape
-	// still reaches os.Root as a multi-component path. That resolves a
-	// "regular file" component as if it needed to contain something and
-	// fails with the same ENOTDIR a real substitution produces, misreading a
-	// row nothing happened to as issue #326's case. Clean collapses both
-	// shapes to the single name they actually mean before either predicate
-	// in open.go ever sees the resulting error (issue #327).
-	name := filepath.Clean(filepath.FromSlash(relPath))
-	if !filepath.IsLocal(name) {
-		return Info{}, errors.New("media: a path inside the library root is required")
+	// The root and the stored form, refused before anything touches the share;
+	// storedName says why a value the walk produced is checked at all, and why
+	// it is cleaned first (issue #327).
+	name, err := storedName(rootPath, relPath)
+	if err != nil {
+		return Info{}, err
 	}
 	// Never reaches ffprobe's argv any more — probeArgs hands it a /dev/fd
 	// operand instead — so this is kept only for what a caller cannot get
@@ -885,7 +872,7 @@ func (p *Prober) output(ctx context.Context, file *os.File, path string, runAs *
 	// kibibytes each into the add-on's journal. Also read below, to decide
 	// whether an open failure is about operand itself rather than a name
 	// nested inside the file's own content.
-	diagnostics := firstLine(string(stderr.Bytes()))
+	diagnostics := firstLine(stderr.String())
 	if diagnostics != "" {
 		p.logger.WarnContext(ctx, "ffprobe reported a problem", "path", path, "output", diagnostics)
 	}
@@ -994,11 +981,8 @@ func pathFree(op string, err error) error {
 
 // firstLine returns the first line of s with surrounding space removed.
 func firstLine(s string) string {
-	s = strings.TrimSpace(s)
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		return s[:i]
-	}
-	return s
+	line, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
+	return line
 }
 
 // containerFromExtension derives the container name from the file's own

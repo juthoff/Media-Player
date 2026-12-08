@@ -436,6 +436,11 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 // afterwards.
 func (b *cappedBuffer) Bytes() []byte { return b.buf }
 
+// String returns what was retained as text: the bytes Bytes returns, copied
+// into a string, so a buffer that overflowed yields the retained prefix and an
+// empty one yields "". Safe from the same moment Bytes is.
+func (b *cappedBuffer) String() string { return string(b.buf) }
+
 // parseFloat reads one of ffprobe's numeric strings as a positive number of
 // seconds, returning nil for everything else.
 //

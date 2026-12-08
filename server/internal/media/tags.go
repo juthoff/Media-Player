@@ -104,30 +104,25 @@ var descriptionTags = []string{"synopsis", "description", "comment"}
 // builds: every field but TagDescription is overwritten outright, while
 // TagDescription is only ever assigned when one of descriptionTags yields text.
 func applyTags(info *Info, tags map[string]json.RawMessage) {
-	// A tag that is absent and one that is not text both read as "", which
-	// every field below already treats as nothing to record.
-	text := func(key string) string {
-		value, _ := tagValue(tags, key)
-		return value
-	}
-
 	// The keys are the names ffprobe's mov demuxer gives the iTunes atoms
 	// (libavformat/mov.c), not the four-character atoms; Info maps each back.
-	info.TagTitle = nonBlank(cleanTagLine(text("title")))
-	info.TagYear = tagYear(text("date"))
-	info.TagGenre = nonBlank(cleanTagLine(text("genre")))
+	// A tag that is absent and one that is not text both read as "", which
+	// every field below already treats as nothing to record.
+	info.TagTitle = nonBlank(cleanTagLine(tagValue(tags, "title")))
+	info.TagYear = tagYear(tagValue(tags, "date"))
+	info.TagGenre = nonBlank(cleanTagLine(tagValue(tags, "genre")))
 	for _, key := range descriptionTags {
-		if description := nonBlank(cleanDescription(text(key))); description != nil {
+		if description := nonBlank(cleanDescription(tagValue(tags, key))); description != nil {
 			info.TagDescription = description
 			break
 		}
 	}
-	info.TagShow = nonBlank(cleanTagLine(text("show")))
-	info.TagSeason = boundedTagInt(text("season_number"), 0, naming.MaxNumber)
-	info.TagEpisode = boundedTagInt(text("episode_sort"), 1, naming.MaxNumber)
-	info.TagEpisodeID = nonBlank(cleanTagLine(text("episode_id")))
+	info.TagShow = nonBlank(cleanTagLine(tagValue(tags, "show")))
+	info.TagSeason = boundedTagInt(tagValue(tags, "season_number"), 0, naming.MaxNumber)
+	info.TagEpisode = boundedTagInt(tagValue(tags, "episode_sort"), 1, naming.MaxNumber)
+	info.TagEpisodeID = nonBlank(cleanTagLine(tagValue(tags, "episode_id")))
 	// stik: mov.c reads the one-byte atom and reports it as media_type.
-	info.TagMediaKind = boundedTagInt(text("media_type"), 0, maxMediaKind)
+	info.TagMediaKind = boundedTagInt(tagValue(tags, "media_type"), 0, maxMediaKind)
 }
 
 // tagValue returns the text of the tag named key, which is given in lowercase,
@@ -137,9 +132,10 @@ func applyTags(info *Info, tags map[string]json.RawMessage) {
 // an MP4's title. Where the document spells one key more than one way, the
 // exact lowercase spelling wins — it is what ffprobe's own mov demuxer prints —
 // and failing that the byte-wise smallest, so the answer never depends on Go's
-// randomised map order. A value that is not a JSON string is reported as not
-// found rather than an error.
-func tagValue(tags map[string]json.RawMessage, key string) (string, bool) {
+// randomised map order. A tag that is absent and a value that is not a JSON
+// string both read as "" rather than as an error, which every caller already
+// treats as nothing to record.
+func tagValue(tags map[string]json.RawMessage, key string) string {
 	raw, ok := tags[key]
 	if !ok {
 		match, found := "", false
@@ -149,16 +145,16 @@ func tagValue(tags map[string]json.RawMessage, key string) (string, bool) {
 			}
 		}
 		if !found {
-			return "", false
+			return ""
 		}
 		raw = tags[match]
 	}
 
 	var value string
 	if err := json.Unmarshal(raw, &value); err != nil {
-		return "", false
+		return ""
 	}
-	return value, true
+	return value
 }
 
 // cleanTagLine is cleanDescription for a value that has to be one line: a
