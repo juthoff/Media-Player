@@ -12,6 +12,10 @@ Amended 2026-11-16 by [#765](https://github.com/juthoff/Media-Player/issues/765)
 `http.trustedHops`, names addresses that are skipped as hops in the header but never trusted as the
 connecting peer. See the last paragraph of the Decision.
 
+Extended 2026-12-08 by [0038](0038-acquire-device-tokens-through-the-device-grant-with-home-assistant-approvers.md):
+the same `http.trustedProxies` list decides whether a request's Home Assistant identity headers are
+believed.
+
 ## Context
 
 Three things key on the address a pairing request is attributed to:

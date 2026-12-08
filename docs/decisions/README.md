@@ -56,6 +56,7 @@ kind: it gathers a decision first recorded in a code comment and the contract.
 | [0035](0035-keep-the-memlimit-trampoline-in-go.md) | Keep the memlimit trampoline in Go |
 | [0036](0036-model-the-web-client-on-a-streaming-service-ui.md) | Model the web client's design and controls on a streaming-service UI (Netflix) |
 | [0037](0037-order-progress-writes-by-client-time.md) | Order progress writes by the client's sample time |
+| [0038](0038-acquire-device-tokens-through-the-device-grant-with-home-assistant-approvers.md) | Acquire every device token through the device grant, with Home Assistant users as approvers |
 
 ## Writing a new one
 

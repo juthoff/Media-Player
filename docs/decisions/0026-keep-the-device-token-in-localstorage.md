@@ -13,6 +13,10 @@ Home Assistant origin the token shares under Ingress
 ([#1271](https://github.com/juthoff/Media-Player/issues/1271)); the pairing screen the fourth
 consequence anticipated now exists.
 
+Extended 2026-12-08 by [0038](0038-acquire-device-tokens-through-the-device-grant-with-home-assistant-approvers.md),
+which settles how a household member acquires the token without the admin token, and under which a
+request through Ingress will be authorised by the Home Assistant identity instead of a stored token.
+
 ## Context
 
 `claimPairing` hands a device its token once. The token never expires — it ends only through
