@@ -1,8 +1,9 @@
 # Test support
 
 The helpers several test files across `web/src` share: promises settled by hand, readers of the
-rendered document, and stand-ins for what the server answers. Only `*.test.ts(x)` files import
-them. The app never does, so none of this reaches the bundle.
+rendered document, stand-ins for what the server answers, and a library's listings with the
+clients that answer them. Only `*.test.ts(x)` files import them. The app never does, so none of
+this reaches the bundle.
 
 ## What's in here
 
@@ -14,6 +15,8 @@ them. The app never does, so none of this reaches the bundle.
 | `dom.test.tsx` | Direct items only and none for an empty list; isolates in document order with markup as text, other `bdi`s skipped; a prevented and an unprevented submit in order, and nothing recorded once the test has finished. |
 | `fixtures.ts` | `deepFreeze(value)`: the value frozen all the way down, so a function that mutates its input throws. `fakeImageUrl(id)`: `/img/<id>`, a stand-in for `ApiClient.imageUrl`. `jsonResponse(status, body)`: a JSON answer as the server gives it. `apiError(status, code)`: the `ApiError` the real client makes of such an answer. |
 | `fixtures.test.ts` | Every level frozen and a write throwing, primitives untouched; the image URL unencoded; the response's status, `Content-Type` and body, equal to one built by hand; the error's class, status, code and message, and the failure for a status the client accepts. |
+| `library.ts` | `movieSummary(id, title, genres?, imageId?)` and `seriesSummary(…)`: a title as a listing lists it, in `lib-1` or `lib-2`, added on 1 August 2026, with genres and a frame only when given. `listingClient({ movies, series, continueWatching, getMovie })`: a `fakeClient` whose three listings answer those items at once and whose frames are `data:` URLs, returned with its `listMovies` mock for a test to re-program; `getMovie` answers only when supplied. `pendingClient()`: a `fakeClient` whose three listings never answer. |
+| `library.test.ts` | Each summary whole and in key order, genres and frame left out when not given and an empty genre list kept; each listing's items and count, empty when not given; the returned `listMovies` being the client's own and re-programmable; the frame URL encoded; `getMovie` failing unless supplied; the pending listings outlasting a timer, and every other operation failing as `fakeClient`'s. |
 
 ## How it works
 
@@ -22,15 +25,24 @@ player/usePlayback.test.ts ──import──► testing/async.ts     deferred, 
                            └─import──► testing/fixtures.ts  apiError ──► api/createApiClient over a fake fetch
 browse/BrowsePage.stories.test.tsx ──► testing/async.ts     flush
                                    └─► testing/dom.ts       itemCount
+browse/BrowsePage.test.tsx ──import──► testing/library.ts   movieSummary, seriesSummary
+                                                            listingClient, pendingClient ──► api/fakeClient
 ```
 
-A test imports a helper by its relative path (`../testing/async`), as it imports the code it covers.
+Each line shows one importing test as an example; the other tests import the same way. A test
+imports a helper by its relative path (`../testing/async`), as it imports the code it covers.
 Vitest globals are off ([`../README.md`](../README.md)), so the helpers import what they need
 themselves: `flush` takes `act` from Testing Library, `watchSubmits` takes `onTestFinished` from
 Vitest to remove its listener, which is why it must be called while a test is running.
 
 `flush` waits for a zero-delay timer inside `act`. It needs real timers: under
 `vi.useFakeTimers()` that timer never fires by itself.
+
+The page tests of `../home/` and `../browse/` build their libraries with `movieSummary` and
+`seriesSummary` and render inside a `LibraryProvider` for a `listingClient`. A test that needs a
+listing to fail or to wait calls `mockReset()` on the returned `listMovies` and programs it again;
+the other two listings are not handed back. `listingClient` supplies `getMovie` only when asked,
+which the home page's tests do because the billboard reads its title's detail.
 
 ## Design
 
@@ -47,10 +59,19 @@ Vitest to remove its listener, which is why it must be called while a test is ru
   constructor, so the error a test rejects with has the shape `../api/client.ts` gives it.
 - **`jsonResponse(status, body)` wraps `Response.json(body, { status })`.** The status comes
   first, so a call site whose body spans several lines still reads well.
+- **The listing clients live here, not beside `fakeClient`.** `listingClient` hands back a
+  `vi.fn`, so `library.ts` imports Vitest. `../api/fakeClient.ts` imports nothing but the client's
+  type, which is what lets a story import it; the stories' own library is `storyClient` in
+  `../home/fixtures.ts`.
+- **A summary carries only what the test names.** `movieSummary("m1", "Zulu")` has no `genres`
+  key and no `imageId` key: the contract makes both optional, and `../library/browse.test.ts`
+  covers a title without a genre list apart from one whose list is empty. A test that wants an
+  empty list passes `[]`, as `../browse/SearchPage.test.tsx` does for every title.
 
 ## Not covered here
 
-The stand-in `ApiClient` these helpers are used with is `fakeClient`, in
-[`../api/README.md`](../api/README.md); it sits beside the client so that it keeps compiling as the
-client grows. Stand-in video frames for stories are `fixtureFrame`, in
+The stand-in `ApiClient` these helpers are used with, and that `listingClient` and `pendingClient`
+are built on, is `fakeClient`, in [`../api/README.md`](../api/README.md); it sits beside the client
+so that it keeps compiling as the client grows. The made-up library the stories show is in
+[`../home/README.md`](../home/README.md). Stand-in video frames for stories are `fixtureFrame`, in
 [`../ui/README.md`](../ui/README.md).

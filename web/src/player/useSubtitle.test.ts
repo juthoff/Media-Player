@@ -148,20 +148,8 @@ function fakeClient(): FakeClient {
     answers.push(next);
     return next.promise;
   });
-  const unexpected = (): Promise<never> =>
-    Promise.reject(new Error("useSubtitle must only call getSubtitle"));
   return {
-    client: {
-      // Anything not listed below fails the scenario if called.
-      ...unexpectedClient(),
-      getMovie: vi.fn<ApiClient["getMovie"]>(unexpected),
-      getEpisode: vi.fn<ApiClient["getEpisode"]>(unexpected),
-      createStreamUrl: vi.fn<ApiClient["createStreamUrl"]>(unexpected),
-      getSubtitle,
-      claimPairing: vi.fn<ApiClient["claimPairing"]>(unexpected),
-      startPairing: vi.fn<ApiClient["startPairing"]>(unexpected),
-      issuePairing: vi.fn<ApiClient["issuePairing"]>(unexpected),
-    },
+    client: unexpectedClient({ getSubtitle }),
     getSubtitle,
     answers,
   };

@@ -94,3 +94,5 @@ followed by `tsc` finds every caller a contract change breaks.
 The pairing screen that calls `startPairing`, shows the user code and runs `pollForToken` is in
 [`../pairing/README.md`](../pairing/README.md).
 The player that uses `createStreamUrl` is in [`../player/README.md`](../player/README.md).
+`listingClient` and `pendingClient`, the page tests' clients built on `fakeClient`, are in
+`../testing/library.ts`, which imports Vitest; see [`../testing/README.md`](../testing/README.md).

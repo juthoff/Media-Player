@@ -71,9 +71,14 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type ApiClient, ApiError } from "../api/client";
-import { fakeClient } from "../api/fakeClient";
 import { LibraryProvider } from "../library/LibraryProvider";
 import { flush } from "../testing/async";
+import {
+  listingClient,
+  movieSummary,
+  pendingClient,
+  seriesSummary,
+} from "../testing/library";
 import { SearchPage } from "./SearchPage";
 
 /** A movie as `listMovies` lists it. */
@@ -83,54 +88,27 @@ type MovieSummary = components["schemas"]["MovieSummary"];
 type SeriesSummary = components["schemas"]["SeriesSummary"];
 
 /**
- * Builds a movie summary.
- *
- * @param id - The movie's id.
- * @param title - Its title.
- * @returns The summary.
+ * The movies, none with a genre: two with heat in the title, one without,
+ * one with markup in it.
  */
-function movie(id: string, title: string): MovieSummary {
-  return {
-    id,
-    libraryId: "lib-1",
-    title,
-    genres: [],
-    addedAt: "2026-08-01T09:00:00Z",
-  };
-}
+const MOVIES: MovieSummary[] = [
+  movieSummary("m2", "The Heat", []),
+  movieSummary("m3", "Brief Encounter", []),
+  movieSummary("m1", "Heat", []),
+  movieSummary("m4", "<b>x</b> Files", []),
+];
 
 /**
- * Builds a series summary.
- *
- * @param id - The series' id.
- * @param title - Its title.
- * @returns The summary.
+ * The series, neither with a genre: one starting with heat, one with heat
+ * inside.
  */
-function series(id: string, title: string): SeriesSummary {
-  return {
-    id,
-    libraryId: "lib-2",
-    title,
-    genres: [],
-    seasonCount: 1,
-    episodeCount: 6,
-    addedAt: "2026-08-01T09:00:00Z",
-  };
-}
-
-/** The movies: two with heat in the title, one without, one with markup in it. */
-const MOVIES: MovieSummary[] = [
-  movie("m2", "The Heat"),
-  movie("m3", "Brief Encounter"),
-  movie("m1", "Heat"),
-  movie("m4", "<b>x</b> Files"),
-];
-
-/** The series: one starting with heat, one with heat inside. */
 const SERIES: SeriesSummary[] = [
-  series("s2", "Cheaters"),
-  series("s1", "Heathers"),
+  seriesSummary("s2", "Cheaters", []),
+  seriesSummary("s1", "Heathers", []),
 ];
+
+/** The fixture library: what every listing client here answers. */
+const LIBRARY = { movies: MOVIES, series: SERIES };
 
 /** The status text while the library loads. */
 const LOADING = "Loading the library…";
@@ -146,52 +124,12 @@ afterEach(() => {
 });
 
 /**
- * Builds a client whose listings answer the fixture library at once and whose
- * frames are `data:` URLs.
- *
- * @returns The client and its `listMovies` mock.
- */
-function libraryClient(): {
-  client: ApiClient;
-  listMovies: ReturnType<typeof vi.fn<ApiClient["listMovies"]>>;
-} {
-  const listMovies = vi
-    .fn<ApiClient["listMovies"]>()
-    .mockResolvedValue({ items: MOVIES, total: MOVIES.length });
-  const client = fakeClient({
-    listMovies,
-    listSeries: vi
-      .fn<ApiClient["listSeries"]>()
-      .mockResolvedValue({ items: SERIES, total: SERIES.length }),
-    listContinueWatching: vi
-      .fn<ApiClient["listContinueWatching"]>()
-      .mockResolvedValue({ items: [], total: 0 }),
-    imageUrl: (id) => `data:image/svg+xml,${encodeURIComponent(id)}`,
-  });
-  return { client, listMovies };
-}
-
-/**
- * A client whose listings never answer, holding the page in its loading state.
- *
- * @returns The client.
- */
-function pendingClient(): ApiClient {
-  const pending = (): Promise<never> => new Promise<never>(() => undefined);
-  return fakeClient({
-    listMovies: pending,
-    listSeries: pending,
-    listContinueWatching: pending,
-  });
-}
-
-/**
  * A client whose movies listing fails with a server error.
  *
  * @returns The client.
  */
 function failingClient(): ApiClient {
-  const { client, listMovies } = libraryClient();
+  const { client, listMovies } = listingClient(LIBRARY);
   listMovies.mockReset();
   listMovies.mockRejectedValue(new ApiError(500, "internal"));
   return client;
@@ -287,7 +225,7 @@ describe("SearchPage", () => {
       blank: "empty",
       state: "ready",
       query: "",
-      client: () => libraryClient().client,
+      client: () => listingClient(LIBRARY).client,
     },
     { blank: "empty", state: "failed", query: "", client: failingClient },
     { blank: "spaces", state: "loading", query: "   ", client: pendingClient },
@@ -295,7 +233,7 @@ describe("SearchPage", () => {
       blank: "spaces",
       state: "ready",
       query: "   ",
-      client: () => libraryClient().client,
+      client: () => listingClient(LIBRARY).client,
     },
     { blank: "spaces", state: "failed", query: "   ", client: failingClient },
   ])(
@@ -336,7 +274,7 @@ describe("SearchPage", () => {
 
   it("tells an unpaired browser so, with no retry", async () => {
     // Asserts: the .notice--error's p.notice__title text; h1 text; count of Try again buttons; the count status's text.
-    const { client, listMovies } = libraryClient();
+    const { client, listMovies } = listingClient(LIBRARY);
     listMovies.mockReset();
     listMovies.mockRejectedValue(new ApiError(401, "unauthorized"));
 
@@ -356,7 +294,7 @@ describe("SearchPage", () => {
 
   it("offers to try again after any other failure, and loads again when asked", async () => {
     // Asserts: the .notice--error's p.notice__title text; the Try again button inside it; listMovies call count; the Results list once loaded.
-    const { client, listMovies } = libraryClient();
+    const { client, listMovies } = listingClient(LIBRARY);
     listMovies.mockReset();
     listMovies
       .mockRejectedValueOnce(new ApiError(500, "internal"))
@@ -380,7 +318,7 @@ describe("SearchPage", () => {
 
   it("counts the matches in a status, quoting the trimmed query", async () => {
     // Asserts: status count; the count status's tag, class and textContent; the text of the bdi inside it; h1 text.
-    renderSearch(libraryClient().client, "  heat ");
+    renderSearch(listingClient(LIBRARY).client, "  heat ");
 
     await screen.findByRole("list", { name: "Results" });
     const status = countStatusBesideGate();
@@ -395,7 +333,7 @@ describe("SearchPage", () => {
 
   it("says one title matches when only one does, quoting the query as typed", async () => {
     // Asserts: the status's textContent; the text of the bdi inside it.
-    renderSearch(libraryClient().client, " Brief ");
+    renderSearch(listingClient(LIBRARY).client, " Brief ");
 
     await screen.findByRole("list", { name: "Results" });
     const status = countStatusBesideGate();
@@ -407,7 +345,7 @@ describe("SearchPage", () => {
 
   it("shows the matches as cards, movies and series mixed, those starting with the query first", async () => {
     // Asserts: the Results list's tag and class; card title and link href per direct li, in order; article.title-card per li.
-    renderSearch(libraryClient().client, "heat");
+    renderSearch(listingClient(LIBRARY).client, "heat");
 
     const list = await screen.findByRole("list", { name: "Results" });
     expect(list.tagName).toBe("UL");
@@ -435,7 +373,7 @@ describe("SearchPage", () => {
 
   it("shows markup in a query as text", async () => {
     // Asserts: the status's textContent; the bdi's text; count of b elements in the status.
-    renderSearch(libraryClient().client, "<b>x</b>");
+    renderSearch(listingClient(LIBRARY).client, "<b>x</b>");
 
     await screen.findByRole("list", { name: "Results" });
     const status = countStatus();
@@ -448,7 +386,10 @@ describe("SearchPage", () => {
 
   it("says no titles match, quoting the query as text", async () => {
     // Asserts: the one .notice--info's p.notice__title text; the bdi text in its .notice__body; count of i elements in it; count of Results lists; h1 text; the count status's class, textContent, bdi text and count of i elements.
-    const { container } = renderSearch(libraryClient().client, "<i>zzz</i>");
+    const { container } = renderSearch(
+      listingClient(LIBRARY).client,
+      "<i>zzz</i>",
+    );
 
     await screen.findByText("No titles match.");
     const notices = container.querySelectorAll(".notice.notice--info");
@@ -474,7 +415,7 @@ describe("SearchPage", () => {
 
   it("searches the loaded listings again for a new query, without a request", async () => {
     // Asserts: the status's textContent; the Results list's card titles; listMovies call count.
-    const { client, listMovies } = libraryClient();
+    const { client, listMovies } = listingClient(LIBRARY);
     const { rerender } = renderSearch(client, "heat");
     await screen.findByRole("list", { name: "Results" });
 
@@ -493,7 +434,7 @@ describe("SearchPage", () => {
 
   it("keeps one count status through matching, no match, matching again and a blank query", async () => {
     // Asserts: the count status's node identity, textContent and class after each of heat, zzz, heat and "".
-    const { client } = libraryClient();
+    const { client } = listingClient(LIBRARY);
     const { rerender } = renderSearch(client, "heat");
     await screen.findByRole("list", { name: "Results" });
     const status = countStatus();

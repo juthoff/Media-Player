@@ -290,7 +290,8 @@ interface FakeClient {
 
 /**
  * Builds a {@link FakeClient}. Each call records a fresh deferred and returns
- * its promise.
+ * its promise. Every other operation rejects: the hook fetches no subtitle
+ * (`useSubtitle` does) and never pairs.
  *
  * @returns The fake and its recorded deferreds.
  */
@@ -312,26 +313,8 @@ function fakeClient(): FakeClient {
     streams.push(next);
     return next.promise;
   });
-  // usePlayback never fetches a subtitle; useSubtitle does.
-  const getSubtitle = vi.fn<ApiClient["getSubtitle"]>(() =>
-    Promise.reject(new Error("usePlayback must not call getSubtitle")),
-  );
   return {
-    client: {
-      // Anything not listed below fails the scenario if called.
-      ...unexpectedClient(),
-      getMovie,
-      getEpisode,
-      createStreamUrl,
-      getSubtitle,
-      // Neither does it pair.
-      claimPairing: () =>
-        Promise.reject(new Error("usePlayback must not call claimPairing")),
-      startPairing: () =>
-        Promise.reject(new Error("usePlayback must not call startPairing")),
-      issuePairing: () =>
-        Promise.reject(new Error("usePlayback must not call issuePairing")),
-    },
+    client: unexpectedClient({ getMovie, getEpisode, createStreamUrl }),
     getMovie,
     getEpisode,
     createStreamUrl,

@@ -26,7 +26,7 @@ The React components Vite bundles into `web/dist`. `index.html` loads `main.tsx`
 | `player/` | The full-viewport player: its playback state, the `<video>`, the client's own overlay and keyboard shortcuts, and the Audio & subtitles panel. See [`player/README.md`](player/README.md). |
 | `pairing/` | The device-pairing screen. See [`pairing/README.md`](pairing/README.md). |
 | `shell/` | The fixed top bar, its scroll signal, and the Add to Home Screen banner below it. See [`shell/README.md`](shell/README.md). |
-| `testing/` | Test support, never imported by the app: promises settled by hand, readers of the rendered document, and stand-ins for the server's answers, shared by the tests of every directory here. See [`testing/README.md`](testing/README.md). |
+| `testing/` | Test support, never imported by the app: promises settled by hand, readers of the rendered document, stand-ins for the server's answers, and a library's listings with the clients that answer them, shared by the tests of every directory here. See [`testing/README.md`](testing/README.md). |
 | `ui/` | The dark theme's tokens (`theme.css`) and shared primitives: `IsolatedText`, which every untrusted server string is rendered through, and the client's own icons. See [`ui/README.md`](ui/README.md). |
 
 ## How it works

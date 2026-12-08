@@ -55,8 +55,13 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type ApiClient, ApiError } from "../api/client";
-import { fakeClient } from "../api/fakeClient";
 import { LibraryProvider } from "../library/LibraryProvider";
+import {
+  listingClient,
+  movieSummary,
+  pendingClient,
+  seriesSummary,
+} from "../testing/library";
 import { BrowsePage } from "./BrowsePage";
 
 /** A movie as `listMovies` lists it. */
@@ -69,67 +74,15 @@ type SeriesSummary = components["schemas"]["SeriesSummary"];
 type Kind = "movies" | "series";
 
 /**
- * Builds a movie summary.
- *
- * @param id - The movie's id.
- * @param title - Its title.
- * @param genres - Its genres.
- * @param imageId - Its frame's id; omitted when undefined.
- * @returns The summary.
- */
-function movie(
-  id: string,
-  title: string,
-  genres: string[],
-  imageId?: string,
-): MovieSummary {
-  const base = {
-    id,
-    libraryId: "lib-1",
-    title,
-    genres,
-    addedAt: "2026-08-01T09:00:00Z",
-  };
-  return imageId === undefined ? base : { ...base, imageId };
-}
-
-/**
- * Builds a series summary.
- *
- * @param id - The series' id.
- * @param title - Its title.
- * @param genres - Its genres.
- * @param imageId - Its frame's id; omitted when undefined.
- * @returns The summary.
- */
-function series(
-  id: string,
-  title: string,
-  genres: string[],
-  imageId?: string,
-): SeriesSummary {
-  const base = {
-    id,
-    libraryId: "lib-2",
-    title,
-    genres,
-    seasonCount: 1,
-    episodeCount: 6,
-    addedAt: "2026-08-01T09:00:00Z",
-  };
-  return imageId === undefined ? base : { ...base, imageId };
-}
-
-/**
  * The movies, listed out of reading order. Their genres, each spelled one
  * way: Drama, Film noir (once padded), Romance, Sci-fi; one has none.
  */
 const MOVIES: MovieSummary[] = [
-  movie("m1", "The Third Man", ["Drama", "Film noir"], "img-m1"),
-  movie("m2", "Brief Encounter", ["Drama", "Romance"]),
-  movie("m3", "Night and the City", [" Film noir "]),
-  movie("m4", "Alien 10", []),
-  movie("m5", "Alien 2", ["Sci-fi"]),
+  movieSummary("m1", "The Third Man", ["Drama", "Film noir"], "img-m1"),
+  movieSummary("m2", "Brief Encounter", ["Drama", "Romance"]),
+  movieSummary("m3", "Night and the City", [" Film noir "]),
+  movieSummary("m4", "Alien 10", []),
+  movieSummary("m5", "Alien 2", ["Sci-fi"]),
 ];
 
 /** The movies' titles in reading order. */
@@ -143,9 +96,9 @@ const MOVIE_TITLES = [
 
 /** The series, listed out of reading order: Crime and Drama, one with none. */
 const SERIES: SeriesSummary[] = [
-  series("s1", "Inspector Morse", ["Crime", "Drama"], "img-s1"),
-  series("s2", "Bergerac", ["Crime"]),
-  series("s3", "Line of Duty", []),
+  seriesSummary("s1", "Inspector Morse", ["Crime", "Drama"], "img-s1"),
+  seriesSummary("s2", "Bergerac", ["Crime"]),
+  seriesSummary("s3", "Line of Duty", []),
 ];
 
 /** The series' titles in reading order. */
@@ -163,52 +116,6 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
 });
-
-/**
- * Builds a client whose listings answer the given items at once and whose
- * frames are `data:` URLs.
- *
- * @param listings - The items each listing answers; empty by default.
- * @returns The client and its `listMovies` mock.
- */
-function libraryClient(listings: {
-  movies?: MovieSummary[];
-  series?: SeriesSummary[];
-}): {
-  client: ApiClient;
-  listMovies: ReturnType<typeof vi.fn<ApiClient["listMovies"]>>;
-} {
-  const movies = listings.movies ?? [];
-  const shows = listings.series ?? [];
-  const listMovies = vi
-    .fn<ApiClient["listMovies"]>()
-    .mockResolvedValue({ items: movies, total: movies.length });
-  const client = fakeClient({
-    listMovies,
-    listSeries: vi
-      .fn<ApiClient["listSeries"]>()
-      .mockResolvedValue({ items: shows, total: shows.length }),
-    listContinueWatching: vi
-      .fn<ApiClient["listContinueWatching"]>()
-      .mockResolvedValue({ items: [], total: 0 }),
-    imageUrl: (id) => `data:image/svg+xml,${encodeURIComponent(id)}`,
-  });
-  return { client, listMovies };
-}
-
-/**
- * A client whose listings never answer, holding the page in its loading state.
- *
- * @returns The client.
- */
-function pendingClient(): ApiClient {
-  const pending = (): Promise<never> => new Promise<never>(() => undefined);
-  return fakeClient({
-    listMovies: pending,
-    listSeries: pending,
-    listContinueWatching: pending,
-  });
-}
 
 /**
  * Renders a browse page inside a provider for `client`.
@@ -288,7 +195,7 @@ describe("BrowsePage", () => {
 
   it("tells an unpaired browser so, with no retry", async () => {
     // Asserts: the .notice--error's p.notice__title text; h1 text and class; count of Try again buttons.
-    const { client, listMovies } = libraryClient({ series: SERIES });
+    const { client, listMovies } = listingClient({ series: SERIES });
     listMovies.mockReset();
     listMovies.mockRejectedValue(new ApiError(401, "unauthorized"));
 
@@ -306,7 +213,7 @@ describe("BrowsePage", () => {
 
   it("offers to try again after any other failure, and loads again when asked", async () => {
     // Asserts: the .notice--error's p.notice__title text; the Try again button inside it; listMovies call count; the Movies list once loaded.
-    const { client, listMovies } = libraryClient({
+    const { client, listMovies } = listingClient({
       movies: MOVIES,
       series: SERIES,
     });
@@ -346,7 +253,7 @@ describe("BrowsePage", () => {
     "says $text when the library has none of that kind",
     async ({ kind, text, listings }) => {
       // Asserts: the one .notice--info's p.notice__title text; h1 text and class; counts of lists, comboboxes and alerts.
-      const { client } = libraryClient(listings);
+      const { client } = listingClient(listings);
 
       const { container } = renderBrowse(client, kind);
 
@@ -386,7 +293,7 @@ describe("BrowsePage", () => {
     "shows every one of the $kind as a card in a grid, in reading order",
     async ({ kind, titles, hrefs, absent }) => {
       // Asserts: the named list's tag and class; card titles and link hrefs per direct li; article.title-card per li; the other kind's titles absent; h1.
-      const { client } = libraryClient({ movies: MOVIES, series: SERIES });
+      const { client } = listingClient({ movies: MOVIES, series: SERIES });
 
       renderBrowse(client, kind);
 
@@ -432,7 +339,7 @@ describe("BrowsePage", () => {
     "offers All genres, then each genre of the $kind, in the Genre filter",
     async ({ kind, options }) => {
       // Asserts: the Genre combobox's tag, value, and every option's value and text.
-      const { client } = libraryClient({ movies: MOVIES, series: SERIES });
+      const { client } = listingClient({ movies: MOVIES, series: SERIES });
 
       renderBrowse(client, kind);
 
@@ -449,8 +356,8 @@ describe("BrowsePage", () => {
 
   it("has no Genre filter when none of the kind's titles has a genre", async () => {
     // Asserts: the Movies list; count of comboboxes named Genre.
-    const { client } = libraryClient({
-      movies: [movie("m1", "Alien", []), movie("m2", "Zulu", [])],
+    const { client } = listingClient({
+      movies: [movieSummary("m1", "Alien", []), movieSummary("m2", "Zulu", [])],
       series: SERIES,
     });
 
@@ -462,7 +369,7 @@ describe("BrowsePage", () => {
 
   it("narrows the grid to the chosen genre, and shows every title again for All genres", async () => {
     // Asserts: the grid's card titles after choosing Film noir, then All genres.
-    const { client } = libraryClient({ movies: MOVIES, series: SERIES });
+    const { client } = listingClient({ movies: MOVIES, series: SERIES });
     renderBrowse(client, "movies");
     const select = await screen.findByRole<HTMLSelectElement>("combobox", {
       name: "Genre",
@@ -484,7 +391,7 @@ describe("BrowsePage", () => {
 
   it("preselects the initial genre and shows only its titles", async () => {
     // Asserts: the Genre combobox's value; the grid's card titles.
-    const { client } = libraryClient({ movies: MOVIES, series: SERIES });
+    const { client } = listingClient({ movies: MOVIES, series: SERIES });
 
     renderBrowse(client, "movies", "drama");
 
@@ -500,7 +407,7 @@ describe("BrowsePage", () => {
 
   it("shows every title, with All genres selected, for an unknown initial genre", async () => {
     // Asserts: the Genre combobox's value; the grid's card titles.
-    const { client } = libraryClient({ movies: MOVIES, series: SERIES });
+    const { client } = listingClient({ movies: MOVIES, series: SERIES });
 
     renderBrowse(client, "series", "western");
 

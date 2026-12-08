@@ -57,8 +57,13 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type ApiClient, ApiError } from "../api/client";
-import { fakeClient } from "../api/fakeClient";
 import { LibraryProvider } from "../library/LibraryProvider";
+import {
+  listingClient,
+  movieSummary,
+  pendingClient,
+  seriesSummary,
+} from "../testing/library";
 import { HomePage } from "./HomePage";
 
 /** A movie as `listMovies` lists it. */
@@ -74,72 +79,20 @@ type ContinueWatchingItem = components["schemas"]["ContinueWatchingItem"];
 type Movie = components["schemas"]["Movie"];
 
 /**
- * Builds a movie summary.
- *
- * @param id - The movie's id.
- * @param title - Its title.
- * @param genres - Its genres.
- * @param imageId - Its frame's id; omitted when undefined.
- * @returns The summary.
- */
-function movie(
-  id: string,
-  title: string,
-  genres: string[],
-  imageId?: string,
-): MovieSummary {
-  const base = {
-    id,
-    libraryId: "lib-1",
-    title,
-    genres,
-    addedAt: "2026-08-01T09:00:00Z",
-  };
-  return imageId === undefined ? base : { ...base, imageId };
-}
-
-/**
- * Builds a series summary.
- *
- * @param id - The series' id.
- * @param title - Its title.
- * @param genres - Its genres.
- * @param imageId - Its frame's id; omitted when undefined.
- * @returns The summary.
- */
-function series(
-  id: string,
-  title: string,
-  genres: string[],
-  imageId?: string,
-): SeriesSummary {
-  const base = {
-    id,
-    libraryId: "lib-2",
-    title,
-    genres,
-    seasonCount: 1,
-    episodeCount: 6,
-    addedAt: "2026-08-01T09:00:00Z",
-  };
-  return imageId === undefined ? base : { ...base, imageId };
-}
-
-/**
  * The movies: the first has no frame, so the billboard with seed 0 features
  * the second. Drama is on all three, Film noir on two (too few for a row).
  */
 const MOVIES: MovieSummary[] = [
-  movie("m1", "Brief Encounter", ["Drama", "Romance"]),
-  movie("m2", "The Third Man", ["Drama", "Film noir"], "img-m2"),
-  movie("m3", "Night and the City", ["Drama", "Film noir"], "img-m3"),
+  movieSummary("m1", "Brief Encounter", ["Drama", "Romance"]),
+  movieSummary("m2", "The Third Man", ["Drama", "Film noir"], "img-m2"),
+  movieSummary("m3", "Night and the City", ["Drama", "Film noir"], "img-m3"),
 ];
 
 /** The series: Drama on one (four titles in all), Crime on three. */
 const SERIES: SeriesSummary[] = [
-  series("s1", "Inspector Morse", ["Drama", "Crime"], "img-s1"),
-  series("s2", "Line of Duty", ["Crime"], "img-s2"),
-  series("s3", "Prime Suspect", ["Crime"]),
+  seriesSummary("s1", "Inspector Morse", ["Drama", "Crime"], "img-s1"),
+  seriesSummary("s2", "Line of Duty", ["Crime"], "img-s2"),
+  seriesSummary("s3", "Prime Suspect", ["Crime"]),
 ];
 
 /** Two titles in progress: a movie and an episode. */
@@ -198,42 +151,12 @@ afterEach(() => {
 });
 
 /**
- * Builds a client whose listings answer the given items at once, whose
- * details answer for the billboard, and whose frames are `data:` URLs.
+ * The `getMovie` every listing client here is given: any movie's detail is
+ * {@link MOVIE_DETAIL}, which the billboard reads.
  *
- * @param listings - The items each listing answers; empty by default.
- * @returns The client and its `listMovies` mock.
+ * @returns The detail.
  */
-function libraryClient(listings: {
-  movies?: MovieSummary[];
-  series?: SeriesSummary[];
-  continueWatching?: ContinueWatchingItem[];
-}): {
-  client: ApiClient;
-  listMovies: ReturnType<typeof vi.fn<ApiClient["listMovies"]>>;
-} {
-  const movies = listings.movies ?? [];
-  const shows = listings.series ?? [];
-  const continueWatching = listings.continueWatching ?? [];
-  const listMovies = vi
-    .fn<ApiClient["listMovies"]>()
-    .mockResolvedValue({ items: movies, total: movies.length });
-  const client = fakeClient({
-    listMovies,
-    listSeries: vi
-      .fn<ApiClient["listSeries"]>()
-      .mockResolvedValue({ items: shows, total: shows.length }),
-    listContinueWatching: vi
-      .fn<ApiClient["listContinueWatching"]>()
-      .mockResolvedValue({
-        items: continueWatching,
-        total: continueWatching.length,
-      }),
-    getMovie: vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE_DETAIL),
-    imageUrl: (id) => `data:image/svg+xml,${encodeURIComponent(id)}`,
-  });
-  return { client, listMovies };
-}
+const getMovie: ApiClient["getMovie"] = () => Promise.resolve(MOVIE_DETAIL);
 
 /**
  * Renders the home page inside a provider for `client`.
@@ -261,14 +184,7 @@ function expectHiddenHomeHeading(): void {
 describe("HomePage", () => {
   it("shows a loading status, and its hidden heading, while the library loads", async () => {
     // Asserts: h1 text and class; status text; region count.
-    const pending = (): Promise<never> => new Promise<never>(() => undefined);
-    const client = fakeClient({
-      listMovies: pending,
-      listSeries: pending,
-      listContinueWatching: pending,
-    });
-
-    renderHome(client);
+    renderHome(pendingClient());
 
     expectHiddenHomeHeading();
     await waitFor(() =>
@@ -279,14 +195,7 @@ describe("HomePage", () => {
 
   it("draws the billboard's and the rows' skeletons while the library loads", async () => {
     // Asserts: count of .skeleton--billboard and of .skeleton--row; the one status's text.
-    const pending = (): Promise<never> => new Promise<never>(() => undefined);
-    const client = fakeClient({
-      listMovies: pending,
-      listSeries: pending,
-      listContinueWatching: pending,
-    });
-
-    const { container } = renderHome(client);
+    const { container } = renderHome(pendingClient());
 
     expect(container.querySelectorAll(".skeleton--billboard").length).toBe(1);
     expect(
@@ -300,9 +209,10 @@ describe("HomePage", () => {
 
   it("keeps its loading status mounted, emptied, once the library arrives", async () => {
     // Asserts: the status's text while loading; the status found once loaded is the same node; its text then.
-    const { client, listMovies } = libraryClient({
+    const { client, listMovies } = listingClient({
       movies: MOVIES,
       series: SERIES,
+      getMovie,
     });
     /** Answers the movies listing, held back until the status has spoken. */
     let answerMovies: () => void = () => undefined;
@@ -328,10 +238,11 @@ describe("HomePage", () => {
   it("shows the billboard, then continue watching, recently added, the genres, movies and series, in order", async () => {
     // Asserts: h1 text and class; the h2 text of every region in order; each region found by that name.
     vi.spyOn(Math, "random").mockReturnValue(0);
-    const { client } = libraryClient({
+    const { client } = listingClient({
       movies: MOVIES,
       series: SERIES,
       continueWatching: CONTINUE,
+      getMovie,
     });
 
     renderHome(client);
@@ -360,10 +271,11 @@ describe("HomePage", () => {
 
   it("shows how much of each title in progress is watched", async () => {
     // Asserts: the count of links named "…% watched" in the Continue watching region.
-    const { client } = libraryClient({
+    const { client } = listingClient({
       movies: MOVIES,
       series: SERIES,
       continueWatching: CONTINUE,
+      getMovie,
     });
 
     renderHome(client);
@@ -378,7 +290,11 @@ describe("HomePage", () => {
 
   it("isolates a genre row's heading", async () => {
     // Asserts: the bdi[dir=auto] in the Drama row's h2, and its text.
-    const { client } = libraryClient({ movies: MOVIES, series: SERIES });
+    const { client } = listingClient({
+      movies: MOVIES,
+      series: SERIES,
+      getMovie,
+    });
 
     renderHome(client);
 
@@ -389,7 +305,7 @@ describe("HomePage", () => {
 
   it("says the library is empty and how to fill it, with no billboard or rows", async () => {
     // Asserts: the two texts; h1 text and class; region count.
-    const { client } = libraryClient({});
+    const { client } = listingClient({ getMovie });
 
     renderHome(client);
 
@@ -406,7 +322,7 @@ describe("HomePage", () => {
 
   it("says the library is empty in an info notice, with no alert", async () => {
     // Asserts: the one .notice.notice--info; its p.notice__title text; the sentence's paragraph inside its .notice__body; alert count.
-    const { client } = libraryClient({});
+    const { client } = listingClient({ getMovie });
 
     const { container } = renderHome(client);
 
@@ -429,7 +345,7 @@ describe("HomePage", () => {
 
   it("tells an unpaired browser so, with no retry", async () => {
     // Asserts: alert text and p.notice__title text; h1 text and class; count of Try again buttons.
-    const { client, listMovies } = libraryClient({ series: SERIES });
+    const { client, listMovies } = listingClient({ series: SERIES, getMovie });
     listMovies.mockReset();
     listMovies.mockRejectedValue(new ApiError(401, "unauthorized"));
 
@@ -450,9 +366,10 @@ describe("HomePage", () => {
 
   it("offers to try again after any other failure, and loads again when asked", async () => {
     // Asserts: alert text, notice--error class and p.notice__title text; the Try again button inside it; listMovies call count after Try again; the Movies region once loaded.
-    const { client, listMovies } = libraryClient({
+    const { client, listMovies } = listingClient({
       movies: MOVIES,
       series: SERIES,
+      getMovie,
     });
     listMovies.mockReset();
     listMovies

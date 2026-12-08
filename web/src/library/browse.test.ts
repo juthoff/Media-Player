@@ -29,64 +29,12 @@
  * The functions are pure, so they have no side effects to check beyond
  * scenario 7.
  */
-import type { components } from "@media-player/api-client";
 import { describe, expect, it } from "vitest";
 
 import { deepFreeze } from "../testing/fixtures";
+import { movieSummary, seriesSummary } from "../testing/library";
 import { filterByGenre, genreOptions, titlesOfKind } from "./browse";
 import type { LibraryData, LibraryTitle } from "./buildRows";
-
-/** A movie as `listMovies` lists it. */
-type MovieSummary = components["schemas"]["MovieSummary"];
-
-/** A series as `listSeries` lists it. */
-type SeriesSummary = components["schemas"]["SeriesSummary"];
-
-/**
- * Builds a movie summary.
- *
- * @param id - The movie's id.
- * @param title - Its title.
- * @param genres - Its genres; omitted when undefined.
- * @returns The summary.
- */
-function movieSummary(
-  id: string,
-  title: string,
-  genres?: string[],
-): MovieSummary {
-  const base = {
-    id,
-    libraryId: "lib-1",
-    title,
-    addedAt: "2026-08-01T09:00:00Z",
-  };
-  return genres === undefined ? base : { ...base, genres };
-}
-
-/**
- * Builds a series summary.
- *
- * @param id - The series' id.
- * @param title - Its title.
- * @param genres - Its genres; omitted when undefined.
- * @returns The summary.
- */
-function seriesSummary(
-  id: string,
-  title: string,
-  genres?: string[],
-): SeriesSummary {
-  const base = {
-    id,
-    libraryId: "lib-2",
-    title,
-    seasonCount: 1,
-    episodeCount: 6,
-    addedAt: "2026-08-01T09:00:00Z",
-  };
-  return genres === undefined ? base : { ...base, genres };
-}
 
 /**
  * Builds a movie title.

@@ -250,18 +250,10 @@ function onlyVideo(container: HTMLElement): HTMLVideoElement {
 }
 
 /**
- * The fake clients' pairing calls: the player never pairs,
- * so a call fails the test.
- *
- * @returns A rejection naming the unexpected call.
- */
-function playerNeverPairs(): Promise<never> {
-  return Promise.reject(new Error("the player must not pair"));
-}
-
-/**
  * Builds a client whose calls resolve at once: the movie, then
  * {@link FIRST_URL}, then {@link SECOND_URL} on the next stream request.
+ * Every other operation rejects if called: {@link MOVIE} is no
+ * episode and has no subtitle tracks, and the player never pairs.
  *
  * @returns The client and its `createStreamUrl` mock.
  */
@@ -273,20 +265,10 @@ function resolvingClient(): {
     .fn<ApiClient["createStreamUrl"]>()
     .mockResolvedValueOnce(stream(FIRST_URL))
     .mockResolvedValueOnce(stream(SECOND_URL));
-  const client: ApiClient = {
-    ...fakeClient(),
+  const client = fakeClient({
     getMovie: vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE),
-    getEpisode: vi
-      .fn<ApiClient["getEpisode"]>()
-      .mockRejectedValue(new Error("not an episode test")),
     createStreamUrl,
-    getSubtitle: vi
-      .fn<ApiClient["getSubtitle"]>()
-      .mockRejectedValue(new Error("MOVIE has no subtitle tracks")),
-    claimPairing: playerNeverPairs,
-    startPairing: playerNeverPairs,
-    issuePairing: playerNeverPairs,
-  };
+  });
   return { client, createStreamUrl };
 }
 
@@ -611,22 +593,12 @@ describe("PlayerPage", () => {
   it("shows the not-playable alert when the server refuses the title", async () => {
     // Asserts: alert role text.
     const failure = await apiError(409, "not_playable");
-    const client: ApiClient = {
-      ...fakeClient(),
+    const client = fakeClient({
       getMovie: vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE),
-      getEpisode: vi
-        .fn<ApiClient["getEpisode"]>()
-        .mockRejectedValue(new Error("not an episode test")),
       createStreamUrl: vi
         .fn<ApiClient["createStreamUrl"]>()
         .mockRejectedValue(failure),
-      getSubtitle: vi
-        .fn<ApiClient["getSubtitle"]>()
-        .mockRejectedValue(new Error("MOVIE has no subtitle tracks")),
-      claimPairing: playerNeverPairs,
-      startPairing: playerNeverPairs,
-      issuePairing: playerNeverPairs,
-    };
+    });
 
     render(<PlayerPage client={client} item={ITEM} />);
 
@@ -750,22 +722,15 @@ describe("PlayerPage subtitles", () => {
     const getSubtitle = vi
       .fn<ApiClient["getSubtitle"]>()
       .mockResolvedValue("WEBVTT\n");
-    const client: ApiClient = {
-      ...fakeClient(),
+    const client = fakeClient({
       getMovie: vi
         .fn<ApiClient["getMovie"]>()
         .mockResolvedValue(SUBTITLED_MOVIE),
-      getEpisode: vi
-        .fn<ApiClient["getEpisode"]>()
-        .mockRejectedValue(new Error("not an episode test")),
       createStreamUrl: vi
         .fn<ApiClient["createStreamUrl"]>()
         .mockResolvedValue(stream(FIRST_URL)),
       getSubtitle,
-      claimPairing: playerNeverPairs,
-      startPairing: playerNeverPairs,
-      issuePairing: playerNeverPairs,
-    };
+    });
 
     const { container } = render(<PlayerPage client={client} item={ITEM} />);
 
@@ -799,14 +764,10 @@ describe("PlayerPage subtitles", () => {
       .mockResolvedValue("WEBVTT\n");
     /** Settles the renewal's stream request when the test says so. */
     let renew: (value: StreamUrl) => void = () => undefined;
-    const client: ApiClient = {
-      ...fakeClient(),
+    const client = fakeClient({
       getMovie: vi
         .fn<ApiClient["getMovie"]>()
         .mockResolvedValue(SUBTITLED_MOVIE),
-      getEpisode: vi
-        .fn<ApiClient["getEpisode"]>()
-        .mockRejectedValue(new Error("not an episode test")),
       createStreamUrl: vi
         .fn<ApiClient["createStreamUrl"]>()
         .mockResolvedValueOnce(stream(FIRST_URL))
@@ -817,10 +778,7 @@ describe("PlayerPage subtitles", () => {
             }),
         ),
       getSubtitle,
-      claimPairing: playerNeverPairs,
-      startPairing: playerNeverPairs,
-      issuePairing: playerNeverPairs,
-    };
+    });
     /** The `src` of the one `<track>`, or null when there is none. */
     const trackSrc = (root: HTMLElement): string | null =>
       root.querySelector("video track")?.getAttribute("src") ?? null;
@@ -872,22 +830,12 @@ describe("PlayerPage audio", () => {
   it("plays the remembered audio language once metadata loads and remembers a new choice", async () => {
     // Asserts: each browser track's enabled flag and the Audio combobox's value; the stored preference after choosing English.
     localStorage.setItem(AUDIO_PREFERENCE_KEY, "de");
-    const client: ApiClient = {
-      ...fakeClient(),
+    const client = fakeClient({
       getMovie: vi.fn<ApiClient["getMovie"]>().mockResolvedValue(DUBBED_MOVIE),
-      getEpisode: vi
-        .fn<ApiClient["getEpisode"]>()
-        .mockRejectedValue(new Error("not an episode test")),
       createStreamUrl: vi
         .fn<ApiClient["createStreamUrl"]>()
         .mockResolvedValue(stream(FIRST_URL)),
-      getSubtitle: vi
-        .fn<ApiClient["getSubtitle"]>()
-        .mockRejectedValue(new Error("DUBBED_MOVIE has no subtitle tracks")),
-      claimPairing: playerNeverPairs,
-      startPairing: playerNeverPairs,
-      issuePairing: playerNeverPairs,
-    };
+    });
     const { container } = render(<PlayerPage client={client} item={ITEM} />);
     await waitFor(() => expect(videoSrc(container)).toBe(FIRST_URL));
     const video = onlyVideo(container);
@@ -1183,15 +1131,14 @@ describe("PlayerPage start", () => {
     "seeks to $currentTime on loadedmetadata with $label",
     async ({ start, currentTime }) => {
       // Asserts: the video's currentTime after loadedmetadata.
-      const client: ApiClient = {
-        ...fakeClient(),
+      const client = fakeClient({
         getMovie: vi
           .fn<ApiClient["getMovie"]>()
           .mockResolvedValue(STARTED_MOVIE),
         createStreamUrl: vi
           .fn<ApiClient["createStreamUrl"]>()
           .mockResolvedValue(stream(FIRST_URL)),
-      };
+      });
       const { container } = render(
         <PlayerPage client={client} item={ITEM} start={start} />,
       );
