@@ -3,9 +3,12 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/library"
 )
 
 // timeLayout is how timestamps are stored: RFC 3339 in UTC, to the second.
@@ -67,9 +70,17 @@ func parseWrittenAt(v sql.NullString) (time.Time, error) {
 	return t, nil
 }
 
-// formatTime renders t for storage, in UTC and truncated to the second.
+// storedTime is t as storage keeps it: in UTC and truncated to the second, the
+// one statement of that rule. formatTime renders through it, and a repository
+// returns a timestamp it just wrote through it, so the value a caller gets back
+// compares equal to the same row read back later.
+func storedTime(t time.Time) time.Time {
+	return t.UTC().Truncate(time.Second)
+}
+
+// formatTime renders t for storage, as storedTime has it.
 func formatTime(t time.Time) string {
-	return t.UTC().Truncate(time.Second).Format(timeLayout)
+	return storedTime(t).Format(timeLayout)
 }
 
 // parseTime reads a stored timestamp back. Its failure means the index row is
@@ -232,4 +243,36 @@ func queryAll[T any](ctx context.Context, q queryer, scan func(rowScanner) (T, e
 		return nil, err
 	}
 	return all, nil
+}
+
+// existingIdentity is the identity lookup the movie, series, season and episode
+// Upserts share: query, run with args inside tx, selects the id and added_at
+// of the row the title's natural key names, if there is one.
+//
+// A miss mints an id under prefix and takes now as addedAt; a hit returns the
+// stored id and its parsed added_at. existed says the row was there with an id
+// that is not empty, which is what replaceGenres needs to know: whether the
+// title may already own genre rows. Errors come back as the driver or parseTime
+// reported them, neither translated nor wrapped, for writeTx to translate.
+func existingIdentity(
+	ctx context.Context,
+	tx *sql.Tx,
+	prefix string,
+	now time.Time,
+	query string,
+	args ...any,
+) (id string, addedAt time.Time, existed bool, err error) {
+	var existingID, existingAddedAt string
+	err = tx.QueryRowContext(ctx, query, args...).Scan(&existingID, &existingAddedAt)
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return library.NewID(prefix), now, false, nil
+	case err != nil:
+		return "", time.Time{}, false, err
+	}
+	if addedAt, err = parseTime(existingAddedAt); err != nil {
+		return "", time.Time{}, false, err
+	}
+	return existingID, addedAt, existingID != "", nil
 }

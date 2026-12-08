@@ -209,8 +209,8 @@ func (n NewPairingAttempt) record(now time.Time) library.PairingAttempt {
 	return library.PairingAttempt{
 		ID:         library.NewID(library.PrefixPairing),
 		DeviceName: n.DeviceName,
-		CreatedAt:  now.UTC().Truncate(time.Second),
-		ExpiresAt:  now.Add(n.Lifetime).UTC().Truncate(time.Second),
+		CreatedAt:  storedTime(now),
+		ExpiresAt:  storedTime(now.Add(n.Lifetime)),
 	}
 }
 
@@ -532,7 +532,7 @@ func mintDevice(ctx context.Context, tx *sql.Tx, name string, now time.Time) (li
 	device := library.Device{
 		ID:        library.NewID(library.PrefixDevice),
 		Name:      name,
-		CreatedAt: now.UTC().Truncate(time.Second),
+		CreatedAt: storedTime(now),
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO device (id, name, token_hash, created_at, paired_at, last_seen_at)

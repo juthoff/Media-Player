@@ -3,7 +3,6 @@ package storage
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"time"
 
@@ -50,22 +49,15 @@ func (r *MovieRepo) Upsert(ctx context.Context, movie library.Movie) (library.Mo
 		stored = movie
 		stored.UpdatedAt = now
 
-		var existingID, existingAddedAt string
-		err := tx.QueryRowContext(ctx,
+		var (
+			existed bool
+			err     error
+		)
+		stored.ID, stored.AddedAt, existed, err = existingIdentity(ctx, tx, library.PrefixMovie, now,
 			`SELECT id, added_at FROM movie WHERE media_file_id = ?`,
-			movie.MediaFileID).Scan(&existingID, &existingAddedAt)
-
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			stored.ID = library.NewID(library.PrefixMovie)
-			stored.AddedAt = now
-		case err != nil:
+			movie.MediaFileID)
+		if err != nil {
 			return err
-		default:
-			stored.ID = existingID
-			if stored.AddedAt, err = parseTime(existingAddedAt); err != nil {
-				return err
-			}
 		}
 
 		_, err = tx.ExecContext(ctx, `
@@ -86,14 +78,14 @@ func (r *MovieRepo) Upsert(ctx context.Context, movie library.Movie) (library.Mo
 		if err != nil {
 			return err
 		}
-		return replaceGenres(ctx, tx, movieGenres, stored.ID, existingID != "", stored.Genres)
+		return replaceGenres(ctx, tx, movieGenres, stored.ID, existed, stored.Genres)
 	})
 	if err != nil {
 		return library.Movie{}, fmt.Errorf("writing a movie: %w", err)
 	}
 
-	stored.AddedAt = stored.AddedAt.UTC().Truncate(time.Second)
-	stored.UpdatedAt = stored.UpdatedAt.UTC().Truncate(time.Second)
+	stored.AddedAt = storedTime(stored.AddedAt)
+	stored.UpdatedAt = storedTime(stored.UpdatedAt)
 	return stored, nil
 }
 

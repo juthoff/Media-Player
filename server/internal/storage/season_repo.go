@@ -3,7 +3,6 @@ package storage
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"time"
 
@@ -53,22 +52,12 @@ func (r *SeasonRepo) Upsert(ctx context.Context, season library.Season) (library
 		stored = season
 		stored.UpdatedAt = now
 
-		var existingID, existingAddedAt string
-		err := tx.QueryRowContext(ctx,
+		var err error
+		stored.ID, stored.AddedAt, _, err = existingIdentity(ctx, tx, library.PrefixSeason, now,
 			`SELECT id, added_at FROM season WHERE series_id = ? AND number = ?`,
-			season.SeriesID, season.Number).Scan(&existingID, &existingAddedAt)
-
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			stored.ID = library.NewID(library.PrefixSeason)
-			stored.AddedAt = now
-		case err != nil:
+			season.SeriesID, season.Number)
+		if err != nil {
 			return err
-		default:
-			stored.ID = existingID
-			if stored.AddedAt, err = parseTime(existingAddedAt); err != nil {
-				return err
-			}
 		}
 
 		// Spelled out rather than built from seasonColumns, which is alias-qualified
@@ -93,8 +82,8 @@ func (r *SeasonRepo) Upsert(ctx context.Context, season library.Season) (library
 
 	// Truncated like every other repository's returned timestamps, so a value from
 	// here compares equal to the same row read back later.
-	stored.AddedAt = stored.AddedAt.UTC().Truncate(time.Second)
-	stored.UpdatedAt = stored.UpdatedAt.UTC().Truncate(time.Second)
+	stored.AddedAt = storedTime(stored.AddedAt)
+	stored.UpdatedAt = storedTime(stored.UpdatedAt)
 	// EpisodeCount is read, never written; an upserted value reports what the
 	// caller supplied rather than the count seasonColumns computes.
 	return stored, nil

@@ -172,22 +172,15 @@ func upsertOne(ctx context.Context, tx *sql.Tx, episode library.Episode, now tim
 	stored := episode
 	stored.UpdatedAt = now
 
-	var existingID, existingAddedAt string
-	err := tx.QueryRowContext(ctx,
+	var (
+		existed bool
+		err     error
+	)
+	stored.ID, stored.AddedAt, existed, err = existingIdentity(ctx, tx, library.PrefixEpisode, now,
 		`SELECT id, added_at FROM episode WHERE media_file_id = ?`,
-		episode.MediaFileID).Scan(&existingID, &existingAddedAt)
-
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		stored.ID = library.NewID(library.PrefixEpisode)
-		stored.AddedAt = now
-	case err != nil:
+		episode.MediaFileID)
+	if err != nil {
 		return library.Episode{}, err
-	default:
-		stored.ID = existingID
-		if stored.AddedAt, err = parseTime(existingAddedAt); err != nil {
-			return library.Episode{}, err
-		}
 	}
 
 	_, err = tx.ExecContext(ctx, `
@@ -216,12 +209,12 @@ func upsertOne(ctx context.Context, tx *sql.Tx, episode library.Episode, now tim
 	// genres: UpsertMany's per-statement rollback undoes only the statement
 	// that failed, and genres written first would outlive the episode they were
 	// written for.
-	if err := replaceGenres(ctx, tx, episodeGenres, stored.ID, existingID != "", stored.Genres); err != nil {
+	if err := replaceGenres(ctx, tx, episodeGenres, stored.ID, existed, stored.Genres); err != nil {
 		return library.Episode{}, fmt.Errorf("%w: %w", errGenreWrite, err)
 	}
 
-	stored.AddedAt = stored.AddedAt.UTC().Truncate(time.Second)
-	stored.UpdatedAt = stored.UpdatedAt.UTC().Truncate(time.Second)
+	stored.AddedAt = storedTime(stored.AddedAt)
+	stored.UpdatedAt = storedTime(stored.UpdatedAt)
 	return stored, nil
 }
 

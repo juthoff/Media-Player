@@ -47,8 +47,8 @@ func (r *LibraryRepo) Sync(ctx context.Context, configured []library.Library) ([
 			}
 			// Truncated like every other repository's returned timestamps, so a
 			// value from here compares equal to the same row read back later.
-			stored.CreatedAt = stored.CreatedAt.UTC().Truncate(time.Second)
-			stored.UpdatedAt = stored.UpdatedAt.UTC().Truncate(time.Second)
+			stored.CreatedAt = storedTime(stored.CreatedAt)
+			stored.UpdatedAt = storedTime(stored.UpdatedAt)
 			synced = append(synced, stored)
 		}
 		return nil

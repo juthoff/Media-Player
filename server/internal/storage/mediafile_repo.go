@@ -280,8 +280,8 @@ func upsertMediaFileOne(ctx context.Context, tx *sql.Tx, file library.MediaFile,
 	// Return the timestamps as they were stored rather than as they were
 	// computed, so a caller comparing a returned value against a later read
 	// does not trip over the sub-second precision that storage discards.
-	stored.CreatedAt = stored.CreatedAt.UTC().Truncate(time.Second)
-	stored.UpdatedAt = stored.UpdatedAt.UTC().Truncate(time.Second)
+	stored.CreatedAt = storedTime(stored.CreatedAt)
+	stored.UpdatedAt = storedTime(stored.UpdatedAt)
 	return stored, nil
 }
 

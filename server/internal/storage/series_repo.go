@@ -3,7 +3,6 @@ package storage
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"time"
 
@@ -79,22 +78,15 @@ func (r *SeriesRepo) Upsert(ctx context.Context, series library.Series) (library
 		stored = series
 		stored.UpdatedAt = now
 
-		var existingID, existingAddedAt string
-		err := tx.QueryRowContext(ctx,
+		var (
+			existed bool
+			err     error
+		)
+		stored.ID, stored.AddedAt, existed, err = existingIdentity(ctx, tx, library.PrefixSeries, now,
 			`SELECT id, added_at FROM series WHERE library_id = ? AND folder_name = ?`,
-			series.LibraryID, series.FolderName).Scan(&existingID, &existingAddedAt)
-
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			stored.ID = library.NewID(library.PrefixSeries)
-			stored.AddedAt = now
-		case err != nil:
+			series.LibraryID, series.FolderName)
+		if err != nil {
 			return err
-		default:
-			stored.ID = existingID
-			if stored.AddedAt, err = parseTime(existingAddedAt); err != nil {
-				return err
-			}
 		}
 
 		// Spelled out rather than built from seriesColumns, which is alias-qualified
@@ -114,7 +106,7 @@ func (r *SeriesRepo) Upsert(ctx context.Context, series library.Series) (library
 		if err != nil {
 			return err
 		}
-		return replaceGenres(ctx, tx, seriesGenres, stored.ID, existingID != "", stored.FolderGenres)
+		return replaceGenres(ctx, tx, seriesGenres, stored.ID, existed, stored.FolderGenres)
 	})
 	if err != nil {
 		return library.Series{}, fmt.Errorf("writing a series: %w", err)
@@ -122,8 +114,8 @@ func (r *SeriesRepo) Upsert(ctx context.Context, series library.Series) (library
 
 	// Truncated like every other repository's returned timestamps, so a value from
 	// here compares equal to the same row read back later.
-	stored.AddedAt = stored.AddedAt.UTC().Truncate(time.Second)
-	stored.UpdatedAt = stored.UpdatedAt.UTC().Truncate(time.Second)
+	stored.AddedAt = storedTime(stored.AddedAt)
+	stored.UpdatedAt = storedTime(stored.UpdatedAt)
 	// The counts are read, never written; an upserted value reports what the
 	// caller supplied rather than inventing a number.
 	return stored, nil
