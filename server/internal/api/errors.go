@@ -284,19 +284,21 @@ func (s *Server) handleBindError(w http.ResponseWriter, r *http.Request, err err
 
 // The routes whose requests carry a value that must not reach a log, as
 // ServeMux reports the pattern a request matched. They are the patterns the
-// generated code registers, which has no base URL here (see Handler).
+// generated code registers, which has no base URL here (see Handler). Each is
+// the method and the path the request log writes for the route, which is the
+// contract's spelling of it.
 const (
 	// streamMediaPattern is streamMedia's route: the token in its path is a
 	// signed credential until it expires.
-	streamMediaPattern = http.MethodGet + " /stream/{token}"
+	streamMediaPattern = http.MethodGet + " " + redactedStreamPath
 	// getImagePattern is getImage's route: the id in its path is the whole
 	// credential and never expires (ADR 0010).
-	getImagePattern = http.MethodGet + " /api/v1/images/{id}"
+	getImagePattern = http.MethodGet + " " + redactedImagePath
 	// getSubtitlePattern is getSubtitle's route. Its id is not the credential
 	// — the device token is — but it is kept out of the log all the same, as
 	// ADR 0019 requires: it names a file of the film's dialogue and never
 	// expires.
-	getSubtitlePattern = http.MethodGet + " /api/v1/subtitles/{id}"
+	getSubtitlePattern = http.MethodGet + " " + redactedSubtitlePath
 )
 
 // streamLoggableParams are the parameters on streamMedia whose rejected values

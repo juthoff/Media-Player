@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -91,19 +92,15 @@ const jsonWriteTimeout = 30 * time.Second
 // never expires, and ADR 0019 asks for it to be kept out of the log as an
 // image id is.
 func redactPath(r *http.Request) string {
-	switch {
-	case isStreamPath(r):
-		return redactedStreamPath
-	case isImagePath(r):
-		return redactedImagePath
-	case isSubtitlePath(r):
-		return redactedSubtitlePath
-	default:
-		if withheld, ok := withheldPath(r); ok {
-			return withheld
+	for _, route := range redactedRoutes {
+		if routesUnder(r, route.segments) {
+			return route.redacted
 		}
-		return r.URL.Path
 	}
+	if withheld, ok := withheldPath(r); ok {
+		return withheld
+	}
+	return r.URL.Path
 }
 
 // withheldPath renders a path that does not route to the streaming, image or
@@ -124,8 +121,10 @@ func redactPath(r *http.Request) string {
 // escapes puts a request it made under the streaming route in the log.
 func withheldPath(r *http.Request) (string, bool) {
 	decoded := path.Clean(r.URL.Path)
-	if !underPrefix(decoded, streamPrefix) && !underPrefix(decoded, imagePrefix) &&
-		!underPrefix(decoded, subtitlePrefix) {
+	namesRoute := slices.ContainsFunc(redactedRoutes, func(route redactedRoute) bool {
+		return underPrefix(decoded, route.prefix)
+	})
+	if !namesRoute {
 		return "", false
 	}
 
@@ -192,35 +191,47 @@ func isStreamPath(r *http.Request) bool {
 	return routesUnder(r, streamSegments)
 }
 
-// isImagePath reports whether a request will be routed to the thumbnail
-// route, whatever spelling it arrived in.
-//
-// redactPath is this function's only caller, unlike isStreamPath's two: an
-// image is small enough that jsonWriteTimeout already suits it, so nothing
-// needs to skip the write deadline for it the way isStreamPath's second caller
-// does for a stream. It classifies by routesUnder for the identical reason
-// isStreamPath does, an encoded letter included — see that function's doc.
-func isImagePath(r *http.Request) bool {
-	return routesUnder(r, imageSegments)
-}
-
-// isSubtitlePath reports whether a request will be routed to the subtitle
-// route, whatever spelling it arrived in. Like isImagePath it has redactPath as
-// its only caller, and classifies by routesUnder for the reason isStreamPath
-// gives.
-func isSubtitlePath(r *http.Request) bool {
-	return routesUnder(r, subtitleSegments)
-}
-
 // streamSegments is streamPrefix as the literal segments routesUnder compares.
 var streamSegments = prefixSegments(streamPrefix)
 
-// imageSegments is imagePrefix as the literal segments routesUnder compares.
-var imageSegments = prefixSegments(imagePrefix)
+// redactedRoute is one route whose requests are logged as the route rather
+// than as the path they carried.
+type redactedRoute struct {
+	// prefix is the route's path prefix, trailing separator included. It is
+	// what withheldPath looks for in a decoded path.
+	prefix string
+	// redacted is what a request to the route is logged as.
+	redacted string
+	// segments is prefix as the literal segments routesUnder compares, which
+	// is how redactPath decides that a request is routed here.
+	segments []string
+}
 
-// subtitleSegments is subtitlePrefix as the literal segments routesUnder
-// compares.
-var subtitleSegments = prefixSegments(subtitlePrefix)
+// redactedRoutes are the routes redactPath and withheldPath both go by, so
+// the two cannot disagree about which routes carry a value to keep out of a
+// log. No request is routed under two of them, so their order decides nothing.
+//
+// An image or a subtitle is classified by routesUnder for the reason
+// isStreamPath gives, an encoded letter included. Only the stream entry has a
+// second reader: an image or a subtitle is small enough that jsonWriteTimeout
+// suits it, so nothing skips the write deadline for either.
+var redactedRoutes = []redactedRoute{
+	{
+		prefix:   streamPrefix,
+		redacted: redactedStreamPath,
+		segments: streamSegments,
+	},
+	{
+		prefix:   imagePrefix,
+		redacted: redactedImagePath,
+		segments: prefixSegments(imagePrefix),
+	},
+	{
+		prefix:   subtitlePrefix,
+		redacted: redactedSubtitlePath,
+		segments: prefixSegments(subtitlePrefix),
+	},
+}
 
 // prefixSegments splits a route prefix into its literal segments, once, at
 // package initialisation rather than on every request.

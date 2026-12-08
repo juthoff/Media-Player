@@ -271,8 +271,19 @@ func isRedactedAsSubtitle(req *http.Request) bool {
 	return redactPath(req) == redactedSubtitleLiteral
 }
 
-// checkClassifiersAgree fails t when isStreamPath, isImagePath or the subtitle
-// redaction disagrees with the route mux picks for req.
+// redactedImageLiteral is the contract's spelling of the image route, spelled
+// out for the reason redactedSubtitleLiteral is.
+const redactedImageLiteral = "/api/v1/images/{id}"
+
+// isRedactedAsImage reports whether redactPath logs req as the image route. It
+// is the image route's classifier for checkClassifiersAgree, asked of the log
+// line as isRedactedAsSubtitle is.
+func isRedactedAsImage(req *http.Request) bool {
+	return redactPath(req) == redactedImageLiteral
+}
+
+// checkClassifiersAgree fails t when isStreamPath, the image redaction or the
+// subtitle redaction disagrees with the route mux picks for req.
 //
 // The rule is an implication in each direction rather than an equality, on
 // purpose. A request the mux sends to the stream, image or subtitle handler
@@ -299,7 +310,7 @@ func checkClassifiersAgree(t testing.TB, mux *http.ServeMux, req *http.Request) 
 		classify func(*http.Request) bool
 	}{
 		{pattern: streamPattern, classify: isStreamPath},
-		{pattern: imagePattern, classify: isImagePath},
+		{pattern: imagePattern, classify: isRedactedAsImage},
 		{pattern: subtitlePattern, classify: isRedactedAsSubtitle},
 	} {
 		classified := route.classify(req)
@@ -314,8 +325,8 @@ func checkClassifiersAgree(t testing.TB, mux *http.ServeMux, req *http.Request) 
 	}
 }
 
-// FuzzPathClassifiers holds isStreamPath, isImagePath and the subtitle
-// redaction to the server's own routing table for request targets nobody
+// FuzzPathClassifiers holds isStreamPath and the image and subtitle
+// redactions to the server's own routing table for request targets nobody
 // thought to list.
 //
 // #353 was exactly a spelling nobody had listed, so the mux is the oracle and
