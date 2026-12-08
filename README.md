@@ -59,6 +59,7 @@ Media-Player/
 │   │   ├── auth/              # device tokens, pairing, the admin token
 │   │   ├── cachefile/         # the thumbnail and subtitle caches' file names, and the owner rule
 │   │   ├── config/            # library roots, paths, secrets
+│   │   ├── contracttest/      # test support: finds and parses the contract for the contract checks
 │   │   ├── fakeexec/          # test support: stand-in ffprobe / ffmpeg scripts
 │   │   ├── hostname/          # host-name spelling and the LAN-only zones the host check answers
 │   │   ├── library/           # domain: movies, series, seasons, episodes

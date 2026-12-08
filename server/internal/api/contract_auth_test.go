@@ -13,9 +13,9 @@
 // gives: the open set is observed by sending requests through the real chain,
 // not by reading the unexported list the middleware consults. The contract is
 // parsed into a generic yaml.Node tree, as server/contract_test.go and
-// internal/scanner/contract_internal_test.go do, and the small helpers that
-// walk it are restated here because a _test.go file cannot be imported across
-// packages.
+// internal/scanner/contract_internal_test.go do; internal/contracttest finds
+// it, parses it and reads a mapping's keys for this file and the scanner's
+// alike.
 //
 // Scenarios:
 //  1. specOpenRoutes reads the open operations out of a document — checks, per
@@ -29,12 +29,15 @@
 //     empty requirement, that the contract's open set is non-empty, the routes
 //     answering anything but 401 with no credential that the contract does not
 //     mark open, and the operations the contract marks open that answer 401.
+//  3. the contract is read through a path inside the server module (#33) —
+//     checks, through contracttest.CheckPath run from this package's
+//     directory: that contracttest.Path does not climb out of the module root
+//     with `..`, and that it names the same file as the repository's
+//     contracts/openapi.yaml.
 package api_test
 
 import (
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -42,6 +45,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/juthoff/Media-Player/server/internal/api"
+	"github.com/juthoff/Media-Player/server/internal/contracttest"
 )
 
 // TestSpecOpenRoutes checks how specOpenRoutes reads an operation's security
@@ -219,13 +223,13 @@ func TestOpenRoutesMatchContract(t *testing.T) {
 	// server's open routes and the contract's.
 	t.Parallel()
 
-	root := loadContract(t)
+	root := contracttest.Load(t)
 
 	// The comparison below means something only if an operation without an
 	// override actually needs a credential. A global requirement that is missing,
 	// empty, or holds the empty requirement would make every operation open in
 	// the contract's own terms, whatever specOpenRoutes reports.
-	global := field(root, "security")
+	global := contracttest.Field(root, "security")
 	if global == nil || global.Kind != yaml.SequenceNode || len(global.Content) == 0 {
 		t.Fatal("contracts/openapi.yaml: the top-level security is missing or empty, so every " +
 			"operation without an override would be open")
@@ -262,6 +266,19 @@ func TestOpenRoutesMatchContract(t *testing.T) {
 	}
 }
 
+// TestContractPathIsInsideModule checks that this package reads the contract
+// through a path inside the server module — scenario 3. go test's cache key
+// ignores files opened outside the module root, so a contract read from
+// outside it lets a stale cached pass survive an edit to the contract.
+// contracttest.Path walks up from the working directory, which under go test
+// is this package's own, so the check runs from here as well as from
+// contracttest's own tests.
+func TestContractPathIsInsideModule(t *testing.T) {
+	t.Parallel()
+
+	contracttest.CheckPath(t, "the open-route comparison")
+}
+
 // missingFrom returns, sorted, the keys of have that are absent from want.
 // Sorting keeps the failure message stable from one run to the next.
 func missingFrom(have, want map[string]bool) []string {
@@ -276,7 +293,7 @@ func missingFrom(have, want map[string]bool) []string {
 }
 
 // parseDocument parses an inline YAML document and returns its root mapping,
-// the same node loadContract returns for the real contract.
+// the same node contracttest.Load returns for the real contract.
 func parseDocument(t *testing.T, body string) *yaml.Node {
 	t.Helper()
 
@@ -288,79 +305,6 @@ func parseDocument(t *testing.T, body string) *yaml.Node {
 		t.Fatal("inline document: expected a single YAML document whose root is a mapping")
 	}
 	return doc.Content[0]
-}
-
-// contractPath locates the checked-in contract by walking up from the test's
-// working directory until it finds testdata/openapi.yaml — server/testdata's
-// symlink to contracts/openapi.yaml. The contract is opened through that link
-// rather than directly because `go test` leaves files opened outside the module
-// root out of its cache key, so a direct read would let an edited contract
-// pass from the cache (#33); the link's path lies inside the module, and
-// os.Stat follows it to the contract's own mtime and size. `go test` runs this
-// package from server/internal/api, not the module root. A module checked out
-// without the surrounding repository leaves the link dangling, which os.Stat
-// does not find, so the caller skips rather than fails.
-func contractPath(t *testing.T) string {
-	t.Helper()
-
-	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("os.Getwd: %v", err)
-	}
-	for {
-		path := filepath.Join(dir, "testdata", "openapi.yaml")
-		if _, err := os.Stat(path); err == nil {
-			return path
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Skip("skipping: testdata/openapi.yaml (the link to contracts/openapi.yaml) not found or dangling above this package — " +
-				"the server module appears to be checked out without the surrounding repository")
-		}
-		dir = parent
-	}
-}
-
-// loadContract parses the contract into a generic node tree and returns its
-// root mapping. A missing or unparseable contract is a hard failure rather than
-// a skip: contractPath has already established that the file exists, so at
-// this point it is expected to parse.
-func loadContract(t *testing.T) *yaml.Node {
-	t.Helper()
-
-	path := contractPath(t)
-	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
-
-	var doc yaml.Node
-	if err := yaml.Unmarshal(body, &doc); err != nil {
-		t.Fatalf("parse %s: %v", path, err)
-	}
-	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 {
-		t.Fatalf("%s: expected a single YAML document, got %d", path, len(doc.Content))
-	}
-	root := doc.Content[0]
-	if root.Kind != yaml.MappingNode {
-		t.Fatalf("%s: expected the document root to be a mapping", path)
-	}
-	return root
-}
-
-// field returns the value stored under one key of a mapping, or nil if the
-// node is not a mapping or has no such key. Returning nil rather than a zero
-// node keeps the caller's "is it there at all?" check readable.
-func field(n *yaml.Node, key string) *yaml.Node {
-	if n == nil || n.Kind != yaml.MappingNode {
-		return nil
-	}
-	for i := 0; i+1 < len(n.Content); i += 2 {
-		if n.Content[i].Value == key {
-			return n.Content[i+1]
-		}
-	}
-	return nil
 }
 
 // operationMethods are the keys of an OpenAPI path item that name an
@@ -385,7 +329,7 @@ func specOpenRoutes(t *testing.T, root *yaml.Node) map[string]bool {
 	t.Helper()
 
 	open := map[string]bool{}
-	paths := field(root, "paths")
+	paths := contracttest.Field(root, "paths")
 	if paths == nil || paths.Kind != yaml.MappingNode {
 		t.Fatal("the document has no `paths` mapping, so it marks nothing open or closed")
 	}
@@ -399,7 +343,7 @@ func specOpenRoutes(t *testing.T, root *yaml.Node) map[string]bool {
 			if !operationMethods[method] {
 				continue
 			}
-			if isOpen(field(operation, "security")) {
+			if isOpen(contracttest.Field(operation, "security")) {
 				open[strings.ToUpper(method)+" "+path] = true
 			}
 		}

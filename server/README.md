@@ -80,9 +80,11 @@ the ordering: `internal/webui` embeds the bundle, so a race there ships a binary
 `go test` drops opened paths outside the module root from its cache key while still caching the
 result. The contract is therefore never opened at `../contracts/openapi.yaml`: the root tests and
 the contract checks in `internal/api` and `internal/scanner` open it through `testdata/openapi.yaml`,
-a symlink whose path lies inside the module. The cache records that path and stats it through the
-link, so a contract edit changes the key and a bare `go test ./...` re-runs them (#33). Each of the
-three packages checks that its contract path stays inside the module and names the same file as
+a symlink whose path lies inside the module. The root tests name that path themselves; the other two
+reach it through `internal/contracttest`, which walks up to it from the directory the test runs in.
+The cache records that path and stats it through the link, so a contract edit changes the key and a
+bare `go test ./...` re-runs them (#33). Each of the three packages, and `internal/contracttest`
+itself, checks that its contract path stays inside the module and names the same file as
 `../contracts/openapi.yaml`, and the root package checks that the link is still a link, because a
 regular-file copy would drift silently.
 

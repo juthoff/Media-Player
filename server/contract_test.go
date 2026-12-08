@@ -139,13 +139,14 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/juthoff/Media-Player/server/internal/contracttest"
 )
 
 // contractPath locates the checked-in contract through testdata/openapi.yaml,
@@ -158,6 +159,11 @@ import (
 // in generate_script_test.go, is still called first so that a module checked
 // out without the surrounding repository — where the link dangles — skips
 // rather than fails.
+//
+// internal/contracttest.Path reaches the same link for the packages below the
+// module root, by walking up to it and skipping where it finds none. This
+// package names the link itself instead: with the repository present, a link
+// that is missing is a failure here, not a skip.
 func contractPath(t *testing.T) string {
 	t.Helper()
 
@@ -166,30 +172,13 @@ func contractPath(t *testing.T) string {
 }
 
 // loadContract parses the contract into a generic node tree and returns its root
-// mapping. A missing or unparseable contract is a hard failure rather than a
-// skip: repoRoot has already established that the repository is present, so at
-// this point the contract is expected to exist.
+// mapping, through contracttest.LoadFile. A missing or unparseable contract is a
+// hard failure rather than a skip: repoRoot has already established that the
+// repository is present, so at this point the contract is expected to exist.
 func loadContract(t *testing.T) *yaml.Node {
 	t.Helper()
 
-	path := contractPath(t)
-	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
-
-	var doc yaml.Node
-	if err := yaml.Unmarshal(body, &doc); err != nil {
-		t.Fatalf("parse %s: %v", path, err)
-	}
-	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 {
-		t.Fatalf("%s: expected a single YAML document, got %d", path, len(doc.Content))
-	}
-	root := doc.Content[0]
-	if root.Kind != yaml.MappingNode {
-		t.Fatalf("%s: expected the document root to be a mapping", path)
-	}
-	return root
+	return contracttest.LoadFile(t, contractPath(t))
 }
 
 // mapEntry is one key/value pair of a YAML mapping, kept as a pair so callers

@@ -17,6 +17,7 @@ contains.
 | `auth/` | Device tokens and the pairing flow that issues them, plus the admin token. | real |
 | `cachefile/` | The layout of the thumbnail and subtitle caches: an entry's name from its id, the id shape that may name one, the pattern a half-written entry matches, and the owner rule a directory this server writes into is held to. **No I/O.** | real |
 | `config/` | Library roots, paths and secrets, as supplied by the add-on options. | real |
+| `contracttest/` | Test support only: finds `contracts/openapi.yaml` through the link `server/testdata/openapi.yaml`, whose path lies inside the module, parses it and reads a mapping's keys for the contract checks of `api/`, `scanner/` and the module root, and holds the path it resolves from each of them to staying inside the module (#33). Imported from `_test.go` files, never from shipped code. | real |
 | `fakeexec/` | Test support only: stages the stand-in `ffprobe`/`ffmpeg` scripts tests exec, without the `text file busy` race `os.WriteFile` has on Linux. Imported from `_test.go` files, never from shipped code. | real |
 | `hostname/` | The rules for the name a request addresses the server by: ASCII-only lowercasing and the spelling names are compared in, the LAN-only zones public DNS cannot answer for, and which configured names sit under a public top-level domain. **No I/O.** | real |
 | `library/` | The domain: movies, series, seasons, episodes. **No I/O.** | real |
@@ -56,6 +57,7 @@ contains.
       cachefile/ ── the cache layout for scanner/ and api/, and the owner rule those two and storage/ ask; imports library/ alone
       hostname/ ─── host-name spelling and the LAN-only zones for api/'s host check, config/ and cmd/mediaserver/; imports nothing internal
       textsafe/ ─── strips, folds and escapes untrusted text for naming/, scanner/, media/, api/ and config/; imports nothing internal
+      contracttest/ ─ finds and parses the contract for api/, scanner/ and module-root tests only; imports nothing internal
       fakeexec/ ─── stand-in executables for media/ and scanner/ tests only; imports nothing internal
       realffmpeg/ ─ real-ffmpeg skip gates and fixtures for media/ and scanner/ tests only; imports nothing internal
       storage/storagetest/ ─ index fixtures for api/, scanner/, streaming/ and cmd/mediaserver tests only; imports storage/ and library/

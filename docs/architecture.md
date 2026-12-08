@@ -52,6 +52,7 @@ follow a Netflix-inspired design
 | `server/internal/auth/` | Device tokens, the pairing flow that issues them, and the admin token. |
 | `server/internal/cachefile/` | The layout of the thumbnail and subtitle caches: an entry's name from its id, the id shape that may name one, the pattern a half-written entry matches, and the owner rule a directory this server writes into is held to. `scanner/` writes and sweeps by it, `api/` serves by it, and `storage/` asks its owner rule of the data directory. A leaf: of the module's packages it imports `library/` alone. |
 | `server/internal/config/` | Library roots, paths and secrets, as supplied by the add-on options. |
+| `server/internal/contracttest/` | Test support only: finds and parses `contracts/openapi.yaml` for the contract checks of `api/`, `scanner/` and the module root, through a path inside the module so `go test`'s cache sees a contract edit. Never imported by shipped code. |
 | `server/internal/fakeexec/` | Test support only: stages the stand-in `ffprobe` and `ffmpeg` scripts tests exec. Never imported by shipped code. |
 | `server/internal/hostname/` | The rules for the name a request addresses the server by: ASCII-only lowercasing and the spelling names are compared in, the LAN-only zones public DNS cannot answer for, and which configured names sit under a public top-level domain. A leaf: it imports no other package of the module. |
 | `server/internal/library/` | The domain: movies, series, seasons, episodes. No I/O. |
