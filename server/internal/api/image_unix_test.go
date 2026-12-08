@@ -99,8 +99,8 @@ func TestGetImageRefusesSymlinkedFrame(t *testing.T) {
 	}{
 		{
 			name: "a link to a frame the cache really holds",
-			// Both ids must pass imageIDPattern, or the 404 comes from the
-			// pattern and not from the Lstat this row exists to prove.
+			// Both ids must be the minted shape, or the 404 comes from the
+			// shape check and not from the Lstat this row exists to prove.
 			id:        mintedImageID(t),
 			target:    filepath.Join(dir, cached+thumbnailExtension),
 			forbidden: string(fakeThumbnail),

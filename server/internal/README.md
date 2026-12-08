@@ -15,6 +15,7 @@ contains.
 | `api/` | HTTP handlers, implementing the interfaces generated from the contract. | real |
 | `api/gen/` | Request/response types, `ServerInterface`, and a `net/http` mux. **Generated** by oapi-codegen. | generated |
 | `auth/` | Device tokens and the pairing flow that issues them, plus the admin token. | real |
+| `cachefile/` | The layout of the thumbnail and subtitle caches: an entry's name from its id, the id shape that may name one, the pattern a half-written entry matches, and the owner rule a directory this server writes into is held to. **No I/O.** | real |
 | `config/` | Library roots, paths and secrets, as supplied by the add-on options. | real |
 | `fakeexec/` | Test support only: stages the stand-in `ffprobe`/`ffmpeg` scripts tests exec, without the `text file busy` race `os.WriteFile` has on Linux. Imported from `_test.go` files, never from shipped code. | real |
 | `hostname/` | The rules for the name a request addresses the server by: ASCII-only lowercasing and the spelling names are compared in, the LAN-only zones public DNS cannot answer for, and which configured names sit under a public top-level domain. **No I/O.** | real |
@@ -52,6 +53,7 @@ contains.
       library/  ─── types and shared rules only; imported by the packages above, imports none of them
       rootdir/  ─── opens a confined directory for api/, scanner/, media/ and streaming/; imports nothing internal
       addrgroup/ ── the address-group key for api/'s connection cap and storage/'s pairing cap; imports nothing internal
+      cachefile/ ── the cache layout for scanner/ and api/, and the owner rule those two and storage/ ask; imports library/ alone
       hostname/ ─── host-name spelling and the LAN-only zones for api/'s host check, config/ and cmd/mediaserver/; imports nothing internal
       textsafe/ ─── strips, folds and escapes untrusted text for naming/, scanner/, media/, api/ and config/; imports nothing internal
       fakeexec/ ─── stand-in executables for media/ and scanner/ tests only; imports nothing internal
@@ -59,11 +61,16 @@ contains.
       storage/storagetest/ ─ index fixtures for api/, scanner/, streaming/ and cmd/mediaserver tests only; imports storage/ and library/
 ```
 
-One arrow is missing from that diagram rather than unbuilt: `getImage` reads a cached frame straight
-off the filesystem — the directory `cmd/mediaserver` hands both `api/` and `scanner/`, which is the
-only state those two share without `storage/` between them, and the reason both spell the `.jpg`
-suffix for themselves rather than importing it from the other (issue #196). The route is
-unauthenticated because an `<img>` tag cannot send a bearer header, and issue #26 settled in
+One arrow is missing from that diagram rather than unbuilt: `getImage` and `getSubtitle` read a
+cached file straight off the filesystem — the two directories `cmd/mediaserver` hands both `api/`
+and `scanner/`, which are the only state those two share without `storage/` between them (issue
+#196). What a file in one of them is called is `cachefile/`'s to say, and both sides ask it: the
+scanner for the name it writes an entry under and the names its sweep may unlink, the handler for
+the name an id in a request opens, which it gets only for an id of the shape the minter produces.
+One function builds that name, so the writer, the sweep and the routes cannot come to disagree
+about an extension or a prefix, and a test in `scanner/` holds the two ends together by serving a
+real scan's caches through the real handler. The image route is unauthenticated because an `<img>`
+tag cannot send a bearer header, and issue #26 settled in
 [ADR 0010](../../docs/decisions/0010-image-ids-are-the-capability.md) that the id's own 128 bits are
 the capability instead.
 Everything else is wired: `cmd/mediaserver` hands `api/` the open index, the scanner, the streamer

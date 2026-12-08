@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/juthoff/Media-Player/server/internal/cachefile"
 	"github.com/juthoff/Media-Player/server/migrations"
 )
 
@@ -90,8 +91,8 @@ const dataDirMode = 0o750
 // is fine because root can write anywhere regardless; a /data owned by a third,
 // unprivileged uid — a host directory bind-mounted into a container whose server
 // runs as root — keeps that uid's own write bit through any chmod, so it can
-// still plant a journal however clean the mode is. foreignOwner refuses
-// that owner separately, ahead of this test, much as cmd/mediaserver's
+// still plant a journal however clean the mode is. cachefile.ForeignOwner
+// refuses that owner separately, ahead of this test, much as cmd/mediaserver's
 // openSigningKey refuses a key file it did not create.
 const dataDirRefuseMask fs.FileMode = 0o022
 
@@ -570,7 +571,11 @@ func materialiseReaders(ctx context.Context, reader *sql.DB, n int) error {
 // It also returns ErrDataDirWritable, before any of that, when the directory is
 // owned by somebody other than this process and root, on either route: the mode
 // cannot narrow an owner's own bits, so that owner can plant whatever the mode
-// says. foreignOwner records the deployment that produces it.
+// says. cachefile.ForeignOwner records the deployment that produces it, and
+// what the refusal costs: a boot on a host where the owner only looks foreign,
+// which behind the add-on supervisor is a restart loop. That is the trade the
+// mode refusal makes too — the index on such a directory could not be vouched
+// for either — and the add-on's own /data is root-owned and outside it.
 //
 // The mode that survived is what decides, never the chmod's own error, and the
 // two differ in both directions. A chmod that fails with EPERM on a root-owned
@@ -692,7 +697,7 @@ func tightenDataDir(ctx context.Context, logger *slog.Logger, dir string, firstR
 		// The owner is judged on this branch for the same reason the mode is: it
 		// can add a refusal and never remove one. Ahead of the mode test so a
 		// foreign directory is told to chown rather than chmod, which cannot clear it.
-		if uid, foreign := foreignOwner(found.Sys()); foreign {
+		if uid, foreign := cachefile.ForeignOwner(found.Sys()); foreign {
 			return refuseForeignDataDir(dir, uid)
 		}
 		if !plantableDataDir(found.Mode()) {
@@ -713,7 +718,7 @@ func tightenDataDir(ctx context.Context, logger *slog.Logger, dir string, firstR
 	// Ahead of the clean-mode return and the chmod, because neither can help:
 	// a directory at 0700 owned by a third uid is clean by its mode and still
 	// plantable by its owner, and no chmod takes the owner's bits away.
-	if uid, foreign := foreignOwner(found.Sys()); foreign {
+	if uid, foreign := cachefile.ForeignOwner(found.Sys()); foreign {
 		return refuseForeignDataDir(dir, uid)
 	}
 	// dataDirTightenMask is group-write plus everything for everyone else — the
@@ -844,51 +849,14 @@ func plantableAfterRepair(found, survived fs.FileMode, restatErr error) (fs.File
 // matter here and does not. dataDirRefuseMask records why.
 //
 // "Somebody other than its owner" is the whole of its question: an owner who is
-// neither this process nor root is foreignOwner's to refuse, not this.
+// neither this process nor root is cachefile.ForeignOwner's to refuse, not
+// this. tightenDataDir asks that of the data directory and refusePlantedIndex
+// of each index file (#706), with the same answer for root: root passes there
+// and not in cmd/mediaserver's openSigningKey, because root may provision
+// /data, and a root-owned index file grants root nothing it lacks — root can
+// write it whoever owns it — while a root-owned key is still not this server's.
 func plantableDataDir(mode fs.FileMode) bool {
 	return mode.Perm()&dataDirRefuseMask != 0
-}
-
-// foreignOwner reports the uid owning the data directory or one of the index
-// files, and whether that owner is somebody other than this process and root.
-//
-// tightenDataDir asks it of the data directory and refusePlantedIndex of each
-// index file (#706), with the same answer for root, so the rule is one
-// function rather than two.
-//
-// The half of the refusal mode bits cannot answer. plantableDataDir asks
-// whether anyone *besides the owner* can create a name here, and narrowing the
-// group and other bits never touches the owner's own — so when the owner is a
-// third, unprivileged uid, that uid keeps create-and-unlink whatever the mode,
-// and can plant the hot index.db-journal the refusal exists to keep out. The
-// shape is a /data bind-mounted from a host directory an ordinary host account
-// owns, with this server running as root inside the container. Root and this
-// process are the two owners whose write bit is no wider than this server's
-// own: root can write anywhere regardless, and this process is the one being
-// protected.
-//
-// sys is fs.FileInfo.Sys(), taken as such so the decision is a table and not a
-// second uid. It fails closed, as openSigningKey's owner check does in
-// cmd/mediaserver: an owner that cannot be read is not an owner that is fine,
-// and on the two platforms this builds for the assertion always holds, so the
-// closed branch costs nobody a boot. The uid returned with a failed assertion
-// is zero and means nothing.
-//
-// What it costs is a boot on hosts where the owner only looks foreign: an NFS
-// export with root_squash, where root's mkdir comes back owned by the overflow
-// uid, or a user-namespaced container showing a host uid as that same overflow
-// uid. Behind the add-on supervisor that is a restart loop, and it is the same
-// trade the mode refusal makes — the index on such a directory could not be
-// vouched for either. The add-on's own /data is root-owned and outside it.
-func foreignOwner(sys any) (uid uint32, foreign bool) {
-	stat, ok := sys.(*syscall.Stat_t)
-	if !ok || stat == nil {
-		return 0, true
-	}
-	// Root passes here and not in openSigningKey: root may provision /data, and a
-	// root-owned index file grants root nothing it lacks (#706) — root can write it
-	// whoever owns it — while a root-owned key is still not this server's.
-	return stat.Uid, stat.Uid != 0 && int(stat.Uid) != os.Geteuid()
 }
 
 // createIndexOwnerOnly creates an empty index.db at indexFileMode when nothing
@@ -918,7 +886,7 @@ func createIndexOwnerOnly(path string) {
 // ownedByThisProcess reports whether the file whose fs.FileInfo.Sys() is sys
 // belongs to this process's effective uid.
 //
-// Unlike foreignOwner, root is not exempt: the supervisor may create
+// Unlike cachefile.ForeignOwner, root is not exempt: the supervisor may create
 // /data as root, but nothing but this server creates an index file, so a
 // root-owned one is not this start's own. It fails closed the same way — an
 // owner that cannot be read (a nil Sys(), a nil *syscall.Stat_t, or any other
@@ -1304,8 +1272,8 @@ func indexPaths(path string) []string {
 // # Whose file it is
 //
 // A regular file owned by somebody other than this process and root is refused
-// as well, with ErrIndexForeignOwner (#706), by foreignOwner's rule and
-// after the two type checks. Its owner can widen it and rewrite its pages
+// as well, with ErrIndexForeignOwner (#706), by cachefile.ForeignOwner's rule
+// and after the two type checks. Its owner can widen it and rewrite its pages
 // whatever tightenIndexFile sets its mode to, and everything above this package
 // trusts what the index says, including which filesystem root a library lives
 // at — so it is refused the way cmd/mediaserver refuses a signing key under the
@@ -1377,9 +1345,9 @@ func refusePlantedIndex(snap []indexPathStat) error {
 		// INVARIANT: after both type checks, so that a link or a pipe somebody
 		// else owns is still told about as what it is — the type decides the
 		// repair, and a chown advised for a link would be followed to its target.
-		// foreignOwner's rule and not ownedByThisProcess', so root is
+		// cachefile.ForeignOwner's rule and not ownedByThisProcess', so root is
 		// exempt as it is for the directory; Whose file it is, above, says why.
-		if uid, foreign := foreignOwner(info.Sys()); foreign {
+		if uid, foreign := cachefile.ForeignOwner(info.Sys()); foreign {
 			return refuseForeignIndexFile(p, uid)
 		}
 	}
@@ -1394,8 +1362,8 @@ func refusePlantedIndex(snap []indexPathStat) error {
 // remedy is a chown, never a chmod, because no mode takes the owner's bits
 // away; quoted for a shell as refuseForeignDataDir quotes its own.
 //
-// uid is 0 and meaningless when foreignOwner could not read an owner at
-// all, which cannot happen on the two platforms this builds for.
+// uid is 0 and meaningless when cachefile.ForeignOwner could not read an owner
+// at all, which cannot happen on the two platforms this builds for.
 func refuseForeignIndexFile(path string, uid uint32) error {
 	euid := os.Geteuid()
 	return fmt.Errorf("%w: %s — owned by uid %d, which is neither root nor the user this server "+

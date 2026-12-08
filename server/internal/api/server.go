@@ -83,17 +83,18 @@ type Server struct {
 	// or time.Now when that was nil.
 	now func() time.Time
 	// thumbnailDir is where GetImage reads a cached frame from, one file per
-	// image id, named exactly as the scanner's own thumbnail sweep names them.
+	// image id, under the name cachefile.Thumbnails gives it, which is the name
+	// the scanner writes it under.
 	thumbnailDir string
 	// subtitleDir is where GetSubtitle reads a cached WebVTT file from, one
-	// file per subtitle id, named exactly as the scanner's WebVTT cache names
-	// them.
+	// file per subtitle id, under the name cachefile.Subtitles gives it, which
+	// is the name the scanner writes it under.
 	subtitleDir string
 	// ownerCheckOverride is the owner predicate serveCachedFile asks of a cache
 	// directory before it serves anything from it (#708), or nil for
-	// foreignCacheDirOwner — which is what New leaves it as. A field only so an
-	// internal test can stand in a directory owned by a third uid, which a test
-	// process cannot create; see ownerCheck.
+	// cachefile.ForeignOwner — which is what New leaves it as. A field only so
+	// an internal test can stand in a directory owned by a third uid, which a
+	// test process cannot create; see ownerCheck.
 	ownerCheckOverride ownerPredicate
 	// foreignCacheLogged records which cache directories' foreign-owner fault
 	// serveCachedFile has already logged (#770). Mutable, like pairingLimit, and

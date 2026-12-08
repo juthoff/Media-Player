@@ -51,8 +51,9 @@
 //     planted entry with its planted bytes
 //  7. createTemp names its file the way the litter sweeps look for it — checks,
 //     for a frame name and a subtitle name: that the returned name is the entry
-//     name, a dot and decimal digits, that it matches thumbnailTempGlob or
-//     subtitleTempGlob respectively (and not the other cache's), that the file
+//     name, a dot and decimal digits, that it matches the temp glob
+//     internal/cachefile gives its own cache (and not the other cache's), that
+//     the finished entry's own name does not match that glob, that the file
 //     exists in the root under that name at mode 0600, and that a second call
 //     for the same entry returns a different name while the first is still
 //     there
@@ -103,6 +104,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/juthoff/Media-Player/server/internal/cachefile"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
 )
@@ -567,14 +569,14 @@ func TestCreateTempNamesWhatTheLitterSweepsMatch(t *testing.T) {
 		{
 			name:      "a frame's temporary matches the thumbnail litter glob",
 			entry:     orphanFrame,
-			glob:      thumbnailTempGlob,
-			otherGlob: subtitleTempGlob,
+			glob:      cachefile.Thumbnails.TempGlob(),
+			otherGlob: cachefile.Subtitles.TempGlob(),
 		},
 		{
 			name:      "a subtitle's temporary matches the subtitle litter glob",
-			entry:     library.PrefixSubtitle + "_" + strings.Repeat("b", 26) + subtitleExtension,
-			glob:      subtitleTempGlob,
-			otherGlob: thumbnailTempGlob,
+			entry:     orphanSubtitle,
+			glob:      cachefile.Subtitles.TempGlob(),
+			otherGlob: cachefile.Thumbnails.TempGlob(),
 		},
 	}
 
@@ -608,6 +610,10 @@ func TestCreateTempNamesWhatTheLitterSweepsMatch(t *testing.T) {
 			}
 			if matched, _ := filepath.Match(tc.otherGlob, tempName); matched {
 				t.Errorf("%q matches the other cache's glob %q too", tempName, tc.otherGlob)
+			}
+			if matched, _ := filepath.Match(tc.glob, tc.entry); matched {
+				t.Errorf("the finished entry %q matches its own litter glob %q: a litter sweep would "+
+					"unlink the cache it is meant to tidy", tc.entry, tc.glob)
 			}
 
 			info, err := os.Stat(filepath.Join(dir, tempName))
@@ -723,8 +729,10 @@ func TestThumbnailAllStaysInTheCheckedDirectoryAfterASwap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("deriving Charlie's image id: %v", err)
 	}
-	bravoName := bravoID + thumbnailExtension
-	charlieName := charlieID + thumbnailExtension
+	// Written out rather than taken from internal/cachefile, so the test stages
+	// and expects the names a cache on disk has.
+	bravoName := bravoID + ".jpg"
+	charlieName := charlieID + ".jpg"
 
 	// Charlie's frame exists only in the directory the swap links in: a lookup
 	// that re-resolves the cache path finds it and calls it a hit.

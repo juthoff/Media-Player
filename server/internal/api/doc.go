@@ -25,6 +25,11 @@
 // device reaches before it has a token, the approval behind the admin token,
 // the device listing and the revocation, all of them driving internal/auth.
 //
+// GetImage and GetSubtitle take the name of the file an id opens from
+// internal/cachefile, which gives one only for an id of the shape the minter
+// produces, and which is where the scanner takes the name it writes that file
+// under.
+//
 // # Reading and writing the index
 //
 // Every library operation is a query and a conversion, with the conversions kept

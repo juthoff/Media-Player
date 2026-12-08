@@ -27,8 +27,9 @@ sidecar — to the WebVTT a scan caches beside it
 ([0019](decisions/0019-select-tracks-in-the-player-and-convert-subtitles-once-at-scan-time.md),
 #607). Every operation the contract declares is now served:
 `getImage` was the last one, and reads a cached frame back off the server's own
-disk by its image id (issue #196). It carries no bearer token, because an `<img>`
-tag cannot send one: issue #26 settled that in
+disk by its image id (issue #196), under the name `cachefile/` gives both the
+handler and the scan that wrote it. It carries no bearer token, because an
+`<img>` tag cannot send one: issue #26 settled that in
 [0010](decisions/0010-image-ids-are-the-capability.md), which makes the
 content-addressed id itself the capability. `webui/` embeds the bundle
 `make build` copies from `web/dist`, which `api/` serves from its fallback route
@@ -49,6 +50,7 @@ follow a Netflix-inspired design
 | `server/internal/addrgroup/` | The key an address is counted by under a per-address-group cap: an IPv6 /64, or a single IPv4 address. |
 | `server/internal/api/` | HTTP handlers, implementing the interfaces generated from the contract. |
 | `server/internal/auth/` | Device tokens, the pairing flow that issues them, and the admin token. |
+| `server/internal/cachefile/` | The layout of the thumbnail and subtitle caches: an entry's name from its id, the id shape that may name one, the pattern a half-written entry matches, and the owner rule a directory this server writes into is held to. `scanner/` writes and sweeps by it, `api/` serves by it, and `storage/` asks its owner rule of the data directory. A leaf: of the module's packages it imports `library/` alone. |
 | `server/internal/config/` | Library roots, paths and secrets, as supplied by the add-on options. |
 | `server/internal/fakeexec/` | Test support only: stages the stand-in `ffprobe` and `ffmpeg` scripts tests exec. Never imported by shipped code. |
 | `server/internal/hostname/` | The rules for the name a request addresses the server by: ASCII-only lowercasing and the spelling names are compared in, the LAN-only zones public DNS cannot answer for, and which configured names sit under a public top-level domain. A leaf: it imports no other package of the module. |

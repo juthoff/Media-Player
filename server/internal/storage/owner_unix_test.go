@@ -3,7 +3,7 @@
 // Tests for the owner check refusePlantedIndex makes on the index and the three
 // names SQLite uses beside it (#706): an ordinary file at one of them owned by a
 // uid that is neither this process's nor root's is refused with
-// ErrIndexForeignOwner, by foreignOwner's rule.
+// ErrIndexForeignOwner, by cachefile.ForeignOwner's rule.
 //
 // Placement note: package storage, for snapshot_unix_test.go's reason — the
 // subject is unexported, and a file owned by a third uid is exactly what a test
@@ -24,7 +24,7 @@
 //     — checks: refusePlantedIndex's error is nil
 //  254. ordinary files owned by root at all four names are let through —
 //     checks: refusePlantedIndex's error is nil, root being exempt as in
-//     foreignOwner
+//     cachefile.ForeignOwner
 //  255. an ordinary file owned by a third uid at index.db, -wal, -shm or
 //     -journal, the other three absent, is refused — checks, one row per name:
 //     the error against ErrIndexForeignOwner, that its message names that
@@ -296,7 +296,7 @@ func TestRefusePlantedIndexOwner(t *testing.T) {
 			if tt.wantErr == nil {
 				if err != nil {
 					t.Fatalf("refusePlantedIndex() = %v, want nil (euid %d): this process and root "+
-						"are the two owners foreignOwner lets through", err, euid)
+						"are the two owners cachefile.ForeignOwner lets through", err, euid)
 				}
 				return
 			}

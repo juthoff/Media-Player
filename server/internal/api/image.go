@@ -7,50 +7,14 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"regexp"
 	"slices"
 	"sync"
 	"syscall"
 
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
-	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/cachefile"
 	"github.com/juthoff/Media-Player/server/internal/rootdir"
 )
-
-// thumbnailExtension is the suffix the scanner's own cache writes every
-// thumbnail under — see scanner.thumbnailName, which this package
-// deliberately does not import for the reason imageIDPattern's comment
-// gives: that function's path-safety argument holds only for an id the
-// scanner minted itself, not for one arriving from a URL.
-const thumbnailExtension = ".jpg"
-
-// imageIDPattern is exactly the shape library.ImageID mints — the image
-// prefix, a separator and 128 bits as 26 characters of lowercase unpadded
-// base32 — checked here because, unlike every other id this package receives,
-// which is looked up in the index rather than opened directly, this one is
-// about to name a file. The generated server binds id as a plain string with
-// no pattern check of its own — ADR 0010 records that as the gap left for
-// issue #196, and this is where #196 closed it — so this package is the only
-// place the check can happen before the file is resolved.
-//
-// It is a strict subset of the contract's shared Id pattern
-// (^[A-Za-z0-9_-]{1,64}$), which stays as declared: every other identifier is
-// still held to that, and the server mints nothing this tighter check refuses.
-// The narrowing is deliberate (#364). Under the contract's pattern an id with
-// an uppercase letter passed, and what happened next depended on the host: a
-// case-insensitive filesystem — APFS on a development machine, an SMB share —
-// opened the lowercase frame and served it under an ETag no scan ever issued,
-// while ext4 on the Pi missed. Admitting only what the minter emits makes the
-// answer the same everywhere, and leaves a caller guessing at spellings
-// nothing to learn from case.
-//
-// The character set excludes '.', which is what makes the check load-bearing
-// rather than a formality: no string matching it can spell "." or "..", so
-// nothing that passes this can name a path outside thumbnailDir by lexical
-// construction alone. That is a property of the string, not of what it
-// resolves to — see openCachedFile's use of os.Root for the rest of the
-// guarantee.
-var imageIDPattern = regexp.MustCompile(`^` + regexp.QuoteMeta(library.PrefixImage) + `_[a-z2-7]{26}$`)
 
 // errCachedFileMissing is what openCachedFile returns for every condition
 // GetImage and GetSubtitle answer with the same 404 as an id naming no cached
@@ -101,13 +65,13 @@ var errCachedFileLinked = errors.New("the cached file has more than one hard lin
 // naming its owner's uid and no path, before any entry in it is looked at
 // (#708).
 //
-// name must be a single local path component — both callers guarantee this
-// with their id pattern (imageIDPattern, subtitleIDPattern) before they ever
-// build name, and nothing here checks it again. os.Root itself refuses an
-// absolute name or one that escapes dir, but a name with an internal separator
-// would still resolve to something inside dir rather than to the flat entry
-// this function means to open; a future caller must not pass this an
-// unvalidated string.
+// name must be a single local path component — serveCachedFile guarantees this
+// by taking it from cachefile.Kind.Name, which returns a name only for an id of
+// the shape the cache's minter produces, and nothing here checks it again.
+// os.Root itself refuses an absolute name or one that escapes dir, but a name
+// with an internal separator would still resolve to something inside dir rather
+// than to the flat entry this function means to open; a future caller must not
+// pass this an unvalidated string.
 //
 // The caller owns the returned *os.File and must close it; every error
 // return leaves nothing open, including the *os.Root this opens internally.
@@ -327,8 +291,9 @@ func refuseLinkedCachedFile(root *os.Root, name string, opened fs.FileInfo) erro
 // bytes of the file whenever it cannot infer a type from the name it was given
 // — and the name given here is empty, because a real one would make ServeContent
 // derive the type from an extension this handler already knows. Everything the
-// cache holds is JPEG by construction: the scanner writes each frame under
-// thumbnailExtension and nothing else ever creates a file in this directory.
+// cache holds is JPEG by construction: the scanner writes each frame under the
+// name cachefile.Thumbnails gives it and nothing else ever creates a file in
+// this directory.
 // It goes out with nosniff, which is what makes the declared type binding on
 // a browser rather than advisory — this is the one route in the API that
 // hands a browser-rendered body to a request carrying no credential at all.
@@ -344,10 +309,8 @@ func (s *Server) GetImage(w http.ResponseWriter, r *http.Request, id gen.ImageId
 func thumbnailCache(dir string, owners ownerLookup) cachedFileSpec {
 	return cachedFileSpec{
 		owners:       owners,
-		pattern:      imageIDPattern,
+		kind:         cachefile.Thumbnails,
 		dir:          dir,
-		extension:    thumbnailExtension,
-		kind:         "thumbnail",
 		operation:    "getImage",
 		cacheControl: "public, " + immutableMaxAge,
 		contentType:  "image/jpeg",
@@ -365,17 +328,13 @@ const immutableMaxAge = "max-age=31536000, immutable"
 // from another for serveCachedFile: everything GetImage and GetSubtitle do not
 // share.
 type cachedFileSpec struct {
-	// pattern is the exact shape the scanner mints ids in for this cache,
-	// checked before the id names any file — see imageIDPattern for why it is
-	// load-bearing rather than a formality.
-	pattern *regexp.Regexp
+	// kind is the cache's layout, shared with the scanner that fills it: the
+	// name an id is stored under, given only for an id of the minted shape,
+	// and the word the cache goes by in the 404 message, the hard-link warning
+	// and openCachedFile's two errors.
+	kind cachefile.Kind
 	// dir is the cache directory, opened through openCachedFile.
 	dir string
-	// extension is the suffix the scanner writes every file in dir under.
-	extension string
-	// kind names the cache in prose: the 404 message, the hard-link warning and
-	// openCachedFile's not-a-directory error.
-	kind string
 	// operation is the contract's operationId, which the WARN and 500 records
 	// carry so an operator can tell the two caches' records apart.
 	operation string
@@ -462,8 +421,19 @@ func (f *faultOnce) clear(key string) {
 // as the ETag, and the four conditional headers stripped so ServeContent
 // answers only 200 or 304.
 func (s *Server) serveCachedFile(w http.ResponseWriter, r *http.Request, id string, spec cachedFileSpec) {
-	notFound := "no " + spec.kind + " with that identifier"
-	if !spec.pattern.MatchString(id) {
+	noun := spec.kind.Noun()
+	notFound := "no " + noun + " with that identifier"
+
+	// The shape check, and the only way this handler comes by a file name.
+	// Unlike every other id this package receives, which is looked up in the
+	// index, this one is about to name a file, and the generated server binds
+	// it as a plain string with no pattern check of its own (ADR 0010), so
+	// this is the one place the check can happen before a file is resolved.
+	// cachefile.Kind.Name gives a name only for an id of the shape the cache's
+	// minter produces, which no string spelling a separator or a dot segment
+	// has; the layout it applies is the one the scanner writes under.
+	name, ok := spec.kind.Name(id)
+	if !ok {
 		s.missing(w, r, notFound)
 		return
 	}
@@ -481,17 +451,7 @@ func (s *Server) serveCachedFile(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 
-	// Restates the scanner's layout (scanner.thumbnailName,
-	// scanner.subtitleName): a flat directory, the id as the whole basename
-	// plus the extension. Re-laying either cache out is half a change without
-	// this line — and that layout is a recorded decision rather than a
-	// convention, since for thumbnails the basename is the capability itself:
-	// ADR 0012 keeps the id as the on-disk name rather than storing frames
-	// under a second, undisclosed one this handler would then need a key to
-	// derive.
-	name := id + spec.extension
-
-	f, info, err := openCachedFile(spec.dir, name, spec.kind, s.ownerCheck())
+	f, info, err := openCachedFile(spec.dir, name, noun, s.ownerCheck())
 	var refused *foreignCacheDirError
 	if errors.As(err, &refused) {
 		// Still a 500 every time, but logged once while it lasts: the library grid
@@ -512,7 +472,7 @@ func (s *Server) serveCachedFile(w http.ResponseWriter, r *http.Request, id stri
 		// (ADR 0019), and the path is derived from it. The inode number the
 		// error carries is neither, and is what an operator finds the file by
 		// (find -inum) — nothing the scanner writes has two links.
-		s.logger.WarnContext(r.Context(), "refused a cached "+spec.kind+" with more than one hard link",
+		s.logger.WarnContext(r.Context(), "refused a cached "+noun+" with more than one hard link",
 			"operation", spec.operation, "error", err.Error())
 		s.missing(w, r, notFound)
 		return
@@ -553,39 +513,18 @@ func (s *Server) serveCachedFile(w http.ResponseWriter, r *http.Request, id stri
 
 // ownerPredicate reports the uid owning a cache directory, from its
 // fs.FileInfo.Sys(), and whether that owner is foreign: neither this process
-// nor root. foreignCacheDirOwner is the real one.
+// nor root. cachefile.ForeignOwner is the real one, the rule the scanner
+// refuses to write into or sweep a cache directory by (#705, #708).
 type ownerPredicate func(sys any) (uid uint32, foreign bool)
 
 // ownerCheck returns the owner predicate this Server holds its cache
 // directories to: ownerCheckOverride when a test has set one,
-// foreignCacheDirOwner otherwise.
+// cachefile.ForeignOwner otherwise.
 func (s *Server) ownerCheck() ownerPredicate {
 	if s.ownerCheckOverride != nil {
 		return s.ownerCheckOverride
 	}
-	return foreignCacheDirOwner
-}
-
-// foreignCacheDirOwner reports the uid owning a cache directory and whether
-// that owner is somebody other than this process and root.
-//
-// A copy of internal/scanner's predicate of the same name, which refuses to
-// write into such a directory (#705), and not an import of it, for the reason
-// withoutPath is a copy: the two packages open the cache for unrelated purposes
-// and neither depends on the other. The rule is the one mode bits cannot
-// answer — the owner's own write bit survives every chmod, so a third,
-// unprivileged owner can replace a cached file under its id (#202, #708)
-// however narrow the mode is.
-//
-// sys is fs.FileInfo.Sys(). It fails closed: an owner that cannot be read is
-// not an owner that is fine. The uid returned with a failed assertion is zero
-// and means nothing.
-func foreignCacheDirOwner(sys any) (uid uint32, foreign bool) {
-	stat, ok := sys.(*syscall.Stat_t)
-	if !ok || stat == nil {
-		return 0, true
-	}
-	return stat.Uid, stat.Uid != 0 && int(stat.Uid) != os.Geteuid()
+	return cachefile.ForeignOwner
 }
 
 // withoutPath returns a filesystem error without the path it carries.

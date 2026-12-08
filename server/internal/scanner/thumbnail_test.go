@@ -252,7 +252,8 @@
 //     sweepable's own table covers the rule it is judged by.
 //   - A thumbnail served over HTTP. getImage reads these files back off disk
 //     (#196), but what it needs from this package is only the name a frame was
-//     written under, which thumbnailName fixes and internal/api restates; the
+//     written under, which both sides take from internal/cachefile and
+//     cacheserve_test.go checks with a real scan and the real handler; the
 //     serving half is internal/api's subject.
 //   - Whether a file resurrected through walkResult.retained (#98's
 //     retained/present asymmetry, see reconcile.go's toResurrect pass and

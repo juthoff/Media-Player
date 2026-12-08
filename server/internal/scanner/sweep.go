@@ -10,22 +10,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/cachefile"
 )
-
-// thumbnailTempGlob matches the half-written frames writeAtomically leaves behind
-// when a process dies between its createTemp and its rename.
-//
-// That call asks for the finished name plus ".*", so the residue is a complete
-// frame name with a dot and a random run of digits after it — and the trailing
-// dot is what keeps a finished frame out of this glob, exactly as the hyphen
-// keeps stream-signing.key out of the signing key's equivalent.
-//
-// Composed from the two pieces it is made of rather than written out, so that a
-// change to the prefix or to the extension carries the sweep with it. What it
-// cannot follow on its own is a change to the "." and random digits in
-// createTemp; that function carries a note pointing back here.
-const thumbnailTempGlob = library.PrefixImage + "_*" + thumbnailExtension + ".*"
 
 // sweepable reports whether a finished run may sweep the thumbnail and
 // subtitle caches; one answer serves both.
@@ -110,9 +96,10 @@ func sweepBlockedBy(mode scanMode, blocking []string, runErr error) string {
 // Exported because cmd/mediaserver runs it once at startup. A SIGKILL or a power
 // cut runs no deferred call, so writeAtomically's own cleanup cannot reach the
 // residue of the process that died, and every crashed run would otherwise leave
-// another orphan that nothing collects. This package mints the name, so this
-// package is where it is recognised — spelling the pattern out again in cmd
-// would be two expressions of one shape, free to drift apart in silence.
+// another orphan that nothing collects. This package writes the temporary, so
+// this package is where it is collected, by the pattern cachefile.Kind.TempGlob
+// gives — spelling the pattern out again in cmd would be two expressions of one
+// shape, free to drift apart in silence.
 //
 // Call it before any scan can be admitted. Run alongside one it would unlink a
 // temporary file writeAtomically is between creating and renaming, which costs
@@ -127,13 +114,13 @@ func sweepBlockedBy(mode scanMode, blocking []string, runErr error) string {
 // No context. A directory listing and a few unlinks on the local disk, with
 // nothing to cancel and nothing to wait on.
 func SweepThumbnailLitter(dir string) int {
-	return sweepLitter(dir, thumbnailTempGlob, foreignCacheDirOwner)
+	return sweepLitter(dir, cachefile.Thumbnails.TempGlob(), cachefile.ForeignOwner)
 }
 
 // sweepLitter lists dir and removes the half-written entries matching
 // tempGlob, for SweepThumbnailLitter and SweepSubtitleLitter. A directory
 // foreign reports owned by a third uid is left alone, as sweepCache leaves it
-// (#708); foreign is a parameter rather than foreignCacheDirOwner itself only
+// (#708); foreign is a parameter rather than cachefile.ForeignOwner itself only
 // so an internal test can stand such a directory in.
 func sweepLitter(dir, tempGlob string, foreign ownerPredicate) int {
 	// Refused rather than resolved. A Scanner built without a thumbnailer or a
@@ -211,8 +198,8 @@ func listOwnedRoot(root *os.Root, foreign ownerPredicate) ([]os.DirEntry, error)
 }
 
 // removeLitter unlinks the half-written entries among entries — the ones
-// matching tempGlob, thumbnailTempGlob or subtitleTempGlob — and reports how
-// many went.
+// matching tempGlob, which is one cache's cachefile.Kind.TempGlob — and reports
+// how many went.
 //
 // The pattern is matched against the entry name rather than against a joined
 // path, which is what keeps a cache directory whose own name contains a glob
@@ -230,9 +217,9 @@ func removeLitter(root *os.Root, entries []os.DirEntry, tempGlob string) int {
 		if !entry.Type().IsRegular() {
 			continue
 		}
-		// The only error Match returns is ErrBadPattern, and the pattern is a
-		// constant assembled from two other constants; a false match is the same
-		// answer as an error here in any case.
+		// The only error Match returns is ErrBadPattern, and the pattern is
+		// assembled from a cache's fixed prefix and extension; a false match is
+		// the same answer as an error here in any case.
 		if ok, _ := filepath.Match(tempGlob, entry.Name()); !ok {
 			continue
 		}
@@ -244,9 +231,13 @@ func removeLitter(root *os.Root, entries []os.DirEntry, tempGlob string) int {
 }
 
 // cacheShape is what the sweep needs to know about one of the two caches it
-// collects: where it is, which of its entries are still in use, what this
-// package names an entry in it, and what to call one in a log line.
+// collects: which cache it is, where it is, and which of its entries are still
+// in use.
 type cacheShape struct {
+	// kind is the cache's layout, shared with the passes that fill it and the
+	// handlers that serve it: which names are its entries and which its
+	// half-written ones, and the word for one in a log line.
+	kind cachefile.Kind
 	// dir is the cache directory, or empty for a deployment that has none, in
 	// which case sweepCache does nothing at all.
 	dir string
@@ -255,15 +246,6 @@ type cacheShape struct {
 	// WebVTTRepo.ReferencedNames for the subtitle cache. sweepCache calls it
 	// once, after the dir check and before the directory is listed.
 	referenced func(ctx context.Context) (map[string]struct{}, error)
-	// prefix is the identifier prefix every entry's name starts with, without
-	// the underscore: library.PrefixImage or library.PrefixSubtitle.
-	prefix string
-	// extension is what a finished entry's name ends in.
-	extension string
-	// tempGlob matches the half-written entries writeAtomically leaves.
-	tempGlob string
-	// noun is the word for one entry in a log line: "thumbnail" or "subtitle".
-	noun string
 }
 
 // sweepThumbnails deletes every cached frame no title refers to any more, and
@@ -307,40 +289,40 @@ type cacheShape struct {
 // applied to one it could not delete.
 func (s *Scanner) sweepThumbnails(ctx context.Context, produced map[string]struct{}) {
 	s.sweepCache(ctx, cacheShape{
-		dir: s.thumbnailDir,
+		kind: cachefile.Thumbnails,
+		dir:  s.thumbnailDir,
 		referenced: func(ctx context.Context) (map[string]struct{}, error) {
 			return s.db.Images().ReferencedIDs(ctx)
 		},
-		prefix: library.PrefixImage, extension: thumbnailExtension,
-		tempGlob: thumbnailTempGlob, noun: "thumbnail",
 	}, produced)
 }
 
 // ownerPredicate reports the uid owning a cache directory, from its
 // fs.FileInfo.Sys(), and whether that owner is foreign: neither this process
-// nor root. foreignCacheDirOwner is the real one.
+// nor root. cachefile.ForeignOwner is the real one.
 type ownerPredicate func(sys any) (uid uint32, foreign bool)
 
 // ownerCheck returns the owner predicate this Scanner holds its cache
 // directories to: ownerCheckOverride when a test has set one,
-// foreignCacheDirOwner otherwise.
+// cachefile.ForeignOwner otherwise.
 func (s *Scanner) ownerCheck() ownerPredicate {
 	if s.ownerCheckOverride != nil {
 		return s.ownerCheckOverride
 	}
-	return foreignCacheDirOwner
+	return cachefile.ForeignOwner
 }
 
 // sweepCache is the pass sweepThumbnails and sweepSubtitles share, over the
-// cache shape describes: every regular file named with shape's prefix and
-// extension that is neither in the set shape.referenced reads nor in produced
-// is unlinked, and the half-written entries matching shape's temp glob go
-// with it. A shape with no directory is skipped without a word, and the rules
-// below are the ones sweepThumbnails' own comment states.
+// cache shape describes: every regular file shape.kind reads as one of its
+// entries that is neither in the set shape.referenced reads nor in produced is
+// unlinked, and the half-written entries matching the kind's temp glob go with
+// it. A shape with no directory is skipped without a word, and the rules below
+// are the ones sweepThumbnails' own comment states.
 func (s *Scanner) sweepCache(ctx context.Context, shape cacheShape, produced map[string]struct{}) {
 	if shape.dir == "" {
 		return
 	}
+	noun := shape.kind.Noun()
 
 	// Read first, so that a failure here deletes nothing. The set is what makes
 	// an entry live, and an index that would not answer presents as an empty
@@ -348,7 +330,7 @@ func (s *Scanner) sweepCache(ctx context.Context, shape cacheShape, produced map
 	referenced, err := shape.referenced(ctx)
 	if err != nil {
 		s.logger.WarnContext(ctx,
-			"could not read which "+shape.noun+"s are still in use; the cache was not swept",
+			"could not read which "+noun+"s are still in use; the cache was not swept",
 			"error", err)
 		return
 	}
@@ -369,13 +351,13 @@ func (s *Scanner) sweepCache(ctx context.Context, shape cacheShape, produced map
 		// No path attribute: the uids are what an operator acts on, and
 		// warnForeignCacheDir, which names the path, has already run for this
 		// directory on any scan that tried to fill it.
-		s.logger.WarnContext(ctx, "the "+shape.noun+" cache directory is owned by neither this "+
+		s.logger.WarnContext(ctx, "the "+noun+" cache directory is owned by neither this "+
 			"server nor root; the cache was not swept",
 			"owner_uid", refused.uid, "server_uid", os.Geteuid())
 		return
 	case err != nil:
 		s.logger.WarnContext(ctx,
-			"could not read the "+shape.noun+" cache directory; the cache was not swept",
+			"could not read the "+noun+" cache directory; the cache was not swept",
 			"error", err)
 		return
 	}
@@ -401,17 +383,17 @@ func (s *Scanner) sweepCache(ctx context.Context, shape cacheShape, produced map
 		if ctx.Err() != nil {
 			break
 		}
-		id, ok := strings.CutSuffix(entry.Name(), shape.extension)
 		// Anything this package did not write is left exactly where it is. The
 		// sweep's licence is over the cache it created, not over the directory
 		// that holds it, and a name it does not recognise is not its business.
 		//
-		// A prefix and a suffix rather than the full identifier shape: what
-		// makes a frame safe is membership in the referenced set, and matching
-		// the digest width as well would quietly stop collecting orphans the
-		// day that width moved — a leak rather than a deletion, but an unnoticed
-		// one.
-		if !ok || !strings.HasPrefix(id, shape.prefix+"_") {
+		// EntryID reads a name by its prefix and extension rather than by the
+		// full identifier shape: what makes a frame safe is membership in the
+		// referenced set, and matching the digest width as well would quietly
+		// stop collecting orphans the day that width moved — a leak rather than
+		// a deletion, but an unnoticed one.
+		id, ok := shape.kind.EntryID(entry.Name())
+		if !ok {
 			continue
 		}
 		if _, live := referenced[id]; live {
@@ -436,22 +418,22 @@ func (s *Scanner) sweepCache(ctx context.Context, shape cacheShape, produced map
 	}
 
 	// Over the listing already in hand rather than a second one. Litter is named
-	// <id>.<extension>.<random>, so the CutSuffix above rejected it and every
+	// <id>.<extension>.<random>, so EntryID above rejected it and every
 	// temporary file fell straight through the loop untouched.
-	litter := removeLitter(root, entries, shape.tempGlob)
+	litter := removeLitter(root, entries, shape.kind.TempGlob())
 
 	if failed > 0 {
 		// Counted and said once. A cache directory that has gone read-only would
 		// otherwise write one line per entry, which is a thousand lines saying
 		// one thing about the volume.
-		s.logger.WarnContext(ctx, "some orphaned "+shape.noun+"s could not be removed",
+		s.logger.WarnContext(ctx, "some orphaned "+noun+"s could not be removed",
 			"files", failed)
 	}
 	if removed > 0 || litter > 0 {
 		// Only when something went. A swept cache is the steady state, and a line
 		// every scan reporting that nothing happened is noise in a log an
 		// operator reads to find out what did.
-		s.logger.InfoContext(ctx, "swept the "+shape.noun+" cache",
+		s.logger.InfoContext(ctx, "swept the "+noun+" cache",
 			"orphaned", removed, "half-written", litter)
 	}
 }

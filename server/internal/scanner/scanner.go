@@ -183,9 +183,9 @@ type Scanner struct {
 	subtitleIDKey []byte
 	// ownerCheckOverride is the owner predicate sweepCache asks of a cache
 	// directory before it lists or unlinks anything there (#708), or nil for
-	// foreignCacheDirOwner — which is what New leaves it as. A field only so an
-	// internal test can stand in a directory owned by a third uid, which a test
-	// process cannot create; see ownerCheck.
+	// cachefile.ForeignOwner — which is what New leaves it as. A field only so
+	// an internal test can stand in a directory owned by a third uid, which a
+	// test process cannot create; see ownerCheck.
 	ownerCheckOverride ownerPredicate
 	// numberingOverrides is Options.NumberingOverrides, unchanged. Reads
 	// against a nil map are safe, so reconcileSeries needs no separate check

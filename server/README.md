@@ -27,6 +27,8 @@ because issue #26 settled in
 itself the capability (issue #196). `getSubtitle` serves a track's cached WebVTT the same way,
 confined to the subtitle cache, but behind the device token because a subtitle carries dialogue
 ([ADR 0025](../docs/decisions/0025-authorise-subtitle-fetches-with-the-device-token.md), #609).
+Both handlers take the name of the file an id opens from `internal/cachefile`, which is where the
+scanner takes the name it writes that file under, so the two cannot disagree about it.
 Every operation the contract declares now has a real handler, and `internal/webui` embeds the built
 web client, which every path no operation claims is served from
 ([ADR 0031](../docs/decisions/0031-serve-the-web-client-outside-the-contract.md)).

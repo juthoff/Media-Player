@@ -397,8 +397,11 @@ func TestConvertSubtitlesStaysInTheCheckedDirectoryAfterASwap(t *testing.T) {
 	// links in: a lookup that re-resolves the cache path finds it and calls it
 	// a hit.
 	planted := library.PrefixSubtitle + "_" + strings.Repeat("p", 26)
+	// The cache's file names are written out here rather than taken from
+	// internal/cachefile, so the test stages and expects what is on disk.
+	plantedEntry := planted + ".vtt"
 	plantedBytes := []byte("WEBVTT\n\nNOTE planted, never checked\n")
-	if err := os.WriteFile(filepath.Join(elsewhere, subtitleName(planted)), plantedBytes, 0o640); err != nil {
+	if err := os.WriteFile(filepath.Join(elsewhere, plantedEntry), plantedBytes, 0o640); err != nil {
 		t.Fatalf("planting the third row's file in the other directory: %v", err)
 	}
 	if err := db.SidecarSubtitles().RecordConversions(t.Context(), []library.SidecarSubtitle{
@@ -444,6 +447,7 @@ func TestConvertSubtitlesStaysInTheCheckedDirectoryAfterASwap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("deriving the converted file's name: %v", err)
 	}
+	convertedEntry := converted + ".vtt"
 	if want := map[string]struct{}{converted: {}}; !maps.Equal(produced, want) {
 		t.Errorf("produced = %v, want only %v — the planted name is no hit, and nothing else was "+
 			"converted", produced, want)
@@ -453,20 +457,20 @@ func TestConvertSubtitlesStaysInTheCheckedDirectoryAfterASwap(t *testing.T) {
 			"records the conversion", got, converted)
 	}
 
-	if got := cacheEntries(t, moved); !slices.Equal(got, []string{subtitleName(converted)}) {
+	if got := cacheEntries(t, moved); !slices.Equal(got, []string{convertedEntry}) {
 		t.Errorf("the checked directory holds %v, want [%s] — every write after the swap lands in "+
-			"the directory the check was made on", got, subtitleName(converted))
-	} else if body, err := os.ReadFile(filepath.Join(moved, subtitleName(converted))); err != nil {
+			"the directory the check was made on", got, convertedEntry)
+	} else if body, err := os.ReadFile(filepath.Join(moved, convertedEntry)); err != nil {
 		t.Errorf("reading the converted file: %v", err)
 	} else if string(body) != subtitleCue {
 		t.Errorf("the converted file holds %q, want %q", body, subtitleCue)
 	}
 
-	if got := cacheEntries(t, elsewhere); !slices.Equal(got, []string{subtitleName(planted)}) {
+	if got := cacheEntries(t, elsewhere); !slices.Equal(got, []string{plantedEntry}) {
 		t.Errorf("the directory swapped in at the cache path holds %v, want only the planted [%s] — "+
-			"a write followed the path", got, subtitleName(planted))
+			"a write followed the path", got, plantedEntry)
 	}
-	if got, err := os.ReadFile(filepath.Join(elsewhere, subtitleName(planted))); err != nil {
+	if got, err := os.ReadFile(filepath.Join(elsewhere, plantedEntry)); err != nil {
 		t.Errorf("reading the planted file: %v", err)
 	} else if !bytes.Equal(got, plantedBytes) {
 		t.Errorf("the planted file holds %q, want %q untouched", got, plantedBytes)

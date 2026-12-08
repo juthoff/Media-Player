@@ -51,8 +51,8 @@
 // A directory owned by a third uid cannot be staged by a test process, so
 // scenarios 4 to 7 stand the owner predicate in — through Scanner.ownerCheckOverride
 // or as sweepLitter's and readOwnedCacheDir's own parameter — rather than
-// chowning anything; what foreignCacheDirOwner itself answers for a real stat
-// is thumbnailcache_unix_internal_test.go's subject.
+// chowning anything; what cachefile.ForeignOwner itself answers for a real stat
+// is internal/cachefile's owner_unix_test.go's subject.
 //
 // Out of scope:
 //   - sweepThumbnails' ctx.Err() break, the mid-sweep cancellation inside its
@@ -80,6 +80,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/juthoff/Media-Player/server/internal/cachefile"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/storage"
 )
@@ -92,6 +93,13 @@ const (
 	frameShapedDir  = library.PrefixImage + "_cccccccccccccccccccccccccc.jpg"
 	orphanLitter    = library.PrefixImage + "_dddddddddddddddddddddddddd.jpg.4021"
 	litterShapedDir = library.PrefixImage + "_eeeeeeeeeeeeeeeeeeeeeeeeee.jpg.7788"
+)
+
+// The subtitle cache's counterparts of orphanFrame and orphanLitter, under the
+// width library.SubtitleID produces.
+const (
+	orphanSubtitle       = library.PrefixSubtitle + "_bbbbbbbbbbbbbbbbbbbbbbbbbb.vtt"
+	orphanSubtitleLitter = library.PrefixSubtitle + "_dddddddddddddddddddddddddd.vtt.4021"
 )
 
 // liveIndex opens a real, migrated index and closes it when the test ends.
@@ -235,8 +243,8 @@ func TestSweepCacheSkipsAForeignOwnedDirectory(t *testing.T) {
 	}
 	subtitles := cache{
 		noun:   "subtitle",
-		orphan: library.PrefixSubtitle + "_bbbbbbbbbbbbbbbbbbbbbbbbbb" + subtitleExtension,
-		litter: library.PrefixSubtitle + "_dddddddddddddddddddddddddd" + subtitleExtension + ".4021",
+		orphan: orphanSubtitle,
+		litter: orphanSubtitleLitter,
 		sweep: func(s *Scanner, ctx context.Context, dir string) {
 			s.subtitleDir = dir
 			s.sweepSubtitles(ctx, nil)
@@ -360,25 +368,27 @@ func TestSweepLitterSkipsAForeignOwnedDirectory(t *testing.T) {
 		why string
 	}{
 		{
-			name: "a foreign-owned thumbnail cache keeps its litter", tempGlob: thumbnailTempGlob,
-			litter: orphanLitter, foreign: alwaysForeign, wantRemoved: 0,
+			name:     "a foreign-owned thumbnail cache keeps its litter",
+			tempGlob: cachefile.Thumbnails.TempGlob(),
+			litter:   orphanLitter, foreign: alwaysForeign, wantRemoved: 0,
 			why: "unlinking from a directory a third uid owns acts on whatever that owner put there",
 		},
 		{
-			name: "a foreign-owned subtitle cache keeps its litter", tempGlob: subtitleTempGlob,
-			litter:  library.PrefixSubtitle + "_dddddddddddddddddddddddddd" + subtitleExtension + ".4021",
-			foreign: alwaysForeign, wantRemoved: 0,
+			name:     "a foreign-owned subtitle cache keeps its litter",
+			tempGlob: cachefile.Subtitles.TempGlob(),
+			litter:   orphanSubtitleLitter, foreign: alwaysForeign, wantRemoved: 0,
 			why: "the subtitle cache's litter pass is held to the thumbnail cache's owner rule",
 		},
 		{
-			name: "a thumbnail cache this server owns is cleared of litter", tempGlob: thumbnailTempGlob,
-			litter: orphanLitter, foreign: alwaysOwned, wantRemoved: 1,
+			name:     "a thumbnail cache this server owns is cleared of litter",
+			tempGlob: cachefile.Thumbnails.TempGlob(),
+			litter:   orphanLitter, foreign: alwaysOwned, wantRemoved: 1,
 			why: "the guard row: the refusal must be about the owner, not a pass that no longer runs",
 		},
 		{
-			name: "a subtitle cache this server owns is cleared of litter", tempGlob: subtitleTempGlob,
-			litter:  library.PrefixSubtitle + "_dddddddddddddddddddddddddd" + subtitleExtension + ".4021",
-			foreign: alwaysOwned, wantRemoved: 1,
+			name:     "a subtitle cache this server owns is cleared of litter",
+			tempGlob: cachefile.Subtitles.TempGlob(),
+			litter:   orphanSubtitleLitter, foreign: alwaysOwned, wantRemoved: 1,
 			why: "the guard row for the subtitle cache",
 		},
 	}
@@ -534,7 +544,7 @@ func TestUnlinkStaysInTheCheckedDirectory(t *testing.T) {
 		t.Fatalf("linking the other directory into its place: %v", err)
 	}
 
-	removeLitter(root, entries, thumbnailTempGlob)
+	removeLitter(root, entries, cachefile.Thumbnails.TempGlob())
 
 	if got := cacheEntries(t, elsewhere); !slices.Equal(got, []string{orphanLitter}) {
 		t.Errorf("the other directory holds %v afterwards, want [%s]: the unlink followed the "+

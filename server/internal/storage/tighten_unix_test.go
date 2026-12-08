@@ -121,11 +121,6 @@
 //  43. the warning names the exposure the mode actually carries — checks: the
 //     advice returned for a read-only mode, a write-only one, one carrying both,
 //     and the execute-only mode that fires the tightening and means neither
-//  44. the owner predicate lets this process and root through and nobody else —
-//     checks: the foreign flag foreignOwner returns for a directory owned
-//     by this process's euid, by root, and by a third uid, and the uid it hands
-//     back for that third one; and that it fails closed — foreign — for a nil
-//     Sys() and for two values that are not a *syscall.Stat_t
 //  45. the owner refusal names both uids and the command that clears it —
 //     checks: the error against ErrDataDirWritable, the owner's uid as "owned by
 //     uid <owner>,", this process's euid as "(uid <euid>)", the command as
@@ -1399,111 +1394,15 @@ func otherUID(avoid uint32) uint32 {
 	return 1
 }
 
-// TestForeignOwner covers the predicate tightenDataDir refuses a boot on
-// when the data directory belongs to somebody else. See scenario 44 in the file
-// header.
-//
-// A table over Sys() values rather than staged directories, for scenario 26's
-// reason and for one of its own: a directory owned by a third uid is exactly
-// what a test process cannot create, so the only way to put that row in front
-// of the predicate at all is to hand it the *syscall.Stat_t a stat of one would
-// have returned.
-func TestForeignOwner(t *testing.T) {
-	t.Parallel()
-
-	euid := uint32(os.Geteuid())
-	third := otherUID(euid)
-
-	tests := []struct {
-		name string
-		// sys is what fs.FileInfo.Sys() would hand the predicate.
-		sys         any
-		wantForeign bool
-		// checkUID says whether the returned uid is part of the row's contract.
-		// It is only on the foreign row with a real owner: on the rows that are
-		// let through the uid is read by nobody, and on the fail-closed rows
-		// there is no owner to report.
-		checkUID bool
-		wantUID  uint32
-		// why says what the row buys, and goes into the failure message.
-		why string
-	}{
-		{
-			name:        "a directory owned by this process is not foreign",
-			sys:         &syscall.Stat_t{Uid: euid},
-			wantForeign: false,
-			why: "the directory this server created on its first boot, and the false-refusal " +
-				"guard: answering true here is a restart loop on every install",
-		},
-		{
-			name:        "a directory owned by root is not foreign",
-			sys:         &syscall.Stat_t{Uid: 0},
-			wantForeign: false,
-			why: "the add-on's /data is created by the supervisor as root, and root can replace " +
-				"anything on the machine whoever owns the directory — refusing it buys nothing " +
-				"and stops every add-on install from booting",
-		},
-		{
-			name:        "a directory owned by a third uid is foreign and names that uid",
-			sys:         &syscall.Stat_t{Uid: third},
-			wantForeign: true,
-			checkUID:    true,
-			wantUID:     third,
-			why: "the case issue 138 is about: whoever owns the directory can chmod it back open " +
-				"after this server narrowed it, so the mode check alone vouches for nothing. The " +
-				"uid goes into the refusal so an operator knows whose directory it is",
-		},
-		{
-			name:        "a nil Sys value fails closed",
-			sys:         nil,
-			wantForeign: true,
-			why: "an owner that could not be determined is not an owner that is fine — the same " +
-				"stance openSigningKey takes for the key beside the index",
-		},
-		{
-			name:        "a value that is not a Stat_t fails closed",
-			sys:         "not a stat",
-			wantForeign: true,
-			why: "a filesystem or platform that hands back something else has told this server " +
-				"nothing about the owner, and letting it through is the open branch the check exists " +
-				"to remove",
-		},
-		{
-			name:        "a Stat_t value rather than a pointer fails closed",
-			sys:         syscall.Stat_t{Uid: euid},
-			wantForeign: true,
-			why: "carries this process's own uid, so a predicate that read the owner out of any " +
-				"Stat_t-shaped value would let it through — what Sys() returns on unix is a pointer, " +
-				"and the assertion is on exactly that type",
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			// Attributes checked: the foreign flag foreignOwner returns and,
-			// on the row with a third owner, the uid it hands back.
-			t.Parallel()
-
-			uid, foreign := foreignOwner(tc.sys)
-
-			if foreign != tc.wantForeign {
-				t.Fatalf("foreignOwner(%#v) = _, %t, want %t (euid %d): %s",
-					tc.sys, foreign, tc.wantForeign, euid, tc.why)
-			}
-			if tc.checkUID && uid != tc.wantUID {
-				t.Errorf("foreignOwner(%#v) = %d, _, want %d: %s", tc.sys, uid, tc.wantUID, tc.why)
-			}
-		})
-	}
-}
-
 // TestOwnedByThisProcess covers the predicate tightenIndexFile uses to decide
 // whether a loose index file missing from the snapshot is this start's own. See
 // scenario 247 in the file header.
 //
-// A table over Sys() values, for TestForeignOwner's reason: a file owned
-// by a third uid is what a test process cannot create, and a nil or foreign Sys()
-// is what no stat on either platform hands back.
+// A table over Sys() values rather than staged files: a file owned by a third
+// uid is what a test process cannot create, and a nil or foreign Sys() is what
+// no stat on either platform hands back. The predicate with root exempt,
+// cachefile.ForeignOwner, has its own table in internal/cachefile's
+// owner_unix_test.go.
 func TestOwnedByThisProcess(t *testing.T) {
 	t.Parallel()
 
@@ -1534,14 +1433,14 @@ func TestOwnedByThisProcess(t *testing.T) {
 			name: "a file owned by root is not, unlike the data directory",
 			sys:  &syscall.Stat_t{Uid: 0},
 			want: euid == 0, // a root runner's own file
-			why: "root is exempt in foreignOwner because the supervisor creates /data, but " +
+			why: "root is exempt in cachefile.ForeignOwner because the supervisor creates /data, but " +
 				"nothing but this server creates an index file, so a root-owned one is not this start's",
 		},
 		{
 			name: "a nil Sys value fails closed",
 			sys:  nil,
 			want: false,
-			why:  "an owner that could not be read counts as somebody else, as in foreignOwner",
+			why:  "an owner that could not be read counts as somebody else, as in cachefile.ForeignOwner",
 		},
 		{
 			name: "a nil Stat_t pointer fails closed",

@@ -305,13 +305,15 @@ func TestServeCachedFileRefusesAForeignOwnedDirectory(t *testing.T) {
 
 	// route is one of the two operations serveCachedFile answers for.
 	type route struct {
-		// kind is the cache's word in prose, as cachedFileSpec.kind spells it.
+		// kind is the cache's word in prose, as cachefile.Kind.Noun spells it.
 		kind string
 		// id is a well-formed id for this cache.
 		id string
 		// dir picks this cache's directory off the server.
 		dir func(s *Server) string
-		// extension is what the cache names its files with.
+		// extension is what the cache names its files with, written out rather
+		// than read from internal/cachefile so the staged file stands where a
+		// cache already on disk has it.
 		extension string
 		// serve calls the handler for id.
 		serve func(s *Server, w http.ResponseWriter, r *http.Request, id string)
@@ -320,7 +322,7 @@ func TestServeCachedFileRefusesAForeignOwnedDirectory(t *testing.T) {
 		kind:      "thumbnail",
 		id:        library.PrefixImage + "_abcdefghijklmnopqrstuvwxyz",
 		dir:       func(s *Server) string { return s.thumbnailDir },
-		extension: thumbnailExtension,
+		extension: ".jpg",
 		serve: func(s *Server, w http.ResponseWriter, r *http.Request, id string) {
 			s.GetImage(w, r, gen.ImageId(id), gen.GetImageParams{})
 		},
@@ -329,7 +331,7 @@ func TestServeCachedFileRefusesAForeignOwnedDirectory(t *testing.T) {
 		kind:      "subtitle",
 		id:        library.PrefixSubtitle + "_abcdefghijklmnopqrstuvwxyz",
 		dir:       func(s *Server) string { return s.subtitleDir },
-		extension: subtitleExtension,
+		extension: ".vtt",
 		serve: func(s *Server, w http.ResponseWriter, r *http.Request, id string) {
 			s.GetSubtitle(w, r, gen.SubtitleId(id), gen.GetSubtitleParams{})
 		},
@@ -456,14 +458,14 @@ func TestServeCachedFileLogsAForeignOwnedDirectoryOnce(t *testing.T) {
 	}{
 		{
 			name: "getImage", id: library.PrefixImage + "_abcdefghijklmnopqrstuvwxyz",
-			dir: func(s *Server) string { return s.thumbnailDir }, extension: thumbnailExtension,
+			dir: func(s *Server) string { return s.thumbnailDir }, extension: ".jpg",
 			serve: func(s *Server, w http.ResponseWriter, r *http.Request, id string) {
 				s.GetImage(w, r, gen.ImageId(id), gen.GetImageParams{})
 			},
 		},
 		{
 			name: "getSubtitle", id: library.PrefixSubtitle + "_abcdefghijklmnopqrstuvwxyz",
-			dir: func(s *Server) string { return s.subtitleDir }, extension: subtitleExtension,
+			dir: func(s *Server) string { return s.subtitleDir }, extension: ".vtt",
 			serve: func(s *Server, w http.ResponseWriter, r *http.Request, id string) {
 				s.GetSubtitle(w, r, gen.SubtitleId(id), gen.GetSubtitleParams{})
 			},

@@ -128,9 +128,9 @@ import (
 
 // thumbnailExtension is what the scanner's cache names every frame with, and so
 // what this handler appends to an id before opening it. Restated here rather
-// than imported, for the reason internal/api restates it rather than importing
-// internal/scanner: the two agree by contract, and a test sharing the constant
-// would agree with whatever the server said.
+// than read from internal/cachefile, where the scanner and the handler both
+// take it from: a test sharing the constant would agree with whatever the
+// server said.
 const thumbnailExtension = ".jpg"
 
 // fakeThumbnail is what a cached frame stands in for: a JPEG's opening and
@@ -1019,7 +1019,7 @@ func TestGetImage(t *testing.T) {
 
 		// The contract's one declared 400 for this operation (#71) — the
 		// generated binding wrapper's, for a header sent more than once,
-		// refused before GetImage or imageIDPattern ever sees the id. A
+		// refused before GetImage or its shape check ever sees the id. A
 		// well-shaped id proves the point: the 400 here has nothing to do
 		// with the id at all, which is scenario 6's own subject from the
 		// other direction.

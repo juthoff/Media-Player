@@ -593,7 +593,10 @@
 // what a failure costs. The cached file is named by the image id itself, which
 // since ADR 0010 is the capability that fetches it — so a listing of the cache
 // is a listing of live capabilities, and ADR 0012 records why that is accepted
-// rather than hidden behind a second name.
+// rather than hidden behind a second name. The file's name, and the subtitle
+// cache's below, is internal/cachefile's to give: this package writes and
+// sweeps by it and internal/api serves by it, so the two cannot name a file
+// differently.
 //
 // The identifier is derived rather than minted — from the library, the relative
 // path, the size, the modification time and the extraction recipe — so it is

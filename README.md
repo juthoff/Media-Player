@@ -57,6 +57,7 @@ Media-Player/
 │   │   ├── api/
 │   │   │   └── gen/           # generated types + handler interfaces
 │   │   ├── auth/              # device tokens, pairing, the admin token
+│   │   ├── cachefile/         # the thumbnail and subtitle caches' file names, and the owner rule
 │   │   ├── config/            # library roots, paths, secrets
 │   │   ├── fakeexec/          # test support: stand-in ffprobe / ffmpeg scripts
 │   │   ├── hostname/          # host-name spelling and the LAN-only zones the host check answers

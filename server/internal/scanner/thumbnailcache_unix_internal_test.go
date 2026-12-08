@@ -1,32 +1,17 @@
 //go:build unix
 
-// Tests for the owner check on the two cache directories (#705): the predicate
-// that decides whether a cache directory belongs to somebody this server cannot
-// trust, and the root tightenCacheDir and tightenThumbnailDir hand back — or
-// withhold — for the cache they were given (#709: the root is the checked
-// descriptor every later stat and write goes through).
+// Tests for the root tightenCacheDir and tightenThumbnailDir hand back — or
+// withhold — for the cache directory they were given (#705, #709: the root is
+// the checked descriptor every later stat and write goes through).
 //
 // A separate file from thumbnailcache_internal_test.go, and build-tagged,
-// because the predicate's input is a *syscall.Stat_t, which only unix has. A
-// row for it in an untagged file would not compile on Windows, and a mode bit
-// decides nothing there anyway. Package scanner, not scanner_test:
-// foreignCacheDirOwner, tightenCacheDir, tightenThumbnailDir, thumbnailWords
-// and subtitleWords are all unexported — see thumbnailcache_internal_test.go's
-// header for the rest of that reasoning.
-//
-// This mirrors internal/storage's foreignOwner and its
-// TestForeignOwner (tighten_unix_test.go, scenario 44): the same owner
-// rule — this process or root is fine, anybody else is not — and the same
-// fail-closed stance on a Sys() value that names no owner. A cache directory
-// somebody else owns can be chmod-ed back open by that somebody the moment
-// after this server narrowed it, so the mode check alone vouches for nothing.
+// because every row stages a permission bit, which decides nothing on Windows.
+// Package scanner, not scanner_test: tightenCacheDir, tightenThumbnailDir,
+// thumbnailWords and subtitleWords are all unexported — see
+// thumbnailcache_internal_test.go's header for the rest of that reasoning.
 //
 // Scenarios:
-//  1. the owner predicate lets this process and root through and refuses
-//     anybody else, failing closed on anything that is not a *syscall.Stat_t —
-//     checks: the foreign flag foreignCacheDirOwner returns for each row, and
-//     the uid it returns on the row with a third owner
-//  2. a cache directory this process owns is handed back as a root, whether it
+//  1. a cache directory this process owns is handed back as a root, whether it
 //     was already clean or had to be narrowed — checks: that tightenCacheDir
 //     returns a non-nil *os.Root for a directory at 0750 and at 0777, for both
 //     caches' words, that tightenThumbnailDir returns one for the same two
@@ -34,7 +19,7 @@
 //     is the staged directory itself (os.SameFile against a stat of the path),
 //     and the directory's permission bits afterwards (0750 in every case: left
 //     alone, or narrowed)
-//  3. a cache path that cannot be opened yields no root (#709) — checks: that
+//  2. a cache path that cannot be opened yields no root (#709) — checks: that
 //     tightenCacheDir returns nil for a path that is not there, and for a
 //     directory this process owns at 0333 (write and search, no read), whose
 //     open fails; the permission bits of the 0333 directory are still 0333
@@ -50,151 +35,25 @@
 //     cache directory owned by somebody else needs a second uid, which a test
 //     process cannot arrange and a root runner would ignore — the same wall
 //     internal/storage's tighten_unix_test.go records for tightenDataDir. So
-//     scenario 1 pins the predicate as a function, over the *syscall.Stat_t a
-//     stat of such a directory would have returned, and the other direction —
-//     that a directory this server owns is still handed back — is the
-//     false-refusal guard scenario 2 holds.
+//     the predicate both branches ask, cachefile.ForeignOwner, is pinned as a
+//     function by internal/cachefile's owner_unix_test.go, over the
+//     *syscall.Stat_t a stat of such a directory would have returned, and the
+//     other direction — that a directory this server owns is still handed
+//     back — is the false-refusal guard scenario 1 holds.
 package scanner
 
 import (
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 )
-
-// otherCacheUID returns a uid that is neither this process's euid nor root's,
-// for the predicate row that needs a cache directory owned by somebody else.
-//
-// Derived from the euid rather than written as a literal, so the row built on
-// it means the same thing on a root runner, where the euid is 0, as on a
-// developer machine, where any fixed number might happen to be the account
-// running the tests. A scanner-local copy of internal/storage's otherUID:
-// test helpers do not cross package boundaries.
-func otherCacheUID() uint32 {
-	euid := uint32(os.Geteuid())
-	for _, candidate := range []uint32{euid + 1, euid + 2} {
-		if candidate != 0 && candidate != euid {
-			return candidate
-		}
-	}
-	// Unreachable: neither candidate is the euid, and at most one of two
-	// consecutive values can wrap to 0.
-	return 1
-}
-
-// TestForeignCacheDirOwner covers the predicate tightenCacheDir withholds a cache
-// directory on when it belongs to somebody else. See scenario 1 in the file
-// header.
-//
-// A table over Sys() values rather than staged directories: a directory owned
-// by a third uid is exactly what a test process cannot create, so the only way
-// to put that row in front of the predicate at all is to hand it the
-// *syscall.Stat_t a stat of one would have returned.
-func TestForeignCacheDirOwner(t *testing.T) {
-	t.Parallel()
-
-	euid := uint32(os.Geteuid())
-	third := otherCacheUID()
-
-	tests := []struct {
-		// name is the subtest's title.
-		name string
-		// sys is what fs.FileInfo.Sys() would hand the predicate.
-		sys any
-		// wantForeign is the verdict the row expects.
-		wantForeign bool
-		// checkUID says whether the returned uid is part of the row's contract.
-		// It is only on the foreign row with a real owner: on the rows that are
-		// let through the uid is read by nobody, and on the fail-closed rows
-		// there is no owner to report.
-		checkUID bool
-		// wantUID is the owner the row expects back when checkUID is set.
-		wantUID uint32
-		// why says what the row buys, and goes into the failure message.
-		why string
-	}{
-		{
-			name:        "a cache directory owned by this process is not foreign",
-			sys:         &syscall.Stat_t{Uid: euid},
-			wantForeign: false,
-			why: "the directory this server's own MkdirAll created, and the false-refusal guard: " +
-				"answering true here leaves every install without thumbnails or subtitles",
-		},
-		{
-			name:        "a cache directory owned by root is not foreign",
-			sys:         &syscall.Stat_t{Uid: 0},
-			wantForeign: false,
-			why: "the add-on's /data is created by the supervisor as root, and root can replace " +
-				"anything on the machine whoever owns the directory — refusing it buys nothing",
-		},
-		{
-			name:        "a cache directory owned by a third uid is foreign and names that uid",
-			sys:         &syscall.Stat_t{Uid: third},
-			wantForeign: true,
-			checkUID:    true,
-			wantUID:     third,
-			why: "the case issue 705 is about: whoever owns the directory can chmod it back open " +
-				"after this server narrowed it, so the mode check alone vouches for nothing. The " +
-				"uid goes into the warning so an operator knows whose directory it is",
-		},
-		{
-			name:        "a nil Sys value fails closed",
-			sys:         nil,
-			wantForeign: true,
-			why: "an owner that could not be determined is not an owner that is fine — the stance " +
-				"internal/storage's foreignOwner takes for the data directory",
-		},
-		{
-			name:        "a value that is not a Stat_t fails closed",
-			sys:         "not a stat",
-			wantForeign: true,
-			why: "a filesystem or platform that hands back something else has told this server " +
-				"nothing about the owner, and letting it through is the open branch the check exists " +
-				"to remove",
-		},
-		{
-			name:        "a Stat_t value rather than a pointer fails closed",
-			sys:         syscall.Stat_t{Uid: euid},
-			wantForeign: true,
-			why: "carries this process's own uid, so a predicate that read the owner out of any " +
-				"Stat_t-shaped value would let it through — what Sys() returns on unix is a pointer, " +
-				"and the assertion is on exactly that type",
-		},
-		{
-			name:        "a nil Stat_t pointer fails closed",
-			sys:         (*syscall.Stat_t)(nil),
-			wantForeign: true,
-			why: "the right type with nothing behind it: a predicate that asserted the type and then " +
-				"dereferenced would panic the scan, and one that treated it as uid 0 would let it through",
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			// Attributes checked: the foreign flag foreignCacheDirOwner returns
-			// and, on the row with a third owner, the uid it hands back.
-			t.Parallel()
-
-			uid, foreign := foreignCacheDirOwner(tc.sys)
-
-			if foreign != tc.wantForeign {
-				t.Fatalf("foreignCacheDirOwner(%#v) = _, %t, want %t (euid %d): %s",
-					tc.sys, foreign, tc.wantForeign, euid, tc.why)
-			}
-			if tc.checkUID && uid != tc.wantUID {
-				t.Errorf("foreignCacheDirOwner(%#v) = %d, _, want %d: %s", tc.sys, uid, tc.wantUID, tc.why)
-			}
-		})
-	}
-}
 
 // TestTightenCacheDirHandsBackARootOnlyForAnOpenableOwnedDirectory pins that a
 // cache directory this process owns is handed back as a root on that very
 // directory, whether it was clean or had to be narrowed, that
 // tightenThumbnailDir hands that root back, and that a path the open refuses —
 // missing, or owned without its read bit — yields no root at all (#709). See
-// scenarios 2 and 3 in the file header.
+// scenarios 1 and 2 in the file header.
 func TestTightenCacheDirHandsBackARootOnlyForAnOpenableOwnedDirectory(t *testing.T) {
 	t.Parallel()
 

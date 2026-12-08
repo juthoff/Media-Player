@@ -13,9 +13,9 @@ import (
 	"slices"
 	"strconv"
 	"sync"
-	"syscall"
 	"time"
 
+	"github.com/juthoff/Media-Player/server/internal/cachefile"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
 )
@@ -34,13 +34,6 @@ import (
 // decode is dominated by this machine's CPU, where a second worker buys the
 // contention it causes.
 const defaultThumbnailConcurrency = 1
-
-// thumbnailExtension is what a cached frame's name ends in.
-//
-// A constant because two passes take it apart from opposite ends: thumbnailName
-// builds a name out of an identifier and this, and the sweep recognises one by
-// stripping it off again.
-const thumbnailExtension = ".jpg"
 
 // thumbnailFileMode is the permission on a cached image.
 //
@@ -287,7 +280,20 @@ func (rp *rootPass) thumbnailAll(ctx context.Context) (map[string]string, error)
 			keyErr = err
 			break
 		}
-		name := thumbnailName(id)
+		// The name is internal/cachefile's to give, which is where getImage takes
+		// it from too, so a frame is cached under the name it is served by. A flat
+		// directory with the identifier as the whole basename: since ADR 0010 that
+		// name is the capability itself, and ADR 0012 keeps it so; thumbnailFileMode
+		// says which way that coupling runs.
+		//
+		// The refusal is unreachable. Name returns none only for an id that is not
+		// the shape library.ImageID mints, thumbnailID has just minted this one,
+		// and cachefile's own tests hold the two together. A file is skipped
+		// rather than cached under a name no request could fetch.
+		name, ok := cachefile.Thumbnails.Name(id)
+		if !ok {
+			continue
+		}
 
 		// The cache hit, and the reason a rescan is nearly free. Checked before
 		// a slot is taken, so a library that is entirely cached never blocks on
@@ -429,8 +435,8 @@ const thumbnailDirTightenMask fs.FileMode = 0o027
 //
 // Refusing to write is only a third of the answer to a foreign owner (#708):
 // sweepCache will not list or unlink in such a directory either, and
-// internal/api's openCachedFile will not serve from it, each asking its own
-// copy of foreignCacheDirOwner.
+// internal/api's openCachedFile will not serve from it, each asking
+// cachefile.ForeignOwner as this does.
 func tightenThumbnailDir(ctx context.Context, logger *slog.Logger, dir string) *os.Root {
 	return tightenCacheDir(ctx, logger, dir, thumbnailWords)
 }
@@ -440,7 +446,8 @@ func tightenThumbnailDir(ctx context.Context, logger *slog.Logger, dir string) *
 // Spelled out per cache rather than derived from one word, so a third cache
 // cannot quietly inherit another's wording in a line two tests pin.
 type cacheWords struct {
-	// noun names the cache: "thumbnail" or "subtitle".
+	// noun names the cache: "thumbnail" or "subtitle", the word
+	// cachefile.Kind.Noun gives the sweep's and the handlers' lines too.
 	noun string
 	// entry names one cached file: "frame" or "subtitle".
 	entry string
@@ -451,8 +458,8 @@ type cacheWords struct {
 
 // thumbnailWords and subtitleWords are the two caches' cacheWords.
 var (
-	thumbnailWords = cacheWords{noun: "thumbnail", entry: "frame", id: "image id"}
-	subtitleWords  = cacheWords{noun: "subtitle", entry: "subtitle", id: "subtitle id"}
+	thumbnailWords = cacheWords{noun: cachefile.Thumbnails.Noun(), entry: "frame", id: "image id"}
+	subtitleWords  = cacheWords{noun: cachefile.Subtitles.Noun(), entry: "subtitle", id: "subtitle id"}
 )
 
 // tightenCacheDir is the warn-then-chmod tightenThumbnailDir documents, over
@@ -472,12 +479,12 @@ var (
 // line for listing, unlinking and serving.
 //
 // It returns nil, and the pass caches nothing, when the directory's owner is
-// foreign (see foreignCacheDirOwner), when its descriptor cannot be stat-ed to
-// learn the owner (#948), or when it cannot be opened at all. The last
-// used to be reported usable, but there is no descriptor to write
-// through, and a directory os.OpenRoot cannot open is one the sweep cannot
-// list and getImage cannot serve from either. A failed chmod stays on the
-// usable side; tightenThumbnailDir says why. The caller closes the root.
+// foreign (see cachefile.ForeignOwner), when its descriptor cannot be stat-ed
+// to learn the owner (#948), or when it cannot be opened at all. The last
+// leaves no descriptor to write through, and a directory os.OpenRoot cannot
+// open is one the sweep cannot list and getImage cannot serve from either. A
+// failed chmod stays on the usable side; tightenThumbnailDir says why. The
+// caller closes the root.
 func tightenCacheDir(ctx context.Context, logger *slog.Logger, dir string, words cacheWords) *os.Root {
 	// os.OpenRoot follows a dir that is itself a symlink, matching
 	// tightenDataDir: a cache directory linked to another volume is an
@@ -491,7 +498,7 @@ func tightenCacheDir(ctx context.Context, logger *slog.Logger, dir string, words
 		// needs no read bit on dir itself, and the foreign warning is the more
 		// useful of the two lines.
 		if info, statErr := os.Stat(dir); statErr == nil {
-			if uid, foreign := foreignCacheDirOwner(info.Sys()); foreign {
+			if uid, foreign := cachefile.ForeignOwner(info.Sys()); foreign {
 				warnForeignCacheDir(ctx, logger, dir, words, uid)
 				return nil
 			}
@@ -554,7 +561,7 @@ func checkCacheDir(ctx context.Context, logger *slog.Logger, file cacheDirHandle
 	// Ahead of the clean-mode return and the chmod, as in tightenDataDir: a
 	// directory at 0700 owned by a third uid is clean by its mode and still
 	// writable by its owner, and no chmod takes the owner's bits away.
-	if uid, foreign := foreignCacheDirOwner(found.Sys()); foreign {
+	if uid, foreign := cachefile.ForeignOwner(found.Sys()); foreign {
 		warnForeignCacheDir(ctx, logger, dir, words, uid)
 		return false
 	}
@@ -594,29 +601,6 @@ func warnForeignCacheDir(ctx context.Context, logger *slog.Logger, dir string, w
 		"root, and its owner can replace any cached "+words.entry+" in it whatever its mode; "+
 		"nothing is cached, served or swept there until it is chowned to server_uid",
 		"path", dir, "owner_uid", uid, "server_uid", os.Geteuid())
-}
-
-// foreignCacheDirOwner reports the uid owning a cache directory and whether
-// that owner is somebody other than this process and root.
-//
-// It mirrors internal/storage's foreignOwner, and is not that function
-// exported, for the reason thumbnailDirTightenMask is not storage's mask: the
-// two directories agree today and are free to diverge. The question is the one
-// mode bits cannot answer — the owner's own write bit survives every chmod, so
-// a third, unprivileged owner can replace a cached file under its derivable
-// name (#202) and list every capability name in the directory (#354) however
-// narrow the mode is.
-//
-// sys is fs.FileInfo.Sys(). It fails closed: an owner that cannot be read is
-// not an owner that is fine, and on the platforms this builds for the
-// assertion always holds. The uid returned with a failed assertion is zero and
-// means nothing.
-func foreignCacheDirOwner(sys any) (uid uint32, foreign bool) {
-	stat, ok := sys.(*syscall.Stat_t)
-	if !ok || stat == nil {
-		return 0, true
-	}
-	return stat.Uid, stat.Uid != 0 && int(stat.Uid) != os.Geteuid()
 }
 
 // runtimeOf converts a probed runtime in seconds into a Duration, and reports
@@ -704,39 +688,6 @@ func thumbnailID(key []byte, file library.MediaFile) (string, error) {
 	// walked row and the same row read back from the index derive the same id.
 	return library.ImageID(key, media.ThumbnailRecipe, file.LibraryID, file.RelativePath,
 		file.SizeBytes, file.ModTime.UnixNano())
-}
-
-// thumbnailName returns the name, within the thumbnail cache, the image with
-// this identifier is cached under.
-//
-// A flat directory rather than a sharded one. The identifier is the whole
-// filename, so a household's few thousand titles are a few thousand entries —
-// which every filesystem this could run on indexes, and which only the sweep
-// ever lists. Sharding would buy a directory level to reason about and nothing
-// else.
-//
-// The name is the capability ADR 0010 describes, not merely a name: since that
-// record an image id is the whole of getImage's authentication, so a listing
-// of this directory is a listing of every live capability in the library.
-// ADR 0012 keeps it that way rather than storing frames under a second,
-// undisclosed name, because everyone who can list the directory can already
-// read the frames the names fetch — thumbnailFileMode says which way that
-// coupling runs — or holds the key that mints the ids. That record also names
-// the second derived name as the change to make if the coupling ever breaks.
-//
-// A name rather than a joined path: the cache is reached through the *os.Root
-// tightenThumbnailDir hands back, never by path (#709). The name is safe by
-// construction rather than by checking, but only for this caller: every id
-// reaching this function was minted by thumbnailID, so it is already a prefix,
-// an underscore and base32, and can contain neither a separator nor a
-// traversal segment — and os.Root would refuse an escape anyway.
-// api.imageIDPattern enforces exactly the shape thumbnailID mints on the
-// serving side of getImage, against an id that arrives from a URL rather than
-// from thumbnailID — a caller there must not read this comment as license to
-// use an externally-supplied id the way this function uses one it minted
-// itself.
-func thumbnailName(id string) string {
-	return id + thumbnailExtension
 }
 
 // withoutPath returns a filesystem error without the path or paths it
@@ -847,10 +798,10 @@ const createTempAttempts = 10000
 // file and the name it has in root.
 //
 // The shape is os.CreateTemp's on purpose. It is the other half of
-// thumbnailTempGlob and subtitleTempGlob, which is what collects the file when
-// a process dies before writeAtomically's rename; changing it here without
-// changing those strands litter nothing sweeps. os.Root has no CreateTemp of
-// its own, which is the only reason this exists.
+// cachefile.Kind.TempGlob, which is what collects the file when a process dies
+// before writeAtomically's rename; changing it here without changing that
+// strands litter nothing sweeps. os.Root has no CreateTemp of its own, which is
+// the only reason this exists.
 //
 // Every error is an *fs.PathError, as os.CreateTemp's are, so withoutPath
 // still strips the id-derived name.

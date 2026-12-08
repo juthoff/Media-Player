@@ -2,26 +2,10 @@ package api
 
 import (
 	"net/http"
-	"regexp"
 
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
-	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/cachefile"
 )
-
-// subtitleExtension is the suffix the scanner's WebVTT cache writes every
-// converted track under — see scanner.subtitleName, which this package does
-// not import for the reason thumbnailExtension gives.
-const subtitleExtension = ".vtt"
-
-// subtitleIDPattern is exactly the shape library.SubtitleID mints: the
-// subtitle prefix, a separator and 26 characters of lowercase unpadded base32.
-// It is checked here, ahead of the file it is about to name, for every reason
-// imageIDPattern gives — the generated binder enforces no pattern, the
-// contract's shared Id pattern admits case variants a case-insensitive
-// filesystem would resolve, and the absence of '.' and '/' from the character
-// set is what rules out a lexical escape from subtitleDir before os.Root is
-// ever asked.
-var subtitleIDPattern = regexp.MustCompile(`^` + regexp.QuoteMeta(library.PrefixSubtitle) + `_[a-z2-7]{26}$`)
 
 // GetSubtitle serves a subtitle track's cached WebVTT file by its subtitle id.
 //
@@ -70,10 +54,8 @@ func (s *Server) GetSubtitle(w http.ResponseWriter, r *http.Request, id gen.Subt
 func subtitleCache(dir string, owners ownerLookup) cachedFileSpec {
 	return cachedFileSpec{
 		owners:       owners,
-		pattern:      subtitleIDPattern,
+		kind:         cachefile.Subtitles,
 		dir:          dir,
-		extension:    subtitleExtension,
-		kind:         "subtitle",
 		operation:    "getSubtitle",
 		cacheControl: "private, " + immutableMaxAge,
 		contentType:  "text/vtt; charset=utf-8",

@@ -128,7 +128,8 @@
 // names plantable. A directory owned by neither this process nor root returns
 // the same error whatever its mode, because no chmod takes away its owner's own
 // write bit — the host directory bind-mounted into a container that runs this
-// server as root.
+// server as root. That owner rule is cachefile.ForeignOwner, the one the
+// scanner and the HTTP layer hold the two cache directories to.
 //
 // # A planted index
 //

@@ -10,20 +10,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/juthoff/Media-Player/server/internal/cachefile"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
 )
-
-// subtitleExtension is what a cached WebVTT file's name ends in, on
-// thumbnailExtension's terms: subtitleName builds a name out of an identifier
-// and this, and the sweep recognises one by stripping it off again.
-const subtitleExtension = ".vtt"
-
-// subtitleTempGlob matches the half-written subtitles writeAtomically leaves
-// behind when a process dies between its createTemp and its rename —
-// thumbnailTempGlob for the subtitle cache, composed the same way and for the
-// same reason.
-const subtitleTempGlob = library.PrefixSubtitle + "_*" + subtitleExtension + ".*"
 
 // conversionWriteGrace bounds the write that records a root's conversions
 // once the scan's own context has been cancelled. A converted subtitle's name
@@ -243,12 +233,20 @@ func (rp *rootPass) convertSubtitles(ctx context.Context) error {
 		// a file and the file is there. Under the mutex for thumbnailAll's
 		// reason — a worker may be recording its result.
 		if job.name != nil {
+			// The entry's name is internal/cachefile's to give, as the write
+			// below takes it and as getSubtitle does. A stored name that is not
+			// the shape library.SubtitleID mints names no entry, so it is no
+			// hit: getSubtitle would refuse it too, and the conversion below
+			// puts a name on the row that it serves.
+			//
 			// Through cache, never by path, for thumbnailAll's reason (#709).
-			if _, err := cache.Stat(subtitleName(*job.name)); err == nil {
-				mu.Lock()
-				rp.produced[*job.name] = struct{}{}
-				mu.Unlock()
-				continue
+			if entry, ok := cachefile.Subtitles.Name(*job.name); ok {
+				if _, err := cache.Stat(entry); err == nil {
+					mu.Lock()
+					rp.produced[*job.name] = struct{}{}
+					mu.Unlock()
+					continue
+				}
 			}
 		}
 
@@ -288,10 +286,17 @@ func (rp *rootPass) convertSubtitles(ctx context.Context) error {
 					append(job.attrs(rp.lib), "error", err)...)
 				return
 			}
+			// Unreachable refusal, as in thumbnailAll: SubtitleID has just
+			// minted the name, in the one shape cachefile names an entry for.
+			// Nothing is recorded, so the next scan asks again.
+			entry, ok := cachefile.Subtitles.Name(name)
+			if !ok {
+				return
+			}
 			// Two workers minting one name — two identical sidecars — race
 			// harmlessly here: each writes a temporary file and renames it over
 			// the other's, and the bytes are the same bytes.
-			if err := writeAtomically(cache, subtitleName(name), out); err != nil {
+			if err := writeAtomically(cache, entry, out); err != nil {
 				rp.scanner.logger.WarnContext(ctx, "could not write a subtitle to the cache",
 					append(job.attrs(rp.lib), "error", withoutPath(err))...)
 				return
@@ -323,15 +328,6 @@ func (rp *rootPass) convertSubtitles(ctx context.Context) error {
 	return rp.scanner.db.SidecarSubtitles().RecordConversions(writeCtx, sidecarResults)
 }
 
-// subtitleName returns the name, within the subtitle cache, the WebVTT file
-// with this identifier is cached under, on thumbnailName's terms: a flat
-// directory reached through the root tightenCacheDir hands back, and a name
-// that is safe only because every identifier reaching it was minted by
-// library.SubtitleID.
-func subtitleName(id string) string {
-	return id + subtitleExtension
-}
-
 // sweepSubtitles deletes every cached subtitle no row names any more, and
 // every half-written one it finds — sweepThumbnails for the subtitle cache,
 // with the referenced set read from both subtitle tables through
@@ -339,12 +335,11 @@ func subtitleName(id string) string {
 // first, the produced set and never failing the scan holds here unchanged.
 func (s *Scanner) sweepSubtitles(ctx context.Context, produced map[string]struct{}) {
 	s.sweepCache(ctx, cacheShape{
-		dir: s.subtitleDir,
+		kind: cachefile.Subtitles,
+		dir:  s.subtitleDir,
 		referenced: func(ctx context.Context) (map[string]struct{}, error) {
 			return s.db.WebVTTs().ReferencedNames(ctx)
 		},
-		prefix: library.PrefixSubtitle, extension: subtitleExtension,
-		tempGlob: subtitleTempGlob, noun: "subtitle",
 	}, produced)
 }
 
@@ -352,5 +347,5 @@ func (s *Scanner) sweepSubtitles(ctx context.Context, produced map[string]struct
 // how many it took — SweepThumbnailLitter for the subtitle cache, called from
 // cmd/mediaserver at the same point and for the same reason.
 func SweepSubtitleLitter(dir string) int {
-	return sweepLitter(dir, subtitleTempGlob, foreignCacheDirOwner)
+	return sweepLitter(dir, cachefile.Subtitles.TempGlob(), cachefile.ForeignOwner)
 }
