@@ -23,6 +23,7 @@
     "@redocly/cli": "2.87.0",
     "eslint": "10.16.0",
     "eslint-config-prettier": "10.1.9",
+    "eslint-plugin-import-x": "4.19.0",
     "eslint-plugin-react-hooks": "7.1.1",
     "globals": "17.15.0",
     "prettier": "3.10.2",

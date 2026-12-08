@@ -40,6 +40,16 @@
  *  11. a test importing the same — checks: no `no-restricted-imports`
  *      message; and the rule resolves off for a story, a fixture module and
  *      the test-support modules themselves (`calculateConfigForFile`)
+ *  12. an import that closes a cycle — the probe linted as web/src/route.ts,
+ *      importing `./App`, which already imports `./route` — checks: a
+ *      message with ruleId `import-x/no-cycle` at severity 2 (#1552)
+ *  13. a type-only import that closes the same cycle — checks: no
+ *      `import-x/no-cycle` message, since a type import is erased from the
+ *      bundle and cannot order module evaluation
+ *  14. loading the config — checks: `SKIP_UNRS_RESOLVER_FALLBACK` is "1" in
+ *      the process environment afterwards, so import-x's resolver fails on a
+ *      missing native binding rather than downloading one outside the
+ *      lockfile (ADR 0030, #1552)
  *
  * Out of scope: the full rule set of each shared config (owned upstream), and
  * the `lint` scripts and Makefile wiring (pinned in server/web_lint_test.go).
@@ -349,6 +359,59 @@ describe("eslint.config.mjs", () => {
         file,
       ).toBe(true);
     }
+  });
+
+  /**
+   * Scenarios 12 and 13: an import cycle between source files fails the lint
+   * (#1552), so the route, player and library cycles #1495 broke cannot come
+   * back. The probe is linted as route.ts; App.tsx already imports route.ts,
+   * so a value import of App from it closes a real cycle on disk without a
+   * fixture file `eslint .` would also see.
+   */
+  it("reports an import that closes a cycle as an import-x/no-cycle error", async () => {
+    // Attributes checked: message.ruleId, message.severity
+    const code = [
+      'import { App } from "./App";',
+      "",
+      "/** Re-exports the probe's import. */",
+      "export const probe = App;",
+      "",
+    ].join("\n");
+    const messages = await lintProbe(code, `${repoRoot}/web/src/route.ts`);
+    expect(messages).toContainEqual(
+      expect.objectContaining({ ruleId: "import-x/no-cycle", severity: 2 }),
+    );
+  });
+
+  it("leaves a type-only import that closes a cycle alone", async () => {
+    // Attributes checked: absence of an import-x/no-cycle message
+    const code = [
+      'import type { App } from "./App";',
+      "",
+      "/** Re-exports the probe's import. */",
+      "export type Probe = typeof App;",
+      "",
+    ].join("\n");
+    const messages = await lintProbe(code, `${repoRoot}/web/src/route.ts`);
+    expect(messages.filter((m) => m.ruleId === "import-x/no-cycle")).toEqual(
+      [],
+    );
+  });
+
+  /**
+   * Scenario 14: unrs-resolver, which import-x loads, fetches a missing
+   * platform binding from the registry at run time unless this variable is
+   * "1" — code from outside the lockfile, which ADR 0030 rules out. The
+   * config sets it before it loads the plugin.
+   */
+  it("turns off the resolver's run-time binding download", async () => {
+    // Attributes checked: process.env.SKIP_UNRS_RESOLVER_FALLBACK
+    await newESLint().calculateConfigForFile(probePath);
+    // Read through globalThis: the workspace has no Node type package.
+    const { process } = globalThis as unknown as {
+      process: { env: Record<string, string | undefined> };
+    };
+    expect(process.env.SKIP_UNRS_RESOLVER_FALLBACK).toBe("1");
   });
 
   /**

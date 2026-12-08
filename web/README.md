@@ -41,7 +41,14 @@ type-checked rules (`no-floating-promises`, `no-misused-promises`, the `no-unsaf
 through the TypeScript project service, which is why lint takes a few seconds, plus eslint-plugin-react-hooks'
 v7 `recommended` set, the React Compiler rules (`use-memo`, `set-state-in-effect`, `refs`, …)
 included, every one raised to an error (#651); style is Prettier's alone. No file is exempt from
-any of them.
+any of them. On top of those, eslint-plugin-import-x's `no-cycle` fails an import cycle between
+sources (#1552), so the route, player and library cycles #1495 broke cannot come back. An
+`import type` or `export type` is not counted, since TypeScript erases it; neither is an import
+whose every specifier is inline `type`, which `verbatimModuleSyntax` keeps as a bare import — a
+known gap. The plugin resolves relative imports with its own
+node resolver, told TypeScript's extensions. And `no-restricted-imports` keeps `src/testing/` and
+`src/api/fakeClient.ts` out of the app (#1551), with tests, stories and fixtures exempt.
+`src/lint.test.ts` proves each of these rules against the root config.
 Markdown is not formatted. `npm run format` at the root rewrites everything `lint` would reject.
 
 `typescript`, `eslint` and `prettier` are not dependencies here. It is pinned once at the workspace root, so `web/` and

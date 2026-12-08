@@ -19,6 +19,16 @@ import prettier from "eslint-config-prettier";
 import reactHooks from "eslint-plugin-react-hooks";
 import globals from "globals";
 import tseslint from "typescript-eslint";
+import process from "node:process";
+
+// unrs-resolver, which eslint-plugin-import-x loads, falls back to fetching a
+// missing platform binding from the registry at run time (napi-postinstall)
+// unless this is "1": native code from outside the lockfile, which ADR 0030
+// rules out. With it set, a missing binding fails the lint instead. Static
+// imports are evaluated before this module's body, so the plugin is loaded
+// by a dynamic import after the variable is set (#1552).
+process.env.SKIP_UNRS_RESOLVER_FALLBACK = "1";
+const { createNodeResolver, importX } = await import("eslint-plugin-import-x");
 
 /**
  * The react-hooks plugin's v7 `recommended` rules (#651): the two classic
@@ -32,6 +42,12 @@ const reactHooksRules = Object.fromEntries(
     ([id, level]) => [id, level === "warn" || level === 1 ? "error" : level],
   ),
 );
+
+/**
+ * The file extensions import-x resolves and walks for `no-cycle` (#1552):
+ * TypeScript's first, so an extensionless `./App` finds App.tsx.
+ */
+const sourceExtensions = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"];
 
 /**
  * The config array, applied in order: ignores, the language-level recommended
@@ -70,6 +86,31 @@ export default defineConfig(
     plugins: reactHooks.configs.flat.recommended.plugins,
     languageOptions: { globals: globals.browser },
     rules: reactHooksRules,
+  },
+  {
+    // No import cycles between web sources (#1552), so the route, player and
+    // library cycles #1495 broke stay broken. A cycle makes evaluation order
+    // depend on which module is reached first, and a binding read before its
+    // module has run is undefined. `import type` and `export type` are
+    // skipped: TypeScript erases them, so they order nothing. So is an import
+    // whose every specifier is inline `type` (`import { type A } from "./m"`),
+    // though under verbatimModuleSyntax that one survives as a bare
+    // `import "./m"` — a known gap, accepted. The plugin's own node resolver
+    // (unrs-resolver, a dependency of the plugin) follows the extensionless
+    // relative imports once both settings name TypeScript's extensions;
+    // without them `./App` resolves to nothing and no cycle is ever seen.
+    // ignoreExternal stops the walk at node_modules, which never imports back.
+    files: ["web/**/*.{ts,tsx}"],
+    plugins: { "import-x": importX },
+    settings: {
+      "import-x/extensions": sourceExtensions,
+      "import-x/resolver-next": [
+        createNodeResolver({ extensions: sourceExtensions }),
+      ],
+    },
+    rules: {
+      "import-x/no-cycle": ["error", { ignoreExternal: true }],
+    },
   },
   {
     // The app may not import test support (#1551): web/src/testing/ imports

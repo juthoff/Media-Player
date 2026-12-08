@@ -6,6 +6,10 @@ Accepted, 2026-11-14, for
 [#19](https://github.com/juthoff/Media-Player/issues/19). Extends
 [0008](0008-npm-workspaces.md), which still stands and is why the setting lives
 in the root `.npmrc`.
+Corrected 2026-12-08 for
+[#1552](https://github.com/juthoff/Media-Player/issues/1552): the decision
+stands, but the inventory test does not catch every installer — see
+**Corrections** at the end.
 
 ## Context
 
@@ -88,3 +92,24 @@ a `npm rebuild` step.
 - Adding or updating a dependency can turn `make test` red on the inventory
   test. That is the point: the fix is a sentence here, or a `npm rebuild`
   step, not deleting the check.
+
+## Corrections
+
+Corrected 2026-12-08 for
+[#1552](https://github.com/juthoff/Media-Player/issues/1552). The decision above
+stands: no dependency's install script runs, and the allowlist is still empty.
+One statement of fact in it does not.
+
+- **"A dependency update that brings in a new installer fails `make test`."**
+  Only an installer that is a lifecycle script does. `unrs-resolver`, which
+  eslint-plugin-import-x loads for the `no-cycle` rule, has none, so the
+  lockfile marks no `hasInstallScript` for it. But when it loads and finds no
+  native binding for the platform among its optional
+  `@unrs/resolver-binding-*` dependencies, it calls `napi-postinstall` to
+  fetch one from the registry, outside the lockfile, and loads it into the
+  process. An install with optional dependencies omitted, or a `node_modules`
+  copied across platforms, would hit that. The root `eslint.config.mjs` sets
+  `SKIP_UNRS_RESOLVER_FALLBACK=1` before it loads the plugin, so a missing
+  binding fails the lint instead, and `web/src/lint.test.ts` (scenario 14)
+  checks that it does. A package that installs at run time like this is a
+  review finding: the inventory test reads only the lockfile's flag.
