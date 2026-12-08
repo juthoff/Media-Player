@@ -84,19 +84,14 @@ func (s *Scanner) reconcileMovies(
 		// This scan's image when it produced one, and otherwise whatever the row
 		// already held: Upsert writes every column it is given, so rebuilding a
 		// film's row must not throw away the picture a previous scan generated
-		// for it. A film with no row yet has nothing to fall back to. The
-		// description's and the genres' stored values are only ever a fallback
-		// for a sidecar that could not be read — see descriptions.resolve.
-		var storedImage, storedDescription *string
-		var storedGenres []string
-		if known {
-			storedImage = have.ImageID
-			storedDescription = have.Description
-			storedGenres = have.Genres
-		}
-		want.ImageID = carryImage(images, file.ID, storedImage)
-		want.Description = desc.resolveTagged(relPath, file.TagDescription, storedDescription)
-		want.Genres = desc.resolveGenres(relPath, file.TagGenre, storedGenres)
+		// for it. A film with no row yet has nothing to fall back to: the missed
+		// lookup leaves have the zero Movie, whose ImageID, Description and
+		// Genres are nil. The description's and the genres' stored values are
+		// only ever a fallback for a sidecar that could not be read — see
+		// descriptions.resolve.
+		want.ImageID = carryImage(images, file.ID, have.ImageID)
+		want.Description = desc.resolveTagged(relPath, file.TagDescription, have.Description)
+		want.Genres = desc.resolveGenres(relPath, file.TagGenre, have.Genres)
 
 		if known && movieUnchanged(have, want) {
 			continue

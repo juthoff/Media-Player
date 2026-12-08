@@ -1167,19 +1167,14 @@ func (s *Scanner) upsertSeries(
 		Year:       parsed.Year,
 	}
 
+	// A series with no row yet leaves have the zero Series, so each stored
+	// value below is nil: nothing to fall back to.
 	have, known := index.series[parsed.FolderName]
-	var storedImage, storedDescription *string
-	var storedFolderGenres []string
-	if known {
-		storedImage = have.ImageID
-		storedDescription = have.Description
-		storedFolderGenres = have.FolderGenres
-	}
-	want.ImageID = seriesImage(parsed, current, index, images, storedImage)
-	want.Description = desc.resolve(parsed.FolderName, storedDescription)
+	want.ImageID = seriesImage(parsed, current, index, images, have.ImageID)
+	want.Description = desc.resolve(parsed.FolderName, have.Description)
 	// No tag: a series has no file of its own to carry one, so this is the
 	// tvshow.nfo's list, or the stored one while it cannot be read.
-	want.FolderGenres = desc.resolveGenres(parsed.FolderName, nil, storedFolderGenres)
+	want.FolderGenres = desc.resolveGenres(parsed.FolderName, nil, have.FolderGenres)
 
 	if known {
 		// ImageID joins the comparison rather than being carried past it. This
@@ -1284,12 +1279,10 @@ func (s *Scanner) upsertSeason(
 		NumberingMode: parsed.NumberingMode,
 	}
 
+	// A season with no row yet leaves have the zero Season, whose nil
+	// Description is nothing to fall back to.
 	have, known := index.seasons[seriesID][parsed.Number]
-	var storedDescription *string
-	if known {
-		storedDescription = have.Description
-	}
-	want.Description = desc.resolve(descriptionKey, storedDescription)
+	want.Description = desc.resolve(descriptionKey, have.Description)
 	if known && have.FolderName == want.FolderName &&
 		samePtr(have.Title, want.Title) && have.NumberingMode == want.NumberingMode &&
 		samePtr(have.Description, want.Description) {
@@ -1364,19 +1357,14 @@ func pendingEpisodes(
 		// This scan's image when it produced one, and otherwise whatever the row
 		// already held: Upsert writes every column it is given, so rewriting an
 		// episode must not throw away the thumbnail a previous scan generated for
-		// it. An episode with no row yet has nothing to fall back to. The
-		// description's and the genres' stored values are only ever a fallback
-		// for a sidecar that could not be read — see descriptions.resolve.
-		var storedImage, storedDescription *string
-		var storedGenres []string
-		if known {
-			storedImage = have.ImageID
-			storedDescription = have.Description
-			storedGenres = have.Genres
-		}
-		want.ImageID = carryImage(images, file.ID, storedImage)
-		want.Description = desc.resolveTagged(parsedEpisode.Path, file.TagDescription, storedDescription)
-		want.Genres = desc.resolveGenres(parsedEpisode.Path, file.TagGenre, storedGenres)
+		// it. An episode with no row yet has nothing to fall back to: the missed
+		// lookup leaves have the zero Episode, whose ImageID, Description and
+		// Genres are nil. The description's and the genres' stored values are
+		// only ever a fallback for a sidecar that could not be read — see
+		// descriptions.resolve.
+		want.ImageID = carryImage(images, file.ID, have.ImageID)
+		want.Description = desc.resolveTagged(parsedEpisode.Path, file.TagDescription, have.Description)
+		want.Genres = desc.resolveGenres(parsedEpisode.Path, file.TagGenre, have.Genres)
 
 		if known && episodeUnchanged(have, want) {
 			continue
@@ -2147,12 +2135,9 @@ func seriesImage(
 			// the same as the one this run extracted. An episode whose extraction
 			// failed keeps its stored picture through carryImage, and the series
 			// has to see that same value or it would walk away from an episode
-			// that still has a perfectly good frame.
-			var storedEpisode *string
-			if have, known := index.episodes[file.ID]; known {
-				storedEpisode = have.ImageID
-			}
-			effective := carryImage(images, file.ID, storedEpisode)
+			// that still has a perfectly good frame. An episode with no row yet
+			// reads as the zero Episode, whose nil ImageID is nothing to keep.
+			effective := carryImage(images, file.ID, index.episodes[file.ID].ImageID)
 			if effective == nil {
 				continue
 			}

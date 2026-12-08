@@ -244,11 +244,17 @@ func removeLitter(root *os.Root, entries []os.DirEntry, tempGlob string) int {
 }
 
 // cacheShape is what the sweep needs to know about one of the two caches it
-// collects: where it is, what this package names an entry in it, and what to
-// call one in a log line.
+// collects: where it is, which of its entries are still in use, what this
+// package names an entry in it, and what to call one in a log line.
 type cacheShape struct {
-	// dir is the cache directory.
+	// dir is the cache directory, or empty for a deployment that has none, in
+	// which case sweepCache does nothing at all.
 	dir string
+	// referenced reads, from the index, the identifiers of the entries a row
+	// still names: ImageRepo.ReferencedIDs for the thumbnail cache,
+	// WebVTTRepo.ReferencedNames for the subtitle cache. sweepCache calls it
+	// once, after the dir check and before the directory is listed.
+	referenced func(ctx context.Context) (map[string]struct{}, error)
 	// prefix is the identifier prefix every entry's name starts with, without
 	// the underscore: library.PrefixImage or library.PrefixSubtitle.
 	prefix string
@@ -300,25 +306,14 @@ type cacheShape struct {
 // scan — the same judgement thumbnailAll makes about a frame it could not grab,
 // applied to one it could not delete.
 func (s *Scanner) sweepThumbnails(ctx context.Context, produced map[string]struct{}) {
-	if s.thumbnailDir == "" {
-		return
-	}
-
-	// Read first, so that a failure here deletes nothing. The set is what makes
-	// a frame live, and an index that would not answer presents as an empty one
-	// — which, against the directory below, is every frame in the cache.
-	referenced, err := s.db.Images().ReferencedIDs(ctx)
-	if err != nil {
-		s.logger.WarnContext(ctx,
-			"could not read which thumbnails are still in use; the cache was not swept",
-			"error", err)
-		return
-	}
-
 	s.sweepCache(ctx, cacheShape{
-		dir: s.thumbnailDir, prefix: library.PrefixImage, extension: thumbnailExtension,
+		dir: s.thumbnailDir,
+		referenced: func(ctx context.Context) (map[string]struct{}, error) {
+			return s.db.Images().ReferencedIDs(ctx)
+		},
+		prefix: library.PrefixImage, extension: thumbnailExtension,
 		tempGlob: thumbnailTempGlob, noun: "thumbnail",
-	}, referenced, produced)
+	}, produced)
 }
 
 // ownerPredicate reports the uid owning a cache directory, from its
@@ -336,14 +331,28 @@ func (s *Scanner) ownerCheck() ownerPredicate {
 	return foreignCacheDirOwner
 }
 
-// sweepCache is the loop sweepThumbnails and sweepSubtitles share, over the
+// sweepCache is the pass sweepThumbnails and sweepSubtitles share, over the
 // cache shape describes: every regular file named with shape's prefix and
-// extension that is neither in referenced nor in produced is unlinked, and
-// the half-written entries matching shape's temp glob go with it. Which names
-// are referenced is the caller's to read — first, so that a read that fails
-// deletes nothing — and the rules below are the ones sweepThumbnails' own
-// comment states.
-func (s *Scanner) sweepCache(ctx context.Context, shape cacheShape, referenced, produced map[string]struct{}) {
+// extension that is neither in the set shape.referenced reads nor in produced
+// is unlinked, and the half-written entries matching shape's temp glob go
+// with it. A shape with no directory is skipped without a word, and the rules
+// below are the ones sweepThumbnails' own comment states.
+func (s *Scanner) sweepCache(ctx context.Context, shape cacheShape, produced map[string]struct{}) {
+	if shape.dir == "" {
+		return
+	}
+
+	// Read first, so that a failure here deletes nothing. The set is what makes
+	// an entry live, and an index that would not answer presents as an empty
+	// one — which, against the directory below, is every entry in the cache.
+	referenced, err := shape.referenced(ctx)
+	if err != nil {
+		s.logger.WarnContext(ctx,
+			"could not read which "+shape.noun+"s are still in use; the cache was not swept",
+			"error", err)
+		return
+	}
+
 	root, entries, err := readOwnedCacheDir(shape.dir, s.ownerCheck())
 	if err == nil {
 		defer root.Close()

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"slices"
 	"time"
-	"unicode/utf8"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/naming"
@@ -314,20 +313,9 @@ const maxUnmatchedPathRunes = 1024
 // even Go's own encoding/json cannot round-trip cleanly. A rune boundary is
 // the only boundary it respects: it knows nothing of the \u{HEX} and \x{HEX}
 // escapes the path already carries, so it can stop partway through one, and
-// it appends no marker saying the value was cut.
+// it appends no marker saying the value was cut. truncateRunes makes the cut.
 func truncateUnmatchedPath(path string) string {
-	if utf8.RuneCountInString(path) <= maxUnmatchedPathRunes {
-		return path
-	}
-
-	runes := 0
-	for offset := range path {
-		if runes == maxUnmatchedPathRunes {
-			return path[:offset]
-		}
-		runes++
-	}
-	return path
+	return truncateRunes(path, maxUnmatchedPathRunes)
 }
 
 // unmatchedRank is where one candidate belongs among a report's kept

@@ -343,20 +343,14 @@ func subtitleName(id string) string {
 // WebVTTRepo.ReferencedNames. Everything sweepThumbnails says about reading
 // first, the produced set and never failing the scan holds here unchanged.
 func (s *Scanner) sweepSubtitles(ctx context.Context, produced map[string]struct{}) {
-	if s.subtitleDir == "" {
-		return
-	}
-	referenced, err := s.db.WebVTTs().ReferencedNames(ctx)
-	if err != nil {
-		s.logger.WarnContext(ctx,
-			"could not read which subtitles are still in use; the cache was not swept",
-			"error", err)
-		return
-	}
 	s.sweepCache(ctx, cacheShape{
-		dir: s.subtitleDir, prefix: library.PrefixSubtitle, extension: subtitleExtension,
+		dir: s.subtitleDir,
+		referenced: func(ctx context.Context) (map[string]struct{}, error) {
+			return s.db.WebVTTs().ReferencedNames(ctx)
+		},
+		prefix: library.PrefixSubtitle, extension: subtitleExtension,
 		tempGlob: subtitleTempGlob, noun: "subtitle",
-	}, referenced, produced)
+	}, produced)
 }
 
 // SweepSubtitleLitter removes the half-written subtitles in dir and reports

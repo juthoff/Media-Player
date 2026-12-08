@@ -471,18 +471,27 @@ const maxReasonRunes = 200
 
 // truncateReason bounds a reason to maxReasonRunes, cutting on a rune boundary
 // so that a multi-byte character is never split into invalid UTF-8 on its way
-// into a STRICT TEXT column.
+// into a STRICT TEXT column. truncateRunes makes the cut.
 func truncateReason(reason string) string {
-	if utf8.RuneCountInString(reason) <= maxReasonRunes {
-		return reason
+	return truncateRunes(reason, maxReasonRunes)
+}
+
+// truncateRunes returns the first limit runes of s, or s itself when it holds
+// no more than that. It counts in runes, each byte of invalid UTF-8 counting
+// as one the way utf8.RuneCountInString and a range over a string both count
+// it, it cuts only on a rune boundary so a multi-byte character is kept whole
+// or dropped whole, and it appends no marker saying the value was cut.
+func truncateRunes(s string, limit int) string {
+	if utf8.RuneCountInString(s) <= limit {
+		return s
 	}
 
 	runes := 0
-	for offset := range reason {
-		if runes == maxReasonRunes {
-			return reason[:offset]
+	for offset := range s {
+		if runes == limit {
+			return s[:offset]
 		}
 		runes++
 	}
-	return reason
+	return s
 }
