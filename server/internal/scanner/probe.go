@@ -264,6 +264,27 @@ type probeResult struct {
 	reason string
 }
 
+// acquireSlot waits until it can put a token into slots, the channel that
+// bounds how many of a pass's workers run at once, or until ctx is done, and
+// reports whether the caller may start a worker. A worker started on true gives
+// its slot back with <-slots when it finishes; on false the caller starts no
+// worker and stops queueing. The probe, thumbnail and subtitle passes all
+// launch their workers through it.
+//
+// Both cases of the select can be ready at once, and Go picks between them at
+// random — so a slot may have just been taken when ctx is already done, and is
+// then abandoned, with no worker started to give it back. That is why ctx.Err
+// is asked after the select rather than read from whichever case fired.
+// Harmless rather than a leak: nothing else waits on slots, and each pass
+// drops the channel once its workers have been waited on.
+func acquireSlot(ctx context.Context, slots chan<- struct{}) bool {
+	select {
+	case slots <- struct{}{}:
+	case <-ctx.Done():
+	}
+	return ctx.Err() == nil
+}
+
 // probeAll runs ffprobe over every file in targets, bounded to
 // Options.ProbeConcurrency at a time, and returns one result per file keyed by
 // its relative path. The map is complete only when the error is nil; on either
@@ -308,30 +329,21 @@ func (s *Scanner) probeAll(ctx context.Context, root string, targets []walkedFil
 	defer cancel()
 
 	for _, target := range targets {
-		select {
-		case slots <- struct{}{}:
-		case <-probeCtx.Done():
-			// Either the caller cancelled or a worker aborted. Either way there
-			// is nothing to gain by queueing the rest.
-			//
-			// Untested: hitting this case from a black-box test means holding
-			// every one of probeConcurrency's slots full until an abortRoot
-			// classification lands and calls cancel(), which needs control
-			// over goroutine scheduling this package has no seam for. A fixed
-			// delay in a fake Prober would only make the race more likely,
-			// not deterministic.
-		}
-		// Both cases above can be ready at once, and Go picks between them at
-		// random — so a slot may have just been taken and is then abandoned
-		// here, with no worker started to give it back. Harmless rather than a
-		// leak: nothing else waits on this channel, and it is dropped below.
-		if probeCtx.Err() != nil {
+		// A refusal means either the caller cancelled or a worker aborted.
+		// Either way there is nothing to gain by queueing the rest. The slot a
+		// refusal may leave taken is acquireSlot's to explain.
+		//
+		// Untested: a refusal while waiting, from a black-box test, means
+		// holding every one of probeConcurrency's slots full until an
+		// abortRoot classification lands and calls cancel(), which needs
+		// control over goroutine scheduling this package has no seam for. A
+		// fixed delay in a fake Prober would only make the race more likely,
+		// not deterministic.
+		if !acquireSlot(probeCtx, slots) {
 			break
 		}
 
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			defer func() { <-slots }()
 
 			// The walk's classification is not trusted, and it is not
@@ -368,7 +380,7 @@ func (s *Scanner) probeAll(ctx context.Context, root string, targets []walkedFil
 			case keepFile:
 				results[target.relPath] = probeResult{present: true, reason: reason}
 			}
-		}()
+		})
 	}
 
 	wg.Wait()

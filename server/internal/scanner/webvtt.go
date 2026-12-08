@@ -257,19 +257,13 @@ func (s *Scanner) convertSubtitles(
 			}
 		}
 
-		select {
-		case slots <- struct{}{}:
-		case <-ctx.Done():
-		}
-		// A slot taken in the same instant as a cancel is abandoned here, which
-		// is harmless on thumbnailAll's reasoning: nothing else waits on slots.
-		if ctx.Err() != nil {
+		// A refusal may leave a slot taken, harmlessly, for the reason
+		// acquireSlot gives.
+		if !acquireSlot(ctx, slots) {
 			break
 		}
 
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			defer func() { <-slots }()
 
 			var out []byte
@@ -315,7 +309,7 @@ func (s *Scanner) convertSubtitles(
 			produced[name] = struct{}{}
 			mu.Unlock()
 			record(job, &name, nil)
-		}()
+		})
 	}
 
 	wg.Wait()

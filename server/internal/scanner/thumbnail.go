@@ -311,21 +311,13 @@ func (s *Scanner) thumbnailAll(
 			continue
 		}
 
-		select {
-		case slots <- struct{}{}:
-		case <-ctx.Done():
-		}
-		// Both cases can be ready at once and Go picks at random, so a slot may
-		// have been taken and is then abandoned here with no worker to give it
-		// back. Harmless rather than a leak, for the reason probeAll gives:
-		// nothing else waits on this channel and it is dropped below.
-		if ctx.Err() != nil {
+		// A refusal may leave a slot taken, harmlessly, for the reason
+		// acquireSlot gives.
+		if !acquireSlot(ctx, slots) {
 			break
 		}
 
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			defer func() { <-slots }()
 
 			image, err := s.thumbnailer.Extract(ctx, lib.Path, relPath, duration, streamIndex)
@@ -364,7 +356,7 @@ func (s *Scanner) thumbnailAll(
 			mu.Lock()
 			defer mu.Unlock()
 			images[file.ID] = id
-		}()
+		})
 	}
 
 	wg.Wait()
