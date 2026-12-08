@@ -1,7 +1,7 @@
 import "../ui/buttons.css";
 import "../ui/authScreen.css";
 
-import { type FormEvent, type ReactElement, useId } from "react";
+import { type ReactElement, type SubmitEvent, useId } from "react";
 
 import { IsolatedText } from "../ui/IsolatedText";
 import { MAX_DEVICE_NAME_LENGTH } from "./deviceName";
@@ -316,7 +316,7 @@ function NamingForm({
    * Starts pairing instead of navigating. Checked again here because a form
    * can be submitted with its button disabled (Enter in the field, a script).
    */
-  const onSubmit = (event: FormEvent<HTMLFormElement>): void => {
+  const onSubmit = (event: SubmitEvent<HTMLFormElement>): void => {
     event.preventDefault();
     if (!disabled) {
       onPair();
@@ -388,7 +388,7 @@ function IssuedCodeForm({
   const disabled = busy || issuedCode.trim() === "";
   const errorId = useId();
   /** Uses the code instead of navigating; checked again, as in {@link NamingForm}. */
-  const onSubmit = (event: FormEvent<HTMLFormElement>): void => {
+  const onSubmit = (event: SubmitEvent<HTMLFormElement>): void => {
     event.preventDefault();
     if (!disabled) {
       onClaimCode();

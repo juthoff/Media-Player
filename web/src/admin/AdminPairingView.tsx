@@ -2,9 +2,9 @@ import "../ui/buttons.css";
 import "../ui/authScreen.css";
 
 import {
-  type FormEvent,
   type ReactElement,
   type RefObject,
+  type SubmitEvent,
   useEffect,
   useId,
   useLayoutEffect,
@@ -188,7 +188,7 @@ function IssueForm({
    * Issues instead of navigating. Checked again here because a form can be
    * submitted with its button disabled (Enter in a field, a script).
    */
-  const onSubmit = (event: FormEvent<HTMLFormElement>): void => {
+  const onSubmit = (event: SubmitEvent<HTMLFormElement>): void => {
     event.preventDefault();
     if (!disabled) {
       onIssue();
