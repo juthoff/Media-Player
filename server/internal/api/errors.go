@@ -192,11 +192,9 @@ func (s *Server) conflict(w http.ResponseWriter, r *http.Request, message string
 // how long backs off by guessing.
 func (s *Server) tooManyRequests(w http.ResponseWriter, r *http.Request, retryAfter time.Duration, message string) {
 	// Rounded up, so a caller that waits exactly as long as it was told is past
-	// the window rather than landing on its last instant and being refused again.
-	seconds := int(math.Ceil(retryAfter.Seconds()))
-	if seconds < 1 {
-		seconds = 1
-	}
+	// the window rather than landing on its last instant and being refused again,
+	// and never less than one second.
+	seconds := max(1, int(math.Ceil(retryAfter.Seconds())))
 	w.Header().Set("Retry-After", strconv.Itoa(seconds))
 
 	s.writeError(w, r, http.StatusTooManyRequests, codeRateLimited, message, "")

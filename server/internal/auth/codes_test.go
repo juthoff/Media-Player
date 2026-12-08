@@ -59,6 +59,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // contractUserCode is the pattern the contract puts on PairingApproval.userCode.
@@ -284,6 +285,31 @@ func TestCodes(t *testing.T) {
 				name: "a code of only separators normalises to nothing",
 				in:   " - - ",
 				want: "",
+			},
+			{
+				name: "a byte that is not UTF-8 becomes the replacement character",
+				in:   "KR\xffPD",
+				want: "KR" + string(utf8.RuneError) + "PD",
+			},
+			{
+				name: "so does one in a code that also loses a separator and is raised",
+				in:   "kr-\xff",
+				want: "KR" + string(utf8.RuneError),
+			},
+			{
+				name: "a replacement character already in the code is kept as it is",
+				in:   "KR" + string(utf8.RuneError),
+				want: "KR" + string(utf8.RuneError),
+			},
+			{
+				name: "and is kept after a separator has been removed",
+				in:   "k-r" + string(utf8.RuneError),
+				want: "KR" + string(utf8.RuneError),
+			},
+			{
+				name: "each byte of a sequence cut short becomes one replacement character",
+				in:   "kr\xe2\x82",
+				want: "KR" + string(utf8.RuneError) + string(utf8.RuneError),
 			},
 		}
 

@@ -344,8 +344,8 @@ func Args(limitBytes, nproc uint64, binary string, args []string) []string {
 //
 // The two clamps run independently, against different operands, so a soft
 // value already at or below its own clamp can still end up above hard once
-// hard has been narrowed further — soft is clamped a second time against the
-// now-final hard, since Setrlimit rejects Cur > Max with EINVAL outright and
+// hard has been narrowed further — soft is bounded by the final hard as
+// well, since Setrlimit rejects Cur > Max with EINVAL outright and
 // Dispatch cannot rely on the kernel's own Cur <= Max invariant alone to
 // keep the pair valid after two independent narrowings.
 //
@@ -353,16 +353,8 @@ func Args(limitBytes, nproc uint64, binary string, args []string) []string {
 // uint64), so an unbounded curSoft or curHard sorts above any requested
 // value and these unsigned compares need no special case for it.
 func clampRequestedLimit(requested, curSoft, curHard uint64) (soft, hard uint64) {
-	soft, hard = requested, requested
-	if curHard < hard {
-		hard = curHard
-	}
-	if curSoft < soft {
-		soft = curSoft
-	}
-	if soft > hard {
-		soft = hard
-	}
+	hard = min(requested, curHard)
+	soft = min(requested, curSoft, hard)
 	return soft, hard
 }
 

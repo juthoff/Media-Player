@@ -77,15 +77,12 @@ func formatUserCode(code string) string {
 // which is the one thing the entropy floor bounds it against. This widens what a
 // person may type without widening what matches.
 func normalizeUserCode(code string) string {
-	var out strings.Builder
-	out.Grow(len(code))
-	for _, c := range code {
+	return strings.ToUpper(strings.Map(func(c rune) rune {
 		if c == ' ' || c == '-' {
-			continue
+			return -1
 		}
-		out.WriteRune(c)
-	}
-	return strings.ToUpper(out.String())
+		return c
+	}, code))
 }
 
 // newSecret returns a fresh secret carrying at least 128 bits from a

@@ -134,10 +134,8 @@ func withoutZone(name string) string {
 	if !strings.Contains(name, ":") {
 		return name
 	}
-	if zone := strings.IndexByte(name, '%'); zone >= 0 {
-		return name[:zone]
-	}
-	return name
+	address, _, _ := strings.Cut(name, "%")
+	return address
 }
 
 // asciiLower lowercases the ASCII letters in s and leaves every other byte as

@@ -27,11 +27,12 @@ import (
 // exit Failed knows. Finishing any such cycle here, while the ceiling is still
 // the inherited one, leaves nothing after it to allocate.
 func checkTaskBudget(nproc uint64) {
-	if nproc == 0 || syscall.Getuid() == 0 {
+	uid := syscall.Getuid()
+	if nproc == 0 || uid == 0 {
 		return
 	}
-	uid := uint32(syscall.Getuid()) //nolint:gosec // a uid is a 32-bit value the kernel hands back as int
-	if budgetExhausted(nprocSoftCap(nproc), countUIDTasks(uid, os.Getpid())) {
+	realUID := uint32(uid) //nolint:gosec // a uid is a 32-bit value the kernel hands back as int
+	if budgetExhausted(nprocSoftCap(nproc), countUIDTasks(realUID, os.Getpid())) {
 		os.Exit(exitProcessBudgetExhausted)
 	}
 	runtime.GC()
