@@ -18,6 +18,7 @@ import {
   enabledAudioTrack,
 } from "./audioChoice";
 import { AudioMenu } from "./AudioMenu";
+import { isNonEmpty } from "./languageMatch";
 import { playerKeyAction, type PlayerKeyAction } from "./playerKeys";
 import {
   NEXT_EPISODE_COUNTDOWN_SECONDS,
@@ -26,7 +27,6 @@ import {
 import type { NextUp } from "./nextEpisode";
 import { PlayerOverlay } from "./PlayerOverlay";
 import {
-  isNonEmpty,
   isSelectable,
   type SubtitleTrack,
   subtitleLabel,

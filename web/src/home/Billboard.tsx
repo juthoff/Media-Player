@@ -14,11 +14,9 @@ import { type LoadedTitle, useTitle } from "../library/useTitle";
 import { routeHash } from "../route";
 import { countLabel, formatRuntime } from "../ui/format";
 import { FrameImage } from "../ui/FrameImage";
+import { GenreList, MAX_GENRES } from "../ui/GenreList";
 import { InfoIcon, PlayIcon } from "../ui/icons";
 import { IsolatedText } from "../ui/IsolatedText";
-
-/** How many genres the billboard lists, at most. */
-const MAX_GENRES = 3;
 
 /** A title in progress as `listContinueWatching` lists it. */
 type ContinueWatchingItem = components["schemas"]["ContinueWatchingItem"];
@@ -172,7 +170,6 @@ export function Billboard({
     title.type === "series"
       ? countLabel(title.summary.seasonCount, "season", "seasons")
       : null;
-  const genres = (summary.genres ?? []).slice(0, MAX_GENRES);
   const hasYear = summary.year !== undefined && summary.year !== null;
 
   return (
@@ -195,15 +192,11 @@ export function Billboard({
             {seasons !== null && <span>{seasons}</span>}
           </p>
         )}
-        {genres.length > 0 && (
-          <ul className="billboard__genres">
-            {genres.map((genre, index) => (
-              <li key={`${index}:${genre}`}>
-                <IsolatedText text={genre} />
-              </li>
-            ))}
-          </ul>
-        )}
+        <GenreList
+          genres={summary.genres}
+          max={MAX_GENRES}
+          className="billboard__genres"
+        />
         {current?.description !== undefined && current.description !== "" && (
           <p className="billboard__description" dir="auto">
             {current.description}

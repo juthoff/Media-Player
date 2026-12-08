@@ -1,7 +1,7 @@
 import { type ChangeEvent, type ReactElement, useId } from "react";
 
+import { isNonEmpty } from "./languageMatch";
 import {
-  isNonEmpty,
   isSelectable,
   type SubtitleTrack,
   subtitleLabel,

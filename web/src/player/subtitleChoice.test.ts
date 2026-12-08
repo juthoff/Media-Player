@@ -25,33 +25,26 @@
  *     track with a title, a forced one, an SDH one and one with all three.
  * 11. A label survives a missing or unreadable language: the return for no
  *     language, a null language, and a tag `Intl.DisplayNames` refuses.
- * 12. Only a non-empty string counts as text: the return of `isNonEmpty` for
- *     a string, an empty string, null and undefined.
- * 13. A remembered regional tag finds the plain language and the reverse:
+ * 12. A remembered regional tag finds the plain language and the reverse:
  *     the position returned for `pt-BR` over a `pt` track and for `pt` over a
  *     `pt-BR` track.
- * 14. A remembered tag matches whatever its case: the position returned for
+ * 13. A remembered tag matches whatever its case: the position returned for
  *     `PT-br` over a `pt-BR` track.
- * 15. An exact match beats one on the primary subtag even when listed later:
+ * 14. An exact match beats one on the primary subtag even when listed later:
  *     the position returned for `pt-BR` over `[pt, pt-BR]`.
- * 16. Within a rank a plain track beats forced and SDH ones: the position
+ * 15. Within a rank a plain track beats forced and SDH ones: the position
  *     returned for `pt` when only `pt-BR` tracks exist, forced and SDH first.
- * 17. The ranking order is exact plain, exact any, primary plain, primary
+ * 16. The ranking order is exact plain, exact any, primary plain, primary
  *     any: the position returned as each better candidate is added.
  *
  * Out of scope: rendering (`SubtitleMenu.test.tsx`), storage
- * (`subtitlePreference.test.ts`); both functions are pure, so there are no
- * side effects to check.
+ * (`subtitlePreference.test.ts`), and `isNonEmpty` (`../ui/isNonEmpty.test.ts`);
+ * the functions are pure, so there are no side effects to check.
  */
 import type { components } from "@media-player/api-client";
 import { describe, expect, it } from "vitest";
 
-import {
-  initialSubtitle,
-  isNonEmpty,
-  isSelectable,
-  subtitleLabel,
-} from "./subtitleChoice";
+import { initialSubtitle, isSelectable, subtitleLabel } from "./subtitleChoice";
 
 /** One subtitle track as `mediaInfo.subtitleTracks` lists it. */
 type SubtitleTrack = components["schemas"]["SubtitleTrack"];
@@ -287,17 +280,5 @@ describe("subtitleLabel", () => {
   ])("still names a track with $label", ({ value, expected }) => {
     // Asserts: subtitleLabel's return.
     expect(subtitleLabel(value)).toBe(expected);
-  });
-});
-
-describe("isNonEmpty", () => {
-  it.each([
-    { label: "a string", value: "fr", expected: true },
-    { label: "an empty string", value: "", expected: false },
-    { label: "null", value: null, expected: false },
-    { label: "undefined", value: undefined, expected: false },
-  ])("is $expected for $label", ({ value, expected }) => {
-    // Asserts: isNonEmpty's return.
-    expect(isNonEmpty(value)).toBe(expected);
   });
 });

@@ -10,11 +10,9 @@ import {
   watchedPercent,
 } from "./format";
 import { FrameImage } from "./FrameImage";
+import { GenreList, MAX_GENRES } from "./GenreList";
 import { InfoIcon, PlayIcon } from "./icons";
 import { IsolatedText } from "./IsolatedText";
-
-/** How many genres the expanded card lists, at most. */
-const MAX_GENRES = 3;
 
 /** Props for {@link TitleCard}. */
 export interface TitleCardProps {
@@ -97,7 +95,6 @@ export function TitleCard({
 }: TitleCardProps): ReactElement {
   const watched = watchedPercent(progress);
   const runtime = formatRuntime(durationSeconds);
-  const shownGenres = (genres ?? []).slice(0, MAX_GENRES);
   const hasYear = year !== undefined && year !== null;
 
   return (
@@ -175,17 +172,11 @@ export function TitleCard({
               {runtime !== null && <span>{runtime}</span>}
             </p>
           )}
-          {shownGenres.length > 0 && (
-            <ul className="title-card__genres">
-              {shownGenres.map((genre, index) => (
-                // Genres are unique within a title (ADR 0023), but the index
-                // keeps the key unique even for an off-contract list.
-                <li key={`${index}:${genre}`}>
-                  <IsolatedText text={genre} />
-                </li>
-              ))}
-            </ul>
-          )}
+          <GenreList
+            genres={genres}
+            max={MAX_GENRES}
+            className="title-card__genres"
+          />
         </div>
       </div>
     </article>

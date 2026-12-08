@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 
 import type { ApiClient } from "../api/client";
+import { isNonEmpty } from "./languageMatch";
 import {
   initialSubtitle,
-  isNonEmpty,
   isSelectable,
   SUBTITLES_OFF,
   type SubtitleTrack,

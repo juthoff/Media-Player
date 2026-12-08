@@ -1,10 +1,6 @@
 import type { components } from "@media-player/api-client";
 
-import { isNonEmpty, languageName, languageRank } from "./languageMatch";
-
-// Re-exported so the subtitle modules keep one import site; it comes through
-// languageMatch.ts because the audio menu shares it.
-export { isNonEmpty };
+import { isNonEmpty, languageRank, trackLabelBase } from "./languageMatch";
 
 /** One subtitle track as `mediaInfo.subtitleTracks` lists it. */
 export type SubtitleTrack = components["schemas"]["SubtitleTrack"];
@@ -106,7 +102,8 @@ export function initialSubtitle(
 
 /**
  * The menu text for a track: its language, then its title, then the forced
- * and SDH markers. Plain text — the title is untrusted and is rendered as text.
+ * marker ({@link trackLabelBase}, shared with the audio menu) and the SDH
+ * marker. Plain text — the title is untrusted and is rendered as text.
  *
  * @param track - The track.
  * @returns E.g. `French — Signs (forced) (SDH)` or `Unknown language`.
@@ -118,15 +115,7 @@ export function initialSubtitle(
  * ```
  */
 export function subtitleLabel(track: SubtitleTrack): string {
-  let label = isNonEmpty(track.language)
-    ? languageName(track.language)
-    : "Unknown language";
-  if (isNonEmpty(track.title)) {
-    label += ` — ${track.title}`;
-  }
-  if (track.forced) {
-    label += " (forced)";
-  }
+  let label = trackLabelBase(track);
   if (track.hearingImpaired) {
     label += " (SDH)";
   }

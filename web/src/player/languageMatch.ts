@@ -79,3 +79,45 @@ export function languageName(tag: string): string {
     return tag;
   }
 }
+
+/**
+ * The fields the menu text of any track begins with, typed as the contract
+ * types them on both an `AudioTrack` and a `SubtitleTrack`, so either is one.
+ */
+export interface LabelledTrack {
+  /** The track's language as a BCP 47 tag; untrusted. */
+  language?: string | null;
+  /** The track's title tag, such as `Commentary`; untrusted. */
+  title?: string | null;
+  /** The file's forced flag on the track. */
+  forced: boolean;
+}
+
+/**
+ * The beginning the audio and the subtitle menu's labels share: the track's
+ * language named in English, or `Unknown language` without one, then its
+ * title after a dash, then the forced marker. Each menu appends what only its
+ * tracks have: `audioLabel` the channel layout, `subtitleLabel` the SDH
+ * marker. Plain text — the title is untrusted.
+ *
+ * @param track - An audio or a subtitle track.
+ * @returns E.g. `French — Signs (forced)`, `English` or `Unknown language`.
+ *
+ * @example
+ * ```ts
+ * trackLabelBase({ language: "en", title: "Commentary", forced: false });
+ * // "English — Commentary"
+ * ```
+ */
+export function trackLabelBase(track: LabelledTrack): string {
+  let label = isNonEmpty(track.language)
+    ? languageName(track.language)
+    : "Unknown language";
+  if (isNonEmpty(track.title)) {
+    label += ` — ${track.title}`;
+  }
+  if (track.forced) {
+    label += " (forced)";
+  }
+  return label;
+}

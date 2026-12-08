@@ -1,6 +1,7 @@
 /**
  * Tests for `languageMatch`, the pure rules that say how well a track's
- * language tag meets the viewer's remembered one, and name a tag in English.
+ * language tag meets the viewer's remembered one, name a tag in English, and
+ * build the beginning both menus' track labels share.
  *
  * Scenarios and the attributes each one checks:
  * 1. The same tag is an exact match whatever its case: the return of
@@ -20,14 +21,36 @@
  *    `languageRank` (0) for track `en` against preference "".
  * 8. Only a non-empty string counts as text: the return of `isNonEmpty` for
  *    `en`, a single space, "", null and undefined.
+ * 9. A label begins with the language named in English, or says it is
+ *    unknown: the return of `trackLabelBase` for `en` and `fr`, for a
+ *    missing, a null and an empty language, and for a tag
+ *    `Intl.DisplayNames` refuses.
+ * 10. The title follows after a dash, then `(forced)`: the return for a
+ *     title, for a missing, a null and an empty title, for forced alone, and
+ *     for a title and forced together, with and without a language.
+ * 11. The label ends at the forced marker for either kind of track: the
+ *     return for an audio track with `channels` and for a subtitle track with
+ *     `hearingImpaired`, neither of which adds anything.
  *
- * Out of scope: how a choice uses the rank (`subtitleChoice.test.ts`,
- * `audioChoice.test.ts`); both functions are pure, so there are no side
- * effects to check.
+ * Out of scope: how a choice uses the rank and what each menu appends to the
+ * label (`subtitleChoice.test.ts`, `audioChoice.test.ts`); the functions are
+ * pure, so there are no side effects to check.
  */
+import type { components } from "@media-player/api-client";
 import { describe, expect, it } from "vitest";
 
-import { isNonEmpty, languageName, languageRank } from "./languageMatch";
+import {
+  isNonEmpty,
+  languageName,
+  languageRank,
+  trackLabelBase,
+} from "./languageMatch";
+
+/** One audio track as `mediaInfo.audioTracks` lists it. */
+type AudioTrack = components["schemas"]["AudioTrack"];
+
+/** One subtitle track as `mediaInfo.subtitleTracks` lists it. */
+type SubtitleTrack = components["schemas"]["SubtitleTrack"];
 
 describe("languageRank", () => {
   it.each([
@@ -107,5 +130,96 @@ describe("languageName", () => {
   it("returns a tag Intl.DisplayNames refuses as it is", () => {
     // Asserts: languageName's return is the raw tag.
     expect(languageName("not a tag!")).toBe("not a tag!");
+  });
+});
+
+describe("trackLabelBase", () => {
+  it.each<{ label: string; language?: string | null; expected: string }>([
+    { label: "en", language: "en", expected: "English" },
+    { label: "fr", language: "fr", expected: "French" },
+    { label: "a missing language", expected: "Unknown language" },
+    { label: "a null language", language: null, expected: "Unknown language" },
+    { label: "an empty language", language: "", expected: "Unknown language" },
+    {
+      label: "a tag Intl.DisplayNames refuses",
+      language: "not a tag!",
+      expected: "not a tag!",
+    },
+  ])("begins with $expected for $label", ({ language, expected }) => {
+    // Asserts: trackLabelBase's return.
+    const track =
+      language === undefined ? { forced: false } : { language, forced: false };
+
+    expect(trackLabelBase(track)).toBe(expected);
+  });
+
+  it.each([
+    {
+      label: "a title",
+      track: { language: "en", title: "Commentary", forced: false },
+      expected: "English — Commentary",
+    },
+    {
+      label: "a missing title",
+      track: { language: "en", forced: false },
+      expected: "English",
+    },
+    {
+      label: "a null title",
+      track: { language: "en", title: null, forced: false },
+      expected: "English",
+    },
+    {
+      label: "an empty title",
+      track: { language: "en", title: "", forced: false },
+      expected: "English",
+    },
+    {
+      label: "the forced flag alone",
+      track: { language: "en", forced: true },
+      expected: "English (forced)",
+    },
+    {
+      label: "a title and the forced flag",
+      track: { language: "fr", title: "Signs", forced: true },
+      expected: "French — Signs (forced)",
+    },
+    {
+      label: "a title and the forced flag without a language",
+      track: { title: "Signs", forced: true },
+      expected: "Unknown language — Signs (forced)",
+    },
+  ])("builds $expected for $label", ({ track, expected }) => {
+    // Asserts: trackLabelBase's return.
+    expect(trackLabelBase(track)).toBe(expected);
+  });
+
+  it("ends at the forced marker for an audio track with channels", () => {
+    // Asserts: trackLabelBase's return carries no channel hint.
+    const track: AudioTrack = {
+      index: 1,
+      language: "fr",
+      title: "Commentary",
+      default: true,
+      forced: true,
+      channels: 6,
+      playable: true,
+    };
+
+    expect(trackLabelBase(track)).toBe("French — Commentary (forced)");
+  });
+
+  it("ends at the forced marker for a hearing-impaired subtitle track", () => {
+    // Asserts: trackLabelBase's return carries no SDH marker.
+    const track: SubtitleTrack = {
+      source: "embedded",
+      language: "fr",
+      title: "Signs",
+      default: false,
+      forced: true,
+      hearingImpaired: true,
+    };
+
+    expect(trackLabelBase(track)).toBe("French — Signs (forced)");
   });
 });

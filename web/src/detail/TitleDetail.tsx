@@ -20,6 +20,7 @@ import { primaryEpisode } from "../library/primaryEpisode";
 import { type LoadedTitle, useTitle } from "../library/useTitle";
 import { countLabel, formatRuntime } from "../ui/format";
 import { FrameImage } from "../ui/FrameImage";
+import { GenreList } from "../ui/GenreList";
 import { CloseIcon, PlayIcon } from "../ui/icons";
 import { IsolatedText } from "../ui/IsolatedText";
 import { LoadFailure } from "../ui/LoadFailure";
@@ -273,13 +274,7 @@ function LoadedDetail({ title, headingId }: LoadedDetailProps): ReactElement {
         {genres.length > 0 && (
           <div className="detail__aside">
             <span className="detail__aside-label">Genres</span>
-            <ul className="detail__genres">
-              {genres.map((genre, index) => (
-                <li key={`${index}:${genre}`}>
-                  <IsolatedText text={genre} />
-                </li>
-              ))}
-            </ul>
+            <GenreList genres={genres} className="detail__genres" />
           </div>
         )}
       </div>

@@ -1,6 +1,6 @@
 import type { components } from "@media-player/api-client";
 
-import { isNonEmpty, languageName, languageRank } from "./languageMatch";
+import { languageRank, trackLabelBase } from "./languageMatch";
 
 /** One audio track as `mediaInfo.audioTracks` lists it. */
 export type AudioTrack = components["schemas"]["AudioTrack"];
@@ -131,7 +131,8 @@ export function initialAudio(
 
 /**
  * The menu text for a track: its language, then its title, then the forced
- * marker and the channel layout. Plain text — the title is untrusted.
+ * marker ({@link trackLabelBase}, shared with the subtitle menu) and the
+ * channel layout. Plain text — the title is untrusted.
  *
  * @param track - The track.
  * @returns E.g. `English — Commentary (stereo)` or `French (5.1)`.
@@ -143,15 +144,7 @@ export function initialAudio(
  * ```
  */
 export function audioLabel(track: AudioTrack): string {
-  let label = isNonEmpty(track.language)
-    ? languageName(track.language)
-    : "Unknown language";
-  if (isNonEmpty(track.title)) {
-    label += ` — ${track.title}`;
-  }
-  if (track.forced) {
-    label += " (forced)";
-  }
+  let label = trackLabelBase(track);
   if (typeof track.channels === "number") {
     label += ` (${CHANNEL_NAMES[track.channels] ?? `${track.channels} ch`})`;
   }

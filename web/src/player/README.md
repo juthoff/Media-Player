@@ -36,19 +36,19 @@ title. The keyboard drives all of it.
 | `AudioMenu.test.tsx` | Hidden states, options and labels, disabled tracks, the selected value, `onSelect`, and an untrusted title shown as text. |
 | `AudioMenu.stories.tsx` | `SingleTrack`, `SeveralTracks`, `UnplayableTracks`, `RememberedPreference`, `Unsupported`, and the shared `FIXTURE_AUDIO_TRACKS`. |
 | `AudioMenu.stories.test.tsx` | Renders every story: the story names, each state's options, nothing stored. |
-| `audioChoice.ts` | Pure rules `isPlayable`, `initialAudio(tracks, preference)` and `audioLabel(track)`, and the browser seam `browserAudioTracks(video)`, `enableAudioTrack(list, position)` and `enabledAudioTrack(list)`. |
+| `audioChoice.ts` | Pure rules `isPlayable`, `initialAudio(tracks, preference)` and `audioLabel(track)`, which is `trackLabelBase` plus the channel layout, and the browser seam `browserAudioTracks(video)`, `enableAudioTrack(list, position)` and `enabledAudioTrack(list)`. |
 | `audioChoice.test.ts` | Each selection rule, each label part, and the seam against fake lists. |
 | `audioPreference.ts` | `readAudioPreference` and `writeAudioPreference` on `localStorage` key `media-player.audio-language`: a language tag. |
 | `audioPreference.test.ts` | Round trip, the empty and missing cases, and storage that throws. |
 | `useAudio.ts` | `useAudio(tracks)`: the first choice per title and remembering a new one. |
 | `useAudio.test.ts` | Choice, preference, a new title re-choosing, and a stable `select`. |
-| `languageMatch.ts` | `languageRank(trackTag, preference)` (exact, primary subtag, none), `languageName(tag)`, shared by both menus, and `isNonEmpty(value)`, re-exported from `../ui/isNonEmpty.ts` so the menus keep one import site. |
-| `languageMatch.test.ts` | Each rank, case, missing tags, and a tag `Intl.DisplayNames` refuses. |
+| `languageMatch.ts` | `languageRank(trackTag, preference)` (exact, primary subtag, none), `languageName(tag)`, `trackLabelBase(track)` — the start both menus' labels share: the language or `Unknown language`, then ` — title`, then ` (forced)` — and `isNonEmpty(value)`, re-exported from `../ui/isNonEmpty.ts` for every player module. |
+| `languageMatch.test.ts` | Each rank, case, missing tags, a tag `Intl.DisplayNames` refuses, and each part of the label's shared beginning, which ends at the forced marker for an audio and a subtitle track alike. |
 | `SubtitleMenu.tsx` | `SubtitleMenu({ tracks, selected, onSelect })`: a labelled `<select>` of Off and every track, unavailable ones disabled with their reason; nothing for a title without subtitles. |
 | `SubtitleMenu.test.tsx` | Options, order and labels, disabled tracks, the selected value, `onSelect`, and an untrusted title shown as text. |
 | `SubtitleMenu.stories.tsx` | `NoTracks`, `SeveralTracks`, `UnavailableTracks`, `RememberedPreference`, and the shared `FIXTURE_SUBTITLE_TRACKS`. |
 | `SubtitleMenu.stories.test.tsx` | Renders every story: the story names, each state's options, nothing stored. |
-| `subtitleChoice.ts` | Pure rules: `isSelectable` (and `isNonEmpty`, re-exported from `languageMatch.ts`), `initialSubtitle(tracks, preference)` and `subtitleLabel(track)`. |
+| `subtitleChoice.ts` | Pure rules: `isSelectable(track)`, `initialSubtitle(tracks, preference)` and `subtitleLabel(track)`, which is `trackLabelBase` plus the SDH marker. |
 | `subtitleChoice.test.ts` | Each selection rule and each label part, including a language `Intl.DisplayNames` refuses. |
 | `subtitlePreference.ts` | `readSubtitlePreference` and `writeSubtitlePreference` on `localStorage` key `media-player.subtitle-language`: `off` or a language tag. |
 | `subtitlePreference.test.ts` | Round trip, `off`, the empty and missing cases, and storage that throws. |
