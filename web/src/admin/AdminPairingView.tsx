@@ -153,7 +153,7 @@ type PropsFor<
   E extends HTMLElement,
 > = Omit<AdminPairingViewProps, "state"> & {
   state: Extract<AdminPairingViewState, { status: S }>;
-  focusTarget: RefObject<E>;
+  focusTarget: RefObject<E | null>;
 };
 
 /**

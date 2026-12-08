@@ -60,7 +60,7 @@ export interface ProgressSampler {
  * ```
  */
 export function useProgressSampler(
-  video: RefObject<HTMLVideoElement>,
+  video: RefObject<HTMLVideoElement | null>,
   playing: boolean,
   onSample: ((sample: PlaybackSample) => void) | undefined,
 ): ProgressSampler {

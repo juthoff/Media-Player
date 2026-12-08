@@ -9,6 +9,7 @@ import {
   useId,
   useLayoutEffect,
   useRef,
+  useState,
 } from "react";
 
 import { ApiError } from "../api/client";
@@ -58,10 +59,11 @@ export interface TitleDetailProps {
  * again) and an unpaired browser each get a notice.
  *
  * Accessibility: a `dialog` with `aria-modal`, named by the title once known.
- * Focus moves to Close on open and back to whatever had it on close; Escape
- * and a click on the dimmed page close it. Its siblings — in the app, the top
- * bar and the page — are made inert while it is open, and the document gets
- * `has-modal` so it does not scroll behind.
+ * Focus moves to Close on open and, on close, back to whatever had it when the
+ * detail first rendered; Escape and a click on the dimmed page close it. The
+ * document gets `has-modal` so it does not scroll behind. Making the page
+ * beside it inert is the renderer's part: `App` passes `inert` to its
+ * `.app-shell` (the top bar and the page) while a title is open.
  *
  * @example
  * ```tsx
@@ -78,36 +80,29 @@ export function TitleDetail({
   const { client } = useLibrary();
   const headingId = useId();
   const closeButton = useRef<HTMLButtonElement>(null);
-  const overlay = useRef<HTMLDivElement>(null);
   const { state: current, retry } = useTitle(client, type, id);
   const announcing = useAfterFirstFrame();
+  // The element focus returns to on close (the card, in the app). Read in the
+  // first render, before the commit that makes the page beside the dialog
+  // inert, which a browser may answer by moving focus off the card.
+  const [opener] = useState(() => document.activeElement);
 
-  // While open, everything beside the dialog — the top bar and the page — is
-  // inert, so Tab, clicks and assistive technology stay inside it. Focus moves
-  // in before paint, and on close goes back to the opener (the card). One
-  // effect does both, in this order on the way out: a browser refuses focus
-  // inside an inert subtree, so inert must be lifted before focus returns.
+  // Focus moves in before paint.
   useLayoutEffect(() => {
-    const opener = document.activeElement;
-    const root = overlay.current;
-    // Only siblings this dialog made inert are released again.
-    const madeInert = Array.from(root?.parentElement?.children ?? []).filter(
-      (sibling) => sibling !== root && !sibling.hasAttribute("inert"),
-    );
-    // An attribute, since React 18 does not know `inert` as a prop.
-    for (const sibling of madeInert) {
-      sibling.setAttribute("inert", "");
-    }
     closeButton.current?.focus();
-    return () => {
-      for (const sibling of madeInert) {
-        sibling.removeAttribute("inert");
-      }
+  }, []);
+
+  // Focus returns from a passive effect's clean-up: React runs it after the
+  // commit that removes the dialog, so after that commit has also lifted the
+  // page's `inert`, and a browser refuses focus inside an inert subtree.
+  useEffect(
+    () => () => {
       if (opener instanceof HTMLElement && opener.isConnected) {
         opener.focus();
       }
-    };
-  }, []);
+    },
+    [opener],
+  );
 
   useEffect(() => {
     /**
@@ -156,7 +151,7 @@ export function TitleDetail({
   }
 
   return (
-    <div ref={overlay} className="detail">
+    <div className="detail">
       {/* The dimmed page: a click on it closes, like Escape. */}
       <div className="detail__scrim" aria-hidden="true" onClick={onClose} />
       <div className="detail__dialog" role="dialog" aria-modal="true" {...name}>

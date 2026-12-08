@@ -61,7 +61,7 @@
  * metadata load that calls `markLoaded`; and what becomes of a sample
  * (`useProgressRecorder.test.ts`).
  */
-import type { MutableRefObject } from "react";
+import type { RefObject } from "react";
 
 import { act, cleanup, fireEvent, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -165,7 +165,7 @@ function renderSampler(
   element: HTMLVideoElement | null = videoAt(0),
   loaded = true,
 ) {
-  const video: MutableRefObject<HTMLVideoElement | null> = {
+  const video: RefObject<HTMLVideoElement | null> = {
     current: element,
   };
   const rendered = renderHook(

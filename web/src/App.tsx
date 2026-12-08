@@ -82,7 +82,8 @@ export interface AppProps {
  * full-viewport player with no top bar; home, `#/series`, `#/movies` and
  * `#/search?q=` show their page under the {@link TopBar}; a title's detail,
  * `#/title/{movie|series}/{id}`, is drawn over the last page shown, or home
- * when the link was opened directly. Anything else is home. When the server
+ * when the link was opened directly, and that page and the bar are `inert`
+ * meanwhile. Anything else is home. When the server
  * itself refuses the token mid-session (a 401 with the code `unauthorized`,
  * a revoked token say), the token is forgotten and the pairing screen comes
  * back at once, with no reload (#1330). A 401 from a proxy in front of the
@@ -204,8 +205,9 @@ export function App({ suggestHomeScreen }: AppProps = {}): ReactElement {
     // and coming back from the player loads them afresh, so Continue
     // watching shows where the viewer just stopped.
     <LibraryProvider client={client}>
-      {/* One element beside the detail, which makes it inert while open. */}
-      <div className="app-shell">
+      {/* One element beside the detail, inert while it is open, so Tab,
+          clicks and assistive technology stay inside the dialog. */}
+      <div className="app-shell" inert={route.page === "title"}>
         <TopBar
           current={page.page}
           query={page.page === "search" ? page.query : ""}

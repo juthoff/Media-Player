@@ -4,7 +4,7 @@ A React + Vite PWA that browses the library and plays it back in the browser. It
 that exists ([ADR 0004](../docs/decisions/0004-react-pwa-instead-of-native-ios.md)), and it ships
 inside the server binary rather than being served separately.
 
-**Status: the streaming client.** React 18, Vite and Vitest are wired up. A device pairs on the
+**Status: the streaming client.** React 19, Vite and Vitest are wired up. A device pairs on the
 pairing screen and keeps its token in `localStorage`
 ([ADR 0026](../docs/decisions/0026-keep-the-device-token-in-localstorage.md)); the paired app
 offers a home page of a billboard and rows, Movies and Series grids, search and a title detail, and

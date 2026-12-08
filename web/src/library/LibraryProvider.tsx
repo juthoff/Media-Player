@@ -114,9 +114,7 @@ export function LibraryProvider({
     () => ({ state, retry, seed, client }),
     [state, retry, seed, client],
   );
-  return (
-    <LibraryContext.Provider value={value}>{children}</LibraryContext.Provider>
-  );
+  return <LibraryContext value={value}>{children}</LibraryContext>;
 }
 
 /**

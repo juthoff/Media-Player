@@ -10,11 +10,12 @@ a season picker and the episode list.
 
 | Path | |
 |---|---|
-| `TitleDetail.tsx` | `TitleDetail({ type, id, onClose })`: fetches the title, shows the skeleton while it loads under one hidden status that stays mounted and says `Loading…` only then (as `../library/LibraryGate` does, #1385), then the backdrop, name, year, runtime or season and episode counts, genres and description paragraphs; Play, or Resume from the position plus Start over (a movie's routed and worded by `../library/movieAction`, #1420); a notice for a title not in the library, a failure (Try again) or an unpaired browser. Owns the dialog's focus, Escape (not its auto-repeats), the inert page beside it and `has-modal`. |
+| `TitleDetail.tsx` | `TitleDetail({ type, id, onClose })`: fetches the title, shows the skeleton while it loads under one hidden status that stays mounted and says `Loading…` only then (as `../library/LibraryGate` does, #1385), then the backdrop, name, year, runtime or season and episode counts, genres and description paragraphs; Play, or Resume from the position plus Start over (a movie's routed and worded by `../library/movieAction`, #1420); a notice for a title not in the library, a failure (Try again) or an unpaired browser. Owns the dialog's focus, Escape (not its auto-repeats) and `has-modal`; the inert page beside it is `App`'s. |
 | `TitleDetail.css` | The dimmed page and the raised panel rising into place, the backdrop faded into the panel, the hero's title and actions, the facts beside the genres, the episode rows, and the full-screen layout on a narrow screen. |
 | `TitleDetail.test.tsx` | Loading, the one persistent status (empty in the first render, `Loading…` a frame later, the very same node emptied once loaded, not found or failed, #1385), the dialog's name, one abortable fetch, Close and Escape, focus in and back out, `has-modal`, a movie's facts and description, Play versus Resume and Start over, the position set apart in the Resume link, a series' counts, the season picker and its isolated titles, the initial season, the episode list and each episode's parts, absolute numbers, progress (a hidden bar, the percentage in the link's name, from continue-watching or the episode's own, full when finished), the series' primary button (including the episode after the last finished), a series with no episodes (no Episodes section), empty seasons left out of the picker, seasons and episodes in number order, and the three failure notices. |
 | `TitleDetail.stories.tsx` | A movie unstarted and started, a series with several seasons, a series with finished episodes (full bars, `Play S1:E4`, #1387), a season with a title, an absolute-numbered season, loading, and not found. |
 | `TitleDetail.stories.test.tsx` | The story names, one dialog each, the state each story is about, `data:` frames and no web storage. |
+| `TitleDetailFocus.stories.tsx` | A card on an `inert`-while-open page, as `App` lays it out; its play function, run in Chromium by `make test-stories`, checks that closing the detail returns focus to the card once `inert` is lifted, which jsdom cannot. |
 | `EpisodeList.tsx` | `EpisodeList({ series, initialSeasonId, continueWatching })`: the season picker over the seasons that have episodes, in number order, and the picked season's episodes in number order (nothing when no season has one), each a link that plays it with its number (and absolute number), frame, title, runtime, progress (a decorative bar, the percentage at the end of the link's name; its continue-watching entry, else its own `progress`, full when finished) and description. `seasonName(season)` is an option's text. |
 | `watchedOf.ts` | `watchedOf(progress)`: the percentage an episode's bar shows — 100 when finished, the rounded share of the duration otherwise, null without progress or for a zero duration (#1395). |
 | `watchedOf.test.ts` | No progress, a zero duration, a finished episode wherever it stopped, an unfinished own record and a continue-watching entry. |
@@ -22,7 +23,7 @@ a season picker and the episode list.
 ## How it works
 
 ```
-App ── #/title/{type}/{id} ──► .app-shell (made inert by the detail)  +  <TitleDetail type id onClose/>
+App ── #/title/{type}/{id} ──► <div .app-shell inert/>  +  <TitleDetail type id onClose/>
                                                                 ├── useTitle: getMovie | getSeries (abortable, retryable)
                                                                 ├── useLibrary(): client, continueWatching
                                                                 ├── movie: movieAction(movie) ──► Play | Resume from 31:20 + Start over
@@ -38,10 +39,18 @@ hash with the page beneath (home) instead, since there is nothing to go back to.
 ## Design
 
 - **A dialog drawn over the page, not a page of its own.** The page keeps its scroll position and
-  its rows, so closing the detail lands the viewer where they were. The dialog makes its siblings
-  (`App`'s `.app-shell`: the top bar and the page) `inert` while open, so Tab and assistive
-  technology stay inside it, and moves focus to Close. On close it lifts `inert` first and then
-  returns focus to the card, in one effect: a browser refuses focus inside an inert subtree.
+  its rows, so closing the detail lands the viewer where they were. `App` passes `inert` to its
+  `.app-shell` (the top bar and the page) while a title is open, so Tab and assistive technology
+  stay inside the dialog, and the dialog moves focus to Close. A browser refuses focus inside an
+  inert subtree, which orders the rest: the dialog reads the focused card in its first render,
+  before the commit that makes the page inert, and returns focus to it from a passive effect's
+  clean-up, which React runs only after the commit that removes the dialog has lifted `inert`. A
+  layout effect's clean-up would be too early: React runs it while deleting the dialog, before it
+  updates the sibling's attribute. One path ends with focus on the document body instead: a hash
+  that moves straight from one title to another (an edited URL, or back and forward between two
+  details). `App` keys the detail by title, so the second mounts while the first's Close still has
+  focus, takes that button as its opener, and finds it gone on close. Nothing in the app links one
+  detail to another.
 - **Resume and Start over are routes.** `#/play/{type}/{id}?start=resume` and `?start=begin`
   (`route.ts`) say where playback starts, so the buttons are plain links the player reads (#1309).
 - **The primary episode is a pure function.** `library/primaryEpisode` picks the episode in
