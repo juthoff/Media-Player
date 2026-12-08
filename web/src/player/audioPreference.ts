@@ -1,3 +1,5 @@
+import { readItem, writeItem } from "../storage";
+
 /**
  * The `localStorage` key the viewer's audio language is remembered under. Its
  * value is the BCP 47 language tag of the last track chosen.
@@ -26,12 +28,7 @@ export const AUDIO_PREFERENCE_KEY = "media-player.audio-language";
  * ```
  */
 export function readAudioPreference(): string | null {
-  try {
-    const value = localStorage.getItem(AUDIO_PREFERENCE_KEY);
-    return value === null || value === "" ? null : value;
-  } catch {
-    return null;
-  }
+  return readItem(AUDIO_PREFERENCE_KEY);
 }
 
 /**
@@ -46,9 +43,6 @@ export function readAudioPreference(): string | null {
  * ```
  */
 export function writeAudioPreference(language: string): void {
-  try {
-    localStorage.setItem(AUDIO_PREFERENCE_KEY, language);
-  } catch {
-    // Quota or access refused: nothing else can hold it, so it is simply not remembered.
-  }
+  // A refused write is not reported: nothing else can hold it, so it is simply not remembered.
+  writeItem(AUDIO_PREFERENCE_KEY, language);
 }

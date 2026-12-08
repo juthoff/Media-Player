@@ -1,3 +1,5 @@
+import { readItem, removeItem, writeItem } from "../storage";
+
 /**
  * The `localStorage` key this browser's device token is kept under (ADR 0026).
  *
@@ -28,12 +30,7 @@ export const DEVICE_TOKEN_KEY = "media-player.device-token";
  * ```
  */
 export function readDeviceToken(): string | null {
-  try {
-    const token = localStorage.getItem(DEVICE_TOKEN_KEY);
-    return token === null || token === "" ? null : token;
-  } catch {
-    return null;
-  }
+  return readItem(DEVICE_TOKEN_KEY);
 }
 
 /**
@@ -52,12 +49,7 @@ export function readDeviceToken(): string | null {
  * ```
  */
 export function writeDeviceToken(token: string): boolean {
-  try {
-    localStorage.setItem(DEVICE_TOKEN_KEY, token);
-    return true;
-  } catch {
-    return false;
-  }
+  return writeItem(DEVICE_TOKEN_KEY, token);
 }
 
 /**
@@ -70,9 +62,6 @@ export function writeDeviceToken(token: string): boolean {
  * ```
  */
 export function clearDeviceToken(): void {
-  try {
-    localStorage.removeItem(DEVICE_TOKEN_KEY);
-  } catch {
-    // Access refused: the stale token stays, and the next request is refused again.
-  }
+  // A refused removal is not reported: the stale token stays, and the next request is refused again.
+  removeItem(DEVICE_TOKEN_KEY);
 }

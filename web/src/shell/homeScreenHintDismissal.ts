@@ -1,3 +1,5 @@
+import { readItem, writeItem } from "../storage";
+
 /**
  * The `localStorage` key that records that the viewer dismissed the Add to
  * Home Screen banner (#1298). Its only value is `1`; nothing else is ever
@@ -27,11 +29,7 @@ const DISMISSED = "1";
  * ```
  */
 export function readHomeScreenHintDismissed(): boolean {
-  try {
-    return localStorage.getItem(HOME_SCREEN_HINT_DISMISSED_KEY) === DISMISSED;
-  } catch {
-    return false;
-  }
+  return readItem(HOME_SCREEN_HINT_DISMISSED_KEY) === DISMISSED;
 }
 
 /**
@@ -48,10 +46,5 @@ export function readHomeScreenHintDismissed(): boolean {
  * ```
  */
 export function writeHomeScreenHintDismissed(): boolean {
-  try {
-    localStorage.setItem(HOME_SCREEN_HINT_DISMISSED_KEY, DISMISSED);
-    return true;
-  } catch {
-    return false;
-  }
+  return writeItem(HOME_SCREEN_HINT_DISMISSED_KEY, DISMISSED);
 }

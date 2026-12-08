@@ -1,3 +1,5 @@
+import { readItem, writeItem } from "../storage";
+
 /**
  * The `localStorage` key the viewer's subtitle choice is remembered under.
  * Its value is `"off"` or the BCP 47 language tag of the last track chosen.
@@ -26,12 +28,7 @@ export const SUBTITLE_PREFERENCE_KEY = "media-player.subtitle-language";
  * ```
  */
 export function readSubtitlePreference(): string | null {
-  try {
-    const value = localStorage.getItem(SUBTITLE_PREFERENCE_KEY);
-    return value === null || value === "" ? null : value;
-  } catch {
-    return null;
-  }
+  return readItem(SUBTITLE_PREFERENCE_KEY);
 }
 
 /**
@@ -46,9 +43,6 @@ export function readSubtitlePreference(): string | null {
  * ```
  */
 export function writeSubtitlePreference(value: string): void {
-  try {
-    localStorage.setItem(SUBTITLE_PREFERENCE_KEY, value);
-  } catch {
-    // Quota or access refused: nothing else can hold it, so it is simply not remembered.
-  }
+  // A refused write is not reported: nothing else can hold it, so it is simply not remembered.
+  writeItem(SUBTITLE_PREFERENCE_KEY, value);
 }

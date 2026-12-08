@@ -16,6 +16,8 @@ The React components Vite bundles into `web/dist`. `index.html` loads `main.tsx`
 | `App.stories.test.tsx` | Renders every App story and checks the heading. |
 | `route.ts` | `parseRoute(hash)`: the `Route` a hash names — home, series, movies, search, a title's detail, play (with `?start=resume` or `begin`), admin — with home for anything else. `routeHash(route)` builds the hash back. These two are the module's whole interface; its readers for a play path and the admin hash are private to it. |
 | `route.test.ts` | Every route shape and its malformed variants, all through `parseRoute`, the hashes `routeHash` builds, and the round trip. |
+| `storage.ts` | `readItem`, `writeItem` and `removeItem`: the only code that touches `localStorage`. A storage that refuses access reads as nothing stored, and a refused write or removal answers false instead of throwing. The device token, the audio and subtitle preferences and the Home Screen banner's dismissal each keep their own key and go through these. |
+| `storage.test.ts` | A value read back, nothing and an empty string read as null, keys kept apart, and a refused read, write and removal each survived and reported. |
 | `stylesheets.test.ts` | Every component stylesheet loads nothing from elsewhere, writes no hex colour and declares no token of its own. |
 | `admin/` | The operator's screen that issues pairing codes. See [`admin/README.md`](admin/README.md). |
 | `api/` | The typed API client and the device token. See [`api/README.md`](api/README.md). |
