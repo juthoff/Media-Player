@@ -90,7 +90,7 @@ const TombstoneManyChunkSize = tombstoneManyChunkSize
 // level=INFO or level=WARN at the front of each record.
 func recordsAt(logged *bytes.Buffer, level slog.Level) []string {
 	var found []string
-	for _, line := range strings.Split(logged.String(), "\n") {
+	for line := range strings.SplitSeq(logged.String(), "\n") {
 		if strings.Contains(line, "level="+level.String()+" ") {
 			found = append(found, line)
 		}

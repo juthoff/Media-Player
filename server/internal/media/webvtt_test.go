@@ -477,8 +477,7 @@ func TestConvertInterrupted(t *testing.T) {
 	if !errors.Is(err, media.ErrExtractInterrupted) {
 		t.Errorf("ConvertTrack() = %v, want it to unwrap to ErrExtractInterrupted", err)
 	}
-	var extractErr *media.ExtractError
-	if errors.As(err, &extractErr) {
+	if _, ok := errors.AsType[*media.ExtractError](err); ok {
 		t.Errorf("ConvertTrack() = %v, want no ExtractError: a signal says nothing about the file", err)
 	}
 }
@@ -619,19 +618,19 @@ func TestWebVTTUnsupportedReason(t *testing.T) {
 		codec *string
 		want  *string
 	}{
-		{codec: ptr("mov_text")},
-		{codec: ptr("subrip")},
-		{codec: ptr("webvtt")},
-		{codec: ptr("ass")},
-		{codec: ptr("ssa")},
-		{codec: ptr("hdmv_pgs_subtitle"), want: ptr("unsupported subtitle codec: hdmv_pgs_subtitle")},
-		{codec: ptr("dvd_subtitle"), want: ptr("unsupported subtitle codec: dvd_subtitle")},
-		{codec: ptr("dvb_subtitle"), want: ptr("unsupported subtitle codec: dvb_subtitle")},
+		{codec: new("mov_text")},
+		{codec: new("subrip")},
+		{codec: new("webvtt")},
+		{codec: new("ass")},
+		{codec: new("ssa")},
+		{codec: new("hdmv_pgs_subtitle"), want: new("unsupported subtitle codec: hdmv_pgs_subtitle")},
+		{codec: new("dvd_subtitle"), want: new("unsupported subtitle codec: dvd_subtitle")},
+		{codec: new("dvb_subtitle"), want: new("unsupported subtitle codec: dvb_subtitle")},
 		// Closed captions convert through ffmpeg's cc_dec, which scenario 22 of
 		// integration_test.go proves against a real c608 track (#636).
-		{codec: ptr("eia_608")},
-		{codec: ptr("something_else"), want: ptr("unsupported subtitle codec: something_else")},
-		{codec: nil, want: ptr("unsupported subtitle codec: unknown")},
+		{codec: new("eia_608")},
+		{codec: new("something_else"), want: new("unsupported subtitle codec: something_else")},
+		{codec: nil, want: new("unsupported subtitle codec: unknown")},
 	}
 	for _, tc := range tests {
 		t.Run(show(tc.codec), func(t *testing.T) {

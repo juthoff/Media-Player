@@ -62,7 +62,7 @@ var goDirectivePattern = regexp.MustCompile(`^(\d+)\.(\d+)(?:\.\d+|rc\d+|beta\d+
 // field is exactly `go` or `toolchain`.
 func goModDirectives(text string) (goVersion string, toolchains []string) {
 	toolchains = []string{}
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		if i := strings.Index(line, "//"); i >= 0 {
 			line = line[:i]
 		}

@@ -227,7 +227,7 @@ func seedCachedCatalog(t *testing.T) cachedCatalog {
 		{c.movie, c.movieFrame},
 		{c.hiddenMovie, c.hiddenMovieFrame},
 	} {
-		movie.title.ImageID = ptr(movie.frame)
+		movie.title.ImageID = new(movie.frame)
 		if _, err := c.db.Movies().Upsert(ctx, movie.title); err != nil {
 			t.Fatalf("setting the frame of %q: %v", movie.title.Title, err)
 		}
@@ -239,28 +239,28 @@ func seedCachedCatalog(t *testing.T) cachedCatalog {
 		{c.series, c.sharedFrame},
 		{c.hiddenSeries, c.hiddenSeriesFrame},
 	} {
-		series.title.ImageID = ptr(series.frame)
+		series.title.ImageID = new(series.frame)
 		if _, err := c.db.Series().Upsert(ctx, series.title); err != nil {
 			t.Fatalf("setting the frame of %q: %v", series.title.Title, err)
 		}
 	}
 	hiddenEpisode := c.hiddenEpisode
-	hiddenEpisode.ImageID = ptr(c.hiddenEpisodeFrame)
+	hiddenEpisode.ImageID = new(c.hiddenEpisodeFrame)
 	if _, err := storagetest.UpsertEpisode(ctx, c.db, hiddenEpisode); err != nil {
 		t.Fatalf("setting the frame of %q: %v", hiddenEpisode.Title, err)
 	}
 	// The second carrier of sharedFrame, under the dropped film root, so that
 	// one frame has a configured owner and a dropped one.
 	seedMovie(t, c.db, droppedRoot(t, c.splitCatalog, library.TypeMovie),
-		library.Movie{Title: "Nosferatu", ImageID: ptr(c.sharedFrame)})
+		library.Movie{Title: "Nosferatu", ImageID: new(c.sharedFrame)})
 
 	seedTracks(t, c.db, c.movie.MediaFileID, nil,
-		[]library.SubtitleTrack{{Index: 2, Codec: ptr("subrip"), Language: ptr("de"), WebVTTName: ptr(c.movieTrack)}})
+		[]library.SubtitleTrack{{Index: 2, Codec: new("subrip"), Language: new("de"), WebVTTName: new(c.movieTrack)}})
 	seedTracks(t, c.db, c.hiddenMovie.MediaFileID, nil,
-		[]library.SubtitleTrack{{Index: 2, Codec: ptr("subrip"), Language: ptr("de"), WebVTTName: ptr(c.hiddenMovieTrack)}})
+		[]library.SubtitleTrack{{Index: 2, Codec: new("subrip"), Language: new("de"), WebVTTName: new(c.hiddenMovieTrack)}})
 	seedSidecars(t, c.db, []library.SidecarSubtitle{
-		{MediaFileID: c.episode.MediaFileID, RelativePath: "Dark/Geheimnisse.de.srt", Codec: "subrip", WebVTTName: ptr(c.episodeSidecar)},
-		{MediaFileID: c.hiddenEpisode.MediaFileID, RelativePath: "Derrick/Waldweg.de.srt", Codec: "subrip", WebVTTName: ptr(c.hiddenEpisodeSidecar)},
+		{MediaFileID: c.episode.MediaFileID, RelativePath: "Dark/Geheimnisse.de.srt", Codec: "subrip", WebVTTName: new(c.episodeSidecar)},
+		{MediaFileID: c.hiddenEpisode.MediaFileID, RelativePath: "Derrick/Waldweg.de.srt", Codec: "subrip", WebVTTName: new(c.hiddenEpisodeSidecar)},
 	})
 
 	for _, frame := range []string{c.movieFrame, c.sharedFrame, c.hiddenMovieFrame, c.hiddenSeriesFrame, c.hiddenEpisodeFrame} {

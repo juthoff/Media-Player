@@ -113,8 +113,8 @@ func TestSidecarDescriptions(t *testing.T) {
 		}
 
 		wantFilms := map[string]*string{
-			"Casablanca":      ptr("Rick betreibt eine Bar."),
-			"Der dritte Mann": ptr("Holly Martins kommt nach Wien."),
+			"Casablanca":      new("Rick betreibt eine Bar."),
+			"Der dritte Mann": new("Holly Martins kommt nach Wien."),
 			"Ohne Text":       nil,
 		}
 		films := moviesUnder(t, db, roots[0].ID)
@@ -136,14 +136,14 @@ func TestSidecarDescriptions(t *testing.T) {
 		}
 
 		dark := seriesNamed(t, db, roots[1].ID, "Dark")
-		if !equal(dark.Description, ptr("Ein Kind verschwindet in Winden.")) {
+		if !equal(dark.Description, new("Ein Kind verschwindet in Winden.")) {
 			t.Errorf("Series.Description = %s, want the plot of Dark/tvshow.nfo", show(dark.Description))
 		}
 		seasons := seasonsOf(t, db, dark.ID)
 		if len(seasons) != 1 {
 			t.Fatalf("Dark holds %d seasons, want 1", len(seasons))
 		}
-		if !equal(seasons[0].Description, ptr("Der erste Zyklus.")) {
+		if !equal(seasons[0].Description, new("Der erste Zyklus.")) {
 			t.Errorf("Season.Description = %s, want the plot of Dark/Season 01/season.nfo",
 				show(seasons[0].Description))
 		}
@@ -151,7 +151,7 @@ func TestSidecarDescriptions(t *testing.T) {
 		if len(episodes) != 2 {
 			t.Fatalf("Dark holds %d episodes, want 2 — an orphan .nfo must never become a title", len(episodes))
 		}
-		if !equal(episodes[0].Description, ptr("Ein Junge verschwindet im Wald.")) {
+		if !equal(episodes[0].Description, new("Ein Junge verschwindet im Wald.")) {
 			t.Errorf("Episode{%s}.Description = %s, want the plot of the .nfo beside it",
 				episodes[0].Title, show(episodes[0].Description))
 		}
@@ -246,7 +246,7 @@ func TestSidecarDescriptions(t *testing.T) {
 		for _, film := range moviesUnder(t, db, roots[0].ID) {
 			switch film.Title {
 			case "Casablanca":
-				if !equal(film.Description, ptr("Rick betreibt eine Bar in Casablanca.")) {
+				if !equal(film.Description, new("Rick betreibt eine Bar in Casablanca.")) {
 					t.Errorf("Movie{Casablanca}.Description = %s after its sidecar changed, want the new text",
 						show(film.Description))
 				}
@@ -297,7 +297,7 @@ func TestSidecarDescriptions(t *testing.T) {
 						*film.Description)
 				}
 			case "Brazil":
-				if !equal(film.Description, ptr("Sam Lowry träumt.")) {
+				if !equal(film.Description, new("Sam Lowry träumt.")) {
 					t.Errorf("Movie{Brazil}.Description = %s, want the plot — one bad sidecar must not "+
 						"cost its neighbours theirs", show(film.Description))
 				}
@@ -331,7 +331,7 @@ func TestSidecarDescriptions(t *testing.T) {
 
 		runScan(t, s, scanner.Request{})
 		before := moviesUnder(t, db, roots[0].ID)
-		if len(before) != 1 || !equal(before[0].Description, ptr("Rick betreibt eine Bar.")) {
+		if len(before) != 1 || !equal(before[0].Description, new("Rick betreibt eine Bar.")) {
 			t.Fatalf("the first scan stored %v, want one film with its plot; the rest of this "+
 				"scenario would prove nothing", before)
 		}

@@ -770,8 +770,7 @@ func TestExtractInterrupted(t *testing.T) {
 	if !errors.Is(err, media.ErrExtractInterrupted) {
 		t.Errorf("Extract() = %v, want it to unwrap to ErrExtractInterrupted", err)
 	}
-	var extractErr *media.ExtractError
-	if errors.As(err, &extractErr) {
+	if _, ok := errors.AsType[*media.ExtractError](err); ok {
 		t.Errorf("Extract() = %v, want no ExtractError: a signal says nothing about the file", err)
 	}
 }
@@ -1260,20 +1259,20 @@ func TestDecodableGeometry(t *testing.T) {
 	}{
 		{
 			name:   "DCI 4K, which is the budget exactly and has to be admitted",
-			width:  ptr(4096),
-			height: ptr(2160),
+			width:  new(4096),
+			height: new(2160),
 			want:   true,
 		},
 		{
 			name:   "one pixel column past the budget, which is the first frame refused",
-			width:  ptr(4097),
-			height: ptr(2160),
+			width:  new(4097),
+			height: new(2160),
 			want:   false,
 		},
 		{
 			name:   "the same pair transposed, because the bound is a product and not a rule per axis",
-			width:  ptr(2160),
-			height: ptr(4096),
+			width:  new(2160),
+			height: new(4096),
 			want:   true,
 		},
 		{
@@ -1285,20 +1284,20 @@ func TestDecodableGeometry(t *testing.T) {
 			// the function's own comment claims: for positive integers,
 			// w <= floor(B/h) exactly when w*h <= B.
 			name:   "a near-budget pair whose height divides the budget with a remainder",
-			width:  ptr(4097),
-			height: ptr(2159),
+			width:  new(4097),
+			height: new(2159),
 			want:   true,
 		},
 		{
 			name:   "UHD, which is what a household's 4K rip actually is",
-			width:  ptr(3840),
-			height: ptr(2160),
+			width:  new(3840),
+			height: new(2160),
 			want:   true,
 		},
 		{
 			name:   "8K, which this machine could not play either",
-			width:  ptr(7680),
-			height: ptr(4320),
+			width:  new(7680),
+			height: new(4320),
 			want:   false,
 		},
 		{
@@ -1310,25 +1309,25 @@ func TestDecodableGeometry(t *testing.T) {
 		{
 			name:   "a height with no width, which is half a header and says nothing",
 			width:  nil,
-			height: ptr(2160),
+			height: new(2160),
 			want:   true,
 		},
 		{
 			name:   "a width with no height, which is the other half",
-			width:  ptr(320),
+			width:  new(320),
 			height: nil,
 			want:   true,
 		},
 		{
 			name:   "a pair of zeroes, which is a stream carrying no frame size at all",
-			width:  ptr(0),
-			height: ptr(0),
+			width:  new(0),
+			height: new(0),
 			want:   true,
 		},
 		{
 			name:   "a negative dimension, which no probe stores and a row could still hold",
-			width:  ptr(-4096),
-			height: ptr(-2160),
+			width:  new(-4096),
+			height: new(-2160),
 			want:   true,
 		},
 		{
@@ -1337,8 +1336,8 @@ func TestDecodableGeometry(t *testing.T) {
 			// the height clause at all — drop that clause and the divisor is
 			// zero and this panics, while the rest of the table stays green.
 			name:   "a plausible width with a zero height, which would divide by zero",
-			width:  ptr(1920),
-			height: ptr(0),
+			width:  new(1920),
+			height: new(0),
 			want:   true,
 		},
 		{
@@ -1351,14 +1350,14 @@ func TestDecodableGeometry(t *testing.T) {
 			// for ever instead of being admitted. A wrong answer rather than a
 			// crash, which is the harder kind to notice.
 			name:   "a plausible width with a negative height",
-			width:  ptr(1920),
-			height: ptr(-1080),
+			width:  new(1920),
+			height: new(-1080),
 			want:   true,
 		},
 		{
 			name:   "a pair whose product overflows, which must be refused rather than wrap small",
-			width:  ptr(math.MaxInt),
-			height: ptr(math.MaxInt),
+			width:  new(math.MaxInt),
+			height: new(math.MaxInt),
 			want:   false,
 		},
 
@@ -1373,9 +1372,9 @@ func TestDecodableGeometry(t *testing.T) {
 			// Scaling that moved this pixel would be scaling up, and the whole
 			// design is that the budget only shrinks.
 			name:   "DCI 4K in the eight-bit 4:2:0 the budget is stated in, which is unchanged",
-			width:  ptr(4096),
-			height: ptr(2160),
-			pixFmt: ptr("yuv420p"),
+			width:  new(4096),
+			height: new(2160),
+			pixFmt: new("yuv420p"),
 			want:   true,
 		},
 		{
@@ -1384,9 +1383,9 @@ func TestDecodableGeometry(t *testing.T) {
 			// gigabyte. Six bytes a pixel against the baseline's 1.5 leaves
 			// 2,211,840 pixels, and 2160 rows of them is 1024 columns.
 			name:   "the same frame at ten bits and 4:4:4, which is the 304 MB decode #205 measured",
-			width:  ptr(4096),
-			height: ptr(2160),
-			pixFmt: ptr("yuv444p10le"),
+			width:  new(4096),
+			height: new(2160),
+			pixFmt: new("yuv444p10le"),
 			want:   false,
 		},
 		{
@@ -1396,9 +1395,9 @@ func TestDecodableGeometry(t *testing.T) {
 			// 8,294,400 no longer fits. The row above it in this table admits
 			// the same geometry at eight bits.
 			name:   "ten-bit 4:2:0 UHD, which is what an HDR rip is and is now past the budget",
-			width:  ptr(3840),
-			height: ptr(2160),
-			pixFmt: ptr("yuv420p10le"),
+			width:  new(3840),
+			height: new(2160),
+			pixFmt: new("yuv420p10le"),
 			want:   false,
 		},
 		{
@@ -1408,16 +1407,16 @@ func TestDecodableGeometry(t *testing.T) {
 			// arithmetic itself is pinned by — get the multiplication or the
 			// truncation wrong by one and one of these two rows fails.
 			name:   "eight-bit 4:2:2 at the scaled budget exactly",
-			width:  ptr(3072),
-			height: ptr(2160),
-			pixFmt: ptr("yuv422p"),
+			width:  new(3072),
+			height: new(2160),
+			pixFmt: new("yuv422p"),
 			want:   true,
 		},
 		{
 			name:   "one pixel column past the scaled budget, which the unscaled one still admits",
-			width:  ptr(3073),
-			height: ptr(2160),
-			pixFmt: ptr("yuv422p"),
+			width:  new(3073),
+			height: new(2160),
+			pixFmt: new("yuv422p"),
 			want:   false,
 		},
 		{
@@ -1427,8 +1426,8 @@ func TestDecodableGeometry(t *testing.T) {
 			// and not the pixel count's. Without this row a predicate that had
 			// simply lowered maxDecodePixels would pass the pair.
 			name:   "the same over-budget-when-scaled pair with no format named, which stays admitted",
-			width:  ptr(3073),
-			height: ptr(2160),
+			width:  new(3073),
+			height: new(2160),
 			want:   true,
 		},
 
@@ -1443,16 +1442,16 @@ func TestDecodableGeometry(t *testing.T) {
 			// four bytes/pixel, half of ten-bit 4:4:4's six. 8,847,360 * 1.5 / 4 =
 			// 3,317,760, which is 1536 columns at this height.
 			name:   "p210 at the scaled budget exactly",
-			width:  ptr(1536),
-			height: ptr(2160),
-			pixFmt: ptr("p210le"),
+			width:  new(1536),
+			height: new(2160),
+			pixFmt: new("p210le"),
 			want:   true,
 		},
 		{
 			name:   "one column past p210's scaled budget",
-			width:  ptr(1537),
-			height: ptr(2160),
-			pixFmt: ptr("p210be"),
+			width:  new(1537),
+			height: new(2160),
+			pixFmt: new("p210be"),
 			want:   false,
 		},
 		{
@@ -1460,16 +1459,16 @@ func TestDecodableGeometry(t *testing.T) {
 			// bytes/sample, six bytes/pixel — the same cost as yuv444p10le above,
 			// so the same 1024-column budget.
 			name:   "p410 at the scaled budget exactly",
-			width:  ptr(1024),
-			height: ptr(2160),
-			pixFmt: ptr("p410le"),
+			width:  new(1024),
+			height: new(2160),
+			pixFmt: new("p410le"),
 			want:   true,
 		},
 		{
 			name:   "one column past p410's scaled budget",
-			width:  ptr(1025),
-			height: ptr(2160),
-			pixFmt: ptr("p410be"),
+			width:  new(1025),
+			height: new(2160),
+			pixFmt: new("p410be"),
 			want:   false,
 		},
 		{
@@ -1480,32 +1479,32 @@ func TestDecodableGeometry(t *testing.T) {
 			// have stayed "true" (13,271,040 pixels admitted, unscaled) rather
 			// than the "false" this pair now asserts.
 			name:   "grayf32 at the scaled budget exactly",
-			width:  ptr(1536),
-			height: ptr(2160),
-			pixFmt: ptr("grayf32le"),
+			width:  new(1536),
+			height: new(2160),
+			pixFmt: new("grayf32le"),
 			want:   true,
 		},
 		{
 			name:   "one column past grayf32's scaled budget, which the pre-#255 quarter-cost admitted",
-			width:  ptr(1537),
-			height: ptr(2160),
-			pixFmt: ptr("grayf32be"),
+			width:  new(1537),
+			height: new(2160),
+			pixFmt: new("grayf32be"),
 			want:   false,
 		},
 		{
 			// gbrpf32 is planar RGB, three samples/pixel at four bytes/sample:
 			// twelve bytes/pixel. 8,847,360 * 1.5 / 12 = 1,105,920, 512 columns.
 			name:   "gbrpf32 at the scaled budget exactly",
-			width:  ptr(512),
-			height: ptr(2160),
-			pixFmt: ptr("gbrpf32le"),
+			width:  new(512),
+			height: new(2160),
+			pixFmt: new("gbrpf32le"),
 			want:   true,
 		},
 		{
 			name:   "one column past gbrpf32's scaled budget",
-			width:  ptr(513),
-			height: ptr(2160),
-			pixFmt: ptr("gbrpf32be"),
+			width:  new(513),
+			height: new(2160),
+			pixFmt: new("gbrpf32be"),
 			want:   false,
 		},
 		{
@@ -1514,32 +1513,32 @@ func TestDecodableGeometry(t *testing.T) {
 			// 384 columns — the same cost and budget as rgbaf32 below, since both
 			// are four four-byte samples per pixel.
 			name:   "gbrapf32 at the scaled budget exactly",
-			width:  ptr(384),
-			height: ptr(2160),
-			pixFmt: ptr("gbrapf32le"),
+			width:  new(384),
+			height: new(2160),
+			pixFmt: new("gbrapf32le"),
 			want:   true,
 		},
 		{
 			name:   "one column past gbrapf32's scaled budget",
-			width:  ptr(385),
-			height: ptr(2160),
-			pixFmt: ptr("gbrapf32be"),
+			width:  new(385),
+			height: new(2160),
+			pixFmt: new("gbrapf32be"),
 			want:   false,
 		},
 		{
 			// rgbaf32 is packed RGBA: four samples/pixel at four bytes/sample,
 			// the same sixteen bytes/pixel and 384-column budget as gbrapf32.
 			name:   "rgbaf32 at the scaled budget exactly",
-			width:  ptr(384),
-			height: ptr(2160),
-			pixFmt: ptr("rgbaf32le"),
+			width:  new(384),
+			height: new(2160),
+			pixFmt: new("rgbaf32le"),
 			want:   true,
 		},
 		{
 			name:   "one column past rgbaf32's scaled budget",
-			width:  ptr(385),
-			height: ptr(2160),
-			pixFmt: ptr("rgbaf32be"),
+			width:  new(385),
+			height: new(2160),
+			pixFmt: new("rgbaf32be"),
 			want:   false,
 		},
 
@@ -1551,9 +1550,9 @@ func TestDecodableGeometry(t *testing.T) {
 			// would refuse it — which is how this row can tell "unrecognized"
 			// from "assumed expensive".
 			name:   "a pixel format the table does not list, which narrows nothing",
-			width:  ptr(4096),
-			height: ptr(2160),
-			pixFmt: ptr("bayer_bggr8"),
+			width:  new(4096),
+			height: new(2160),
+			pixFmt: new("bayer_bggr8"),
 			want:   true,
 		},
 		{
@@ -1561,10 +1560,10 @@ func TestDecodableGeometry(t *testing.T) {
 			// there is no bytes-per-pixel to scale by at all, so sixteen bits of
 			// something unrecognized is still the baseline ceiling.
 			name:             "an unlisted pixel format carrying a depth, which still narrows nothing",
-			width:            ptr(4096),
-			height:           ptr(2160),
-			pixFmt:           ptr("bayer_bggr16le"),
-			bitsPerRawSample: ptr(int64(16)),
+			width:            new(4096),
+			height:           new(2160),
+			pixFmt:           new("bayer_bggr16le"),
+			bitsPerRawSample: new(int64(16)),
 			want:             true,
 		},
 		{
@@ -1574,10 +1573,10 @@ func TestDecodableGeometry(t *testing.T) {
 			// 2048 columns at this height — refused where the identical name with
 			// no depth beside it is admitted two rows further up.
 			name:             "a depth the format's own name does not carry, taken from the container",
-			width:            ptr(4096),
-			height:           ptr(2160),
-			pixFmt:           ptr("yuv420p"),
-			bitsPerRawSample: ptr(int64(10)),
+			width:            new(4096),
+			height:           new(2160),
+			pixFmt:           new("yuv420p"),
+			bitsPerRawSample: new(int64(10)),
 			want:             false,
 		},
 		{
@@ -1585,10 +1584,10 @@ func TestDecodableGeometry(t *testing.T) {
 			// fallback must leave the ceiling alone rather than treating any
 			// reported depth as a reason to narrow.
 			name:             "the same format at eight bits, which is the baseline and narrows nothing",
-			width:            ptr(4096),
-			height:           ptr(2160),
-			pixFmt:           ptr("yuv420p"),
-			bitsPerRawSample: ptr(int64(8)),
+			width:            new(4096),
+			height:           new(2160),
+			pixFmt:           new("yuv420p"),
+			bitsPerRawSample: new(int64(8)),
 			want:             true,
 		},
 		{
@@ -1598,10 +1597,10 @@ func TestDecodableGeometry(t *testing.T) {
 			// allocates. A ten-bit name against a container claiming eight is
 			// still two bytes a sample, because two bytes is what gets allocated.
 			name:             "a ten-bit name against a container claiming eight, where the name decides",
-			width:            ptr(4096),
-			height:           ptr(2160),
-			pixFmt:           ptr("yuv420p10le"),
-			bitsPerRawSample: ptr(int64(8)),
+			width:            new(4096),
+			height:           new(2160),
+			pixFmt:           new("yuv420p10le"),
+			bitsPerRawSample: new(int64(8)),
 			want:             false,
 		},
 		{
@@ -1610,23 +1609,23 @@ func TestDecodableGeometry(t *testing.T) {
 			// would admit 13,271,040 pixels and this row would pass — it is the
 			// row that fails if the "only ever shrinks" clamp is dropped.
 			name:   "one pixel past the ceiling in grayscale, which is cheap and still refused",
-			width:  ptr(4097),
-			height: ptr(2160),
-			pixFmt: ptr("gray"),
+			width:  new(4097),
+			height: new(2160),
+			pixFmt: new("gray"),
 			want:   false,
 		},
 		{
 			name:   "grayscale at the ceiling exactly, which is admitted like everything else there",
-			width:  ptr(4096),
-			height: ptr(2160),
-			pixFmt: ptr("gray"),
+			width:  new(4096),
+			height: new(2160),
+			pixFmt: new("gray"),
 			want:   true,
 		},
 		{
 			name:   "an overflowing pair in a costly format, which is refused for the size either way",
-			width:  ptr(math.MaxInt),
-			height: ptr(math.MaxInt),
-			pixFmt: ptr("yuv444p10le"),
+			width:  new(math.MaxInt),
+			height: new(math.MaxInt),
+			pixFmt: new("yuv444p10le"),
 			want:   false,
 		},
 		{
@@ -1635,7 +1634,7 @@ func TestDecodableGeometry(t *testing.T) {
 			// independent — and a costly format is no reason to refuse a frame
 			// whose size was never reported.
 			name:   "a row reporting a costly format and no geometry at all",
-			pixFmt: ptr("yuv444p10le"),
+			pixFmt: new("yuv444p10le"),
 			want:   true,
 		},
 		{
@@ -1643,16 +1642,16 @@ func TestDecodableGeometry(t *testing.T) {
 			// the full one: scaling happens before the division, so a zero height
 			// would panic against the scaled number just as readily.
 			name:   "a zero height in a costly format, which would divide by zero",
-			width:  ptr(1920),
-			height: ptr(0),
-			pixFmt: ptr("yuv444p10le"),
+			width:  new(1920),
+			height: new(0),
+			pixFmt: new("yuv444p10le"),
 			want:   true,
 		},
 		{
 			name:   "a negative height in a costly format, which is a header saying nothing",
-			width:  ptr(1920),
-			height: ptr(-1080),
-			pixFmt: ptr("yuv444p10le"),
+			width:  new(1920),
+			height: new(-1080),
+			pixFmt: new("yuv444p10le"),
 			want:   true,
 		},
 	}
@@ -1735,8 +1734,7 @@ func TestExtractStartFailure(t *testing.T) {
 		t.Errorf("Extract() = %v, want it not to unwrap to ErrExtractInterrupted: ffmpeg never "+
 			"started, so this is not the signal case that sentinel names", err)
 	}
-	var extractErr *media.ExtractError
-	if errors.As(err, &extractErr) {
+	if _, ok := errors.AsType[*media.ExtractError](err); ok {
 		t.Errorf("Extract() = %v, want no *ExtractError: ffmpeg never ran, so there is no exit "+
 			"status to build one from", err)
 	}

@@ -319,7 +319,7 @@ func TestProgressRuntimeGuards(t *testing.T) {
 					films := seedRoot(t, db, "Filme", library.TypeMovie)
 					movie := seedMovie(t, db, films, library.Movie{
 						Title:           "Null Sekunden",
-						DurationSeconds: ptr(0.0),
+						DurationSeconds: new(0.0),
 					})
 					return "/api/v1/progress/movie/" + movie.ID
 				},
@@ -335,7 +335,7 @@ func TestProgressRuntimeGuards(t *testing.T) {
 					episode := seedEpisode(t, db, serien, season, library.Episode{
 						EpisodeNumber:   1,
 						Title:           "Minus",
-						DurationSeconds: ptr(-1.0),
+						DurationSeconds: new(-1.0),
 					})
 					return "/api/v1/progress/episode/" + episode.ID
 				},
@@ -433,7 +433,7 @@ func TestProgressRuntimeGuards(t *testing.T) {
 		episode := seedEpisode(t, db, serien, season, library.Episode{
 			EpisodeNumber:   1,
 			Title:           "Geheimnisse",
-			DurationSeconds: ptr(episodeRuntime),
+			DurationSeconds: new(episodeRuntime),
 		})
 
 		rec := send(t, handler, http.MethodPut, "/api/v1/progress/episode/"+episode.ID,

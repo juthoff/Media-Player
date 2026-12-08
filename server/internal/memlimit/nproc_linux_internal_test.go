@@ -200,8 +200,7 @@ func TestDispatchSoftCapHelper(t *testing.T) {
 	// refused under the staged soft cap, is an outcome the parent retries on,
 	// so it has to cross as exitSoftCapHelperStartFailed. exitCodeOf would fail
 	// the helper instead, and its exit 1 would no longer say what happened.
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		os.Exit(exitErr.ExitCode())
 	}
 	os.Exit(exitSoftCapHelperStartFailed)

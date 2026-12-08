@@ -1545,7 +1545,7 @@ func TestThumbnails(t *testing.T) {
 		checkCounts(t, status.Counts, counts{seen: 2, updated: 1})
 
 		after := movieNamed(t, db, roots[0].ID, "Casablanca")
-		if !equal(after.DurationSeconds, ptr(rerunDuration)) {
+		if !equal(after.DurationSeconds, new(rerunDuration)) {
 			t.Fatalf("Movie{Casablanca}.DurationSeconds = %s, want %v — the row was not "+
 				"rewritten, so what it kept says nothing", show(after.DurationSeconds), rerunDuration)
 		}
@@ -1956,7 +1956,7 @@ func TestThumbnails(t *testing.T) {
 			t.Fatalf("MediaFile.Container = %s, want \"matroska,webm\"; the scenario would "+
 				"otherwise be about something else", show(file.Container))
 		}
-		if !equal(file.DurationSeconds, ptr(defaultDuration)) {
+		if !equal(file.DurationSeconds, new(defaultDuration)) {
 			t.Fatalf("MediaFile.DurationSeconds = %s, want %v — with no runtime the skip "+
 				"would be runtimeOf's rather than the container's",
 				show(file.DurationSeconds), defaultDuration)
@@ -3089,10 +3089,10 @@ func TestThumbnails(t *testing.T) {
 			RelativePath:    survivorPath,
 			SizeBytes:       1024,
 			ModTime:         probedAt,
-			Container:       ptr("mp4"),
-			VideoCodec:      ptr("h264"),
-			AudioCodec:      ptr("aac"),
-			DurationSeconds: ptr(defaultDuration),
+			Container:       new("mp4"),
+			VideoCodec:      new("h264"),
+			AudioCodec:      new("aac"),
+			DurationSeconds: new(defaultDuration),
 			Playable:        true,
 			ProbedAt:        &probedAt,
 		}); err != nil {
@@ -3237,17 +3237,17 @@ func TestThumbnails(t *testing.T) {
 				t.Fatalf("MediaFile{%s}.Container = %s, want \"mp4\"; the skip below would be the "+
 					"format whitelist's rather than the geometry's", file.name, show(file.row.Container))
 			}
-			if !equal(file.row.DurationSeconds, ptr(defaultDuration)) {
+			if !equal(file.row.DurationSeconds, new(defaultDuration)) {
 				t.Fatalf("MediaFile{%s}.DurationSeconds = %s, want %v; with no runtime the skip "+
 					"would be runtimeOf's", file.name, show(file.row.DurationSeconds), defaultDuration)
 			}
 		}
-		if !equal(oversized.Width, ptr(7680)) || !equal(oversized.Height, ptr(4320)) {
+		if !equal(oversized.Width, new(7680)) || !equal(oversized.Height, new(4320)) {
 			t.Fatalf("MediaFile{Riesenbild}.Width and Height are %s and %s, want 7680 and 4320 — "+
 				"the file has to declare a frame past the budget for anything below to mean "+
 				"something", show(oversized.Width), show(oversized.Height))
 		}
-		if !equal(neighbour.Width, ptr(320)) || !equal(neighbour.Height, ptr(240)) {
+		if !equal(neighbour.Width, new(320)) || !equal(neighbour.Height, new(240)) {
 			t.Fatalf("MediaFile{Casablanca}.Width and Height are %s and %s, want 320 and 240 — "+
 				"a neighbour that also declared an enormous frame would make the two files agree "+
 				"and the scenario prove nothing", show(neighbour.Width), show(neighbour.Height))
@@ -3429,7 +3429,7 @@ func TestThumbnails(t *testing.T) {
 				t.Fatalf("MediaFile{%s}.Container = %s, want \"mp4\"; the skip below would be the "+
 					"format whitelist's rather than the stream gate's", file.name, show(file.row.Container))
 			}
-			if !equal(file.row.DurationSeconds, ptr(defaultDuration)) {
+			if !equal(file.row.DurationSeconds, new(defaultDuration)) {
 				t.Fatalf("MediaFile{%s}.DurationSeconds = %s, want %v; with no runtime the skip "+
 					"would be runtimeOf's", file.name, show(file.row.DurationSeconds), defaultDuration)
 			}
@@ -3552,7 +3552,7 @@ func TestThumbnails(t *testing.T) {
 		// the default track would fail here rather than further down, and that is
 		// the right place for it to fail.
 		file := mediaFileAt(t, db, roots[0].ID, "Doppelspur.mp4")
-		if !equal(file.Width, ptr(7680)) || !equal(file.Height, ptr(4320)) {
+		if !equal(file.Width, new(7680)) || !equal(file.Height, new(4320)) {
 			t.Fatalf("MediaFile{Doppelspur}.Width and Height are %s and %s, want 7680 and 4320 — "+
 				"the file's two picture tracks are 320x240 first and 7680x4320 marked default, and "+
 				"this row is which of them internal/media reported",
@@ -3786,19 +3786,19 @@ func TestThumbnails(t *testing.T) {
 			{name: "Tiefenbild.mp4", row: deep},
 			{name: "Flachbild.mp4", row: shallow},
 		} {
-			if !equal(file.row.Width, ptr(4096)) || !equal(file.row.Height, ptr(2160)) {
+			if !equal(file.row.Width, new(4096)) || !equal(file.row.Height, new(2160)) {
 				t.Fatalf("MediaFile{%s}.Width and Height are %s and %s, want 4096 and 2160 — both "+
 					"files have to declare the same frame for the skip below to be about anything "+
 					"other than their size", file.name, show(file.row.Width), show(file.row.Height))
 			}
 		}
-		if !equal(deep.PixFmt, ptr("yuv444p10le")) || !equal(deep.BitsPerRawSample, ptr(int64(10))) {
+		if !equal(deep.PixFmt, new("yuv444p10le")) || !equal(deep.BitsPerRawSample, new(int64(10))) {
 			t.Fatalf("MediaFile{Tiefenbild}.PixFmt and BitsPerRawSample are %s and %s, want "+
 				"yuv444p10le and 10 — the format is what ffprobe reported and the row is where the "+
 				"thumbnail pass reads it from, so a nil here is the pipeline losing it rather than "+
 				"the gate deciding anything", show(deep.PixFmt), show(deep.BitsPerRawSample))
 		}
-		if !equal(shallow.PixFmt, ptr("yuv420p")) || shallow.BitsPerRawSample != nil {
+		if !equal(shallow.PixFmt, new("yuv420p")) || shallow.BitsPerRawSample != nil {
 			t.Fatalf("MediaFile{Flachbild}.PixFmt and BitsPerRawSample are %s and %s, want yuv420p "+
 				"and nil — the neighbour is the baseline format, reported the way most files report "+
 				"it: a name and no depth at all", show(shallow.PixFmt), show(shallow.BitsPerRawSample))

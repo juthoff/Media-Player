@@ -98,7 +98,7 @@ func linesNaming(rec *logRecorder, needles ...string) []string {
 	rec.mu.Unlock()
 
 	var lines []string
-	for _, line := range strings.Split(written, "\n") {
+	for line := range strings.SplitSeq(written, "\n") {
 		if line != "" && !slices.ContainsFunc(needles, func(n string) bool { return !strings.Contains(line, n) }) {
 			lines = append(lines, line)
 		}

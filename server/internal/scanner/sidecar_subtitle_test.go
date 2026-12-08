@@ -217,8 +217,8 @@ func TestSidecarSubtitles(t *testing.T) {
 			lang        *string
 			size        int
 		}{
-			{"Casablanca.de.vtt", "webvtt", ptr("de"), len(srt(3))},
-			{"Casablanca.en.srt", "subrip", ptr("en"), len(srt(2))},
+			{"Casablanca.de.vtt", "webvtt", new("de"), len(srt(3))},
+			{"Casablanca.en.srt", "subrip", new("en"), len(srt(2))},
 			{"Casablanca.srt", "subrip", nil, len(srt(1))},
 		}
 		if len(got) != len(want) {
@@ -469,7 +469,7 @@ func TestSidecarSubtitles(t *testing.T) {
 		scanCompletes(t, newScanner(t, db, newFFprobe(t)), scanner.Request{})
 
 		got := subtitlesOf(t, db, roots[0].ID, "Dark/Season 01/01 - Geheimnisse.mp4")
-		if len(got) != 1 || got[0].RelativePath != "Dark/Season 01/01 - Geheimnisse.de.srt" || !equal(got[0].Language, ptr("de")) {
+		if len(got) != 1 || got[0].RelativePath != "Dark/Season 01/01 - Geheimnisse.de.srt" || !equal(got[0].Language, new("de")) {
 			t.Errorf("the episode carries %v, want its own .de.srt in German", got)
 		}
 		for _, row := range unmatchedFor(t, db, roots[0].ID) {

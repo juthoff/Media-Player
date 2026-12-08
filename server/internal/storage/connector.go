@@ -130,10 +130,7 @@ func (c *sealedConnector) lowerCeiling() {
 	if c.db == nil {
 		return
 	}
-	holding := c.db.Stats().OpenConnections - 1
-	if holding < 1 {
-		holding = 1
-	}
+	holding := max(c.db.Stats().OpenConnections-1, 1)
 	c.db.SetMaxOpenConns(holding)
 }
 

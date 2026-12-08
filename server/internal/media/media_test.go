@@ -103,11 +103,6 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// ptr returns a pointer to v. Info uses pointers for everything a file may
-// report nothing about, so building an expected value otherwise needs a named
-// variable per field.
-func ptr[T any](v T) *T { return &v }
-
 // discardLogger is a logger that records nothing. New requires one, and most
 // scenarios are not about what it says.
 func discardLogger() *slog.Logger {
@@ -645,7 +640,7 @@ func checkInfo(t *testing.T, got, want media.Info) {
 // aacTrack is the audio track aacStream, or any other playable default AAC
 // stream carrying no tags and no channel count, is listed as.
 func aacTrack(index int) media.AudioTrack {
-	return media.AudioTrack{Index: index, Codec: ptr("aac"), Default: true, Playable: true}
+	return media.AudioTrack{Index: index, Codec: new("aac"), Default: true, Playable: true}
 }
 
 // checkAudioTracks compares two audio track lists position by position, field

@@ -452,8 +452,7 @@ func (s *Server) serveCachedFile(w http.ResponseWriter, r *http.Request, id stri
 	}
 
 	f, info, err := openCachedFile(spec.dir, name, noun, s.ownerCheck())
-	var refused *foreignCacheDirError
-	if errors.As(err, &refused) {
+	if _, ok := errors.AsType[*foreignCacheDirError](err); ok {
 		// Still a 500 every time, but logged once while it lasts: the library grid
 		// sends many requests a page, and one chown is the whole fix (#770).
 		if s.foreignCacheLogged.first(spec.dir) {

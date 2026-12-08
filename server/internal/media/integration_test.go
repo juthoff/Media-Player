@@ -409,14 +409,14 @@ func TestIntegrationPlayable(t *testing.T) {
 	}
 
 	checkInfo(t, got, media.Info{
-		Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
+		Container: new("mp4"), VideoCodec: new("h264"), AudioCodec: new("aac"),
 		DurationSeconds: got.DurationSeconds, BitrateBps: got.BitrateBps,
-		Width: ptr(320), Height: ptr(240),
+		Width: new(320), Height: new(240),
 		// Pinned by the argv above rather than left to the encoder's taste, which
 		// is what makes it assertable here at all: h264AAC passes -pix_fmt
 		// yuv420p, so a real ffprobe naming anything else means this package read
 		// the field off the wrong stream or not at all.
-		PixFmt:           ptr("yuv420p"),
+		PixFmt:           new("yuv420p"),
 		BitsPerRawSample: got.BitsPerRawSample,
 		// h264AAC maps the video source first and the audio second, so a real
 		// ffprobe numbers the picture track 0. Pinned rather than taken from
@@ -424,14 +424,14 @@ func TestIntegrationPlayable(t *testing.T) {
 		// bitrate, while the stream order is this argv's own and a build that
 		// reported anything else here would be describing a different track than
 		// the geometry beside it came from.
-		VideoStreamIndex: ptr(0),
-		Faststart:        ptr(true), Playable: true,
+		VideoStreamIndex: new(0),
+		Faststart:        new(true), Playable: true,
 		// The audio source is mapped second, so it is stream 1. ffmpeg's mp4
 		// muxer writes "und" for a track nobody gave a language, which reads as
 		// none; the channel count is the encoder's choice, so it is copied from
 		// got here and the check below is the one that actually tests it.
 		AudioTracks: []media.AudioTrack{{
-			Index: 1, Codec: ptr("aac"), Default: true, Playable: true,
+			Index: 1, Codec: new("aac"), Default: true, Playable: true,
 			Channels: audioChannels(got),
 		}},
 	})
@@ -962,7 +962,7 @@ func TestIntegrationHEVC(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
 	}
-	if !equal(got.VideoCodec, ptr("hevc")) {
+	if !equal(got.VideoCodec, new("hevc")) {
 		t.Errorf("Info.VideoCodec = %s, want hevc", show(got.VideoCodec))
 	}
 	if !got.Playable {
@@ -1029,7 +1029,7 @@ func TestIntegrationContainerFromExtension(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
 	}
-	if !equal(got.Container, ptr("m4v")) {
+	if !equal(got.Container, new("m4v")) {
 		t.Errorf("Info.Container = %s, want m4v", show(got.Container))
 	}
 	if !got.Playable {
@@ -1397,7 +1397,7 @@ func TestIntegrationExtractTargetsSelectedStream(t *testing.T) {
 			"every other field below off",
 			show(info.VideoStreamIndex), streams[1].Index)
 	}
-	if !equal(info.Width, ptr(640)) || !equal(info.Height, ptr(160)) {
+	if !equal(info.Width, new(640)) || !equal(info.Height, new(160)) {
 		t.Fatalf("Info.Width and Height are %s and %s, want 640 and 160 — the geometry has to come "+
 			"off the same track the index names, or the two halves of this scenario are about "+
 			"different streams", show(info.Width), show(info.Height))
@@ -1722,8 +1722,7 @@ func TestIntegrationOversizedFrame(t *testing.T) {
 	// says the bound refuses, that one says the command line is otherwise sound.
 	// Neither is worth much without the other, so do not skip or delete that one
 	// without reading this.
-	var extractErr *media.ExtractError
-	if !errors.As(err, &extractErr) {
+	if _, ok := errors.AsType[*media.ExtractError](err); !ok {
 		t.Fatalf("Extract() = %v, want a *media.ExtractError — ffmpeg decoded a frame of "+
 			"8,912,896 pixels, so the bound the argv carries is not reaching the decoder and a "+
 			"file whose header declares an enormous frame would allocate for it", err)
@@ -1870,8 +1869,7 @@ func TestIntegrationProbeDecodeBound(t *testing.T) {
 	// fixture and the identical binary and came back describing a real
 	// 4096x2176 frame. Neither assertion is worth much without the other.
 	_, err = prober.Probe(t.Context(), root, "Riesenbild.mp4")
-	var probeErr *media.ProbeError
-	if !errors.As(err, &probeErr) {
+	if _, ok := errors.AsType[*media.ProbeError](err); !ok {
 		t.Fatalf("Probe() = %v, want a *media.ProbeError — the control run above recovered this "+
 			"fixture's true geometry, so a decode happened, and probeArgs' -max_pixels/-max_alloc "+
 			"are not reaching it", err)

@@ -252,8 +252,7 @@ func forwardedClient(peer string, xff []string, proxies, hops []netip.Prefix) st
 	// Each line is cut from the right in place rather than split: the caller
 	// writes everything left of what the proxy appended, up to the header
 	// limit, and a split would allocate a slice of all of it on every request.
-	for i := len(xff) - 1; i >= 0; i-- {
-		line := xff[i]
+	for _, line := range slices.Backward(xff) {
 		for {
 			// comma is -1 on the line's last entry, so comma+1 is 0 and the
 			// whole remaining line is that entry; the check below then ends it.

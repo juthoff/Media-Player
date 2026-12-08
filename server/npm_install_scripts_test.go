@@ -64,8 +64,8 @@ type npmLockPackage struct {
 // package and a scoped package keeps its `@scope/` prefix.
 func npmPackageName(location string) string {
 	const marker = "node_modules/"
-	if i := strings.LastIndex(location, marker); i >= 0 {
-		return location[i+len(marker):]
+	if _, name, found := strings.CutLast(location, marker); found {
+		return name
 	}
 	return location
 }

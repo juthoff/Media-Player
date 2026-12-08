@@ -340,8 +340,8 @@ func TestParseSeriesNumbering(t *testing.T) {
 						number: 2,
 						mode:   library.NumberingAbsolute,
 						episodes: []episodeWant{
-							{number: 1, absolute: ptr(4)},
-							{number: 2, absolute: ptr(5)},
+							{number: 1, absolute: new(4)},
+							{number: 2, absolute: new(5)},
 						},
 					},
 				},
@@ -454,9 +454,9 @@ func TestParseSeriesNumbering(t *testing.T) {
 						number: 2,
 						mode:   library.NumberingAbsolute,
 						episodes: []episodeWant{
-							{number: 1, absolute: ptr(9)},
-							{number: 4, absolute: ptr(12)},
-							{number: 7, absolute: ptr(15)},
+							{number: 1, absolute: new(9)},
+							{number: 4, absolute: new(12)},
+							{number: 7, absolute: new(15)},
 						},
 					},
 				},
@@ -500,7 +500,7 @@ func TestParseSeriesNumbering(t *testing.T) {
 					{
 						number:   2,
 						mode:     library.NumberingAbsolute,
-						episodes: []episodeWant{{number: 101, absolute: ptr(103)}},
+						episodes: []episodeWant{{number: 101, absolute: new(103)}},
 					},
 				},
 			},
@@ -559,17 +559,17 @@ func TestParseSeriesNumbering(t *testing.T) {
 						number: 2,
 						mode:   library.NumberingAbsolute,
 						episodes: []episodeWant{
-							{number: 1, absolute: ptr(4)},
-							{number: 2, absolute: ptr(5)},
-							{number: 3, absolute: ptr(6)},
+							{number: 1, absolute: new(4)},
+							{number: 2, absolute: new(5)},
+							{number: 3, absolute: new(6)},
 						},
 					},
 					{
 						number: 3,
 						mode:   library.NumberingAbsolute,
 						episodes: []episodeWant{
-							{number: 1, absolute: ptr(7)},
-							{number: 2, absolute: ptr(8)},
+							{number: 1, absolute: new(7)},
+							{number: 2, absolute: new(8)},
 						},
 					},
 				},
@@ -631,8 +631,8 @@ func TestParseSeriesNumbering(t *testing.T) {
 						number: 3,
 						mode:   library.NumberingAbsolute,
 						episodes: []episodeWant{
-							{number: 1, absolute: ptr(4)},
-							{number: 2, absolute: ptr(5)},
+							{number: 1, absolute: new(4)},
+							{number: 2, absolute: new(5)},
 						},
 					},
 				},
@@ -707,17 +707,17 @@ func TestParseSeriesNumbering(t *testing.T) {
 				number: 2,
 				mode:   library.NumberingAbsolute,
 				episodes: []episodeWant{
-					{number: 1, absolute: ptr(4)},
-					{number: 2, absolute: ptr(5)},
-					{number: 3, absolute: ptr(6)},
+					{number: 1, absolute: new(4)},
+					{number: 2, absolute: new(5)},
+					{number: 3, absolute: new(6)},
 				},
 			},
 			{
 				number: 3,
 				mode:   library.NumberingAbsolute,
 				episodes: []episodeWant{
-					{number: 1, absolute: ptr(7)},
-					{number: 2, absolute: ptr(8)},
+					{number: 1, absolute: new(7)},
+					{number: 2, absolute: new(8)},
 				},
 			},
 			{
@@ -860,8 +860,8 @@ func TestParseSeriesNumbering(t *testing.T) {
 						number: 2,
 						mode:   library.NumberingAbsolute,
 						episodes: []episodeWant{
-							{number: 1, absolute: ptr(4), path: "Serie/Season 02/04 - Das Dorf.mp4"},
-							{number: 2, absolute: ptr(5), path: "Serie/Season 02/05 - Der Berg.mp4"},
+							{number: 1, absolute: new(4), path: "Serie/Season 02/04 - Das Dorf.mp4"},
+							{number: 2, absolute: new(5), path: "Serie/Season 02/05 - Der Berg.mp4"},
 						},
 					},
 				},
@@ -1599,8 +1599,8 @@ func TestParseSeriesNumbering(t *testing.T) {
 						number: 2,
 						mode:   library.NumberingAbsolute,
 						episodes: []episodeWant{
-							{number: 2, absolute: ptr(5), path: "Serie/Season 02/05 - Die Stadt.mp4"},
-							{number: 3, absolute: ptr(6), path: "Serie/Season 02/06 - Der Berg.mp4"},
+							{number: 2, absolute: new(5), path: "Serie/Season 02/05 - Die Stadt.mp4"},
+							{number: 3, absolute: new(6), path: "Serie/Season 02/06 - Der Berg.mp4"},
 						},
 					},
 				},
@@ -1627,8 +1627,8 @@ func TestParseSeriesNumbering(t *testing.T) {
 					number: 2,
 					mode:   library.NumberingAbsolute,
 					episodes: []episodeWant{
-						{number: 1, absolute: ptr(5)},
-						{number: 2, absolute: ptr(6)},
+						{number: 1, absolute: new(5)},
+						{number: 2, absolute: new(6)},
 					},
 				}},
 				wantUnmatched: []naming.Unmatched{
@@ -1903,7 +1903,7 @@ func TestParseSeriesNumbering(t *testing.T) {
 						{number: 1, path: "Serie/Season 01 - Die Anfänge/01 - Der Wald.mp4"},
 					},
 				}},
-				wantTitle: ptr("Die Anfänge"),
+				wantTitle: new("Die Anfänge"),
 				wantUnmatched: []naming.Unmatched{
 					{Path: "Serie/Staffel 01 - Der Anfang/01 - Die Nacht.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
 				},
@@ -2038,7 +2038,7 @@ func TestParseSeriesNumbering(t *testing.T) {
 						{number: 1, path: "Serie/Season 01 - Herz " + heavyBlackHeart + variationSelector16 + "/01 - Der Wald.mp4"},
 					},
 				}},
-				wantTitle: ptr("Herz " + heavyBlackHeart + variationSelector16),
+				wantTitle: new("Herz " + heavyBlackHeart + variationSelector16),
 				wantUnmatched: []naming.Unmatched{
 					{Path: "Serie/Staffel 01 - Der Anfang/01 - Die Nacht.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
 				},
@@ -2093,7 +2093,7 @@ func TestParseSeriesNumbering(t *testing.T) {
 						{number: 1, path: "Serie/Season 01 - " + cyrillicWoina + "/01 - Der Wald.mp4"},
 					},
 				}},
-				wantTitle: ptr(cyrillicWoina),
+				wantTitle: new(cyrillicWoina),
 			},
 			{
 				// The winner's own title mixes Latin and Cyrillic letters, and
@@ -2152,7 +2152,7 @@ func TestParseSeriesNumbering(t *testing.T) {
 						{number: 1, path: "Serie/Season 01 - " + japaneseTitle + "/01 - Der Wald.mp4"},
 					},
 				}},
-				wantTitle: ptr(japaneseTitle),
+				wantTitle: new(japaneseTitle),
 				wantUnmatched: []naming.Unmatched{
 					{Path: "Serie/Staffel 01 - Andere/01 - Die Nacht.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
 				},
@@ -2191,7 +2191,7 @@ func TestParseSeriesNumbering(t *testing.T) {
 						{number: 1, path: "Serie/Season 01 - Andere/01 - Der Wald.mp4"},
 					},
 				}},
-				wantTitle: ptr("Andere"),
+				wantTitle: new("Andere"),
 				wantUnmatched: []naming.Unmatched{
 					{Path: "Serie/Staffel 01 - Der W" + cyrillicSmallA + "ld und Nacht/01 - Die Nacht.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
 				},
@@ -2215,7 +2215,7 @@ func TestParseSeriesNumbering(t *testing.T) {
 						{number: 1, path: "Serie/Season 01 - Andere/01 - Der Wald.mp4"},
 					},
 				}},
-				wantTitle: ptr("Andere"),
+				wantTitle: new("Andere"),
 				wantUnmatched: []naming.Unmatched{
 					{Path: "Serie/Staffel 01 - Cap/01 - Die Nacht.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
 					{Path: "Serie/Staffel 01 - " + cyrillicCapitalEs + cyrillicSmallA + cyrillicSmallEr + "/02 - Der Fluss.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
@@ -2328,8 +2328,8 @@ func TestParseSeriesNumbering(t *testing.T) {
 					number: 2,
 					mode:   library.NumberingAbsolute,
 					episodes: []episodeWant{
-						{number: 1, absolute: ptr(5)},
-						{number: 2, absolute: ptr(6)},
+						{number: 1, absolute: new(5)},
+						{number: 2, absolute: new(6)},
 					},
 				}},
 				wantUnmatched: []naming.Unmatched{
@@ -2436,8 +2436,8 @@ func TestParseSeriesNumbering(t *testing.T) {
 						number: 3,
 						mode:   library.NumberingAbsolute,
 						episodes: []episodeWant{
-							{number: 1, absolute: ptr(5)},
-							{number: 2, absolute: ptr(6)},
+							{number: 1, absolute: new(5)},
+							{number: 2, absolute: new(6)},
 						},
 					},
 				},
@@ -2761,17 +2761,17 @@ func TestParseSeriesTruncated(t *testing.T) {
 					number: 2,
 					mode:   library.NumberingAbsolute,
 					episodes: []episodeWant{
-						{number: 1, absolute: ptr(4)},
-						{number: 2, absolute: ptr(5)},
-						{number: 3, absolute: ptr(6)},
+						{number: 1, absolute: new(4)},
+						{number: 2, absolute: new(5)},
+						{number: 3, absolute: new(6)},
 					},
 				},
 				{
 					number: 10,
 					mode:   library.NumberingAbsolute,
 					episodes: []episodeWant{
-						{number: 1, absolute: ptr(7)},
-						{number: 2, absolute: ptr(8)},
+						{number: 1, absolute: new(7)},
+						{number: 2, absolute: new(8)},
 					},
 				},
 			},
@@ -2797,8 +2797,8 @@ func TestParseSeriesTruncated(t *testing.T) {
 					number: 10,
 					mode:   library.NumberingAbsolute,
 					episodes: []episodeWant{
-						{number: 4, absolute: ptr(7)},
-						{number: 5, absolute: ptr(8)},
+						{number: 4, absolute: new(7)},
+						{number: 5, absolute: new(8)},
 					},
 				},
 			},
@@ -2999,9 +2999,9 @@ func TestParseSeriesNumberingOverride(t *testing.T) {
 				number: 1,
 				mode:   library.NumberingAbsolute,
 				episodes: []episodeWant{
-					{number: 1, absolute: ptr(1)},
-					{number: 2, absolute: ptr(2)},
-					{number: 3, absolute: ptr(3)},
+					{number: 1, absolute: new(1)},
+					{number: 2, absolute: new(2)},
+					{number: 3, absolute: new(3)},
 				},
 			},
 			{
@@ -3093,8 +3093,8 @@ func TestParseSeriesNumberingOverride(t *testing.T) {
 				number: 1,
 				mode:   library.NumberingAbsolute,
 				episodes: []episodeWant{
-					{number: 10, absolute: ptr(10)},
-					{number: 11, absolute: ptr(11)},
+					{number: 10, absolute: new(10)},
+					{number: 11, absolute: new(11)},
 				},
 			},
 			{
@@ -3106,8 +3106,8 @@ func TestParseSeriesNumberingOverride(t *testing.T) {
 				number: 2,
 				mode:   library.NumberingAbsolute,
 				episodes: []episodeWant{
-					{number: 1, absolute: ptr(12)},
-					{number: 2, absolute: ptr(13)},
+					{number: 1, absolute: new(12)},
+					{number: 2, absolute: new(13)},
 				},
 			},
 		})
@@ -3145,9 +3145,9 @@ func TestParseSeriesNumberingOverride(t *testing.T) {
 				number: 1,
 				mode:   library.NumberingAbsolute,
 				episodes: []episodeWant{
-					{number: 1, absolute: ptr(1)},
-					{number: 2, absolute: ptr(2)},
-					{number: 3, absolute: ptr(3)},
+					{number: 1, absolute: new(1)},
+					{number: 2, absolute: new(2)},
+					{number: 3, absolute: new(3)},
 				},
 			},
 			{
@@ -3171,8 +3171,8 @@ func TestParseSeriesNumberingOverride(t *testing.T) {
 				number: 3,
 				mode:   library.NumberingAbsolute,
 				episodes: []episodeWant{
-					{number: 2, absolute: ptr(4)},
-					{number: 3, absolute: ptr(5)},
+					{number: 2, absolute: new(4)},
+					{number: 3, absolute: new(5)},
 				},
 			},
 		})
@@ -3219,8 +3219,8 @@ func TestParseSeriesNumberingOverride(t *testing.T) {
 				number: 2,
 				mode:   library.NumberingAbsolute,
 				episodes: []episodeWant{
-					{number: 1, absolute: ptr(7)},
-					{number: 2, absolute: ptr(8)},
+					{number: 1, absolute: new(7)},
+					{number: 2, absolute: new(8)},
 				},
 			},
 		})
@@ -3292,8 +3292,8 @@ func TestParseSeriesNumberingOverride(t *testing.T) {
 				number: 2,
 				mode:   library.NumberingAbsolute,
 				episodes: []episodeWant{
-					{number: 2, absolute: ptr(5)},
-					{number: 3, absolute: ptr(6)},
+					{number: 2, absolute: new(5)},
+					{number: 3, absolute: new(6)},
 				},
 			},
 		})
@@ -3318,8 +3318,8 @@ func TestParseSeriesNumberingOverride(t *testing.T) {
 				number: 2,
 				mode:   library.NumberingAbsolute,
 				episodes: []episodeWant{
-					{number: 5, absolute: ptr(5)},
-					{number: 6, absolute: ptr(6)},
+					{number: 5, absolute: new(5)},
+					{number: 6, absolute: new(6)},
 				},
 			},
 		})

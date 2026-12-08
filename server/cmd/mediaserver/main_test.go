@@ -487,10 +487,6 @@ func (c *rawConn) mustServe(t *testing.T, addr net.Addr, why string) {
 	}
 }
 
-// ptr returns a pointer to v, for the optional fields on a library row that a
-// seeded index has to carry.
-func ptr[T any](v T) *T { return &v }
-
 // request performs one HTTP request against the running server, optionally
 // carrying a bearer credential and a JSON body, and returns the response and
 // its body.
@@ -594,9 +590,9 @@ func seedPlayableMovie(t *testing.T, dataDir, libRoot, relPath string) string {
 		RelativePath: relPath,
 		SizeBytes:    int64(len(seededFilmBytes)),
 		ModTime:      time.Now().UTC().Truncate(time.Second),
-		Container:    ptr("mp4"),
-		VideoCodec:   ptr("h264"),
-		AudioCodec:   ptr("aac"),
+		Container:    new("mp4"),
+		VideoCodec:   new("h264"),
+		AudioCodec:   new("aac"),
 		Playable:     true,
 	})
 	if err != nil {

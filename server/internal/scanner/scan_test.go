@@ -134,27 +134,27 @@ func TestScan(t *testing.T) {
 			t.Errorf("MediaFile.ModTime = %v, want %v exactly, for the same reason",
 				indexed.ModTime, onDisk.ModTime())
 		}
-		if !equal(indexed.Container, ptr("mp4")) {
+		if !equal(indexed.Container, new("mp4")) {
 			t.Errorf("MediaFile.Container = %s, want mp4 — it comes from the file's own "+
 				"extension, because one demuxer serves the whole MP4 family", show(indexed.Container))
 		}
-		if !equal(indexed.VideoCodec, ptr("h264")) {
+		if !equal(indexed.VideoCodec, new("h264")) {
 			t.Errorf("MediaFile.VideoCodec = %s, want h264", show(indexed.VideoCodec))
 		}
-		if !equal(indexed.AudioCodec, ptr("aac")) {
+		if !equal(indexed.AudioCodec, new("aac")) {
 			t.Errorf("MediaFile.AudioCodec = %s, want aac", show(indexed.AudioCodec))
 		}
-		if !equal(indexed.DurationSeconds, ptr(defaultDuration)) {
+		if !equal(indexed.DurationSeconds, new(defaultDuration)) {
 			t.Errorf("MediaFile.DurationSeconds = %s, want %v", show(indexed.DurationSeconds), defaultDuration)
 		}
-		if !equal(indexed.Width, ptr(320)) || !equal(indexed.Height, ptr(240)) {
+		if !equal(indexed.Width, new(320)) || !equal(indexed.Height, new(240)) {
 			t.Errorf("MediaFile frame size = %s x %s, want 320 x 240",
 				show(indexed.Width), show(indexed.Height))
 		}
-		if !equal(indexed.BitrateBps, ptr(int64(222536))) {
+		if !equal(indexed.BitrateBps, new(int64(222536))) {
 			t.Errorf("MediaFile.BitrateBps = %s, want 222536", show(indexed.BitrateBps))
 		}
-		if !equal(indexed.Faststart, ptr(true)) {
+		if !equal(indexed.Faststart, new(true)) {
 			t.Errorf("MediaFile.Faststart = %s, want true — the fixture's moov precedes its "+
 				"mdat, and this field is what decides whether playback can begin before the "+
 				"whole file is reachable", show(indexed.Faststart))
@@ -179,7 +179,7 @@ func TestScan(t *testing.T) {
 			year  *int
 		}{
 			{title: "Casablanca"},
-			{title: "Der Schuh des Manitu", year: ptr(2001)},
+			{title: "Der Schuh des Manitu", year: new(2001)},
 		}
 		gotFilms := moviesUnder(t, db, roots[0].ID)
 		if len(gotFilms) != len(wantFilms) {
@@ -194,7 +194,7 @@ func TestScan(t *testing.T) {
 				t.Errorf("Movie{%s}.Year = %s, want %s — only a bracketed year counts, so that "+
 					"a film called 1917 keeps its title", want.title, show(gotFilms[i].Year), show(want.year))
 			}
-			if !equal(gotFilms[i].DurationSeconds, ptr(defaultDuration)) {
+			if !equal(gotFilms[i].DurationSeconds, new(defaultDuration)) {
 				t.Errorf("Movie{%s}.DurationSeconds = %s, want %v copied from the probe so a "+
 					"listing needs no query per row", want.title, show(gotFilms[i].DurationSeconds), defaultDuration)
 			}
@@ -209,7 +209,7 @@ func TestScan(t *testing.T) {
 		}{
 			{folderName: "Dark", title: "Dark", seasons: 1, episodes: 2},
 			{folderName: "Der Tatortreiniger (2011)", title: "Der Tatortreiniger",
-				year: ptr(2011), seasons: 2, episodes: 4},
+				year: new(2011), seasons: 2, episodes: 4},
 		}
 		gotSeries := seriesUnder(t, db, roots[1].ID)
 		if len(gotSeries) != len(wantSeries) {
@@ -285,8 +285,8 @@ func TestScan(t *testing.T) {
 		}{
 			{season: 1, number: 1, title: "Der Fluch"},
 			{season: 1, number: 2, title: "Nicht ohne meinen Anwalt"},
-			{season: 2, number: 3, absolute: ptr(5), title: "Fest der Liebe"},
-			{season: 2, number: 4, absolute: ptr(6), title: "Kaltes Buffet"},
+			{season: 2, number: 3, absolute: new(5), title: "Fest der Liebe"},
+			{season: 2, number: 4, absolute: new(6), title: "Kaltes Buffet"},
 		}
 		gotEpisodes := episodesOf(t, db, tatort.ID)
 		if len(gotEpisodes) != len(wantEpisodes) {
@@ -307,7 +307,7 @@ func TestScan(t *testing.T) {
 			if got.Title != want.title {
 				t.Errorf("Episode.Title = %q, want %q", got.Title, want.title)
 			}
-			if !equal(got.DurationSeconds, ptr(defaultDuration)) {
+			if !equal(got.DurationSeconds, new(defaultDuration)) {
 				t.Errorf("Episode{%s}.DurationSeconds = %s, want %v",
 					want.title, show(got.DurationSeconds), defaultDuration)
 			}
@@ -338,7 +338,7 @@ func TestScan(t *testing.T) {
 			ambiguous *int
 		}{
 			{name: "Filme", kind: library.TypeMovie, seen: 2, added: 2},
-			{name: "Serien", kind: library.TypeSeries, seen: 6, added: 6, ambiguous: ptr(0)},
+			{name: "Serien", kind: library.TypeSeries, seen: 6, added: 6, ambiguous: new(0)},
 		}
 		if len(status.Report.Libraries) != len(wantSummaries) {
 			t.Fatalf("the report covers %d roots, want %d ordered by library name",
@@ -568,7 +568,7 @@ func TestScan(t *testing.T) {
 						"a re-probe or the position the household watched to is orphaned",
 						after.ID, before.ID)
 				}
-				if !equal(after.DurationSeconds, ptr(rerunDuration)) {
+				if !equal(after.DurationSeconds, new(rerunDuration)) {
 					t.Errorf("MediaFile.DurationSeconds = %s, want %v — the row still holds what "+
 						"the first probe read, so the re-probe was counted but not stored",
 						show(after.DurationSeconds), rerunDuration)
@@ -583,7 +583,7 @@ func TestScan(t *testing.T) {
 						casablanca = film
 					}
 				}
-				if !equal(casablanca.DurationSeconds, ptr(rerunDuration)) {
+				if !equal(casablanca.DurationSeconds, new(rerunDuration)) {
 					t.Errorf("Movie{Casablanca}.DurationSeconds = %s, want %v",
 						show(casablanca.DurationSeconds), rerunDuration)
 				}
@@ -593,7 +593,7 @@ func TestScan(t *testing.T) {
 					t.Errorf("MediaFile{Metropolis.mp4}.UpdatedAt moved from %v to %v because a "+
 						"different file changed", siblingBefore.UpdatedAt, siblingAfter.UpdatedAt)
 				}
-				if !equal(siblingAfter.DurationSeconds, ptr(defaultDuration)) {
+				if !equal(siblingAfter.DurationSeconds, new(defaultDuration)) {
 					t.Errorf("MediaFile{Metropolis.mp4}.DurationSeconds = %s, want the %v the "+
 						"first probe read", show(siblingAfter.DurationSeconds), defaultDuration)
 				}
@@ -619,8 +619,8 @@ func TestScan(t *testing.T) {
 		firstProbes := fake.probes(t)
 		first := mediaFileAt(t, db, roots[0].ID, "Casablanca.mp4")
 		checkTags(t, "the first scan", first, library.MediaFile{
-			TagTitle: ptr("Casablanca"), TagYear: ptr(1942), TagGenre: ptr("Drama"),
-			TagDescription: ptr("Rick's café."), TagMediaKind: ptr(9),
+			TagTitle: new("Casablanca"), TagYear: new(1942), TagGenre: new("Drama"),
+			TagDescription: new("Rick's café."), TagMediaKind: new(9),
 		})
 
 		// See the untouched-library scenario above for why the clock moves.
@@ -655,7 +655,7 @@ func TestScan(t *testing.T) {
 			t.Fatalf("the rescan after the change probed %v, want the one file that changed", gained)
 		}
 		checkTags(t, "a rescan of the changed file", mediaFileAt(t, db, roots[0].ID, "Casablanca.mp4"),
-			library.MediaFile{TagTitle: ptr("Casablanca (Restored)"), TagYear: ptr(1942), TagMediaKind: ptr(9)})
+			library.MediaFile{TagTitle: new("Casablanca (Restored)"), TagYear: new(1942), TagMediaKind: new(9)})
 	})
 
 	t.Run("a full scan re-probes every file without re-minting anything", func(t *testing.T) {

@@ -673,7 +673,7 @@ func TestTightenSigningKeyChmodRefused(t *testing.T) {
 	if want := "tightening the stream-URL signing key failed"; !strings.Contains(got, want) {
 		t.Fatalf("the log is %s, want it to say %q", got, want)
 	}
-	for _, line := range strings.Split(strings.TrimSpace(got), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(got), "\n") {
 		if !strings.Contains(line, "tightening the stream-URL signing key failed") {
 			continue
 		}

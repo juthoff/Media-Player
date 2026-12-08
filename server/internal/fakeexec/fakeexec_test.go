@@ -219,9 +219,7 @@ func TestWriteScriptSurvivesConcurrentForks(t *testing.T) {
 			stop := make(chan struct{})
 			var wg sync.WaitGroup
 			for range tc.forkers {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
+				wg.Go(func() {
 					for {
 						select {
 						case <-stop:
@@ -230,7 +228,7 @@ func TestWriteScriptSurvivesConcurrentForks(t *testing.T) {
 						}
 						_ = exec.Command(truePath).Run()
 					}
-				}()
+				})
 			}
 			defer wg.Wait()
 			defer close(stop)

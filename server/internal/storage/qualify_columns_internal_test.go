@@ -163,7 +163,7 @@ func TestSelectColumns(t *testing.T) {
 			t.Parallel()
 
 			var want []string
-			for _, column := range strings.Split(tc.bare, ",") {
+			for column := range strings.SplitSeq(tc.bare, ",") {
 				want = append(want, tc.alias+"."+strings.TrimSpace(column))
 			}
 			got := strings.Split(tc.selected, ", ")

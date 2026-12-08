@@ -95,7 +95,7 @@ func cgoSeenByRecipe(t *testing.T, args ...string) string {
 	}
 
 	const prefix = "CGO_ENABLED="
-	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.TrimRight(string(out), "\n"), "\n") {
 		if value, ok := strings.CutPrefix(line, prefix); ok {
 			return value
 		}

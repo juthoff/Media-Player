@@ -57,7 +57,7 @@ func TestErrorText(t *testing.T) {
 		db := openIndex(t)
 		root := seedRoot(t, db, t.TempDir())
 		writeUnder(t, root.Path, relPath, mediaBytes(64))
-		file := indexFile(t, db, root, relPath, false, ptr(reason))
+		file := indexFile(t, db, root, relPath, false, new(reason))
 		movie := indexMovie(t, db, root, file, "Ein Film")
 		stream := newStreamer(t, streaming.Options{DB: db, SigningKey: []byte(testSigningKey)})
 

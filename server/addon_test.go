@@ -628,8 +628,7 @@ func addonTranslate(t *testing.T, jq, options string) string {
 	out, err := exec.Command(jq, "-f", program, fixture).Output()
 	if err != nil {
 		stderr := ""
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			stderr = string(exitErr.Stderr)
 		}
 		t.Fatalf("jq -f options-to-config.jq %s: %v\nstderr:\n%s", fixture, err, stderr)
@@ -1094,7 +1093,7 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 func dockerfileInstructions(dockerfile string) []string {
 	var instructions []string
 	var current strings.Builder
-	for _, line := range strings.Split(dockerfile, "\n") {
+	for line := range strings.SplitSeq(dockerfile, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if current.Len() == 0 && (trimmed == "" || strings.HasPrefix(trimmed, "#")) {
 			continue
@@ -1129,7 +1128,7 @@ func addonCopyDest(instructions []string, src string) string {
 			continue
 		}
 		var operands []string
-		for _, field := range strings.Fields(rest) {
+		for field := range strings.FieldsSeq(rest) {
 			if !strings.HasPrefix(field, "--") {
 				operands = append(operands, field)
 			}
@@ -1168,7 +1167,7 @@ func addonCopySources(instruction string) []string {
 		return nil
 	}
 	var operands []string
-	for _, field := range strings.Fields(rest) {
+	for field := range strings.FieldsSeq(rest) {
 		if !strings.HasPrefix(field, "--") {
 			operands = append(operands, field)
 		}
@@ -1193,7 +1192,7 @@ func addonFileModeProblems(instructions []string) []string {
 				"the modes inside it, so it could bring a setuid bit back after the strip (#960)", instruction))
 		case "COPY":
 			chmod := false
-			for _, field := range strings.Fields(rest) {
+			for field := range strings.FieldsSeq(rest) {
 				if field == "--chmod" || strings.HasPrefix(field, "--chmod=") {
 					chmod = true
 				}
@@ -1283,7 +1282,7 @@ func TestAddonDockerfileBuildsTheRuntimeImage(t *testing.T) {
 			if !strings.Contains(run, "apt-get") || !strings.Contains(run, "install") {
 				continue
 			}
-			for _, field := range strings.Fields(run) {
+			for field := range strings.FieldsSeq(run) {
 				switch {
 				case field == "ffmpeg":
 					plain = true
@@ -1799,8 +1798,7 @@ func TestAddonPushReleaseTarget(t *testing.T) {
 		if err == nil {
 			t.Fatalf("make addon-push-release without HOST succeeded, want a non-zero exit:\n%s", out)
 		}
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) {
+		if _, ok := errors.AsType[*exec.ExitError](err); !ok {
 			t.Fatalf("make addon-push-release: %v", err)
 		}
 		if !strings.Contains(string(out), "HOST") {
@@ -1839,8 +1837,7 @@ func TestAddonPushTargetsRequireHost(t *testing.T) {
 			if err == nil {
 				t.Fatalf("make %s without HOST succeeded, want a non-zero exit:\n%s", target, out)
 			}
-			var exitErr *exec.ExitError
-			if !errors.As(err, &exitErr) {
+			if _, ok := errors.AsType[*exec.ExitError](err); !ok {
 				t.Fatalf("make %s: %v", target, err)
 			}
 			// make's own "*** [<target>] Error 2" line names the target too,

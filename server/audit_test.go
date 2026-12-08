@@ -387,7 +387,7 @@ func auditRecipeProblem(recipe []string) string {
 		return "npm audit and govulncheck do not share one shell, so the first failure stops make before the second runs"
 	}
 	var commands []string
-	for _, command := range strings.Split(line, ";") {
+	for command := range strings.SplitSeq(line, ";") {
 		if command = strings.TrimSpace(command); command != "" {
 			commands = append(commands, command)
 		}

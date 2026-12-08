@@ -108,7 +108,7 @@ func TestEncodeFontsMatroskaStreams(t *testing.T) {
 			}
 
 			got := map[string]int{}
-			for _, line := range strings.Fields(string(out)) {
+			for line := range strings.FieldsSeq(string(out)) {
 				got[strings.TrimSpace(line)]++
 			}
 			if len(got) != len(tc.want) {

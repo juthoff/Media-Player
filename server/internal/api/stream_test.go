@@ -207,10 +207,10 @@ func newStreamFixture(t *testing.T, opts streamOptions) streamFixture {
 		RelativePath:    relativePath,
 		SizeBytes:       int64(len(body)),
 		ModTime:         time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC),
-		Container:       ptr(strings.TrimPrefix(opts.extension, ".")),
-		VideoCodec:      ptr("h264"),
-		AudioCodec:      ptr("aac"),
-		DurationSeconds: ptr(defaultRuntime),
+		Container:       new(strings.TrimPrefix(opts.extension, ".")),
+		VideoCodec:      new("h264"),
+		AudioCodec:      new("aac"),
+		DurationSeconds: new(defaultRuntime),
 		Playable:        opts.unplayable == "",
 		PlayabilityReason: func() *string {
 			if opts.unplayable == "" {
@@ -218,7 +218,7 @@ func newStreamFixture(t *testing.T, opts streamOptions) streamFixture {
 			}
 			return &opts.unplayable
 		}(),
-		ProbedAt: ptr(time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC)),
+		ProbedAt: new(time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC)),
 	})
 	if err != nil {
 		t.Fatalf("indexing the fixture film: %v", err)
@@ -228,7 +228,7 @@ func newStreamFixture(t *testing.T, opts streamOptions) streamFixture {
 		LibraryID:       root.ID,
 		MediaFileID:     file.ID,
 		Title:           title,
-		DurationSeconds: ptr(defaultRuntime),
+		DurationSeconds: new(defaultRuntime),
 	})
 	if err != nil {
 		t.Fatalf("writing the fixture film: %v", err)

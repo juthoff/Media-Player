@@ -412,7 +412,7 @@ func TestCatalogConversions(t *testing.T) {
 			SizeBytes:         4096,
 			ModTime:           time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC),
 			Playable:          false,
-			PlayabilityReason: ptr("the probe recorded nothing about this file"),
+			PlayabilityReason: new("the probe recorded nothing about this file"),
 		})
 		if err != nil {
 			t.Fatalf("indexing a file with no probe results: %v", err)
@@ -513,7 +513,7 @@ func TestCatalogConversions(t *testing.T) {
 
 		described := seedMovie(t, db, films, library.Movie{
 			Title:       "Der dritte Mann",
-			Description: ptr("Holly Martins kommt nach Wien."),
+			Description: new("Holly Martins kommt nach Wien."),
 		})
 		bare := seedMovie(t, db, films, library.Movie{Title: "Casablanca"})
 
@@ -521,7 +521,7 @@ func TestCatalogConversions(t *testing.T) {
 			LibraryID:   shows.ID,
 			FolderName:  "Dark",
 			Title:       "Dark",
-			Description: ptr("Ein Kind verschwindet in Winden."),
+			Description: new("Ein Kind verschwindet in Winden."),
 		})
 		if err != nil {
 			t.Fatalf("writing the series: %v", err)
@@ -531,14 +531,14 @@ func TestCatalogConversions(t *testing.T) {
 			Number:        1,
 			FolderName:    "Staffel 01",
 			NumberingMode: library.NumberingSeasonRelative,
-			Description:   ptr("Der erste Zyklus."),
+			Description:   new("Der erste Zyklus."),
 		})
 		if err != nil {
 			t.Fatalf("writing the season: %v", err)
 		}
 		pilot := seedEpisode(t, db, shows, season, library.Episode{
 			SeasonNumber: 1, EpisodeNumber: 1, Title: "Geheimnisse",
-			Description: ptr("Ein Junge verschwindet im Wald."),
+			Description: new("Ein Junge verschwindet im Wald."),
 		})
 		seedEpisode(t, db, shows, season, library.Episode{
 			SeasonNumber: 1, EpisodeNumber: 2, Title: "Lügen",

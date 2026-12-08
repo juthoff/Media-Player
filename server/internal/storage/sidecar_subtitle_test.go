@@ -57,7 +57,7 @@ func englishSRT(fileID string) library.SidecarSubtitle {
 		MediaFileID:  fileID,
 		RelativePath: "Manitu.en.srt",
 		Codec:        "subrip",
-		Language:     ptr("en"),
+		Language:     new("en"),
 		SizeBytes:    1234,
 		ModTime:      time.Date(2024, 3, 1, 12, 30, 0, 123456789, time.UTC),
 	}
@@ -272,9 +272,9 @@ func TestSidecarSubtitles(t *testing.T) {
 
 		// Only the key and the two result fields are read: the size and codec
 		// here are deliberately wrong, and must not reach the row.
-		failed := ptr("conversion failed: ffmpeg exited with status 3")
+		failed := new("conversion failed: ffmpeg exited with status 3")
 		results := []library.SidecarSubtitle{
-			{MediaFileID: file.ID, RelativePath: "Manitu.en.srt", Codec: "ass", SizeBytes: 1, WebVTTName: ptr("sb_c0ffee")},
+			{MediaFileID: file.ID, RelativePath: "Manitu.en.srt", Codec: "ass", SizeBytes: 1, WebVTTName: new("sb_c0ffee")},
 			{MediaFileID: file.ID, RelativePath: "Manitu.vtt", UnsupportedReason: failed},
 		}
 		if err := db.SidecarSubtitles().RecordConversions(t.Context(), results); err != nil {
@@ -283,7 +283,7 @@ func TestSidecarSubtitles(t *testing.T) {
 
 		got := mustListByFile(t, db, file.ID)
 		wantSRT, wantVTT := englishSRT(file.ID), plainVTT(file.ID)
-		wantSRT.WebVTTName, wantVTT.UnsupportedReason = ptr("sb_c0ffee"), failed
+		wantSRT.WebVTTName, wantVTT.UnsupportedReason = new("sb_c0ffee"), failed
 		if want := []library.SidecarSubtitle{wantSRT, wantVTT}; !reflect.DeepEqual(withoutStamps(got), want) {
 			t.Fatalf("ListByFile() = %s, want %s", showTracks(got), showTracks(want))
 		}

@@ -494,8 +494,7 @@ func TestReadOwnedCacheDir(t *testing.T) {
 		if err == nil {
 			t.Fatal("readOwnedCacheDir = nil for a regular file, want the listing's error")
 		}
-		var refused *foreignCacheDirError
-		if errors.As(err, &refused) {
+		if _, ok := errors.AsType[*foreignCacheDirError](err); ok {
 			t.Errorf("readOwnedCacheDir = %v, a *foreignCacheDirError for a file this server owns — "+
 				"sweepCache would log an owner fault where the fault is the path's type", err)
 		}

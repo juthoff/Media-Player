@@ -229,8 +229,7 @@ func TestConfiguredRootReplacedBySymlink(t *testing.T) {
 	// mapping scenario 4 in streamer_test.go pins for a vanished file.
 	// The grant itself is never printed: its URL is a signed credential.
 	_, err = stream.Issue(t.Context(), library.ItemMovie, movie.ID, streaming.UnpairedDevice)
-	var notPlayable *streaming.NotPlayableError
-	if !errors.As(err, &notPlayable) {
+	if notPlayable, ok := errors.AsType[*streaming.NotPlayableError](err); !ok {
 		t.Errorf("Issue() with the configured root replaced by a symlink = %v, want a "+
 			"*NotPlayableError — the link was followed to a directory nobody configured", err)
 	} else if notPlayable.Reason != "the file is no longer on the mount" {

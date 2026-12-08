@@ -209,8 +209,7 @@ func TestMemoryLimitFailedTrampolineYieldsErrProbeMemoryLimitFailed(t *testing.T
 		t.Fatalf("Probe() = %v, want it to unwrap to media.ErrProbeMemoryLimitFailed: the "+
 			"trampoline never reached a real target, which must not read as the file's own refusal", err)
 	}
-	var probeErr *media.ProbeError
-	if errors.As(err, &probeErr) {
+	if _, ok := errors.AsType[*media.ProbeError](err); ok {
 		t.Errorf("Probe() = %v, want it not to be a *media.ProbeError: that shape would route to "+
 			"dropFile for a machine fault that has nothing to do with this file", err)
 	}
@@ -243,8 +242,7 @@ func TestMemoryLimitFailedTrampolineYieldsErrExtractMemoryLimitFailed(t *testing
 		t.Fatalf("Extract() = %v, want it to unwrap to media.ErrExtractMemoryLimitFailed: the "+
 			"trampoline never reached a real target, which must not read as the file's own refusal", err)
 	}
-	var extractErr *media.ExtractError
-	if errors.As(err, &extractErr) {
+	if _, ok := errors.AsType[*media.ExtractError](err); ok {
 		t.Errorf("Extract() = %v, want it not to be a *media.ExtractError: that shape would read as "+
 			"a machine fault having something to do with this file, which it does not", err)
 	}
@@ -364,7 +362,7 @@ func TestMemoryCeilingRefusalIsNotTheFilesFault(t *testing.T) {
 // wrote at WARN.
 func warnLines(logged string) []string {
 	var warnings []string
-	for _, line := range strings.Split(logged, "\n") {
+	for line := range strings.SplitSeq(logged, "\n") {
 		if strings.Contains(line, "level=WARN") {
 			warnings = append(warnings, line)
 		}

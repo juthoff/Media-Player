@@ -91,7 +91,7 @@ func checkRange(header string, size int64) (rangeDecision, error) {
 	// Empty elements are dropped rather than counted, which is what net/http
 	// does: "bytes=0-1," is one range to it and must stay one range here.
 	var specs []string
-	for _, spec := range strings.Split(header[len(rangeUnit):], ",") {
+	for spec := range strings.SplitSeq(header[len(rangeUnit):], ",") {
 		if spec = textproto.TrimString(spec); spec != "" {
 			specs = append(specs, spec)
 		}

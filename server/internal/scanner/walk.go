@@ -1204,8 +1204,7 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 	root, err := rootdir.Open(lib.Path)
 	if err != nil {
 		message := "a library root could not be read"
-		var openErr *rootdir.OpenError
-		if errors.As(err, &openErr) {
+		if _, ok := errors.AsType[*rootdir.OpenError](err); ok {
 			message = "a directory under a library root could not be read"
 		}
 		s.logger.WarnContext(ctx, message, "library", lib.Name, "error", bareCause(err))
@@ -1553,7 +1552,7 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 			// file the household should be told cannot be played. An orphan is
 			// dropped by the discovery pass, not here, since only it has the
 			// videos to match against.
-			sub := walkedSubtitle{walkedFile: walkedFile{relPath: relPath}}
+			sub := walkedSubtitle{relPath: relPath}
 			if info, infoErr := entry.Info(); infoErr == nil {
 				sub.size, sub.modTime, sub.statted = info.Size(), info.ModTime(), true
 			}

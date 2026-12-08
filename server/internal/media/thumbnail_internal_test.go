@@ -81,8 +81,7 @@ func TestFFmpegExitNamesTheTrampolineFailure(t *testing.T) {
 				if wantCap := strconv.FormatUint(childProcessCap, 10); !strings.Contains(err.Error(), wantCap) {
 					t.Errorf("ffmpegExit() = %q, want it to name the cap %s the budget was spent against", err, wantCap)
 				}
-				var extractErr *ExtractError
-				if errors.As(err, &extractErr) {
+				if _, ok := errors.AsType[*ExtractError](err); ok {
 					t.Errorf("ffmpegExit() = %v, want no *ExtractError in it: ffmpeg never ran, "+
 						"so the file was not refused", err)
 				}

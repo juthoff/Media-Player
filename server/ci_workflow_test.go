@@ -523,7 +523,7 @@ func ciCheckBuildxStep(t *testing.T, jobID string, step workflowStep) {
 		return
 	}
 	var images []string
-	for _, entry := range strings.Split(opts, "\n") {
+	for entry := range strings.SplitSeq(opts, "\n") {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
 			continue
@@ -1150,7 +1150,7 @@ func ciCacheDependencyPaths(with map[string]any) []string {
 		return nil
 	}
 	var entries []string
-	for _, entry := range strings.Split(raw, "\n") {
+	for entry := range strings.SplitSeq(raw, "\n") {
 		if entry = strings.TrimSpace(entry); entry != "" {
 			entries = append(entries, entry)
 		}

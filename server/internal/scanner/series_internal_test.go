@@ -889,8 +889,8 @@ func TestReconcileSeriesTruncatedAnchor(t *testing.T) {
 					number: 10,
 					mode:   library.NumberingAbsolute,
 					episodes: []storedEpisodeWant{
-						{number: 4, absolute: ptrTo(7)},
-						{number: 5, absolute: ptrTo(8)},
+						{number: 4, absolute: new(7)},
+						{number: 5, absolute: new(8)},
 					},
 				},
 			},
@@ -1078,8 +1078,8 @@ func TestReconcileSeriesTruncatedAnchor(t *testing.T) {
 					number: 10,
 					mode:   library.NumberingAbsolute,
 					episodes: []storedEpisodeWant{
-						{number: 4, absolute: ptrTo(7)},
-						{number: 5, absolute: ptrTo(8)},
+						{number: 4, absolute: new(7)},
+						{number: 5, absolute: new(8)},
 					},
 				},
 			},
@@ -1240,8 +1240,8 @@ func TestReconcileSeriesTruncatedAnchorScopedPerFolder(t *testing.T) {
 			number: 10,
 			mode:   library.NumberingAbsolute,
 			episodes: []storedEpisodeWant{
-				{number: 4, absolute: ptrTo(7)},
-				{number: 5, absolute: ptrTo(8)},
+				{number: 4, absolute: new(7)},
+				{number: 5, absolute: new(8)},
 			},
 		},
 	})
@@ -1315,10 +1315,10 @@ func TestWriteEpisodesReportsExcludedFileNotDuplicate(t *testing.T) {
 					number: 2,
 					mode:   library.NumberingAbsolute,
 					episodes: []storedEpisodeWant{
-						{number: 3, absolute: ptrTo(5)},
-						{number: 4, absolute: ptrTo(6)},
-						{number: 5, absolute: ptrTo(7)},
-						{number: 6, absolute: ptrTo(8)},
+						{number: 3, absolute: new(5)},
+						{number: 4, absolute: new(6)},
+						{number: 5, absolute: new(7)},
+						{number: 6, absolute: new(8)},
 					},
 				},
 			})
@@ -1378,9 +1378,9 @@ func TestWriteEpisodesReportsExcludedFileNotDuplicate(t *testing.T) {
 					number: 2,
 					mode:   library.NumberingAmbiguous,
 					episodes: []storedEpisodeWant{
-						{number: 4, absolute: ptrTo(6)},
+						{number: 4, absolute: new(6)},
 						{number: 5},
-						{number: 6, absolute: ptrTo(8)},
+						{number: 6, absolute: new(8)},
 						{number: 7},
 					},
 				},
@@ -1499,10 +1499,10 @@ func TestWriteEpisodesResolvesShiftWithoutReporting(t *testing.T) {
 			number: 2,
 			mode:   library.NumberingAbsolute,
 			episodes: []storedEpisodeWant{
-				{number: 3, absolute: ptrTo(5)},
-				{number: 4, absolute: ptrTo(6)},
-				{number: 5, absolute: ptrTo(7)},
-				{number: 6, absolute: ptrTo(8)},
+				{number: 3, absolute: new(5)},
+				{number: 4, absolute: new(6)},
+				{number: 5, absolute: new(7)},
+				{number: 6, absolute: new(8)},
 			},
 		},
 	})
@@ -1647,10 +1647,10 @@ func TestWriteEpisodesReportsFolderCapExclusionNotDuplicate(t *testing.T) {
 			number: 2,
 			mode:   library.NumberingAbsolute,
 			episodes: []storedEpisodeWant{
-				{number: 3, absolute: ptrTo(5)},
-				{number: 4, absolute: ptrTo(6)},
-				{number: 5, absolute: ptrTo(7)},
-				{number: 6, absolute: ptrTo(8)},
+				{number: 3, absolute: new(5)},
+				{number: 4, absolute: new(6)},
+				{number: 5, absolute: new(7)},
+				{number: 6, absolute: new(8)},
 			},
 		},
 	})
@@ -1661,9 +1661,7 @@ func TestWriteEpisodesReportsFolderCapExclusionNotDuplicate(t *testing.T) {
 	// current this time, unlike scenario 5's two subtests: a capped file is
 	// walked and probed like any other and stays exactly where it was, which
 	// is the whole point of this test.
-	for path, file := range seriesFolders(lib.ID, map[string]int{"Dark/Extras": limit - 5}) {
-		current[path] = file
-	}
+	maps.Copy(current, seriesFolders(lib.ID, map[string]int{"Dark/Extras": limit - 5}))
 
 	index, err := (&rootPass{scanner: s, lib: lib, walked: walkResult{}}).loadRoot(t.Context())
 	if err != nil {
@@ -1729,9 +1727,9 @@ func TestWriteEpisodesReportsFolderCapExclusionNotDuplicate(t *testing.T) {
 			number: 2,
 			mode:   library.NumberingAmbiguous,
 			episodes: []storedEpisodeWant{
-				{number: 4, absolute: ptrTo(6)},
+				{number: 4, absolute: new(6)},
 				{number: 5},
-				{number: 6, absolute: ptrTo(8)},
+				{number: 6, absolute: new(8)},
 				{number: 7},
 			},
 		},
@@ -2063,10 +2061,10 @@ func TestWriteEpisodesDiscriminatesEachBlockedFileInOneStallBatch(t *testing.T) 
 			number: 2,
 			mode:   library.NumberingAbsolute,
 			episodes: []storedEpisodeWant{
-				{number: 3, absolute: ptrTo(5)},
-				{number: 4, absolute: ptrTo(6)},
-				{number: 5, absolute: ptrTo(7)},
-				{number: 6, absolute: ptrTo(8)},
+				{number: 3, absolute: new(5)},
+				{number: 4, absolute: new(6)},
+				{number: 5, absolute: new(7)},
+				{number: 6, absolute: new(8)},
 			},
 		},
 		{
@@ -2142,9 +2140,9 @@ func TestWriteEpisodesDiscriminatesEachBlockedFileInOneStallBatch(t *testing.T) 
 			number: 2,
 			mode:   library.NumberingAmbiguous,
 			episodes: []storedEpisodeWant{
-				{number: 4, absolute: ptrTo(6)},
+				{number: 4, absolute: new(6)},
 				{number: 5},
-				{number: 6, absolute: ptrTo(8)},
+				{number: 6, absolute: new(8)},
 				{number: 7},
 			},
 		},
@@ -2223,8 +2221,8 @@ var darkWithAbsoluteSeasonTwo = []storedSeasonWant{
 		number: 2,
 		mode:   library.NumberingAbsolute,
 		episodes: []storedEpisodeWant{
-			{number: 2, absolute: ptrTo(5)},
-			{number: 3, absolute: ptrTo(6)},
+			{number: 2, absolute: new(5)},
+			{number: 3, absolute: new(6)},
 		},
 	},
 }
@@ -2440,9 +2438,9 @@ func TestWriteEpisodesReportsStaleDuplicateLoserHolderAsSlotHeld(t *testing.T) {
 			number: 2,
 			mode:   library.NumberingAbsolute,
 			episodes: []storedEpisodeWant{
-				{number: 2, absolute: ptrTo(5)},
-				{number: 3, absolute: ptrTo(6)},
-				{number: 4, absolute: ptrTo(6)},
+				{number: 2, absolute: new(5)},
+				{number: 3, absolute: new(6)},
+				{number: 4, absolute: new(6)},
 			},
 		},
 	})
@@ -2547,8 +2545,8 @@ func TestWriteEpisodesReportsSeasonFolderLoserOfAnotherSlotAsSlotHeld(t *testing
 			number: 2,
 			mode:   library.NumberingSeasonRelative,
 			episodes: []storedEpisodeWant{
-				{number: 2, absolute: ptrTo(5)},
-				{number: 3, absolute: ptrTo(6)},
+				{number: 2, absolute: new(5)},
+				{number: 3, absolute: new(6)},
 			},
 		},
 	}
@@ -2587,7 +2585,7 @@ func TestEpisodeWritten(t *testing.T) {
 	}{
 		{
 			name:    "an absolutely numbered row was written with its AbsoluteNumber",
-			episode: library.Episode{EpisodeNumber: 2, AbsoluteNumber: ptrTo(5)},
+			episode: library.Episode{EpisodeNumber: 2, AbsoluteNumber: new(5)},
 			want:    5,
 		},
 		{
@@ -3019,8 +3017,8 @@ func TestReconcileSeriesNumberingOverride(t *testing.T) {
 				number: 2,
 				mode:   library.NumberingAbsolute,
 				episodes: []storedEpisodeWant{
-					{number: 2, absolute: ptrTo(5)},
-					{number: 3, absolute: ptrTo(6)},
+					{number: 2, absolute: new(5)},
+					{number: 3, absolute: new(6)},
 				},
 			},
 		})

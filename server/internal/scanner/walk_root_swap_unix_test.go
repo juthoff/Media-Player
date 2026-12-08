@@ -319,10 +319,7 @@ func runRootSwapRace(t *testing.T, root, staging string) rootSwapRun {
 		)
 
 		for _, w := range walkers {
-			walking.Add(1)
-			go func() {
-				defer walking.Done()
-
+			walking.Go(func() {
 				for range rootSwapWalks {
 					result, err := w.scanner.walkRoot(ctx, w.lib)
 					outcome := classifyRootSwap(result, err)
@@ -336,7 +333,7 @@ func runRootSwapRace(t *testing.T, root, staging string) rootSwapRun {
 						return
 					}
 				}
-			}()
+			})
 		}
 		walking.Wait()
 

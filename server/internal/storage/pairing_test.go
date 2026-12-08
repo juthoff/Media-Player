@@ -212,6 +212,7 @@ package storage_test
 import (
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -374,12 +375,7 @@ func indexNames(t *testing.T, db *sql.DB, table string) []string {
 // the question is whether something the flow depends on is present rather than
 // whether the list is exactly some literal.
 func contains(got []string, want string) bool {
-	for _, one := range got {
-		if one == want {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(got, want)
 }
 
 // TestDevicePairing checks the two pairing repositories and the schema behind
@@ -601,17 +597,14 @@ func TestDevicePairing(t *testing.T) {
 
 		var wg sync.WaitGroup
 		for i := range results {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-
+			wg.Go(func() {
 				device, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
 					DeviceCodeHash: "device-code-hash-raced",
 					TokenHash:      "token-hash-claimant-" + string(rune('a'+i)),
 					Addr:           pairingOpenAddr,
 				}, pairingBase)
 				results[i] = outcome{device: device, err: err}
-			}()
+			})
 		}
 		wg.Wait()
 

@@ -621,7 +621,7 @@ func TestStatus(t *testing.T) {
 		}{
 			{name: "Filme", libraryID: filmRoot.ID, kind: library.TypeMovie, seen: 1, added: 1},
 			{name: "Serien", libraryID: seriesRoot.ID, kind: library.TypeSeries,
-				seen: 5, added: 5, ambiguous: ptr(1)},
+				seen: 5, added: 5, ambiguous: new(1)},
 		}
 		if len(status.Report.Libraries) != len(wantSummaries) {
 			t.Fatalf("the report covers %d roots, want %d ordered by library name",
@@ -1964,10 +1964,10 @@ func TestStatus(t *testing.T) {
 				RelativePath:    "._Ghost.mp4",
 				SizeBytes:       forkSize,
 				ModTime:         probedAt,
-				Container:       ptr("mp4"),
-				VideoCodec:      ptr("h264"),
-				AudioCodec:      ptr("aac"),
-				DurationSeconds: ptr(defaultDuration),
+				Container:       new("mp4"),
+				VideoCodec:      new("h264"),
+				AudioCodec:      new("aac"),
+				DurationSeconds: new(defaultDuration),
 				Playable:        true,
 				ProbedAt:        &probedAt,
 			})
@@ -2134,10 +2134,10 @@ func TestStatus(t *testing.T) {
 			RelativePath:    "Filme/zzz-not-walked.mp4",
 			SizeBytes:       1024,
 			ModTime:         probedAt,
-			Container:       ptr("mp4"),
-			VideoCodec:      ptr("h264"),
-			AudioCodec:      ptr("aac"),
-			DurationSeconds: ptr(defaultDuration),
+			Container:       new("mp4"),
+			VideoCodec:      new("h264"),
+			AudioCodec:      new("aac"),
+			DurationSeconds: new(defaultDuration),
 			Playable:        true,
 			ProbedAt:        &probedAt,
 		})
@@ -2161,10 +2161,10 @@ func TestStatus(t *testing.T) {
 			RelativePath:    "Filme/zzz-long-gone.mp4",
 			SizeBytes:       1024,
 			ModTime:         probedAt,
-			Container:       ptr("mp4"),
-			VideoCodec:      ptr("h264"),
-			AudioCodec:      ptr("aac"),
-			DurationSeconds: ptr(defaultDuration),
+			Container:       new("mp4"),
+			VideoCodec:      new("h264"),
+			AudioCodec:      new("aac"),
+			DurationSeconds: new(defaultDuration),
 			Playable:        true,
 			ProbedAt:        &probedAt,
 		})
@@ -2319,10 +2319,10 @@ func TestStatus(t *testing.T) {
 			RelativePath:    "Serien/Dark.mp4",
 			SizeBytes:       1024,
 			ModTime:         probedAt,
-			Container:       ptr("mp4"),
-			VideoCodec:      ptr("h264"),
-			AudioCodec:      ptr("aac"),
-			DurationSeconds: ptr(defaultDuration),
+			Container:       new("mp4"),
+			VideoCodec:      new("h264"),
+			AudioCodec:      new("aac"),
+			DurationSeconds: new(defaultDuration),
 			Playable:        true,
 			ProbedAt:        &probedAt,
 		})
@@ -2339,10 +2339,10 @@ func TestStatus(t *testing.T) {
 			RelativePath:    "Vanished (1999).mp4",
 			SizeBytes:       1024,
 			ModTime:         probedAt,
-			Container:       ptr("mp4"),
-			VideoCodec:      ptr("h264"),
-			AudioCodec:      ptr("aac"),
-			DurationSeconds: ptr(defaultDuration),
+			Container:       new("mp4"),
+			VideoCodec:      new("h264"),
+			AudioCodec:      new("aac"),
+			DurationSeconds: new(defaultDuration),
 			Playable:        true,
 			ProbedAt:        &probedAt,
 		})
@@ -4243,10 +4243,10 @@ func seedIndexedRow(t *testing.T, db *storage.DB, libraryID, relPath string) lib
 		RelativePath:    relPath,
 		SizeBytes:       1024,
 		ModTime:         probedAt,
-		Container:       ptr("mp4"),
-		VideoCodec:      ptr("h264"),
-		AudioCodec:      ptr("aac"),
-		DurationSeconds: ptr(defaultDuration),
+		Container:       new("mp4"),
+		VideoCodec:      new("h264"),
+		AudioCodec:      new("aac"),
+		DurationSeconds: new(defaultDuration),
 		Playable:        true,
 		ProbedAt:        &probedAt,
 	})
@@ -4281,8 +4281,8 @@ type droppedByTierLog struct {
 func dropLogKeys() []string {
 	fields := reflect.TypeFor[droppedByTierLog]()
 	keys := make([]string, 0, fields.NumField())
-	for i := range fields.NumField() {
-		keys = append(keys, fields.Field(i).Tag.Get("json"))
+	for field := range fields.Fields() {
+		keys = append(keys, field.Tag.Get("json"))
 	}
 	return keys
 }
@@ -4361,7 +4361,7 @@ func recordsNamingLibrary(t *testing.T, recorder *logRecorder, name string) []lo
 	t.Helper()
 
 	var found []logRecord
-	for _, line := range strings.Split(recorder.written(), "\n") {
+	for line := range strings.SplitSeq(recorder.written(), "\n") {
 		if line == "" {
 			continue
 		}

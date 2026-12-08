@@ -197,7 +197,7 @@ func walkthroughCredentialOption(word string) (option string, spaced, ok bool) {
 // in the form: like the value, it is the URL's business, not the report's.
 func walkthroughQueryCredentials(rawQuery string) []string {
 	var forms []string
-	for _, pair := range strings.Split(rawQuery, "&") {
+	for pair := range strings.SplitSeq(rawQuery, "&") {
 		name, _, _ := strings.Cut(pair, "=")
 		if walkthroughQueryCredential.MatchString(name) {
 			forms = append(forms, "a credential in the URL's query string")
@@ -301,7 +301,7 @@ func walkthroughCodeLines(section string) []string {
 	var lines []string
 	inFence := false
 	pending := ""
-	for _, line := range strings.Split(section, "\n") {
+	for line := range strings.SplitSeq(section, "\n") {
 		line = strings.TrimRight(line, " \r")
 		if walkthroughIsFence(line) {
 			// A block's last line ending in ` \` continues nothing: flush it
@@ -509,7 +509,7 @@ func walkthroughLiteralBearers(line string) []int {
 	words := walkthroughWords(line)
 	var fields []fieldOf
 	for i, word := range words {
-		for _, text := range strings.Fields(word) {
+		for text := range strings.FieldsSeq(word) {
 			fields = append(fields, fieldOf{text: text, word: i})
 		}
 	}

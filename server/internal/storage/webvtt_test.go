@@ -53,7 +53,7 @@ import (
 
 // germanText is a second, text subtitle track beside forcedSubs.
 func germanText() library.SubtitleTrack {
-	return library.SubtitleTrack{Index: 4, Codec: ptr("mov_text"), Language: ptr("de"), Default: true}
+	return library.SubtitleTrack{Index: 4, Codec: new("mov_text"), Language: new("de"), Default: true}
 }
 
 // TestSubtitleTrackRepo checks SubtitleTrackRepo's root-wide read and its
@@ -74,8 +74,8 @@ func TestSubtitleTrackRepo(t *testing.T) {
 		// Written out of stream order, with a bitmap track carrying its reason;
 		// the staged name and the retirement are what the read has to reflect.
 		bitmap := forcedSubs()
-		bitmap.Index, bitmap.Codec = 5, ptr("hdmv_pgs_subtitle")
-		bitmap.UnsupportedReason = ptr("unsupported subtitle codec: hdmv_pgs_subtitle")
+		bitmap.Index, bitmap.Codec = 5, new("hdmv_pgs_subtitle")
+		bitmap.UnsupportedReason = new("unsupported subtitle codec: hdmv_pgs_subtitle")
 		manitu := withTracks(t, db, seedProbedFile(t, db, films.ID, "Manitu.mp4"),
 			[]library.AudioTrack{stereoAAC()}, []library.SubtitleTrack{germanText(), forcedSubs(), bitmap})
 		withTracks(t, db, manitu, nil, []library.SubtitleTrack{germanText(), bitmap})
@@ -95,7 +95,7 @@ func TestSubtitleTrackRepo(t *testing.T) {
 			t.Fatalf("SubtitleTracks().ListByLibrary() = %v, want nil", err)
 		}
 		named := germanText()
-		named.WebVTTName = ptr("sb_c0ffee")
+		named.WebVTTName = new("sb_c0ffee")
 		want := map[string][]library.SubtitleTrack{
 			manitu.ID:     {named, bitmap},
 			metropolis.ID: {forcedSubs()},
@@ -115,9 +115,9 @@ func TestSubtitleTrackRepo(t *testing.T) {
 		manitu := withTracks(t, db, seedProbedFile(t, db, films.ID, "Manitu.mp4"), nil, []library.SubtitleTrack{forcedSubs(), germanText()})
 		metropolis := withTracks(t, db, seedProbedFile(t, db, films.ID, "Metropolis.mp4"), nil, []library.SubtitleTrack{forcedSubs()})
 
-		failed := ptr("conversion failed: ffmpeg exited with status 3")
+		failed := new("conversion failed: ffmpeg exited with status 3")
 		err := db.SubtitleTracks().RecordConversions(t.Context(), []library.TrackConversion{
-			{MediaFileID: manitu.ID, StreamIndex: 4, WebVTTName: ptr("sb_c0ffee")},
+			{MediaFileID: manitu.ID, StreamIndex: 4, WebVTTName: new("sb_c0ffee")},
 			{MediaFileID: metropolis.ID, StreamIndex: 3, UnsupportedReason: failed},
 		})
 		if err != nil {
@@ -125,7 +125,7 @@ func TestSubtitleTrackRepo(t *testing.T) {
 		}
 
 		german := germanText()
-		german.WebVTTName = ptr("sb_c0ffee")
+		german.WebVTTName = new("sb_c0ffee")
 		assertTracks(t, "Manitu", mustGetFile(t, db, manitu.ID), nil, []library.SubtitleTrack{forcedSubs(), german})
 		refused := forcedSubs()
 		refused.UnsupportedReason = failed
@@ -134,13 +134,13 @@ func TestSubtitleTrackRepo(t *testing.T) {
 		// A later success — the file changed and converted — replaces the
 		// failure, and both columns move together.
 		err = db.SubtitleTracks().RecordConversions(t.Context(), []library.TrackConversion{
-			{MediaFileID: metropolis.ID, StreamIndex: 3, WebVTTName: ptr("sb_decade")},
+			{MediaFileID: metropolis.ID, StreamIndex: 3, WebVTTName: new("sb_decade")},
 		})
 		if err != nil {
 			t.Fatalf("the second RecordConversions() = %v, want nil", err)
 		}
 		forced := forcedSubs()
-		forced.WebVTTName = ptr("sb_decade")
+		forced.WebVTTName = new("sb_decade")
 		assertTracks(t, "Metropolis after converting", mustGetFile(t, db, metropolis.ID), nil, []library.SubtitleTrack{forced})
 
 		if err := db.Close(); err != nil {
@@ -202,7 +202,7 @@ func namedTrack(t *testing.T, db *storage.DB, mediaFileID string, streamIndex in
 	t.Helper()
 
 	err := db.SubtitleTracks().RecordConversions(t.Context(), []library.TrackConversion{
-		{MediaFileID: mediaFileID, StreamIndex: streamIndex, WebVTTName: ptr(name)},
+		{MediaFileID: mediaFileID, StreamIndex: streamIndex, WebVTTName: new(name)},
 	})
 	if err != nil {
 		t.Fatalf("SubtitleTracks().RecordConversions() = %v, want nil", err)
@@ -215,7 +215,7 @@ func namedSidecar(t *testing.T, db *storage.DB, sidecar library.SidecarSubtitle,
 	t.Helper()
 
 	mustApply(t, db, []library.SidecarSubtitle{sidecar}, nil)
-	sidecar.WebVTTName = ptr(name)
+	sidecar.WebVTTName = new(name)
 	if err := db.SidecarSubtitles().RecordConversions(t.Context(), []library.SidecarSubtitle{sidecar}); err != nil {
 		t.Fatalf("SidecarSubtitles().RecordConversions() = %v, want nil", err)
 	}

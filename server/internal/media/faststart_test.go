@@ -94,29 +94,29 @@ func TestFaststart(t *testing.T) {
 		{
 			name:   "moov ahead of the media data is what lets playback start immediately",
 			layout: concat(ftyp, box("moov", []byte("metadata")), box("mdat", []byte("media"))),
-			want:   ptr(true),
+			want:   new(true),
 		},
 		{
 			name:   "the ftyp, wide, mdat, moov layout an Apple muxer writes is not faststart",
 			layout: concat(ftyp, box("wide", nil), box("mdat", []byte("media")), box("moov", []byte("metadata"))),
-			want:   ptr(false),
+			want:   new(false),
 		},
 		{
 			name:   "a free box between the two does not change the answer",
 			layout: concat(ftyp, box("free", make([]byte, 32)), box("moov", []byte("metadata")), box("mdat", []byte("media"))),
-			want:   ptr(true),
+			want:   new(true),
 		},
 		{
 			name: "a 64-bit mdat is skipped by its large length, not by its 32-bit one",
 			// The 32-bit field reads 1 here, so a walk that trusted it would step
 			// forward by nothing and never reach the moov behind it.
 			layout: concat(ftyp, box64("mdat", make([]byte, 64)), box("moov", []byte("metadata"))),
-			want:   ptr(false),
+			want:   new(false),
 		},
 		{
 			name:   "a file that is nothing but metadata is trivially faststart",
 			layout: box("moov", []byte("metadata")),
-			want:   ptr(true),
+			want:   new(true),
 		},
 		{
 			name: "media data with no metadata behind it describes no layout",

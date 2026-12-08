@@ -148,7 +148,7 @@ func TestProbeContainerEdges(t *testing.T) {
 			document:      probeJSON(`{}`, h264Stream, aacStream),
 			wantContainer: "unknown",
 			wantPlayable:  false,
-			wantReason:    ptr("unsupported container: unknown"),
+			wantReason:    new("unsupported container: unknown"),
 		},
 		{
 			// The MP4 demuxer serves .mov, .3gp and the rest of the family, so
@@ -208,7 +208,7 @@ func TestProbeNoRuntimeAnywhere(t *testing.T) {
 			"reported one, and synthesising a number would put a claim in front of a scrub bar "+
 			"that nothing in the file supports", show(got.DurationSeconds))
 	}
-	if want := ptr("no video stream"); !equal(got.PlayabilityReason, want) {
+	if want := new("no video stream"); !equal(got.PlayabilityReason, want) {
 		t.Errorf("Info.PlayabilityReason = %s, want %s", show(got.PlayabilityReason), show(want))
 	}
 }

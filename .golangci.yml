@@ -51,6 +51,13 @@ linters:
     # justified in place with a //nolint:gosec saying why it is safe; G104 is
     # excluded (settings below) and tests are exempt (exclusions below).
     - gosec
+    # Constructs the language or the standard library has a shorter form for at
+    # the module's go version: errors.AsType, sync.WaitGroup.Go, new(expr),
+    # strings.SplitSeq, min and max, slices and maps helpers (issue #1442). It
+    # runs the modernize analyzers `go fix` applies, in the version this
+    # linter bundles, so the gate refuses most of what
+    # `go -C server fix ./...` would rewrite; tests are held to it too.
+    - modernize
 
   # Evaluated and rejected (issue #894):
   # - bodyclose: every finding was a false positive. The tree's only HTTP

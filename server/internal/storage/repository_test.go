@@ -188,11 +188,6 @@ import (
 // the package knows about is not one a caller can be shown to get.
 const defaultPage = 50
 
-// ptr returns a pointer to v. The domain types use pointers for everything the
-// scanner may have nothing to record, so building a fully populated value
-// otherwise needs a named variable per field.
-func ptr[T any](v T) *T { return &v }
-
 // deref returns what p points at, or an untyped nil for a nil p, so that an
 // expectation written as a plain value compares unequal to a missing one.
 func deref[T any](p *T) any {
@@ -580,19 +575,19 @@ func TestRepositories(t *testing.T) {
 		probed := first
 		probed.ID = ""
 		probed.SizeBytes = 1_234_567_890
-		probed.Container = ptr("mp4")
-		probed.VideoCodec = ptr("h264")
-		probed.AudioCodec = ptr("aac")
-		probed.DurationSeconds = ptr(5432.5)
-		probed.Width = ptr(1920)
-		probed.Height = ptr(1080)
+		probed.Container = new("mp4")
+		probed.VideoCodec = new("h264")
+		probed.AudioCodec = new("aac")
+		probed.DurationSeconds = new(5432.5)
+		probed.Width = new(1920)
+		probed.Height = new(1080)
 		// What a frame costs to decode rather than how large it is. The
 		// extraction gate scales its pixel budget by these two (#205) and reads
 		// them off this row rather than off the probe that produced them, so a
 		// column that dropped either would leave every rescan gating on the
 		// baseline again — silently, since the answer would still be a verdict.
-		probed.PixFmt = ptr("yuv420p10le")
-		probed.BitsPerRawSample = ptr(int64(10))
+		probed.PixFmt = new("yuv420p10le")
+		probed.BitsPerRawSample = new(int64(10))
 		// Which stream all three of the fields above were read off (#207). Two
 		// rather than zero: it is the index of a picture track sitting behind an
 		// artwork track and a sound track, which is an ordinary file, and it is
@@ -601,26 +596,26 @@ func TestRepositories(t *testing.T) {
 		// dropped it would leave the scan skipping every file it had rather than
 		// decoding the wrong one — a whole library without pictures, and no error
 		// anywhere.
-		probed.VideoStreamIndex = ptr(2)
-		probed.BitrateBps = ptr(int64(8_000_000))
-		probed.Faststart = ptr(true)
+		probed.VideoStreamIndex = new(2)
+		probed.BitrateBps = new(int64(8_000_000))
+		probed.Faststart = new(true)
 		probed.Playable = true
-		probed.ProbedAt = ptr(time.Date(2024, 4, 2, 9, 30, 15, 500_000_000, time.UTC))
+		probed.ProbedAt = new(time.Date(2024, 4, 2, 9, 30, 15, 500_000_000, time.UTC))
 		// What the file says about itself (#598). Set on the re-probe rather
 		// than on the first insert, so they travel through the ON CONFLICT
 		// update — the SET list there is written out by hand, and a column
 		// missing from it stores on a new row and never again. Season zero
 		// rather than one: it is a real season (specials) and the value a
 		// column that turned NULL into 0, or 0 into NULL, would get wrong.
-		probed.TagTitle = ptr("Pilot")
-		probed.TagYear = ptr(2008)
-		probed.TagGenre = ptr("Drama")
-		probed.TagDescription = ptr("A chemistry teacher.\nA diagnosis.")
-		probed.TagShow = ptr("Breaking Bad")
-		probed.TagSeason = ptr(0)
-		probed.TagEpisode = ptr(7)
-		probed.TagEpisodeID = ptr("S00E07")
-		probed.TagMediaKind = ptr(10)
+		probed.TagTitle = new("Pilot")
+		probed.TagYear = new(2008)
+		probed.TagGenre = new("Drama")
+		probed.TagDescription = new("A chemistry teacher.\nA diagnosis.")
+		probed.TagShow = new("Breaking Bad")
+		probed.TagSeason = new(0)
+		probed.TagEpisode = new(7)
+		probed.TagEpisodeID = new("S00E07")
+		probed.TagMediaKind = new(10)
 
 		second, err := db.MediaFiles().Upsert(t.Context(), probed)
 		if err != nil {
@@ -722,7 +717,7 @@ func TestRepositories(t *testing.T) {
 		// A file that could not be played carries a reason a human can act on.
 		unplayable := seedFile(t, db, root.ID, "Kaputt/Kaputt.mp4")
 		unplayable.Playable = false
-		unplayable.PlayabilityReason = ptr("unsupported audio codec: ac3")
+		unplayable.PlayabilityReason = new("unsupported audio codec: ac3")
 		if _, err := db.MediaFiles().Upsert(t.Context(), unplayable); err != nil {
 			t.Fatalf("recording an unplayable file: %v", err)
 		}
@@ -1016,7 +1011,7 @@ func TestRepositories(t *testing.T) {
 
 		reprobed := existing
 		reprobed.SizeBytes = 8192
-		reprobed.Container = ptr("mp4")
+		reprobed.Container = new("mp4")
 
 		fresh := library.MediaFile{
 			LibraryID:    root.ID,
@@ -1212,9 +1207,9 @@ func TestRepositories(t *testing.T) {
 			LibraryID:       films.ID,
 			MediaFileID:     file.ID,
 			Title:           "Der Schuh des Manitu (Director's Cut)",
-			Year:            ptr(2001),
-			DurationSeconds: ptr(5432.5),
-			ImageID:         ptr("img_manitu"),
+			Year:            new(2001),
+			DurationSeconds: new(5432.5),
+			ImageID:         new("img_manitu"),
 		})
 		if err != nil {
 			t.Fatalf("the second Upsert() = %v, want nil", err)
@@ -1305,10 +1300,10 @@ func TestRepositories(t *testing.T) {
 			}
 		}
 
-		movie.Description = ptr("Abahachi and Ranger owe the mob.")
-		series.Description = ptr("A missing child in Winden.")
-		season.Description = ptr("The first cycle.")
-		episode.Description = ptr("A boy vanishes in the woods.")
+		movie.Description = new("Abahachi and Ranger owe the mob.")
+		series.Description = new("A missing child in Winden.")
+		season.Description = new("The first cycle.")
+		episode.Description = new("A boy vanishes in the woods.")
 		if _, err := db.Movies().Upsert(t.Context(), movie); err != nil {
 			t.Fatalf("Movies().Upsert() with a description = %v, want nil", err)
 		}
@@ -1407,7 +1402,7 @@ func TestRepositories(t *testing.T) {
 			LibraryID:  root.ID,
 			FolderName: "Der Tatortreiniger",
 			Title:      "Der Tatortreiniger",
-			Year:       ptr(2011),
+			Year:       new(2011),
 		})
 		if err != nil {
 			t.Fatalf("writing the series: %v", err)
@@ -1538,7 +1533,7 @@ func TestRepositories(t *testing.T) {
 			MediaFileID:    absoluteFile.ID,
 			SeasonNumber:   2,
 			EpisodeNumber:  2,
-			AbsoluteNumber: ptr(9),
+			AbsoluteNumber: new(9),
 			Title:          "Absolut",
 		})
 		if err != nil {
@@ -1601,7 +1596,7 @@ func TestRepositories(t *testing.T) {
 			SeriesID:      series.ID,
 			Number:        1,
 			FolderName:    "Staffel 01",
-			Title:         ptr("Ein Anfang und ein Ende"),
+			Title:         new("Ein Anfang und ein Ende"),
 			NumberingMode: library.NumberingSeasonRelative,
 		})
 		if err != nil {
@@ -3051,7 +3046,7 @@ func TestRepositories(t *testing.T) {
 			LibraryID:  root.ID,
 			FolderName: "Dark",
 			Title:      "Dark",
-			Year:       ptr(2017),
+			Year:       new(2017),
 		})
 		if err != nil {
 			t.Fatalf("writing the series: %v", err)

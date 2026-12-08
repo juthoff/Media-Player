@@ -70,14 +70,14 @@ func TestParseSeriesBareSeasonFolders(t *testing.T) {
 			folder:     "04 - The Final Case",
 			wantSeason: true,
 			wantNumber: 4,
-			wantTitle:  ptr("The Final Case"),
+			wantTitle:  new("The Final Case"),
 		},
 		{
 			name:       "one digit and an underscore",
 			folder:     "4_Title",
 			wantSeason: true,
 			wantNumber: 4,
-			wantTitle:  ptr("Title"),
+			wantTitle:  new("Title"),
 		},
 		{
 			// Season zero is specials in the bare form as in the word form.
@@ -85,21 +85,21 @@ func TestParseSeriesBareSeasonFolders(t *testing.T) {
 			folder:     "00 - Specials",
 			wantSeason: true,
 			wantNumber: 0,
-			wantTitle:  ptr("Specials"),
+			wantTitle:  new("Specials"),
 		},
 		{
 			name:       "a dot for a separator",
 			folder:     "12.Title",
 			wantSeason: true,
 			wantNumber: 12,
-			wantTitle:  ptr("Title"),
+			wantTitle:  new("Title"),
 		},
 		{
 			name:       "a no-break space for a separator",
 			folder:     "03" + noBreakSpace + "Rückkehr",
 			wantSeason: true,
 			wantNumber: 3,
-			wantTitle:  ptr("Rückkehr"),
+			wantTitle:  new("Rückkehr"),
 		},
 		{
 			// The opt-in adds a shape; it takes nothing away from the word form.
@@ -107,7 +107,7 @@ func TestParseSeriesBareSeasonFolders(t *testing.T) {
 			folder:     "Season 04 - X",
 			wantSeason: true,
 			wantNumber: 4,
-			wantTitle:  ptr("X"),
+			wantTitle:  new("X"),
 		},
 		{
 			// A bare number with nothing after it is as often a disc or a part

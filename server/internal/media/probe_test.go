@@ -290,10 +290,10 @@ func TestProbeInfo(t *testing.T) {
 			file:     "Der Schuh des Manitu.mp4",
 			document: minimalMP4JSON,
 			want: media.Info{
-				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
-				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				VideoStreamIndex: ptr(0),
-				BitrateBps:       ptr(int64(222536)), Playable: true,
+				Container: new("mp4"), VideoCodec: new("h264"), AudioCodec: new("aac"),
+				DurationSeconds: new(1.0), Width: new(320), Height: new(240),
+				VideoStreamIndex: new(0),
+				BitrateBps:       new(int64(222536)), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -302,10 +302,10 @@ func TestProbeInfo(t *testing.T) {
 			file:     "Manitu.mp4",
 			document: probeJSON(mp4Format, hevcStream, aacStream),
 			want: media.Info{
-				Container: ptr("mp4"), VideoCodec: ptr("hevc"), AudioCodec: ptr("aac"),
-				DurationSeconds: ptr(1.0), Width: ptr(3840), Height: ptr(2160),
-				VideoStreamIndex: ptr(0),
-				BitrateBps:       ptr(int64(222536)), Playable: true,
+				Container: new("mp4"), VideoCodec: new("hevc"), AudioCodec: new("aac"),
+				DurationSeconds: new(1.0), Width: new(3840), Height: new(2160),
+				VideoStreamIndex: new(0),
+				BitrateBps:       new(int64(222536)), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -314,10 +314,10 @@ func TestProbeInfo(t *testing.T) {
 			file:     "Manitu.m4v",
 			document: minimalMP4JSON,
 			want: media.Info{
-				Container: ptr("m4v"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
-				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				VideoStreamIndex: ptr(0),
-				BitrateBps:       ptr(int64(222536)), Playable: true,
+				Container: new("m4v"), VideoCodec: new("h264"), AudioCodec: new("aac"),
+				DurationSeconds: new(1.0), Width: new(320), Height: new(240),
+				VideoStreamIndex: new(0),
+				BitrateBps:       new(int64(222536)), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -326,9 +326,9 @@ func TestProbeInfo(t *testing.T) {
 			file:     "Manitu.mp4",
 			document: probeJSON(bitrateLessFormat, h264Stream, aacStream),
 			want: media.Info{
-				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
-				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				VideoStreamIndex: ptr(0), Playable: true,
+				Container: new("mp4"), VideoCodec: new("h264"), AudioCodec: new("aac"),
+				DurationSeconds: new(1.0), Width: new(320), Height: new(240),
+				VideoStreamIndex: new(0), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -337,10 +337,10 @@ func TestProbeInfo(t *testing.T) {
 			file:     "Manitu.mp4",
 			document: probeJSON(durationLessFormat, h264Stream, aacStream),
 			want: media.Info{
-				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
-				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				VideoStreamIndex: ptr(0),
-				BitrateBps:       ptr(int64(222536)), Playable: true,
+				Container: new("mp4"), VideoCodec: new("h264"), AudioCodec: new("aac"),
+				DurationSeconds: new(1.0), Width: new(320), Height: new(240),
+				VideoStreamIndex: new(0),
+				BitrateBps:       new(int64(222536)), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -349,8 +349,8 @@ func TestProbeInfo(t *testing.T) {
 			file:     "Manitu.mp4",
 			document: probeJSON(unavailableFormat, dimensionlessVideoStream, aacStream),
 			want: media.Info{
-				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
-				DurationSeconds: ptr(1.0), VideoStreamIndex: ptr(0), Playable: true,
+				Container: new("mp4"), VideoCodec: new("h264"), AudioCodec: new("aac"),
+				DurationSeconds: new(1.0), VideoStreamIndex: new(0), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -359,9 +359,9 @@ func TestProbeInfo(t *testing.T) {
 			file:     "Manitu.mp4",
 			document: probeJSON(mp4Format, dimensionlessVideoStream, aacStream),
 			want: media.Info{
-				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
-				DurationSeconds: ptr(1.0), VideoStreamIndex: ptr(0),
-				BitrateBps: ptr(int64(222536)), Playable: true,
+				Container: new("mp4"), VideoCodec: new("h264"), AudioCodec: new("aac"),
+				DurationSeconds: new(1.0), VideoStreamIndex: new(0),
+				BitrateBps: new(int64(222536)), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -370,9 +370,9 @@ func TestProbeInfo(t *testing.T) {
 			file:     "Manitu.mp4",
 			document: probeJSON(mp4Format, halfDimensionedVideoStream, aacStream),
 			want: media.Info{
-				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
-				DurationSeconds: ptr(1.0), VideoStreamIndex: ptr(0),
-				BitrateBps: ptr(int64(222536)), Playable: true,
+				Container: new("mp4"), VideoCodec: new("h264"), AudioCodec: new("aac"),
+				DurationSeconds: new(1.0), VideoStreamIndex: new(0),
+				BitrateBps: new(int64(222536)), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -385,11 +385,11 @@ func TestProbeInfo(t *testing.T) {
 			file:     "Manitu.mp4",
 			document: probeJSON(mp4Format, deepVideoStream, aacStream),
 			want: media.Info{
-				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
-				DurationSeconds: ptr(1.0), Width: ptr(3840), Height: ptr(2160),
-				PixFmt: ptr("yuv420p10le"), BitsPerRawSample: ptr(int64(10)),
-				VideoStreamIndex: ptr(0),
-				BitrateBps:       ptr(int64(222536)), Playable: true,
+				Container: new("mp4"), VideoCodec: new("h264"), AudioCodec: new("aac"),
+				DurationSeconds: new(1.0), Width: new(3840), Height: new(2160),
+				PixFmt: new("yuv420p10le"), BitsPerRawSample: new(int64(10)),
+				VideoStreamIndex: new(0),
+				BitrateBps:       new(int64(222536)), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -402,10 +402,10 @@ func TestProbeInfo(t *testing.T) {
 			file:     "Manitu.mp4",
 			document: probeJSON(mp4Format, pixFmtOnlyVideoStream, aacStream),
 			want: media.Info{
-				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
-				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				PixFmt: ptr("yuv420p"), VideoStreamIndex: ptr(0),
-				BitrateBps: ptr(int64(222536)), Playable: true,
+				Container: new("mp4"), VideoCodec: new("h264"), AudioCodec: new("aac"),
+				DurationSeconds: new(1.0), Width: new(320), Height: new(240),
+				PixFmt: new("yuv420p"), VideoStreamIndex: new(0),
+				BitrateBps: new(int64(222536)), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -419,10 +419,10 @@ func TestProbeInfo(t *testing.T) {
 			file:     "Manitu.mp4",
 			document: probeJSON(mp4Format, unreportedFormatVideoStream, aacStream),
 			want: media.Info{
-				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
-				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				VideoStreamIndex: ptr(0),
-				BitrateBps:       ptr(int64(222536)), Playable: true,
+				Container: new("mp4"), VideoCodec: new("h264"), AudioCodec: new("aac"),
+				DurationSeconds: new(1.0), Width: new(320), Height: new(240),
+				VideoStreamIndex: new(0),
+				BitrateBps:       new(int64(222536)), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -434,10 +434,10 @@ func TestProbeInfo(t *testing.T) {
 			file:     "Manitu.mp4",
 			document: probeJSON(mp4Format, zeroDepthVideoStream, aacStream),
 			want: media.Info{
-				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
-				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				PixFmt: ptr("yuv420p"), VideoStreamIndex: ptr(0),
-				BitrateBps: ptr(int64(222536)), Playable: true,
+				Container: new("mp4"), VideoCodec: new("h264"), AudioCodec: new("aac"),
+				DurationSeconds: new(1.0), Width: new(320), Height: new(240),
+				PixFmt: new("yuv420p"), VideoStreamIndex: new(0),
+				BitrateBps: new(int64(222536)), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -457,9 +457,9 @@ func TestProbeInfo(t *testing.T) {
 			file:     "Manitu.mp4",
 			document: probeJSON(mp4Format, formattedCoverArtStream, aacStream),
 			want: media.Info{
-				Container: ptr("mp4"), AudioCodec: ptr("aac"),
-				DurationSeconds: ptr(1.0), BitrateBps: ptr(int64(222536)),
-				PlayabilityReason: ptr("no video stream"),
+				Container: new("mp4"), AudioCodec: new("aac"),
+				DurationSeconds: new(1.0), BitrateBps: new(int64(222536)),
+				PlayabilityReason: new("no video stream"),
 				AudioTracks:       []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -505,9 +505,9 @@ func TestProbeTags(t *testing.T) {
 				`"genre":"Drama","synopsis":"A chemistry teacher.","show":"Breaking Bad",` +
 				`"season_number":"1","episode_sort":"1","episode_id":"S01E01","media_type":"10"}`),
 			want: media.Info{
-				TagTitle: ptr("Pilot"), TagYear: ptr(2008), TagGenre: ptr("Drama"),
-				TagDescription: ptr("A chemistry teacher."), TagShow: ptr("Breaking Bad"),
-				TagSeason: ptr(1), TagEpisode: ptr(1), TagEpisodeID: ptr("S01E01"), TagMediaKind: ptr(10),
+				TagTitle: new("Pilot"), TagYear: new(2008), TagGenre: new("Drama"),
+				TagDescription: new("A chemistry teacher."), TagShow: new("Breaking Bad"),
+				TagSeason: new(1), TagEpisode: new(1), TagEpisodeID: new("S01E01"), TagMediaKind: new(10),
 			},
 		},
 		{
@@ -522,12 +522,12 @@ func TestProbeTags(t *testing.T) {
 		{
 			name:     "keys in capitals are the same tags",
 			document: taggedMP4JSON(`{"TITLE":"Manitu","DATE":"2001","GENRE":"Comedy"}`),
-			want:     media.Info{TagTitle: ptr("Manitu"), TagYear: ptr(2001), TagGenre: ptr("Comedy")},
+			want:     media.Info{TagTitle: new("Manitu"), TagYear: new(2001), TagGenre: new("Comedy")},
 		},
 		{
 			name:     "the lowercase key wins over a capitalised one",
 			document: taggedMP4JSON(`{"TITLE":"upper","title":"lower"}`),
-			want:     media.Info{TagTitle: ptr("lower")},
+			want:     media.Info{TagTitle: new("lower")},
 		},
 		{
 			// Each one a value a tagger really writes, and none of them worth
@@ -536,7 +536,7 @@ func TestProbeTags(t *testing.T) {
 			name: "malformed dates and numbers are absent rather than errors",
 			document: taggedMP4JSON(`{"title":"Manitu","date":"N/A","season_number":"-1",` +
 				`"episode_sort":"0","media_type":"256"}`),
-			want: media.Info{TagTitle: ptr("Manitu")},
+			want: media.Info{TagTitle: new("Manitu")},
 		},
 		{
 			name:     "an undelimited date and a season past four digits are absent",
@@ -552,54 +552,54 @@ func TestProbeTags(t *testing.T) {
 			// have failed the unmarshal and the probe with it.
 			name:     "a tag that is not a string is absent and the rest survive",
 			document: taggedMP4JSON(`{"title":42,"genre":"Comedy"}`),
-			want:     media.Info{TagGenre: ptr("Comedy")},
+			want:     media.Info{TagGenre: new("Comedy")},
 		},
 		{
 			name:     "synopsis is the first choice for the description",
 			document: taggedMP4JSON(`{"synopsis":"long","description":"short","comment":"note"}`),
-			want:     media.Info{TagDescription: ptr("long")},
+			want:     media.Info{TagDescription: new("long")},
 		},
 		{
 			name:     "description is the second",
 			document: taggedMP4JSON(`{"description":"short","comment":"note"}`),
-			want:     media.Info{TagDescription: ptr("short")},
+			want:     media.Info{TagDescription: new("short")},
 		},
 		{
 			name:     "comment is the last",
 			document: taggedMP4JSON(`{"comment":"note"}`),
-			want:     media.Info{TagDescription: ptr("note")},
+			want:     media.Info{TagDescription: new("note")},
 		},
 		{
 			// The fallback runs on what would be stored, so a synopsis made of
 			// nothing but whitespace and controls does not shadow a real one.
 			name:     "a synopsis that is blank once cleaned falls through",
 			document: taggedMP4JSON(`{"synopsis":" \u202e\n ","description":"short"}`),
-			want:     media.Info{TagDescription: ptr("short")},
+			want:     media.Info{TagDescription: new("short")},
 		},
 		{
 			// A description keeps its line breaks the way a sidecar plot does.
 			name:     "a description keeps its newlines",
 			document: taggedMP4JSON(`{"synopsis":"first\nsecond"}`),
-			want:     media.Info{TagDescription: ptr("first\nsecond")},
+			want:     media.Info{TagDescription: new("first\nsecond")},
 		},
 		{
 			name:     "a title with newlines, controls and a bidi override is one clean line",
 			document: taggedMP4JSON(`{"title":" Der Schuh\n\u0007des \u202eManitu "}`),
-			want:     media.Info{TagTitle: ptr("Der Schuh des Manitu")},
+			want:     media.Info{TagTitle: new("Der Schuh des Manitu")},
 		},
 		{
 			// Season 0 is where specials live, so it is a season number, not a
 			// missing one.
 			name:     "a season of zero is kept",
 			document: taggedMP4JSON(`{"show":"Doctor Who","season_number":"0","episode_sort":"3"}`),
-			want:     media.Info{TagShow: ptr("Doctor Who"), TagSeason: ptr(0), TagEpisode: ptr(3)},
+			want:     media.Info{TagShow: new("Doctor Who"), TagSeason: new(0), TagEpisode: new(3)},
 		},
 		{
 			// stik is a byte, and its meaning is the indexing sub-issues' to
 			// decide; the probe records any value that fits.
 			name:     "a media kind other than movie or episode is still recorded",
 			document: taggedMP4JSON(`{"media_type":"0"}`),
-			want:     media.Info{TagMediaKind: ptr(0)},
+			want:     media.Info{TagMediaKind: new(0)},
 		},
 	}
 
@@ -610,9 +610,9 @@ func TestProbeTags(t *testing.T) {
 			t.Parallel()
 
 			want := tc.want
-			want.Container, want.VideoCodec, want.AudioCodec = ptr("mp4"), ptr("h264"), ptr("aac")
-			want.DurationSeconds, want.Width, want.Height = ptr(1.0), ptr(320), ptr(240)
-			want.VideoStreamIndex, want.BitrateBps, want.Playable = ptr(0), ptr(int64(222536)), true
+			want.Container, want.VideoCodec, want.AudioCodec = new("mp4"), new("h264"), new("aac")
+			want.DurationSeconds, want.Width, want.Height = new(1.0), new(320), new(240)
+			want.VideoStreamIndex, want.BitrateBps, want.Playable = new(0), new(int64(222536)), true
 			want.AudioTracks = []media.AudioTrack{aacTrack(1)}
 
 			got, err := probeCanned(t, "Manitu.mp4", tc.document)
@@ -740,10 +740,10 @@ func TestProbeStreamSelection(t *testing.T) {
 			name:     "cover art listed first does not become the feature",
 			document: probeJSON(mp4Format, coverArtStream, h264Stream, aacStream),
 			want: media.Info{
-				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
-				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				VideoStreamIndex: ptr(0),
-				BitrateBps:       ptr(int64(222536)), Playable: true,
+				Container: new("mp4"), VideoCodec: new("h264"), AudioCodec: new("aac"),
+				DurationSeconds: new(1.0), Width: new(320), Height: new(240),
+				VideoStreamIndex: new(0),
+				BitrateBps:       new(int64(222536)), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -751,10 +751,10 @@ func TestProbeStreamSelection(t *testing.T) {
 			name:     "artwork the muxer flagged as nothing is still recognised by its codec",
 			document: probeJSON(mp4Format, pngArtStream, h264Stream, aacStream),
 			want: media.Info{
-				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
-				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				VideoStreamIndex: ptr(0),
-				BitrateBps:       ptr(int64(222536)), Playable: true,
+				Container: new("mp4"), VideoCodec: new("h264"), AudioCodec: new("aac"),
+				DurationSeconds: new(1.0), Width: new(320), Height: new(240),
+				VideoStreamIndex: new(0),
+				BitrateBps:       new(int64(222536)), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -762,9 +762,9 @@ func TestProbeStreamSelection(t *testing.T) {
 			name:     "a file whose only picture is artwork has no video stream",
 			document: probeJSON(mp4Format, coverArtStream, aacStream),
 			want: media.Info{
-				Container: ptr("mp4"), AudioCodec: ptr("aac"), DurationSeconds: ptr(1.0),
-				BitrateBps: ptr(int64(222536)),
-				Playable:   false, PlayabilityReason: ptr("no video stream"),
+				Container: new("mp4"), AudioCodec: new("aac"), DurationSeconds: new(1.0),
+				BitrateBps: new(int64(222536)),
+				Playable:   false, PlayabilityReason: new("no video stream"),
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -772,10 +772,10 @@ func TestProbeStreamSelection(t *testing.T) {
 			name:     "a second video track is decoration and does not displace the default one",
 			document: probeJSON(mp4Format, h264Stream, aacStream, secondVideoStream),
 			want: media.Info{
-				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
-				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				VideoStreamIndex: ptr(0),
-				BitrateBps:       ptr(int64(222536)), Playable: true,
+				Container: new("mp4"), VideoCodec: new("h264"), AudioCodec: new("aac"),
+				DurationSeconds: new(1.0), Width: new(320), Height: new(240),
+				VideoStreamIndex: new(0),
+				BitrateBps:       new(int64(222536)), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -796,10 +796,10 @@ func TestProbeStreamSelection(t *testing.T) {
 			name:     "the default track wins over the first one, and its own absolute index is recorded",
 			document: probeJSON(mp4Format, undefaultedFirstVideoStream, aacStream, defaultLastVideoStream),
 			want: media.Info{
-				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
-				DurationSeconds: ptr(1.0), Width: ptr(1920), Height: ptr(1080),
-				VideoStreamIndex: ptr(2),
-				BitrateBps:       ptr(int64(222536)), Playable: true,
+				Container: new("mp4"), VideoCodec: new("h264"), AudioCodec: new("aac"),
+				DurationSeconds: new(1.0), Width: new(1920), Height: new(1080),
+				VideoStreamIndex: new(2),
+				BitrateBps:       new(int64(222536)), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -819,9 +819,9 @@ func TestProbeStreamSelection(t *testing.T) {
 			name:     "a still-image track flagged only with still_image is artwork, not the feature",
 			document: probeJSON(mp4Format, stillImageStream, aacStream),
 			want: media.Info{
-				Container: ptr("mp4"), AudioCodec: ptr("aac"), DurationSeconds: ptr(1.0),
-				BitrateBps: ptr(int64(222536)),
-				Playable:   false, PlayabilityReason: ptr("no video stream"),
+				Container: new("mp4"), AudioCodec: new("aac"), DurationSeconds: new(1.0),
+				BitrateBps: new(int64(222536)),
+				Playable:   false, PlayabilityReason: new("no video stream"),
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -838,10 +838,10 @@ func TestProbeStreamSelection(t *testing.T) {
 			name:     "a still image ahead of the feature loses, and the feature's own index is recorded",
 			document: probeJSON(mp4Format, stillImageStream, featureAfterArtStream, trailingAACStream),
 			want: media.Info{
-				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
-				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				VideoStreamIndex: ptr(1),
-				BitrateBps:       ptr(int64(222536)), Playable: true,
+				Container: new("mp4"), VideoCodec: new("h264"), AudioCodec: new("aac"),
+				DurationSeconds: new(1.0), Width: new(320), Height: new(240),
+				VideoStreamIndex: new(1),
+				BitrateBps:       new(int64(222536)), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(2)},
 			},
 		},
@@ -854,10 +854,10 @@ func TestProbeStreamSelection(t *testing.T) {
 			name:     "cover art at index 0 does not lend its index to the feature at index 1",
 			document: probeJSON(mp4Format, coverArtStream, featureAfterArtStream, trailingAACStream),
 			want: media.Info{
-				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
-				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				VideoStreamIndex: ptr(1),
-				BitrateBps:       ptr(int64(222536)), Playable: true,
+				Container: new("mp4"), VideoCodec: new("h264"), AudioCodec: new("aac"),
+				DurationSeconds: new(1.0), Width: new(320), Height: new(240),
+				VideoStreamIndex: new(1),
+				BitrateBps:       new(int64(222536)), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(2)},
 			},
 		},
@@ -876,11 +876,11 @@ func TestProbeStreamSelection(t *testing.T) {
 			name:     "a track whose codec ffprobe could not name still has an index",
 			document: probeJSON(mp4Format, unnamedVideoStream, aacStream),
 			want: media.Info{
-				Container: ptr("mp4"), AudioCodec: ptr("aac"),
-				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				VideoStreamIndex: ptr(0),
-				BitrateBps:       ptr(int64(222536)),
-				Playable:         false, PlayabilityReason: ptr("unsupported video codec: unknown"),
+				Container: new("mp4"), AudioCodec: new("aac"),
+				DurationSeconds: new(1.0), Width: new(320), Height: new(240),
+				VideoStreamIndex: new(0),
+				BitrateBps:       new(int64(222536)),
+				Playable:         false, PlayabilityReason: new("unsupported video codec: unknown"),
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -888,14 +888,14 @@ func TestProbeStreamSelection(t *testing.T) {
 			name:     "a second-language AC-3 track cannot condemn a film whose default track is AAC",
 			document: probeJSON(mp4Format, h264Stream, undefaultedAC3Stream, defaultAACStream),
 			want: media.Info{
-				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
-				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				VideoStreamIndex: ptr(0),
-				BitrateBps:       ptr(int64(222536)), Playable: true,
+				Container: new("mp4"), VideoCodec: new("h264"), AudioCodec: new("aac"),
+				DurationSeconds: new(1.0), Width: new(320), Height: new(240),
+				VideoStreamIndex: new(0),
+				BitrateBps:       new(int64(222536)), Playable: true,
 				// The AC-3 track is still listed, with its own reason; it only
 				// does not decide the file.
 				AudioTracks: []media.AudioTrack{
-					{Index: 1, Codec: ptr("ac3"), PlayabilityReason: ptr("unsupported audio codec: ac3")},
+					{Index: 1, Codec: new("ac3"), PlayabilityReason: new("unsupported audio codec: ac3")},
 					aacTrack(2),
 				},
 			},
@@ -1016,7 +1016,7 @@ func TestProbeTracks(t *testing.T) {
 			name:     "a file with one AAC track lists that track and no subtitles",
 			document: minimalMP4JSON,
 			want: media.Info{
-				AudioCodec: ptr("aac"), Playable: true,
+				AudioCodec: new("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -1026,19 +1026,19 @@ func TestProbeTracks(t *testing.T) {
 			name:     "every audio track carries its own verdict while the default one decides the file",
 			document: probeJSON(mp4Format, h264Stream, engAACStream, deuAC3Stream, encaCommentaryStream),
 			want: media.Info{
-				AudioCodec: ptr("aac"), Playable: true,
+				AudioCodec: new("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{
 					{
-						Index: 1, Codec: ptr("aac"), Language: ptr("en"), Title: ptr("Stereo"),
-						Default: true, Channels: ptr(2), Playable: true,
+						Index: 1, Codec: new("aac"), Language: new("en"), Title: new("Stereo"),
+						Default: true, Channels: new(2), Playable: true,
 					},
 					{
-						Index: 2, Codec: ptr("ac3"), Language: ptr("de"), Channels: ptr(6),
-						PlayabilityReason: ptr("unsupported audio codec: ac3"),
+						Index: 2, Codec: new("ac3"), Language: new("de"), Channels: new(6),
+						PlayabilityReason: new("unsupported audio codec: ac3"),
 					},
 					{
-						Index: 3, Codec: ptr("aac"), Language: ptr("en"), Title: ptr("Commentary"),
-						Channels: ptr(2), PlayabilityReason: ptr("encrypted or DRM-protected audio track"),
+						Index: 3, Codec: new("aac"), Language: new("en"), Title: new("Commentary"),
+						Channels: new(2), PlayabilityReason: new("encrypted or DRM-protected audio track"),
 					},
 				},
 			},
@@ -1049,13 +1049,13 @@ func TestProbeTracks(t *testing.T) {
 			name:     "a playable track behind a default one that is not does not make the file playable",
 			document: probeJSON(mp4Format, h264Stream, ac3Stream, undefaultedAACStream),
 			want: media.Info{
-				AudioCodec: ptr("ac3"), PlayabilityReason: ptr("unsupported audio codec: ac3"),
+				AudioCodec: new("ac3"), PlayabilityReason: new("unsupported audio codec: ac3"),
 				AudioTracks: []media.AudioTrack{
 					{
-						Index: 1, Codec: ptr("ac3"), Default: true,
-						PlayabilityReason: ptr("unsupported audio codec: ac3"),
+						Index: 1, Codec: new("ac3"), Default: true,
+						PlayabilityReason: new("unsupported audio codec: ac3"),
 					},
-					{Index: 2, Codec: ptr("aac"), Channels: ptr(2), Playable: true},
+					{Index: 2, Codec: new("aac"), Channels: new(2), Playable: true},
 				},
 			},
 		},
@@ -1064,13 +1064,13 @@ func TestProbeTracks(t *testing.T) {
 			document: probeJSON(mp4Format, h264Stream, aacStream,
 				engSubtitleStream, forcedSubtitleStream, pgsSubtitleStream),
 			want: media.Info{
-				AudioCodec: ptr("aac"), Playable: true,
+				AudioCodec: new("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 				SubtitleTracks: []media.SubtitleTrack{
-					{Index: 4, Codec: ptr("mov_text"), Language: ptr("en"), Default: true},
-					{Index: 5, Codec: ptr("mov_text"), Language: ptr("de"), Title: ptr("Forced"), Forced: true},
-					{Index: 6, Codec: ptr("hdmv_pgs_subtitle"), Language: ptr("fr"),
-						UnsupportedReason: ptr("unsupported subtitle codec: hdmv_pgs_subtitle")},
+					{Index: 4, Codec: new("mov_text"), Language: new("en"), Default: true},
+					{Index: 5, Codec: new("mov_text"), Language: new("de"), Title: new("Forced"), Forced: true},
+					{Index: 6, Codec: new("hdmv_pgs_subtitle"), Language: new("fr"),
+						UnsupportedReason: new("unsupported subtitle codec: hdmv_pgs_subtitle")},
 				},
 			},
 		},
@@ -1081,11 +1081,11 @@ func TestProbeTracks(t *testing.T) {
 			document: probeJSON(mp4Format, h264Stream, aacStream,
 				forcedSubtitleStream, sdhSubtitleStream),
 			want: media.Info{
-				AudioCodec: ptr("aac"), Playable: true,
+				AudioCodec: new("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 				SubtitleTracks: []media.SubtitleTrack{
-					{Index: 5, Codec: ptr("mov_text"), Language: ptr("de"), Title: ptr("Forced"), Forced: true},
-					{Index: 7, Codec: ptr("subrip"), Language: ptr("en"), Title: ptr("SDH"), HearingImpaired: true},
+					{Index: 5, Codec: new("mov_text"), Language: new("de"), Title: new("Forced"), Forced: true},
+					{Index: 7, Codec: new("subrip"), Language: new("en"), Title: new("SDH"), HearingImpaired: true},
 				},
 			},
 		},
@@ -1097,11 +1097,11 @@ func TestProbeTracks(t *testing.T) {
 			document: probeJSON(mp4Format, h264Stream, aacStream,
 				forcedSubtitleStream, ccSubtitleStream),
 			want: media.Info{
-				AudioCodec: ptr("aac"), Playable: true,
+				AudioCodec: new("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 				SubtitleTracks: []media.SubtitleTrack{
-					{Index: 5, Codec: ptr("mov_text"), Language: ptr("de"), Title: ptr("Forced"), Forced: true},
-					{Index: 8, Codec: ptr("mov_text"), Language: ptr("en"), Title: ptr("CC"), HearingImpaired: true},
+					{Index: 5, Codec: new("mov_text"), Language: new("de"), Title: new("Forced"), Forced: true},
+					{Index: 8, Codec: new("mov_text"), Language: new("en"), Title: new("CC"), HearingImpaired: true},
 				},
 			},
 		},
@@ -1109,10 +1109,10 @@ func TestProbeTracks(t *testing.T) {
 			name:     "a subtitle track with both hearing_impaired and captions is marked hearing-impaired once",
 			document: probeJSON(mp4Format, h264Stream, aacStream, sdhCaptionsSubtitleStream),
 			want: media.Info{
-				AudioCodec: ptr("aac"), Playable: true,
+				AudioCodec: new("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 				SubtitleTracks: []media.SubtitleTrack{
-					{Index: 9, Codec: ptr("subrip"), Language: ptr("en"), HearingImpaired: true},
+					{Index: 9, Codec: new("subrip"), Language: new("en"), HearingImpaired: true},
 				},
 			},
 		},
@@ -1126,11 +1126,11 @@ func TestProbeTracks(t *testing.T) {
 			name:     "an eia_608 closed-caption track with no disposition is marked hearing-impaired and convertible",
 			document: probeJSON(mp4Format, h264Stream, aacStream, engSubtitleStream, eia608SubtitleStream),
 			want: media.Info{
-				AudioCodec: ptr("aac"), Playable: true,
+				AudioCodec: new("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 				SubtitleTracks: []media.SubtitleTrack{
-					{Index: 4, Codec: ptr("mov_text"), Language: ptr("en"), Default: true},
-					{Index: 10, Codec: ptr("eia_608"), Language: ptr("en"), HearingImpaired: true},
+					{Index: 4, Codec: new("mov_text"), Language: new("en"), Default: true},
+					{Index: 10, Codec: new("eia_608"), Language: new("en"), HearingImpaired: true},
 				},
 			},
 		},
@@ -1138,9 +1138,9 @@ func TestProbeTracks(t *testing.T) {
 			name:     "a language key in capitals is the same tag, and the code is canonical",
 			document: probeJSON(mp4Format, h264Stream, taggedAACStream(`"tags":{"LANGUAGE":"ENG"},`)),
 			want: media.Info{
-				AudioCodec: ptr("aac"), Playable: true,
+				AudioCodec: new("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{{
-					Index: 1, Codec: ptr("aac"), Language: ptr("en"), Default: true, Playable: true,
+					Index: 1, Codec: new("aac"), Language: new("en"), Default: true, Playable: true,
 				}},
 			},
 		},
@@ -1151,9 +1151,9 @@ func TestProbeTracks(t *testing.T) {
 			name:     "a region subtag is kept and cased canonically",
 			document: probeJSON(mp4Format, h264Stream, taggedAACStream(`"tags":{"language":"pt-br"},`)),
 			want: media.Info{
-				AudioCodec: ptr("aac"), Playable: true,
+				AudioCodec: new("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{{
-					Index: 1, Codec: ptr("aac"), Language: ptr("pt-BR"), Default: true, Playable: true,
+					Index: 1, Codec: new("aac"), Language: new("pt-BR"), Default: true, Playable: true,
 				}},
 			},
 		},
@@ -1161,9 +1161,9 @@ func TestProbeTracks(t *testing.T) {
 			name:     "a script subtag is kept",
 			document: probeJSON(mp4Format, h264Stream, taggedAACStream(`"tags":{"language":"zh-Hant"},`)),
 			want: media.Info{
-				AudioCodec: ptr("aac"), Playable: true,
+				AudioCodec: new("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{{
-					Index: 1, Codec: ptr("aac"), Language: ptr("zh-Hant"), Default: true, Playable: true,
+					Index: 1, Codec: new("aac"), Language: new("zh-Hant"), Default: true, Playable: true,
 				}},
 			},
 		},
@@ -1171,7 +1171,7 @@ func TestProbeTracks(t *testing.T) {
 			name:     "a tag with private use is no language",
 			document: probeJSON(mp4Format, h264Stream, taggedAACStream(`"tags":{"language":"en-US-x-foo"},`)),
 			want: media.Info{
-				AudioCodec: ptr("aac"), Playable: true,
+				AudioCodec: new("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -1181,7 +1181,7 @@ func TestProbeTracks(t *testing.T) {
 			name:     "the undetermined language is no language",
 			document: probeJSON(mp4Format, h264Stream, taggedAACStream(`"tags":{"language":"und"},`)),
 			want: media.Info{
-				AudioCodec: ptr("aac"), Playable: true,
+				AudioCodec: new("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -1191,7 +1191,7 @@ func TestProbeTracks(t *testing.T) {
 			name:     "a language that is not a language code is absent",
 			document: probeJSON(mp4Format, h264Stream, taggedAACStream(`"tags":{"language":"english!!"},`)),
 			want: media.Info{
-				AudioCodec: ptr("aac"), Playable: true,
+				AudioCodec: new("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -1200,9 +1200,9 @@ func TestProbeTracks(t *testing.T) {
 			document: probeJSON(mp4Format, h264Stream,
 				taggedAACStream(`"tags":{"language":7,"title":"Stereo"},`)),
 			want: media.Info{
-				AudioCodec: ptr("aac"), Playable: true,
+				AudioCodec: new("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{{
-					Index: 1, Codec: ptr("aac"), Title: ptr("Stereo"), Default: true, Playable: true,
+					Index: 1, Codec: new("aac"), Title: new("Stereo"), Default: true, Playable: true,
 				}},
 			},
 		},
@@ -1211,9 +1211,9 @@ func TestProbeTracks(t *testing.T) {
 			document: probeJSON(mp4Format, h264Stream,
 				taggedAACStream(`"tags":{"title":" Director's\n\u0007Cut \u202e"},`)),
 			want: media.Info{
-				AudioCodec: ptr("aac"), Playable: true,
+				AudioCodec: new("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{{
-					Index: 1, Codec: ptr("aac"), Title: ptr("Director's Cut"), Default: true, Playable: true,
+					Index: 1, Codec: new("aac"), Title: new("Director's Cut"), Default: true, Playable: true,
 				}},
 			},
 		},
@@ -1221,7 +1221,7 @@ func TestProbeTracks(t *testing.T) {
 			name:     "a title that is blank once cleaned is absent",
 			document: probeJSON(mp4Format, h264Stream, taggedAACStream(`"tags":{"title":" \n\u202e "},`)),
 			want: media.Info{
-				AudioCodec: ptr("aac"), Playable: true,
+				AudioCodec: new("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -1229,7 +1229,7 @@ func TestProbeTracks(t *testing.T) {
 			name:     "a channel count of zero is not a channel count",
 			document: probeJSON(mp4Format, h264Stream, taggedAACStream(`"channels":0,`)),
 			want: media.Info{
-				AudioCodec: ptr("aac"), Playable: true,
+				AudioCodec: new("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -1241,7 +1241,7 @@ func TestProbeTracks(t *testing.T) {
 			document: probeJSON(mp4Format, h264Stream, aacStream, indexlessAudioStream,
 				`{"codec_type":"subtitle","codec_name":"mov_text","disposition":{"default":0,"forced":0}}`),
 			want: media.Info{
-				AudioCodec: ptr("aac"), Playable: true,
+				AudioCodec: new("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -1254,8 +1254,8 @@ func TestProbeTracks(t *testing.T) {
 				`{"codec_type":"audio","codec_name":"ac3","codec_tag_string":"ac-3",`+
 					`"disposition":{"default":1,"forced":0}}`),
 			want: media.Info{
-				AudioCodec: ptr("ac3"), PlayabilityReason: ptr("unsupported audio codec: ac3"),
-				AudioTracks: []media.AudioTrack{{Index: 2, Codec: ptr("aac"), Channels: ptr(2), Playable: true}},
+				AudioCodec: new("ac3"), PlayabilityReason: new("unsupported audio codec: ac3"),
+				AudioTracks: []media.AudioTrack{{Index: 2, Codec: new("aac"), Channels: new(2), Playable: true}},
 			},
 		},
 		{
@@ -1264,11 +1264,11 @@ func TestProbeTracks(t *testing.T) {
 			name:     "tracks keep the order ffprobe printed them in",
 			document: probeJSON(mp4Format, h264Stream, aacStream, subtitleAt("5"), subtitleAt("3")),
 			want: media.Info{
-				AudioCodec: ptr("aac"), Playable: true,
+				AudioCodec: new("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 				SubtitleTracks: []media.SubtitleTrack{
-					{Index: 5, Codec: ptr("mov_text")},
-					{Index: 3, Codec: ptr("mov_text")},
+					{Index: 5, Codec: new("mov_text")},
+					{Index: 3, Codec: new("mov_text")},
 				},
 			},
 		},
@@ -1276,7 +1276,7 @@ func TestProbeTracks(t *testing.T) {
 			name:     "cover art and data tracks are neither audio nor subtitles",
 			document: probeJSON(mp4Format, coverArtStream, h264Stream, aacStream, dataStream),
 			want: media.Info{
-				AudioCodec: ptr("aac"), Playable: true,
+				AudioCodec: new("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -1284,9 +1284,9 @@ func TestProbeTracks(t *testing.T) {
 			name:     "a file with no sound lists no audio tracks and keeps its reason",
 			document: probeJSON(mp4Format, h264Stream, engSubtitleStream),
 			want: media.Info{
-				PlayabilityReason: ptr("no audio stream"),
+				PlayabilityReason: new("no audio stream"),
 				SubtitleTracks: []media.SubtitleTrack{
-					{Index: 4, Codec: ptr("mov_text"), Language: ptr("en"), Default: true},
+					{Index: 4, Codec: new("mov_text"), Language: new("en"), Default: true},
 				},
 			},
 		},
@@ -1299,9 +1299,9 @@ func TestProbeTracks(t *testing.T) {
 			t.Parallel()
 
 			want := tc.want
-			want.Container, want.VideoCodec, want.VideoStreamIndex = ptr("mp4"), ptr("h264"), ptr(0)
-			want.DurationSeconds, want.Width, want.Height = ptr(1.0), ptr(320), ptr(240)
-			want.BitrateBps = ptr(int64(222536))
+			want.Container, want.VideoCodec, want.VideoStreamIndex = new("mp4"), new("h264"), new(0)
+			want.DurationSeconds, want.Width, want.Height = new(1.0), new(320), new(240)
+			want.BitrateBps = new(int64(222536))
 
 			got, err := probeCanned(t, "Manitu.mp4", tc.document)
 			if err != nil {
@@ -1490,8 +1490,7 @@ func TestProbeUnusableOutput(t *testing.T) {
 				"cleanly, so this says the binary is not the one this package expects rather "+
 				"than anything about the file", err)
 		}
-		var probeErr *media.ProbeError
-		if errors.As(err, &probeErr) {
+		if _, ok := errors.AsType[*media.ProbeError](err); ok {
 			t.Errorf("Probe() = %v, want a decoding error rather than a ProbeError: ffprobe "+
 				"exited cleanly, so it did not refuse the file", err)
 		}
@@ -1509,8 +1508,7 @@ func TestProbeUnusableOutput(t *testing.T) {
 		if !errors.Is(err, media.ErrProbeInterrupted) {
 			t.Errorf("Probe() = %v, want it to unwrap to ErrProbeInterrupted", err)
 		}
-		var probeErr *media.ProbeError
-		if errors.As(err, &probeErr) {
+		if _, ok := errors.AsType[*media.ProbeError](err); ok {
 			t.Errorf("Probe() = %v, want no ProbeError: a signal says nothing about the file", err)
 		}
 	})

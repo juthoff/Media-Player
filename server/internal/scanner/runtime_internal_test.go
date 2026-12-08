@@ -62,17 +62,17 @@ func TestRuntimeOf(t *testing.T) {
 		usable  bool
 	}{
 		{name: "a row that was never probed", seconds: nil},
-		{name: "a runtime of zero", seconds: ptrTo(0.0)},
-		{name: "a negative runtime", seconds: ptrTo(-1.0)},
+		{name: "a runtime of zero", seconds: new(0.0)},
+		{name: "a negative runtime", seconds: new(-1.0)},
 		{
 			name:    "an ordinary film",
-			seconds: ptrTo(5460.5),
+			seconds: new(5460.5),
 			want:    5460500 * time.Millisecond,
 			usable:  true,
 		},
 		{
 			name:    "a runtime shorter than a second",
-			seconds: ptrTo(0.25),
+			seconds: new(0.25),
 			want:    250 * time.Millisecond,
 			usable:  true,
 		},
@@ -85,20 +85,20 @@ func TestRuntimeOf(t *testing.T) {
 			// here to keep the claim in the name exact rather than because
 			// anything produces it.
 			name:    "a runtime too short to round to a nanosecond",
-			seconds: ptrTo(1e-12),
+			seconds: new(1e-12),
 		},
 		{
 			name:    "a runtime of exactly one nanosecond",
-			seconds: ptrTo(1e-9),
+			seconds: new(1e-9),
 			want:    time.Nanosecond,
 			usable:  true,
 		},
 		// Unreachable through a scan — parseFloat refuses all three before they
 		// can reach a column — and asserted anyway, because the row has been
 		// through SQLite since then and the bound is the last thing standing.
-		{name: "a runtime that is not a number", seconds: ptrTo(math.NaN())},
-		{name: "an infinite runtime", seconds: ptrTo(math.Inf(1))},
-		{name: "a negatively infinite runtime", seconds: ptrTo(math.Inf(-1))},
+		{name: "a runtime that is not a number", seconds: new(math.NaN())},
+		{name: "an infinite runtime", seconds: new(math.Inf(1))},
+		{name: "a negatively infinite runtime", seconds: new(math.Inf(-1))},
 		{
 			// The assertion that makes the conversion architecture-independent.
 			// Past this point arm64 saturates to the largest Duration and amd64
@@ -113,7 +113,7 @@ func TestRuntimeOf(t *testing.T) {
 			name:    "the first runtime that does not",
 			seconds: &overflowSeconds,
 		},
-		{name: "a runtime no container could mean", seconds: ptrTo(1e30)},
+		{name: "a runtime no container could mean", seconds: new(1e30)},
 	}
 
 	for _, tc := range tests {
@@ -138,6 +138,3 @@ func TestRuntimeOf(t *testing.T) {
 		})
 	}
 }
-
-// ptrTo returns a pointer to v, which is how an optional column is spelled.
-func ptrTo[T any](v T) *T { return &v }

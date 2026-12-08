@@ -155,8 +155,7 @@ func TestExtractLogsCarryTheCallerContext(t *testing.T) {
 
 		_, err := fake.thumbnailer.Extract(ctx, root, rel, defaultRuntime, defaultStreamIndex)
 
-		var extractErr *media.ExtractError
-		if !errors.As(err, &extractErr) {
+		if _, ok := errors.AsType[*media.ExtractError](err); !ok {
 			t.Fatalf("Extract() = %v, want the *media.ExtractError the fake's exit 4 stages: any "+
 				"other path through Extract reaches a different set of log lines, and the "+
 				"records below would be about something else", err)

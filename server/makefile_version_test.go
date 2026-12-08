@@ -88,7 +88,7 @@ func versionSeenByRecipeWithEnv(t *testing.T, env []string, args ...string) stri
 	}
 
 	const prefix = "VERSION="
-	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.TrimRight(string(out), "\n"), "\n") {
 		if value, ok := strings.CutPrefix(line, prefix); ok {
 			return value
 		}
@@ -107,7 +107,7 @@ func addonVersion(t *testing.T, root string) string {
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		if value, ok := strings.CutPrefix(line, "version:"); ok {
 			return strings.Trim(strings.TrimSpace(value), `"'`)
 		}
@@ -202,7 +202,7 @@ func TestMakeVersionStampedIntoEveryBuildTarget(t *testing.T) {
 
 	// goBuildLines holds every dry-run line that invokes `go build`.
 	var goBuildLines []string
-	for _, line := range strings.Split(string(out), "\n") {
+	for line := range strings.SplitSeq(string(out), "\n") {
 		if strings.Contains(line, " build ") && strings.Contains(line, "-o ") {
 			goBuildLines = append(goBuildLines, line)
 		}

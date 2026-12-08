@@ -14,7 +14,7 @@
 // and a fake driver would prove that the fake behaves.
 //
 // Package storage_test, like the rest of this package's suite. openIndex,
-// seedRoot, seedFile, seedSeason and ptr come from storage_test.go and
+// seedRoot, seedFile and seedSeason come from storage_test.go and
 // repository_test.go; the seeds below are the ones that set an image, which
 // none of those do.
 //
@@ -181,15 +181,15 @@ func TestImages(t *testing.T) {
 			sharedImage = "im_bbbbbbbbbbbbbbbbbbbbbbbbbb"
 		)
 
-		seedMovieImaged(t, db, films.ID, "Casablanca", ptr(filmImage))
+		seedMovieImaged(t, db, films.ID, "Casablanca", new(filmImage))
 		// The film with no picture is what makes the NULL filter load-bearing
 		// here as well as in scenario 2: without it this row's NULL joins the
 		// union.
 		seedMovieImaged(t, db, films.ID, "Metropolis", nil)
 
-		dark := seedSeriesImaged(t, db, shows.ID, "Dark", ptr(sharedImage))
+		dark := seedSeriesImaged(t, db, shows.ID, "Dark", new(sharedImage))
 		season := seedSeason(t, db, dark.ID, 1)
-		seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", ptr(sharedImage))
+		seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", new(sharedImage))
 		seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 2, "Lügen", nil)
 
 		got := referencedIDs(t, db)
@@ -321,8 +321,8 @@ func TestImagesOfTombstonedTitles(t *testing.T) {
 		{
 			name: "a film whose file is tombstoned lets go of its frame and a live film keeps its own",
 			seed: func(t *testing.T, db *storage.DB, films, _ library.Library) {
-				seedMovieImaged(t, db, films.ID, "Metropolis", ptr(liveFilmImage))
-				gone := seedMovieImaged(t, db, films.ID, "Casablanca", ptr(goneFilmImage))
+				seedMovieImaged(t, db, films.ID, "Metropolis", new(liveFilmImage))
+				gone := seedMovieImaged(t, db, films.ID, "Casablanca", new(goneFilmImage))
 				tombstone(t, db, gone.MediaFileID)
 			},
 			want: []string{liveFilmImage},
@@ -331,10 +331,10 @@ func TestImagesOfTombstonedTitles(t *testing.T) {
 		{
 			name: "an episode whose file is tombstoned lets go of its frame and a live sibling keeps its own",
 			seed: func(t *testing.T, db *storage.DB, _, shows library.Library) {
-				dark := seedSeriesImaged(t, db, shows.ID, "Dark", ptr(firstEpisodeImage))
+				dark := seedSeriesImaged(t, db, shows.ID, "Dark", new(firstEpisodeImage))
 				season := seedSeason(t, db, dark.ID, 1)
-				seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", ptr(firstEpisodeImage))
-				gone := seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 2, "Lügen", ptr(secondEpisodeImage))
+				seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", new(firstEpisodeImage))
+				gone := seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 2, "Lügen", new(secondEpisodeImage))
 				tombstone(t, db, gone.MediaFileID)
 			},
 			want: []string{firstEpisodeImage},
@@ -348,11 +348,11 @@ func TestImagesOfTombstonedTitles(t *testing.T) {
 			// nothing at all would otherwise satisfy.
 			name: "a series every episode of which is tombstoned lets go of its frame",
 			seed: func(t *testing.T, db *storage.DB, films, shows library.Library) {
-				seedMovieImaged(t, db, films.ID, "Metropolis", ptr(liveFilmImage))
-				dark := seedSeriesImaged(t, db, shows.ID, "Dark", ptr(firstEpisodeImage))
+				seedMovieImaged(t, db, films.ID, "Metropolis", new(liveFilmImage))
+				dark := seedSeriesImaged(t, db, shows.ID, "Dark", new(firstEpisodeImage))
 				season := seedSeason(t, db, dark.ID, 1)
-				first := seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", ptr(firstEpisodeImage))
-				second := seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 2, "Lügen", ptr(secondEpisodeImage))
+				first := seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", new(firstEpisodeImage))
+				second := seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 2, "Lügen", new(secondEpisodeImage))
 				tombstone(t, db, first.MediaFileID, second.MediaFileID)
 			},
 			want: []string{liveFilmImage},
@@ -364,10 +364,10 @@ func TestImagesOfTombstonedTitles(t *testing.T) {
 			// that frame with it.
 			name: "a hidden series' frame stays when a live title elsewhere names the same identifier",
 			seed: func(t *testing.T, db *storage.DB, films, shows library.Library) {
-				seedMovieImaged(t, db, films.ID, "Metropolis", ptr(firstEpisodeImage))
-				dark := seedSeriesImaged(t, db, shows.ID, "Dark", ptr(firstEpisodeImage))
+				seedMovieImaged(t, db, films.ID, "Metropolis", new(firstEpisodeImage))
+				dark := seedSeriesImaged(t, db, shows.ID, "Dark", new(firstEpisodeImage))
 				season := seedSeason(t, db, dark.ID, 1)
-				only := seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", ptr(firstEpisodeImage))
+				only := seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", new(firstEpisodeImage))
 				tombstone(t, db, only.MediaFileID)
 			},
 			want: []string{firstEpisodeImage},
@@ -382,10 +382,10 @@ func TestImagesOfTombstonedTitles(t *testing.T) {
 			// is in the middle of.
 			name: "a series with a live episode keeps its frame even when it is a tombstoned episode's",
 			seed: func(t *testing.T, db *storage.DB, _, shows library.Library) {
-				dark := seedSeriesImaged(t, db, shows.ID, "Dark", ptr(firstEpisodeImage))
+				dark := seedSeriesImaged(t, db, shows.ID, "Dark", new(firstEpisodeImage))
 				season := seedSeason(t, db, dark.ID, 1)
-				gone := seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", ptr(firstEpisodeImage))
-				seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 2, "Lügen", ptr(secondEpisodeImage))
+				gone := seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", new(firstEpisodeImage))
+				seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 2, "Lügen", new(secondEpisodeImage))
 				tombstone(t, db, gone.MediaFileID)
 			},
 			want: []string{firstEpisodeImage, secondEpisodeImage},
@@ -456,14 +456,14 @@ func TestImageOwningLibraries(t *testing.T) {
 		{
 			name: "a film's frame belongs to the film's root",
 			seed: func(t *testing.T, db *storage.DB, films, _ library.Library) {
-				seedMovieImaged(t, db, films.ID, "Casablanca", ptr(frame))
+				seedMovieImaged(t, db, films.ID, "Casablanca", new(frame))
 			},
 			want: func(films, _ library.Library) []string { return []string{films.ID} },
 		},
 		{
 			name: "a series' frame belongs to the series' root",
 			seed: func(t *testing.T, db *storage.DB, _, shows library.Library) {
-				seedSeriesImaged(t, db, shows.ID, "Dark", ptr(frame))
+				seedSeriesImaged(t, db, shows.ID, "Dark", new(frame))
 			},
 			want: func(_, shows library.Library) []string { return []string{shows.ID} },
 		},
@@ -474,7 +474,7 @@ func TestImageOwningLibraries(t *testing.T) {
 			seed: func(t *testing.T, db *storage.DB, _, shows library.Library) {
 				dark := seedSeriesImaged(t, db, shows.ID, "Dark", nil)
 				season := seedSeason(t, db, dark.ID, 1)
-				seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", ptr(frame))
+				seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", new(frame))
 			},
 			want: func(_, shows library.Library) []string { return []string{shows.ID} },
 		},
@@ -483,7 +483,7 @@ func TestImageOwningLibraries(t *testing.T) {
 			// root still decides whether the frame may be served until the reap.
 			name: "a film whose file is tombstoned still owns its frame",
 			seed: func(t *testing.T, db *storage.DB, films, _ library.Library) {
-				gone := seedMovieImaged(t, db, films.ID, "Casablanca", ptr(frame))
+				gone := seedMovieImaged(t, db, films.ID, "Casablanca", new(frame))
 				tombstone(t, db, gone.MediaFileID)
 			},
 			want: func(films, _ library.Library) []string { return []string{films.ID} },
@@ -491,17 +491,17 @@ func TestImageOwningLibraries(t *testing.T) {
 		{
 			name: "a frame carried by a series and its own episode names the root once",
 			seed: func(t *testing.T, db *storage.DB, _, shows library.Library) {
-				dark := seedSeriesImaged(t, db, shows.ID, "Dark", ptr(frame))
+				dark := seedSeriesImaged(t, db, shows.ID, "Dark", new(frame))
 				season := seedSeason(t, db, dark.ID, 1)
-				seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", ptr(frame))
+				seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", new(frame))
 			},
 			want: func(_, shows library.Library) []string { return []string{shows.ID} },
 		},
 		{
 			name: "a frame carried under two roots names both",
 			seed: func(t *testing.T, db *storage.DB, films, shows library.Library) {
-				seedMovieImaged(t, db, films.ID, "Metropolis", ptr(frame))
-				seedSeriesImaged(t, db, shows.ID, "Dark", ptr(frame))
+				seedMovieImaged(t, db, films.ID, "Metropolis", new(frame))
+				seedSeriesImaged(t, db, shows.ID, "Dark", new(frame))
 			},
 			want: func(films, shows library.Library) []string { return []string{films.ID, shows.ID} },
 		},
@@ -510,8 +510,8 @@ func TestImageOwningLibraries(t *testing.T) {
 			// the identifier would name roots here.
 			name: "an identifier no row carries names no root",
 			seed: func(t *testing.T, db *storage.DB, films, shows library.Library) {
-				seedMovieImaged(t, db, films.ID, "Metropolis", ptr(frame))
-				seedSeriesImaged(t, db, shows.ID, "Dark", ptr(frame))
+				seedMovieImaged(t, db, films.ID, "Metropolis", new(frame))
+				seedSeriesImaged(t, db, shows.ID, "Dark", new(frame))
 			},
 			id:   "im_hhhhhhhhhhhhhhhhhhhhhhhhhh",
 			want: func(_, _ library.Library) []string { return nil },

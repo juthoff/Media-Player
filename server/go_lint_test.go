@@ -54,6 +54,9 @@
 //     and `linters.exclusions.rules` holds a rule whose `linters` is exactly
 //     [gosec], whose `path` is `_test\.go` and whose `text` is empty, so every
 //     gosec rule is dropped in tests and none in production
+//  9. the root .golangci.yml's modernize wiring (issue #1442) — checks:
+//     `linters.enable` holds modernize, so the gate refuses what
+//     `go -C server fix ./...` would rewrite
 package server_test
 
 import (
@@ -234,7 +237,7 @@ func TestGoLintToolPinned(t *testing.T) {
 
 // TestGoLintConfig pins the shape of the root .golangci.yml that
 // golangci-lint v2 needs, the exclusion of the generated API tree, and the
-// linters enabled beyond the standard set. See scenarios 4 to 8 in the file
+// linters enabled beyond the standard set. See scenarios 4 to 9 in the file
 // header.
 func TestGoLintConfig(t *testing.T) {
 	t.Parallel()
@@ -420,6 +423,16 @@ func TestGoLintConfig(t *testing.T) {
 					t.Errorf(".golangci.yml linters.exclusions.rules = %+v, want a rule with linters "+
 						"[gosec], path %q and no text — tests write temp files and run fixed commands "+
 						"on purpose, while every production finding must stay reported", rules, `_test\.go`)
+				}
+			},
+		},
+		{
+			name: "modernize enabled",
+			check: func(t *testing.T) {
+				// Attributes checked: linters.enable holds modernize
+				if enable := cfg.Linters.Enable; !slices.Contains(enable, "modernize") {
+					t.Errorf(".golangci.yml linters.enable = %q, want it to include modernize — "+
+						"the standard set lets through every construct `go fix` has a shorter form for", enable)
 				}
 			},
 		},

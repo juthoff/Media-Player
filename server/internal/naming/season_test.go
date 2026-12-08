@@ -142,14 +142,14 @@ func TestParseSeriesTitle(t *testing.T) {
 			folder:     "Tatort (1970)",
 			wantFolder: "Tatort (1970)",
 			want:       "Tatort",
-			year:       ptr(1970),
+			year:       new(1970),
 		},
 		{
 			name:       "a folder carrying a year in square brackets",
 			folder:     "Der Tatortreiniger [2011]",
 			wantFolder: "Der Tatortreiniger [2011]",
 			want:       "Der Tatortreiniger",
-			year:       ptr(2011),
+			year:       new(2011),
 		},
 		{
 			name:       "a folder with no year at all",
@@ -186,7 +186,7 @@ func TestParseSeriesTitle(t *testing.T) {
 			folder:     "Babylon 5 (1993)",
 			wantFolder: "Babylon 5 (1993)",
 			want:       "Babylon 5",
-			year:       ptr(1993),
+			year:       new(1993),
 		},
 		{
 			// A series always has a folder to show, so a name that tidies away
@@ -215,14 +215,14 @@ func TestParseSeriesTitle(t *testing.T) {
 			folder:     "Dark" + bidiOverride + " (2017)",
 			wantFolder: "Dark" + bidiOverride + " (2017)",
 			want:       "Dark",
-			year:       ptr(2017),
+			year:       new(2017),
 		},
 		{
 			name:       "a folder whose title carries a C0 control character",
 			folder:     "Tatort" + controlStartOfHeading + " (1970)",
 			wantFolder: "Tatort" + controlStartOfHeading + " (1970)",
 			want:       "Tatort",
-			year:       ptr(1970),
+			year:       new(1970),
 		},
 		{
 			// The fallback is scrubbed too. This name tidies away to nothing
@@ -799,21 +799,21 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 			folder:     "Season 04 - The Final Cases",
 			wantSeason: true,
 			wantNumber: 4,
-			wantTitle:  ptr("The Final Cases"),
+			wantTitle:  new("The Final Cases"),
 		},
 		{
 			name:       "a German folder whose title is set off by an en dash",
 			folder:     "Staffel 02 – Die zweite Staffel",
 			wantSeason: true,
 			wantNumber: 2,
-			wantTitle:  ptr("Die zweite Staffel"),
+			wantTitle:  new("Die zweite Staffel"),
 		},
 		{
 			name:       "a folder whose title follows the number with only a space",
 			folder:     "Season 10 Extra",
 			wantSeason: true,
 			wantNumber: 10,
-			wantTitle:  ptr("Extra"),
+			wantTitle:  new("Extra"),
 		},
 		{
 			// The same tidy-up an episode title gets, so that this and the row
@@ -822,21 +822,21 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 			folder:     "Season.04.The.Final.Cases",
 			wantSeason: true,
 			wantNumber: 4,
-			wantTitle:  ptr("The Final Cases"),
+			wantTitle:  new("The Final Cases"),
 		},
 		{
 			name:       "an underscored title, whose underscores become spaces",
 			folder:     "Staffel_02_Die_zweite_Staffel",
 			wantSeason: true,
 			wantNumber: 2,
-			wantTitle:  ptr("Die zweite Staffel"),
+			wantTitle:  new("Die zweite Staffel"),
 		},
 		{
 			name:       "a dotted title of several words",
 			folder:     "Season.04.Der.Wald.Teil.1",
 			wantSeason: true,
 			wantNumber: 4,
-			wantTitle:  ptr("Der Wald Teil 1"),
+			wantTitle:  new("Der Wald Teil 1"),
 		},
 		{
 			// The order-sensitive case (#392): the space around the dash has to
@@ -849,7 +849,7 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 			folder:     "Season 01 - Die.Toten",
 			wantSeason: true,
 			wantNumber: 1,
-			wantTitle:  ptr("Die Toten"),
+			wantTitle:  new("Die Toten"),
 		},
 		{
 			// The other side of that same guard, and the bound on the repair
@@ -867,7 +867,7 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 			folder:     "Season 04 - Mr. Robot",
 			wantSeason: true,
 			wantNumber: 4,
-			wantTitle:  ptr("Mr. Robot"),
+			wantTitle:  new("Mr. Robot"),
 		},
 		{
 			// The two fixes meeting at one name: a no-break space right
@@ -883,7 +883,7 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 			folder:     "Season 04 - " + noBreakSpace + "- Die.Toten",
 			wantSeason: true,
 			wantNumber: 4,
-			wantTitle:  ptr("Die Toten"),
+			wantTitle:  new("Die Toten"),
 		},
 		{
 			// Scrubbed before the title is trimmed rather than after. An
@@ -895,14 +895,14 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 			folder:     "Season 04" + bidiOverride + " - The Final Cases",
 			wantSeason: true,
 			wantNumber: 4,
-			wantTitle:  ptr("The Final Cases"),
+			wantTitle:  new("The Final Cases"),
 		},
 		{
 			name:       "a German folder with a C0 control character at that same boundary",
 			folder:     "Staffel 02" + controlStartOfHeading + " – Die zweite Staffel",
 			wantSeason: true,
 			wantNumber: 2,
-			wantTitle:  ptr("Die zweite Staffel"),
+			wantTitle:  new("Die zweite Staffel"),
 		},
 		{
 			// Nothing renders, so nothing is a title: this folder is the
@@ -991,7 +991,7 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 			folder:     "Season 04 - Der" + zeroWidthJoiner + "Wald",
 			wantSeason: true,
 			wantNumber: 4,
-			wantTitle:  ptr("Der" + zeroWidthJoiner + "Wald"),
+			wantTitle:  new("Der" + zeroWidthJoiner + "Wald"),
 		},
 		{
 			// The row above is kept as it is by the rule this one is about,
@@ -1008,7 +1008,7 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 			folder:     "Season 04 - " + zeroWidthJoiner + " - Der Wald",
 			wantSeason: true,
 			wantNumber: 4,
-			wantTitle:  ptr("Der Wald"),
+			wantTitle:  new("Der Wald"),
 		},
 		{
 			// The other end, which is the other end the trim works from, and
@@ -1020,7 +1020,7 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 			folder:     "Season 04 - Der Wald - " + zeroWidthJoiner,
 			wantSeason: true,
 			wantNumber: 4,
-			wantTitle:  ptr("Der Wald"),
+			wantTitle:  new("Der Wald"),
 		},
 		{
 			// A pin rather than a regression, the season-folder counterpart of
@@ -1036,7 +1036,7 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 			folder:     "Season 04 -" + noBreakSpace + " Der Wald",
 			wantSeason: true,
 			wantNumber: 4,
-			wantTitle:  ptr("Der Wald"),
+			wantTitle:  new("Der Wald"),
 		},
 		{
 			// The joiner row above one class over (#420): a Hangul filler is
@@ -1056,7 +1056,7 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 			folder:     "Season 04 - " + hangulFiller + " - Der Wald",
 			wantSeason: true,
 			wantNumber: 4,
-			wantTitle:  ptr("Der Wald"),
+			wantTitle:  new("Der Wald"),
 		},
 		{
 			// Only the title is scrubbed, and deliberately so: the word and
@@ -2187,7 +2187,7 @@ func TestParseSeriesTree(t *testing.T) {
 	checkParsedSeries(t, series, naming.ParsedSeries{
 		FolderName: "Kommissar Beck (1997)",
 		Title:      "Kommissar Beck",
-		Year:       ptr(1997),
+		Year:       new(1997),
 		Seasons: []naming.ParsedSeason{
 			{
 				Number:        1,
@@ -2212,7 +2212,7 @@ func TestParseSeriesTree(t *testing.T) {
 			{
 				Number:        2,
 				FolderName:    "Staffel 02 - Die Rückkehr",
-				Title:         ptr("Die Rückkehr"),
+				Title:         new("Die Rückkehr"),
 				NumberingMode: library.NumberingSeasonRelative,
 				Episodes: []naming.ParsedEpisode{
 					{

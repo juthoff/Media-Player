@@ -494,8 +494,7 @@ func TestUntouchedKeyFault(t *testing.T) {
 	if !errors.Is(err, cause) {
 		t.Errorf("untouched(nil key) = %v, want it to still carry the root's own failure", err)
 	}
-	var notBlocking *rootUntouchedError
-	if errors.As(err, &notBlocking) {
+	if _, ok := errors.AsType[*rootUntouchedError](err); ok {
 		t.Errorf("untouched(nil key) = %v, a rootUntouchedError — the sweep would run with "+
 			"this root's frames unprotected", err)
 	}

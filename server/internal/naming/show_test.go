@@ -74,7 +74,7 @@ func TestParseShowGroupsByTaggedSeason(t *testing.T) {
 		"Dark S2E1.mp4":          tags(2, 1),
 		"Extras/Season 01/x.mp4": tags(1, 2),
 		"Dark S1E1.mp4":          tags(1, 1),
-		"deep/down/Ende.mp4":     {Season: ptr(2), Episode: ptr(2), Title: ptr("Das Ende")},
+		"deep/down/Ende.mp4":     {Season: new(2), Episode: new(2), Title: new("Das Ende")},
 	}
 	paths := []string{"Dark S2E1.mp4", "deep/down/Ende.mp4", "Extras/Season 01/x.mp4", "Dark S1E1.mp4"}
 

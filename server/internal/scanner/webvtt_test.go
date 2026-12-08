@@ -719,7 +719,7 @@ func TestConvertSubtitles(t *testing.T) {
 			t.Fatalf("storagetest.MediaFileByLocation(Casablanca.mp4) = %v, want nil", err)
 		}
 		stale := []library.TrackConversion{{MediaFileID: located.ID, StreamIndex: 3,
-			UnsupportedReason: ptr("unsupported subtitle codec: mov_text")}}
+			UnsupportedReason: new("unsupported subtitle codec: mov_text")}}
 		if err := db.SubtitleTracks().RecordConversions(t.Context(), stale); err != nil {
 			t.Fatalf("SubtitleTracks().RecordConversions() staging the stale verdict = %v, want nil", err)
 		}

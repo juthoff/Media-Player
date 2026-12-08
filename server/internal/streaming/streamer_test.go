@@ -116,11 +116,6 @@ const staleSize = 7
 // row, for the same reason as staleSize.
 var staleModTime = time.Date(2019, 4, 5, 6, 7, 8, 0, time.UTC)
 
-// ptr returns a pointer to v. The domain types use pointers for everything a
-// probe may say nothing about, so a fixture otherwise needs a named variable
-// per optional field.
-func ptr[T any](v T) *T { return &v }
-
 // openIndex opens a migrated, empty index in the test's own temporary directory
 // and closes it when the test ends.
 //
@@ -182,12 +177,12 @@ func indexFile(t *testing.T, db *storage.DB, root library.Library, relPath strin
 		RelativePath:      relPath,
 		SizeBytes:         staleSize,
 		ModTime:           staleModTime,
-		Container:         ptr("mp4"),
-		VideoCodec:        ptr("h264"),
-		AudioCodec:        ptr("aac"),
+		Container:         new("mp4"),
+		VideoCodec:        new("h264"),
+		AudioCodec:        new("aac"),
 		Playable:          playable,
 		PlayabilityReason: reason,
-		ProbedAt:          ptr(staleModTime),
+		ProbedAt:          new(staleModTime),
 	})
 	if err != nil {
 		t.Fatalf("indexing a file: %v", err)
@@ -594,8 +589,7 @@ func TestStreamer(t *testing.T) {
 					t.Errorf("errors.Is(%v, ErrTitleNotFound) = %t, want %t", err, got, tc.wantNotFound)
 				}
 
-				var notPlayable *streaming.NotPlayableError
-				if errors.As(err, &notPlayable) {
+				if _, ok := errors.AsType[*streaming.NotPlayableError](err); ok {
 					t.Errorf("Issue() = %v, want an error that is not a *NotPlayableError — "+
 						"nothing was looked at on the mount", err)
 				}
@@ -623,7 +617,7 @@ func TestStreamer(t *testing.T) {
 		}{
 			{
 				name:       "a file the probe ruled out, with the verdict it recorded",
-				reason:     ptr("unsupported audio codec: ac3"),
+				reason:     new("unsupported audio codec: ac3"),
 				wantReason: "unsupported audio codec: ac3",
 				onDisk:     true,
 			},

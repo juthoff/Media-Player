@@ -649,7 +649,7 @@ func recordedGrandchildPIDs(t *testing.T, pidPath string) []int {
 		t.Fatalf("reading the grandchild pid file: %v — the fake never ran or never forked", err)
 	}
 	var pids []int
-	for _, line := range strings.Fields(string(raw)) {
+	for line := range strings.FieldsSeq(string(raw)) {
 		pid, err := strconv.Atoi(line)
 		if err != nil || pid <= 0 {
 			t.Fatalf("grandchild pid file holds %q, want one positive pid per line", raw)

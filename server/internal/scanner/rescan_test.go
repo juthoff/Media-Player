@@ -622,7 +622,7 @@ func TestRescan(t *testing.T) {
 			t.Errorf("the renamed file kept the identifier %q; a path is what this index "+
 				"keys a file by, so a rename mints a new one", after.ID)
 		}
-		if !equal(after.DurationSeconds, ptr(defaultDuration)) {
+		if !equal(after.DurationSeconds, new(defaultDuration)) {
 			t.Errorf("MediaFile.DurationSeconds = %s, want the %v ffprobe read — the row comes "+
 				"from a real probe, not a placeholder for a file nothing could name",
 				show(after.DurationSeconds), defaultDuration)
@@ -2600,7 +2600,7 @@ func TestRescan(t *testing.T) {
 		if after.ID != before.ID {
 			t.Errorf("the file is now %q, was %q", after.ID, before.ID)
 		}
-		if !equal(after.DurationSeconds, ptr(defaultDuration)) {
+		if !equal(after.DurationSeconds, new(defaultDuration)) {
 			t.Errorf("MediaFile.DurationSeconds = %s, want the %v the earlier probe read: a "+
 				"probe that never finished has nothing to write", show(after.DurationSeconds), defaultDuration)
 		}
@@ -2661,7 +2661,7 @@ func TestRescan(t *testing.T) {
 			t.Errorf("the file is now %q, was %q — an unexplained refusal must not read as the "+
 				"file having gone", after.ID, before.ID)
 		}
-		if !equal(after.DurationSeconds, ptr(defaultDuration)) {
+		if !equal(after.DurationSeconds, new(defaultDuration)) {
 			t.Errorf("MediaFile.DurationSeconds = %s, want the %v the earlier probe read: a "+
 				"probe ffprobe refused without explanation has nothing to overwrite it with",
 				show(after.DurationSeconds), defaultDuration)
@@ -2748,7 +2748,7 @@ func TestRescan(t *testing.T) {
 				"the file having gone, even for a file naming could never title",
 				after.ID, unparseable.ID)
 		}
-		if !equal(after.DurationSeconds, ptr(defaultDuration)) {
+		if !equal(after.DurationSeconds, new(defaultDuration)) {
 			t.Errorf("MediaFile.DurationSeconds = %s, want the %v the earlier probe read: a "+
 				"probe ffprobe refused without explanation has nothing to overwrite it with",
 				show(after.DurationSeconds), defaultDuration)

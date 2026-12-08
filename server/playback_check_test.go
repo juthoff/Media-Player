@@ -75,7 +75,7 @@ const playbackE2EConfigPath = "web/vitest.e2e.config.ts"
 // starts with it. Like testPrereqs, it does not follow backslash
 // continuations.
 func makefilePrereqs(makefile, target string) (prereqs []string, ok bool) {
-	for _, line := range strings.Split(makefile, "\n") {
+	for line := range strings.SplitSeq(makefile, "\n") {
 		if rest, found := strings.CutPrefix(line, target+":"); found {
 			return strings.Fields(rest), true
 		}
@@ -89,7 +89,7 @@ func makefilePrereqs(makefile, target string) (prereqs []string, ok bool) {
 func shellLogicalLines(script string) []string {
 	var lines []string
 	var pending strings.Builder
-	for _, raw := range strings.Split(script, "\n") {
+	for raw := range strings.SplitSeq(script, "\n") {
 		line := strings.TrimSpace(raw)
 		if joined, found := strings.CutSuffix(line, "\\"); found {
 			pending.WriteString(joined)

@@ -413,8 +413,7 @@ func TestProbeLeaseWaitEndsWithItsContext(t *testing.T) {
 			if errors.Is(err, ErrNotReadableByChild) {
 				t.Errorf("Probe() = %v, want no readability verdict: none can be reached without a lease", err)
 			}
-			var probeErr *ProbeError
-			if errors.As(err, &probeErr) {
+			if _, ok := errors.AsType[*ProbeError](err); ok {
 				t.Errorf("Probe() = %v, want no *ProbeError: ffprobe must not have run", err)
 			}
 			requireNotStarted(t, argvPath)

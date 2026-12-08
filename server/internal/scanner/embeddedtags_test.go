@@ -100,14 +100,14 @@ func TestEmbeddedTagsOnMovies(t *testing.T) {
 			file:      "Casablanca (1943).mp4",
 			tags:      `{"date":"1942-11-26T00:00:00Z"}`,
 			wantTitle: "Casablanca",
-			wantYear:  ptr(1942),
+			wantYear:  new(1942),
 		},
 		{
 			name:      "the filename year stands when the file carries none",
 			file:      "Casablanca (1942).mp4",
 			tags:      `{"title":"Casablanca"}`,
 			wantTitle: "Casablanca",
-			wantYear:  ptr(1942),
+			wantYear:  new(1942),
 		},
 		{
 			name: "a title tag that renders as nothing is no title",
@@ -154,7 +154,7 @@ func TestEmbeddedTagsOnMovies(t *testing.T) {
 		scanCompleted(t, newScanner(t, db, fake))
 
 		film := onlyMovie(t, db, roots[0].ID)
-		if film.Title != "Metropolis" || !equal(film.Year, ptr(1927)) {
+		if film.Title != "Metropolis" || !equal(film.Year, new(1927)) {
 			t.Errorf("Movie = {Title: %q, Year: %s}, want {Metropolis, 1927} — the file says what it is "+
 				"even when its name does not", film.Title, show(film.Year))
 		}
@@ -197,8 +197,8 @@ func TestEmbeddedDescriptions(t *testing.T) {
 		t.Parallel()
 
 		want := map[string]*string{
-			"Casablanca": ptr("Aus der Datei."),
-			"Metropolis": ptr("Nur im Sidecar."),
+			"Casablanca": new("Aus der Datei."),
+			"Metropolis": new("Nur im Sidecar."),
 		}
 		for _, film := range moviesUnder(t, db, roots[0].ID) {
 			if !equal(film.Description, want[film.Title]) {
@@ -212,10 +212,10 @@ func TestEmbeddedDescriptions(t *testing.T) {
 		if len(episodes) != 2 {
 			t.Fatalf("Dark holds %d episodes, want 2", len(episodes))
 		}
-		if !equal(episodes[0].Description, ptr("Folge aus der Datei.")) {
+		if !equal(episodes[0].Description, new("Folge aus der Datei.")) {
 			t.Errorf("Episode{1}.Description = %s, want the file's own description", show(episodes[0].Description))
 		}
-		if !equal(episodes[1].Description, ptr("Zweite aus dem Sidecar.")) {
+		if !equal(episodes[1].Description, new("Zweite aus dem Sidecar.")) {
 			t.Errorf("Episode{2}.Description = %s, want its sidecar's plot", show(episodes[1].Description))
 		}
 	})
@@ -225,11 +225,11 @@ func TestEmbeddedDescriptions(t *testing.T) {
 		t.Parallel()
 
 		dark := seriesNamed(t, db, roots[1].ID, "Dark")
-		if !equal(dark.Description, ptr("Die Serie.")) {
+		if !equal(dark.Description, new("Die Serie.")) {
 			t.Errorf("Series.Description = %s, want the plot of tvshow.nfo", show(dark.Description))
 		}
 		seasons := seasonsOf(t, db, dark.ID)
-		if len(seasons) != 1 || !equal(seasons[0].Description, ptr("Die Staffel.")) {
+		if len(seasons) != 1 || !equal(seasons[0].Description, new("Die Staffel.")) {
 			t.Errorf("seasons = %+v, want one carrying the plot of season.nfo", seasons)
 		}
 	})
@@ -327,11 +327,11 @@ func TestUntaggedLibraryIndexesFromPaths(t *testing.T) {
 	scanCompleted(t, newScanner(t, db, fake))
 
 	film := onlyMovie(t, db, roots[0].ID)
-	if film.Title != "Der dritte Mann" || !equal(film.Year, ptr(1949)) {
+	if film.Title != "Der dritte Mann" || !equal(film.Year, new(1949)) {
 		t.Errorf("Movie = {%q, %s}, want {Der dritte Mann, 1949}", film.Title, show(film.Year))
 	}
 	dark := seriesNamed(t, db, roots[1].ID, "Dark (2017)")
-	if dark.Title != "Dark" || !equal(dark.Year, ptr(2017)) {
+	if dark.Title != "Dark" || !equal(dark.Year, new(2017)) {
 		t.Errorf("Series = {%q, %s}, want {Dark, 2017}", dark.Title, show(dark.Year))
 	}
 	seasons := seasonsOf(t, db, dark.ID)

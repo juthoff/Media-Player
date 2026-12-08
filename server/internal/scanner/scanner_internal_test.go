@@ -472,14 +472,13 @@ func TestScanAllSweepBlocking(t *testing.T) {
 			t.Fatalf("closing the index ahead of the fallback read: %v", err)
 		}
 
-		var untouched *rootUntouchedError
 		produced := map[string]struct{}{}
 		_, _, _, err := fixture.scanner.scanRoot(fixture.scanner.ctx, healthy, scanMode{}, produced)
 		if err == nil {
 			t.Fatal("scanRoot() over an unreadable root with a closed index returned no " +
 				"error; there is nothing to classify")
 		}
-		if errors.As(err, &untouched) {
+		if _, ok := errors.AsType[*rootUntouchedError](err); ok {
 			t.Errorf("scanRoot() marked a walk failure whose fallback index read also "+
 				"failed as untouched: %v — that read is exactly what would have told this "+
 				"function what to protect, so wrapping it here promises a sweep can run "+
@@ -514,14 +513,13 @@ func TestScanAllSweepBlocking(t *testing.T) {
 			t.Fatalf("closing the index ahead of loadRoot: %v", err)
 		}
 
-		var untouched *rootUntouchedError
 		produced := map[string]struct{}{}
 		_, _, _, err := fixture.scanner.scanRoot(fixture.scanner.ctx, healthy, scanMode{}, produced)
 		if err == nil {
 			t.Fatal("scanRoot() over a healthy root with a closed index returned no error; " +
 				"there is nothing to classify")
 		}
-		if errors.As(err, &untouched) {
+		if _, ok := errors.AsType[*rootUntouchedError](err); ok {
 			t.Errorf("scanRoot() marked a standalone loadRoot failure as untouched: %v — "+
 				"loadRoot's own read is the one thing every wrap site needs in hand, so its "+
 				"own failure must leave nothing to protect by", err)

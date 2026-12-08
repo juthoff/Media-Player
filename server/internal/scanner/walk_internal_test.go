@@ -767,7 +767,7 @@ func budgetLog(t *testing.T, written *bytes.Buffer) []budgetLogRecord {
 	t.Helper()
 
 	var records []budgetLogRecord
-	for _, line := range strings.Split(written.String(), "\n") {
+	for line := range strings.SplitSeq(written.String(), "\n") {
 		if line == "" {
 			continue
 		}

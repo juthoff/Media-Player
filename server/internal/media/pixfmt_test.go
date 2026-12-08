@@ -58,11 +58,6 @@ import (
 	"testing"
 )
 
-// depth returns a pointer to a bits_per_raw_sample value, so that a table row
-// can name one inline. The parameter is optional in ffprobe's output and so
-// nilable here.
-func depth(bits int64) *int64 { return &bits }
-
 // TestSamplesPerPixel covers the chroma family a pix_fmt name states. See
 // scenario 1 in the file header.
 func TestSamplesPerPixel(t *testing.T) {
@@ -403,7 +398,7 @@ func TestBytesPerSample(t *testing.T) {
 			// instead of 4.
 			name:             "grayf32le against a container reporting a bit count, which must not double-count",
 			pixFmt:           "grayf32le",
-			bitsPerRawSample: depth(32),
+			bitsPerRawSample: new(int64(32)),
 			want:             4,
 		},
 		{
@@ -411,19 +406,19 @@ func TestBytesPerSample(t *testing.T) {
 			// container's own figure is all there is to go on.
 			name:             "a depth above eight carried only by the container",
 			pixFmt:           "yuv420p",
-			bitsPerRawSample: depth(10),
+			bitsPerRawSample: new(int64(10)),
 			want:             2,
 		},
 		{
 			name:             "nine bits from the container, one either side of the line",
 			pixFmt:           "yuv420p",
-			bitsPerRawSample: depth(9),
+			bitsPerRawSample: new(int64(9)),
 			want:             2,
 		},
 		{
 			name:             "eight bits from the container, which is the baseline",
 			pixFmt:           "yuv420p",
-			bitsPerRawSample: depth(8),
+			bitsPerRawSample: new(int64(8)),
 			want:             1,
 		},
 		{
@@ -433,19 +428,19 @@ func TestBytesPerSample(t *testing.T) {
 			// that came from somewhere else must not be read as deep.
 			name:             "a zero depth, which no probe stores and a row could still hold",
 			pixFmt:           "yuv420p",
-			bitsPerRawSample: depth(0),
+			bitsPerRawSample: new(int64(0)),
 			want:             1,
 		},
 		{
 			name:             "a negative depth, likewise",
 			pixFmt:           "yuv420p",
-			bitsPerRawSample: depth(-1),
+			bitsPerRawSample: new(int64(-1)),
 			want:             1,
 		},
 		{
 			name:             "an implausibly large depth, which is still just two bytes",
 			pixFmt:           "yuv420p",
-			bitsPerRawSample: depth(math.MaxInt64),
+			bitsPerRawSample: new(int64(math.MaxInt64)),
 			want:             2,
 		},
 		{
@@ -456,7 +451,7 @@ func TestBytesPerSample(t *testing.T) {
 			// different fact about a different thing.
 			name:             "a ten-bit name against a container claiming eight",
 			pixFmt:           "yuv420p10le",
-			bitsPerRawSample: depth(8),
+			bitsPerRawSample: new(int64(8)),
 			want:             2,
 		},
 		{
@@ -468,7 +463,7 @@ func TestBytesPerSample(t *testing.T) {
 			// budget, which is the direction to be wrong in.
 			name:             "an eight-bit name against a container claiming twelve",
 			pixFmt:           "nv12",
-			bitsPerRawSample: depth(12),
+			bitsPerRawSample: new(int64(12)),
 			want:             2,
 		},
 		{
@@ -535,7 +530,7 @@ func TestBytesPerPixel(t *testing.T) {
 			// name says it.
 			name:             "ten-bit 4:2:0 by container, which must cost the same",
 			pixFmt:           "yuv420p",
-			bitsPerRawSample: depth(10),
+			bitsPerRawSample: new(int64(10)),
 			wantBPP:          3,
 			wantOK:           true,
 		},
@@ -626,7 +621,7 @@ func TestBytesPerPixel(t *testing.T) {
 			// a picture it could have had.
 			name:             "an unrecognized format claiming sixteen bits, which is still unknown",
 			pixFmt:           "bayer_bggr16le",
-			bitsPerRawSample: depth(16),
+			bitsPerRawSample: new(int64(16)),
 		},
 		{
 			name:   "the empty string",

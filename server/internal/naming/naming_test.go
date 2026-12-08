@@ -350,11 +350,6 @@ const (
 	invalidUTF8Byte = "\xff"
 )
 
-// ptr returns a pointer to v. A release year and an absolute episode number are
-// pointers because their absence is a fact this package reports, so building an
-// expected result otherwise needs a named variable per field.
-func ptr[T any](v T) *T { return &v }
-
 // equalPtr reports whether two optional values agree, counting nil as a value:
 // the difference between "the name carried no year" and "the name carried a
 // year" is exactly what these fields exist to carry.
@@ -576,49 +571,49 @@ func TestParseMovie(t *testing.T) {
 				name: "a year in round brackets, which is the spelling the library uses",
 				path: "Blade Runner (1982).mkv",
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				name: "a year in square brackets",
 				path: "Blade Runner [1982].mkv",
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				name: "a dotted name, whose separator is the dot rather than the space",
 				path: "Blade.Runner.(1982).mkv",
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				name: "an underscored name, repaired the same way",
 				path: "Blade_Runner_(1982).mkv",
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				name: "a year written in front of the title",
 				path: "(1982) Blade Runner.mkv",
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				name: "two bracketed years, of which the last one wins",
 				path: "2001 (Remaster) (1968).mkv",
 				want: "2001 (Remaster)",
-				year: ptr(1968),
+				year: new(1968),
 			},
 			{
 				name: "the earliest year a film can carry",
 				path: "Roundhay Garden Scene (1888).mp4",
 				want: "Roundhay Garden Scene",
-				year: ptr(1888),
+				year: new(1888),
 			},
 			{
 				name: "the latest year this parser accepts",
 				path: "Zukunftsfilm (2999).mp4",
 				want: "Zukunftsfilm",
-				year: ptr(2999),
+				year: new(2999),
 			},
 			{
 				name: "a German title with no year at all",
@@ -630,13 +625,13 @@ func TestParseMovie(t *testing.T) {
 				name: "a file with no extension, which is indexed on the caller's say-so",
 				path: "Nosferatu (1922)",
 				want: "Nosferatu",
-				year: ptr(1922),
+				year: new(1922),
 			},
 			{
 				name: "a film below a subdirectory of the movie root",
 				path: "Klassiker/Metropolis (1927).mp4",
 				want: "Metropolis",
-				year: ptr(1927),
+				year: new(1927),
 			},
 			{
 				// A movie root holds files, so the containing folder is never
@@ -651,7 +646,7 @@ func TestParseMovie(t *testing.T) {
 				name: "a path that needs cleaning but stays below the root",
 				path: "Klassiker/Neu/../Metropolis (1927).mp4",
 				want: "Metropolis",
-				year: ptr(1927),
+				year: new(1927),
 			},
 		}
 
@@ -953,19 +948,19 @@ func TestParseMovie(t *testing.T) {
 				name: "a year between the title and an edition",
 				path: "Film (1982) Directors Cut.mkv",
 				want: "Film Directors Cut",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				name: "a dotted scene name whose bracketed year sits in the middle",
 				path: "Der.Untergang.(2004).GERMAN.mkv",
 				want: "Der Untergang GERMAN",
-				year: ptr(2004),
+				year: new(2004),
 			},
 			{
 				name: "a bracketed year followed by another bracketed word",
 				path: "Film [1982] (Extended).mkv",
 				want: "Film (Extended)",
-				year: ptr(1982),
+				year: new(1982),
 			},
 		}
 
@@ -1272,13 +1267,13 @@ func TestParseMovie(t *testing.T) {
 				name: "a directional override in the middle of a title",
 				path: "Blade " + bidiOverride + "Runner (1982).mkv",
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				name: "a directional override in front of the whole name",
 				path: bidiOverride + "Blade Runner (1982).mkv",
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				// The ordering case. The bracketed-year probe is a fixed-width
@@ -1290,31 +1285,31 @@ func TestParseMovie(t *testing.T) {
 				name: "a directional override inside the bracketed year",
 				path: "Blade Runner (19" + bidiOverride + "82).mkv",
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				name: "an isolate pair wrapped around the title",
 				path: bidiIsolateStart + "Tatort" + bidiIsolateEnd + " (1970).mp4",
 				want: "Tatort",
-				year: ptr(1970),
+				year: new(1970),
 			},
 			{
 				name: "a right-to-left mark, which is bidi formatting without an override",
 				path: "Der Untergang" + bidiRightToLeftMark + " (2004).mkv",
 				want: "Der Untergang",
-				year: ptr(2004),
+				year: new(2004),
 			},
 			{
 				name: "an Arabic letter mark, which sits outside the block the others are in",
 				path: "Film" + bidiArabicLetterMark + " (1982).mkv",
 				want: "Film",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				name: "a C0 control character between two words",
 				path: "Der" + controlStartOfHeading + " Untergang (2004).mkv",
 				want: "Der Untergang",
-				year: ptr(2004),
+				year: new(2004),
 			},
 			{
 				// Removed before the dotted name is repaired as well as before
@@ -1323,19 +1318,19 @@ func TestParseMovie(t *testing.T) {
 				name: "a C0 control character inside a dotted name",
 				path: "Blade.Runner." + controlStartOfHeading + "(1982).mkv",
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				name: "the delete character, which sits between the two control ranges",
 				path: "Metropolis" + controlDelete + " (1927).mp4",
 				want: "Metropolis",
-				year: ptr(1927),
+				year: new(1927),
 			},
 			{
 				name: "a C1 control character",
 				path: "Nosferatu" + controlSequenceIntroducer + " (1922).mp4",
 				want: "Nosferatu",
-				year: ptr(1922),
+				year: new(1922),
 			},
 		}
 
@@ -1378,13 +1373,13 @@ func TestParseMovie(t *testing.T) {
 				name: "a zero-width space, category Cf like a bidi character but not itself bidi",
 				path: "Blade" + formatZeroWidthSpace + "Runner (1982).mkv",
 				want: "BladeRunner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				name: "a byte order mark leading the whole name",
 				path: formatByteOrderMark + "Metropolis (1927).mp4",
 				want: "Metropolis",
-				year: ptr(1927),
+				year: new(1927),
 			},
 			{
 				// #312: stripExtension only recognises a trailing dot-segment as
@@ -1395,7 +1390,7 @@ func TestParseMovie(t *testing.T) {
 				name: "a directional override appended right after the real extension",
 				path: "Blade Runner (1982).mp4" + bidiOverride,
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				// Declined by this scrubbing even though it is category Cf too, as
@@ -1405,13 +1400,13 @@ func TestParseMovie(t *testing.T) {
 				name: "a zero-width non-joiner, kept rather than stripped",
 				path: "Blade" + zeroWidthNonJoiner + "Runner (1982).mkv",
 				want: "Blade" + zeroWidthNonJoiner + "Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				name: "a zero-width joiner, kept rather than stripped",
 				path: "Blade" + zeroWidthJoiner + "Runner (1982).mkv",
 				want: "Blade" + zeroWidthJoiner + "Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				// Kept between two letters, trimmed at an edge (#387). The
@@ -1427,7 +1422,7 @@ func TestParseMovie(t *testing.T) {
 				name: "a leading zero-width joiner shielding the separators behind it",
 				path: zeroWidthJoiner + " - Blade Runner (1982).mkv",
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				// The other end, which is the other end TrimFunc works from: a
@@ -1440,7 +1435,7 @@ func TestParseMovie(t *testing.T) {
 				name: "a trailing zero-width joiner between the separator and the year",
 				path: "Blade Runner - " + zeroWidthJoiner + " (1982).mkv",
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				// The joiner rows above, one class over (#420): a Hangul filler
@@ -1515,7 +1510,7 @@ func TestParseMovie(t *testing.T) {
 				name: "a variation selector-16 after a heart, before a bracketed year",
 				path: "Herz " + heavyBlackHeart + variationSelector16 + " (2020).mp4",
 				want: "Herz " + heavyBlackHeart + variationSelector16,
-				year: ptr(2020),
+				year: new(2020),
 			},
 			{
 				// #421: category Cf like the zero-width space above, but the end
@@ -1536,7 +1531,7 @@ func TestParseMovie(t *testing.T) {
 				name: "an interlinear annotation anchor before a bracketed year, still dropped",
 				path: "Metropolis" + interlinearAnnotationAnchor + " (1927).mp4",
 				want: "Metropolis",
-				year: ptr(1927),
+				year: new(1927),
 			},
 			{
 				// Not category Cf and not unicode.IsControl, so this is not
@@ -1546,7 +1541,7 @@ func TestParseMovie(t *testing.T) {
 				name: "a Unicode line separator, already collapsed as whitespace",
 				path: "Blade" + lineSeparator + "Runner (1982).mkv",
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 		}
 
@@ -1662,7 +1657,7 @@ func TestParseMovie(t *testing.T) {
 				name: "an invalid byte right after the real extension",
 				path: "Blade Runner (1982).mp4" + invalidUTF8Byte,
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				// The bound the fix relies on: a suffix that drops to exactly
@@ -1672,7 +1667,7 @@ func TestParseMovie(t *testing.T) {
 				name: "a suffix dropping to exactly the extension-length bound",
 				path: "Blade Runner (1982).mpeg2" + invalidUTF8Byte,
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				// The opposite-facing side of the same fix on the film path:
@@ -1702,7 +1697,7 @@ func TestParseMovie(t *testing.T) {
 				name: "a replacement character the name already carried, at the extension boundary",
 				path: "Blade Runner (1982).mp4" + replacementChar,
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 		}
 
@@ -1749,7 +1744,7 @@ func TestParseMovie(t *testing.T) {
 				name: "a zero-width joiner right after the real extension",
 				path: "Blade Runner (1982).mp4" + zeroWidthJoiner,
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				// U+200C is the other half of the same carve-out and reaches
@@ -1759,7 +1754,7 @@ func TestParseMovie(t *testing.T) {
 				name: "a zero-width non-joiner right after the real extension",
 				path: "Blade Runner (1982).mkv" + zeroWidthNonJoiner,
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				// The bound the fix relies on, the counterpart of #336's own:
@@ -1772,7 +1767,7 @@ func TestParseMovie(t *testing.T) {
 				name: "a joiner suffix dropping to exactly the extension-length bound",
 				path: "Blade Runner (1982).mpeg2" + zeroWidthJoiner,
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				// The opposite-facing side of the same carve-out, and the case
@@ -1809,7 +1804,7 @@ func TestParseMovie(t *testing.T) {
 				name: "a joiner and an invalid byte at the same boundary",
 				path: "Blade Runner (1982).mp4" + zeroWidthJoiner + invalidUTF8Byte,
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				// The accepted cost of the fix, pinned rather than left to
@@ -1874,7 +1869,7 @@ func TestParseMovie(t *testing.T) {
 				name: "a Hangul filler right after the real extension",
 				path: "Blade Runner (1982).mp4" + hangulFiller,
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				// #452: a supplementary-plane variation selector, four bytes on
@@ -1883,7 +1878,7 @@ func TestParseMovie(t *testing.T) {
 				name: "a supplementary variation selector right after the real extension",
 				path: "Blade Runner (1982).mp4" + variationSelector17,
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				// #452: the braille blank is not default-ignorable, only drawn
@@ -1892,7 +1887,7 @@ func TestParseMovie(t *testing.T) {
 				name: "a braille pattern blank right after the real extension",
 				path: "Blade Runner (1982).mp4" + braillePatternBlank,
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				// #452: the other blank glyph #451 names, outside the Basic
@@ -1901,7 +1896,7 @@ func TestParseMovie(t *testing.T) {
 				name: "a musical null notehead right after the real extension",
 				path: "Blade Runner (1982).mp4" + musicalNullNotehead,
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				// #452 at the bound: "mpeg2" is exactly maxExtensionLength once
@@ -1911,14 +1906,14 @@ func TestParseMovie(t *testing.T) {
 				name: "a combining grapheme joiner suffix dropping to exactly the extension-length bound",
 				path: "Blade Runner (1982).mpeg2" + combiningGraphemeJoiner,
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				// #452: the same bound with the rune the issue was reported for.
 				name: "a Hangul filler suffix dropping to exactly the extension-length bound",
 				path: "Blade Runner (1982).mpeg2" + hangulFiller,
 				want: "Blade Runner",
-				year: ptr(1982),
+				year: new(1982),
 			},
 			{
 				// #452: a dot-segment of nothing but a filler scrubs to empty,
@@ -1948,7 +1943,7 @@ func TestParseMovie(t *testing.T) {
 				name: "a Hangul filler inside a short dot-segment, not trailing it",
 				path: "Blade Runner (1982).mp" + hangulFiller + "4",
 				want: "Blade Runner .mp" + hangulFiller + "4",
-				year: ptr(1982),
+				year: new(1982),
 			},
 		}
 
@@ -2097,7 +2092,7 @@ func TestParseMovie(t *testing.T) {
 				name: "a tab between two words of a title",
 				path: "Der" + controlTab + "Untergang (2004).mkv",
 				want: "Der Untergang",
-				year: ptr(2004),
+				year: new(2004),
 			},
 			{
 				name: "a tab where a run of spaces already collapses to one",

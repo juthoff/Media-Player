@@ -169,7 +169,7 @@ func TestImageDockerfileBuildsTheMultiArchImage(t *testing.T) {
 			if !strings.Contains(run, "apt-get") || !strings.Contains(run, "install") {
 				continue
 			}
-			for _, field := range strings.Fields(run) {
+			for field := range strings.FieldsSeq(run) {
 				switch {
 				case field == "ffmpeg":
 					plain = true
@@ -331,7 +331,7 @@ func TestImageDockerfileBuildsTheMultiArchImage(t *testing.T) {
 			if keyword != "EXPOSE" {
 				continue
 			}
-			for _, port := range strings.Fields(rest) {
+			for port := range strings.FieldsSeq(rest) {
 				if port == "8080" || port == "8080/tcp" {
 					return
 				}

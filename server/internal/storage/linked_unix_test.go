@@ -556,7 +556,7 @@ func hardLinkRecord(t *testing.T, log string) string {
 	t.Helper()
 
 	var found []string
-	for _, line := range strings.Split(log, "\n") {
+	for line := range strings.SplitSeq(log, "\n") {
 		if strings.Contains(line, hardLinkWarningText) {
 			found = append(found, line)
 		}

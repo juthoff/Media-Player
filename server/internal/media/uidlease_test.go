@@ -269,7 +269,7 @@ func TestUIDPoolSingleUIDShared(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			p := newUIDPool()
 			runAs := &Identity{UID: 1500, GID: 1600, UIDCount: tt.count}
-			for i := 0; i < 16; i++ {
+			for i := range 16 {
 				leased, release := mustLease(t, p, runAs)
 				defer release()
 				want := Identity{UID: 1500, GID: 1600, UIDCount: 1}
@@ -293,7 +293,7 @@ func TestUIDPoolLowestFreeFirst(t *testing.T) {
 	p := newUIDPool()
 	runAs := &Identity{UID: 2000, GID: 2100, UIDCount: 3}
 	releases := make([]func(), 3)
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		leased, release := mustLease(t, p, runAs)
 		releases[i] = release
 		want := Identity{UID: 2000 + uint32(i), GID: 2100, UIDCount: 1}
@@ -478,7 +478,7 @@ func TestUIDPoolConcurrentHoldersDistinct(t *testing.T) {
 	holders := make(map[uint32]int)
 
 	var wg sync.WaitGroup
-	for g := 0; g < 32; g++ {
+	for g := range 32 {
 		wg.Add(1)
 		go func(g int) {
 			defer wg.Done()

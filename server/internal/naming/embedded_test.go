@@ -47,10 +47,10 @@ import (
 func tags(season, episode int) naming.Embedded {
 	var e naming.Embedded
 	if season >= 0 {
-		e.Season = ptr(season)
+		e.Season = new(season)
 	}
 	if episode >= 0 {
-		e.Episode = ptr(episode)
+		e.Episode = new(episode)
 	}
 	return e
 }
@@ -197,7 +197,7 @@ func TestParseSeriesEmbeddedModes(t *testing.T) {
 			t.Fatalf("season 2 NumberingMode = %q, want %q — a tag says nothing about how the folder's "+
 				"own names are numbered", season.NumberingMode, library.NumberingAbsolute)
 		}
-		if c.EpisodeNumber != 1 || !reflect.DeepEqual(c.AbsoluteNumber, ptr(61)) {
+		if c.EpisodeNumber != 1 || !reflect.DeepEqual(c.AbsoluteNumber, new(61)) {
 			t.Errorf("61 - C = E%d (absolute %v), want E1 (absolute 61)", c.EpisodeNumber, c.AbsoluteNumber)
 		}
 		_, bonus := episodeAt(t, parsed, "Show/Season 02/zz - Bonus.mp4")
@@ -398,7 +398,7 @@ func TestParseSeriesEmbeddedTitles(t *testing.T) {
 
 			file := "Season 01/01 - Pilot.mp4"
 			parsed, _ := naming.ParseSeries("Show", []string{file}, false, naming.Override{
-				Embedded: map[string]naming.Embedded{file: {Title: ptr(tt.title)}},
+				Embedded: map[string]naming.Embedded{file: {Title: new(tt.title)}},
 			})
 			if _, episode := episodeAt(t, parsed, "Show/"+file); episode.Title != tt.want {
 				t.Errorf("ParsedEpisode.Title = %q, want %q", episode.Title, tt.want)

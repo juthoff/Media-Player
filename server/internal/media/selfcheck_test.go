@@ -322,8 +322,7 @@ func TestRunDescriptorSelfCheckHandsTheFileToTheChild(t *testing.T) {
 		if err == nil {
 			t.Fatal("runDescriptorSelfCheck() err = nil, want a failure: the fake exits 1")
 		}
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) {
+		if _, ok := errors.AsType[*exec.ExitError](err); !ok {
 			t.Errorf("runDescriptorSelfCheck() err = %v, want an *exec.ExitError: a non-zero exit "+
 				"is the child's own answer, not a fault in starting it", err)
 		}

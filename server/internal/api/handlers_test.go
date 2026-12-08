@@ -222,11 +222,6 @@ const maxScanLibrariesInContract = 64
 // decoder reads a whole value into memory before it looks at a single field.
 const serverMaxRequestBody = 64 << 10
 
-// ptr returns a pointer to v. Everything the index may hold nothing for is a
-// pointer on both sides of the conversion, so building a populated fixture
-// otherwise needs a named variable per field.
-func ptr[T any](v T) *T { return &v }
-
 // newIndexedHandler builds a handler over an empty index and returns both, so a
 // scenario can seed what it is about to request.
 func newIndexedHandler(t *testing.T) (http.Handler, *storage.DB) {
@@ -345,16 +340,16 @@ func seedProbedFile(t *testing.T, db *storage.DB, libraryID, relativePath string
 		RelativePath:    relativePath,
 		SizeBytes:       1_234_567_890,
 		ModTime:         time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC),
-		Container:       ptr("mp4"),
-		VideoCodec:      ptr("h264"),
-		AudioCodec:      ptr("aac"),
-		DurationSeconds: ptr(duration),
-		Width:           ptr(1920),
-		Height:          ptr(1080),
-		BitrateBps:      ptr(int64(8_000_000)),
-		Faststart:       ptr(true),
+		Container:       new("mp4"),
+		VideoCodec:      new("h264"),
+		AudioCodec:      new("aac"),
+		DurationSeconds: new(duration),
+		Width:           new(1920),
+		Height:          new(1080),
+		BitrateBps:      new(int64(8_000_000)),
+		Faststart:       new(true),
 		Playable:        true,
-		ProbedAt:        ptr(time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC)),
+		ProbedAt:        new(time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC)),
 	})
 	if err != nil {
 		t.Fatalf("indexing %q: %v", relativePath, err)
@@ -372,7 +367,7 @@ func seedMovie(t *testing.T, db *storage.DB, root library.Library, movie library
 	t.Helper()
 
 	if movie.DurationSeconds == nil {
-		movie.DurationSeconds = ptr(defaultRuntime)
+		movie.DurationSeconds = new(defaultRuntime)
 	}
 	file := seedProbedFile(t, db, root.ID, movie.Title+".mp4", *movie.DurationSeconds)
 
@@ -452,7 +447,7 @@ func seedEpisode(t *testing.T, db *storage.DB, root library.Library, season libr
 	t.Helper()
 
 	if episode.DurationSeconds == nil {
-		episode.DurationSeconds = ptr(defaultRuntime)
+		episode.DurationSeconds = new(defaultRuntime)
 	}
 	written := episode.EpisodeNumber
 	if episode.AbsoluteNumber != nil {
@@ -694,13 +689,13 @@ func TestMovieHandlers(t *testing.T) {
 		films := seedRoot(t, db, "Filme", library.TypeMovie)
 
 		// Written in an order no listing should reproduce.
-		seedMovie(t, db, films, library.Movie{Title: "Der Schuh des Manitu", Year: ptr(2001)})
-		seedMovie(t, db, films, library.Movie{Title: "Casablanca", Year: ptr(1942)})
+		seedMovie(t, db, films, library.Movie{Title: "Der Schuh des Manitu", Year: new(2001)})
+		seedMovie(t, db, films, library.Movie{Title: "Casablanca", Year: new(1942)})
 		avatar := seedMovie(t, db, films, library.Movie{
 			Title:           "Avatar",
-			Year:            ptr(2009),
-			DurationSeconds: ptr(9360.5),
-			ImageID:         ptr("img_avatar"),
+			Year:            new(2009),
+			DurationSeconds: new(9360.5),
+			ImageID:         new("img_avatar"),
 		})
 
 		rec := do(t, handler, http.MethodGet, "/api/v1/movies")
@@ -762,8 +757,8 @@ func TestMovieHandlers(t *testing.T) {
 		films := seedRoot(t, db, "Filme", library.TypeMovie)
 		movie := seedMovie(t, db, films, library.Movie{
 			Title:           "Der Schuh des Manitu",
-			Year:            ptr(2001),
-			DurationSeconds: ptr(5432.5),
+			Year:            new(2001),
+			DurationSeconds: new(5432.5),
 		})
 
 		rec := do(t, handler, http.MethodGet, "/api/v1/movies/"+movie.ID)
@@ -882,12 +877,12 @@ func TestMovieHandlers(t *testing.T) {
 		movie := seedMovie(t, db, films, library.Movie{Title: "Casablanca"})
 		seedTracks(t, db, movie.MediaFileID, []library.AudioTrack{
 			{
-				Index: 2, Codec: ptr("ac3"), Language: ptr("de"), Title: ptr("Deutsch"),
-				Channels: ptr(6), Playable: false,
-				PlayabilityReason: ptr("audio codec ac3 is not supported for direct play"),
+				Index: 2, Codec: new("ac3"), Language: new("de"), Title: new("Deutsch"),
+				Channels: new(6), Playable: false,
+				PlayabilityReason: new("audio codec ac3 is not supported for direct play"),
 			},
 			{
-				Index: 1, Codec: ptr("aac"), Language: ptr("en"), Channels: ptr(2),
+				Index: 1, Codec: new("aac"), Language: new("en"), Channels: new(2),
 				Default: true, Playable: true,
 			},
 		}, nil)
@@ -930,14 +925,14 @@ func TestMovieHandlers(t *testing.T) {
 		films := seedRoot(t, db, "Filme", library.TypeMovie)
 		movie := seedMovie(t, db, films, library.Movie{Title: "Casablanca"})
 		seedTracks(t, db, movie.MediaFileID, nil, []library.SubtitleTrack{
-			{Index: 5, Codec: ptr("subrip"), Language: ptr("fr"), HearingImpaired: true},
+			{Index: 5, Codec: new("subrip"), Language: new("fr"), HearingImpaired: true},
 			{
-				Index: 4, Codec: ptr("hdmv_pgs_subtitle"), Language: ptr("de"), Forced: true,
-				UnsupportedReason: ptr("subtitle codec hdmv_pgs_subtitle is a bitmap format"),
+				Index: 4, Codec: new("hdmv_pgs_subtitle"), Language: new("de"), Forced: true,
+				UnsupportedReason: new("subtitle codec hdmv_pgs_subtitle is a bitmap format"),
 			},
 			{
-				Index: 3, Codec: ptr("mov_text"), Language: ptr("en"), Title: ptr("English"),
-				Default: true, WebVTTName: ptr("sb_movtext3k8q"),
+				Index: 3, Codec: new("mov_text"), Language: new("en"), Title: new("English"),
+				Default: true, WebVTTName: new("sb_movtext3k8q"),
 			},
 		})
 		const (
@@ -947,11 +942,11 @@ func TestMovieHandlers(t *testing.T) {
 		seedSidecars(t, db, []library.SidecarSubtitle{
 			{
 				MediaFileID: movie.MediaFileID, RelativePath: sdhPath, Codec: "subrip",
-				Language: ptr("en"), HearingImpaired: true,
+				Language: new("en"), HearingImpaired: true,
 			},
 			{
 				MediaFileID: movie.MediaFileID, RelativePath: forcedPath, Codec: "subrip",
-				Language: ptr("en"), Forced: true, WebVTTName: ptr("sb_forced7w2m"),
+				Language: new("en"), Forced: true, WebVTTName: new("sb_forced7w2m"),
 			},
 		})
 
@@ -1134,13 +1129,13 @@ func TestSeriesHandlers(t *testing.T) {
 
 		second := seedSeason(t, db, series, 2, library.NumberingAbsolute)
 		seedEpisode(t, db, root, second, library.Episode{
-			EpisodeNumber: 2, AbsoluteNumber: ptr(62), Title: "Dunkle Materie",
+			EpisodeNumber: 2, AbsoluteNumber: new(62), Title: "Dunkle Materie",
 		})
 		seedEpisode(t, db, root, second, library.Episode{
-			EpisodeNumber: 1, AbsoluteNumber: ptr(61), Title: "Anfänge",
+			EpisodeNumber: 1, AbsoluteNumber: new(61), Title: "Anfänge",
 		})
 		seedEpisode(t, db, root, second, library.Episode{
-			EpisodeNumber: 3, AbsoluteNumber: ptr(63), Title: "Ewig währt am längsten",
+			EpisodeNumber: 3, AbsoluteNumber: new(63), Title: "Ewig währt am längsten",
 		})
 
 		// A folder the household created and has not filled yet. It is a season the
@@ -1336,9 +1331,9 @@ func TestSeriesHandlers(t *testing.T) {
 		season := seedSeason(t, db, series, 2, library.NumberingAbsolute)
 		episode := seedEpisode(t, db, root, season, library.Episode{
 			EpisodeNumber:   1,
-			AbsoluteNumber:  ptr(61),
+			AbsoluteNumber:  new(61),
 			Title:           "Anfänge",
-			DurationSeconds: ptr(2820.0),
+			DurationSeconds: new(2820.0),
 		})
 		seedProgress(t, db, library.ItemEpisode, episode.ID, 600, false)
 
@@ -1401,11 +1396,11 @@ func TestSeriesHandlers(t *testing.T) {
 		}
 		sidecarPath := strings.TrimSuffix(file.RelativePath, ".mp4") + ".de.srt"
 		seedTracks(t, db, episode.MediaFileID, []library.AudioTrack{
-			{Index: 1, Codec: ptr("aac"), Language: ptr("de"), Channels: ptr(2), Default: true, Playable: true},
+			{Index: 1, Codec: new("aac"), Language: new("de"), Channels: new(2), Default: true, Playable: true},
 		}, nil)
 		seedSidecars(t, db, []library.SidecarSubtitle{{
 			MediaFileID: episode.MediaFileID, RelativePath: sidecarPath, Codec: "subrip",
-			Language: ptr("de"), WebVTTName: ptr("sb_geheim4p9x"),
+			Language: new("de"), WebVTTName: new("sb_geheim4p9x"),
 		}})
 
 		rec := do(t, handler, http.MethodGet, "/api/v1/episodes/"+episode.ID)
@@ -1483,7 +1478,7 @@ func TestProgressHandlers(t *testing.T) {
 		series := seedSeries(t, db, serien, "Dark")
 		season := seedSeason(t, db, series, 2, library.NumberingAbsolute)
 		episode := seedEpisode(t, db, serien, season, library.Episode{
-			EpisodeNumber: 1, AbsoluteNumber: ptr(61), Title: "Anfänge",
+			EpisodeNumber: 1, AbsoluteNumber: new(61), Title: "Anfänge",
 		})
 
 		seedProgress(t, db, library.ItemMovie, manitu.ID, 1830.25, false)
@@ -1695,7 +1690,7 @@ func TestProgressHandlers(t *testing.T) {
 				// position another row wrote.
 				movie := seedMovie(t, db, films, library.Movie{
 					Title:           fmt.Sprintf("Film %d", i),
-					DurationSeconds: ptr(defaultRuntime),
+					DurationSeconds: new(defaultRuntime),
 				})
 
 				rec := send(t, handler, http.MethodPut, "/api/v1/progress/movie/"+movie.ID, tc.body)
@@ -1756,7 +1751,7 @@ func TestProgressHandlers(t *testing.T) {
 		films := seedRoot(t, db, "Filme", library.TypeMovie)
 		movie := seedMovie(t, db, films, library.Movie{
 			Title:           "Casablanca",
-			DurationSeconds: ptr(defaultRuntime),
+			DurationSeconds: new(defaultRuntime),
 		})
 		target := "/api/v1/progress/movie/" + movie.ID
 
@@ -2323,7 +2318,7 @@ func TestScanHandlers(t *testing.T) {
 		handler := newHandler(t, api.Options{Scanner: &stubScanner{current: scanner.Status{
 			State:            scanner.StateRunning,
 			StartedAt:        &startedAt,
-			CurrentLibraryID: ptr("lb_x7a2"),
+			CurrentLibraryID: new("lb_x7a2"),
 			Counts: &scanner.Counts{
 				FilesSeen: 412, FilesAdded: 3, FilesUpdated: 1, FilesRemoved: 0, Unmatched: 2,
 			},
@@ -2493,7 +2488,7 @@ func TestScanHandlers(t *testing.T) {
 				unmatched := make([]library.UnmatchedFile, 0, tc.listed)
 				for i := range tc.listed {
 					unmatched = append(unmatched, library.UnmatchedFile{
-						LibraryID: ptr("lb_x7a2"),
+						LibraryID: new("lb_x7a2"),
 						Path:      fmt.Sprintf("Extras/%04d.txt", i),
 						Reason:    "the file's extension is not one this server plays",
 						SeenAt:    seenAt,

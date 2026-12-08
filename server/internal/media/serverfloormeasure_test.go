@@ -134,7 +134,7 @@ func ulimitKiB(limit uint64) uint64 {
 // the word.
 func listeningAddr(line string) (string, bool) {
 	listening, addr := false, ""
-	for _, field := range strings.Fields(line) {
+	for field := range strings.FieldsSeq(line) {
 		if field == "msg=listening" {
 			listening = true
 		} else if value, ok := strings.CutPrefix(field, "addr="); ok {
@@ -414,7 +414,7 @@ func peakRSS(pid int) string {
 	if err != nil {
 		return fmt.Sprintf("n/a (%v)", err)
 	}
-	for _, line := range strings.Split(string(status), "\n") {
+	for line := range strings.SplitSeq(string(status), "\n") {
 		if value, ok := strings.CutPrefix(line, "VmHWM:"); ok {
 			return strings.TrimSpace(value)
 		}

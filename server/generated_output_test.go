@@ -244,7 +244,7 @@ func missingAndExtra(want, got []string) (missing, extra []string) {
 // line.
 func goModLines(gomod string) [][]string {
 	var lines [][]string
-	for _, line := range strings.Split(gomod, "\n") {
+	for line := range strings.SplitSeq(gomod, "\n") {
 		if i := strings.Index(line, "//"); i >= 0 {
 			line = line[:i]
 		}

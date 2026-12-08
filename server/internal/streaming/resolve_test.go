@@ -387,8 +387,7 @@ func TestResolve(t *testing.T) {
 					if errors.Is(call.err, streaming.ErrFileGone) {
 						t.Errorf("%s = %v, want an error that is not ErrFileGone", call.name, call.err)
 					}
-					var notPlayable *streaming.NotPlayableError
-					if errors.As(call.err, &notPlayable) {
+					if _, ok := errors.AsType[*streaming.NotPlayableError](call.err); ok {
 						t.Errorf("%s = %v, want an error that is not a *NotPlayableError", call.name, call.err)
 					}
 					if !strings.Contains(call.err.Error(), tc.wantMessage) {
@@ -429,8 +428,7 @@ func TestResolve(t *testing.T) {
 			t.Errorf("Issue() = %v, want an error that is not ErrTitleNotFound: the row was found",
 				err)
 		}
-		var notPlayable *streaming.NotPlayableError
-		if errors.As(err, &notPlayable) {
+		if _, ok := errors.AsType[*streaming.NotPlayableError](err); ok {
 			t.Errorf("Issue() = %v, want an error that is not a *NotPlayableError: the file plays",
 				err)
 		}

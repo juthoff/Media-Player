@@ -223,8 +223,7 @@ func TestScanRootAbandonsARootWhoseProbesCannotBeParsed(t *testing.T) {
 			"media.ErrMalformedOutput — an ffprobe that is not the one this package was written "+
 			"against is the machine's failure, not the library's", err)
 	}
-	var untouchedErr *rootUntouchedError
-	if !errors.As(err, &untouchedErr) {
+	if _, ok := errors.AsType[*rootUntouchedError](err); !ok {
 		t.Errorf("scanRoot() returned %v, which is not a *rootUntouchedError — every probe runs "+
 			"read-only and every write happens afterwards, so this root really was left exactly "+
 			"as the last scan wrote it, and the sweep is entitled to be told so", err)

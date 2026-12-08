@@ -226,8 +226,7 @@ func TestTranslate(t *testing.T) {
 			// The half that distinguishes wrapping from replacing. A %w-to-%v downgrade,
 			// or a branch that returned the bare sentinel, would leave errors.Is above
 			// satisfied and only this assertion red.
-			var sqliteErr *sqlite.Error
-			if !errors.As(got, &sqliteErr) {
+			if _, ok := errors.AsType[*sqlite.Error](got); !ok {
 				t.Errorf("errors.As(%v, &sqliteErr) = false, want the driver's own error still "+
 					"live in the chain: its text names the table or column that collided, and "+
 					"with three roots configured that is the whole of the diagnosis", got)

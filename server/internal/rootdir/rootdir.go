@@ -88,8 +88,7 @@ func enter(path string, checked fs.FileInfo) (*os.Root, error) {
 // one. A library root's path is its mount point, and every caller of Open either
 // logs the error or hands it on to something that does.
 func bare(err error) error {
-	var pathErr *fs.PathError
-	if errors.As(err, &pathErr) {
+	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
 		return pathErr.Err
 	}
 	return err

@@ -152,7 +152,7 @@ func invocationCount(t *testing.T, invocations string) int {
 // warnedBeyondDiagnostics reports whether log, as recordingLogger renders it,
 // holds a WARN line other than diagnosticWarning.
 func warnedBeyondDiagnostics(log string) bool {
-	for _, line := range strings.Split(log, "\n") {
+	for line := range strings.SplitSeq(log, "\n") {
 		if strings.Contains(line, "level=WARN") && !strings.Contains(line, diagnosticWarning) {
 			return true
 		}
@@ -270,8 +270,7 @@ func TestProbeConfirmsAnUnusableDescriptor(t *testing.T) {
 				t.Errorf("Probe() = %v, want it not to unwrap to ErrNotReadableByChild: no child "+
 					"identity is configured, so there is no child to name", err)
 			}
-			var probeErr *media.ProbeError
-			if errors.As(err, &probeErr) {
+			if _, ok := errors.AsType[*media.ProbeError](err); ok {
 				t.Errorf("Probe() = %v, want it not to be a *media.ProbeError — internal/scanner "+
 					"drops the row of a file ffprobe explained, and this one was never read", err)
 			}

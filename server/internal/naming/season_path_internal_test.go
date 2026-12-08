@@ -209,7 +209,7 @@ func TestSeasonFolderOfAccepts(t *testing.T) {
 				folderName: "Season 2 extras",
 				fileName:   "03 - Interview.mkv",
 				number:     2,
-				title:      stringPointer("extras"),
+				title:      new("extras"),
 			},
 		},
 		{
@@ -265,7 +265,7 @@ func TestSeasonFolderOfAccepts(t *testing.T) {
 				folderName: "Staffel 02 Rückkehr",
 				fileName:   "04 - Lügen und Ängste.mp4",
 				number:     2,
-				title:      stringPointer("Rückkehr"),
+				title:      new("Rückkehr"),
 			},
 		},
 		{
@@ -329,7 +329,7 @@ func TestSeasonFolderOfBare(t *testing.T) {
 				folderName: "04 - The Final Case",
 				fileName:   "01 - Pilot.mp4",
 				number:     4,
-				title:      stringPointer("The Final Case"),
+				title:      new("The Final Case"),
 				bare:       true,
 			},
 		},
@@ -394,9 +394,4 @@ func describeSeasonPath(p seasonPath) string {
 
 	return fmt.Sprintf("seasonPath{cleaned: %q, folderName: %q, fileName: %q, number: %d, title: %s, bare: %t}",
 		p.cleaned, p.folderName, p.fileName, p.number, title, p.bare)
-}
-
-// stringPointer returns a pointer to s, for a seasonPath.title in a table.
-func stringPointer(s string) *string {
-	return &s
 }

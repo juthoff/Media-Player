@@ -248,10 +248,10 @@ func TestProbeIntermediateLinkInsideRoot(t *testing.T) {
 			"that leaves the root, not one that stays inside it", err)
 	}
 	checkInfo(t, got, media.Info{
-		Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
-		DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-		VideoStreamIndex: ptr(0),
-		BitrateBps:       ptr(int64(222536)), Playable: true,
+		Container: new("mp4"), VideoCodec: new("h264"), AudioCodec: new("aac"),
+		DurationSeconds: new(1.0), Width: new(320), Height: new(240),
+		VideoStreamIndex: new(0),
+		BitrateBps:       new(int64(222536)), Playable: true,
 		AudioTracks: []media.AudioTrack{aacTrack(1)},
 	})
 	// The whole Info above could be produced by a probe that never happened only
@@ -351,10 +351,7 @@ func TestProbeNamedPipeRace(t *testing.T) {
 		)
 
 		for range substitutionWorkers {
-			probing.Add(1)
-			go func() {
-				defer probing.Done()
-
+			probing.Go(func() {
 				for range substitutionProbes {
 					_, err := fake.prober.Probe(t.Context(), root, name)
 
@@ -373,7 +370,7 @@ func TestProbeNamedPipeRace(t *testing.T) {
 						return
 					}
 				}
-			}()
+			})
 		}
 		probing.Wait()
 

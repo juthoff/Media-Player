@@ -560,10 +560,7 @@ func runSwapRace(t *testing.T, root, entry, hazard string, substitute func(strin
 		)
 
 		for _, w := range walkers {
-			walking.Add(1)
-			go func() {
-				defer walking.Done()
-
+			walking.Go(func() {
 				for range swapWalks {
 					w.written.Reset()
 					result, err := w.scanner.walkRoot(ctx, w.lib)
@@ -578,7 +575,7 @@ func runSwapRace(t *testing.T, root, entry, hazard string, substitute func(strin
 						return
 					}
 				}
-			}()
+			})
 		}
 		walking.Wait()
 

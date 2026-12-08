@@ -128,9 +128,9 @@ func UnderPublicTLD(host string) bool {
 	if _, err := netip.ParseAddr(host); err == nil {
 		return false
 	}
-	dot := strings.LastIndexByte(host, '.')
-	if dot < 0 {
+	_, tld, dotted := strings.CutLast(host, ".")
+	if !dotted {
 		return false
 	}
-	return !underLANOnlySuffix(host) && !privateTLDs[host[dot+1:]]
+	return !underLANOnlySuffix(host) && !privateTLDs[tld]
 }

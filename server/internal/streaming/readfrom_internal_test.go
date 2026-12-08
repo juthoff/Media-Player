@@ -232,10 +232,7 @@ func (r *finiteReader) Read(p []byte) (int, error) {
 	if r.left == 0 {
 		return 0, io.EOF
 	}
-	n := int64(len(p))
-	if n > r.left {
-		n = r.left
-	}
+	n := min(int64(len(p)), r.left)
 	r.left -= n
 	return int(n), nil
 }

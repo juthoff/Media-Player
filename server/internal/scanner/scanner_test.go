@@ -170,11 +170,6 @@ const hangDeadline = 60 * time.Second
 // under -race, at the detector's slowdown.
 const scanDeadline = raceDeadlineScale * hangDeadline
 
-// ptr returns a pointer to v. The domain types use pointers for everything a
-// probe or a filename may say nothing about, so building an expected value
-// otherwise needs a named variable per field.
-func ptr[T any](v T) *T { return &v }
-
 // logRecorder collects what a Scanner wrote, for what a scan does that leaves
 // no other trace: the warning it logs before it empties a root, the warning
 // that counts what lookalike names withheld, and the info line naming an
@@ -240,7 +235,7 @@ func (r *logRecorder) warnings(t *testing.T) []logRecord {
 	r.mu.Unlock()
 
 	var warnings []logRecord
-	for _, line := range strings.Split(written, "\n") {
+	for line := range strings.SplitSeq(written, "\n") {
 		if line == "" {
 			continue
 		}
@@ -273,7 +268,7 @@ func (r *logRecorder) messages(t *testing.T) []string {
 	r.mu.Unlock()
 
 	var messages []string
-	for _, line := range strings.Split(written, "\n") {
+	for line := range strings.SplitSeq(written, "\n") {
 		if line == "" {
 			continue
 		}

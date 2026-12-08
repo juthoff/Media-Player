@@ -22,6 +22,7 @@ package server_test
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"sort"
 	"strings"
@@ -165,9 +166,7 @@ func workflowTriggers(t *testing.T, on any) map[string]any {
 			triggers[fmt.Sprint(event)] = nil
 		}
 	case map[string]any:
-		for event, config := range v {
-			triggers[event] = config
-		}
+		maps.Copy(triggers, v)
 	default:
 		t.Fatalf("workflow `on` is %T (%v), want an event name, a list or a map", on, on)
 	}
@@ -337,7 +336,7 @@ func checkQemuStep(t *testing.T, jobID string, step workflowStep) {
 
 	platforms := fmt.Sprint(step.With["platforms"])
 	listsArm64 := false
-	for _, platform := range strings.Split(platforms, ",") {
+	for platform := range strings.SplitSeq(platforms, ",") {
 		switch strings.TrimSpace(platform) {
 		case "arm64", "linux/arm64":
 			listsArm64 = true

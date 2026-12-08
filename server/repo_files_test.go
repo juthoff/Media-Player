@@ -74,7 +74,7 @@ func makefileRecipe(makefile, target string) (recipe []string, ok bool) {
 // backslash-continued line are missed, so a test relying on them fails falsely
 // rather than passing falsely.
 func testPrereqs(makefile string) (prereqs []string, ok bool) {
-	for _, line := range strings.Split(makefile, "\n") {
+	for line := range strings.SplitSeq(makefile, "\n") {
 		if rest, found := strings.CutPrefix(line, "test:"); found {
 			return strings.Fields(rest), true
 		}

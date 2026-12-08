@@ -972,8 +972,7 @@ func (p *Prober) output(ctx context.Context, file *os.File, path string, runAs *
 // path while keeping what callers match on: errors.Is against fs.ErrNotExist and
 // fs.ErrPermission still holds.
 func pathFree(op string, err error) error {
-	var pathErr *fs.PathError
-	if errors.As(err, &pathErr) {
+	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
 		return fmt.Errorf("%s: %w", op, pathErr.Err)
 	}
 	return fmt.Errorf("%s: %w", op, err)

@@ -2188,7 +2188,7 @@ func checkBinariesBash32(t *testing.T) bool {
 // is compared as plain bytes, so a path holding regexp syntax matches only
 // itself.
 func checkBinariesHasMIMELine(stderr, path string) bool {
-	for _, line := range strings.Split(stderr, "\n") {
+	for line := range strings.SplitSeq(stderr, "\n") {
 		rest, ok := strings.CutPrefix(line, path+":")
 		if !ok {
 			continue

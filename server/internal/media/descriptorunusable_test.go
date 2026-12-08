@@ -350,8 +350,7 @@ func TestProbeReportsAnUnusableDescriptor(t *testing.T) {
 			"opened and fstat'd beneath the root before ffprobe ran, so ffprobe failing to open "+
 			"the descriptor it was handed is a fact about the machine and not about the file", err)
 	}
-	var probeErr *media.ProbeError
-	if errors.As(err, &probeErr) {
+	if _, ok := errors.AsType[*media.ProbeError](err); ok {
 		t.Errorf("Probe() = %v, want it not to be a *media.ProbeError — internal/scanner drops the "+
 			"file's index row for any refusal ffprobe explains, and this one explains nothing "+
 			"about the file (issue #324)", err)
@@ -387,8 +386,7 @@ func TestProbeReportsAnUnusableDescriptorForEACCES(t *testing.T) {
 			"opened and fstat'd beneath the root before ffprobe ran, so ffprobe being denied the "+
 			"descriptor it was handed is a fact about the machine and not about the file (#332)", err)
 	}
-	var probeErr *media.ProbeError
-	if errors.As(err, &probeErr) {
+	if _, ok := errors.AsType[*media.ProbeError](err); ok {
 		t.Errorf("Probe() = %v, want it not to be a *media.ProbeError — internal/scanner drops the "+
 			"file's index row for any refusal ffprobe explains, and this one explains nothing "+
 			"about the file", err)

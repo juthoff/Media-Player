@@ -333,13 +333,13 @@ func TestPlanSubtitlesExamines(t *testing.T) {
 	stamp := time.Date(2024, 3, 1, 12, 30, 0, 0, time.UTC)
 	indexed := map[string]library.MediaFile{"Casablanca.mp4": {ID: "mf_casablanca", RelativePath: "Casablanca.mp4"}}
 	stored := map[string][]library.SidecarSubtitle{"mf_casablanca": {
-		{MediaFileID: "mf_casablanca", RelativePath: "Casablanca.de.srt", Codec: "subrip", Language: ptrTo("de"), SizeBytes: 10, ModTime: stamp},
-		{MediaFileID: "mf_casablanca", RelativePath: "Casablanca.en.srt", Codec: "subrip", Language: ptrTo("en"), SizeBytes: 10, ModTime: stamp},
+		{MediaFileID: "mf_casablanca", RelativePath: "Casablanca.de.srt", Codec: "subrip", Language: new("de"), SizeBytes: 10, ModTime: stamp},
+		{MediaFileID: "mf_casablanca", RelativePath: "Casablanca.en.srt", Codec: "subrip", Language: new("en"), SizeBytes: 10, ModTime: stamp},
 	}}
 	walked := []walkedSubtitle{
-		{walkedFile: walkedFile{relPath: "Casablanca.de.srt", size: 10, modTime: stamp}, statted: true},
-		{walkedFile: walkedFile{relPath: "Casablanca.en.srt", size: 11, modTime: stamp}, statted: true},
-		{walkedFile: walkedFile{relPath: "Casablanca.fr.srt"}, statted: false},
+		{relPath: "Casablanca.de.srt", size: 10, modTime: stamp, statted: true},
+		{relPath: "Casablanca.en.srt", size: 11, modTime: stamp, statted: true},
+		{relPath: "Casablanca.fr.srt", statted: false},
 	}
 
 	for _, tc := range []struct {
@@ -399,32 +399,32 @@ func TestPlanSubtitlesRelabels(t *testing.T) {
 	}{
 		{
 			name:   "an ordinary scan leaves a stale language alone",
-			stored: library.SidecarSubtitle{RelativePath: "Casablanca.ger.srt", Language: ptrTo("ger")},
+			stored: library.SidecarSubtitle{RelativePath: "Casablanca.ger.srt", Language: new("ger")},
 		},
 		{
 			name:   "a full scan rewrites the stale language",
-			stored: library.SidecarSubtitle{RelativePath: "Casablanca.ger.srt", Language: ptrTo("ger")},
+			stored: library.SidecarSubtitle{RelativePath: "Casablanca.ger.srt", Language: new("ger")},
 			full:   true, wantUpsert: true, wantLang: "de",
 		},
 		{
 			// A row whose stored flags are not what the name now gives, as one
 			// written under an older reading of the name would be.
 			name:   "an ordinary scan leaves a stale flag alone",
-			stored: library.SidecarSubtitle{RelativePath: "Casablanca.en.forced.srt", Language: ptrTo("en")},
+			stored: library.SidecarSubtitle{RelativePath: "Casablanca.en.forced.srt", Language: new("en")},
 		},
 		{
 			name:   "a full scan sets a forced flag the name now gives",
-			stored: library.SidecarSubtitle{RelativePath: "Casablanca.en.forced.srt", Language: ptrTo("en")},
+			stored: library.SidecarSubtitle{RelativePath: "Casablanca.en.forced.srt", Language: new("en")},
 			full:   true, wantUpsert: true, wantLang: "en", wantForced: true,
 		},
 		{
 			name:   "a full scan clears a hearing-impaired flag the name no longer gives",
-			stored: library.SidecarSubtitle{RelativePath: "Casablanca.en.srt", Language: ptrTo("en"), HearingImpaired: true},
+			stored: library.SidecarSubtitle{RelativePath: "Casablanca.en.srt", Language: new("en"), HearingImpaired: true},
 			full:   true, wantUpsert: true, wantLang: "en",
 		},
 		{
 			name:   "a full scan leaves a row whose flags still match alone",
-			stored: library.SidecarSubtitle{RelativePath: "Casablanca.en.sdh.srt", Language: ptrTo("en"), HearingImpaired: true},
+			stored: library.SidecarSubtitle{RelativePath: "Casablanca.en.sdh.srt", Language: new("en"), HearingImpaired: true},
 			full:   true,
 		},
 	} {
@@ -435,7 +435,7 @@ func TestPlanSubtitlesRelabels(t *testing.T) {
 			row := tc.stored
 			row.MediaFileID, row.Codec, row.SizeBytes, row.ModTime = "mf_casablanca", "subrip", 10, stamp
 			stored := map[string][]library.SidecarSubtitle{"mf_casablanca": {row}}
-			walked := []walkedSubtitle{{walkedFile: walkedFile{relPath: row.RelativePath, size: 10, modTime: stamp}, statted: true}}
+			walked := []walkedSubtitle{{relPath: row.RelativePath, size: 10, modTime: stamp, statted: true}}
 
 			plan, err := planSubtitles(walked, indexed, stored, tc.full, true, nil, check)
 			if err != nil {
@@ -476,8 +476,8 @@ func TestPlanSubtitlesOversized(t *testing.T) {
 		{MediaFileID: "mf_casablanca", RelativePath: "Casablanca.de.srt", Codec: "subrip", SizeBytes: 10},
 	}}
 	walked := []walkedSubtitle{
-		{walkedFile: walkedFile{relPath: "Casablanca.de.srt", size: media.MaxSubtitleSidecarBytes + 1}, statted: true},
-		{walkedFile: walkedFile{relPath: "Casablanca.en.srt", size: media.MaxSubtitleSidecarBytes + 1}, statted: true},
+		{relPath: "Casablanca.de.srt", size: media.MaxSubtitleSidecarBytes + 1, statted: true},
+		{relPath: "Casablanca.en.srt", size: media.MaxSubtitleSidecarBytes + 1, statted: true},
 	}
 	check := func(relPath string) (int64, time.Time, error) {
 		t.Errorf("planSubtitles examined %q, want no open of a file the walk measured past the cap", relPath)
@@ -520,7 +520,7 @@ func TestPlanSubtitlesBudget(t *testing.T) {
 		indexed[film+".mp4"] = library.MediaFile{ID: "mf_" + film, RelativePath: film + ".mp4"}
 		for _, ext := range []string{".ass", ".srt", ".vtt"} {
 			walked = append(walked, walkedSubtitle{
-				walkedFile: walkedFile{relPath: film + ext, size: perFile, modTime: stamp}, statted: true,
+				relPath: film + ext, size: perFile, modTime: stamp, statted: true,
 			})
 		}
 	}

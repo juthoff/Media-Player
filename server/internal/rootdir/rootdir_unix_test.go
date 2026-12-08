@@ -113,8 +113,7 @@ func TestOpenUnopenableDirectory(t *testing.T) {
 
 	root, err := Open(dir)
 	assertRefused(t, root, err, dir)
-	var openErr *OpenError
-	if !errors.As(err, &openErr) {
+	if _, ok := errors.AsType[*OpenError](err); !ok {
 		t.Errorf("Open() = %v, want an *OpenError", err)
 	}
 	if !errors.Is(err, fs.ErrPermission) {

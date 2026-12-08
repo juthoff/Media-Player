@@ -52,12 +52,12 @@ func TestExtractableContainer(t *testing.T) {
 	}{
 		{
 			name:      "mp4, the container most of the library is in",
-			container: ptr("mp4"),
+			container: new("mp4"),
 			want:      true,
 		},
 		{
 			name:      "m4v, the other one the index carries",
-			container: ptr("m4v"),
+			container: new("m4v"),
 			want:      true,
 		},
 		{
@@ -66,7 +66,7 @@ func TestExtractableContainer(t *testing.T) {
 			// -format_whitelist would refuse it, so asking first is what saves
 			// the process.
 			name:      "a Matroska behind whatever name it was given",
-			container: ptr("matroska,webm"),
+			container: new("matroska,webm"),
 			want:      false,
 		},
 		{
@@ -74,12 +74,12 @@ func TestExtractableContainer(t *testing.T) {
 			// whose extension is neither of the two. It plays and it streams;
 			// it just has no name this package will extract on.
 			name:      "the unknown this package substitutes when it cannot name one",
-			container: ptr("unknown"),
+			container: new("unknown"),
 			want:      false,
 		},
 		{
 			name:      "an empty name",
-			container: ptr(""),
+			container: new(""),
 			want:      false,
 		},
 		{
@@ -88,7 +88,7 @@ func TestExtractableContainer(t *testing.T) {
 			// capitalised value can only come from a row this package did not
 			// write.
 			name:      "a name differing from an indexed one only in case",
-			container: ptr("MP4"),
+			container: new("MP4"),
 			want:      false,
 		},
 		{
@@ -137,8 +137,7 @@ func TestExtractRefusesANegativeStreamIndex(t *testing.T) {
 	}
 	// Not an *ExtractError: nothing ran, so nothing refused the file. A caller
 	// that read this as ffmpeg's verdict would blame the title for a bad row.
-	var extractErr *media.ExtractError
-	if errors.As(err, &extractErr) {
+	if _, ok := errors.AsType[*media.ExtractError](err); ok {
 		t.Errorf("Extract() = %v, want an error that is not an *ExtractError — ffmpeg never ran, "+
 			"so there is no exit status to report", err)
 	}

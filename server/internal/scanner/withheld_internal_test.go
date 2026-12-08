@@ -198,7 +198,7 @@ func TestSeriesPlanHolds(t *testing.T) {
 		{
 			name:    "a row in a withheld slot of an absolute season, stored as resolved today",
 			path:    "Monk/Season 2/12 - Alt.mp4",
-			episode: &library.Episode{SeasonNumber: 2, EpisodeNumber: 2, AbsoluteNumber: ptrTo(12)},
+			episode: &library.Episode{SeasonNumber: 2, EpisodeNumber: 2, AbsoluteNumber: new(12)},
 			want:    true,
 		},
 		{
@@ -216,13 +216,13 @@ func TestSeriesPlanHolds(t *testing.T) {
 			// as 5 then, 2 today, but written 12 both times.
 			name:    "a row in a withheld slot stored against an older anchor",
 			path:    "Monk/Season 2/12 - Anchor.mp4",
-			episode: &library.Episode{SeasonNumber: 2, EpisodeNumber: 5, AbsoluteNumber: ptrTo(12)},
+			episode: &library.Episode{SeasonNumber: 2, EpisodeNumber: 5, AbsoluteNumber: new(12)},
 			want:    true,
 		},
 		{
 			name:    "a row in another slot of an absolute season",
 			path:    "Monk/Season 2/11 - Alt.mp4",
-			episode: &library.Episode{SeasonNumber: 2, EpisodeNumber: 2, AbsoluteNumber: ptrTo(11)},
+			episode: &library.Episode{SeasonNumber: 2, EpisodeNumber: 2, AbsoluteNumber: new(11)},
 			want:    false,
 		},
 	}

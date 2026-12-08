@@ -106,23 +106,23 @@ func isLiveRow(row string) bool {
 // stereoAAC is the first audio track every scenario's file carries.
 func stereoAAC() library.AudioTrack {
 	return library.AudioTrack{
-		Index: 1, Codec: ptr("aac"), Language: ptr("de"), Title: ptr("Stereo"),
-		Default: true, Channels: ptr(2), Playable: true,
+		Index: 1, Codec: new("aac"), Language: new("de"), Title: new("Stereo"),
+		Default: true, Channels: new(2), Playable: true,
 	}
 }
 
 // surroundAC3 is the second, unplayable audio track.
 func surroundAC3() library.AudioTrack {
 	return library.AudioTrack{
-		Index: 2, Codec: ptr("ac3"), Language: ptr("en"), Forced: true,
-		Channels: ptr(6), PlayabilityReason: ptr("audio codec ac3 is not supported"),
+		Index: 2, Codec: new("ac3"), Language: new("en"), Forced: true,
+		Channels: new(6), PlayabilityReason: new("audio codec ac3 is not supported"),
 	}
 }
 
 // forcedSubs is the subtitle track every scenario's file carries.
 func forcedSubs() library.SubtitleTrack {
 	return library.SubtitleTrack{
-		Index: 3, Codec: ptr("mov_text"), Language: ptr("de"), Title: ptr("Forced"),
+		Index: 3, Codec: new("mov_text"), Language: new("de"), Title: new("Forced"),
 		Forced: true,
 	}
 }
@@ -289,8 +289,8 @@ func TestMediaFileTracks(t *testing.T) {
 			`UPDATE subtitle_track SET created_at = '2026-01-01T00:00:00Z'`)
 
 		audio := stereoAAC()
-		audio.Codec, audio.Title, audio.Language = ptr("eac3"), ptr("Kommentar"), ptr("en")
-		audio.Playable, audio.PlayabilityReason = false, ptr("audio codec eac3 is not supported")
+		audio.Codec, audio.Title, audio.Language = new("eac3"), new("Kommentar"), new("en")
+		audio.Playable, audio.PlayabilityReason = false, new("audio codec eac3 is not supported")
 		subs := forcedSubs()
 		subs.Title, subs.Default, subs.Forced = nil, true, false
 		withTracks(t, db, file, []library.AudioTrack{audio}, []library.SubtitleTrack{subs})
@@ -321,7 +321,7 @@ func TestMediaFileTracks(t *testing.T) {
 		// not forced, so the two flags swapped anywhere between the column list
 		// and the scan cannot pass.
 		sdh := library.SubtitleTrack{
-			Index: 4, Codec: ptr("subrip"), Language: ptr("en"), Title: ptr("SDH"),
+			Index: 4, Codec: new("subrip"), Language: new("en"), Title: new("SDH"),
 			HearingImpaired: true,
 		}
 		file := withTracks(t, db, seedProbedFile(t, db, films.ID, "Manitu.mp4"),
@@ -482,7 +482,7 @@ func TestMediaFileTracks(t *testing.T) {
 		withTracks(t, db, file, nil, []library.SubtitleTrack{forcedSubs()})
 
 		want := forcedSubs()
-		want.WebVTTName = ptr("c0ffee.vtt")
+		want.WebVTTName = new("c0ffee.vtt")
 		assertTracks(t, "Get", mustGetFile(t, db, file.ID), nil, []library.SubtitleTrack{want})
 	})
 
@@ -546,7 +546,7 @@ func TestMediaFileTracks(t *testing.T) {
 
 		films := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
 		bitmap := forcedSubs()
-		bitmap.Codec, bitmap.UnsupportedReason = ptr("hdmv_pgs_subtitle"), ptr("unsupported subtitle codec: hdmv_pgs_subtitle")
+		bitmap.Codec, bitmap.UnsupportedReason = new("hdmv_pgs_subtitle"), new("unsupported subtitle codec: hdmv_pgs_subtitle")
 		file := withTracks(t, db, seedProbedFile(t, db, films.ID, "Manitu.mp4"), nil, []library.SubtitleTrack{bitmap})
 		assertTracks(t, "GetWithTracks", mustGetFile(t, db, file.ID), nil, []library.SubtitleTrack{bitmap})
 
@@ -563,7 +563,7 @@ func TestMediaFileTracks(t *testing.T) {
 		runDirect(t, path, `UPDATE subtitle_track SET unsupported_reason = 'conversion failed: ffmpeg exited with status 3'`)
 		withTracks(t, db, file, nil, []library.SubtitleTrack{forcedSubs()})
 		failed := forcedSubs()
-		failed.UnsupportedReason = ptr("conversion failed: ffmpeg exited with status 3")
+		failed.UnsupportedReason = new("conversion failed: ffmpeg exited with status 3")
 		assertTracks(t, "GetWithTracks after an unchanged re-probe", mustGetFile(t, db, file.ID), nil, []library.SubtitleTrack{failed})
 		file.SizeBytes++
 		withTracks(t, db, file, nil, []library.SubtitleTrack{forcedSubs()})
@@ -603,7 +603,7 @@ func TestMediaFileTracks(t *testing.T) {
 
 				want := forcedSubs()
 				if tc.keeps {
-					want.WebVTTName = ptr("sb_c0ffee")
+					want.WebVTTName = new("sb_c0ffee")
 				}
 				assertTracks(t, "GetWithTracks", mustGetFile(t, db, file.ID), nil, []library.SubtitleTrack{want})
 			})
@@ -626,7 +626,7 @@ func TestMediaFileTracks(t *testing.T) {
 			withTracks(t, db, file, nil, []library.SubtitleTrack{forcedSubs()})
 
 			want := forcedSubs()
-			want.WebVTTName = ptr("sb_c0ffee")
+			want.WebVTTName = new("sb_c0ffee")
 			assertTracks(t, "GetWithTracks", mustGetFile(t, db, file.ID), nil, []library.SubtitleTrack{want})
 		})
 	})

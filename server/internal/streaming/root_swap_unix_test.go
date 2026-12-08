@@ -225,10 +225,7 @@ func runRootSwapRace(t *testing.T, stream *streaming.Streamer, token, root, stag
 		)
 
 		for range rootSwapWorkers {
-			serving.Add(1)
-			go func() {
-				defer serving.Done()
-
+			serving.Go(func() {
 				for range rootSwapServes {
 					select {
 					case <-abandon:
@@ -255,7 +252,7 @@ func runRootSwapRace(t *testing.T, stream *streaming.Streamer, token, root, stag
 						return
 					}
 				}
-			}()
+			})
 		}
 		serving.Wait()
 

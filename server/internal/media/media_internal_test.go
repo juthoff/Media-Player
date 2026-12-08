@@ -92,8 +92,7 @@ func TestProbeNamesTheTrampolineFailure(t *testing.T) {
 				if wantCap := strconv.FormatUint(childProcessCap, 10); !strings.Contains(err.Error(), wantCap) {
 					t.Errorf("Probe() = %q, want it to name the cap %s the budget was spent against", err, wantCap)
 				}
-				var probeErr *ProbeError
-				if errors.As(err, &probeErr) {
+				if _, ok := errors.AsType[*ProbeError](err); ok {
 					t.Errorf("Probe() = %v, want no *ProbeError in it: ffprobe never ran, so the "+
 						"file was not refused and its row must not be dropped", err)
 				}
