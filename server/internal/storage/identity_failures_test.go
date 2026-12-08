@@ -135,7 +135,7 @@
 // Out of scope:
 //   - RowsAffected failing in Revoke, Approve or Claim. sql.Result is a
 //     driverResult that forwards straight to the driver, and this driver's
-//     implementation — modernc.org/sqlite@v1.56.0/result.go:36-42 — returns a
+//     implementation — result.RowsAffected in modernc.org/sqlite@v1.64.0 — returns a
 //     count it captured at Exec time with a nil error on every path, including
 //     the nil-receiver one, so no index state reaches that branch. All three
 //     methods read the count through requireAffected, whose error branch

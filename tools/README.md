@@ -98,6 +98,7 @@ There is no Swift step, and there will not be one — see [`../ios/README.md`](.
 | `generate.models: true` | Types for every component schema, plus per-operation `Params` structs. |
 | `generate.std-http-server: true` | A `ServerInterface` and a `net/http` mux using Go 1.22 method patterns. |
 | `output-options.type-mapping`: `string`/`binary` → `[]byte` | The default is `openapi_types.File`, a multipart helper a non-strict server never constructs. |
+| `output-options.struct-tags`: the `json` tag gets `,omitempty` on every optional property | Since v2.9.0 the default drops it from a property that is optional and `nullable: true`, which would send `"key": null` where the key used to be left out. The handler tests in `server/internal/api` pin the omission, and the web client reads several of those keys as absent-or-string (#1438). |
 | `compatibility:` left empty | The contract wraps `$ref`s in a single-element `allOf` to attach descriptions. `old-merge-schemas` and `old-allof-sibling-merging` would turn those back into anonymous structs — `progress` would stop being a `*Progress`. |
 
 **Not `strict-server`**, and that is the significant one. A strict server's typed response envelope

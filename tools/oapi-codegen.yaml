@@ -9,7 +9,7 @@
 #
 # Unknown keys are rejected rather than ignored, so a typo below fails the run.
 
-package: gen  # must match the last path segment of the -o flag in tools/generate.sh
+package: gen # must match the last path segment of the -o flag in tools/generate.sh
 
 # `output:` is deliberately absent. oapi-codegen resolves it against the working
 # directory, and the config value takes precedence over the -o flag rather than
@@ -46,6 +46,19 @@ output-options:
       formats:
         binary:
           type: "[]byte"
+
+  # Every optional property keeps `,omitempty`, nullable ones included. Since
+  # v2.9.0 the generator's default json tag drops it from a property that is
+  # optional and `nullable: true`, so a nil pointer is sent as `"key": null`
+  # where v2.8.0 left the key out. The contract's rule is that an optional key
+  # with nothing to say is omitted, the web client reads several of them as
+  # absent-or-string, and the handler tests in server/internal/api pin the
+  # omission (#1438). A required property never carries the option, nullable
+  # or not, exactly as before.
+  struct-tags:
+    tags:
+      - name: json
+        template: "{{.FieldName}}{{if .IsOptional}},omitempty{{end}}"
 
 # `compatibility:` is deliberately empty. The contract attaches descriptions to
 # $refs by wrapping them in a single-element allOf, and the current defaults
