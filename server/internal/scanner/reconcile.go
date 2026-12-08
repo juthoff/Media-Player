@@ -104,6 +104,68 @@ type rootIndex struct {
 	episodes map[string]library.Episode
 }
 
+// rootPass is the state the title passes of one root share during one scan:
+// what scanRoot's earlier passes settled about the root, held in one value so
+// that a pass takes it whole rather than each piece as its own parameter.
+// reconcileTitles and reconcileSeries are its methods, and reconcileTitles
+// runs reconcileSeries on the same pass.
+//
+// scanRoot builds it, once per root per scan, after the removal pass, the
+// thumbnails and the sidecars have produced what it holds and immediately
+// before the titles are written. It lasts for that one call: nothing keeps it
+// once scanRoot returns, and no pass is shared between roots or scans.
+//
+// No method assigns a field, so every field holds the value scanRoot gave it
+// for as long as the pass lives. lib, routes, removed, images, desc and
+// reapable are read-only, and so is everything they refer to. What a method
+// may write is what the other three refer to, and each is the very object
+// scanRoot holds, so scanRoot sees the write once the method returns:
+// reconcileTitles deletes from index.movies and index.episodes and sets
+// plan.lost; reconcileSeries has plan record the lookalike collisions of its
+// parses and sets summary.AmbiguousSeasons. index.files, index.byPath,
+// index.series and index.seasons are read-only like the rest.
+//
+// Not safe for concurrent use, and nothing guards it: its methods run one
+// after the other on the goroutine scanRoot runs on. No worker goroutine
+// touches a field. thumbnailAll's workers fill images under that function's
+// own mutex, and it waits for every one of them before it returns the map
+// scanRoot puts here.
+type rootPass struct {
+	// scanner is the Scanner whose scan this is. A pass reaches the database,
+	// the logger and the Scanner's own helpers through it.
+	scanner *Scanner
+	// lib is the root being reconciled, a copy of the one scanRoot was given.
+	lib library.Library
+	// index is the snapshot loadRoot took of the root, a copy of scanRoot's
+	// rootIndex and so the same maps. reconcileTitles deletes from its movies
+	// and episodes, as those fields' own docs say.
+	index rootIndex
+	// plan is the root's series plan, the one scanRoot goes on to read its
+	// withheld folders and collisions from. Nil for a root with no series to
+	// write or prune, on which reconcileTitles never runs reconcileSeries.
+	plan *seriesPlan
+	// routes is the root's indexed files split by what each becomes, as
+	// routeFiles settled it. Its three maps are scanRoot's own.
+	routes routedFiles
+	// removed is the rows the removal pass tombstoned this scan, in path
+	// order. Nil when it tombstoned none, and for a root whose removal pass
+	// scanRoot skipped.
+	removed []library.MediaFile
+	// images is the thumbnails this scan cached, keyed by media file
+	// identifier, as thumbnailAll returned them.
+	images map[string]string
+	// desc is what the root's sidecars said, as readSidecars returned it. Nil
+	// for a root with no sidecars at all.
+	desc *descriptions
+	// summary is the root's summary, the one scanRoot returns. reconcileSeries
+	// sets its AmbiguousSeasons.
+	summary *LibrarySummary
+	// reapable is removeVanished's set of media_file rows this walk confirmed
+	// gone, keyed by identifier. Nil for a root with no plan, and for one
+	// whose removal pass scanRoot skipped.
+	reapable map[string]struct{}
+}
+
 // scanRoot walks one root and reconciles it into the index.
 //
 // The order of the passes is the design, and none of them commutes:
@@ -630,7 +692,24 @@ func (s *Scanner) scanRoot(
 	// the cost and the alternative it records.
 	desc := s.readSidecars(ctx, lib, walked.sidecars, indexed)
 
-	parseFindings, err := s.reconcileTitles(ctx, lib, plan, routes, removed, index, images, desc, &summary, reapable)
+	// Built here, once everything it holds is settled, and from this point the
+	// only readers of index, routes, removed, images, desc and reapable are its
+	// methods. What is read again below is lib, which no pass writes, and plan
+	// and summary, which the pass holds by pointer, so they are the same
+	// objects.
+	pass := &rootPass{
+		scanner:  s,
+		lib:      lib,
+		index:    index,
+		plan:     plan,
+		routes:   routes,
+		removed:  removed,
+		images:   images,
+		desc:     desc,
+		summary:  &summary,
+		reapable: reapable,
+	}
+	parseFindings, err := pass.reconcileTitles(ctx)
 	if err != nil {
 		return summary, nil, nil, err
 	}

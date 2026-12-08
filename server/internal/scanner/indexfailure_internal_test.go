@@ -361,9 +361,12 @@ func TestReconcileSeriesPropagatesEachPassFailure(t *testing.T) {
 			s := deadScanner(t)
 			var summary LibrarySummary
 
-			findings, err := s.reconcileSeries(t.Context(), seriesLibrary(),
-				s.planSeries(seriesLibrary(), current, false, false, nil, tc.index),
-				current, nil, tc.index, nil, nil, &summary, nil)
+			findings, err := (&rootPass{
+				scanner: s, lib: seriesLibrary(),
+				plan:   s.planSeries(seriesLibrary(), current, false, false, nil, tc.index),
+				routes: routedFiles{episodes: current}, removed: nil, index: tc.index, images: nil, desc: nil,
+				summary: &summary, reapable: nil,
+			}).reconcileSeries(t.Context())
 			if err == nil {
 				t.Fatalf("reconcileSeries() = nil error against a closed index, want the failure "+
 					"from %s — the staging makes that the first call this pass reaches, and a "+

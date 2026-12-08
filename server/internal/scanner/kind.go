@@ -113,8 +113,9 @@ func (r routedFiles) indexed() map[string]library.MediaFile {
 	return all
 }
 
-// reconcileTitles writes the root's titles from routes, and moves every file
-// whose kind changed since the last scan from its old title to its new one.
+// reconcileTitles writes the root's titles from rp.routes, and moves every
+// file whose kind changed since the last scan from its old title to its new
+// one.
 //
 // The order is what keeps a file from holding two titles, or an episode slot
 // from being held by a title that is going:
@@ -122,13 +123,14 @@ func (r routedFiles) indexed() map[string]library.MediaFile {
 //  1. The movie and episode rows of every skipped file go first, through
 //     DropTitles, so the slots they held are free before any episode is
 //     written.
-//  2. Films are written, from routes.movies.
+//  2. Films are written, from rp.routes.movies, by reconcileMovies.
 //  3. A file that was an episode and is now a film settles onto its film:
 //     its positions move and its episode row goes, again before any episode
 //     is written, so the slot it held is free.
-//  4. Series, seasons and episodes are written from routes.episodes, when
-//     there is a plan, and seasons and series left empty — by the removal
-//     pass or by steps 1 and 3 — are pruned at its end.
+//  4. Series, seasons and episodes are written from rp.routes.episodes, by
+//     reconcileSeries on this same pass, when rp.plan is not nil, and
+//     seasons and series left empty — by the removal pass or by steps 1 and
+//     3 — are pruned at its end.
 //  5. A file that was a film and is now an episode settles onto its episode.
 //     Films hold no slot, so this can wait until the episode is written.
 //
@@ -138,51 +140,48 @@ func (r routedFiles) indexed() map[string]library.MediaFile {
 // scan can place it again. The old row stands in the index snapshot too, and
 // an episode row steps 1 and 3 removed is deleted from it, so writeEpisodes'
 // slot-holder pass never waits on an episode that is gone.
-func (s *Scanner) reconcileTitles(
-	ctx context.Context,
-	lib library.Library,
-	plan *seriesPlan,
-	routes routedFiles,
-	removed []library.MediaFile,
-	index rootIndex,
-	images map[string]string,
-	desc *descriptions,
-	summary *LibrarySummary,
-	reapable map[string]struct{},
-) ([]finding, error) {
+//
+// Of the pass it writes two things, both before step 4 reads them: it deletes
+// from rp.index.movies the film of every file step 1 dropped and from
+// rp.index.episodes the episode of every file steps 1 and 3 took one from,
+// and, when rp.plan is not nil, it sets rp.plan.lost to the series those
+// episodes belonged to. It assigns no field of the pass. The findings are
+// reconcileMovies' followed by reconcileSeries', and nil on every error
+// return.
+func (rp *rootPass) reconcileTitles(ctx context.Context) ([]finding, error) {
 	// lost is every series that lost an episode in steps 1 and 3, stamped as
 	// changed by reconcileSeries alongside those the removal pass emptied.
 	lost := make(map[string]struct{})
 	forget := func(mediaFileID string) {
-		if episode, ok := index.episodes[mediaFileID]; ok {
+		if episode, ok := rp.index.episodes[mediaFileID]; ok {
 			lost[episode.SeriesID] = struct{}{}
-			delete(index.episodes, mediaFileID)
+			delete(rp.index.episodes, mediaFileID)
 		}
 	}
 
 	var drop []string
-	for _, relPath := range slices.Sorted(maps.Keys(routes.skipped)) {
-		id := routes.skipped[relPath].ID
-		_, film := index.movies[id]
-		_, episode := index.episodes[id]
+	for _, relPath := range slices.Sorted(maps.Keys(rp.routes.skipped)) {
+		id := rp.routes.skipped[relPath].ID
+		_, film := rp.index.movies[id]
+		_, episode := rp.index.episodes[id]
 		if film || episode {
 			drop = append(drop, id)
 		}
 	}
-	if err := s.db.MediaFiles().DropTitles(ctx, drop); err != nil {
+	if err := rp.scanner.db.MediaFiles().DropTitles(ctx, drop); err != nil {
 		return nil, err
 	}
 	for _, id := range drop {
-		delete(index.movies, id)
+		delete(rp.index.movies, id)
 		forget(id)
 	}
 
-	findings, err := s.reconcileMovies(ctx, lib, routes.movies, index, images, desc)
+	findings, err := rp.scanner.reconcileMovies(ctx, rp.lib, rp.routes.movies, rp.index, rp.images, rp.desc)
 	if err != nil {
 		return nil, err
 	}
 
-	settled, err := s.db.MediaFiles().SettleKinds(ctx, kindChanges(routes.movies, index.episodes, library.ItemMovie))
+	settled, err := rp.scanner.db.MediaFiles().SettleKinds(ctx, kindChanges(rp.routes.movies, rp.index.episodes, library.ItemMovie))
 	if err != nil {
 		return nil, err
 	}
@@ -190,16 +189,16 @@ func (s *Scanner) reconcileTitles(
 		forget(change.MediaFileID)
 	}
 
-	if plan != nil {
-		plan.lost = lost
-		seriesFindings, err := s.reconcileSeries(ctx, lib, plan, routes.episodes, removed, index, images, desc, summary, reapable)
+	if rp.plan != nil {
+		rp.plan.lost = lost
+		seriesFindings, err := rp.reconcileSeries(ctx)
 		if err != nil {
 			return nil, err
 		}
 		findings = append(findings, seriesFindings...)
 	}
 
-	if _, err := s.db.MediaFiles().SettleKinds(ctx, kindChanges(routes.episodes, index.movies, library.ItemEpisode)); err != nil {
+	if _, err := rp.scanner.db.MediaFiles().SettleKinds(ctx, kindChanges(rp.routes.episodes, rp.index.movies, library.ItemEpisode)); err != nil {
 		return nil, err
 	}
 	return findings, nil
