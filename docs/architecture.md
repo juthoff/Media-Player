@@ -33,37 +33,45 @@ tag cannot send one: issue #26 settled that in
 content-addressed id itself the capability. `webui/` embeds the bundle
 `make build` copies from `web/dist`, which `api/` serves from its fallback route
 ([0031](decisions/0031-serve-the-web-client-outside-the-contract.md)); `web/src/` is
-React, Vite and Vitest, and its player page loads a title and a signed stream
-URL with the device token it keeps in `localStorage`
-([0026](decisions/0026-keep-the-device-token-in-localstorage.md)), plays it, and
-renews the URL once it expires. Pairing and the library pages are not built yet; the library
-pages and the player's controls follow a Netflix-inspired design
+React, Vite and Vitest, and it is built too: a device pairs on the pairing
+screen and keeps its token in `localStorage`
+([0026](decisions/0026-keep-the-device-token-in-localstorage.md)), the paired app
+offers a home page, Movies and Series grids, search and a title detail, and the
+player page loads a title and a signed stream URL with that token, plays it, and
+renews the URL once it expires. The library pages and the player's controls
+follow a Netflix-inspired design
 ([0036](decisions/0036-model-the-web-client-on-a-streaming-service-ui.md)).
 
 | Path | Responsibility |
 |---|---|
 | `contracts/openapi.yaml` | The API, and the only place it is defined. Everything under "Generated code" below comes from this file. |
 | `server/cmd/mediaserver/` | Entrypoint. Wiring only: read config, open the index, start the HTTP server. |
+| `server/internal/addrgroup/` | The key an address is counted by under a per-address-group cap: an IPv6 /64, or a single IPv4 address. |
 | `server/internal/api/` | HTTP handlers, implementing the interfaces generated from the contract. |
 | `server/internal/auth/` | Device tokens, the pairing flow that issues them, and the admin token. |
 | `server/internal/config/` | Library roots, paths and secrets, as supplied by the add-on options. |
+| `server/internal/fakeexec/` | Test support only: stages the stand-in `ffprobe` and `ffmpeg` scripts tests exec. Never imported by shipped code. |
 | `server/internal/library/` | The domain: movies, series, seasons, episodes. No I/O. |
 | `server/internal/media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection, including a file's embedded MP4 tags, thumbnail extraction, and the bounded conversion of a subtitle track or sidecar to WebVTT — and the bounded reader for a title's Kodi-style `.nfo` sidecar, which reads its plot and its `<genre>` elements, and the root-confined check of a subtitle file beside a video, which opens it without reading it. |
+| `server/internal/memlimit/` | A re-exec trampoline that bounds a child process's total virtual memory. |
 | `server/internal/naming/` | Path and episode-number parsing, including the per-season absolute-versus-relative detection, with a file's embedded season, episode and title taking precedence over its path, and the series keyed by an embedded show name for TV-Show files in no series folder; and the one rule for a track's language, embedded or a sidecar's filename suffix, which stores every code in its canonical BCP 47 form — de for de, deu and ger alike, pt-BR for pt-br with its script or region kept — so a language preference matches across the codes a file may carry (#623, #625). |
+| `server/internal/realffmpeg/` | Test support only: the skip gates and the fixture the memory-ceiling tests of `media/` and `scanner/` share. Never imported by shipped code. |
+| `server/internal/rootdir/` | Opens a library root or a cache directory as an `*os.Root`, refusing one that is a symlink or not the directory its Lstat saw. |
 | `server/internal/scanner/` | The incremental walk: reconcile what is on disk against what is in the index, routing each file by its embedded media kind with the root's type as the default (ADR 0022), and taking each field from the file's embedded tag, then its `.nfo` sidecar, then its path (ADR 0021); recording the `.srt`, `.vtt` and `.ass` files beside each video as its subtitle tracks, with the language and forced or SDH flag their names give, compared in Unicode NFC, re-examining only the ones whose size or modification time changed (#606, #625); and converting every text subtitle track to a cached WebVTT file once, named by its content, reconverting only after a change and sweeping what no row names (#607). |
 | `server/internal/storage/` | SQLite, migrations and repositories. |
 | `server/internal/streaming/` | HTTP range serving and HMAC-signed stream URLs. |
 | `server/internal/webui/` | `go:embed` of the built web assets. |
 | `server/migrations/` | Schema migrations. |
 | `server/*_test.go` | Repo-level checks: the contract, the codegen script, the Makefile and the CI workflow. They sit at the module root rather than in a package because their subject is a repository artefact, and this is the only Go module `make test` runs. |
-| `packages/api-client/` | Generated TypeScript client. An npm workspace. |
-| `web/` | The React + Vite PWA. Reaches the server only through `packages/api-client`. |
+| `packages/api-client/` | The TypeScript types generated from the contract: types only, no client object. An npm workspace. |
+| `web/` | The React + Vite PWA. Reaches the server only through its own client, `web/src/api/client.ts`, which is typed by `packages/api-client`. |
 | `ios/` | Placeholder for a future SwiftUI client — see [0004](decisions/0004-react-pwa-instead-of-native-ios.md). |
 | `deploy/addon/` | Home Assistant add-on: `config.yaml` and Dockerfile. |
-| `deploy/docker-compose.yml` | Local development only — not how the add-on runs. Not written yet. |
-| `tools/` | Codegen entrypoint (`generate.sh`) and its `oapi-codegen.yaml` config. |
+| `deploy/image/` | The development image for `linux/arm64` and `linux/amd64`: a Dockerfile for running the server on a laptop. Not how the server is deployed. |
+| `deploy/docker-compose.yml` | Local development only — not how the add-on runs. Starts the development image against one folder on this machine, configured by `deploy/mediaserver.compose.yaml`. |
+| `tools/` | The codegen entrypoint (`generate.sh`) and its `oapi-codegen.yaml` config, the generated-tree drift check (`check-generated.sh`), the tracked-binary check (`check-binaries.sh`) and the browser playback check's driver (`playback-check.sh`). |
 | `docs/decisions/` | Architecture decision records. |
-| `.github/workflows/` | CI: runs `make test` on every push and pull request. |
+| `.github/workflows/` | `ci.yml` runs `make test` and the jobs beside it on every push and pull request; `audit.yml` runs `make audit` weekly; `publish-addon.yml` publishes the add-on image when a version tag is pushed. |
 
 Each of these directories carries the detail this table leaves out — how it
 works and why it is arranged that way. For most that is a `README.md`. The Go
