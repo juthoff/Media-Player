@@ -40,8 +40,8 @@ ESLint applies the JavaScript and typescript-eslint recommended sets, typescript
 type-checked rules (`no-floating-promises`, `no-misused-promises`, the `no-unsafe-*` family; #652)
 through the TypeScript project service, which is why lint takes a few seconds, plus eslint-plugin-react-hooks'
 v7 `recommended` set, the React Compiler rules (`use-memo`, `set-state-in-effect`, `refs`, …)
-included, every one raised to an error (#651); style is Prettier's alone. One file-scoped exception,
-`set-state-in-effect` off for `src/player/Player.tsx`, waits on #1272.
+included, every one raised to an error (#651); style is Prettier's alone. No file is exempt from
+any of them.
 Markdown is not formatted. `npm run format` at the root rewrites everything `lint` would reject.
 
 `typescript`, `eslint` and `prettier` are not dependencies here. It is pinned once at the workspace root, so `web/` and
@@ -106,8 +106,12 @@ one.
 
 **No Service Worker, despite "PWA".** Service Workers require HTTPS, the LAN runs plain HTTP
 ([ADR 0006](../docs/decisions/0006-lan-only-plain-http.md)), and offline caching is pointless for a
-server you can only reach from home. The PWA part is the install-to-home-screen manifest, not the
-offline story.
+server you can only reach from home. Nor is there a web app manifest today: `index.html` links
+none, and nothing in the build emits one. What the app has of a PWA is that it runs from the Home
+Screen. Safari's Add to Home Screen works on any page, the pairing card and a banner in the paired
+app suggest it ([`src/shell/README.md`](src/shell/README.md), #1298), and a page opened that way
+keeps its stored device token
+([ADR 0026](../docs/decisions/0026-keep-the-device-token-in-localstorage.md)).
 
 **Playback is a plain `<video src>` pointed at a signed stream URL.** The server never transcodes
 ([ADR 0005](../docs/decisions/0005-direct-play-only.md)); the library is already H.264/HEVC + AAC in
