@@ -33,7 +33,7 @@ override CGO_ENABLED := 0
 export CGO_ENABLED
 
 # Override hooks, for pinning a toolchain without editing this file:
-# `make GO=go1.25.3 build`.
+# `make GO=go1.27.4 build`.
 GO         ?= go
 GOFMT      ?= gofmt
 NPM        ?= npm

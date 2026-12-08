@@ -40,7 +40,7 @@ web client, which every path no operation claims is served from
 | `cmd/mediaserver/` | The entrypoint. Wiring only: read config, open the index, start the HTTP server. |
 | `internal/` | Everything the server does. See [`internal/README.md`](internal/README.md). |
 | `migrations/` | SQLite schema migrations, and the `go:embed` that carries them into the binary. |
-| `go.mod`, `go.sum` | The module — `github.com/juthoff/Media-Player/server`, Go 1.26, with the toolchain pinned to an exact 1.26 patch release ([ADR 0034](../docs/decisions/0034-pin-the-go-toolchain.md)). The only Go module in the repository. |
+| `go.mod`, `go.sum` | The module — `github.com/juthoff/Media-Player/server`, Go 1.27, with the toolchain pinned to an exact 1.27 patch release ([ADR 0034](../docs/decisions/0034-pin-the-go-toolchain.md)). The only Go module in the repository. |
 | the `_test.go` files beside `go.mod` | Repository-level checks: the contract, the generated trees, the scripts, the workflows, the Dockerfiles, the Makefile and the toolchain pins. See below. |
 | `testdata/openapi.yaml` | A committed symlink to `../../contracts/openapi.yaml`, through which every test that reads the contract opens it, so `go test`'s cache sees a contract edit (#33). See below. |
 
