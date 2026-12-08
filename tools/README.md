@@ -196,8 +196,9 @@ under `LC_ALL=C` so the character ranges are plain ASCII and an invalid UTF-8 by
 ## Design
 
 **Generator versions are pinned where each toolchain can verify them**, never here — the `tool`
-directive in `server/go.mod` for oapi-codegen, exact `devDependencies` in
-`packages/api-client/package.json` for openapi-typescript and TypeScript. That keeps a generator
+directive in `server/go.mod` for oapi-codegen, an exact `devDependencies` entry in
+`packages/api-client/package.json` for openapi-typescript, and one in the root `package.json` for
+TypeScript, which is pinned once for every workspace and hoisted. That keeps a generator
 upgrade and a configuration change in separate, separately reviewable diffs, and it means each
 toolchain enforces its own pin rather than trusting a shell script to.
 
