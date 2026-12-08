@@ -22,16 +22,16 @@ GitHub renders a README in `.github/` on the repository's front page instead of 
 ## How it works
 
 ```
-push / pull_request ─┬─► test:        checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► apt ffmpeg ─► npm ci ─► make test ─► make check-generated ─► make test-root ─► make check-webui-embedded
-                     ├─► race:        checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► apt ffmpeg ─► npm ci ─► make test-race
-                     ├─► addon-image: checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► make addon-image
-                     ├─► image:       checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► buildx ─► make image
-                     ├─► playback:    checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► make test-playback
-                     └─► stories:     checkout ─► setup-node 22 ─► npm ci ─► playwright install --with-deps chromium ─► make test-stories
+push / pull_request ─┬─► test:        checkout ─► setup-go (server/go.mod) ─► setup-node 26 ─► apt ffmpeg ─► npm ci ─► make test ─► make check-generated ─► make test-root ─► make check-webui-embedded
+                     ├─► race:        checkout ─► setup-go (server/go.mod) ─► setup-node 26 ─► apt ffmpeg ─► npm ci ─► make test-race
+                     ├─► addon-image: checkout ─► setup-go (server/go.mod) ─► setup-node 26 ─► npm ci ─► QEMU arm64 ─► make addon-image
+                     ├─► image:       checkout ─► setup-go (server/go.mod) ─► setup-node 26 ─► npm ci ─► QEMU arm64 ─► buildx ─► make image
+                     ├─► playback:    checkout ─► setup-go (server/go.mod) ─► setup-node 26 ─► npm ci ─► make test-playback
+                     └─► stories:     checkout ─► setup-node 26 ─► npm ci ─► playwright install --with-deps chromium ─► make test-stories
 
-schedule (Mon) / workflow_dispatch ─► audit: checkout ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► make audit
+schedule (Mon) / workflow_dispatch ─► audit: checkout ─► setup-go (server/go.mod) ─► setup-node 26 ─► npm ci ─► make audit
 
-push of tag v* ─► build:   checkout (full history) ─► refuse unless an ancestor of origin/main ─► setup-go (server/go.mod) ─► setup-node 22 ─► npm ci ─► QEMU arm64 ─► make addon-image ─► docker save + sha256 ─► upload artifact
+push of tag v* ─► build:   checkout (full history) ─► refuse unless an ancestor of origin/main ─► setup-go (server/go.mod) ─► setup-node 26 ─► npm ci ─► QEMU arm64 ─► make addon-image ─► docker save + sha256 ─► upload artifact
                      │ (needs: digest output, artifact)
                      └─► publish: checkout ─► download artifact ─► sha256sum -c ─► docker load ─► docker login ghcr.io ─► make addon-tag-push TAG=<tag>
 ```
@@ -63,7 +63,7 @@ skip that would otherwise turn green without checking anything:
 | Step | Without it |
 |---|---|
 | `setup-go` reading `server/go.mod` | The runner's preinstalled Go might be older than the `go` directive. |
-| `setup-node` 22 | `package.json` declares `engines.node >=22`. |
+| `setup-node` 26 | `package.json` declares `engines.node >=26`, and with `engine-strict=true` `npm ci` refuses any older Node. `server/ci_workflow_test.go` keeps every workflow's `node-version` and `engines.node` on the same line. |
 | `apt-get install ffmpeg` | `server/internal/media/` integration tests skip because `ffprobe` and `ffmpeg` are not on PATH. |
 | `npm ci` | `typecheck-web` and `lint-web` print "node_modules not installed" and skip, and `lint-contract` prints "@redocly/cli not installed" and skips. `check-generated` fails, because `tools/generate.sh` refuses to run without openapi-typescript. In `addon-image`, `build-web` fails because Vite is missing. |
 | `setup-qemu-action` (`addon-image` and `image`) | The Dockerfile's `RUN` steps execute arm64 binaries, which an amd64 runner cannot run without binfmt emulation. |

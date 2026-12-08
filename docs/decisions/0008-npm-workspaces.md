@@ -8,6 +8,9 @@ here on 2026-08-18 for [#24](https://github.com/juthoff/Media-Player/issues/24).
 Follows from [0004](0004-react-pwa-instead-of-native-ios.md) and
 [0007](0007-openapi-as-the-shared-contract.md), which are why the repository
 holds TypeScript workspaces at all.
+Corrected 2026-12-07 for
+[#1440](https://github.com/juthoff/Media-Player/issues/1440): the decision
+stands, but the Node version it names does not — see **Corrections** at the end.
 
 ## Context
 
@@ -71,3 +74,18 @@ Node 22 or newer and npm 10 or newer are required, enforced by `engines` and
   `.gitignore` names neither `pnpm-lock.yaml` nor `yarn.lock`, so a second
   lockfile would be committed without complaint. This is a convention, not a
   mechanism, and review is the only gate on it.
+
+## Corrections
+
+Corrected 2026-12-07 for
+[#1440](https://github.com/juthoff/Media-Player/issues/1440). The decision above
+stands: npm workspaces are still the only supported layout, with one root
+lockfile and every command run from the root. One statement of fact in it does
+not.
+
+- **"Node 22 or newer and npm 10 or newer are required, enforced by `engines`
+  and `engine-strict=true`."** Node 22 reaches end of life on 2027-04-30, so the
+  root `package.json` now declares `engines.node >=26`, the Active LTS line, and
+  every workflow's `setup-node` installs 26. npm 10 or newer is still the npm
+  requirement. `server/ci_workflow_test.go` (`TestNodeLineIsOneEverywhere`)
+  keeps the workflows and `engines.node` on the same line.

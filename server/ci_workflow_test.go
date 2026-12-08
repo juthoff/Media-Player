@@ -28,8 +28,9 @@
 //     `server/go.mod`, so CI builds with the Go version the module declares
 //     rather than a second copy of it
 //  5. Node toolchain — checks: at least one step uses `actions/setup-node@…`,
-//     and every such step in every job has `with.node-version` equal to 22, as
-//     a string or an integer
+//     and every such step in every job has `with.node-version` equal to
+//     ciNodeMajor (26, the Active LTS line, issue #1440), as a string or an
+//     integer
 //  6. ffmpeg — checks: a step whose `run` contains both `apt-get install` and
 //     `ffmpeg` sits in the same job as, and at a lower index than, the
 //     `make test` step, so the media tests that shell out to ffprobe/ffmpeg
@@ -209,6 +210,13 @@
 //     test rule's prerequisites do not include it, `make -n test-stories`
 //     prints `test:stories`, and web/vite.config.ts contains neither
 //     `storybookTest` nor `browser:`
+//  21. One Node line everywhere (issue #1440) — checks: every step whose
+//     `uses` starts with `actions/setup-node@` in audit.yml and
+//     publish-addon.yml has `with.node-version` equal to ciNodeMajor (ci.yml's
+//     are scenario 5's), each of the two has at least one such step, and the
+//     root package.json's
+//     `engines.node` is exactly `>=` plus ciNodeMajor, so the version CI
+//     installs and the one npm enforces locally cannot drift apart
 //
 // Scenarios 7, 8 and 9 run through checkWorkflowRunsOnGitHubHostedUbuntu,
 // checkWorkflowGrantsReadOnlyContents, checkWorkflowPinsActionsToCommitSHAs
@@ -221,6 +229,7 @@
 package server_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -237,6 +246,18 @@ import (
 // ciWorkflowPath is the workflow file under test, relative to the repository
 // root makefileRoot finds.
 const ciWorkflowPath = ".github/workflows/ci.yml"
+
+// ciNodeMajor is the Node release line every workflow's setup-node installs
+// and the root package.json's engines.node requires (scenarios 5 and 21).
+const ciNodeMajor = "26"
+
+// nodeWorkflowPaths are the workflows other than ci.yml that install Node,
+// relative to the repository root makefileRoot finds (scenario 21); ci.yml's
+// own setup-node steps are scenario 5's.
+var nodeWorkflowPaths = []string{
+	".github/workflows/audit.yml",
+	".github/workflows/publish-addon.yml",
+}
 
 // ciPinnedBuildkit matches the whole value of a setup-buildx `image=` driver
 // option: moby/buildkit, bare or under docker.io, pinned by sha256 digest.
@@ -350,11 +371,11 @@ func TestCIWorkflowSetsUpToolchains(t *testing.T) {
 		// input is the `with` key under test.
 		input string
 		// want is the input's value, rendered with fmt.Sprint so the integer
-		// 22 and the string "22" compare equal.
+		// 26 and the string "26" compare equal.
 		want string
 	}{
 		{name: "setup-go reads server/go.mod", action: "actions/setup-go@", input: "go-version-file", want: "server/go.mod"},
-		{name: "setup-node pins Node 22", action: "actions/setup-node@", input: "node-version", want: "22"},
+		{name: "setup-node pins the Node line", action: "actions/setup-node@", input: "node-version", want: ciNodeMajor},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -380,6 +401,53 @@ func TestCIWorkflowSetsUpToolchains(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestNodeLineIsOneEverywhere pins scenario 21: the workflows besides ci.yml
+// that install Node install ciNodeMajor, and the root package.json's
+// engines.node asks for that line or later, so CI and a local `npm ci` run the
+// same Node. Together with scenario 5 it covers every setup-node step.
+func TestNodeLineIsOneEverywhere(t *testing.T) {
+	t.Parallel()
+
+	for _, path := range nodeWorkflowPaths {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+
+			wf := loadWorkflow(t, path, "the workflow installs Node (issue #1440)")
+			found := 0
+			for _, id := range sortedJobIDs(wf) {
+				for i, step := range wf.Jobs[id].Steps {
+					if !strings.HasPrefix(step.Uses, "actions/setup-node@") {
+						continue
+					}
+					found++
+					if got := fmt.Sprint(step.With["node-version"]); got != ciNodeMajor {
+						t.Errorf("job %s step %d: setup-node with.node-version = %q, want %q", id, i, got, ciNodeMajor)
+					}
+				}
+			}
+			if found == 0 {
+				t.Errorf("%s has no actions/setup-node step", path)
+			}
+		})
+	}
+
+	t.Run("package.json engines.node", func(t *testing.T) {
+		t.Parallel()
+
+		var manifest struct {
+			// Engines is the manifest's `engines` map, keyed by runtime.
+			Engines map[string]string `json:"engines"`
+		}
+		raw := readRepoFile(t, "package.json", "the npm workspace root declares engines (issue #1440)")
+		if err := json.Unmarshal([]byte(raw), &manifest); err != nil {
+			t.Fatalf("parse package.json: %v", err)
+		}
+		if got, want := manifest.Engines["node"], ">="+ciNodeMajor; got != want {
+			t.Errorf("package.json engines.node = %q, want %q", got, want)
+		}
+	})
 }
 
 // ciBuildxBuilderProblems returns one human-readable problem per

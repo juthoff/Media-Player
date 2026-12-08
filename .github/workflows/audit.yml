@@ -39,10 +39,10 @@ jobs:
             server/go.sum
             server/govulncheck.sum
 
-      # package.json declares node >=22 in engines.
+      # package.json declares node >=26 in engines.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
 
       # npm audit reads the lockfile, but installing first means it audits the
