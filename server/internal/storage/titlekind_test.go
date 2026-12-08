@@ -28,7 +28,7 @@
 //  7. a file now of a kind this server does not index — checks: that
 //     DropTitles removes both its movie and its episode row and leaves the
 //     media_file row and the recorded position in place
-//  8. a DropTitles batch that spans tombstoneManyChunkSize's boundary drops
+//  8. a DropTitles batch that spans idChunkSize's boundary drops
 //     every named file's titles and nothing else (#1477) — checks, for a batch
 //     of exactly one chunk, one chunk plus one and two chunks plus one: the
 //     error, that no movie and no episode row under the batch's root survives,
@@ -391,7 +391,7 @@ func TestDropTitlesPastOneChunk(t *testing.T) {
 	t.Parallel()
 
 	// chunk is how many media file identifiers DropTitles binds into one DELETE.
-	const chunk = storage.TombstoneManyChunkSize
+	const chunk = storage.IDChunkSize
 
 	for _, tc := range []struct {
 		// name is the subtest's name: the batch size, said against the boundary.

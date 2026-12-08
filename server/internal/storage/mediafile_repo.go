@@ -113,6 +113,63 @@ func placeholders(n int) string {
 	return strings.Repeat("?,", n-1) + "?"
 }
 
+// idChunkSize bounds how many ids forEachIDChunk hands one statement to bind
+// into its IN list, for every statement that takes a caller's id list. SQLite
+// caps the bound parameters a single statement may carry — modernc.org/sqlite
+// builds with a limit of 32766 — and a caller's batch can legitimately be
+// every row maxWalkedFiles allows, which is well past that ceiling. Chunking well under it keeps one statement always valid, however
+// large the batch, at the cost of more than one statement for a batch big
+// enough to need it — which is still far fewer than the one per row a batch
+// method exists to avoid.
+const idChunkSize = 500
+
+// idChunkPlaceholders is the "?,?,...,?" placeholder list for a full
+// idChunkSize chunk's id list, built once rather than by every full chunk a
+// large batch issues. forEachIDChunk only builds another for a batch's final,
+// possibly shorter chunk.
+var idChunkPlaceholders = placeholders(idChunkSize)
+
+// forEachIDChunk calls fn once for each idChunkSize-sized group of ids, in
+// order, handing it the "?,?,...,?" list for that group's IN clause and the
+// arguments to bind: lead first, then the group's ids. It is the one place an
+// id list is chunked, so the chunk size and the placeholder handling are
+// stated once for every statement that takes such a list — TombstoneMany,
+// ClearTombstones, ReapTombstonedIDs, ReapOldestTombstonedToFit and
+// DropTitles.
+//
+// lead is what the statement binds ahead of its IN list, the same for every
+// chunk, and nil when it binds nothing there; a statement that runs through
+// this therefore places its IN list after every other parameter.
+//
+// args shares one backing array across chunks — sized once to lead plus the
+// largest chunk and refilled, rather than a fresh allocation per chunk — so fn
+// must not keep it past its own return. inList is idChunkPlaceholders for a
+// full chunk and is built afresh only for a shorter final one.
+//
+// fn's first error ends the walk and comes back as it is, unwrapped, with the
+// chunks before it already issued: whether those stand is the caller's
+// transaction's business, which this knows nothing of. An empty or nil ids
+// never calls fn. Every call walks ids from its start — ids itself is never
+// consumed — so a closure writeTx ran a second time would repeat the whole
+// batch rather than issue nothing and report success.
+func forEachIDChunk(ids []string, lead []any, fn func(inList string, args []any) error) error {
+	args := make([]any, len(lead)+min(len(ids), idChunkSize))
+	copy(args, lead)
+	for chunk := range slices.Chunk(ids, idChunkSize) {
+		for i, id := range chunk {
+			args[len(lead)+i] = id
+		}
+		inList := idChunkPlaceholders
+		if len(chunk) != idChunkSize {
+			inList = placeholders(len(chunk))
+		}
+		if err := fn(inList, args[:len(lead)+len(chunk)]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // mediaFileArgs returns f's fields as bound arguments, in mediaFileColumns
 // order. It is the one place upsertMediaFileOne's INSERT builds its argument
 // list from, so that list and the VALUES placeholder count derived from it
@@ -375,65 +432,6 @@ func (r *MediaFileRepo) MeasureByLibrary(ctx context.Context, libraryID string) 
 	return count, total, nil
 }
 
-// tombstoneManyChunkSize bounds how many ids forEachIDChunk hands one
-// statement to bind into its IN list — TombstoneMany's UPDATE, which it is
-// named for, and every other statement that takes a caller's id list. SQLite
-// caps the bound parameters a single statement may carry — modernc.org/sqlite
-// builds with a limit of 32766 — and a root's removal pass can legitimately
-// hand TombstoneMany every row maxWalkedFiles allows, which is well past that
-// ceiling. Chunking well under it keeps one statement always valid, however
-// large the batch, at the cost of more than one UPDATE for a removal pass big
-// enough to need it — which is still far fewer than the one per row
-// TombstoneMany exists to avoid.
-const tombstoneManyChunkSize = 500
-
-// tombstoneManyPlaceholders is the "?,?,...,?" placeholder list for a full
-// tombstoneManyChunkSize chunk's id list, built once rather than by every
-// full chunk a large removal pass issues. forEachIDChunk only builds another
-// for a batch's final, possibly shorter chunk.
-var tombstoneManyPlaceholders = placeholders(tombstoneManyChunkSize)
-
-// forEachIDChunk calls fn once for each tombstoneManyChunkSize-sized group of
-// ids, in order, handing it the "?,?,...,?" list for that group's IN clause
-// and the arguments to bind: lead first, then the group's ids. It is the one
-// place an id list is chunked, so the chunk size and the placeholder handling
-// are stated once for every statement that takes such a list — TombstoneMany,
-// ClearTombstones, ReapTombstonedIDs, ReapOldestTombstonedToFit and
-// DropTitles.
-//
-// lead is what the statement binds ahead of its IN list, the same for every
-// chunk, and nil when it binds nothing there; a statement that runs through
-// this therefore places its IN list after every other parameter.
-//
-// args shares one backing array across chunks — sized once to lead plus the
-// largest chunk and refilled, rather than a fresh allocation per chunk — so fn
-// must not keep it past its own return. inList is tombstoneManyPlaceholders
-// for a full chunk and is built afresh only for a shorter final one.
-//
-// fn's first error ends the walk and comes back as it is, unwrapped, with the
-// chunks before it already issued: whether those stand is the caller's
-// transaction's business, which this knows nothing of. An empty or nil ids
-// never calls fn. Every call walks ids from its start — ids itself is never
-// consumed — so a closure writeTx ran a second time would repeat the whole
-// batch rather than issue nothing and report success.
-func forEachIDChunk(ids []string, lead []any, fn func(inList string, args []any) error) error {
-	args := make([]any, len(lead)+min(len(ids), tombstoneManyChunkSize))
-	copy(args, lead)
-	for chunk := range slices.Chunk(ids, tombstoneManyChunkSize) {
-		for i, id := range chunk {
-			args[len(lead)+i] = id
-		}
-		inList := tombstoneManyPlaceholders
-		if len(chunk) != tombstoneManyChunkSize {
-			inList = placeholders(len(chunk))
-		}
-		if err := fn(inList, args[:len(lead)+len(chunk)]); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // TombstoneMany marks a set of files as no longer found, without deleting
 // their rows or disturbing the movies and episodes that played from them — ON
 // DELETE CASCADE only fires on a real DELETE, and this deliberately never
@@ -452,7 +450,7 @@ func forEachIDChunk(ids []string, lead []any, fn func(inList string, args []any)
 // nothing vanished, which is the common case rather than the edge one, but a
 // necessity, since an UPDATE with an empty IN list does not parse.
 //
-// ids is split into tombstoneManyChunkSize-sized groups, each its own UPDATE
+// ids is split into idChunkSize-sized groups, each its own UPDATE
 // with an IN list, all inside the one transaction — so no single statement's
 // bound parameters can cross SQLite's own limit on those, no matter how large
 // ids is, while the whole call still commits or rolls back as one unit.
@@ -625,7 +623,7 @@ func (r *MediaFileRepo) ReapTombstoned(ctx context.Context, libraryID string, be
 // Progress on a reaped title is orphaned exactly as ReapTombstoned's is.
 //
 // Unlike ReapTombstoned, the whole call is one transaction, chunked by
-// tombstoneManyChunkSize only to stay under SQLite's bound-parameter ceiling:
+// idChunkSize only to stay under SQLite's bound-parameter ceiling:
 // ids is bounded by one series folder's blocked files rather than a root's
 // backlog, so there is no long writer hold to break up, and a caller deciding
 // whether to retry on the count never sees half a batch reaped. An empty or
@@ -703,7 +701,7 @@ func reapTombstonedChunk(ctx context.Context, tx *sql.Tx, idPlaceholders string,
 //
 // The rows to reap are chosen first, by streaming the root's tombstones in
 // age order until the excess is covered, so only their identifiers are held,
-// never the whole backlog. They are then deleted tombstoneManyChunkSize at a
+// never the whole backlog. They are then deleted idChunkSize at a
 // time — the bound-parameter ceiling an IN list of identifiers is held to —
 // each chunk its own transaction for the writer-hold reason reapChunkSize
 // documents, with

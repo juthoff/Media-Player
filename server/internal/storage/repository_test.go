@@ -50,7 +50,7 @@
 //     and an empty slice each return, that the seeded file's DeletedAt is still
 //     nil, and that its movie is still readable afterwards
 //  48. a tombstone batch spanning more than one chunk still commits as one call
-//     — checks: that a batch past tombstoneManyChunkSize succeeds and sets
+//     — checks: that a batch past idChunkSize succeeds and sets
 //     DeletedAt on every named file, and that a file left out of the batch
 //     keeps a nil DeletedAt
 //  52. a root's size and path bytes are measured without listing its rows —
@@ -959,7 +959,7 @@ func TestRepositories(t *testing.T) {
 	})
 
 	t.Run("a tombstone batch spanning more than one chunk still commits as one call", func(t *testing.T) {
-		// Attributes checked: a batch past tombstoneManyChunkSize (500, unexported
+		// Attributes checked: a batch past idChunkSize (500, unexported
 		// — this seeds two chunks plus one row) succeeds in one call and sets
 		// DeletedAt on every named file, and a file left out of the batch keeps a
 		// nil DeletedAt.
@@ -968,7 +968,7 @@ func TestRepositories(t *testing.T) {
 		db := openIndex(t)
 		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
 
-		const batchSize = 1001 // > 2 * tombstoneManyChunkSize, so it issues 3 UPDATEs
+		const batchSize = 1001 // > 2 * idChunkSize, so it issues 3 UPDATEs
 		ids := make([]string, batchSize)
 		for i := range ids {
 			ids[i] = seedFile(t, db, root.ID, "Film-"+strconv.Itoa(i)+".mp4").ID

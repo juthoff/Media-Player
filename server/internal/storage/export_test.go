@@ -75,11 +75,11 @@ var RecordCarrying = recordCarrying
 // listed after absent ones (#736).
 var AnyPresent = anyPresent
 
-// TombstoneManyChunkSize exposes tombstoneManyChunkSize to the external
-// storage_test package, so a scenario about a batch one past a chunk of ids
-// sizes it from the constant the chunking reads rather than restating its
-// value, and keeps straddling the boundary if that value ever moves (#1477).
-const TombstoneManyChunkSize = tombstoneManyChunkSize
+// IDChunkSize exposes idChunkSize to the external storage_test package, so a
+// scenario about a batch one past a chunk of ids sizes it from the constant
+// the chunking reads rather than restating its value, and keeps straddling the
+// boundary if that value ever moves (#1477).
+const IDChunkSize = idChunkSize
 
 // recordsAt returns the lines in a text-handler log written at level.
 //

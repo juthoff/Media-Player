@@ -91,7 +91,7 @@
 //     tombstoned row under another root, and an unnamed tombstoned row; the
 //     count and error for a nil, an empty and an unknown-only batch; and the
 //     count it returns, MeasureByLibrary's count afterwards and the first and
-//     last ids for a batch one past tombstoneManyChunkSize
+//     last ids for a batch one past idChunkSize
 //  168. ReapOldestTombstonedToFit on a root exactly at both ceilings reaps
 //     nothing (#376) — checks: the count and error it returns, the DeletedAt
 //     of every tombstone and every live row, and MeasureByLibrary's count
@@ -119,7 +119,7 @@
 //  174. a reaped row fires the cascade a kept tombstone does not — checks:
 //     ErrNotFound from Movies().Get for a reaped file's film, and the film
 //     identifiers Movies().ListIncludingTombstoned returns afterwards
-//  175. a prefix longer than tombstoneManyChunkSize is reaped in full and in order —
+//  175. a prefix longer than idChunkSize is reaped in full and in order —
 //     checks: the count returned, MeasureByLibrary's count afterwards,
 //     ErrNotFound for the first, the 1000th and the 1001st id in id order, DeletedAt on the
 //     1002nd and the last, and the live row's DeletedAt
@@ -133,7 +133,7 @@
 //  178. a root that would only fit by reaping spared tombstones loses none —
 //     checks: the count and error returned, DeletedAt on every tombstone, and
 //     MeasureByLibrary's count afterwards
-//  268. ClearTombstones resurrects a batch that spans tombstoneManyChunkSize's
+//  268. ClearTombstones resurrects a batch that spans idChunkSize's
 //     boundary in full and touches nothing else (#1477) — checks, for a batch
 //     of exactly one chunk, one chunk plus one and two chunks plus one: the
 //     error, how many rows the root holds afterwards, a nil DeletedAt on every
@@ -1224,13 +1224,13 @@ func TestTombstonedTitlesAreHidden(t *testing.T) {
 		}
 	})
 
-	t.Run("ReapTombstonedIDs reaps a batch one past tombstoneManyChunkSize in full", func(t *testing.T) {
+	t.Run("ReapTombstonedIDs reaps a batch one past idChunkSize in full", func(t *testing.T) {
 		// Attributes checked: the count ReapTombstonedIDs returns,
 		// MeasureByLibrary's count afterwards, ErrNotFound for the first and
 		// last ids of the batch, and the DeletedAt of the live row left out of it.
 		t.Parallel()
 
-		// tombstoneManyChunkSize is 500 and unexported; a batch of 501 makes a
+		// idChunkSize is 500 and unexported; a batch of 501 makes a
 		// chunked IN list issue a second statement, and an unchunked one bind
 		// past the limit the chunking exists for.
 		const size = 501
@@ -1703,13 +1703,13 @@ func TestReapOldestTombstonedToFit(t *testing.T) {
 		}
 	})
 
-	t.Run("a prefix longer than tombstoneManyChunkSize is reaped in full and in order", func(t *testing.T) {
+	t.Run("a prefix longer than idChunkSize is reaped in full and in order", func(t *testing.T) {
 		// Attributes checked: the count returned, MeasureByLibrary's count
 		// afterwards, ErrNotFound for the first, the 1000th and the 1001st id in id order,
 		// DeletedAt on the 1002nd and the last, and the live row's DeletedAt.
 		t.Parallel()
 
-		// tombstoneManyChunkSize, which this reap chunks its identifiers by, is
+		// idChunkSize, which this reap chunks its identifiers by, is
 		// 500 and unexported: 1001 is two chunks plus a
 		// remainder. Every tombstone shares one deleted_at, so the order inside
 		// the prefix is decided by id alone, and a chunk that restarted its
@@ -1787,7 +1787,7 @@ func TestClearTombstonesPastOneChunk(t *testing.T) {
 	t.Parallel()
 
 	// chunk is how many identifiers ClearTombstones binds into one UPDATE.
-	const chunk = storage.TombstoneManyChunkSize
+	const chunk = storage.IDChunkSize
 
 	for _, tc := range []struct {
 		// name is the subtest's name: the batch size, said against the boundary.
