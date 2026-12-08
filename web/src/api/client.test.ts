@@ -200,7 +200,7 @@
 import type { components } from "@media-player/api-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { jsonResponse } from "../testing/fixtures";
+import { jsonResponse, urlOf } from "../testing/fixtures";
 import {
   ApiError,
   UNAUTHORIZED_CODE,
@@ -305,14 +305,8 @@ function seenRequest(
     throw new Error(`expected fetch call #${index}`);
   }
   const [input, init] = call;
-  const url =
-    typeof input === "string"
-      ? input
-      : input instanceof URL
-        ? input.href
-        : input.url;
   return {
-    url,
+    url: urlOf(input),
     headers: new Headers(init?.headers),
     signal: init?.signal,
     method: init?.method,

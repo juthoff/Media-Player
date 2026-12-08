@@ -72,6 +72,41 @@ export default defineConfig(
     rules: reactHooksRules,
   },
   {
+    // The app may not import test support (#1551): web/src/testing/ imports
+    // Vitest and Testing Library, and api/fakeClient.ts answers nothing real,
+    // so an app import would pull either into web/dist. Vite bundles only what
+    // main.tsx reaches, which keeps them out today; this rule is what keeps it
+    // so. Tests, stories, fixture modules and the test-support modules
+    // themselves are where these imports belong, so they are left out.
+    files: ["web/src/**/*.{ts,tsx}"],
+    ignores: [
+      "web/src/**/*.test.{ts,tsx}",
+      "web/src/**/*.stories.{ts,tsx}",
+      "web/src/**/fixtures.ts",
+      "web/src/testing/**",
+      "web/src/api/fakeClient.ts",
+    ],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              regex: "(^|/)testing(/|$)",
+              message:
+                "web/src/testing is test support; the app must not import it (#1551).",
+            },
+            {
+              regex: "(^|/)fakeClient(\\.[cm]?[jt]sx?)?$",
+              message:
+                "fakeClient is a test stand-in; the app must not import it (#1551).",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     // Two type-aware rules misread patterns the tests use on purpose (#652):
     // - require-await: `await act(async () => { deferred.resolve(…) })` has
     //   no await inside, but the async callback is what makes act flush the

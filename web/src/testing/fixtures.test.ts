@@ -28,6 +28,9 @@
  *    whose fake answer names no `Retry-After`.
  * 9. `apiError` fails for a status the client does not reject: the
  *    rejection's class and `message` for a 200.
+ * 10. `urlOf` gives the URL a `fetch` was called with, whatever form the
+ *     input took: the returned string for a string, a `URL` and a `Request`
+ *     (#1551).
  *
  * Out of scope: the client's error mapping itself (`api/client.test.ts`), and
  * the tests that use these helpers, each in its own directory.
@@ -35,7 +38,36 @@
 import { describe, expect, it } from "vitest";
 
 import { ApiError, isUnpaired } from "../api/client";
-import { apiError, deepFreeze, fakeImageUrl, jsonResponse } from "./fixtures";
+import {
+  apiError,
+  deepFreeze,
+  fakeImageUrl,
+  jsonResponse,
+  urlOf,
+} from "./fixtures";
+
+describe("urlOf", () => {
+  it.each([
+    [
+      "a string",
+      "http://localhost/api/v1/movies",
+      "http://localhost/api/v1/movies",
+    ],
+    [
+      "a URL",
+      new URL("http://localhost/api/v1/movies?x=1"),
+      "http://localhost/api/v1/movies?x=1",
+    ],
+    [
+      "a Request",
+      new Request("http://localhost/api/v1/series"),
+      "http://localhost/api/v1/series",
+    ],
+  ] as const)("gives the URL of %s", (_kind, input, want) => {
+    // Asserts: the returned string.
+    expect(urlOf(input)).toBe(want);
+  });
+});
 
 describe("deepFreeze", () => {
   it("returns its argument, frozen throughout", () => {

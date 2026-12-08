@@ -1,15 +1,33 @@
 /**
- * Helpers for tests that read the rendered document: a grid's item count, the
- * text of the isolates untrusted strings are drawn in, and whether a form's
- * submit was prevented.
+ * Helpers for tests that read the rendered document: a grid's items and their
+ * count, the text of the isolates untrusted strings are drawn in, and whether
+ * a form's submit was prevented.
  *
  * Nothing in the app imports this file, so it never reaches the bundle.
  */
 import { onTestFinished } from "vitest";
 
 /**
- * The number of direct items of a grid. Items of a list nested inside an item
- * are not counted.
+ * The direct items of a grid, in order. Items of a list nested inside an item
+ * are not included, nor are children that are not `li`s.
+ *
+ * @param list - The grid's list element.
+ * @returns Its `li` children.
+ *
+ * @example
+ * ```ts
+ * const [first] = gridItems(screen.getByRole("list"));
+ * expect(first).toHaveTextContent("Zulu");
+ * ```
+ */
+export function gridItems(list: HTMLElement): HTMLElement[] {
+  return Array.from(list.children).filter(
+    (child): child is HTMLElement => child.tagName === "LI",
+  );
+}
+
+/**
+ * The number of direct items of a grid: how many {@link gridItems} it has.
  *
  * @param list - The grid's list element.
  * @returns How many `li` children it has.
@@ -20,8 +38,7 @@ import { onTestFinished } from "vitest";
  * ```
  */
 export function itemCount(list: HTMLElement): number {
-  return Array.from(list.children).filter((child) => child.tagName === "LI")
-    .length;
+  return gridItems(list).length;
 }
 
 /**

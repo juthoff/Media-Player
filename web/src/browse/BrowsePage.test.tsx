@@ -56,6 +56,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type ApiClient, ApiError } from "../api/client";
 import { LibraryProvider } from "../library/LibraryProvider";
+import { gridItems } from "../testing/dom";
 import {
   listingClient,
   movieSummary,
@@ -138,18 +139,6 @@ function renderBrowse(
         <BrowsePage kind={kind} initialGenre={initialGenre} />
       )}
     </LibraryProvider>,
-  );
-}
-
-/**
- * The direct items of a grid.
- *
- * @param list - The grid's list element.
- * @returns Its `li` children, in order.
- */
-function gridItems(list: HTMLElement): HTMLElement[] {
-  return Array.from(list.children).filter(
-    (child): child is HTMLElement => child.tagName === "LI",
   );
 }
 

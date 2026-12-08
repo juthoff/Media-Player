@@ -24,6 +24,10 @@
  *    after one nothing prevented (false).
  * 10. `watchSubmits` stops listening once its test has finished: the length
  *     of the list the previous test kept, after a submit in this one.
+ * 11. `gridItems` returns a list's direct `li` children, in order, the
+ *     elements themselves: their identity and text for a list with a nested
+ *     list and a `template` among them; an empty array for an empty list
+ *     (#1551).
  *
  * Out of scope: the tests that use these helpers, each in its own directory.
  */
@@ -31,7 +35,7 @@ import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { IsolatedText } from "../ui/IsolatedText";
-import { isolatedTexts, itemCount, watchSubmits } from "./dom";
+import { gridItems, isolatedTexts, itemCount, watchSubmits } from "./dom";
 
 afterEach(() => {
   // Vitest globals are off, so Testing Library cannot register its auto-cleanup;
@@ -51,6 +55,35 @@ function only(container: HTMLElement, selector: string): HTMLElement {
   expect(found, selector).not.toBeNull();
   return found as HTMLElement;
 }
+
+describe("gridItems", () => {
+  it("returns a list's direct li children in order, skipping nested items and non-items", () => {
+    // Asserts: the identity and text of each returned element.
+    const { container } = render(
+      <ul id="grid">
+        <li id="a">one</li>
+        <template />
+        <li id="b">
+          two
+          <ul>
+            <li>nested</li>
+          </ul>
+        </li>
+      </ul>,
+    );
+
+    const items = gridItems(only(container, "#grid"));
+    expect(items).toEqual([only(container, "#a"), only(container, "#b")]);
+    expect(items.map((item) => item.id)).toEqual(["a", "b"]);
+  });
+
+  it("is empty for an empty list", () => {
+    // Asserts: the returned array.
+    const { container } = render(<ul />);
+
+    expect(gridItems(only(container, "ul"))).toEqual([]);
+  });
+});
 
 describe("itemCount", () => {
   it("counts a list's direct li children, not those of a nested list", () => {

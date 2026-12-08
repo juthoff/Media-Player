@@ -34,6 +34,12 @@
  *      with ruleId `@typescript-eslint/no-floating-promises` at severity 2,
  *      and the same rule at severity 2 in the resolved config for
  *      packages/api-client/src/index.ts (the type-checked set, #652)
+ *  10. an app source importing test support — `./testing/dom`, or
+ *      `./api/fakeClient` — checks: a message with ruleId
+ *      `no-restricted-imports` at severity 2 for each (#1551)
+ *  11. a test importing the same — checks: no `no-restricted-imports`
+ *      message; and the rule resolves off for a story, a fixture module and
+ *      the test-support modules themselves (`calculateConfigForFile`)
  *
  * Out of scope: the full rule set of each shared config (owned upstream), and
  * the `lint` scripts and Makefile wiring (pinned in server/web_lint_test.go).
@@ -71,14 +77,19 @@ function newESLint(): ESLint {
 
 /**
  * lintProbe lints `code` as if it were saved at {@link probePath}, so the web
- * config block (React hooks rules, browser globals) applies to it.
+ * config block (React hooks rules, browser globals) applies to it — or at
+ * `filePath`, which must likewise be a real file of a workspace tsconfig.
  *
  * @param code - TSX source to lint; nothing is written to disk.
+ * @param filePath - The path the source is linted as.
  * @returns The probe file's messages, fatal parse errors included.
  * @throws Error if ESLint returns no result for the probe.
  */
-async function lintProbe(code: string): Promise<ESLint.LintResult["messages"]> {
-  const [result] = await newESLint().lintText(code, { filePath: probePath });
+async function lintProbe(
+  code: string,
+  filePath: string = probePath,
+): Promise<ESLint.LintResult["messages"]> {
+  const [result] = await newESLint().lintText(code, { filePath });
   if (result === undefined) {
     throw new Error("lintText returned no result for the probe file");
   }
@@ -271,6 +282,73 @@ describe("eslint.config.mjs", () => {
     )) as { rules?: Record<string, unknown> };
     const setting = config.rules?.["@typescript-eslint/no-floating-promises"];
     expect(Array.isArray(setting) ? setting[0] : setting).toBe(2);
+  });
+
+  /**
+   * Scenario 10: the app may not import test support (#1551). `testing/` and
+   * `fakeClient` import Vitest or exist only for tests; an app import would
+   * pull them into the bundle, so the lint fails on one.
+   */
+  it.each([
+    ["web/src/testing", "./testing/dom"],
+    ["the fake client", "./api/fakeClient"],
+    ["the fake client by its file name", "./api/fakeClient.ts"],
+  ])(
+    "reports an app import of %s as a no-restricted-imports error",
+    async (_what, from) => {
+      // Attributes checked: message.ruleId, message.severity
+      const code = [
+        `import * as support from "${from}";`,
+        "",
+        "/** Re-exports the probe's import. */",
+        "export const probe = support;",
+        "",
+      ].join("\n");
+      const messages = await lintProbe(code);
+      expect(messages).toContainEqual(
+        expect.objectContaining({
+          ruleId: "no-restricted-imports",
+          severity: 2,
+        }),
+      );
+    },
+  );
+
+  /**
+   * Scenario 11: tests, stories, fixture modules and the test-support modules
+   * themselves are where that import belongs, so the rule leaves them alone.
+   */
+  it("allows test support in tests, stories, fixtures and test support", async () => {
+    // Attributes checked: absence of a no-restricted-imports message for a
+    // test; the resolved rule setting for the other kinds of file
+    const code = [
+      'import { itemCount } from "./testing/dom";',
+      "",
+      "/** Re-exports the probe's import. */",
+      "export const probe = itemCount;",
+      "",
+    ].join("\n");
+    const messages = await lintProbe(code, `${repoRoot}/web/src/App.test.tsx`);
+    expect(
+      messages.filter((m) => m.ruleId === "no-restricted-imports"),
+    ).toEqual([]);
+
+    for (const file of [
+      "web/src/home/HomePage.stories.tsx",
+      "web/src/home/fixtures.ts",
+      "web/src/testing/library.ts",
+      "web/src/api/fakeClient.ts",
+    ]) {
+      const config = (await newESLint().calculateConfigForFile(
+        `${repoRoot}/${file}`,
+      )) as { rules?: Record<string, unknown> };
+      const setting = config.rules?.["no-restricted-imports"];
+      expect(
+        setting === undefined ||
+          (Array.isArray(setting) ? setting[0] : setting) === 0,
+        file,
+      ).toBe(true);
+    }
   });
 
   /**

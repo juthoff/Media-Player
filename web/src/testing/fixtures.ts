@@ -1,7 +1,7 @@
 /**
  * Stand-ins and fixture builders for tests: a frozen input, a recognisable
- * image URL, a JSON answer as the server gives it, and the `ApiError` the
- * real client makes of one.
+ * image URL, a JSON answer as the server gives it, the `ApiError` the real
+ * client makes of one, and the URL a fake `fetch` was called with.
  *
  * Nothing in the app imports this file, so it never reaches the bundle.
  */
@@ -69,6 +69,27 @@ export function fakeImageUrl(id: string): string {
  */
 export function jsonResponse(status: number, body: unknown): Response {
   return Response.json(body, { status });
+}
+
+/**
+ * The URL a `fetch` was called with, whichever of its three input forms the
+ * caller passed: a string as it is, a `URL`'s `href`, a `Request`'s `url`.
+ *
+ * @param input - The first argument a fake `fetch` received.
+ * @returns The URL as a string.
+ *
+ * @example
+ * ```ts
+ * const [input] = nth(fetch.mock.calls, 0);
+ * expect(urlOf(input)).toBe("/api/v1/movies");
+ * ```
+ */
+export function urlOf(input: Parameters<typeof fetch>[0]): string {
+  return typeof input === "string"
+    ? input
+    : input instanceof URL
+      ? input.href
+      : input.url;
 }
 
 /**

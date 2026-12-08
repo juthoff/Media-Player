@@ -104,7 +104,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { type ApiClient, createApiClient } from "../api/client";
 import { DEVICE_TOKEN_KEY } from "../api/deviceToken";
 import { fakeClient } from "../api/fakeClient";
-import { apiError, jsonResponse } from "../testing/fixtures";
+import { apiError, jsonResponse, urlOf } from "../testing/fixtures";
 // Type-only, so this file still loads, and its other tests still run, before
 // that module exists.
 import type { NextUp } from "./nextEpisode";
@@ -938,20 +938,6 @@ describe("PlayerView progress samples", () => {
 
 /** The device token the end-to-end progress tests' client sends. */
 const PAGE_TOKEN = "device-token-progress";
-
-/**
- * The URL a fetch call was made with, whatever form it was passed in.
- *
- * @param input - The first argument of the fetch call.
- * @returns The URL as a string.
- */
-function urlOf(input: Parameters<typeof fetch>[0]): string {
-  return typeof input === "string"
-    ? input
-    : input instanceof URL
-      ? input.href
-      : input.url;
-}
 
 /**
  * A stand-in server for {@link ITEM}: its metadata, {@link FIRST_URL}, and

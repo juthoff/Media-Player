@@ -11,10 +11,10 @@ this reaches the bundle.
 |---|---|
 | `async.ts` | `deferred<T>()`: a promise with its `resolve` and `reject`, typed `Deferred<T>`, for a fake whose answer the test gives at a moment of its choosing. `nth(list, index)`: the entry a fake recorded for one call, failing the test when that call never happened. `flush()`: lets pending promise callbacks and the renders they cause run. |
 | `async.test.ts` | A deferred pending until settled, the very value and reason, a second settlement ignored; `nth`'s entry and its failure naming the call; `flush` running a chain of `then`s, a zero-delay timer and the render they cause. |
-| `dom.ts` | `itemCount(list)`: a grid's direct `li` children. `isolatedTexts(container)`: the text of every `<bdi dir="auto">`, the element `../ui/IsolatedText` draws an untrusted string in. `watchSubmits()`: whether each `submit` reaching `document` during the current test had its default prevented. |
-| `dom.test.tsx` | Direct items only and none for an empty list; isolates in document order with markup as text, other `bdi`s skipped; a prevented and an unprevented submit in order, and nothing recorded once the test has finished. |
-| `fixtures.ts` | `deepFreeze(value)`: the value frozen all the way down, so a function that mutates its input throws. `fakeImageUrl(id)`: `/img/<id>`, a stand-in for `ApiClient.imageUrl`. `jsonResponse(status, body)`: a JSON answer as the server gives it. `apiError(status, code)`: the `ApiError` the real client makes of such an answer. |
-| `fixtures.test.ts` | Every level frozen and a write throwing, primitives untouched; the image URL unencoded; the response's status, `Content-Type` and body, equal to one built by hand; the error's class, status, code and message, and the failure for a status the client accepts. |
+| `dom.ts` | `gridItems(list)`: a grid's direct `li` children, in order; `itemCount(list)`: how many. `isolatedTexts(container)`: the text of every `<bdi dir="auto">`, the element `../ui/IsolatedText` draws an untrusted string in. `watchSubmits()`: whether each `submit` reaching `document` during the current test had its default prevented. |
+| `dom.test.tsx` | Direct items only, the elements themselves in order, and none for an empty list; isolates in document order with markup as text, other `bdi`s skipped; a prevented and an unprevented submit in order, and nothing recorded once the test has finished. |
+| `fixtures.ts` | `deepFreeze(value)`: the value frozen all the way down, so a function that mutates its input throws. `fakeImageUrl(id)`: `/img/<id>`, a stand-in for `ApiClient.imageUrl`. `jsonResponse(status, body)`: a JSON answer as the server gives it. `apiError(status, code)`: the `ApiError` the real client makes of such an answer. `urlOf(input)`: the URL a fake `fetch` was called with, from a string, a `URL` or a `Request`. |
+| `fixtures.test.ts` | Every level frozen and a write throwing, primitives untouched; the image URL unencoded; the response's status, `Content-Type` and body, equal to one built by hand; the error's class, status, code and message, and the failure for a status the client accepts; the URL of each `fetch` input form. |
 | `library.ts` | `movieSummary(id, title, genres?, imageId?)` and `seriesSummary(…)`: a title as a listing lists it, in `lib-1` or `lib-2`, added on 1 August 2026, with genres and a frame only when given. `listingClient({ movies, series, continueWatching, getMovie })`: a `fakeClient` whose three listings answer those items at once and whose frames are `data:` URLs, returned with its `listMovies` mock for a test to re-program; `getMovie` answers only when supplied. `pendingClient()`: a `fakeClient` whose three listings never answer. |
 | `library.test.ts` | Each summary whole and in key order, genres and frame left out when not given and an empty genre list kept; each listing's items and count, empty when not given; the returned `listMovies` being the client's own and re-programmable; the frame URL encoded; `getMovie` failing unless supplied; the pending listings outlasting a timer, and every other operation failing as `fakeClient`'s. |
 
@@ -48,8 +48,10 @@ which the home page's tests do because the billboard reads its title's detail.
 
 - **Never imported by the app.** Like `../api/fakeClient.ts`, these modules exist for tests. They
   import Vitest and Testing Library, which are devDependencies, and Vite bundles only what
-  `main.tsx` reaches, so a module no component imports is left out of `web/dist`. Nothing enforces
-  it beyond that: an app import of this directory is a review finding.
+  `main.tsx` reaches, so a module no component imports is left out of `web/dist`. The lint keeps it
+  that way (#1551): `no-restricted-imports` in the root `eslint.config.mjs` fails an app file that
+  imports this directory or `../api/fakeClient`. Tests, stories, `fixtures.ts` modules and these
+  files themselves are exempt, and `../lint.test.ts` proves both sides.
 - **One definition per helper.** A helper two test files need lives here rather than in both, so a
   fix reaches every caller. One that a single file needs, or that is built around that file's
   fixtures (`deferredMovie` in `../detail/TitleDetail.test.tsx`), stays in that file.

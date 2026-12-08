@@ -132,7 +132,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 import { HOME_SCREEN_HINT } from "./pairing/standalone";
-import { jsonResponse } from "./testing/fixtures";
+import { jsonResponse, urlOf } from "./testing/fixtures";
 
 /**
  * The `localStorage` key the device token lives under. Spelled out rather
@@ -236,20 +236,6 @@ afterEach(() => {
   Reflect.deleteProperty(navigator, "standalone");
   Reflect.deleteProperty(window, "matchMedia");
 });
-
-/**
- * The URL a fetch call was made with, whatever form it was passed in.
- *
- * @param input - The first argument of the fetch call.
- * @returns The URL as a string.
- */
-function urlOf(input: Parameters<typeof fetch>[0]): string {
-  return typeof input === "string"
-    ? input
-    : input instanceof URL
-      ? input.href
-      : input.url;
-}
 
 /** The three listings the home page loads, each answered empty by {@link fakeServer}. */
 const LIBRARY_LISTINGS = [
