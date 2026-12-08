@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"slices"
 	"strings"
 	"time"
@@ -405,9 +406,8 @@ func (s *Scanner) scanRoot(
 		// active too.
 		activeDirs := make(map[string]struct{}, len(walked.files))
 		markActiveAncestors := func(relPath string) {
-			for i := strings.LastIndexByte(relPath, '/'); i >= 0; i = strings.LastIndexByte(relPath, '/') {
-				relPath = relPath[:i]
-				activeDirs[relPath] = struct{}{}
+			for dir := range ancestorDirs(relPath) {
+				activeDirs[dir] = struct{}{}
 			}
 		}
 		for _, f := range walked.files {
@@ -449,19 +449,14 @@ func (s *Scanner) scanRoot(
 		// reports directories, not rows.
 		renamedDirs := make(map[string]struct{})
 		for _, stored := range index.files {
-			for path := stored.RelativePath; ; {
-				i := strings.LastIndexByte(path, '/')
-				if i < 0 {
-					// Either the top of the chain was reached with nothing
-					// protecting it, or this was a bare top-level file to
-					// begin with — a file has no "under itself" for a
-					// rename to hide anything behind, so it is left to the
-					// existing, unrelated handling for a hidden file: read
-					// as gone, removed, matching the accepted behaviour
-					// isHidden's own doc already documents for that case.
-					break
-				}
-				path = path[:i]
+			// The range runs out with no break when either the top of the
+			// chain was reached with nothing protecting it, or this was a
+			// bare top-level file to begin with — a file has no "under
+			// itself" for a rename to hide anything behind, so it is left to
+			// the existing, unrelated handling for a hidden file: read as
+			// gone, removed, matching the accepted behaviour isHidden's own
+			// doc already documents for that case.
+			for path := range ancestorDirs(stored.RelativePath) {
 				if _, active := activeDirs[path]; active {
 					break
 				}
@@ -1173,10 +1168,7 @@ func (s *Scanner) loadRoot(ctx context.Context, lib library.Library, walked walk
 
 	index := rootIndex{
 		files:  files,
-		byPath: make(map[string]library.MediaFile, len(files)),
-	}
-	for _, file := range files {
-		index.byPath[file.RelativePath] = file
+		byPath: keyBy(files, func(file library.MediaFile) string { return file.RelativePath }),
 	}
 
 	// Both kinds for every root, whatever its type: a file's embedded media
@@ -1187,19 +1179,13 @@ func (s *Scanner) loadRoot(ctx context.Context, lib library.Library, walked walk
 	if err != nil {
 		return rootIndex{}, err
 	}
-	index.movies = make(map[string]library.Movie, len(movies))
-	for _, movie := range movies {
-		index.movies[movie.MediaFileID] = movie
-	}
+	index.movies = keyBy(movies, func(movie library.Movie) string { return movie.MediaFileID })
 
 	all, err := s.db.Series().ListIncludingTombstoned(ctx, lib.ID)
 	if err != nil {
 		return rootIndex{}, err
 	}
-	index.series = make(map[string]library.Series, len(all))
-	for _, series := range all {
-		index.series[series.FolderName] = series
-	}
+	index.series = keyBy(all, func(series library.Series) string { return series.FolderName })
 
 	// ListByLibraryLean, not ListByLibrary: upsertSeason, the only consumer of
 	// index.seasons, never reads library.Season.EpisodeCount, so there is
@@ -1225,11 +1211,20 @@ func (s *Scanner) loadRoot(ctx context.Context, lib library.Library, walked walk
 	if err != nil {
 		return rootIndex{}, err
 	}
-	index.episodes = make(map[string]library.Episode, len(episodes))
-	for _, episode := range episodes {
-		index.episodes[episode.MediaFileID] = episode
-	}
+	index.episodes = keyBy(episodes, func(episode library.Episode) string { return episode.MediaFileID })
 	return index, nil
+}
+
+// keyBy returns values as a map from the key keyOf gives each one to that
+// value, sized for all of them. Two values with the same key leave the later
+// one in the map, and no values at all give an empty map rather than a nil
+// one.
+func keyBy[K comparable, V any](values []V, keyOf func(V) K) map[K]V {
+	byKey := make(map[K]V, len(values))
+	for _, value := range values {
+		byKey[keyOf(value)] = value
+	}
+	return byKey
 }
 
 // applyProbes writes the media_file rows the probe pass produced and works out
@@ -1625,13 +1620,31 @@ func underSkippedSubtree(path string, skipped skippedPrefixes) bool {
 		// one lookup and removes any need to rely on that holding.
 		return true
 	}
-	for i := strings.LastIndexByte(path, '/'); i >= 0; i = strings.LastIndexByte(path, '/') {
-		path = path[:i]
-		if _, ok := skipped[path]; ok {
+	for dir := range ancestorDirs(path) {
+		if _, ok := skipped[dir]; ok {
 			return true
 		}
 	}
 	return false
+}
+
+// ancestorDirs yields every directory relPath lies under, deepest first: its
+// parent, then that directory's own parent, and so on up to relPath's first
+// segment. "a/b/c/d.mp4" yields "a/b/c", then "a/b", then "a". relPath itself
+// is never yielded and neither is the root, so a path with no separator in it
+// yields nothing.
+//
+// relPath is slash-separated and cleaned, as relativeTo leaves it, which is
+// what makes cutting at each separator the same as naming each directory.
+// Every value yielded is a prefix of relPath, so none of them is a copy.
+func ancestorDirs(relPath string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for i := strings.LastIndexByte(relPath, '/'); i >= 0; i = strings.LastIndexByte(relPath[:i], '/') {
+			if !yield(relPath[:i]) {
+				return
+			}
+		}
+	}
 }
 
 // dotSibling returns the relative path a dot-rename of dirPath's own last

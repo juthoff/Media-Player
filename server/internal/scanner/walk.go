@@ -1049,6 +1049,24 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 		return true
 	}
 
+	// relativeOrReport returns path — an entry's path as the walk builds it,
+	// joined onto lib.Path — as the relative path relativeTo makes of it. Where
+	// relativeTo refuses the path it appends one pathless
+	// naming.ReasonPathNotRelative finding and reports false. That is
+	// unreachable in practice, since every path handed to it is built by
+	// joining onto the root this function opened; it is reported rather than
+	// dropped, because the one thing this package must never do is lose a file
+	// silently. A hidden directory's path is the one the walk relates without
+	// this closure: see the hidden-directory branch below for why that failure
+	// is left unrecorded.
+	relativeOrReport := func(path string) (string, bool) {
+		relPath, ok := relativeTo(lib.Path, path)
+		if !ok {
+			result.findings = append(result.findings, finding{reason: naming.ReasonPathNotRelative})
+		}
+		return relPath, ok
+	}
+
 	// skipSubtree records that one interior directory was pruned without being
 	// enumerated at all — too deep to open, or failed to open or read. dirPath
 	// is absolute; what gets recorded is the relative path relativeTo makes of
@@ -1067,9 +1085,8 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 	// subtree's protection at the walk level, rather than aborting anything —
 	// see chargePruned's own doc for what it costs beyond the walk itself.
 	skipSubtree := func(dirPath string, reason string) {
-		relPath, ok := relativeTo(lib.Path, dirPath)
+		relPath, ok := relativeOrReport(dirPath)
 		if !ok {
-			result.findings = append(result.findings, finding{reason: naming.ReasonPathNotRelative})
 			return
 		}
 		// Counted here rather than logged here: a directory of many small
@@ -1353,13 +1370,9 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 			// The aggregate WARN line at the end of this function records how
 			// many were found in total.
 			if irregular <= maxWalkedIrregular {
-				path := filepath.Join(top.path, entry.Name())
-				relPath, ok := relativeTo(lib.Path, path)
-				if !ok {
-					// Unreachable in practice — see the identical fallback
-					// for an ordinary file's path a few lines down.
-					result.findings = append(result.findings, finding{reason: naming.ReasonPathNotRelative})
-				} else {
+				// A path relativeTo refuses has its pathless finding already,
+				// from relativeOrReport, and earns no second one here.
+				if relPath, ok := relativeOrReport(filepath.Join(top.path, entry.Name())); ok {
 					result.findings = append(result.findings, finding{relPath, ReasonNotRegularFile})
 				}
 			}
@@ -1476,14 +1489,10 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 			continue
 		}
 
-		path := filepath.Join(top.path, entry.Name())
-		relPath, ok := relativeTo(lib.Path, path)
+		relPath, ok := relativeOrReport(filepath.Join(top.path, entry.Name()))
 		if !ok {
-			// Unreachable in practice — every path here is built by joining
-			// onto the root this function opened. Reported rather than
-			// dropped, because the one thing this package must never do is
-			// lose a file silently.
-			result.findings = append(result.findings, finding{reason: naming.ReasonPathNotRelative})
+			// Reported by relativeOrReport, which also says why this is
+			// unreachable in practice.
 			continue
 		}
 

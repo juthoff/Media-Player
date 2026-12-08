@@ -359,10 +359,7 @@ func (s *Scanner) reconcileSeries(
 			// were withheld places nothing, yet its override still matched them.
 			markMatchedSeasons(matchedSeasons, folder, override, parsed)
 		}
-		for _, item := range unmatched {
-			findings = append(findings, finding{item.Path, incumbentReason(item, current, index)})
-			plan.noteCollision(item)
-		}
+		findings = plan.appendUnmatched(findings, unmatched, current, index)
 		withheldSeasons += len(parsed.WithheldSeasons)
 		withheldSlots += len(parsed.WithheldEpisodes)
 		if len(parsed.Seasons) == 0 {
@@ -814,6 +811,17 @@ func (s *Scanner) planSeries(
 		scopes:            make(map[string]withheldScope),
 	}
 
+	// embed records what file embeds about its season, episode and title in
+	// plan.embedded, under group — a show key or a series folder — and the path
+	// that group's parse is handed the file by. A group's inner map is made by
+	// its first call, so a group nothing was recorded for has no map at all.
+	embed := func(group, path string, file library.MediaFile) {
+		if plan.embedded[group] == nil {
+			plan.embedded[group] = make(map[string]naming.Embedded)
+		}
+		plan.embedded[group][path] = naming.Embedded{Season: file.TagSeason, Episode: file.TagEpisode, Title: file.TagTitle}
+	}
+
 	// cappedShows is every show cut at maxSeriesFolderFiles, reported once each
 	// below at its first file's path, since a show key is no path.
 	cappedShows := make(map[string]struct{})
@@ -828,10 +836,7 @@ func (s *Scanner) planSeries(
 				continue
 			}
 			plan.shows[key] = append(plan.shows[key], relPath)
-			if plan.embedded[key] == nil {
-				plan.embedded[key] = make(map[string]naming.Embedded)
-			}
-			plan.embedded[key][relPath] = naming.Embedded{Season: file.TagSeason, Episode: file.TagEpisode, Title: file.TagTitle}
+			embed(key, relPath, file)
 			continue
 		}
 
@@ -863,14 +868,7 @@ func (s *Scanner) planSeries(
 		// a tag on a file the cap dropped describes nothing ParseSeries sees. TagShow
 		// is not among them: seriesShow reads it off current once episodes are placed.
 		if file.TagSeason != nil || file.TagEpisode != nil || file.TagTitle != nil {
-			if plan.embedded[folder] == nil {
-				plan.embedded[folder] = make(map[string]naming.Embedded)
-			}
-			plan.embedded[folder][below] = naming.Embedded{
-				Season:  file.TagSeason,
-				Episode: file.TagEpisode,
-				Title:   file.TagTitle,
-			}
+			embed(folder, below, file)
 		}
 	}
 	for _, folder := range slices.Sorted(maps.Keys(plan.capped)) {
@@ -883,10 +881,7 @@ func (s *Scanner) planSeries(
 	withheld, lookalikes := naming.ClaimSeriesFolders(plan.folders)
 	plan.withheld = withheld
 	plan.withheldRendered = naming.NewRenderedSet(withheld)
-	for _, item := range lookalikes {
-		plan.findings = append(plan.findings, finding{item.Path, incumbentReason(item, current, index)})
-		plan.noteCollision(item)
-	}
+	plan.findings = plan.appendUnmatched(plan.findings, lookalikes, current, index)
 	for folder := range withheld {
 		delete(plan.folders, folder)
 	}
@@ -897,10 +892,7 @@ func (s *Scanner) planSeries(
 	// indexed them while the collision stands.
 	withheldShows, showLookalikes := naming.ClaimShows(plan.shows)
 	plan.withheldShows = naming.NewRenderedSet(withheldShows)
-	for _, item := range showLookalikes {
-		plan.findings = append(plan.findings, finding{item.Path, incumbentReason(item, current, index)})
-		plan.noteCollision(item)
-	}
+	plan.findings = plan.appendUnmatched(plan.findings, showLookalikes, current, index)
 	for key := range withheldShows {
 		delete(plan.shows, key)
 	}
@@ -928,6 +920,29 @@ func (p *seriesPlan) withheldFolders() map[string]struct{} {
 		return nil
 	}
 	return p.withheld
+}
+
+// appendUnmatched appends one report row to findings for each of items — the
+// files naming.ParseSeries, naming.ParseShow, naming.ClaimSeriesFolders or
+// naming.ClaimShows could not place — and returns the longer slice. A row
+// carries its item's raw path and the reason incumbentReason picks for it out
+// of current and index, and noteCollision is handed each item as its row is
+// appended, so no lookalike row is reported without its group on record.
+//
+// findings and index are the caller's to name: planSeries appends to the
+// plan's own findings, and reconcileSeries to its clone of them, reading the
+// index it was handed rather than the plan's.
+func (p *seriesPlan) appendUnmatched(
+	findings []finding,
+	items []naming.Unmatched,
+	current map[string]library.MediaFile,
+	index rootIndex,
+) []finding {
+	for _, item := range items {
+		findings = append(findings, finding{item.Path, incumbentReason(item, current, index)})
+		p.noteCollision(item)
+	}
+	return findings
 }
 
 // noteCollision records item's lookalike group under the path dedupeFindings
@@ -1061,11 +1076,7 @@ func (p *seriesPlan) holds(stored library.MediaFile) bool {
 	folder, keyed := showKeyOf(stored, p.rootType)
 	if keyed {
 		if _, grouped := p.shows[folder]; !grouped {
-			held := naming.RendersLikeAny(folder, p.withheldShows)
-			if held {
-				p.kept++
-			}
-			return held
+			return p.holdsLookalikeOf(folder, p.withheldShows)
 		}
 	} else {
 		var nested bool
@@ -1082,11 +1093,7 @@ func (p *seriesPlan) holds(stored library.MediaFile) bool {
 		// have withheld it too, so RendersLikeAny is asked of ungrouped folders alone.
 		// A withheld folder renders like itself, so the one lookup answers both.
 		if _, grouped := p.folders[folder]; !grouped {
-			held := naming.RendersLikeAny(folder, p.withheldRendered)
-			if held {
-				p.kept++
-			}
-			return held
+			return p.holdsLookalikeOf(folder, p.withheldRendered)
 		}
 	}
 
@@ -1128,6 +1135,17 @@ func (p *seriesPlan) holds(stored library.MediaFile) bool {
 	}
 
 	return false
+}
+
+// holdsLookalikeOf is holds' answer for a row whose series folder or show this
+// scan did not group: whether name, that folder or show key, renders like one
+// of withheld, counted in kept when it does.
+func (p *seriesPlan) holdsLookalikeOf(name string, withheld naming.RenderedSet) bool {
+	held := naming.RendersLikeAny(name, withheld)
+	if held {
+		p.kept++
+	}
+	return held
 }
 
 // upsertSeries writes a series row when it is new, when its title or year
