@@ -1,3 +1,4 @@
+import { isNonEmpty } from "../ui/isNonEmpty";
 import type { LibraryTitle } from "./buildRows";
 
 /**
@@ -21,12 +22,7 @@ export function pickBillboard(
   titles: readonly LibraryTitle[],
   seed: number,
 ): LibraryTitle | null {
-  const framed = titles.filter(
-    (title) =>
-      title.summary.imageId !== undefined &&
-      title.summary.imageId !== null &&
-      title.summary.imageId !== "",
-  );
+  const framed = titles.filter((title) => isNonEmpty(title.summary.imageId));
   const candidates = framed.length > 0 ? framed : titles;
   if (candidates.length === 0) {
     return null;

@@ -42,7 +42,7 @@ title. The keyboard drives all of it.
 | `audioPreference.test.ts` | Round trip, the empty and missing cases, and storage that throws. |
 | `useAudio.ts` | `useAudio(tracks)`: the first choice per title and remembering a new one. |
 | `useAudio.test.ts` | Choice, preference, a new title re-choosing, and a stable `select`. |
-| `languageMatch.ts` | `languageRank(trackTag, preference)` (exact, primary subtag, none), `languageName(tag)` and `isNonEmpty(value)`, shared by both menus. |
+| `languageMatch.ts` | `languageRank(trackTag, preference)` (exact, primary subtag, none), `languageName(tag)`, shared by both menus, and `isNonEmpty(value)`, re-exported from `../ui/isNonEmpty.ts` so the menus keep one import site. |
 | `languageMatch.test.ts` | Each rank, case, missing tags, and a tag `Intl.DisplayNames` refuses. |
 | `SubtitleMenu.tsx` | `SubtitleMenu({ tracks, selected, onSelect })`: a labelled `<select>` of Off and every track, unavailable ones disabled with their reason; nothing for a title without subtitles. |
 | `SubtitleMenu.test.tsx` | Options, order and labels, disabled tracks, the selected value, `onSelect`, and an untrusted title shown as text. |

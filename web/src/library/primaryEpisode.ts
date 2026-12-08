@@ -1,6 +1,7 @@
 import type { components } from "@media-player/api-client";
 
 import { nextEpisode } from "../player/nextEpisode";
+import { parseInstant } from "./parseInstant";
 import { resumePosition } from "./resumePosition";
 import { orderedSeasons } from "./seasonOrder";
 
@@ -34,20 +35,11 @@ interface Played {
   found: { episode: EpisodeSummary; season: Season };
   /** The position: a continue-watching entry or the episode's own progress. */
   record: ContinueWatchingItem | Progress;
-  /** When the position was written, in epoch milliseconds; -Infinity if unreadable. */
+  /**
+   * When the position was written: its `updatedAt` through `parseInstant`, so
+   * epoch milliseconds, or -Infinity (the oldest) if unreadable.
+   */
   at: number;
-}
-
-/**
- * When a position was written, as a number to compare, so an unreadable
- * timestamp sorts as the oldest rather than breaking the comparison.
- *
- * @param updatedAt - The position's `updatedAt`.
- * @returns Epoch milliseconds, or -Infinity.
- */
-function writtenAt(updatedAt: string): number {
-  const at = Date.parse(updatedAt);
-  return Number.isNaN(at) ? Number.NEGATIVE_INFINITY : at;
 }
 
 /**
@@ -136,7 +128,7 @@ export function primaryEpisode(
       resumePosition(item) > 0
     ) {
       listed.add(item.itemId);
-      watching.push({ found, record: item, at: writtenAt(item.updatedAt) });
+      watching.push({ found, record: item, at: parseInstant(item.updatedAt) });
     }
   }
   const finished: Played[] = [];
@@ -145,7 +137,7 @@ export function primaryEpisode(
     if (own === undefined || listed.has(found.episode.id)) {
       continue;
     }
-    const played = { found, record: own, at: writtenAt(own.updatedAt) };
+    const played = { found, record: own, at: parseInstant(own.updatedAt) };
     if (own.completed) {
       finished.push(played);
     } else if (resumePosition(own) > 0) {

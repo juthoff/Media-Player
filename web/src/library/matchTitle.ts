@@ -1,4 +1,4 @@
-import { TITLE_COLLATOR, type LibraryTitle } from "./buildRows";
+import { byTitle, type LibraryTitle } from "./buildRows";
 
 /**
  * Every combining mark: accents, Hebrew points, Arabic harakat. A fixed
@@ -68,14 +68,5 @@ export function searchTitles(
       inner.push(title);
     }
   }
-  /**
-   * Orders two titles by name.
-   *
-   * @param a - One title.
-   * @param b - The other.
-   * @returns The collator's comparison.
-   */
-  const byName = (a: LibraryTitle, b: LibraryTitle): number =>
-    TITLE_COLLATOR.compare(a.summary.title, b.summary.title);
-  return [...prefix.sort(byName), ...inner.sort(byName)];
+  return [...prefix.sort(byTitle), ...inner.sort(byTitle)];
 }

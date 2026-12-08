@@ -1,5 +1,7 @@
 import {
+  byTitle,
   genreKey,
+  groupByGenre,
   tagTitles,
   TITLE_COLLATOR,
   type LibraryData,
@@ -35,15 +37,15 @@ export function titlesOfKind(
     kind === "movies"
       ? tagTitles("movie", data.movies)
       : tagTitles("series", data.series);
-  return titles.sort((a, b) =>
-    TITLE_COLLATOR.compare(a.summary.title, b.summary.title),
-  );
+  return titles.sort(byTitle);
 }
 
 /**
  * The genres a browse page's picker offers: every genre any of the titles
  * carries, once each however it is spelled (the first spelling met wins),
- * blank ones left out, in reading order. Pure.
+ * blank ones left out, in reading order. The genres are those
+ * {@link groupByGenre} gathers, so the picker and the home page's genre rows
+ * agree on what one genre is. Pure.
  *
  * @param titles - The page's titles, in the order their spelling should win.
  * @returns The options.
@@ -54,19 +56,9 @@ export function titlesOfKind(
  * ```
  */
 export function genreOptions(titles: readonly LibraryTitle[]): GenreOption[] {
-  const options = new Map<string, GenreOption>();
-  for (const title of titles) {
-    for (const raw of title.summary.genres ?? []) {
-      const label = raw.trim();
-      const key = genreKey(raw);
-      if (key !== "" && !options.has(key)) {
-        options.set(key, { key, label });
-      }
-    }
-  }
-  return [...options.values()].sort((a, b) =>
-    TITLE_COLLATOR.compare(a.label, b.label),
-  );
+  return [...groupByGenre(titles)]
+    .map(([key, genre]) => ({ key, label: genre.heading }))
+    .sort((a, b) => TITLE_COLLATOR.compare(a.label, b.label));
 }
 
 /**

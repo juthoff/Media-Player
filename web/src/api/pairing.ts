@@ -49,10 +49,18 @@ export type PollOutcome =
   | { outcome: "gave-up" };
 
 /**
- * The longest delay `setTimeout` honours; a longer one overflows and fires at
- * once, which would turn a huge server-named wait into an immediate claim.
+ * The longest delay `setTimeout` honours, in milliseconds (about 24.8 days);
+ * a longer one overflows and fires at once, which would turn a huge
+ * server-named wait into an immediate claim, or a far-off expiry into an
+ * instant one. Every timer set for a time the server names is capped at it:
+ * the poll's waits here and the admin screen's expiry timer.
+ *
+ * @example
+ * ```ts
+ * setTimeout(expire, Math.min(remaining, MAX_TIMER_MS));
+ * ```
  */
-const MAX_TIMER_MS = 2 ** 31 - 1;
+export const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /**
  * Turns the server's poll interval into a wait, never shorter than a second.

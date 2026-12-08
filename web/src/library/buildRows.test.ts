@@ -50,6 +50,15 @@
  * 18. Recently added comes straight after Continue watching and is omitted
  *     when the library holds no titles: the first two row ids; the row ids
  *     for a library with only titles in progress.
+ * 19. `byTitle`, the one comparator titles are sorted with, compares two
+ *     titles by name in `TITLE_COLLATOR` order whatever their type: the sign
+ *     of the return either way round for `Episode 2` and `Episode 10`, zero
+ *     for a movie and a series whose names differ only in case, and the
+ *     order of a list sorted with it.
+ * 20. `groupByGenre` gathers the genres by key in the order first met, each
+ *     headed by its first spelling, trimmed, with blank genres and titles
+ *     without genres left out and a title once per genre: the keys in order,
+ *     each genre's `heading` and its titles' ids; an empty map for no titles.
  *
  * Out of scope: rendering the rows (`home/HomePage.test.tsx`) and the cards'
  * props (`cards.test.ts`). The function is pure, so it has no side effects to
@@ -61,8 +70,11 @@ import { describe, expect, it } from "vitest";
 import { deepFreeze } from "../testing/fixtures";
 import {
   buildRows,
+  byTitle,
+  groupByGenre,
   type HomeRow,
   type LibraryData,
+  type LibraryTitle,
   MAX_GENRE_ROWS,
   MIN_GENRE_TITLES,
   RECENT_TITLES,
@@ -547,5 +559,56 @@ describe("TITLE_COLLATOR", () => {
     expect(
       TITLE_COLLATOR.compare("AMELIE", `Am${String.fromCodePoint(0xe9)}lie`),
     ).toBe(0);
+  });
+});
+
+describe("byTitle", () => {
+  it("compares two titles by name in collation order, whatever their type", () => {
+    // Asserts: the return's sign both ways round; zero across case and type; a sorted list's ids.
+    const two: LibraryTitle = {
+      type: "movie",
+      summary: movie("m2", "Episode 2"),
+    };
+    const ten: LibraryTitle = {
+      type: "movie",
+      summary: movie("m10", "Episode 10"),
+    };
+    const lower: LibraryTitle = {
+      type: "series",
+      summary: series("s2", "episode 2"),
+    };
+
+    expect(byTitle(two, ten)).toBeLessThan(0);
+    expect(byTitle(ten, two)).toBeGreaterThan(0);
+    expect(byTitle(two, lower)).toBe(0);
+    expect(
+      [ten, lower, two].sort(byTitle).map((title) => title.summary.id),
+    ).toEqual(["s2", "m2", "m10"]);
+  });
+});
+
+describe("groupByGenre", () => {
+  it("gathers the genres by key in the order first met, headed by the first spelling", () => {
+    // Asserts: the keys in order; each genre's heading and its titles' ids; an empty map for no titles.
+    const genres = groupByGenre([
+      ...tagTitles("movie", [
+        movie("m1", "Heat", [" Film Noir ", "Drama", "drama"]),
+        movie("m2", "Alien", ["", "  "]),
+        movie("m3", "Zulu"),
+      ]),
+      ...tagTitles("series", [series("s1", "Bergerac", ["DRAMA"])]),
+    ]);
+
+    expect(
+      [...genres].map(([key, genre]) => [
+        key,
+        genre.heading,
+        [...genre.titles.values()].map((title) => title.summary.id),
+      ]),
+    ).toEqual([
+      ["film noir", "Film Noir", ["m1"]],
+      ["drama", "Drama", ["m1", "s1"]],
+    ]);
+    expect(groupByGenre([]).size).toBe(0);
   });
 });

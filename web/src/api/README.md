@@ -13,7 +13,7 @@ device token that authorises it. Everything in `web/` that reaches `/api/v1` goe
 | `documentBase.test.ts` | The root, a file at the root, the Ingress prefix with and without `index.html`, and leading slashes collapsed so no base starts with `//` (which would send the token to another host). |
 | `fakeClient.ts` | `fakeClient(overrides)`: an `ApiClient` for tests and stories whose every operation fails loudly unless the scenario supplies it, so a fake keeps compiling as the client grows. Never imported by the app. |
 | `fakeClient.test.ts` | Every unlisted operation rejects naming itself, `imageUrl` throws, and a supplied operation answers. |
-| `pairing.ts` | `pollForToken`: polls `claimPairing` until the token arrives, capped and backed off (#361). |
+| `pairing.ts` | `pollForToken`: polls `claimPairing` until the token arrives, capped and backed off (#361). `MAX_TIMER_MS`: the longest delay `setTimeout` honours, the one cap on a timer set for a server-named time — the poll's waits and the admin screen's expiry timer. |
 | `pairing.test.ts` | Cadence, approval, a 404 ending the poll, expiry, 429 and failure backoff, the consecutive-failure cap, abort, and the claim ceiling, on an injected clock. |
 | `deviceToken.ts` | `readDeviceToken`, `writeDeviceToken` (true once stored, false when storage refuses), `clearDeviceToken` on `localStorage` key `media-player.device-token`. |
 | `deviceToken.test.ts` | Round trip, clear, the empty-string case, storage that throws, and what a write reports. |

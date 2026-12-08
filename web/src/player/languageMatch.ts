@@ -1,20 +1,10 @@
-/**
- * Whether an optional track field holds text. The contract marks a subtitle's
- * `id`, `language`, `title` and `unsupportedReason`, and an audio track's
- * `language`, `title` and `playabilityReason`, nullable and optional, and an
- * empty string carries no more than an absent one. Shared by both menus.
- *
- * @param value - The field's value.
- * @returns True for a non-empty string.
- *
- * @example
- * ```ts
- * isNonEmpty(track.language) ? track.language : "und";
- * ```
- */
-export function isNonEmpty(value: string | null | undefined): value is string {
-  return typeof value === "string" && value !== "";
-}
+import { isNonEmpty } from "../ui/isNonEmpty";
+
+// Re-exported so both menus keep one import site for the track rules. The
+// contract marks a subtitle's `id`, `language`, `title` and
+// `unsupportedReason`, and an audio track's `language`, `title` and
+// `playabilityReason`, nullable and optional; each is read through it.
+export { isNonEmpty };
 
 /** Names language tags in English for the menus; built once, since construction is not free. */
 const LANGUAGE_NAMES = new Intl.DisplayNames(["en"], { type: "language" });

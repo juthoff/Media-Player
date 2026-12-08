@@ -1,6 +1,7 @@
 import { type ReactElement, useEffect, useRef, useState } from "react";
 
 import { ApiError, type ApiClient } from "../api/client";
+import { MAX_TIMER_MS } from "../api/pairing";
 import {
   AdminPairingView,
   type AdminPairingViewState,
@@ -39,9 +40,6 @@ const IDLE: FormPhase = { status: "form", issuing: false };
 
 /** The form after a code ran out. */
 const EXPIRED: FormPhase = { status: "form", issuing: false, error: "expired" };
-
-/** The longest delay `setTimeout` honours; a longer one fires at once. */
-const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 
 /**
  * The form error a failed `issuePairing` leads to. Only the status is read:
@@ -170,7 +168,8 @@ export function AdminPairingPage({
           expiry.current = undefined;
           setPhase(EXPIRED);
         },
-        Math.min(remaining, MAX_TIMER_DELAY_MS),
+        // Capped: a delay setTimeout cannot hold would fire at once.
+        Math.min(remaining, MAX_TIMER_MS),
       );
     } catch (error) {
       if (!signal.aborted) {

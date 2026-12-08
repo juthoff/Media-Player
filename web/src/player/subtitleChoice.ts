@@ -2,7 +2,7 @@ import type { components } from "@media-player/api-client";
 
 import { isNonEmpty, languageName, languageRank } from "./languageMatch";
 
-// Re-exported so the subtitle modules keep one import site; it lives in
+// Re-exported so the subtitle modules keep one import site; it comes through
 // languageMatch.ts because the audio menu shares it.
 export { isNonEmpty };
 

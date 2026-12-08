@@ -1,5 +1,7 @@
 import type { components } from "@media-player/api-client";
 
+import { parseInstant } from "./parseInstant";
+
 /** A movie as `listMovies` lists it. */
 type MovieSummary = components["schemas"]["MovieSummary"];
 /** A series as `listSeries` lists it. */
@@ -62,6 +64,24 @@ export const TITLE_COLLATOR = new Intl.Collator(undefined, {
   numeric: true,
   sensitivity: "base",
 });
+
+/**
+ * Compares two titles by name in {@link TITLE_COLLATOR} order: the one
+ * comparator every row, grid and search result is sorted with.
+ *
+ * @param a - One title.
+ * @param b - The other.
+ * @returns Below zero when `a` reads first, above when `b` does, zero for
+ *   names the collator holds equal.
+ *
+ * @example
+ * ```ts
+ * titles.sort(byTitle).map((t) => t.summary.title); // ["Alien", "Heat", …]
+ * ```
+ */
+export function byTitle(a: LibraryTitle, b: LibraryTitle): number {
+  return TITLE_COLLATOR.compare(a.summary.title, b.summary.title);
+}
 
 /**
  * Tags movies as library titles.
@@ -129,8 +149,8 @@ export function genreKey(genre: string): string {
   return genre.trim().toLowerCase();
 }
 
-/** A genre while its titles are gathered. */
-interface GenreBucket {
+/** A genre and the titles carrying it, as {@link groupByGenre} gathers them. */
+export interface GenreBucket {
   /** The first spelling met, trimmed. */
   heading: string;
   /** Its titles, each once, keyed by `type/id`. */
@@ -152,12 +172,20 @@ export function libraryTitles(data: LibraryData): LibraryTitle[] {
 
 /**
  * Groups titles by genre. Spellings that differ only in case or surrounding
- * space are one genre, and a title listed twice under it counts once.
+ * space are one genre, a blank genre is none, and a title listed twice under
+ * a genre counts once. The home page's genre rows and a browse page's genre
+ * picker both read their genres from it. Pure.
  *
  * @param titles - Every title, in the order their spelling should win.
- * @returns The genres by key, in the order first met.
+ * @returns The genres by key ({@link genreKey}), in the order first met.
+ *
+ * @example
+ * ```ts
+ * [...groupByGenre(titles)].map(([key, genre]) => [key, genre.heading]);
+ * // [["drama", "Drama"], ["film noir", "Film Noir"]]
+ * ```
  */
-function groupByGenre(
+export function groupByGenre(
   titles: readonly LibraryTitle[],
 ): Map<string, GenreBucket> {
   const genres = new Map<string, GenreBucket>();
@@ -180,22 +208,10 @@ function groupByGenre(
 }
 
 /**
- * When a title was added, in milliseconds since the epoch: its `addedAt`, a
- * movie's first indexing or a series' newest episode's. `-Infinity` for one
- * that cannot be read, so it sorts after every title that can.
- *
- * @param title - A library title.
- * @returns The time.
- */
-function addedTime(title: LibraryTitle): number {
-  const time = Date.parse(title.summary.addedAt);
-  return Number.isNaN(time) ? -Infinity : time;
-}
-
-/**
- * The newest titles of the library, movies and series mixed: by `addedAt`,
- * newest first, ties by title in {@link TITLE_COLLATOR} order, at most
- * {@link RECENT_TITLES}.
+ * The newest titles of the library, movies and series mixed: by `addedAt` (a
+ * movie's first indexing, or a series' newest episode's), newest first, ties
+ * by title ({@link byTitle}), at most {@link RECENT_TITLES}. A title whose
+ * `addedAt` cannot be read sorts after every title whose can.
  *
  * @param titles - Every title of the library.
  * @returns The newest, in row order; a new array.
@@ -203,11 +219,10 @@ function addedTime(title: LibraryTitle): number {
 function recentTitles(titles: readonly LibraryTitle[]): LibraryTitle[] {
   return [...titles]
     .sort((a, b) => {
-      const newer = addedTime(b) - addedTime(a);
+      const newer =
+        parseInstant(b.summary.addedAt) - parseInstant(a.summary.addedAt);
       // Two unreadable times subtract to NaN, which is a tie like zero.
-      return newer > 0 || newer < 0
-        ? newer
-        : TITLE_COLLATOR.compare(a.summary.title, b.summary.title);
+      return newer > 0 || newer < 0 ? newer : byTitle(a, b);
     })
     .slice(0, RECENT_TITLES);
 }
@@ -264,9 +279,7 @@ export function buildRows(data: LibraryData): HomeRow[] {
       kind: "titles",
       id: `genre:${key}`,
       heading: bucket.heading,
-      titles: [...bucket.titles.values()].sort((a, b) =>
-        TITLE_COLLATOR.compare(a.summary.title, b.summary.title),
-      ),
+      titles: [...bucket.titles.values()].sort(byTitle),
     });
   }
   if (data.movies.length > 0) {

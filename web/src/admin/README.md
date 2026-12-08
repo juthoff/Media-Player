@@ -47,7 +47,8 @@ the grouping spaces before it claims it.
   view's field is controlled by that state and the form is unmounted while a code is shown, so
   nothing else holds it. No idle timeout was added: the page holds the token only while it is open.
 - **The code goes at its expiry.** A timer set for `expiresAt` (on an injectable clock) puts the
-  form back with "expired", so a stale code is never on screen to be read out. Done drops it
+  form back with "expired", so a stale code is never on screen to be read out; its delay is capped
+  at `MAX_TIMER_MS` from `../api/pairing.ts`, since a longer one would fire at once. Done drops it
   earlier, and an `expiresAt` already past, or unparseable, is never shown. A hidden tab's timers
   may be throttled, or held while the machine sleeps, so the timer can fire late; while a code is
   shown the page also listens for `visibilitychange` and, when the tab becomes visible, compares

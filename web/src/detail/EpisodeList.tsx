@@ -8,6 +8,7 @@ import { orderedSeasons } from "../library/seasonOrder";
 import { routeHash } from "../route";
 import { formatRuntime } from "../ui/format";
 import { FrameImage } from "../ui/FrameImage";
+import { isNonEmpty } from "../ui/isNonEmpty";
 import { IsolatedText } from "../ui/IsolatedText";
 import { watchedOf } from "./watchedOf";
 
@@ -242,13 +243,11 @@ function EpisodeItem({
           )}
         </span>
       </a>
-      {episode.description !== undefined &&
-        episode.description !== null &&
-        episode.description !== "" && (
-          <p className="detail__episode-description" dir="auto">
-            {episode.description}
-          </p>
-        )}
+      {isNonEmpty(episode.description) && (
+        <p className="detail__episode-description" dir="auto">
+          {episode.description}
+        </p>
+      )}
     </li>
   );
 }
