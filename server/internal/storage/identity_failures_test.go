@@ -1,6 +1,10 @@
 // Tests for the failure paths of the three repositories that answer who is
 // asking — DeviceRepo, UserRepo and PairingRepo — in device_repo.go,
-// user_repo.go and pairing_repo.go.
+// export_test.go and pairing_repo.go. UserRepo is test support since #1475:
+// the server names library.HouseholdUserID and never reads the profile row,
+// so the repository lives in export_test.go, where the scenarios that check
+// the row the first migration inserts read it through. Its failure path stays
+// covered here because those scenarios lean on what it answers.
 //
 // Everything these three do successfully is already covered: pairing_test.go
 // drives the whole pairing lifecycle and repository_test.go the profile read.

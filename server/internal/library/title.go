@@ -31,11 +31,6 @@ const (
 	NumberingAmbiguous NumberingMode = "ambiguous"
 )
 
-// Valid reports whether m is one of the three resolved modes.
-func (m NumberingMode) Valid() bool {
-	return m == NumberingSeasonRelative || m == NumberingAbsolute || m == NumberingAmbiguous
-}
-
 // Overridable reports whether m is a mode an operator may force on a series or
 // a season. It excludes NumberingAmbiguous, which is a detection result rather
 // than something meaningful to configure, and the empty string, which each

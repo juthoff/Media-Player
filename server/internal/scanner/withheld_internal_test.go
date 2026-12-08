@@ -70,6 +70,7 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/naming"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // TestSeriesPlanHolds pins every answer seriesPlan.holds gives. See scenario 1
@@ -390,7 +391,7 @@ func TestRemoveVanishedConsultsTheSeriesPlan(t *testing.T) {
 		s, lib := reconciler(t)
 		current := make(map[string]library.MediaFile)
 		seasonEpisodes(t, s, lib, current, "Dark/Season 1", 1, 2)
-		stored, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		stored, err := storagetest.UpsertMediaFile(t.Context(), s.db, library.MediaFile{
 			LibraryID:    lib.ID,
 			RelativePath: extras,
 			Playable:     true,
@@ -711,7 +712,7 @@ func TestRemoveVanishedReportsReapableRows(t *testing.T) {
 func deletedAt(t *testing.T, s *Scanner, lib library.Library, relPath string) bool {
 	t.Helper()
 
-	file, err := s.db.MediaFiles().GetByLocation(t.Context(), lib.ID, relPath)
+	file, err := storagetest.MediaFileByLocation(t.Context(), s.db, lib.ID, relPath)
 	if err != nil {
 		t.Fatalf("reading %q: %v", relPath, err)
 	}

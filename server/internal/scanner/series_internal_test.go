@@ -276,6 +276,7 @@
 package scanner
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -294,6 +295,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/naming"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // seriesFilePath is where the nth synthetic file of a folder lies.
@@ -661,7 +663,7 @@ func seasonEpisodes(
 
 	for _, number := range numbers {
 		relPath := fmt.Sprintf("%s/%02d - Folge.mp4", folder, number)
-		stored, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		stored, err := storagetest.UpsertMediaFile(t.Context(), s.db, library.MediaFile{
 			LibraryID:    lib.ID,
 			RelativePath: relPath,
 			Playable:     true,
@@ -782,7 +784,7 @@ func checkSeriesSeasons(t *testing.T, s *Scanner, seriesID, seriesLabel string, 
 				seriesLabel, wantSeason.number, gotSeason.NumberingMode, wantSeason.mode)
 		}
 
-		episodes, err := s.db.Episodes().ListBySeason(t.Context(), gotSeason.ID)
+		episodes, err := episodesOfSeason(t.Context(), s, gotSeason)
 		if err != nil {
 			t.Fatalf("listing %q season %d's episodes: %v", seriesLabel, wantSeason.number, err)
 		}
@@ -1529,7 +1531,7 @@ func TestWriteEpisodesReportsSameScanDuplicateAsSuchNotAsSlotHeld(t *testing.T) 
 
 	current := make(map[string]library.MediaFile)
 	const loserPath = "Dark/Season 1/01 - Zweitkopie.mp4"
-	loser, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+	loser, err := storagetest.UpsertMediaFile(t.Context(), s.db, library.MediaFile{
 		LibraryID:    lib.ID,
 		RelativePath: loserPath,
 		Playable:     true,
@@ -1556,7 +1558,7 @@ func TestWriteEpisodesReportsSameScanDuplicateAsSuchNotAsSlotHeld(t *testing.T) 
 
 	// The household adds a second file claiming the same episode number.
 	const winnerPath = "Dark/Season 1/01 - Anfang.mp4"
-	winner, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+	winner, err := storagetest.UpsertMediaFile(t.Context(), s.db, library.MediaFile{
 		LibraryID:    lib.ID,
 		RelativePath: winnerPath,
 		Playable:     true,
@@ -1786,7 +1788,7 @@ func TestWriteEpisodesAggregatesSlotHeldFloodPerFolder(t *testing.T) {
 			current = make(map[string]library.MediaFile)
 			for _, n := range numbers {
 				relPath := fmt.Sprintf("Dark/Season 1/%02d - Replacement.mp4", n)
-				stored, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+				stored, err := storagetest.UpsertMediaFile(t.Context(), s.db, library.MediaFile{
 					LibraryID:    lib.ID,
 					RelativePath: relPath,
 					Playable:     true,
@@ -1892,7 +1894,7 @@ func TestWriteEpisodesReportsSeasonFolderLoserAsDuplicateNotSlotHeld(t *testing.
 
 	current := make(map[string]library.MediaFile)
 	const loserPath = "Dark/Staffel 01/01 - Folge.mp4"
-	loser, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+	loser, err := storagetest.UpsertMediaFile(t.Context(), s.db, library.MediaFile{
 		LibraryID:    lib.ID,
 		RelativePath: loserPath,
 		Playable:     true,
@@ -1920,7 +1922,7 @@ func TestWriteEpisodesReportsSeasonFolderLoserAsDuplicateNotSlotHeld(t *testing.
 	// The household adds a second season folder claiming the same season
 	// number, without removing the first.
 	const winnerPath = "Dark/Season 1/01 - Neu.mp4"
-	winner, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+	winner, err := storagetest.UpsertMediaFile(t.Context(), s.db, library.MediaFile{
 		LibraryID:    lib.ID,
 		RelativePath: winnerPath,
 		Playable:     true,
@@ -1999,7 +2001,7 @@ func TestWriteEpisodesDiscriminatesEachBlockedFileInOneStallBatch(t *testing.T) 
 	seasonEpisodes(t, s, lib, current, "Dark/Season 2", 5, 6, 7, 8)
 
 	const loserPath = "Dark/Season 9/01 - Zweitkopie.mp4"
-	loser, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+	loser, err := storagetest.UpsertMediaFile(t.Context(), s.db, library.MediaFile{
 		LibraryID:    lib.ID,
 		RelativePath: loserPath,
 		Playable:     true,
@@ -2046,7 +2048,7 @@ func TestWriteEpisodesDiscriminatesEachBlockedFileInOneStallBatch(t *testing.T) 
 	delete(current, "Dark/Season 2/08 - Folge.mp4")
 
 	const winnerPath = "Dark/Season 9/01 - Anfang.mp4"
-	winner, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+	winner, err := storagetest.UpsertMediaFile(t.Context(), s.db, library.MediaFile{
 		LibraryID:    lib.ID,
 		RelativePath: winnerPath,
 		Playable:     true,
@@ -2122,7 +2124,7 @@ func TestWriteEpisodesDiscriminatesEachBlockedFileInOneStallBatch(t *testing.T) 
 func addSeasonFile(t *testing.T, s *Scanner, lib library.Library, current map[string]library.MediaFile, relPath string) {
 	t.Helper()
 
-	stored, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+	stored, err := storagetest.UpsertMediaFile(t.Context(), s.db, library.MediaFile{
 		LibraryID:    lib.ID,
 		RelativePath: relPath,
 		Playable:     true,
@@ -3504,7 +3506,7 @@ func TestLoadRootRefusesAnIndexOverTheCap(t *testing.T) {
 	// here, for a claim the walk has nothing to do with, would only double
 	// this package's slowest fixture for no further coverage.
 	for i := range maxIndexedFiles {
-		if _, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		if _, err := storagetest.UpsertMediaFile(t.Context(), s.db, library.MediaFile{
 			LibraryID:    lib.ID,
 			RelativePath: fmt.Sprintf("Film-%06d.mp4", i),
 			Playable:     true,
@@ -3524,7 +3526,7 @@ func TestLoadRootRefusesAnIndexOverTheCap(t *testing.T) {
 			len(index.files), maxIndexedFiles)
 	}
 
-	if _, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+	if _, err := storagetest.UpsertMediaFile(t.Context(), s.db, library.MediaFile{
 		LibraryID:    lib.ID,
 		RelativePath: "Film-one-too-many.mp4",
 		Playable:     true,
@@ -3618,7 +3620,7 @@ func TestLoadRootRefusesAnIndexOverTheByteCap(t *testing.T) {
 			w = maxIndexedBytes - seededBytes
 		}
 		path := multibytePath(t, i, w)
-		if _, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		if _, err := storagetest.UpsertMediaFile(t.Context(), s.db, library.MediaFile{
 			LibraryID:    lib.ID,
 			RelativePath: path,
 			Playable:     true,
@@ -3644,7 +3646,7 @@ func TestLoadRootRefusesAnIndexOverTheByteCap(t *testing.T) {
 	}
 
 	const overflow = "Film-one-byte-too-many.mp4"
-	if _, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+	if _, err := storagetest.UpsertMediaFile(t.Context(), s.db, library.MediaFile{
 		LibraryID:    lib.ID,
 		RelativePath: overflow,
 		Playable:     true,
@@ -3721,7 +3723,7 @@ func TestLoadRootReapsTombstonesOverTheByteCapOldestFirst(t *testing.T) {
 		t.Helper()
 
 		at := now.Add(-age)
-		stored, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		stored, err := storagetest.UpsertMediaFile(t.Context(), s.db, library.MediaFile{
 			LibraryID:    lib.ID,
 			RelativePath: multibytePath(t, 9000+i, tw),
 			Playable:     true,
@@ -3772,7 +3774,7 @@ func TestLoadRootReapsTombstonesOverTheByteCapOldestFirst(t *testing.T) {
 	// Live rows alone over the cap: no prefix of the tombstones fits, so
 	// nothing is reaped and the refusal stands. 2*tw+2 puts the live rows alone
 	// at maxIndexedBytes+2, so even both tombstones gone would not fit.
-	if _, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+	if _, err := storagetest.UpsertMediaFile(t.Context(), s.db, library.MediaFile{
 		LibraryID:    lib.ID,
 		RelativePath: multibytePath(t, 9100, 2*tw+2),
 		Playable:     true,
@@ -3825,7 +3827,7 @@ func TestLoadRootSparesTombstonesTheWalkFoundAgain(t *testing.T) {
 		t.Helper()
 
 		at := now.Add(-age)
-		stored, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		stored, err := storagetest.UpsertMediaFile(t.Context(), s.db, library.MediaFile{
 			LibraryID:    lib.ID,
 			RelativePath: multibytePath(t, 9000+i, tw),
 			Playable:     true,
@@ -3866,6 +3868,34 @@ func TestLoadRootSparesTombstonesTheWalkFoundAgain(t *testing.T) {
 	}
 }
 
+// episodesOfSeason returns one season's live episodes, ordered by resolved
+// episode number.
+//
+// The index has no per-season listing (#1475), so this is
+// EpisodeRepo.ListBySeries for the season's series, cut down to the rows filed
+// under the season. That listing leaves out an episode whose file is
+// tombstoned, which is the filter the per-season query these scenarios used to
+// call applied, and it orders by season and then by episode number, so one
+// season's rows already arrive ascending; the sort restates that order rather
+// than leaning on the season number every row of a season shares.
+func episodesOfSeason(ctx context.Context, s *Scanner, season library.Season) ([]library.Episode, error) {
+	all, err := s.db.Episodes().ListBySeries(ctx, season.SeriesID)
+	if err != nil {
+		return nil, err
+	}
+
+	var episodes []library.Episode
+	for _, episode := range all {
+		if episode.SeasonID == season.ID {
+			episodes = append(episodes, episode)
+		}
+	}
+	slices.SortStableFunc(episodes, func(a, b library.Episode) int {
+		return cmp.Compare(a.EpisodeNumber, b.EpisodeNumber)
+	})
+	return episodes, nil
+}
+
 // storedSeriesIDs is what the index holds for one series row: its own
 // identifier and those of every episode below it, sorted.
 type storedSeriesIDs struct {
@@ -3899,7 +3929,7 @@ func storedSeriesByFolder(t *testing.T, s *Scanner, lib library.Library) map[str
 		}
 		var episodeIDs []string
 		for _, season := range seasons {
-			episodes, err := s.db.Episodes().ListBySeason(t.Context(), season.ID)
+			episodes, err := episodesOfSeason(t.Context(), s, season)
 			if err != nil {
 				t.Fatalf("listing %q season %d's episodes: %v", sr.FolderName, season.Number, err)
 			}

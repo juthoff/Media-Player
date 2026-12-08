@@ -58,7 +58,7 @@
 //     Reason for a ".AppleDouble" link pointing out of the root and for a "._"
 //     named pipe carrying a real film's extension, that an ordinary dotfile
 //     beside them earns no entry at all, the number of unmatched_file rows,
-//     ErrNotFound from MediaFiles().GetByLocation for all three, the base names
+//     ErrNotFound from storagetest.MediaFileByLocation for all three, the base names
 //     ffprobe was asked about, the three counters, and the Movie rows
 //  4. an already-indexed file replaced by a symbolic link mid-probe keeps its
 //     row — checks: the report entry's Path and Reason, that the file's
@@ -91,6 +91,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // scannerWithConcurrency builds a Scanner whose probe pool is a size the
@@ -211,7 +212,7 @@ func reportEntry(t *testing.T, db *storage.DB, libraryID, relPath string) librar
 // See scenario 1 in the file header.
 func TestSubstitutedFile(t *testing.T) {
 	// Attributes checked: the two report entries' Path and Reason, ErrNotFound
-	// from MediaFiles().GetByLocation for both, the fake ffprobe's argv log, the
+	// from storagetest.MediaFileByLocation for both, the fake ffprobe's argv log, the
 	// untouched files' media_file and movie rows, the five counters, and that no
 	// reason carries a path separator.
 	t.Parallel()
@@ -264,8 +265,8 @@ func TestSubstitutedFile(t *testing.T) {
 			t.Errorf("the report entry for %q reads %q, want %q", relPath, entry.Reason,
 				scanner.ReasonNotRegularFile)
 		}
-		if _, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID, relPath); !errors.Is(err, storage.ErrNotFound) {
-			t.Errorf("MediaFiles().GetByLocation(%q) = %v, want ErrNotFound — nothing was read, "+
+		if _, err := storagetest.MediaFileByLocation(t.Context(), db, roots[0].ID, relPath); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("storagetest.MediaFileByLocation(%q) = %v, want ErrNotFound — nothing was read, "+
 				"so there is nothing to record about it", relPath, err)
 		}
 	}
@@ -486,7 +487,7 @@ func TestDotNamedIrregularEntriesAreReported(t *testing.T) {
 	// Attributes checked: the report entries' Path and Reason for the dot-named
 	// symbolic link and the dot-named named pipe, the absence of any entry for the
 	// ordinary dotfile, len(unmatched_file rows), ErrNotFound from
-	// MediaFiles().GetByLocation for all three, the fake ffprobe's base names,
+	// storagetest.MediaFileByLocation for all three, the fake ffprobe's base names,
 	// Counts.FilesSeen, FilesAdded and Unmatched, and the Movie rows.
 	t.Parallel()
 
@@ -558,8 +559,8 @@ func TestDotNamedIrregularEntriesAreReported(t *testing.T) {
 	// All three were rejected by the walk, so no probe ran and no row exists —
 	// unlike a file the probe read whose name will not parse, which is both.
 	for _, relPath := range []string{link, pipe, dotfile} {
-		if _, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID, relPath); !errors.Is(err, storage.ErrNotFound) {
-			t.Errorf("MediaFiles().GetByLocation(%q) = %v, want ErrNotFound — nothing was read, "+
+		if _, err := storagetest.MediaFileByLocation(t.Context(), db, roots[0].ID, relPath); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("storagetest.MediaFileByLocation(%q) = %v, want ErrNotFound — nothing was read, "+
 				"so there is nothing to record about it", relPath, err)
 		}
 	}

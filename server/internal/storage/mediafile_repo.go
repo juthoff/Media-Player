@@ -28,59 +28,38 @@ type MediaFileRepo struct {
 	db *DB
 }
 
-// Upsert writes a file, minting an identifier for one the index has not seen at
-// that location and reusing the existing one otherwise.
+// UpsertMany writes a set of files in one transaction rather than one per
+// file, minting an identifier for each one the index has not seen at that
+// location and reusing the existing one otherwise. It is the only write of a
+// file's row, for a probe pass that has a whole batch of newly probed or
+// re-probed rows in hand at once.
 //
 // Reusing the identifier is the point. It is what makes an identifier stable
 // across a rescan, and therefore what stops a re-probe from orphaning the
 // playback progress recorded against the title this file belongs to. That
-// includes a row Tombstone/TombstoneMany previously marked gone: the lookup
-// this runs is unconditional on deleted_at, so a file reappearing at a path
-// that still holds a tombstoned row resurrects it — same identifier, same
-// created_at, deleted_at cleared — rather than minting a fresh one alongside
-// it. The returned value carries the identifier and timestamps as stored.
+// includes a row TombstoneMany previously marked gone: the lookup this runs is
+// unconditional on deleted_at, so a file reappearing at a path that still
+// holds a tombstoned row resurrects it — same identifier, same created_at,
+// deleted_at cleared — rather than minting a fresh one alongside it.
 //
-// A write with TracksProbed set also makes file's AudioTracks and
-// SubtitleTracks the file's live tracks, in the same transaction; a track the
-// probe no longer lists is retired rather than deleted. A write without it
-// leaves the stored tracks as they were, whatever its lists hold.
+// A row with TracksProbed set also makes its AudioTracks and SubtitleTracks
+// the file's live tracks, in the same transaction, so a rollback takes them
+// with the rows; a track the probe no longer lists is retired rather than
+// deleted. A row without it leaves the stored tracks as they were, whatever
+// its lists hold.
 //
-// This is the one-row form, and nothing outside a test calls it: the scanner's
-// probe pass collects a root's rows and writes them through UpsertMany, which
-// puts the set in one transaction rather than one per file. Kept as the
-// single-row half of that pair — both run the same upsertMediaFileOne body, so
-// the resurrection contract above holds identically either way — but a pass
-// with a batch in hand wants UpsertMany.
-func (r *MediaFileRepo) Upsert(ctx context.Context, file library.MediaFile) (library.MediaFile, error) {
-	var stored library.MediaFile
-
-	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		var err error
-		stored, err = upsertMediaFileOne(ctx, tx, file, time.Now())
-		return err
-	})
-	if err != nil {
-		return library.MediaFile{}, fmt.Errorf("writing an indexed file: %w", err)
-	}
-	return stored, nil
-}
-
-// UpsertMany writes a set of files in one transaction rather than one per file
-// — the batch counterpart to Upsert, for a probe pass that has a whole batch of
-// newly probed or re-probed rows in hand at once. The results come back
-// index-aligned with files and the same length, so a caller reads a row's
-// stored identifier and timestamps straight back onto the entry it came from.
-// An empty or nil files returns nil, nil without opening a transaction, which
-// is what keeps the rescan where nothing was re-probed off the single writer
-// connection entirely. Each probed row's tracks are synced as Upsert describes,
-// inside the same transaction, so a rollback takes them with the rows.
+// The results come back index-aligned with files and the same length, each
+// carrying the identifier and timestamps as stored, so a caller reads them
+// straight back onto the entry they came from. An empty or nil files returns
+// nil, nil without opening a transaction, which is what keeps the rescan where
+// nothing was re-probed off the single writer connection entirely.
 //
 // Unlike EpisodeRepo.UpsertMany, this is all-or-nothing, the same shape
 // DeleteMany uses: a failure rolls the whole batch back rather than leaving
 // some rows written and reporting a per-row outcome for the rest.
 //
 // That is sound here in a way it is not for episodes, because of what each
-// call's own Upsert conflicts on. Episode's ON CONFLICT target is id, but the
+// row's own write conflicts on. Episode's ON CONFLICT target is id, but the
 // constraint two independently-computed rows can genuinely collide on is a
 // different, secondary one — the unique (season_id, episode_number) slot two
 // files can both resolve to — which is why that batch needs a per-row outcome
@@ -95,8 +74,8 @@ func (r *MediaFileRepo) Upsert(ctx context.Context, file library.MediaFile) (lib
 // library.NewID's 128 bits of randomness otherwise. Two rows of one batch
 // never share a relative_path — the walk that built them visited each path
 // once — so two rows can never resolve to the same existing id, and two freshly
-// minted ids colliding is the same astronomically unlikely event Upsert's own
-// single-row form already lives with. A failure here is therefore a genuine
+// minted ids colliding is the same astronomically unlikely event every other
+// minted identifier already lives with. A failure here is therefore a genuine
 // fault — a missing library row, a disk error — and not a condition the batch
 // is expected to partially succeed through.
 func (r *MediaFileRepo) UpsertMany(ctx context.Context, files []library.MediaFile) ([]library.MediaFile, error) {
@@ -154,14 +133,14 @@ func mediaFileArgs(f library.MediaFile) []any {
 }
 
 // upsertMediaFileOne writes one file inside a transaction the caller has
-// already opened — the shared body Upsert and UpsertMany both run per row, so
-// the statement and its column list live in exactly one place.
+// already opened — the body UpsertMany runs per row, so the statement and its
+// column list live in exactly one place.
 //
 // now is a parameter rather than a clock read here, so that every row of one
-// UpsertMany batch is stamped with the same time, and so a single-row Upsert
-// stamps created_at and updated_at from the same instant. Errors come back as
-// the driver reported them: both callers run inside writeTx, which translates
-// on the way out.
+// UpsertMany batch is stamped with the same time, and so a new row's created_at
+// and updated_at come from the same instant. Errors come back as the driver
+// reported them: the caller runs inside writeTx, which translates on the way
+// out.
 //
 // When file.TracksProbed is set, the row is followed by syncTracks in the same
 // transaction; the lookup's result tells it whether the row already existed,
@@ -220,12 +199,12 @@ func upsertMediaFileOne(ctx context.Context, tx *sql.Tx, file library.MediaFile,
 	// clause fails silently on a mismatch — a column left out of it inserts
 	// correctly on a new row and then never updates again, so a re-probe of
 	// an existing file keeps the stale value silently. id, library_id,
-	// relative_path and created_at are missing from it on purpose: Upsert's
-	// own contract above is that those survive a re-probe unchanged.
+	// relative_path and created_at are missing from it on purpose:
+	// UpsertMany's own contract is that those survive a re-probe unchanged.
 	//
 	// deleted_at is in the SET clause deliberately, unlike those four: a
-	// walked file's library.MediaFile never sets DeletedAt (only Tombstone/
-	// TombstoneMany do, and neither builds one), so excluded.deleted_at is
+	// walked file's library.MediaFile never sets DeletedAt (only
+	// TombstoneMany does, and it builds none), so excluded.deleted_at is
 	// always NULL on every call this package issues — writing it every time
 	// is what clears a tombstoned row's marker the moment the same path is
 	// walked again, with no separate resurrection branch needed.
@@ -284,26 +263,6 @@ func upsertMediaFileOne(ctx context.Context, tx *sql.Tx, file library.MediaFile,
 	stored.CreatedAt = storedTime(stored.CreatedAt)
 	stored.UpdatedAt = storedTime(stored.UpdatedAt)
 	return stored, nil
-}
-
-// GetByLocation returns the file at a path under a root, without its tracks,
-// or ErrNotFound.
-//
-// This is the lookup a scan performs per file, to decide from the stored size
-// and modification time whether the file needs probing again. Deliberately
-// unfiltered on deleted_at, for the same reason ListByLibrary is: a scan has
-// to see a tombstoned row to decide whether to leave it alone or resurrect
-// it, which a filtered lookup would hide from it entirely.
-func (r *MediaFileRepo) GetByLocation(ctx context.Context, libraryID, relativePath string) (library.MediaFile, error) {
-	row := r.db.reader.QueryRowContext(ctx,
-		`SELECT `+mediaFileColumns+` FROM media_file WHERE library_id = ? AND relative_path = ?`,
-		libraryID, relativePath)
-
-	file, err := scanMediaFile(row)
-	if err != nil {
-		return library.MediaFile{}, fmt.Errorf("reading an indexed file: %w", translate(err))
-	}
-	return file, nil
 }
 
 // GetWithTracks returns one file by identifier as Get does, together with its
@@ -365,7 +324,7 @@ func (r *MediaFileRepo) Get(ctx context.Context, id string) (library.MediaFile, 
 // holds, minus the paths the walk saw, are the rows to tombstone — and to
 // find the ones that have come back: a tombstoned row still in this list is
 // exactly what a resurrection needs to see. Deliberately unfiltered on
-// deleted_at for that reason; nothing outside the scanner calls this.
+// deleted_at for that reason; nothing shipped outside the scanner calls this.
 //
 // It does not load tracks: every row comes back with nil AudioTracks and
 // SubtitleTracks and TracksProbed unset, the scanner having no use for them
@@ -414,42 +373,6 @@ func (r *MediaFileRepo) MeasureByLibrary(ctx context.Context, libraryID string) 
 		return 0, 0, fmt.Errorf("measuring indexed files: %w", translate(err))
 	}
 	return count, total, nil
-}
-
-// Tombstone marks a file as no longer found, without deleting its row or
-// disturbing the movie or episode that played from it — ON DELETE CASCADE
-// only fires on a real DELETE, and this deliberately never issues one; see
-// ReapTombstoned for where that eventually happens. Tombstoning one that is
-// not there, or one already tombstoned, is not an error: a scan tombstoning a
-// file it has already tombstoned has nothing to report.
-//
-// The file's track rows are left alone: the file's own deleted_at already
-// hides them, and a resurrection finds them as they were.
-//
-// Nothing outside a test calls this. It is the one-row counterpart to
-// TombstoneMany, which is what the scanner actually uses — a removal pass has
-// a whole root's vanished rows in hand at once and wants them marked
-// all-or-nothing, which a loop over this cannot give it. Kept for symmetry
-// with Upsert/UpsertMany, so a future caller that genuinely has a single id
-// need not reach for a one-element slice; a caller reconciling a root wants
-// TombstoneMany.
-func (r *MediaFileRepo) Tombstone(ctx context.Context, id string) error {
-	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		// AND deleted_at IS NULL pins the timestamp to the *first* absence rather
-		// than only skipping a redundant write: without it, a repeat call — a scan
-		// finding the same still-offline mount vanished again — would push
-		// deleted_at forward every time, and ReapTombstoned's own before comparison
-		// (deleted_at < before) would then never see the row cross the retention
-		// window, leaving a genuinely gone file's row indexed forever.
-		_, err := tx.ExecContext(ctx,
-			`UPDATE media_file SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL`,
-			formatTime(time.Now()), id)
-		return err
-	})
-	if err != nil {
-		return fmt.Errorf("tombstoning an indexed file: %w", err)
-	}
-	return nil
 }
 
 // tombstoneManyChunkSize bounds how many ids forEachIDChunk hands one
@@ -511,15 +434,20 @@ func forEachIDChunk(ids []string, lead []any, fn func(inList string, args []any)
 	return nil
 }
 
-// TombstoneMany marks a set of files as no longer found — the batch
-// counterpart to Tombstone, for a removal pass that has a whole root's
+// TombstoneMany marks a set of files as no longer found, without deleting
+// their rows or disturbing the movies and episodes that played from them — ON
+// DELETE CASCADE only fires on a real DELETE, and this deliberately never
+// issues one; see ReapTombstoned for where that eventually happens. It is the
+// only way a row is tombstoned, for a removal pass that has a whole root's
 // vanished rows in hand at once. The whole set goes in one transaction rather
 // than one per id, so the call is all-or-nothing: a failure leaves every row
 // standing rather than a root half-tombstoned, however many statements the
 // transaction took to issue.
 //
-// An id that is not there, or one already tombstoned, is not an error, and
-// track rows are left alone, both for Tombstone's reasons. An empty or nil
+// An id that is not there, or one already tombstoned, is not an error: a scan
+// tombstoning a file it has already tombstoned has nothing to report. The
+// files' track rows are left alone: a file's own deleted_at already hides
+// them, and a resurrection finds them as they were. An empty or nil
 // ids opens no transaction at all — not only a saving on the rescan where
 // nothing vanished, which is the common case rather than the edge one, but a
 // necessity, since an UPDATE with an empty IN list does not parse.
@@ -537,6 +465,13 @@ func (r *MediaFileRepo) TombstoneMany(ctx context.Context, ids []string) error {
 		// ahead of every chunk's ids.
 		now := formatTime(time.Now())
 		return forEachIDChunk(ids, []any{now}, func(idPlaceholders string, args []any) error {
+			// AND deleted_at IS NULL pins the timestamp to the *first* absence
+			// rather than only skipping a redundant write: without it, a repeat
+			// call — a scan finding the same still-offline mount vanished again —
+			// would push deleted_at forward every time, and ReapTombstoned's own
+			// before comparison (deleted_at < before) would then never see the row
+			// cross the retention window, leaving a genuinely gone file's row
+			// indexed forever.
 			_, err := tx.ExecContext(ctx,
 				`UPDATE media_file SET deleted_at = ? WHERE id IN (`+idPlaceholders+`) AND deleted_at IS NULL`, //nolint:gosec // idPlaceholders holds only ?s; every id is bound
 				args...)
@@ -552,10 +487,10 @@ func (r *MediaFileRepo) TombstoneMany(ctx context.Context, ids []string) error {
 // ClearTombstones resurrects a set of files, clearing deleted_at without
 // touching anything else about the row — same identifier, same created_at,
 // same probe-derived fields, exactly as they were before this call. It exists
-// because Upsert's own resurrection only fires when a file's stat pair also
+// because UpsertMany's own resurrection only fires when a file's stat pair also
 // changed enough to trigger a fresh probe: a file that comes back byte-for-
 // byte identical to what was last indexed needs no probe at all, so nothing
-// ever calls Upsert for it, and deleted_at would otherwise stay set forever
+// ever calls UpsertMany for it, and deleted_at would otherwise stay set forever
 // on a file the walk plainly found (#98). The scanner calls this for exactly
 // that residue — a present file whose stored row is still tombstoned once
 // its own probe-or-no-probe pass has finished — rather than forcing every
@@ -565,7 +500,7 @@ func (r *MediaFileRepo) TombstoneMany(ctx context.Context, ids []string) error {
 // clearing the file's marker is all it takes for its tracks to read back again.
 //
 // An id that is not there, or one that is not currently tombstoned, is not
-// an error, for the same reason Tombstone's own is not: the caller is
+// an error, for the same reason TombstoneMany's own is not: the caller is
 // reporting what it found present, not asserting a prior state.
 func (r *MediaFileRepo) ClearTombstones(ctx context.Context, ids []string) error {
 	if len(ids) == 0 {
@@ -603,8 +538,8 @@ const reapChunkSize = 500
 // ReapTombstoned permanently removes every tombstoned file under a root whose
 // deleted_at is older than before, firing the schema's ON DELETE CASCADE onto
 // the movie or episode that played from it and onto the file's audio and
-// subtitle track rows, retired ones included — the cascade Tombstone/
-// TombstoneMany deliberately never fire, deferred until a mount has had a
+// subtitle track rows, retired ones included — the cascade TombstoneMany
+// deliberately never fires, deferred until a mount has had a
 // full retention window to come back rather than skipped. It returns how many
 // rows were reaped, for the caller to log.
 //

@@ -57,6 +57,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // idleConverter returns a SubtitleConverter over a script that would fail if
@@ -161,7 +162,7 @@ func TestConvertSubtitlesKeepsWhatACancelledScanFinished(t *testing.T) {
 			t.Fatalf("writing %s: %v", name, err)
 		}
 	}
-	file, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+	file, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 		LibraryID: lib.ID, RelativePath: "Casablanca (1942).mp4", SizeBytes: 1, ModTime: time.Now(),
 	})
 	if err != nil {
@@ -223,7 +224,7 @@ func stageSidecars(t *testing.T, db *storage.DB, sidecars ...string) (library.Li
 
 	root := mediaTree(t, "Casablanca (1942).mp4")
 	lib := registeredRoot(t, db, "Filme", library.TypeMovie, root)
-	file, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+	file, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 		LibraryID: lib.ID, RelativePath: "Casablanca (1942).mp4", SizeBytes: 1, ModTime: time.Now(),
 	})
 	if err != nil {

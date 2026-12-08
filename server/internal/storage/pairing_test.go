@@ -496,7 +496,7 @@ func TestDevicePairing(t *testing.T) {
 		if got, want := approved.CreatedAt, storedTime(pairingBase); !got.Equal(want) {
 			t.Errorf("Device.CreatedAt = %s, want %s", got, want)
 		}
-		if approved.Paired() {
+		if approved.PairedAt != nil {
 			t.Errorf("Device.PairedAt = %s on approval, want nil — the token has not been "+
 				"collected, and dating it now would hide a mis-approval", approved.PairedAt)
 		}
@@ -669,7 +669,7 @@ func TestDevicePairing(t *testing.T) {
 			t.Fatalf("List() returned %d devices, want %d", got, want)
 		}
 		for _, device := range devices {
-			if device.Paired() {
+			if device.PairedAt != nil {
 				t.Errorf("device %q reports PairedAt = %s, want nil until its token is collected",
 					device.ID, device.PairedAt)
 			}
@@ -754,11 +754,11 @@ func TestDevicePairing(t *testing.T) {
 		if got, want := devices[1].ID, oldest.ID; got != want {
 			t.Errorf("List()[1] = %q, want %q", got, want)
 		}
-		if devices[0].Paired() {
+		if devices[0].PairedAt != nil {
 			t.Error("the approved but unclaimed device reports a PairedAt, so an operator cannot " +
 				"tell it from one that really paired")
 		}
-		if !devices[1].Paired() {
+		if devices[1].PairedAt == nil {
 			t.Error("the claimed device reports no PairedAt")
 		}
 	})
@@ -1696,7 +1696,7 @@ func TestAdminIssuedPairing(t *testing.T) {
 		if got, want := device.Name, "Flurdisplay"; got != want {
 			t.Errorf("Device.Name = %q, want %q", got, want)
 		}
-		if device.Paired() {
+		if device.PairedAt != nil {
 			t.Errorf("Device.PairedAt = %s on issue, want nil until the token is collected",
 				device.PairedAt)
 		}

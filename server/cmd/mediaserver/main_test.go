@@ -220,6 +220,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/realffmpeg"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 	"github.com/juthoff/Media-Player/server/internal/streaming"
 
 	// The pure-Go SQLite driver, so a scenario can read the index run left
@@ -588,7 +589,7 @@ func seedPlayableMovie(t *testing.T, dataDir, libRoot, relPath string) string {
 	// the walked-but-unprobed default would never reach the signing this
 	// scenario is about. The codec fields are what a probe would have recorded
 	// alongside it.
-	file, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+	file, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 		LibraryID:    roots[0].ID,
 		RelativePath: relPath,
 		SizeBytes:    int64(len(seededFilmBytes)),

@@ -1879,9 +1879,6 @@ func (db *DB) Seasons() *SeasonRepo { return &SeasonRepo{db: db} }
 // Episodes returns the repository for episodes.
 func (db *DB) Episodes() *EpisodeRepo { return &EpisodeRepo{db: db} }
 
-// Users returns the repository for profiles.
-func (db *DB) Users() *UserRepo { return &UserRepo{db: db} }
-
 // Progress returns the repository for playback positions.
 func (db *DB) Progress() *ProgressRepo { return &ProgressRepo{db: db} }
 

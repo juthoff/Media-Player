@@ -45,9 +45,7 @@ const defaultContinueWatchingLimit = 50
 // error. Naming it keeps that decision at the call site, where a reader can see
 // that the caller meant it.
 //
-// Both listings here honour it, and they have to: a constant that meant "every
-// row" to one method taking a limit and "a default page" to the other beside it
-// would be read once and misused thereafter.
+// ListContinueWatching is the one listing that takes a limit, and honours it.
 const NoLimit = -1
 
 // MinWrittenAt is the earliest Progress.WrittenAt Upsert stores: the first
@@ -188,52 +186,13 @@ func (r *ProgressRepo) ListEpisodesBySeries(ctx context.Context, userID, seriesI
 	return all, nil
 }
 
-// ListUnfinished returns a profile's unfinished titles, most recently watched
-// first, at most limit of them.
-//
-// This is continue-watching as the progress table alone can answer it.
-// Completed titles are excluded rather than sorted to the bottom, and the
-// ordering and filter together are exactly what the supporting index is built
-// for.
-//
-// It joins nothing, so it cannot and does not drop a position whose title has
-// gone — including one whose file is currently tombstoned, which
-// ListContinueWatching's own media_file join does drop (#98). That is not an
-// oversight to correct here: a row this returns is still a real recorded
-// position, and this method's contract is what the profile has watched, not
-// what it can play right now. Nothing outside a test calls it; the API serves
-// continue-watching from ListContinueWatching, which is what a caller
-// rendering a shelf wants.
-//
-// A zero limit selects this package's default page size rather than reaching
-// SQL, where zero returns no rows at all — so a handler that defaults an absent
-// query parameter to the zero value gets a page, not an empty list. NoLimit
-// returns every unfinished title, on the same terms as ListContinueWatching:
-// one exported constant that meant a page here and everything there would be
-// worse than either rule on its own.
-func (r *ProgressRepo) ListUnfinished(ctx context.Context, userID string, limit int) ([]library.Progress, error) {
-	if limit == 0 {
-		limit = defaultContinueWatchingLimit
-	}
-
-	all, err := queryAll(ctx, r.db.reader, scanProgress,
-		`SELECT `+progressColumns+` FROM progress
-		 WHERE user_id = ? AND completed = 0
-		 ORDER BY updated_at DESC
-		 LIMIT ?`,
-		userID, limit)
-	if err != nil {
-		return nil, fmt.Errorf("listing continue-watching: %w", translate(err))
-	}
-	return all, nil
-}
-
 // ListContinueWatching returns a profile's unfinished titles with the title
 // itself joined on, most recently watched first, at most limit of them.
+// Completed titles are excluded rather than sorted to the bottom.
 //
-// It answers the same question as ListUnfinished and is what the API serves.
-// The difference is that a continue-watching row has to show a title, and for an
-// episode its series and its numbers, none of which the progress table holds:
+// It is the only listing of unfinished positions, and what the API serves. A
+// continue-watching row has to show a title, and for an episode its series
+// and its numbers, none of which the progress table holds:
 // item_id names a movie or an episode and carries no foreign key, deliberately,
 // so that a position survives a rescan that deletes and re-creates the row. So
 // the join has to be written out by hand, once, here — the alternative is a

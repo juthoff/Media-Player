@@ -20,10 +20,10 @@ const seasonColumns = `s.id, s.series_id, s.number, s.folder_name, s.title,
 // seasonColumnsLean is seasonColumns without the correlated episode_count
 // subquery, for a caller that is never going to read library.Season.EpisodeCount.
 //
-// That subquery runs once per row a query returns, on every one of
-// ListByLibraryLean's callers' behalf otherwise — a real cost paid for a column
-// nothing reads. See ListByLibraryLean's own doc for the one caller this exists
-// for (#320).
+// That subquery runs once per row a query returns, which for
+// ListByLibraryLean's caller would be a real cost paid for a column it never
+// reads. See ListByLibraryLean's own doc for the one caller this exists for
+// (#320).
 const seasonColumnsLean = `s.id, s.series_id, s.number, s.folder_name, s.title,
 	s.numbering_mode, s.description, s.added_at, s.updated_at`
 
@@ -89,34 +89,11 @@ func (r *SeasonRepo) Upsert(ctx context.Context, season library.Season) (library
 	return stored, nil
 }
 
-// Get returns one season by identifier, or ErrNotFound.
-//
-// Deliberately unfiltered on tombstone state, unlike ListBySeries: a season
-// whose episode rows are all tombstoned still comes back from here, with the
-// live-only EpisodeCount seasonColumns computes. The #98 filtering is a
-// listing concern — it decides what a household is offered — and answering
-// ErrNotFound here for a season the index plainly holds would collapse "no
-// such identifier" and "nothing under it currently plays" into one answer no
-// caller could then tell apart. A caller that must not surface an
-// all-tombstoned season reaches it through ListBySeries rather than by
-// filtering added here; if some future caller cannot, the filter belongs on
-// the query that hands out the identifier, not on this lookup.
-//
-// Nothing outside a test calls this yet: the contract has no get-a-season
-// operation, and internal/api reaches a series' seasons through ListBySeries.
-func (r *SeasonRepo) Get(ctx context.Context, id string) (library.Season, error) {
-	row := r.db.reader.QueryRowContext(ctx,
-		`SELECT `+seasonColumns+` FROM season s WHERE s.id = ?`, id)
-
-	season, err := scanSeason(row)
-	if err != nil {
-		return library.Season{}, fmt.Errorf("reading a season: %w", translate(err))
-	}
-	return season, nil
-}
-
 // ListBySeries returns a series' seasons, ordered by season number, excluding
-// one that has episode rows and every one of them is tombstoned.
+// one that has episode rows and every one of them is tombstoned. It is the
+// only read of a season with its EpisodeCount, and the only one a household is
+// served from: the contract has no get-a-season operation, so there is no
+// lookup by identifier beside it.
 //
 // Not "excluding one with no live episode": a season the household's folder
 // structure names but has not put a single file under yet is a real, older
@@ -155,9 +132,10 @@ func (r *SeasonRepo) ListBySeries(ctx context.Context, seriesID string) ([]libra
 		seriesID)
 }
 
-// ListByLibrary returns every season under a root, grouped by series and
-// ordered by season number within each — the whole-root counterpart to
-// ListBySeries, for a caller that would otherwise ask once per series.
+// ListByLibraryLean returns every season under a root, grouped by series and
+// ordered by season number within each, without EpisodeCount — the whole-root
+// counterpart to ListBySeries, for a caller that would otherwise ask once per
+// series.
 //
 // The series come back in identifier order, and an identifier is minted rather
 // than derived, so nothing may be read into which series comes first: the
@@ -169,23 +147,9 @@ func (r *SeasonRepo) ListBySeries(ctx context.Context, seriesID string) ([]libra
 // moving the column off it fails the query instead of widening it to every
 // root (#322).
 //
-// EpisodeCount included: this is the shape an API-facing caller needs. The
-// scanner's own read of a root's seasons, which never reads EpisodeCount, goes
-// through ListByLibraryLean instead (#320) — which leaves nothing outside a
-// test calling this today, since internal/api reaches seasons one series at a
-// time through ListBySeries. Note also that it is unfiltered on tombstone
-// state where ListBySeries is not: it lists every season row under the root,
-// with only its EpisodeCount reading live episodes. A caller that must not
-// surface an all-tombstoned season wants ListBySeries.
-func (r *SeasonRepo) ListByLibrary(ctx context.Context, libraryID string) ([]library.Season, error) {
-	return r.list(ctx, scanSeason,
-		`SELECT `+seasonColumns+` FROM season s
-		  WHERE s.series_id IN (SELECT series.id FROM series WHERE series.library_id = ?)
-		  ORDER BY s.series_id, s.number`,
-		libraryID)
-}
-
-// ListByLibraryLean is ListByLibrary without EpisodeCount.
+// It is unfiltered on tombstone state where ListBySeries is not: it lists
+// every season row under the root, including one whose episode rows are all
+// tombstoned. A caller that must not surface such a season wants ListBySeries.
 //
 // reconcileSeries (internal/scanner/series.go, via upsertSeason) is the one
 // caller: it reads a root's seasons to detect what changed since the last
@@ -197,13 +161,12 @@ func (r *SeasonRepo) ListByLibrary(ctx context.Context, libraryID string) ([]lib
 //
 // A zero library.Season.EpisodeCount on every returned row, not a meaningful
 // count — the same "don't read this from here" contract a caller relying on
-// the wrong Season.EpisodeCount could get wrong silently, which is why this is
-// a distinctly named method rather than a flag on ListByLibrary: a caller has
-// to opt into the leaner shape by name, not by a default it could forget to
-// set.
+// the wrong Season.EpisodeCount could get wrong silently, which is why the
+// method is named for the leaner shape: a caller has to opt into it by name,
+// not by a default it could forget to set.
 func (r *SeasonRepo) ListByLibraryLean(ctx context.Context, libraryID string) ([]library.Season, error) {
-	// INVARIANT: library_id stays qualified as series.library_id, as in ListByLibrary;
-	// unqualified, a column moved off series binds to the outer row instead of failing (#322).
+	// INVARIANT: library_id stays qualified as series.library_id; unqualified, a
+	// column moved off series binds to the outer row instead of failing (#322).
 	return r.list(ctx, scanSeasonLean,
 		`SELECT `+seasonColumnsLean+` FROM season s
 		  WHERE s.series_id IN (SELECT series.id FROM series WHERE series.library_id = ?)
@@ -233,8 +196,8 @@ func (r *SeasonRepo) list(
 //
 // Deliberately "no episode rows", not "no episode with a live media file":
 // an episode row survives its file being tombstoned, since issue #98 — the
-// cascade from media_file only fires on a real DELETE, which Tombstone/
-// TombstoneMany never issue — so a season every one of whose files has
+// cascade from media_file only fires on a real DELETE, which TombstoneMany
+// never issues — so a season every one of whose files has
 // merely vanished still has real episode rows under it, each carrying the
 // identifier a resurrection depends on. Pruning the season on the strength
 // of "no *live* episode" would fire season's own ON DELETE CASCADE onto
@@ -247,11 +210,11 @@ func (r *SeasonRepo) list(
 // change; what changed is that a season with only tombstoned episodes is not
 // empty by this measure, and callers who must not show such a season need to
 // filter on live-episode existence at read time instead — see ListBySeries,
-// which is the only read here that does. SeasonRepo.Get deliberately does not;
-// see its own doc.
+// which is the only read here that does. ListByLibraryLean deliberately does
+// not; see its own doc.
 //
 // Scoped to a root because that is the unit a scan reconciles, and reached
-// through the same series-scoped subquery as ListByLibrary, qualified against
+// through the same series-scoped subquery as ListByLibraryLean, qualified against
 // series for the same reason (#322): were library_id ever to leave series, this
 // call fails rather than pruning the empty seasons of every root. It carries an
 // obligation with it: a caller must already have settled which episodes under

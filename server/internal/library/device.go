@@ -25,7 +25,9 @@ type Device struct {
 	// most likely to be looking for.
 	CreatedAt time.Time
 	// PairedAt is when the token was collected, or nil for a device that has been
-	// approved and has not polled yet. A pointer for the reason MediaFile.ProbedAt
+	// approved, has not polled yet and is still claimable. Whether it is nil is
+	// the whole of "paired": there is no predicate beside it, and every reader
+	// tests the pointer itself. A pointer for the reason MediaFile.ProbedAt
 	// is one: nil is "has not happened", which a zero time cannot say without the
 	// caller knowing that a zero time is impossible here.
 	PairedAt *time.Time
@@ -34,10 +36,6 @@ type Device struct {
 	// quiet, that is the signal that it is the one to revoke.
 	LastSeenAt *time.Time
 }
-
-// Paired reports whether this device has collected its token. A device that has
-// not is approved and still claimable.
-func (d Device) Paired() bool { return d.PairedAt != nil }
 
 // PairingAttempt is one pairing in flight: opened when a device asks to pair,
 // resolved when someone with the admin token approves it, and destroyed by the

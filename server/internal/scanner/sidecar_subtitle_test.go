@@ -60,6 +60,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // subtitleSidecarsUnreadableWarning and subtitleSidecarsCappedWarning are the
@@ -88,9 +89,9 @@ func srt(n int) []byte {
 func subtitlesOf(t *testing.T, db *storage.DB, libraryID, relPath string) []library.SidecarSubtitle {
 	t.Helper()
 
-	file, err := db.MediaFiles().GetByLocation(t.Context(), libraryID, relPath)
+	file, err := storagetest.MediaFileByLocation(t.Context(), db, libraryID, relPath)
 	if err != nil {
-		t.Fatalf("MediaFiles().GetByLocation(%q) = %v, want nil", relPath, err)
+		t.Fatalf("storagetest.MediaFileByLocation(%q) = %v, want nil", relPath, err)
 	}
 	subs, err := db.SidecarSubtitles().ListByFile(t.Context(), file.ID)
 	if err != nil {

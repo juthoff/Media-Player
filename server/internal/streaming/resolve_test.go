@@ -58,6 +58,7 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 	"github.com/juthoff/Media-Player/server/internal/streaming"
 
 	// The driver internal/storage opens the index with, imported here for its
@@ -146,7 +147,7 @@ func seedEpisode(t *testing.T, db *storage.DB, root library.Library, file librar
 	if err != nil {
 		t.Fatalf("indexing a season: %v", err)
 	}
-	episode, err := db.Episodes().Upsert(t.Context(), library.Episode{
+	episode, err := storagetest.UpsertEpisode(t.Context(), db, library.Episode{
 		SeriesID:      series.ID,
 		SeasonID:      season.ID,
 		MediaFileID:   file.ID,

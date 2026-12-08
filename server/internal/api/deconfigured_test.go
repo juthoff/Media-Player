@@ -75,6 +75,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // splitCatalog is an index holding two configured roots and two dropped ones,
@@ -245,7 +246,7 @@ func seedCachedCatalog(t *testing.T) cachedCatalog {
 	}
 	hiddenEpisode := c.hiddenEpisode
 	hiddenEpisode.ImageID = ptr(c.hiddenEpisodeFrame)
-	if _, err := c.db.Episodes().Upsert(ctx, hiddenEpisode); err != nil {
+	if _, err := storagetest.UpsertEpisode(ctx, c.db, hiddenEpisode); err != nil {
 		t.Fatalf("setting the frame of %q: %v", hiddenEpisode.Title, err)
 	}
 	// The second carrier of sharedFrame, under the dropped film root, so that

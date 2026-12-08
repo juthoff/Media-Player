@@ -56,6 +56,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/naming"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // TestWriteEpisodesKeepsADuplicateFindingPastTheSlotHeldCap covers the cap
@@ -100,7 +101,7 @@ func TestWriteEpisodesKeepsADuplicateFindingPastTheSlotHeldCap(t *testing.T) {
 	holderRows := make([]library.Episode, 0, held+1)
 	for i := range holderPaths {
 		holderPaths[i] = fmt.Sprintf("%s/Season 1/%02d - Folge.mp4", folder, i+1)
-		file, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		file, err := storagetest.UpsertMediaFile(t.Context(), s.db, library.MediaFile{
 			LibraryID: lib.ID, RelativePath: holderPaths[i], Playable: true,
 		})
 		if err != nil {
@@ -122,7 +123,7 @@ func TestWriteEpisodesKeepsADuplicateFindingPastTheSlotHeldCap(t *testing.T) {
 	queue := make([]pendingEpisode, 0, held+1)
 	for i := range holderPaths {
 		relPath := fmt.Sprintf("%s/Season 1/%02d - Ersatz.mp4", folder, i+1)
-		file, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		file, err := storagetest.UpsertMediaFile(t.Context(), s.db, library.MediaFile{
 			LibraryID: lib.ID, RelativePath: relPath, Playable: true,
 		})
 		if err != nil {
@@ -395,7 +396,7 @@ func TestWriteEpisodesReapsTombstonedHolder(t *testing.T) {
 			for i, slot := range tc.slots {
 				number := i + 1
 				holderPath := fmt.Sprintf("%s/Season 1/%02d - Alt.mp4", folder, number)
-				holder, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+				holder, err := storagetest.UpsertMediaFile(t.Context(), s.db, library.MediaFile{
 					LibraryID: lib.ID, RelativePath: holderPath, Playable: true,
 				})
 				if err != nil {
@@ -411,7 +412,7 @@ func TestWriteEpisodesReapsTombstonedHolder(t *testing.T) {
 				}
 
 				challengerPath := fmt.Sprintf("%s/Season 1/%02d - Neu.mp4", folder, number)
-				challenger, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+				challenger, err := storagetest.UpsertMediaFile(t.Context(), s.db, library.MediaFile{
 					LibraryID: lib.ID, RelativePath: challengerPath, Playable: true,
 				})
 				if err != nil {

@@ -107,6 +107,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/api"
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
 	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 	"github.com/juthoff/Media-Player/server/internal/streaming"
 )
 
@@ -201,7 +202,7 @@ func newStreamFixture(t *testing.T, opts streamOptions) streamFixture {
 		}
 	}
 
-	file, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+	file, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 		LibraryID:       root.ID,
 		RelativePath:    relativePath,
 		SizeBytes:       int64(len(body)),

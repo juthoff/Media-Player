@@ -90,6 +90,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/media"
 	"github.com/juthoff/Media-Player/server/internal/naming"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // cancelOnLine is a slog.Handler that runs fire the first time it is handed a
@@ -425,7 +426,7 @@ func TestReconcileSeriesFailsWhenTheStampIsCancelled(t *testing.T) {
 	// One episode with a real row behind it, so the pass writes a series, a
 	// season and an episode and reaches the stamp with something to stamp.
 	const relPath = "Der Pate/Staffel 01/01 - Die Hochzeit.mp4"
-	stored, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+	stored, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 		LibraryID: lib.ID, RelativePath: relPath, Playable: true,
 	})
 	if err != nil {

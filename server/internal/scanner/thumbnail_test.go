@@ -287,6 +287,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/media"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // cannedJPEG is what the fake ffmpeg prints for every file it is not told to
@@ -3082,7 +3083,7 @@ func TestThumbnails(t *testing.T) {
 		// confirm it again.
 		const survivorPath = "Filme/Vergessen (1978).mp4"
 		probedAt := time.Date(2024, 3, 1, 12, 0, 0, 0, time.UTC)
-		if _, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		if _, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 			LibraryID:       roots[0].ID,
 			RelativePath:    survivorPath,
 			SizeBytes:       1024,

@@ -119,6 +119,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/naming"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 
 	// The driver behind backdateTombstone's own connection. internal/storage
 	// registers it for its own use, but this package opens the index file
@@ -1301,7 +1302,7 @@ func reportPaths(entries []library.UnmatchedFile) []string {
 func mediaFileAt(t *testing.T, db *storage.DB, libraryID, relPath string) library.MediaFile {
 	t.Helper()
 
-	file, err := db.MediaFiles().GetByLocation(t.Context(), libraryID, relPath)
+	file, err := storagetest.MediaFileByLocation(t.Context(), db, libraryID, relPath)
 	if err != nil {
 		t.Fatalf("reading the indexed file %q: %v", relPath, err)
 	}

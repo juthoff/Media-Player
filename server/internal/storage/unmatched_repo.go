@@ -60,6 +60,13 @@ func (r *UnmatchedFileRepo) ReplaceForLibrary(ctx context.Context, libraryID str
 }
 
 // ListByLibrary returns a root's unmatched files, most recently seen first.
+//
+// Nothing the server ships calls it: the report a client is served comes from
+// the scanner's own memory of its last run, not from this table. It is kept as
+// the table's one reader because the tests of internal/scanner assert on the
+// stored rows through a *DB alone, and this package hands out no SQL handle
+// and no index path they could read the table with instead — removing it
+// would mean exporting one of those, which is more surface than this (#1475).
 func (r *UnmatchedFileRepo) ListByLibrary(ctx context.Context, libraryID string) ([]library.UnmatchedFile, error) {
 	files, err := queryAll(ctx, r.db.reader, scanUnmatchedFile,
 		`SELECT id, library_id, path, reason, seen_at FROM unmatched_file

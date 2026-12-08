@@ -8,6 +8,13 @@ import "time"
 // first migration inserts the row, and something has to reference it before any
 // code has run. It still satisfies the contract's identifier pattern, so it can
 // travel the same paths as a minted one if it ever needs to.
+//
+// No request carries a user: every handler that reads or writes a position
+// names this constant itself, so a client can neither read nor write anyone
+// else's position and does not need to know whose it is. The server never
+// reads the row behind it back — it ships no profile type and no repository
+// for one — so the row exists as the referent progress rows point at. Named
+// profiles would change which identifier a token resolves to and nothing else.
 const HouseholdUserID = "usr_household"
 
 // ItemType is a kind of title that can be played, and therefore a kind of title
@@ -24,23 +31,6 @@ const (
 // Valid reports whether t is one of the two playable kinds.
 func (t ItemType) Valid() bool {
 	return t == ItemMovie || t == ItemEpisode
-}
-
-// User is a profile that playback progress belongs to.
-//
-// No request carries a user: the server resolves which profile a request
-// belongs to from the token that authenticated it, so a client can neither read
-// nor write anyone else's position and does not need to know whose it is.
-// Today there is one household profile, so every paired device shares a
-// continue-watching row. Named profiles would change which user a token
-// resolves to and nothing else.
-type User struct {
-	// ID is the opaque identifier progress rows reference.
-	ID string
-	// Name is the display name of the profile.
-	Name string
-	// CreatedAt is when the profile was created.
-	CreatedAt time.Time
 }
 
 // Progress is how far into a title a profile has watched.

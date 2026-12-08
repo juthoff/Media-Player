@@ -30,7 +30,7 @@
 //     DeletedAt does not move on the repeats
 //  3. a season whose only episode vanishes is hidden and comes back whole —
 //     checks: Series().List and Series().Get, Seasons().ListBySeries against
-//     Seasons().Get, Episodes().Get, then the same Series.ID, Season.ID,
+//     Seasons().ListByLibraryLean, Episodes().Get, then the same Series.ID, Season.ID,
 //     Season.EpisodeCount, Episode.ID and MediaFile.ID once the file returns
 //  4. reaping is a one-way door — checks: ReapTombstoned's returned count,
 //     ErrNotFound from MediaFiles().Get, Movies().ListIncludingTombstoned for
@@ -354,8 +354,8 @@ func TestVanishedFilesAreTombstonedAndResurrected(t *testing.T) {
 
 	t.Run("a season whose only episode vanishes is hidden and comes back whole", func(t *testing.T) {
 		// Attributes checked: Series().List and Series().Get for the emptied
-		// series; Seasons().ListBySeries against Seasons().Get for its one
-		// season; Episodes().Get; and, once the file returns, the same
+		// series; Seasons().ListBySeries against Seasons().ListByLibraryLean for
+		// its one season; Episodes().Get; and, once the file returns, the same
 		// Series.ID, Season.ID, Season.EpisodeCount, Episode.ID,
 		// Episode.EpisodeNumber and MediaFile.ID.
 		// series is deliberately shadowed nowhere here: the fixture root is
@@ -419,16 +419,23 @@ func TestVanishedFilesAreTombstonedAndResurrected(t *testing.T) {
 		}
 
 		// Hidden, not deleted — the claim the whole scenario turns on.
-		// SeasonRepo.Get is deliberately unfiltered, so it is what says the row
-		// is still there to come back to. Pruning it here would have fired
-		// season's own ON DELETE CASCADE onto the episode row below it and
-		// destroyed the identifier the resurrection needs, in the very scan
-		// that tombstoned the file.
-		if survived, err := db.Seasons().Get(t.Context(), season.ID); err != nil {
-			t.Fatalf("Seasons().Get(%q) = %v, want the row still there — DeleteEmptyForLibrary "+
-				"prunes a season with no episode ROWS, never one whose rows are merely "+
-				"tombstoned", season.ID, err)
-		} else if survived.Number != season.Number {
+		// SeasonRepo.ListByLibraryLean is deliberately unfiltered, so it is what
+		// says the row is still there to come back to. Pruning it here would
+		// have fired season's own ON DELETE CASCADE onto the episode row below
+		// it and destroyed the identifier the resurrection needs, in the very
+		// scan that tombstoned the file.
+		underRoot, err := db.Seasons().ListByLibraryLean(t.Context(), roots[0].ID)
+		if err != nil {
+			t.Fatalf("Seasons().ListByLibraryLean(%q) = %v, want the root's season rows",
+				roots[0].ID, err)
+		}
+		at := slices.IndexFunc(underRoot, func(stored library.Season) bool { return stored.ID == season.ID })
+		if at < 0 {
+			t.Fatalf("Seasons().ListByLibraryLean(%q) holds no season %q, want the row still "+
+				"there — DeleteEmptyForLibrary prunes a season with no episode ROWS, never one "+
+				"whose rows are merely tombstoned", roots[0].ID, season.ID)
+		}
+		if survived := underRoot[at]; survived.Number != season.Number {
 			t.Errorf("Season.Number = %d, want %d unchanged", survived.Number, season.Number)
 		}
 

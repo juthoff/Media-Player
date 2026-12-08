@@ -559,7 +559,7 @@ func TestService(t *testing.T) {
 		}
 		// Null until the token is collected. Dating it at approval would make a
 		// device that has not polled indistinguishable from one that really paired.
-		if approved.Paired() {
+		if approved.PairedAt != nil {
 			t.Errorf("Device.PairedAt = %s on approval, want nil until the token is collected",
 				approved.PairedAt)
 		}
@@ -580,7 +580,7 @@ func TestService(t *testing.T) {
 			t.Errorf("Claim returned device %q, want %q — the approval is what mints the device "+
 				"the token is issued to", got, want)
 		}
-		if !claimed.Paired() {
+		if claimed.PairedAt == nil {
 			t.Error("Device.PairedAt is nil after the token was collected, so a paired device " +
 				"reads as one still waiting")
 		}
@@ -1114,7 +1114,7 @@ func TestService(t *testing.T) {
 		if len(devices) != 1 || devices[0].ID != approved.ID {
 			t.Fatalf("List() = %v, want exactly the approved device %q", devices, approved.ID)
 		}
-		if devices[0].Paired() {
+		if devices[0].PairedAt != nil {
 			t.Errorf("Device.PairedAt = %s, want nil for a device that has not claimed",
 				devices[0].PairedAt)
 		}
@@ -1196,7 +1196,7 @@ func TestService(t *testing.T) {
 					"is looking for after a mis-approval", i, ids[i], want[i])
 			}
 		}
-		if devices[0].Paired() {
+		if devices[0].PairedAt != nil {
 			t.Error("the approved but unclaimed device reports a PairedAt, so an operator cannot " +
 				"tell it from one that really paired")
 		}
@@ -1465,7 +1465,7 @@ func TestServiceIssue(t *testing.T) {
 			t.Error("Issued.Device.ID is empty; it is how the operator revokes a code they " +
 				"handed to the wrong device")
 		}
-		if issued.Device.Paired() {
+		if issued.Device.PairedAt != nil {
 			t.Errorf("Issued.Device.PairedAt = %s, want nil until the code is claimed",
 				issued.Device.PairedAt)
 		}
@@ -1545,7 +1545,7 @@ func TestServiceIssue(t *testing.T) {
 		if got, want := device.Name, issuedDeviceName; got != want {
 			t.Errorf("Device.Name = %q, want %q", got, want)
 		}
-		if !device.Paired() {
+		if device.PairedAt == nil {
 			t.Error("Device.PairedAt is nil after the token was collected")
 		}
 

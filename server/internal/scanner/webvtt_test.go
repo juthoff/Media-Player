@@ -96,6 +96,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/media"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // cachedSubtitleName is the shape every entry in the subtitle cache has to
@@ -315,9 +316,9 @@ type subtitleRows struct {
 func subtitlesOfFile(t *testing.T, db *storage.DB, libraryID, relPath string) subtitleRows {
 	t.Helper()
 
-	located, err := db.MediaFiles().GetByLocation(t.Context(), libraryID, relPath)
+	located, err := storagetest.MediaFileByLocation(t.Context(), db, libraryID, relPath)
 	if err != nil {
-		t.Fatalf("MediaFiles().GetByLocation(%q) = %v, want nil", relPath, err)
+		t.Fatalf("storagetest.MediaFileByLocation(%q) = %v, want nil", relPath, err)
 	}
 	file, err := db.MediaFiles().GetWithTracks(t.Context(), located.ID)
 	if err != nil {
@@ -713,9 +714,9 @@ func TestConvertSubtitles(t *testing.T) {
 		// The row as a build with a narrower convertibleSubtitleCodecs left
 		// it: the codec refused, no name. The file itself is untouched, so
 		// nothing re-probes it and only the live verdict can clear the reason.
-		located, err := db.MediaFiles().GetByLocation(t.Context(), root.ID, "Casablanca.mp4")
+		located, err := storagetest.MediaFileByLocation(t.Context(), db, root.ID, "Casablanca.mp4")
 		if err != nil {
-			t.Fatalf("MediaFiles().GetByLocation(Casablanca.mp4) = %v, want nil", err)
+			t.Fatalf("storagetest.MediaFileByLocation(Casablanca.mp4) = %v, want nil", err)
 		}
 		stale := []library.TrackConversion{{MediaFileID: located.ID, StreamIndex: 3,
 			UnsupportedReason: ptr("unsupported subtitle codec: mov_text")}}

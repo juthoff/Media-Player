@@ -25,6 +25,7 @@ contains.
 | `rootdir/` | Opens a library root or the thumbnail cache as an `*os.Root`, refusing one that is a symlink or not the directory its Lstat saw. | real |
 | `scanner/` | The incremental walk: reconcile what is on disk against what is in the index, convert each text subtitle track once, and sweep the thumbnail and subtitle caches. | real |
 | `storage/` | SQLite, migrations and repositories. | real |
+| `storage/storagetest/` | Test support only: the one-row file and episode writes and the lookup of a file's row by path that the tests of `api/`, `scanner/`, `streaming/` and `cmd/mediaserver` share, built on `storage/`'s batch calls. Imported from `_test.go` files, never from shipped code. | real |
 | `streaming/` | HTTP range serving and HMAC-signed stream URLs. | real |
 | `webui/` | `go:embed` of the built web assets, and the handler that serves them. | real |
 
@@ -51,6 +52,7 @@ contains.
       addrgroup/ ── the address-group key for api/'s connection cap and storage/'s pairing cap; imports nothing internal
       fakeexec/ ─── stand-in executables for media/ and scanner/ tests only; imports nothing internal
       realffmpeg/ ─ real-ffmpeg skip gates and fixtures for media/ and scanner/ tests only; imports nothing internal
+      storage/storagetest/ ─ index fixtures for api/, scanner/, streaming/ and cmd/mediaserver tests only; imports storage/ and library/
 ```
 
 One arrow is missing from that diagram rather than unbuilt: `getImage` reads a cached frame straight

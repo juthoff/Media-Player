@@ -55,7 +55,7 @@
 //     three sub-tests. The first checks, for a ".DS_Store", for a "._" resource
 //     fork carrying its real sibling's extension and for media inside a
 //     ".Trashes" directory: Status.State, Report.Unmatched, Report.Truncated,
-//     the unmatched_file rows, ErrNotFound from MediaFiles().GetByLocation for
+//     the unmatched_file rows, ErrNotFound from storagetest.MediaFileByLocation for
 //     each of the three, the base names ffprobe was asked about,
 //     Counts.FilesSeen, FilesAdded and Unmatched, LibrarySummary.FilesSeen and
 //     FilesAdded, and the Movie rows — one of which is also the claim that a
@@ -66,7 +66,7 @@
 //     third is the upgrade path — a media_file row an earlier build wrote for a
 //     fork is deleted by the next scan — and checks Status.State,
 //     Counts.FilesSeen, FilesAdded and FilesRemoved, LibrarySummary.FilesRemoved,
-//     ErrNotFound from MediaFiles().Get, MediaFiles().GetByLocation and
+//     ErrNotFound from MediaFiles().Get, storagetest.MediaFileByLocation and
 //     Movies().Get for the row and the tile it carried, that the removal earns
 //     neither a report entry nor an unmatched_file row, that ffprobe was asked
 //     about the surviving film alone, and that film's Movie.ID, Movie.Title and
@@ -269,7 +269,7 @@
 //     while still counting as a scan of every root. Checks: Status.State and
 //     Status.Error, Report.Libraries' one LibraryID, that no Report.Unmatched
 //     entry names the dropped root, Counts, the names ffprobe and ffmpeg were
-//     asked about, ErrNotFound from MediaFiles().GetByLocation for a file
+//     asked about, ErrNotFound from storagetest.MediaFileByLocation for a file
 //     added under the dropped root, the ID, UpdatedAt and DeletedAt of the
 //     dropped root's media_file rows and the ID of its Movie row, that its
 //     cached frame survived, that the superseded frame of the configured root
@@ -348,6 +348,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/naming"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // TestStatus checks what a run reports and what Start refuses. See the file
@@ -443,7 +444,7 @@ func TestStatus(t *testing.T) {
 			t.Errorf("the report's only root is %q, want %q", got, "Serien")
 		}
 		checkCounts(t, status.Counts, counts{seen: 2, added: 1})
-		if _, err := db.MediaFiles().GetByLocation(t.Context(), roots[1].ID,
+		if _, err := storagetest.MediaFileByLocation(t.Context(), db, roots[1].ID,
 			"Dark/Staffel 01/02 - Weiter.mp4"); err != nil {
 			t.Errorf("the file added under the second root = %v, want it indexed: one "+
 				"unreachable root must not stop the others", err)
@@ -901,7 +902,7 @@ func TestStatus(t *testing.T) {
 		if gained := extractionsAfter(t, ffmpeg, extractionsBefore); !slices.Equal(gained, []string{"Casablanca.mp4"}) {
 			t.Errorf("the rescan extracted frames from %v, want only the re-encoded film", gained)
 		}
-		if _, err := db.MediaFiles().GetByLocation(t.Context(), archiveRoot.ID, "Metropolis.mp4"); !errors.Is(err, storage.ErrNotFound) {
+		if _, err := storagetest.MediaFileByLocation(t.Context(), db, archiveRoot.ID, "Metropolis.mp4"); !errors.Is(err, storage.ErrNotFound) {
 			t.Errorf("the file added under the dropped root = %v, want ErrNotFound — indexing it "+
 				"would put a library the operator removed back on the household's shelves", err)
 		}
@@ -1787,7 +1788,7 @@ func TestStatus(t *testing.T) {
 			// Attributes checked: Counts.FilesSeen, FilesAdded and Unmatched;
 			// LibrarySummary.FilesSeen and FilesAdded; Report.Unmatched and
 			// Report.Truncated; the unmatched_file rows under the root; ErrNotFound
-			// from MediaFiles().GetByLocation for each of the three artefacts; the
+			// from storagetest.MediaFileByLocation for each of the three artefacts; the
 			// base names ffprobe was asked about; and the Movie rows the root holds.
 			t.Parallel()
 
@@ -1848,8 +1849,8 @@ func TestStatus(t *testing.T) {
 			// matters: a row here is a second "Casablanca" on the household's shelf,
 			// pointing at a few hundred bytes of metadata that will not play.
 			for _, relPath := range []string{".DS_Store", "._Casablanca.mp4", ".Trashes/Ghost.mp4"} {
-				if _, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID, relPath); !errors.Is(err, storage.ErrNotFound) {
-					t.Errorf("MediaFiles().GetByLocation(%q) = %v, want ErrNotFound", relPath, err)
+				if _, err := storagetest.MediaFileByLocation(t.Context(), db, roots[0].ID, relPath); !errors.Is(err, storage.ErrNotFound) {
+					t.Errorf("storagetest.MediaFileByLocation(%q) = %v, want ErrNotFound", relPath, err)
 				}
 			}
 
@@ -1922,7 +1923,7 @@ func TestStatus(t *testing.T) {
 		t.Run("a row an earlier build wrote for a resource fork is removed on the next scan", func(t *testing.T) {
 			// Attributes checked: Status.State; Counts.FilesSeen, FilesAdded,
 			// FilesRemoved and Unmatched; LibrarySummary.FilesRemoved; ErrNotFound
-			// from MediaFiles().Get, MediaFiles().GetByLocation and Movies().Get for
+			// from MediaFiles().Get, storagetest.MediaFileByLocation and Movies().Get for
 			// the fork's row and the tile it carried; Report.Unmatched and the
 			// unmatched_file rows; the base names ffprobe was asked about; and the
 			// surviving film's Movie.ID, Movie.Title and MediaFile.ID.
@@ -1958,7 +1959,7 @@ func TestStatus(t *testing.T) {
 			// that wrote it a moment ago, because the file carries its own name
 			// now and a literal here would drift the first time that changes.
 			forkSize := int64(len(minimalMP4(t, "._Ghost.mp4", defaultFiller)))
-			stale, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+			stale, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 				LibraryID:       roots[0].ID,
 				RelativePath:    "._Ghost.mp4",
 				SizeBytes:       forkSize,
@@ -2011,8 +2012,8 @@ func TestStatus(t *testing.T) {
 			// a file the mount merely hid can come back — but the consequence
 			// the household sees is unchanged: the fork's tile is gone.
 			tombstonedFile(t, db, stale.ID)
-			if byPath, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID, "._Ghost.mp4"); err != nil {
-				t.Errorf("MediaFiles().GetByLocation(\"._Ghost.mp4\") = %v, want the marked row", err)
+			if byPath, err := storagetest.MediaFileByLocation(t.Context(), db, roots[0].ID, "._Ghost.mp4"); err != nil {
+				t.Errorf("storagetest.MediaFileByLocation(\"._Ghost.mp4\") = %v, want the marked row", err)
 			} else if byPath.DeletedAt == nil {
 				t.Errorf("the fork's row at %q is not marked gone — skipping a name the walk used "+
 					"to index is only half the fix; the row that build already wrote has to stop "+
@@ -2128,7 +2129,7 @@ func TestStatus(t *testing.T) {
 		// place is the cleanest way to be sure of that regardless of the
 		// order the walk happens to visit the fixture's real files in.
 		probedAt := time.Date(2024, 3, 1, 12, 0, 0, 0, time.UTC)
-		survivor, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		survivor, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 			LibraryID:       roots[0].ID,
 			RelativePath:    "Filme/zzz-not-walked.mp4",
 			SizeBytes:       1024,
@@ -2155,7 +2156,7 @@ func TestStatus(t *testing.T) {
 		// assertion: gate the reap on the walk and a root whose tombstones alone
 		// push it past maxIndexedFiles can never reach the pass that would
 		// relieve the count.
-		reapable, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		reapable, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 			LibraryID:       roots[0].ID,
 			RelativePath:    "Filme/zzz-long-gone.mp4",
 			SizeBytes:       1024,
@@ -2312,7 +2313,7 @@ func TestStatus(t *testing.T) {
 		// subdirectory the walk cannot open this run, so nothing about it is
 		// re-confirmed one way or the other.
 		probedAt := time.Date(2024, 3, 1, 12, 0, 0, 0, time.UTC)
-		shielded, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		shielded, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 			LibraryID:       roots[0].ID,
 			RelativePath:    "Serien/Dark.mp4",
 			SizeBytes:       1024,
@@ -2332,7 +2333,7 @@ func TestStatus(t *testing.T) {
 		// same root, unrelated to the skip, and genuinely gone from disk. If
 		// this scan reconciled nothing but the skip it would still be here
 		// afterwards.
-		vanished, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		vanished, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 			LibraryID:       roots[0].ID,
 			RelativePath:    "Vanished (1999).mp4",
 			SizeBytes:       1024,
@@ -4224,7 +4225,7 @@ func seedIndexedRow(t *testing.T, db *storage.DB, libraryID, relPath string) lib
 	t.Helper()
 
 	probedAt := time.Date(2024, 3, 1, 12, 0, 0, 0, time.UTC)
-	row, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+	row, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 		LibraryID:       libraryID,
 		RelativePath:    relPath,
 		SizeBytes:       1024,

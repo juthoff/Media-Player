@@ -23,7 +23,7 @@ import (
 // now: a repeated write retires and restores the same rows.
 //
 // The AND deleted_at IS NULL guard pins a retired track's deleted_at to the
-// first probe that missed it, for MediaFileRepo.Tombstone's reason.
+// first probe that missed it, for MediaFileRepo.TombstoneMany's reason.
 //
 // existed says whether the file's row was there before this write, so the
 // first scan of a large library spends no UPDATE per new file retiring

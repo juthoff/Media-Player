@@ -86,6 +86,7 @@ import (
 	"testing"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // The one fixture both scenarios walk: a directory that lists but does not
@@ -308,7 +309,7 @@ func TestScanRootDoesNotReadAnUnsearchableDirectoryAsRenamed(t *testing.T) {
 	root := unsearchableTree(t, true)
 	lib := registeredRoot(t, db, "Filme", library.TypeMovie, root)
 
-	stored, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+	stored, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 		LibraryID: lib.ID, RelativePath: unsearchableFile, Playable: true,
 	})
 	if err != nil {
@@ -382,13 +383,13 @@ func TestScanRootResurrectsATombstonedRowWhoseWalkedPathIsOnlyRetained(t *testin
 	db := liveIndex(t)
 	lib := registeredRoot(t, db, "Filme", library.TypeMovie, root)
 
-	stored, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+	stored, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 		LibraryID: lib.ID, RelativePath: unsearchableFile, Playable: true,
 	})
 	if err != nil {
 		t.Fatalf("seeding the row the retained fallback is meant to resurrect: %v", err)
 	}
-	if err := db.MediaFiles().Tombstone(t.Context(), stored.ID); err != nil {
+	if err := db.MediaFiles().TombstoneMany(t.Context(), []string{stored.ID}); err != nil {
 		t.Fatalf("tombstoning the seeded row: %v", err)
 	}
 

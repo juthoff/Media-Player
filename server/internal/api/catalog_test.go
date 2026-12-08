@@ -126,6 +126,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // catalog is a seeded library together with the handler that serves it: one
@@ -405,7 +406,7 @@ func TestCatalogConversions(t *testing.T) {
 		handler := newHandler(t, api.Options{DB: db})
 		films := seedRoot(t, db, "Filme", library.TypeMovie)
 
-		file, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		file, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 			LibraryID:         films.ID,
 			RelativePath:      "Unlesbar.mp4",
 			SizeBytes:         4096,

@@ -1,13 +1,17 @@
-// Tests for the three Valid methods internal/library declares: Type (what a
-// configured root holds), ItemType (what can carry playback progress) and
-// NumberingMode (how a season folder's episode numbers are read).
+// Tests for the two Valid methods internal/library declares: Type (what a
+// configured root holds) and ItemType (what can carry playback progress).
 //
 // They are tested together, in one file, because they are one behaviour rather
-// than three: each is a closed set of strings that arrived from outside — a
-// configuration file, a URL path segment, a column read back out of SQLite —
-// and each answers the same question about it. The declarations live in
-// library.go, progress.go and title.go respectively; there is no valid.go to
-// sit beside, and three files of six lines each would hide the shared shape.
+// than two: each is a closed set of strings that arrived from outside — a
+// configuration file, a URL path segment — and each answers the same question
+// about it. The declarations live in library.go and progress.go respectively;
+// there is no valid.go to sit beside, and two files of six lines each would
+// hide the shared shape.
+//
+// NumberingMode has no Valid: nothing the server ships ever asked whether a
+// mode was one of the three, so the method was removed with its cases here
+// (#1475). The question that is asked of a mode is Overridable, which
+// overridable_test.go covers.
 //
 // The cases that earn their place are not the accepted values, which the
 // compiler nearly proves on its own, but the rejected ones: the empty string
@@ -22,9 +26,6 @@
 //     sibling enum, and an unknown kind
 //  2. ItemType accepts only movie and episode — checks: ItemType.Valid for the
 //     same six shapes
-//  3. NumberingMode accepts all three resolved modes — checks:
-//     NumberingMode.Valid for each constant, including that ambiguous is a
-//     value rather than an absence, plus the same rejected shapes
 //
 // Out of scope:
 //   - HouseholdUserID's shape, which id_test.go's contract pattern covers by
@@ -37,8 +38,8 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/library"
 )
 
-// TestValid checks the three closed string enums the package declares. See the
-// file header for why they share one test.
+// TestValid checks the two closed string enums the package declares a Valid
+// for. See the file header for why they share one test.
 func TestValid(t *testing.T) {
 	t.Parallel()
 
@@ -97,39 +98,6 @@ func TestValid(t *testing.T) {
 
 				if got := tc.value.Valid(); got != tc.want {
 					t.Errorf("ItemType(%q).Valid() = %t, want %t", tc.value, got, tc.want)
-				}
-			})
-		}
-	})
-
-	t.Run("a season folder is numbered in one of three resolved ways", func(t *testing.T) {
-		t.Parallel()
-
-		tests := []struct {
-			name  string
-			value library.NumberingMode
-			want  bool
-		}{
-			{name: "season-relative", value: library.NumberingSeasonRelative, want: true},
-			{name: "absolute", value: library.NumberingAbsolute, want: true},
-			// Ambiguous is a resolved answer — the season's numbers fit neither
-			// reading, so it is indexed as written and reported — rather than a
-			// failure to decide. A Valid that rejected it would make the scanner
-			// unable to record what it actually concluded.
-			{name: "ambiguous, which is an answer rather than an absence", value: library.NumberingAmbiguous, want: true},
-			{name: "the empty string, which is what an unset column reads as", value: "", want: false},
-			{name: "a spelling that differs only in case", value: "Absolute", want: false},
-			{name: "the underscore spelling a schema might tempt someone into", value: "season_relative", want: false},
-			{name: "a mode this server does not resolve to", value: "unknown", want: false},
-		}
-
-		for _, tc := range tests {
-			t.Run(tc.name, func(t *testing.T) {
-				// Attributes checked: NumberingMode.Valid's result.
-				t.Parallel()
-
-				if got := tc.value.Valid(); got != tc.want {
-					t.Errorf("NumberingMode(%q).Valid() = %t, want %t", tc.value, got, tc.want)
 				}
 			})
 		}

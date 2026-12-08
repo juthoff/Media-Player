@@ -8,16 +8,16 @@
 // what both of them answered, so the one method that replaces them is held to
 // the decisions config.Validate and scanner.New made before it existed.
 //
-// It is tested apart from valid_test.go's NumberingMode cases because it is a
-// different question about the same strings: Valid asks whether a value is one
-// the index may store, Overridable whether it is one a person may ask for. The
-// case that separates them is ambiguous, which is stored and never asked for.
+// It is the only question the package answers about a mode. NumberingMode once
+// had a Valid beside it — whether a value is one the index may store — which
+// nothing the server ships ever asked and which was removed (#1475). The case
+// that separated the two is ambiguous, which is stored and never asked for.
 //
 // Scenarios, in TestNumberingModeOverridable:
 //  1. the two modes a folder can be read by are overridable — checks:
 //     Overridable for season-relative and for absolute
-//  2. ambiguous is not, although it is a valid mode — checks: Overridable
-//     false beside Valid true for the same value
+//  2. ambiguous is not, although it is a mode the index stores — checks:
+//     Overridable for NumberingAmbiguous
 //  3. the empty string is not, so each caller keeps deciding for itself what an
 //     unset mode means — checks: Overridable for ""
 //  4. nothing else is: a different case, a different separator, an unknown
@@ -75,29 +75,4 @@ func TestNumberingModeOverridable(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("ambiguous is valid and still not overridable", func(t *testing.T) {
-		// Attributes checked: Valid and Overridable for the one value the two
-		// methods disagree on.
-		t.Parallel()
-
-		if !library.NumberingAmbiguous.Valid() {
-			t.Errorf("NumberingAmbiguous.Valid() = false, want true")
-		}
-		if library.NumberingAmbiguous.Overridable() {
-			t.Errorf("NumberingAmbiguous.Overridable() = true, want false")
-		}
-	})
-
-	t.Run("every overridable mode is a valid one", func(t *testing.T) {
-		// Attributes checked: that Overridable never answers true for a value
-		// Valid refuses, over every value in the table above.
-		t.Parallel()
-
-		for _, tc := range tests {
-			if tc.value.Overridable() && !tc.value.Valid() {
-				t.Errorf("NumberingMode(%q) is overridable but not valid", tc.value)
-			}
-		}
-	})
 }

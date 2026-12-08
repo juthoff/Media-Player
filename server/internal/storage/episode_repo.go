@@ -38,42 +38,6 @@ type EpisodeRepo struct {
 	db *DB
 }
 
-// Upsert writes an episode, keyed on the media file it plays from.
-//
-// The file is the identity for the same reason it is for a movie: one file is
-// one episode, and re-parsing a filename updates the row rather than adding a
-// second. Note that this is not the same key as the unique (season, episode
-// number) constraint the schema also enforces — a second file resolving to a
-// slot that is already taken is a conflict, which surfaces as ErrConflict for
-// the caller to record against the file rather than resolve. So does an
-// episode whose SeriesID is not the series its SeasonID belongs to, which the
-// schema refuses rather than storing a row the by-series listings would file
-// under the wrong title.
-//
-// This is the one-row form, and a conflict takes the whole call with it: the
-// transaction rolls back and nothing is written. A pass with a series' worth
-// of rows in hand wants UpsertMany instead, which reports a conflict against
-// the row that caused it and keeps the rest of the batch.
-//
-// Nothing outside a test calls this, and the all-or-nothing conflict behaviour
-// above is why: scanner.writeEpisodes has to know which row lost a slot in
-// order to report it, which only UpsertMany's per-row outcomes give it. Kept as
-// the single-row half of the pair — both run upsertOne — for a caller writing
-// one episode with no batch to salvage.
-func (r *EpisodeRepo) Upsert(ctx context.Context, episode library.Episode) (library.Episode, error) {
-	var stored library.Episode
-
-	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		var err error
-		stored, err = upsertOne(ctx, tx, episode, time.Now())
-		return err
-	})
-	if err != nil {
-		return library.Episode{}, fmt.Errorf("writing an episode: %w", err)
-	}
-	return stored, nil
-}
-
 // EpisodeUpsertResult is one row's outcome from UpsertMany: results[i] is what
 // became of episodes[i], written or refused.
 //
@@ -82,8 +46,8 @@ func (r *EpisodeRepo) Upsert(ctx context.Context, episode library.Episode) (libr
 // library that the caller resolves by writing the row again in a later pass,
 // so it needs to know which rows lost rather than only that some row did.
 type EpisodeUpsertResult struct {
-	// Episode is the row as stored, carrying the identifier and the truncated
-	// timestamps Upsert would have returned for it. It is the zero value when
+	// Episode is the row as stored, carrying its identifier and its timestamps
+	// truncated the way a later read returns them. It is the zero value when
 	// Err is set, since nothing was written for that row.
 	Episode library.Episode
 	// Err is nil when the row was written, and wraps ErrConflict — check with
@@ -100,12 +64,23 @@ type EpisodeUpsertResult struct {
 }
 
 // UpsertMany writes a set of episodes in one transaction rather than one per
-// episode — the batch counterpart to Upsert, for a scan pass that has a whole
-// series' rows in hand at once. The results come back index-aligned with
+// episode, each keyed on the media file it plays from. It is the only write of
+// an episode's row, for a scan pass that has a whole series' rows in hand at
+// once. The results come back index-aligned with
 // episodes and the same length, so a caller reads a row's outcome straight
 // back onto the queue entry it came from. An empty or nil episodes returns
 // nil, nil without opening a transaction, which is what keeps the rescan where
 // nothing changed off the single writer connection entirely.
+//
+// The file is the identity for the same reason it is for a movie: one file is
+// one episode, and re-parsing a filename updates the row rather than adding a
+// second. Note that this is not the same key as the unique (season, episode
+// number) constraint the schema also enforces — a second file resolving to a
+// slot that is already taken is a conflict, which surfaces as ErrConflict on
+// that row's result for the caller to record against the file rather than
+// resolve. So does an episode whose SeriesID is not the series its SeasonID
+// belongs to, which the schema refuses rather than storing a row the
+// by-series listings would file under the wrong title.
 //
 // Unlike DeleteMany this is deliberately not all-or-nothing. A taken slot is a
 // conflict the scanner expects and resolves by writing the row again in a
@@ -117,9 +92,8 @@ type EpisodeUpsertResult struct {
 // committing a half-failed write.
 //
 // Any failure that is not a constraint violation aborts the call, rolls the
-// transaction back and returns a nil slice, the same as any failure aborts
-// Upsert: nothing in the batch is written, and there are no per-row outcomes
-// to read.
+// transaction back and returns a nil slice: nothing in the batch is written,
+// and there are no per-row outcomes to read.
 func (r *EpisodeRepo) UpsertMany(ctx context.Context, episodes []library.Episode) ([]EpisodeUpsertResult, error) {
 	if len(episodes) == 0 {
 		return nil, nil
@@ -155,13 +129,12 @@ func (r *EpisodeRepo) UpsertMany(ctx context.Context, episodes []library.Episode
 }
 
 // upsertOne writes one episode inside a transaction the caller has already
-// opened, keyed on the media file it plays from — the shared body Upsert and
-// UpsertMany both run per row, so the statement and the column list live in
-// exactly one place.
+// opened, keyed on the media file it plays from — the body UpsertMany runs per
+// row, so the statement and the column list live in exactly one place.
 //
 // now is a parameter rather than a clock read here, so that every row of one
 // batch is stamped with the same time. Errors come back as the driver reported
-// them: both callers run inside writeTx, which translates on the way out, and
+// them: the caller runs inside writeTx, which translates on the way out, and
 // UpsertMany translates a row's error itself to tell a taken slot from a
 // failure worth abandoning the batch for.
 //
@@ -242,30 +215,14 @@ func (r *EpisodeRepo) Get(ctx context.Context, id string) (library.Episode, erro
 	return episode, nil
 }
 
-// ListBySeason returns a season's episodes, ordered by resolved episode
-// number rather than by filename, excluding one whose file is currently
-// tombstoned — see Get's own doc for why.
-//
-// Nothing outside a test calls this. The contract serves a series and its
-// seasons in one response, so internal/api reads the whole series through
-// ListBySeries and groups by season itself rather than issuing a query per
-// season; the scanner reads a root through ListByLibraryIncludingTombstoned.
-// Kept as the per-season slice of ListBySeries, filtered on the same terms, for
-// a caller that has a season identifier and nothing above it.
-func (r *EpisodeRepo) ListBySeason(ctx context.Context, seasonID string) ([]library.Episode, error) {
-	return r.list(ctx, `e.season_id = ?`, `
-		SELECT `+episodeSelectColumns+`
-		FROM episode e
-		JOIN media_file mf ON mf.id = e.media_file_id AND mf.deleted_at IS NULL
-		WHERE e.season_id = ?
-		ORDER BY e.episode_number`,
-		seasonID)
-}
-
 // ListBySeries returns every episode of a series, ordered by season and then
 // by resolved episode number, excluding one whose file is currently
 // tombstoned — see Get's own doc for why. This is the order the supporting
 // index is built for, so the whole listing comes back without a sort.
+//
+// There is no per-season listing beside it. The contract serves a series and
+// its seasons in one response, so internal/api reads the whole series here and
+// groups by season itself rather than issuing a query per season.
 func (r *EpisodeRepo) ListBySeries(ctx context.Context, seriesID string) ([]library.Episode, error) {
 	return r.list(ctx, `e.series_id = ?`, `
 		SELECT `+episodeSelectColumns+`
@@ -291,10 +248,10 @@ func (r *EpisodeRepo) ListBySeries(ctx context.Context, seriesID string) ([]libr
 // episode_series_order's own column order.
 //
 // An episode carries series_id directly, so a root's episodes need no join
-// through season — only the series-scoped subquery SeasonRepo.ListByLibrary
+// through season — only the series-scoped subquery SeasonRepo.ListByLibraryLean
 // and SeasonRepo.DeleteEmptyForLibrary already use, since neither table
 // carries a library_id of its own. The subquery qualifies the column against
-// series for the reason SeasonRepo.ListByLibrary's own doc gives (#322).
+// series for the reason SeasonRepo.ListByLibraryLean's own doc gives (#322).
 //
 // Scoping on series_id is sound because 0008_episode_series_matches_season.sql
 // holds it to the season's own series with a composite foreign key: a row

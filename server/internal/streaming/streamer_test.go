@@ -101,6 +101,7 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 	"github.com/juthoff/Media-Player/server/internal/streaming"
 )
 
@@ -196,7 +197,7 @@ func seedRoot(t *testing.T, db *storage.DB, path string) library.Library {
 func indexFile(t *testing.T, db *storage.DB, root library.Library, relPath string, playable bool, reason *string) library.MediaFile {
 	t.Helper()
 
-	stored, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+	stored, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 		LibraryID:         root.ID,
 		RelativePath:      relPath,
 		SizeBytes:         staleSize,

@@ -199,6 +199,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // defaultRuntime is the runtime a seeded title carries when a scenario does not
@@ -339,7 +340,7 @@ func seedRootAt(t *testing.T, db *storage.DB, name string, kind library.Type, pa
 func seedProbedFile(t *testing.T, db *storage.DB, libraryID, relativePath string, duration float64) library.MediaFile {
 	t.Helper()
 
-	stored, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+	stored, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 		LibraryID:       libraryID,
 		RelativePath:    relativePath,
 		SizeBytes:       1_234_567_890,
@@ -476,7 +477,7 @@ func seedEpisode(t *testing.T, db *storage.DB, root library.Library, season libr
 	episode.SeasonID = season.ID
 	episode.SeasonNumber = season.Number
 	episode.MediaFileID = file.ID
-	stored, err := db.Episodes().Upsert(t.Context(), episode)
+	stored, err := storagetest.UpsertEpisode(t.Context(), db, episode)
 	if err != nil {
 		t.Fatalf("writing the episode %q: %v", episode.Title, err)
 	}
@@ -521,7 +522,7 @@ func seedTracks(t *testing.T, db *storage.DB, mediaFileID string, audio []librar
 		t.Fatalf("reading back the file %q: %v", mediaFileID, err)
 	}
 	file.AudioTracks, file.SubtitleTracks, file.TracksProbed = audio, subtitles, true
-	if _, err := db.MediaFiles().Upsert(t.Context(), file); err != nil {
+	if _, err := storagetest.UpsertMediaFile(t.Context(), db, file); err != nil {
 		t.Fatalf("recording the tracks of %q: %v", file.RelativePath, err)
 	}
 

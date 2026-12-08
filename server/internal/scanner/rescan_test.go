@@ -46,14 +46,14 @@
 //     that the loser keeps its media_file row, and that a later unreadable
 //     probe replaces its reason rather than adding a second entry
 //  8. a file ffprobe refuses is reported and not indexed — checks: ErrNotFound
-//     from MediaFiles().GetByLocation, the report entry's Reason and that it
+//     from storagetest.MediaFileByLocation, the report entry's Reason and that it
 //     carries no path, and that the rest of the root is indexed
 //  9. a symbolic link is reported rather than followed — checks: the report
 //     entries and their Reason for a link to a file and a link to a directory,
 //     Counts.FilesSeen, and that nothing below the linked directory was indexed
 //  10. an indexed file replaced by a symbolic link has its row withdrawn at walk
 //     time — checks: the report entry's Path and Reason, Counts.FilesSeen and
-//     FilesRemoved, ErrNotFound from MediaFiles().GetByLocation, and that the
+//     FilesRemoved, ErrNotFound from storagetest.MediaFileByLocation, and that the
 //     film built from the file is gone too. The probe-time half of this same
 //     asymmetry — the walk still sees a regular file, and only the probe's own
 //     open meets the link — needs the deterministic afterProbing hook rather
@@ -220,6 +220,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/naming"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // The claimants of episode slot 2 in the lookalike-file scenarios (#419), the
@@ -2313,7 +2314,7 @@ func TestRescan(t *testing.T) {
 
 	t.Run("a file ffprobe refuses is reported and not indexed", func(t *testing.T) {
 		// Attributes checked: Counts.FilesAdded and Unmatched, ErrNotFound from
-		// MediaFiles().GetByLocation, the report entry's Path and Reason and that
+		// storagetest.MediaFileByLocation, the report entry's Path and Reason and that
 		// the reason carries no filesystem path, and the film indexed beside it.
 		t.Parallel()
 
@@ -2337,8 +2338,8 @@ func TestRescan(t *testing.T) {
 		}
 		checkCounts(t, status.Counts, counts{seen: 2, added: 1, unmatched: 1})
 
-		if _, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID, "Kaputt.mp4"); !errors.Is(err, storage.ErrNotFound) {
-			t.Errorf("GetByLocation() for the refused file = %v, want ErrNotFound — a file "+
+		if _, err := storagetest.MediaFileByLocation(t.Context(), db, roots[0].ID, "Kaputt.mp4"); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("MediaFileByLocation() for the refused file = %v, want ErrNotFound — a file "+
 				"ffprobe would not read must not reach a client as a playable title", err)
 		}
 
@@ -2370,7 +2371,7 @@ func TestRescan(t *testing.T) {
 
 	t.Run("a file that refuses opaquely on its first scan is reported and not indexed", func(t *testing.T) {
 		// Attributes checked: Counts.FilesAdded and Unmatched, ErrNotFound from
-		// MediaFiles().GetByLocation, the report entry's Path and Reason, and
+		// storagetest.MediaFileByLocation, the report entry's Path and Reason, and
 		// the film indexed beside it.
 		t.Parallel()
 
@@ -2396,8 +2397,8 @@ func TestRescan(t *testing.T) {
 		}
 		checkCounts(t, status.Counts, counts{seen: 2, added: 1, unmatched: 1})
 
-		if _, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID, "Kaputt.mp4"); !errors.Is(err, storage.ErrNotFound) {
-			t.Errorf("GetByLocation() for the refused file = %v, want ErrNotFound — a file "+
+		if _, err := storagetest.MediaFileByLocation(t.Context(), db, roots[0].ID, "Kaputt.mp4"); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("MediaFileByLocation() for the refused file = %v, want ErrNotFound — a file "+
 				"never successfully probed must not reach a client as a playable title", err)
 		}
 
@@ -2462,7 +2463,7 @@ func TestRescan(t *testing.T) {
 			}
 		}
 
-		if _, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID, "Anderswo/Versteckt.mp4"); !errors.Is(err, storage.ErrNotFound) {
+		if _, err := storagetest.MediaFileByLocation(t.Context(), db, roots[0].ID, "Anderswo/Versteckt.mp4"); !errors.Is(err, storage.ErrNotFound) {
 			t.Errorf("the file below the linked directory = %v, want ErrNotFound: descending "+
 				"into it would store a path that is not below the root", err)
 		}
@@ -2474,7 +2475,7 @@ func TestRescan(t *testing.T) {
 
 	t.Run("an indexed file replaced by a symbolic link has its row withdrawn at walk time", func(t *testing.T) {
 		// Attributes checked: the report entry's Path and Reason, Counts.FilesSeen
-		// and FilesRemoved, ErrNotFound from MediaFiles().GetByLocation, and that
+		// and FilesRemoved, ErrNotFound from storagetest.MediaFileByLocation, and that
 		// the film built from the file is gone too.
 		t.Parallel()
 
@@ -2502,7 +2503,7 @@ func TestRescan(t *testing.T) {
 		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
 		first := runScan(t, newScanner(t, db, fake), scanner.Request{})
 		checkCounts(t, first.Counts, counts{seen: 2, added: 2})
-		if _, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID, "Casablanca.mp4"); err != nil {
+		if _, err := storagetest.MediaFileByLocation(t.Context(), db, roots[0].ID, "Casablanca.mp4"); err != nil {
 			t.Fatalf("reading the file the first scan indexed: %v", err)
 		}
 
@@ -2525,12 +2526,13 @@ func TestRescan(t *testing.T) {
 				scanner.ReasonNotRegularFile)
 		}
 
-		// GetByLocation is deliberately unfiltered on deleted_at — the scanner
-		// reads it to decide whether to resurrect a row — so the withdrawal is
-		// visible as the tombstone rather than as ErrNotFound.
-		withdrawn, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID, "Casablanca.mp4")
+		// MediaFileByLocation is unfiltered on deleted_at, as the listing it
+		// reads through is — the scanner reads that listing to decide whether to
+		// resurrect a row — so the withdrawal is visible as the tombstone rather
+		// than as ErrNotFound.
+		withdrawn, err := storagetest.MediaFileByLocation(t.Context(), db, roots[0].ID, "Casablanca.mp4")
 		if err != nil {
-			t.Fatalf("MediaFiles().GetByLocation(%q) = %v, want the row still there and marked",
+			t.Fatalf("storagetest.MediaFileByLocation(%q) = %v, want the row still there and marked",
 				"Casablanca.mp4", err)
 		}
 		if withdrawn.DeletedAt == nil {
