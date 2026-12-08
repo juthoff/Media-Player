@@ -28,11 +28,23 @@
 //  7. a file now of a kind this server does not index — checks: that
 //     DropTitles removes both its movie and its episode row and leaves the
 //     media_file row and the recorded position in place
+//  8. a DropTitles batch that spans tombstoneManyChunkSize's boundary drops
+//     every named file's titles and nothing else (#1477) — checks, for a batch
+//     of exactly one chunk, one chunk plus one and two chunks plus one: the
+//     error, that no movie and no episode row under the batch's root survives,
+//     with the batch positions of any that does, how many rows movie, episode,
+//     media_file, series, season and progress each hold afterwards, that the
+//     movie and episode of a file left out of the batch both stand, how many
+//     media_file rows the batch's root still holds, and the position recorded
+//     against the batch's last title
 package storage_test
 
 import (
 	"errors"
+	"slices"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/storage"
@@ -274,5 +286,193 @@ func TestDropTitles(t *testing.T) {
 	}
 	if got, ok := position(t, db, library.HouseholdUserID, library.ItemMovie, f.movie.ID); !ok || got != 90 {
 		t.Errorf("movie position = %v (%t), want 90 kept", got, ok)
+	}
+}
+
+// kindBatch is a root of files each indexed under both kinds at once, for a
+// DropTitles call that names all of them.
+type kindBatch struct {
+	// root is the root every file of the batch, and their one series, is under.
+	root library.Library
+	// fileIDs is the media files, in the order the call is to name them.
+	fileIDs []string
+	// movies is each file's film row: movies[i] plays from fileIDs[i].
+	movies []library.Movie
+}
+
+// seedBothKindsBatch indexes count files under one root of their own, each as
+// a movie and, at once, as an episode of the root's single season — seedBothKinds
+// at the scale a chunk boundary is measured at.
+//
+// The files and the episodes each go in one UpsertMany rather than a write per
+// row, and the episodes share a season rather than taking a series apiece, since
+// a batch one past two chunks would otherwise open several thousand
+// transactions before the call under test runs. MovieRepo has no batch form, so
+// the films are written one at a time.
+func seedBothKindsBatch(t *testing.T, db *storage.DB, count int) kindBatch {
+	t.Helper()
+
+	root := seedRoot(t, db, "Batch", "/media/batch", library.TypeMovie)
+	walked := make([]library.MediaFile, count)
+	for i := range walked {
+		walked[i] = library.MediaFile{
+			LibraryID:    root.ID,
+			RelativePath: "Chunk-" + strconv.Itoa(i) + ".mp4",
+			SizeBytes:    4096,
+			ModTime:      time.Date(2024, 3, 1, 12, 0, 0, 0, time.UTC),
+		}
+	}
+	files, err := db.MediaFiles().UpsertMany(t.Context(), walked)
+	if err != nil {
+		t.Fatalf("indexing %d files: %v", count, err)
+	}
+
+	series := seedSeries(t, db, root.ID, "Show Batch")
+	season := seedSeason(t, db, series.ID, 1)
+	batch := kindBatch{
+		root:    root,
+		fileIDs: make([]string, count),
+		movies:  make([]library.Movie, count),
+	}
+	episodes := make([]library.Episode, count)
+	for i, file := range files {
+		batch.fileIDs[i] = file.ID
+		batch.movies[i] = seedMovie(t, db, root.ID, file.ID, "Film "+strconv.Itoa(i))
+		episodes[i] = library.Episode{
+			SeriesID:      series.ID,
+			SeasonID:      season.ID,
+			MediaFileID:   file.ID,
+			SeasonNumber:  1,
+			EpisodeNumber: i + 1,
+			Title:         "Folge " + strconv.Itoa(i+1),
+		}
+	}
+	written, err := db.Episodes().UpsertMany(t.Context(), episodes)
+	if err != nil {
+		t.Fatalf("writing %d episodes: %v", count, err)
+	}
+	for i, result := range written {
+		if result.Err != nil {
+			t.Fatalf("writing episode %d of the batch: %v", i+1, result.Err)
+		}
+	}
+	return batch
+}
+
+// expectAllDropped fails the test when a title of the given kind still plays
+// from any file a DropTitles call named. surviving is the media files the
+// titles left under the batch's root play from; they are reported by their
+// positions in batch, which is what places a miss against a chunk boundary.
+func expectAllDropped(t *testing.T, kind string, batch, surviving []string) {
+	t.Helper()
+
+	if len(surviving) == 0 {
+		return
+	}
+	first, last := len(batch), -1
+	for _, id := range surviving {
+		at := slices.Index(batch, id)
+		first, last = min(first, at), max(last, at)
+	}
+	t.Errorf("%d of %d %s rows survive DropTitles(), at batch positions %d to %d — a chunk "+
+		"boundary the loop got wrong leaves a whole group, or the tail, behind",
+		len(surviving), len(batch), kind, first, last)
+}
+
+// TestDropTitlesPastOneChunk covers scenario 8: a batch of files longer than
+// one IN list holds loses every one of its titles, from both title tables, and
+// nothing outside the batch goes with them. See the file header.
+//
+// It pins what DropTitles does today, ahead of #1477 routing its chunk loop
+// through a shared helper. Each case names a batch size against the boundary
+// rather than against 500, so the three still fall on, one past and
+// two-and-one past it if the chunk size changes.
+func TestDropTitlesPastOneChunk(t *testing.T) {
+	t.Parallel()
+
+	// chunk is how many media file identifiers DropTitles binds into one DELETE.
+	const chunk = storage.TombstoneManyChunkSize
+
+	for _, tc := range []struct {
+		// name is the subtest's name: the batch size, said against the boundary.
+		name string
+		// count is how many files, each carrying both titles, the call names.
+		count int
+	}{
+		// A final chunk that is exactly full, with no shorter one after it.
+		{name: "exactly one chunk", count: chunk},
+		// The smallest batch that needs a second pair of statements, for one file.
+		{name: "one past a chunk", count: chunk + 1},
+		// A full chunk that is neither the first nor the last.
+		{name: "two chunks and a remainder", count: 2*chunk + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			db, path := openPairingIndex(t)
+			batch := seedBothKindsBatch(t, db, tc.count)
+			// A file the call does not name, under a root of its own: a DELETE
+			// whose IN list was dropped or widened would take its titles too.
+			kept := seedBothKinds(t, "Bleibt.mp4", db, path)
+			// Against the last title named, which a batch past one chunk puts in
+			// the final, shorter statement.
+			lastMovie := batch.movies[tc.count-1]
+			seedProgress(t, db, library.ItemMovie, lastMovie.ID, 90, false)
+
+			if err := db.MediaFiles().DropTitles(t.Context(), batch.fileIDs); err != nil {
+				t.Fatalf("DropTitles() over %d files = %v, want nil", tc.count, err)
+			}
+
+			movies, err := db.Movies().ListIncludingTombstoned(t.Context(), batch.root.ID)
+			if err != nil {
+				t.Fatalf("listing the root's movies after DropTitles(): %v", err)
+			}
+			movieFiles := make([]string, len(movies))
+			for i, movie := range movies {
+				movieFiles[i] = movie.MediaFileID
+			}
+			expectAllDropped(t, "movie", batch.fileIDs, movieFiles)
+
+			episodes, err := db.Episodes().ListByLibraryIncludingTombstoned(t.Context(), batch.root.ID)
+			if err != nil {
+				t.Fatalf("listing the root's episodes after DropTitles(): %v", err)
+			}
+			episodeFiles := make([]string, len(episodes))
+			for i, episode := range episodes {
+				episodeFiles[i] = episode.MediaFileID
+			}
+			expectAllDropped(t, "episode", batch.fileIDs, episodeFiles)
+
+			// What each table holds once the batch's titles are gone and nothing
+			// else is: the kept file's two titles, every media_file row, both
+			// fixtures' series and seasons, and the one position.
+			for _, want := range []struct {
+				// table is the table counted.
+				table string
+				// rows is how many rows it holds after the call.
+				rows int
+			}{
+				{table: "movie", rows: 1},
+				{table: "episode", rows: 1},
+				{table: "media_file", rows: tc.count + 1},
+				{table: "series", rows: 2},
+				{table: "season", rows: 2},
+				{table: "progress", rows: 1},
+			} {
+				if got := countRows(t, path, want.table); got != want.rows {
+					t.Errorf("%s holds %d rows after DropTitles(), want %d", want.table, got, want.rows)
+				}
+			}
+
+			mustGetMovie(t, db, kept.movie.ID)
+			mustGetEpisode(t, db, kept.episode.ID)
+			if remaining, _, err := db.MediaFiles().MeasureByLibrary(t.Context(), batch.root.ID); err != nil || remaining != tc.count {
+				t.Errorf("MeasureByLibrary() count = %d, %v after DropTitles(); want %d, nil — the "+
+					"media_file rows stay, so an unchanged file is not probed again", remaining, err, tc.count)
+			}
+			if got, ok := position(t, db, library.HouseholdUserID, library.ItemMovie, lastMovie.ID); !ok || got != 90 {
+				t.Errorf("position on the last dropped movie = %v (%t), want 90 kept", got, ok)
+			}
+		})
 	}
 }

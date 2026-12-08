@@ -13,6 +13,9 @@
 // not, and an untagged export of a tagged declaration stops compiling the day
 // the package is tested anywhere else.
 //
+// It also re-exports the id-list chunk size, for the scenarios that seed a
+// batch one past it.
+//
 // The _test.go suffix keeps all of it out of every non-test build.
 package storage
 
@@ -51,6 +54,12 @@ var RecordCarrying = recordCarrying
 // for a reason other than its absence, an empty list, and a present path
 // listed after absent ones (#736).
 var AnyPresent = anyPresent
+
+// TombstoneManyChunkSize exposes tombstoneManyChunkSize to the external
+// storage_test package, so a scenario about a batch one past a chunk of ids
+// sizes it from the constant the chunking reads rather than restating its
+// value, and keeps straddling the boundary if that value ever moves (#1477).
+const TombstoneManyChunkSize = tombstoneManyChunkSize
 
 // recordsAt returns the lines in a text-handler log written at level.
 //

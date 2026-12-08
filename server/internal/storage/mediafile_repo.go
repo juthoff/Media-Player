@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -451,21 +452,64 @@ func (r *MediaFileRepo) Tombstone(ctx context.Context, id string) error {
 	return nil
 }
 
-// tombstoneManyChunkSize bounds how many ids TombstoneMany binds into one
-// UPDATE statement. SQLite caps the bound parameters a single statement may
-// carry — modernc.org/sqlite builds with a limit of 32766 — and a root's
-// removal pass can legitimately hand TombstoneMany every row maxWalkedFiles
-// allows, which is well past that ceiling. Chunking well under it keeps one
-// statement always valid, however large the batch, at the cost of more than
-// one UPDATE for a removal pass big enough to need it — which is still far
-// fewer than the one per row this method exists to avoid.
+// tombstoneManyChunkSize bounds how many ids forEachIDChunk hands one
+// statement to bind into its IN list — TombstoneMany's UPDATE, which it is
+// named for, and every other statement that takes a caller's id list. SQLite
+// caps the bound parameters a single statement may carry — modernc.org/sqlite
+// builds with a limit of 32766 — and a root's removal pass can legitimately
+// hand TombstoneMany every row maxWalkedFiles allows, which is well past that
+// ceiling. Chunking well under it keeps one statement always valid, however
+// large the batch, at the cost of more than one UPDATE for a removal pass big
+// enough to need it — which is still far fewer than the one per row
+// TombstoneMany exists to avoid.
 const tombstoneManyChunkSize = 500
 
 // tombstoneManyPlaceholders is the "?,?,...,?" placeholder list for a full
 // tombstoneManyChunkSize chunk's id list, built once rather than by every
-// full chunk a large removal pass issues. TombstoneMany only recomputes it
+// full chunk a large removal pass issues. forEachIDChunk only builds another
 // for a batch's final, possibly shorter chunk.
 var tombstoneManyPlaceholders = placeholders(tombstoneManyChunkSize)
+
+// forEachIDChunk calls fn once for each tombstoneManyChunkSize-sized group of
+// ids, in order, handing it the "?,?,...,?" list for that group's IN clause
+// and the arguments to bind: lead first, then the group's ids. It is the one
+// place an id list is chunked, so the chunk size and the placeholder handling
+// are stated once for every statement that takes such a list — TombstoneMany,
+// ClearTombstones, ReapTombstonedIDs, ReapOldestTombstonedToFit and
+// DropTitles.
+//
+// lead is what the statement binds ahead of its IN list, the same for every
+// chunk, and nil when it binds nothing there; a statement that runs through
+// this therefore places its IN list after every other parameter.
+//
+// args shares one backing array across chunks — sized once to lead plus the
+// largest chunk and refilled, rather than a fresh allocation per chunk — so fn
+// must not keep it past its own return. inList is tombstoneManyPlaceholders
+// for a full chunk and is built afresh only for a shorter final one.
+//
+// fn's first error ends the walk and comes back as it is, unwrapped, with the
+// chunks before it already issued: whether those stand is the caller's
+// transaction's business, which this knows nothing of. An empty or nil ids
+// never calls fn. Every call walks ids from its start — ids itself is never
+// consumed — so a closure writeTx ran a second time would repeat the whole
+// batch rather than issue nothing and report success.
+func forEachIDChunk(ids []string, lead []any, fn func(inList string, args []any) error) error {
+	args := make([]any, len(lead)+min(len(ids), tombstoneManyChunkSize))
+	copy(args, lead)
+	for chunk := range slices.Chunk(ids, tombstoneManyChunkSize) {
+		for i, id := range chunk {
+			args[len(lead)+i] = id
+		}
+		inList := tombstoneManyPlaceholders
+		if len(chunk) != tombstoneManyChunkSize {
+			inList = placeholders(len(chunk))
+		}
+		if err := fn(inList, args[:len(lead)+len(chunk)]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // TombstoneMany marks a set of files as no longer found — the batch
 // counterpart to Tombstone, for a removal pass that has a whole root's
@@ -489,38 +533,15 @@ func (r *MediaFileRepo) TombstoneMany(ctx context.Context, ids []string) error {
 		return nil
 	}
 	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		// One instant for the whole call, read inside the closure and bound
+		// ahead of every chunk's ids.
 		now := formatTime(time.Now())
-		// remaining is a cursor local to this call, deliberately not ids itself:
-		// writeTx runs this closure once today, but a closure that consumed its
-		// own captured parameter would issue no UPDATEs and report success on a
-		// hypothetical second run, rather than repeating the whole batch.
-		remaining := ids
-		// args' backing array is reused across chunks — sized once to the chunk
-		// cap plus the leading deleted_at bind and resliced, rather than a fresh
-		// allocation per chunk.
-		args := make([]any, min(len(ids), tombstoneManyChunkSize)+1)
-		for len(remaining) > 0 {
-			chunk := remaining
-			if len(chunk) > tombstoneManyChunkSize {
-				chunk = chunk[:tombstoneManyChunkSize]
-			}
-			remaining = remaining[len(chunk):]
-
-			args[0] = now
-			for i, id := range chunk {
-				args[i+1] = id
-			}
-			idPlaceholders := tombstoneManyPlaceholders
-			if len(chunk) != tombstoneManyChunkSize {
-				idPlaceholders = placeholders(len(chunk))
-			}
-			if _, err := tx.ExecContext(ctx,
+		return forEachIDChunk(ids, []any{now}, func(idPlaceholders string, args []any) error {
+			_, err := tx.ExecContext(ctx,
 				`UPDATE media_file SET deleted_at = ? WHERE id IN (`+idPlaceholders+`) AND deleted_at IS NULL`, //nolint:gosec // idPlaceholders holds only ?s; every id is bound
-				args[:len(chunk)+1]...); err != nil {
-				return err
-			}
-		}
-		return nil
+				args...)
+			return err
+		})
 	})
 	if err != nil {
 		return fmt.Errorf("tombstoning indexed files: %w", err)
@@ -551,29 +572,12 @@ func (r *MediaFileRepo) ClearTombstones(ctx context.Context, ids []string) error
 		return nil
 	}
 	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		remaining := ids
-		args := make([]any, min(len(ids), tombstoneManyChunkSize))
-		for len(remaining) > 0 {
-			chunk := remaining
-			if len(chunk) > tombstoneManyChunkSize {
-				chunk = chunk[:tombstoneManyChunkSize]
-			}
-			remaining = remaining[len(chunk):]
-
-			for i, id := range chunk {
-				args[i] = id
-			}
-			idPlaceholders := tombstoneManyPlaceholders
-			if len(chunk) != tombstoneManyChunkSize {
-				idPlaceholders = placeholders(len(chunk))
-			}
-			if _, err := tx.ExecContext(ctx,
+		return forEachIDChunk(ids, nil, func(idPlaceholders string, args []any) error {
+			_, err := tx.ExecContext(ctx,
 				`UPDATE media_file SET deleted_at = NULL WHERE id IN (`+idPlaceholders+`) AND deleted_at IS NOT NULL`, //nolint:gosec // idPlaceholders holds only ?s; every id is bound
-				args[:len(chunk)]...); err != nil {
-				return err
-			}
-		}
-		return nil
+				args...)
+			return err
+		})
 	})
 	if err != nil {
 		return fmt.Errorf("clearing tombstoned files: %w", err)
@@ -698,47 +702,44 @@ func (r *MediaFileRepo) ReapTombstonedIDs(ctx context.Context, libraryID string,
 	}
 	var reaped int
 	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		// Reset rather than accumulated across runs of this closure, for the
-		// same reason TombstoneMany's remaining is a fresh cursor.
+		// Reset rather than accumulated across runs of this closure: writeTx
+		// runs it once today, but a second run repeats every chunk, as
+		// forEachIDChunk documents, and must not count the first run's rows too.
 		reaped = 0
-		remaining := ids
-		// args leads with the library_id bind and reuses its backing array
-		// across chunks, as TombstoneMany's does.
-		args := make([]any, min(len(ids), tombstoneManyChunkSize)+1)
-		for len(remaining) > 0 {
-			chunk := remaining
-			if len(chunk) > tombstoneManyChunkSize {
-				chunk = chunk[:tombstoneManyChunkSize]
-			}
-			remaining = remaining[len(chunk):]
-
-			args[0] = libraryID
-			for i, id := range chunk {
-				args[i+1] = id
-			}
-			idPlaceholders := tombstoneManyPlaceholders
-			if len(chunk) != tombstoneManyChunkSize {
-				idPlaceholders = placeholders(len(chunk))
-			}
-			result, err := tx.ExecContext(ctx,
-				`DELETE FROM media_file WHERE library_id = ? AND deleted_at IS NOT NULL AND id IN (`+idPlaceholders+`)`, //nolint:gosec // idPlaceholders holds only ?s; every id is bound
-				args[:len(chunk)+1]...)
-			if err != nil {
-				return err
-			}
-			// As in ReapTombstoned, RowsAffected excludes the cascaded rows.
-			n, err := result.RowsAffected()
+		return forEachIDChunk(ids, []any{libraryID}, func(idPlaceholders string, args []any) error {
+			n, err := reapTombstonedChunk(ctx, tx, idPlaceholders, args)
 			if err != nil {
 				return err
 			}
 			reaped += int(n)
-		}
-		return nil
+			return nil
+		})
 	})
 	if err != nil {
 		return 0, fmt.Errorf("reaping tombstoned files by id: %w", err)
 	}
 	return reaped, nil
+}
+
+// reapTombstonedChunk deletes one forEachIDChunk group of still-tombstoned
+// files under a root, inside the transaction the caller opened, and returns
+// how many media_file rows went. It is the one DELETE ReapTombstonedIDs and
+// ReapOldestTombstonedToFit both issue, which differ in how many of them share
+// a transaction and not in the statement.
+//
+// args is the root's library_id followed by the group's ids, which is the
+// order forEachIDChunk builds from a lead of that one identifier. The
+// deleted_at IS NOT NULL guard is re-checked on every chunk, so a row
+// resurrected since the caller chose it is left alone.
+func reapTombstonedChunk(ctx context.Context, tx *sql.Tx, idPlaceholders string, args []any) (int64, error) {
+	result, err := tx.ExecContext(ctx,
+		`DELETE FROM media_file WHERE library_id = ? AND deleted_at IS NOT NULL AND id IN (`+idPlaceholders+`)`, //nolint:gosec // idPlaceholders holds only ?s; every id is bound
+		args...)
+	if err != nil {
+		return 0, err
+	}
+	// As in ReapTombstoned, RowsAffected excludes the cascaded rows.
+	return result.RowsAffected()
 }
 
 // ReapOldestTombstonedToFit permanently removes the oldest tombstoned files
@@ -796,35 +797,23 @@ func (r *MediaFileRepo) ReapOldestTombstonedToFit(
 	}
 
 	var reaped int
-	args := make([]any, min(len(ids), tombstoneManyChunkSize)+1)
-	for len(ids) > 0 {
-		chunk := ids[:min(len(ids), tombstoneManyChunkSize)]
-		ids = ids[len(chunk):]
-
-		args[0] = libraryID
-		for i, id := range chunk {
-			args[i+1] = id
-		}
-		idPlaceholders := tombstoneManyPlaceholders
-		if len(chunk) != tombstoneManyChunkSize {
-			idPlaceholders = placeholders(len(chunk))
-		}
+	err = forEachIDChunk(ids, []any{libraryID}, func(idPlaceholders string, args []any) error {
+		// One transaction per chunk, opened here rather than around the walk.
 		var chunkReaped int64
 		err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			result, err := tx.ExecContext(ctx,
-				`DELETE FROM media_file WHERE library_id = ? AND deleted_at IS NOT NULL AND id IN (`+idPlaceholders+`)`, //nolint:gosec // idPlaceholders holds only ?s; every id is bound
-				args[:len(chunk)+1]...)
-			if err != nil {
-				return err
-			}
-			// As in ReapTombstoned, RowsAffected excludes the cascaded rows.
-			chunkReaped, err = result.RowsAffected()
+			var err error
+			chunkReaped, err = reapTombstonedChunk(ctx, tx, idPlaceholders, args)
 			return err
 		})
 		if err != nil {
-			return reaped, fmt.Errorf("reaping the oldest tombstoned files: %w", err)
+			return err
 		}
 		reaped += int(chunkReaped)
+		return nil
+	})
+	if err != nil {
+		// reaped is what the chunks before the failed one committed.
+		return reaped, fmt.Errorf("reaping the oldest tombstoned files: %w", err)
 	}
 	return reaped, nil
 }

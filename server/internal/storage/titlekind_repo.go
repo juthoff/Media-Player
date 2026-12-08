@@ -50,7 +50,8 @@ func (r *MediaFileRepo) SettleKinds(ctx context.Context, changes []KindChange) (
 	var settled []KindChange
 	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		// Reset rather than accumulated across runs of this closure, for the
-		// reason TombstoneMany's remaining is a fresh cursor.
+		// reason ReapTombstonedIDs resets its count: a second run applies every
+		// change again and must not report the first run's too.
 		settled = nil
 		for _, change := range changes {
 			applied, err := settleKind(ctx, tx, change)
@@ -141,29 +142,24 @@ func titleOf(ctx context.Context, tx *sql.Tx, table, mediaFileID string) (string
 // position is never destroyed because the title it names went away. A season
 // or series this empties is left to the scan's own prune.
 //
-// One transaction, chunked by tombstoneManyChunkSize to stay under SQLite's
+// One transaction, chunked by forEachIDChunk to stay under SQLite's
 // bound-parameter ceiling. An empty mediaFileIDs opens no transaction.
 func (r *MediaFileRepo) DropTitles(ctx context.Context, mediaFileIDs []string) error {
 	if len(mediaFileIDs) == 0 {
 		return nil
 	}
 	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		for start := 0; start < len(mediaFileIDs); start += tombstoneManyChunkSize {
-			chunk := mediaFileIDs[start:min(start+tombstoneManyChunkSize, len(mediaFileIDs))]
-			args := make([]any, len(chunk))
-			for i, id := range chunk {
-				args[i] = id
-			}
+		return forEachIDChunk(mediaFileIDs, nil, func(idPlaceholders string, args []any) error {
 			// Every title table, from the one list SettleKinds reads too; the
 			// order is immaterial, since neither table references the other.
 			for _, table := range titleTables {
 				if _, err := tx.ExecContext(ctx,
-					`DELETE FROM `+table+` WHERE media_file_id IN (`+placeholders(len(chunk))+`)`, args...); err != nil { //nolint:gosec // table ranges over titleTables' literal names and placeholders emits only ?s
+					`DELETE FROM `+table+` WHERE media_file_id IN (`+idPlaceholders+`)`, args...); err != nil { //nolint:gosec // table ranges over titleTables' literal names and idPlaceholders holds only ?s
 					return err
 				}
 			}
-		}
-		return nil
+			return nil
+		})
 	})
 	if err != nil {
 		return fmt.Errorf("dropping titles of kinds not indexed: %w", err)

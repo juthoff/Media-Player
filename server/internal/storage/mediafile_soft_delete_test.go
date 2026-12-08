@@ -133,6 +133,14 @@
 //  178. a root that would only fit by reaping spared tombstones loses none —
 //     checks: the count and error returned, DeletedAt on every tombstone, and
 //     MeasureByLibrary's count afterwards
+//  268. ClearTombstones resurrects a batch that spans tombstoneManyChunkSize's
+//     boundary in full and touches nothing else (#1477) — checks, for a batch
+//     of exactly one chunk, one chunk plus one and two chunks plus one: the
+//     error, how many rows the root holds afterwards, a nil DeletedAt on every
+//     named row with the batch positions of any left marked, every other
+//     column of every row under the root against what it read as before the
+//     call, the unchanged DeletedAt of a tombstoned row left out of the batch,
+//     and the nil DeletedAt of a live row left out of it
 //
 // Out of scope:
 //   - How long mediaFileReapAfter is. It is an unexported constant in
@@ -158,6 +166,7 @@ package storage_test
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1747,6 +1756,135 @@ func TestReapOldestTombstonedToFit(t *testing.T) {
 		expectReaped(t, db, "mf_tie_a")
 		expectTombstoned(t, db, "mf_tie_b")
 	})
+}
+
+// filesByID reads every row under a root, tombstoned ones included, keyed on
+// its identifier — the whole of what ClearTombstones could have moved, for a
+// scenario comparing the root before a call against the root after it.
+func filesByID(t *testing.T, db *storage.DB, libraryID string) map[string]library.MediaFile {
+	t.Helper()
+
+	files, err := db.MediaFiles().ListByLibrary(t.Context(), libraryID)
+	if err != nil {
+		t.Fatalf("listing the files under %q: %v", libraryID, err)
+	}
+	byID := make(map[string]library.MediaFile, len(files))
+	for _, file := range files {
+		byID[file.ID] = file
+	}
+	return byID
+}
+
+// TestClearTombstonesPastOneChunk covers scenario 268: a batch of identifiers
+// longer than one IN list holds is resurrected in full, and no row outside it
+// moves. See the file header.
+//
+// It pins what ClearTombstones does today, ahead of #1477 routing its chunk
+// loop through a shared helper. Each case names a batch size against the
+// boundary rather than against 500, so the three still fall on, one past and
+// two-and-one past it if the chunk size changes.
+func TestClearTombstonesPastOneChunk(t *testing.T) {
+	t.Parallel()
+
+	// chunk is how many identifiers ClearTombstones binds into one UPDATE.
+	const chunk = storage.TombstoneManyChunkSize
+
+	for _, tc := range []struct {
+		// name is the subtest's name: the batch size, said against the boundary.
+		name string
+		// count is how many tombstoned identifiers the call is handed.
+		count int
+	}{
+		// A final chunk that is exactly full: the one shape where the loop ends
+		// on the cached placeholder list rather than a shorter one.
+		{name: "exactly one chunk", count: chunk},
+		// The smallest batch that needs a second statement, of one identifier.
+		{name: "one past a chunk", count: chunk + 1},
+		// A full chunk that is neither the first statement nor the last.
+		{name: "two chunks and a remainder", count: 2*chunk + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			db := openIndex(t)
+			root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+			ids := seedFiles(t, db, root.ID, tc.count, time.Now())
+			// Two rows the batch does not name, one in each state: an UPDATE whose
+			// IN list was dropped or widened would clear the first, and one that
+			// wrote anything but NULL would mark the second.
+			unnamed := seedFile(t, db, root.ID, "Bleibt-weg.mp4")
+			tombstone(t, db, unnamed.ID)
+			live := seedFile(t, db, root.ID, "Bleibt.mp4")
+
+			before := filesByID(t, db, root.ID)
+			if len(before) != tc.count+2 {
+				t.Fatalf("the root holds %d rows before the call, want %d — the fixture is not "+
+					"what the scenario describes", len(before), tc.count+2)
+			}
+			unnamedBefore := before[unnamed.ID].DeletedAt
+			if unnamedBefore == nil {
+				t.Fatal("the tombstoned row left out of the batch is not tombstoned before the call")
+			}
+
+			if err := db.MediaFiles().ClearTombstones(t.Context(), ids); err != nil {
+				t.Fatalf("ClearTombstones() over %d ids = %v, want nil", tc.count, err)
+			}
+
+			after := filesByID(t, db, root.ID)
+			if len(after) != len(before) {
+				t.Fatalf("the root holds %d rows after ClearTombstones(), want the same %d — "+
+					"clearing a tombstone neither adds nor removes a row", len(after), len(before))
+			}
+
+			// Every named row is live again. The positions are the ones in the
+			// batch, which is what places a miss against a chunk boundary.
+			named := make(map[string]bool, len(ids))
+			var stillMarked []int
+			for i, id := range ids {
+				named[id] = true
+				got, ok := after[id]
+				if !ok {
+					t.Fatalf("the row at batch position %d (%s) is gone after ClearTombstones()", i, id)
+				}
+				if got.DeletedAt != nil {
+					stillMarked = append(stillMarked, i)
+				}
+			}
+			if len(stillMarked) > 0 {
+				t.Errorf("ClearTombstones() left %d of %d named rows tombstoned, at batch positions "+
+					"%d to %d — a chunk boundary the loop got wrong leaves a whole group, or the "+
+					"tail, marked", len(stillMarked), tc.count,
+					stillMarked[0], stillMarked[len(stillMarked)-1])
+			}
+
+			// Nothing else about any row moved: a named row differs from what it
+			// was by its DeletedAt alone, and an unnamed one not at all.
+			var changed []string
+			for id, want := range before {
+				got := after[id]
+				if named[id] {
+					want.DeletedAt, got.DeletedAt = nil, nil
+				}
+				if !reflect.DeepEqual(got, want) {
+					changed = append(changed, want.RelativePath)
+				}
+			}
+			if len(changed) > 0 {
+				slices.Sort(changed)
+				t.Errorf("%d rows read back differently after ClearTombstones() beyond a named "+
+					"row's DeletedAt, the first %q — clearing a tombstone touches deleted_at on "+
+					"the rows it names and nothing else", len(changed), changed[0])
+			}
+
+			if got := after[unnamed.ID].DeletedAt; got == nil || !got.Equal(*unnamedBefore) {
+				t.Errorf("MediaFile.DeletedAt = %v for the tombstoned row left out of the batch, "+
+					"want %v unchanged", showPtr(got), *unnamedBefore)
+			}
+			if got := after[live.ID].DeletedAt; got != nil {
+				t.Errorf("MediaFile.DeletedAt = %v for the live row left out of the batch, want nil", got)
+			}
+		})
+	}
 }
 
 // equalPtr reports whether two optional values agree, counting nil as a value.
