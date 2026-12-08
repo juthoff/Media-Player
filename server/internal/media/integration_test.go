@@ -220,7 +220,10 @@ var (
 
 // ffmpegListing runs ffmpeg with one listing flag and returns what it prints,
 // or "" when it fails. It is bounded because it runs outside any test's
-// context: a hung ffmpeg here would otherwise hang the whole test binary.
+// context: a hung ffmpeg here would otherwise hang the whole test binary. It
+// takes no test's context on purpose. Its answer is computed once and kept for
+// every test that asks, so it must not come out empty because the first test
+// to ask was cancelled.
 func ffmpegListing(flag string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

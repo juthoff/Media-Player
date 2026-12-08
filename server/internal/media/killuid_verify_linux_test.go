@@ -291,8 +291,8 @@ func TestKillUIDLeftoversStopsWithItsContext(t *testing.T) {
 	}{
 		{
 			name: "a ctx already cancelled",
-			ctx: func(*testing.T) context.Context {
-				ctx, cancel := context.WithCancel(context.Background())
+			ctx: func(t *testing.T) context.Context {
+				ctx, cancel := context.WithCancel(t.Context())
 				cancel()
 				return ctx
 			},
@@ -300,7 +300,7 @@ func TestKillUIDLeftoversStopsWithItsContext(t *testing.T) {
 		{
 			name: "a deadline passing while the helper runs",
 			ctx: func(t *testing.T) context.Context {
-				ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+				ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 				t.Cleanup(cancel)
 				return ctx
 			},

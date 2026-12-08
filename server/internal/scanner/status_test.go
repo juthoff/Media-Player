@@ -537,7 +537,7 @@ func TestStatus(t *testing.T) {
 			t.Fatalf("Start() = %v, want the scan admitted", err)
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), scanDeadline)
+		ctx, cancel := context.WithTimeout(t.Context(), scanDeadline)
 		defer cancel()
 		if err := s.Shutdown(ctx); err != nil {
 			t.Fatalf("Shutdown() = %v, want it to return once the run has stopped — the index "+

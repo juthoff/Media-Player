@@ -1663,6 +1663,8 @@ func TestNew(t *testing.T) {
 				"still has to serve what it already indexed", err)
 		}
 		t.Cleanup(func() {
+			// Not t.Context(), for the reason scannerFrom's shutdown gives: it
+			// is already cancelled by the time cleanups run.
 			ctx, cancel := context.WithTimeout(context.Background(), scanDeadline)
 			defer cancel()
 
@@ -1730,6 +1732,8 @@ func TestNew(t *testing.T) {
 				"is a deployment with nothing to scan, not a programming fault", err)
 		}
 		t.Cleanup(func() {
+			// Not t.Context(), for the reason scannerFrom's shutdown gives: it
+			// is already cancelled by the time cleanups run.
 			ctx, cancel := context.WithTimeout(context.Background(), scanDeadline)
 			defer cancel()
 

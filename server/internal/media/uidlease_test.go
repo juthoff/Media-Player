@@ -200,7 +200,7 @@ type leaseResult struct {
 // unless it succeeds with a non-nil identity and release.
 func mustLease(t *testing.T, p *uidPool, runAs *Identity) (*Identity, func()) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), leaseWait)
+	ctx, cancel := context.WithTimeout(t.Context(), leaseWait)
 	defer cancel()
 	leased, release, err := p.lease(ctx, runAs)
 	if err != nil {
@@ -220,7 +220,7 @@ func mustLease(t *testing.T, p *uidPool, runAs *Identity) (*Identity, func()) {
 // range is held.
 func expectFull(t *testing.T, p *uidPool, runAs *Identity) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), blockWindow)
+	ctx, cancel := context.WithTimeout(t.Context(), blockWindow)
 	defer cancel()
 	leased, release, err := p.lease(ctx, runAs)
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -239,7 +239,7 @@ func expectFull(t *testing.T, p *uidPool, runAs *Identity) {
 // lease, and a release the caller can defer unconditionally.
 func TestUIDPoolNilRunAs(t *testing.T) {
 	p := newUIDPool()
-	leased, release, err := p.lease(context.Background(), nil)
+	leased, release, err := p.lease(t.Context(), nil)
 	if err != nil {
 		t.Errorf("lease(nil) error = %v, want nil", err)
 	}
@@ -320,7 +320,7 @@ func TestUIDPoolBlocksUntilRelease(t *testing.T) {
 	_, releaseSecond := mustLease(t, p, runAs)
 	defer releaseSecond()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	results := make(chan leaseResult, 1)
 	go func() {
@@ -355,9 +355,10 @@ func TestUIDPoolContextEnds(t *testing.T) {
 	tests := []struct {
 		// name is the subtest name.
 		name string
-		// ctx returns the context the waiting lease runs under and the
-		// function that ends it early, or a no-op when its deadline does.
-		ctx func() (context.Context, context.CancelFunc)
+		// ctx returns the context the waiting lease runs under, derived from
+		// the subtest's own, and the function that ends it early, or a no-op
+		// when its deadline does.
+		ctx func(parent context.Context) (context.Context, context.CancelFunc)
 		// endEarly reports whether the scenario calls the cancel func while
 		// the lease waits, rather than letting the deadline pass.
 		endEarly bool
@@ -366,14 +367,14 @@ func TestUIDPoolContextEnds(t *testing.T) {
 	}{
 		{
 			name:     "cancelled while waiting",
-			ctx:      func() (context.Context, context.CancelFunc) { return context.WithCancel(context.Background()) },
+			ctx:      context.WithCancel,
 			endEarly: true,
 			want:     context.Canceled,
 		},
 		{
 			name: "deadline passes while waiting",
-			ctx: func() (context.Context, context.CancelFunc) {
-				return context.WithTimeout(context.Background(), blockWindow)
+			ctx: func(parent context.Context) (context.Context, context.CancelFunc) {
+				return context.WithTimeout(parent, blockWindow)
 			},
 			want: context.DeadlineExceeded,
 		},
@@ -386,7 +387,7 @@ func TestUIDPoolContextEnds(t *testing.T) {
 			_, releaseSecond := mustLease(t, p, runAs)
 			defer releaseSecond()
 
-			ctx, cancel := tt.ctx()
+			ctx, cancel := tt.ctx(t.Context())
 			defer cancel()
 			results := make(chan leaseResult, 1)
 			started := time.Now()
@@ -481,7 +482,9 @@ func TestUIDPoolConcurrentHoldersDistinct(t *testing.T) {
 		wg.Add(1)
 		go func(g int) {
 			defer wg.Done()
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			// The test's own context is still live here: wg.Wait below keeps
+			// the test from returning before every goroutine has.
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			leased, release, err := p.lease(ctx, runAs)
 			if err != nil {
@@ -664,7 +667,7 @@ func TestUIDPoolSharedLeasesSkipTheHook(t *testing.T) {
 			p := newUIDPool()
 			rec := &hookRecorder{}
 			p.beforeRelease = rec.record
-			_, release, err := p.lease(context.Background(), tt.runAs)
+			_, release, err := p.lease(t.Context(), tt.runAs)
 			if err != nil {
 				t.Fatalf("lease error = %v, want nil", err)
 			}
@@ -894,7 +897,7 @@ func TestUIDPoolFailsFastWhenEveryUIDIsQuarantined(t *testing.T) {
 	releaseSecond()
 	clock.advance(pastRetryInterval)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	start := time.Now()
 	leased, release, err := p.lease(ctx, &quarantineRange)
@@ -920,6 +923,12 @@ func TestUIDPoolFailsFastWhenEveryUIDIsQuarantined(t *testing.T) {
 
 // doneContext returns a context that has already ended with want, which is
 // context.Canceled or context.DeadlineExceeded.
+//
+// Both are built on context.Background rather than t.Context on purpose. The
+// context is done before it is returned, so the end of the test has nothing
+// left to cancel, and what it ended with must not depend on the test's own
+// context: a deadline set under a parent that is already cancelled reports
+// context.Canceled, not the context.DeadlineExceeded the caller asked for.
 func doneContext(t *testing.T, want error) context.Context {
 	t.Helper()
 	if errors.Is(want, context.DeadlineExceeded) {
