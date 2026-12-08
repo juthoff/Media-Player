@@ -372,23 +372,10 @@ func (r *MediaFileRepo) Get(ctx context.Context, id string) (library.MediaFile, 
 // Written back as it is, such a row leaves the stored tracks alone;
 // GetWithTracks is the read that carries them.
 func (r *MediaFileRepo) ListByLibrary(ctx context.Context, libraryID string) ([]library.MediaFile, error) {
-	rows, err := r.db.reader.QueryContext(ctx,
+	files, err := queryAll(ctx, r.db.reader, scanMediaFile,
 		`SELECT `+mediaFileColumns+` FROM media_file WHERE library_id = ? ORDER BY relative_path`,
 		libraryID)
 	if err != nil {
-		return nil, fmt.Errorf("listing indexed files: %w", translate(err))
-	}
-	defer rows.Close()
-
-	var files []library.MediaFile
-	for rows.Next() {
-		file, err := scanMediaFile(rows)
-		if err != nil {
-			return nil, fmt.Errorf("listing indexed files: %w", translate(err))
-		}
-		files = append(files, file)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing indexed files: %w", translate(err))
 	}
 	return files, nil

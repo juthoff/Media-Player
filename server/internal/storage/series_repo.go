@@ -248,21 +248,8 @@ func (r *SeriesRepo) List(ctx context.Context, libraryID string) ([]library.Seri
 	}
 	query += ` ORDER BY s.title, s.id`
 
-	rows, err := r.db.reader.QueryContext(ctx, query, args...)
+	all, err := queryAll(ctx, r.db.reader, scanSeries, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("listing series: %w", translate(err))
-	}
-	defer rows.Close()
-
-	var all []library.Series
-	for rows.Next() {
-		series, err := scanSeries(rows)
-		if err != nil {
-			return nil, fmt.Errorf("listing series: %w", translate(err))
-		}
-		all = append(all, series)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing series: %w", translate(err))
 	}
 
@@ -302,21 +289,8 @@ func (r *SeriesRepo) ListIncludingTombstoned(ctx context.Context, libraryID stri
 	}
 	query += ` ORDER BY s.title, s.id`
 
-	rows, err := r.db.reader.QueryContext(ctx, query, args...)
+	all, err := queryAll(ctx, r.db.reader, scanSeries, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("listing series: %w", translate(err))
-	}
-	defer rows.Close()
-
-	var all []library.Series
-	for rows.Next() {
-		series, err := scanSeries(rows)
-		if err != nil {
-			return nil, fmt.Errorf("listing series: %w", translate(err))
-		}
-		all = append(all, series)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing series: %w", translate(err))
 	}
 

@@ -772,7 +772,9 @@ func purgeExpired(ctx context.Context, tx *sql.Tx, now time.Time) error {
 
 // queryer is the part of *sql.DB and *sql.Tx checkOpenLimits needs, so the
 // same function can run the identical query against the reader pool before a
-// transaction opens and against the transaction that will actually decide.
+// transaction opens and against the transaction that will actually decide. It
+// is also what queryAll runs a listing against, for the same reason: one loop
+// serves a read on the reader pool and one inside a transaction.
 type queryer interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
@@ -866,22 +868,8 @@ func checkOpenLimits(ctx context.Context, q queryer, addr string, limits OpenLim
 // code to be refused rather than resolved, and a query that took the first row
 // could not report the difference.
 func attemptsByUserCode(ctx context.Context, tx *sql.Tx, userCodeHash string) ([]library.PairingAttempt, error) {
-	rows, err := tx.QueryContext(ctx,
+	return queryAll(ctx, tx, scanAttempt,
 		`SELECT `+pairingColumns+` FROM pairing_attempt WHERE user_code_hash = ?`, userCodeHash)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var attempts []library.PairingAttempt
-	for rows.Next() {
-		attempt, err := scanAttempt(rows)
-		if err != nil {
-			return nil, err
-		}
-		attempts = append(attempts, attempt)
-	}
-	return attempts, rows.Err()
 }
 
 // scanAttempt reads one pairing_attempt row in the column order pairingColumns

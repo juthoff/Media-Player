@@ -54,22 +54,9 @@ func (r *DeviceRepo) ByToken(ctx context.Context, tokenHash string) (library.Dev
 // the row an operator is looking for after a mis-approval — that is the state
 // they need to undo, and it is the state that has no other way of being seen.
 func (r *DeviceRepo) List(ctx context.Context) ([]library.Device, error) {
-	rows, err := r.db.reader.QueryContext(ctx,
+	devices, err := queryAll(ctx, r.db.reader, scanDevice,
 		`SELECT `+deviceColumns+` FROM device ORDER BY created_at DESC, id DESC`)
 	if err != nil {
-		return nil, fmt.Errorf("listing devices: %w", translate(err))
-	}
-	defer rows.Close()
-
-	var devices []library.Device
-	for rows.Next() {
-		device, err := scanDevice(rows)
-		if err != nil {
-			return nil, fmt.Errorf("listing devices: %w", translate(err))
-		}
-		devices = append(devices, device)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing devices: %w", translate(err))
 	}
 	return devices, nil

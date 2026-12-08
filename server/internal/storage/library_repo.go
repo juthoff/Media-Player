@@ -149,22 +149,9 @@ func findRoot(ctx context.Context, tx *sql.Tx, want library.Library) (library.Li
 // The configured set is what Sync returns, and a caller that must not reach a
 // dropped root takes that instead.
 func (r *LibraryRepo) List(ctx context.Context) ([]library.Library, error) {
-	rows, err := r.db.reader.QueryContext(ctx,
+	libraries, err := queryAll(ctx, r.db.reader, scanLibrary,
 		`SELECT id, name, type, path, created_at, updated_at FROM library ORDER BY name`)
 	if err != nil {
-		return nil, fmt.Errorf("listing library roots: %w", translate(err))
-	}
-	defer rows.Close()
-
-	var libraries []library.Library
-	for rows.Next() {
-		lib, err := scanLibrary(rows)
-		if err != nil {
-			return nil, fmt.Errorf("listing library roots: %w", translate(err))
-		}
-		libraries = append(libraries, lib)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing library roots: %w", translate(err))
 	}
 	return libraries, nil
@@ -183,8 +170,9 @@ func (r *LibraryRepo) Get(ctx context.Context, id string) (library.Library, erro
 }
 
 // rowScanner is the part of *sql.Row and *sql.Rows the scan helpers need. It
-// lets one function serve both a single-row read and a loop over many, which is
-// what keeps the column list in this file written exactly once per table.
+// lets one function serve both a single-row read and queryAll's loop over many,
+// which is what keeps the column list in this file written exactly once per
+// table.
 type rowScanner interface {
 	// Scan reads the current row's columns into dest, in the order the query
 	// selected them, and reports sql.ErrNoRows when there is no row to read —

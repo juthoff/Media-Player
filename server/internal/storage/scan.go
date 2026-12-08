@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -198,4 +199,37 @@ func timePtr(v sql.NullString) (*time.Time, error) {
 		return nil, err
 	}
 	return &t, nil
+}
+
+// queryAll runs query with args against q and returns every row it yields,
+// each read by scan, in the order the query returned them — nil, not an empty
+// slice, when it returned none. It is the one loop every listing that collects
+// its rows into a slice shares: rows are closed before it returns, and
+// rows.Err is checked once the loop has ended, so an iteration the driver cut
+// short is a failure rather than a shorter result.
+//
+// Errors come back exactly as QueryContext, scan or rows.Err reported them,
+// neither translated nor wrapped, and never beside the rows read before them.
+// A listing on the reader pool wraps and translates that one error itself, in
+// its own words, which covers all three exits at once; one inside a
+// transaction hands it back as it is for writeTx to translate.
+func queryAll[T any](ctx context.Context, q queryer, scan func(rowScanner) (T, error), query string, args ...any) ([]T, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var all []T
+	for rows.Next() {
+		item, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return all, nil
 }

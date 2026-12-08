@@ -18,6 +18,8 @@ const progressColumns = `user_id, item_type, item_id, position_seconds,
 // a query that joins progress with another table. Built from progressColumns
 // rather than written out beside it, so the two cannot drift and scanProgress
 // reads either (#1400).
+// Being a var, it trips gosec G202 where a database/sql call concatenates it
+// directly, but not in ListEpisodesBySeries' query, which goes to queryAll.
 var progressSelectColumns = qualifyColumns("p", progressColumns)
 
 // progressByKey selects one title's position by the table's primary key: what
@@ -173,8 +175,7 @@ func (r *ProgressRepo) Get(ctx context.Context, userID string, itemType library.
 // row to an episode it has already listed, and a position whose episode it did
 // not list simply finds nothing to attach to.
 func (r *ProgressRepo) ListEpisodesBySeries(ctx context.Context, userID, seriesID string) ([]library.Progress, error) {
-	//nolint:gosec // progressSelectColumns is built once from a constant; every value is bound
-	rows, err := r.db.reader.QueryContext(ctx, `
+	all, err := queryAll(ctx, r.db.reader, scanProgress, `
 		SELECT `+progressSelectColumns+`
 		FROM progress p
 		JOIN episode e ON e.id = p.item_id
@@ -182,19 +183,6 @@ func (r *ProgressRepo) ListEpisodesBySeries(ctx context.Context, userID, seriesI
 		ORDER BY p.updated_at DESC`,
 		userID, seriesID)
 	if err != nil {
-		return nil, fmt.Errorf("listing a series' playback progress: %w", translate(err))
-	}
-	defer rows.Close()
-
-	var all []library.Progress
-	for rows.Next() {
-		progress, err := scanProgress(rows)
-		if err != nil {
-			return nil, fmt.Errorf("listing a series' playback progress: %w", translate(err))
-		}
-		all = append(all, progress)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing a series' playback progress: %w", translate(err))
 	}
 	return all, nil
@@ -228,26 +216,13 @@ func (r *ProgressRepo) ListUnfinished(ctx context.Context, userID string, limit 
 		limit = defaultContinueWatchingLimit
 	}
 
-	rows, err := r.db.reader.QueryContext(ctx,
+	all, err := queryAll(ctx, r.db.reader, scanProgress,
 		`SELECT `+progressColumns+` FROM progress
 		 WHERE user_id = ? AND completed = 0
 		 ORDER BY updated_at DESC
 		 LIMIT ?`,
 		userID, limit)
 	if err != nil {
-		return nil, fmt.Errorf("listing continue-watching: %w", translate(err))
-	}
-	defer rows.Close()
-
-	var all []library.Progress
-	for rows.Next() {
-		progress, err := scanProgress(rows)
-		if err != nil {
-			return nil, fmt.Errorf("listing continue-watching: %w", translate(err))
-		}
-		all = append(all, progress)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing continue-watching: %w", translate(err))
 	}
 	return all, nil
@@ -298,7 +273,7 @@ func (r *ProgressRepo) ListContinueWatching(ctx context.Context, userID string, 
 		limit = defaultContinueWatchingLimit
 	}
 
-	rows, err := r.db.reader.QueryContext(ctx, `
+	all, err := queryAll(ctx, r.db.reader, scanContinueWatching, `
 		SELECT p.item_type, p.item_id,
 		       COALESCE(m.title, e.title),
 		       s.title,
@@ -326,19 +301,6 @@ func (r *ProgressRepo) ListContinueWatching(ctx context.Context, userID string, 
 		LIMIT ?`,
 		userID, limit)
 	if err != nil {
-		return nil, fmt.Errorf("listing continue-watching: %w", translate(err))
-	}
-	defer rows.Close()
-
-	var all []library.ContinueWatchingItem
-	for rows.Next() {
-		item, err := scanContinueWatching(rows)
-		if err != nil {
-			return nil, fmt.Errorf("listing continue-watching: %w", translate(err))
-		}
-		all = append(all, item)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing continue-watching: %w", translate(err))
 	}
 	return all, nil

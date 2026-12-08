@@ -224,29 +224,16 @@ func (r *SeasonRepo) ListByLibraryLean(ctx context.Context, libraryID string) ([
 
 // list runs a season query and collects the rows, scanning each with scan —
 // seasonColumns and seasonColumnsLean need different scan functions, since
-// they select a different number of columns, so the loop takes one as a
-// parameter rather than being written once per column shape.
+// they select a different number of columns, so list takes one as a parameter
+// and hands it to queryAll rather than being written once per column shape.
 func (r *SeasonRepo) list(
 	ctx context.Context,
 	scan func(rowScanner) (library.Season, error),
 	query string,
 	args ...any,
 ) ([]library.Season, error) {
-	rows, err := r.db.reader.QueryContext(ctx, query, args...)
+	seasons, err := queryAll(ctx, r.db.reader, scan, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("listing seasons: %w", translate(err))
-	}
-	defer rows.Close()
-
-	var seasons []library.Season
-	for rows.Next() {
-		season, err := scan(rows)
-		if err != nil {
-			return nil, fmt.Errorf("listing seasons: %w", translate(err))
-		}
-		seasons = append(seasons, season)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing seasons: %w", translate(err))
 	}
 	return seasons, nil

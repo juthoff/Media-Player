@@ -164,21 +164,8 @@ func (r *MovieRepo) ListIncludingTombstoned(ctx context.Context, libraryID strin
 // libraryID — is written once. The genre query takes no notice of tombstones:
 // a genre of a film the listing left out is simply never looked up.
 func (r *MovieRepo) list(ctx context.Context, libraryID, query string, args ...any) ([]library.Movie, error) {
-	rows, err := r.db.reader.QueryContext(ctx, query, args...)
+	movies, err := queryAll(ctx, r.db.reader, scanMovie, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("listing movies: %w", translate(err))
-	}
-	defer rows.Close()
-
-	var movies []library.Movie
-	for rows.Next() {
-		movie, err := scanMovie(rows)
-		if err != nil {
-			return nil, fmt.Errorf("listing movies: %w", translate(err))
-		}
-		movies = append(movies, movie)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing movies: %w", translate(err))
 	}
 

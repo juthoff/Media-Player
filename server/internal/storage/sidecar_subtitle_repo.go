@@ -10,7 +10,7 @@ import (
 )
 
 // sidecarSubtitleColumns is the select list both reads share, aliased to s, in
-// the order scanSidecarSubtitles scans.
+// the order scanSidecarSubtitle scans.
 const sidecarSubtitleColumns = `s.media_file_id, s.relative_path, s.codec, s.language, s.forced,
 	s.hearing_impaired, s.size_bytes, s.mtime_unix_nano, s.unsupported_reason, s.webvtt_name,
 	s.created_at, s.updated_at`
@@ -36,16 +36,12 @@ type SidecarSubtitleRepo struct {
 // One read per root per scan, which is what the discovery pass compares the
 // walk against.
 func (r *SidecarSubtitleRepo) ListByLibrary(ctx context.Context, libraryID string) (map[string][]library.SidecarSubtitle, error) {
-	rows, err := r.db.reader.QueryContext(ctx, `
+	subs, err := queryAll(ctx, r.db.reader, scanSidecarSubtitle, `
 		SELECT `+sidecarSubtitleColumns+`
 		  FROM sidecar_subtitle s
 		  JOIN media_file f ON f.id = s.media_file_id
 		 WHERE f.library_id = ?
 		 ORDER BY s.media_file_id, s.relative_path`, libraryID)
-	if err != nil {
-		return nil, fmt.Errorf("reading a root's sidecar subtitles: %w", translate(err))
-	}
-	subs, err := scanSidecarSubtitles(rows)
 	if err != nil {
 		return nil, fmt.Errorf("reading a root's sidecar subtitles: %w", translate(err))
 	}
@@ -61,16 +57,12 @@ func (r *SidecarSubtitleRepo) ListByLibrary(ctx context.Context, libraryID strin
 // path order, or nil when it has none or is tombstoned — the same view
 // MediaFileRepo.GetWithTracks gives of a file's embedded tracks.
 func (r *SidecarSubtitleRepo) ListByFile(ctx context.Context, mediaFileID string) ([]library.SidecarSubtitle, error) {
-	rows, err := r.db.reader.QueryContext(ctx, `
+	subs, err := queryAll(ctx, r.db.reader, scanSidecarSubtitle, `
 		SELECT `+sidecarSubtitleColumns+`
 		  FROM sidecar_subtitle s
 		  JOIN media_file f ON f.id = s.media_file_id
 		 WHERE s.media_file_id = ? AND f.deleted_at IS NULL
 		 ORDER BY s.relative_path`, mediaFileID)
-	if err != nil {
-		return nil, fmt.Errorf("reading a file's sidecar subtitles: %w", translate(err))
-	}
-	subs, err := scanSidecarSubtitles(rows)
 	if err != nil {
 		return nil, fmt.Errorf("reading a file's sidecar subtitles: %w", translate(err))
 	}
@@ -178,37 +170,31 @@ func (r *SidecarSubtitleRepo) RecordConversions(ctx context.Context, results []l
 	return nil
 }
 
-// scanSidecarSubtitles reads every row of a sidecar_subtitle query selecting
-// sidecarSubtitleColumns, closing rows. Errors come
-// back as the driver reported them, for the caller to translate.
-func scanSidecarSubtitles(rows *sql.Rows) ([]library.SidecarSubtitle, error) {
-	defer rows.Close()
-
-	var subs []library.SidecarSubtitle
-	for rows.Next() {
-		var (
-			sub                      library.SidecarSubtitle
-			language, reason, webvtt sql.NullString
-			mtimeUnixNano            int64
-			createdAt, updated       string
-		)
-		if err := rows.Scan(&sub.MediaFileID, &sub.RelativePath, &sub.Codec, &language,
-			&sub.Forced, &sub.HearingImpaired, &sub.SizeBytes, &mtimeUnixNano, &reason, &webvtt,
-			&createdAt, &updated); err != nil {
-			return nil, err
-		}
-		sub.Language, sub.UnsupportedReason, sub.WebVTTName = stringPtr(language), stringPtr(reason), stringPtr(webvtt)
-		// Read back in UTC, as MediaFile.ModTime is, so a stored time compares
-		// equal to the one the walk reports for the same instant.
-		sub.ModTime = time.Unix(0, mtimeUnixNano).UTC()
-		var err error
-		if sub.CreatedAt, err = parseTime(createdAt); err != nil {
-			return nil, err
-		}
-		if sub.UpdatedAt, err = parseTime(updated); err != nil {
-			return nil, err
-		}
-		subs = append(subs, sub)
+// scanSidecarSubtitle reads one row of a sidecar_subtitle query selecting
+// sidecarSubtitleColumns. Errors come back as the driver reported them, for
+// the caller to translate.
+func scanSidecarSubtitle(row rowScanner) (library.SidecarSubtitle, error) {
+	var (
+		sub                      library.SidecarSubtitle
+		language, reason, webvtt sql.NullString
+		mtimeUnixNano            int64
+		createdAt, updated       string
+	)
+	if err := row.Scan(&sub.MediaFileID, &sub.RelativePath, &sub.Codec, &language,
+		&sub.Forced, &sub.HearingImpaired, &sub.SizeBytes, &mtimeUnixNano, &reason, &webvtt,
+		&createdAt, &updated); err != nil {
+		return library.SidecarSubtitle{}, err
 	}
-	return subs, rows.Err()
+	sub.Language, sub.UnsupportedReason, sub.WebVTTName = stringPtr(language), stringPtr(reason), stringPtr(webvtt)
+	// Read back in UTC, as MediaFile.ModTime is, so a stored time compares
+	// equal to the one the walk reports for the same instant.
+	sub.ModTime = time.Unix(0, mtimeUnixNano).UTC()
+	var err error
+	if sub.CreatedAt, err = parseTime(createdAt); err != nil {
+		return library.SidecarSubtitle{}, err
+	}
+	if sub.UpdatedAt, err = parseTime(updated); err != nil {
+		return library.SidecarSubtitle{}, err
+	}
+	return sub, nil
 }

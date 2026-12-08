@@ -61,23 +61,10 @@ func (r *UnmatchedFileRepo) ReplaceForLibrary(ctx context.Context, libraryID str
 
 // ListByLibrary returns a root's unmatched files, most recently seen first.
 func (r *UnmatchedFileRepo) ListByLibrary(ctx context.Context, libraryID string) ([]library.UnmatchedFile, error) {
-	rows, err := r.db.reader.QueryContext(ctx,
+	files, err := queryAll(ctx, r.db.reader, scanUnmatchedFile,
 		`SELECT id, library_id, path, reason, seen_at FROM unmatched_file
 		 WHERE library_id = ? ORDER BY seen_at DESC, path`, libraryID)
 	if err != nil {
-		return nil, fmt.Errorf("listing unmatched files: %w", translate(err))
-	}
-	defer rows.Close()
-
-	var files []library.UnmatchedFile
-	for rows.Next() {
-		file, err := scanUnmatchedFile(rows)
-		if err != nil {
-			return nil, fmt.Errorf("listing unmatched files: %w", translate(err))
-		}
-		files = append(files, file)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing unmatched files: %w", translate(err))
 	}
 	return files, nil

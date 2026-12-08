@@ -139,35 +139,31 @@ func loadTracks(ctx context.Context, tx *sql.Tx, id string) ([]library.AudioTrac
 
 // loadAudioTracks reads the live audio tracks of the file id, for loadTracks.
 func loadAudioTracks(ctx context.Context, tx *sql.Tx, id string) ([]library.AudioTrack, error) {
-	rows, err := tx.QueryContext(ctx, `
+	return queryAll(ctx, tx, scanAudioTrack, `
 		SELECT stream_index, codec, language, title, is_default, forced, channels,
 		       playable, playability_reason
 		  FROM audio_track
 		 WHERE media_file_id = ? AND deleted_at IS NULL
 		 ORDER BY stream_index`, id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+}
 
-	var tracks []library.AudioTrack
-	for rows.Next() {
-		var (
-			track                  library.AudioTrack
-			codec, language, title sql.NullString
-			channels               sql.NullInt64
-			reason                 sql.NullString
-		)
-		if err := rows.Scan(&track.Index, &codec, &language, &title, &track.Default,
-			&track.Forced, &channels, &track.Playable, &reason); err != nil {
-			return nil, err
-		}
-		track.Codec, track.Language, track.Title = stringPtr(codec), stringPtr(language), stringPtr(title)
-		track.Channels = intPtr(channels)
-		track.PlayabilityReason = stringPtr(reason)
-		tracks = append(tracks, track)
+// scanAudioTrack reads one row of loadAudioTracks' query, in the order it
+// selects. Errors come back as the driver reported them.
+func scanAudioTrack(row rowScanner) (library.AudioTrack, error) {
+	var (
+		track                  library.AudioTrack
+		codec, language, title sql.NullString
+		channels               sql.NullInt64
+		reason                 sql.NullString
+	)
+	if err := row.Scan(&track.Index, &codec, &language, &title, &track.Default,
+		&track.Forced, &channels, &track.Playable, &reason); err != nil {
+		return library.AudioTrack{}, err
 	}
-	return tracks, rows.Err()
+	track.Codec, track.Language, track.Title = stringPtr(codec), stringPtr(language), stringPtr(title)
+	track.Channels = intPtr(channels)
+	track.PlayabilityReason = stringPtr(reason)
+	return track, nil
 }
 
 // subtitleTrackColumns is the select list every subtitle_track read shares,
@@ -176,34 +172,23 @@ const subtitleTrackColumns = `t.stream_index, t.codec, t.language, t.title, t.is
 	t.hearing_impaired, t.unsupported_reason, t.webvtt_name`
 
 // loadSubtitleTracks reads the live subtitle tracks of the file id, for
-// loadTracks.
+// loadTracks. scanSubtitleTrack is variadic, so it is not a scan function
+// queryAll accepts as it stands; the literal passes it no leading destinations.
 func loadSubtitleTracks(ctx context.Context, tx *sql.Tx, id string) ([]library.SubtitleTrack, error) {
-	rows, err := tx.QueryContext(ctx, `
+	return queryAll(ctx, tx, func(row rowScanner) (library.SubtitleTrack, error) {
+		return scanSubtitleTrack(row)
+	}, `
 		SELECT `+subtitleTrackColumns+`
 		  FROM subtitle_track t
 		 WHERE t.media_file_id = ? AND t.deleted_at IS NULL
 		 ORDER BY t.stream_index`, id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var tracks []library.SubtitleTrack
-	for rows.Next() {
-		track, err := scanSubtitleTrack(rows)
-		if err != nil {
-			return nil, err
-		}
-		tracks = append(tracks, track)
-	}
-	return tracks, rows.Err()
 }
 
 // scanSubtitleTrack reads one row of a query selecting subtitleTrackColumns,
 // preceded by whatever extra columns the caller passes destinations for in
 // leading — SubtitleTrackRepo.ListByLibrary selects the file's identifier in
 // front. Errors come back as the driver reported them.
-func scanSubtitleTrack(rows *sql.Rows, leading ...any) (library.SubtitleTrack, error) {
+func scanSubtitleTrack(row rowScanner, leading ...any) (library.SubtitleTrack, error) {
 	var (
 		track                                  library.SubtitleTrack
 		codec, language, title, reason, webvtt sql.NullString
@@ -212,7 +197,7 @@ func scanSubtitleTrack(rows *sql.Rows, leading ...any) (library.SubtitleTrack, e
 	// would otherwise have this function's destinations written into it.
 	dest := append(slices.Clone(leading), &track.Index, &codec, &language, &title, &track.Default,
 		&track.Forced, &track.HearingImpaired, &reason, &webvtt)
-	if err := rows.Scan(dest...); err != nil {
+	if err := row.Scan(dest...); err != nil {
 		return library.SubtitleTrack{}, err
 	}
 	track.Codec, track.Language, track.Title = stringPtr(codec), stringPtr(language), stringPtr(title)

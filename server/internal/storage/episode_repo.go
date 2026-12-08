@@ -323,21 +323,8 @@ func (r *EpisodeRepo) ListByLibraryIncludingTombstoned(ctx context.Context, libr
 // MovieRepo.list's, it takes no notice of tombstones: a genre of an episode
 // the listing left out is never looked up.
 func (r *EpisodeRepo) list(ctx context.Context, genreScope, query string, args ...any) ([]library.Episode, error) {
-	rows, err := r.db.reader.QueryContext(ctx, query, args...)
+	episodes, err := queryAll(ctx, r.db.reader, scanEpisode, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("listing episodes: %w", translate(err))
-	}
-	defer rows.Close()
-
-	var episodes []library.Episode
-	for rows.Next() {
-		episode, err := scanEpisode(rows)
-		if err != nil {
-			return nil, fmt.Errorf("listing episodes: %w", translate(err))
-		}
-		episodes = append(episodes, episode)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing episodes: %w", translate(err))
 	}
 
