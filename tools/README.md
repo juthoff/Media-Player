@@ -33,16 +33,17 @@ well as the target and the workspace script.
 ## How `check-generated.sh` works
 
 It is the byte-for-byte half of the drift check; `server/generated_output_test.go` is the offline
-half. It fails at once if `contracts/openapi.yaml` is missing, because `generate.sh` would treat
-that as nothing to do. It empties both trees first, because each generator overwrites only the
-file it names and never prunes: without that, a stale or hand-added file committed inside a tree
-would survive. Then it regenerates both trees in place, and asks `git status --porcelain --untracked-files=all`
+half. It empties both trees first, because each generator overwrites only the file it names and
+never prunes: without that, a stale or hand-added file committed inside a tree would survive.
+Then it regenerates both trees in place, and asks `git status --porcelain --untracked-files=all`
 about those two paths only. It uses `git status` rather than `git diff --exit-code` because a diff
 of the working tree misses a file the generator newly writes, which starts out untracked. Exit `0`
 means the trees match what is committed. Exit `1` means they differ, and the changed paths and the
-diff go to stderr. Any other non-zero exit is a failing generator or a failing `git`. Because it
-rewrites tracked files, it is not part of `make test`. `server/check_generated_script_test.go`
-runs it in a throwaway repository beside a stub `generate.sh`.
+diff go to stderr. A failing generator ends the check with the generator's own status, so a
+missing `contracts/openapi.yaml` also ends it at `1`, with `generate.sh`'s message; a failing
+`git` ends it non-zero too. Because it rewrites tracked files, it is not part of `make test`.
+`server/check_generated_script_test.go` runs it in a throwaway repository beside a stub
+`generate.sh`, and once beside the real one to pin the missing contract.
 
 ## How `generate.sh` works
 
@@ -53,8 +54,8 @@ Its exit contract, in full:
 
 | Exit | Meaning |
 |---|---|
-| `0` | There is no `contracts/openapi.yaml` yet — nothing to generate. A fresh scaffold has to stay runnable. |
 | `0` | Both generators ran and rewrote their trees. |
+| `1` | There is no `contracts/openapi.yaml` to generate from. The contract is committed, so its absence is a broken checkout. |
 | `1` | A prerequisite is missing, or a generator failed. |
 
 **All three prerequisites are checked before either generator runs.** `go`, `npm`, and

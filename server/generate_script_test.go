@@ -10,10 +10,10 @@
 // is copied into a t.TempDir() so every branch can be exercised without writing
 // anything to the working tree.
 //
-// The script's exit contract, as its own header states it: 0 when there is no
-// contract to generate from, 0 when both generators ran, 1 when a prerequisite is
-// missing or a generator failed. The scenarios below cover the two zeros' first
-// case and all of the ones that do not require a generator to run.
+// The script's exit contract, as its own header states it: 0 when both
+// generators ran, 1 when there is no contract to generate from, a prerequisite is
+// missing or a generator failed. The scenarios below cover every failure that
+// does not require a generator to run.
 //
 // Assertions use the standard library only. That is a preference here rather than
 // a constraint — the module does have dependencies (the generated
@@ -24,8 +24,10 @@
 // strings, so no assertion library is pulled in for its sake.
 //
 // Scenarios:
-//  1. contract absent — checks: exit status 0, stdout mentions "nothing to
-//     generate", stderr empty, the staged tree is unchanged
+//  1. contract absent — checks: exit status is exactly 1, stderr names
+//     contracts/openapi.yaml, stdout empty, the staged tree is unchanged. The
+//     contract and both generated trees are committed, so a checkout without the
+//     contract is broken, and a run that reported success would hide it.
 //  2. contract present, go missing — checks: exit status is exactly 1, stderr
 //     names the go prerequisite and neither of the other two, stdout empty, tree
 //     unchanged
@@ -302,23 +304,21 @@ func TestGenerateScript(t *testing.T) {
 		// scrubPATH is set.
 		onPATH     []string
 		wantExit   int
-		wantStdout []string
 		wantStderr []string
 		// wantStderrAbsent is what makes a single-prerequisite scenario mean
 		// something: without it, "go is missing" would also pass on a run that
 		// reported all three prerequisites as missing.
 		wantStderrAbsent []string
-		// The other stream must be empty: a success message on stderr or a
-		// failure message on stdout would misreport the outcome to `make`.
+		// The other stream must be empty: a failure message on stdout would
+		// misreport the outcome to `make`.
 		wantEmptyStdout bool
-		wantEmptyStderr bool
 	}{
 		{
-			name:            "contract absent — reports nothing to generate and succeeds",
+			name:            "contract absent — fails naming the contract",
 			writeContract:   nil,
-			wantExit:        0,
-			wantStdout:      []string{"nothing to generate"},
-			wantEmptyStderr: true,
+			wantExit:        1,
+			wantStderr:      []string{"contracts/openapi.yaml"},
+			wantEmptyStdout: true,
 		},
 		{
 			name:             "contract present, go missing — fails naming go only",
@@ -406,11 +406,6 @@ func TestGenerateScript(t *testing.T) {
 			if code != tc.wantExit {
 				t.Errorf("exit status = %d, want %d (stdout: %q, stderr: %q)", code, tc.wantExit, stdout, stderr)
 			}
-			for _, want := range tc.wantStdout {
-				if !strings.Contains(stdout, want) {
-					t.Errorf("stdout = %q, want it to contain %q", stdout, want)
-				}
-			}
 			for _, want := range tc.wantStderr {
 				if !strings.Contains(stderr, want) {
 					t.Errorf("stderr = %q, want it to contain %q", stderr, want)
@@ -424,9 +419,6 @@ func TestGenerateScript(t *testing.T) {
 			}
 			if tc.wantEmptyStdout && strings.TrimSpace(stdout) != "" {
 				t.Errorf("stdout = %q, want empty: a failing run must not print to stdout", stdout)
-			}
-			if tc.wantEmptyStderr && strings.TrimSpace(stderr) != "" {
-				t.Errorf("stderr = %q, want empty: a successful run must not print to stderr", stderr)
 			}
 
 			// Side effect: none of these runs reaches a generator, so none of them

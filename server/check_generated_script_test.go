@@ -13,20 +13,21 @@
 // the real working tree, and no real generator runs.
 //
 // The guard's contract, as issue #36 states it: from the repository root the
-// script derives from its own location, fail (exit 1, naming it) if
-// contracts/openapi.yaml is missing, empty both generated trees so a file the
-// generator no longer writes cannot survive, run tools/generate.sh, fail if
-// that fails, then ask `git status --porcelain --untracked-files=all` about
+// script derives from its own location, empty both generated trees so a file
+// the generator no longer writes cannot survive, run tools/generate.sh, fail
+// if that fails, then ask `git status --porcelain --untracked-files=all` about
 // server/internal/api/gen and packages/api-client/src/generated. A clean
 // answer prints "check-generated: generated trees match the contract" on
 // stdout and exits 0; anything else lists the changed paths and the diff on
 // stderr, advises `make generate`, and exits exactly 1.
 //
-// Scenarios (TestCheckGeneratedScript, then TestCheckGeneratedScriptOutsideRepo
+// Scenarios (TestCheckGeneratedScript, then
+// TestCheckGeneratedScriptWithoutContract, TestCheckGeneratedScriptOutsideRepo
 // and TestCheckGeneratedScriptRefusesSymlinkedTree):
 // Every stub but scenario 9's starts by writing both committed files back
 // with identical content, as a matching regeneration would, because the guard
-// has emptied the trees before it runs.
+// has emptied the trees before it runs. Scenario 8 has no stub: it runs the
+// real generator.
 //
 //  1. the stub rewrites both trees with identical content: exit status 0,
 //     stderr empty, stdout holds the match line
@@ -46,9 +47,11 @@
 //     stale or hand-added file must not survive regeneration unnoticed.
 //  7. the stub also changes README.md, outside both trees: exit status 0,
 //     stderr empty, stdout holds the match line
-//  8. no contracts/openapi.yaml: exit status 1, stderr names it, stdout lacks
-//     the match line. The real generate.sh treats a missing contract as
-//     nothing to do, which must not read as matching trees.
+//  8. no contracts/openapi.yaml, beside the real tools/generate.sh instead of
+//     a stub: exit status 1, stderr holds the generator's own line naming the
+//     contract and not the advice to run `make generate`, stdout lacks the
+//     match line. The guard has no contract check of its own; it relies on the
+//     generator refusing to run without one, so the two are run together.
 //  9. the stub exits 1 without writing anything: exit status non-zero, stdout
 //     lacks the match line. A generator that failed proves nothing about the
 //     trees, so the guard must not report them as matching.
@@ -207,8 +210,6 @@ func TestCheckGeneratedScript(t *testing.T) {
 		name string
 		// stub is the body of tools/generate.sh after checkGeneratedStubHeader.
 		stub string
-		// noContract leaves contracts/openapi.yaml out of the repository.
-		noContract bool
 		// extra are fixtures committed beside the standard ones.
 		extra []checkBinariesFixture
 		// wantExit is the exact exit status the guard must return; -1 means
@@ -271,13 +272,6 @@ func TestCheckGeneratedScript(t *testing.T) {
 			wantEmptyStderr: true,
 		},
 		{
-			name:       "a missing contract fails naming it",
-			stub:       checkGeneratedRegenerate,
-			noContract: true,
-			wantExit:   1,
-			wantStderr: []string{checkGeneratedContract},
-		},
-		{
 			name:     "a failing generator fails the check",
 			stub:     "exit 1\n",
 			wantExit: -1,
@@ -290,7 +284,7 @@ func TestCheckGeneratedScript(t *testing.T) {
 			// match line, stderr content.
 			t.Parallel()
 
-			root := checkGeneratedRepo(t, tc.stub, !tc.noContract, tc.extra...)
+			root := checkGeneratedRepo(t, tc.stub, true, tc.extra...)
 
 			code, stdout, stderr := exitCode(t, filepath.Join("tools", "check-generated.sh"), root, nil)
 
@@ -312,6 +306,47 @@ func TestCheckGeneratedScript(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestCheckGeneratedScriptWithoutContract runs tools/check-generated.sh in a
+// repository that has no contracts/openapi.yaml, beside a copy of the real
+// tools/generate.sh. This is scenario 8 in the file header.
+func TestCheckGeneratedScriptWithoutContract(t *testing.T) {
+	// Attributes checked: process exit status, whether stdout holds the match
+	// line, stderr holding the generator's refusal, and stderr lacking the
+	// drift advice.
+	t.Parallel()
+	checkGeneratedNeedTools(t)
+
+	root := checkGeneratedRepo(t, checkGeneratedRegenerate, false)
+	// The real generator replaces the committed stub. It sits outside both
+	// generated trees, so the swap itself is nothing the guard reports, and it
+	// looks for the contract before any prerequisite, so no toolchain is needed.
+	source := filepath.Join(repoRoot(t), "tools", "generate.sh")
+	body, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatalf("read %s: %v", source, err)
+	}
+	checkBinariesWrite(t, root, checkBinariesFixture{path: "tools/generate.sh", body: body})
+
+	code, stdout, stderr := exitCode(t, filepath.Join("tools", "check-generated.sh"), root, nil)
+
+	if code != 1 {
+		t.Errorf("exit status = %d, want 1 (stdout: %q, stderr: %q)", code, stdout, stderr)
+	}
+	if strings.Contains(stdout, checkGeneratedMatchLine) {
+		t.Errorf("stdout = %q, want it without %q: nothing was regenerated", stdout, checkGeneratedMatchLine)
+	}
+	// The generator's own line, not the guard's: a generator that succeeded
+	// without a contract would leave the trees emptied, and the guard's drift
+	// report names the contract too.
+	if refusal := "generate: " + checkGeneratedContract; !strings.Contains(stderr, refusal) {
+		t.Errorf("stderr = %q, want it to contain %q", stderr, refusal)
+	}
+	if strings.Contains(stderr, checkGeneratedAdvice) {
+		t.Errorf("stderr = %q, want it without %q: the trees were never compared",
+			stderr, checkGeneratedAdvice)
 	}
 }
 
@@ -358,8 +393,9 @@ func TestCheckGeneratedScriptOutsideRepo(t *testing.T) {
 	t.Parallel()
 	checkGeneratedNeedTools(t)
 
-	// The contract is staged so the guard gets past its contract check and
-	// reaches `git status`, the failure this scenario is about.
+	// The contract is staged as a checkout has it; the stub generator never
+	// reads it, so the run reaches `git status`, the failure this scenario is
+	// about.
 	root := t.TempDir()
 	checkBinariesWrite(t, root, checkBinariesFixture{path: checkGeneratedContract, body: []byte(checkGeneratedContractBody)})
 	checkGeneratedStage(t, root, "exit 0\n")

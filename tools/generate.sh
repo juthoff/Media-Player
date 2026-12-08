@@ -18,9 +18,9 @@
 # packages/api-client/package.json for openapi-typescript — rather than here.
 #
 # Exit contract:
-#   0  there is no contract to generate from
 #   0  both generators ran and rewrote their trees
-#   1  a prerequisite is missing, or a generator failed
+#   1  there is no contract to generate from, a prerequisite is missing, or a
+#      generator failed
 #
 set -euo pipefail
 
@@ -31,11 +31,12 @@ cd "$repo_root"
 
 contract="contracts/openapi.yaml"
 
-# No contract yet. `make generate` has to stay runnable on a fresh scaffold, so
-# absence is success.
+# The contract and both generated trees are committed, so a checkout without the
+# contract is broken and reporting success would hide it. tools/check-generated.sh
+# relies on this failure rather than looking for the contract itself.
 if [ ! -f "$contract" ]; then
-  echo "generate: no contract at contracts/openapi.yaml yet — nothing to generate."
-  exit 0
+  echo "generate: $contract is missing — there is nothing to generate from." >&2
+  exit 1
 fi
 
 # Both generators are checked before either one runs. Each rewrites a whole tree,

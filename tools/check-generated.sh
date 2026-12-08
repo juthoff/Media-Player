@@ -12,7 +12,8 @@
 # It empties and rewrites the trees in place, which is why it is not part of
 # `make test`: on a checkout whose trees match, that changes nothing; on one
 # whose trees drifted, it leaves the regenerated output behind to commit. If the
-# generator fails, the trees are left emptied; `make generate` restores them.
+# generator fails, a missing contracts/openapi.yaml included, the trees are left
+# emptied; `make generate` restores them once it can run.
 #
 # `git status --porcelain` rather than `git diff --exit-code`: a diff of the
 # working tree against the index misses a file the generator newly writes,
@@ -22,10 +23,10 @@
 #
 # Exit contract:
 #   0  the regenerated trees match what is committed
-#   1  they differ, the paths and the diff are on stderr; or there is no
-#      contracts/openapi.yaml to check them against; or the root is not a git
-#      work tree's top, or a tree's path runs through a symlink
-#   *  the generator failed (its own status), or a later git command failed
+#   1  they differ, the paths and the diff are on stderr; or the root is not a
+#      git work tree's top, or a tree's path runs through a symlink
+#   *  the generator failed (its own status, which is 1 when there is no
+#      contracts/openapi.yaml to generate from), or a later git command failed
 #      (a directory that is not a repository already ends at status 1 above)
 #
 set -euo pipefail
@@ -38,13 +39,6 @@ repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 # repository's other lists of these trees in step; this script is not one of
 # them, so a new tree has to be added here by hand.
 trees=(server/internal/api/gen packages/api-client/src/generated)
-
-# generate.sh treats a missing contract as nothing to do and exits 0, which
-# here would read as matching trees without anything having been regenerated.
-if [ ! -f "$repo_root/contracts/openapi.yaml" ]; then
-  echo "check-generated: no contracts/openapi.yaml — nothing to check the generated trees against." >&2
-  exit 1
-fi
 
 # Each generator overwrites only the file it names and never prunes, so a
 # stale or hand-added file committed inside a tree would survive regeneration
