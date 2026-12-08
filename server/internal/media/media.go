@@ -44,6 +44,11 @@ type Identity struct {
 	UIDCount uint32
 }
 
+// errUnleasedRange is runCaptured's refusal of an Identity that still describes
+// a range of uids (UIDCount above 1) rather than the one uid a caller leased
+// from it (#1549).
+var errUnleasedRange = errors.New("media: a child runs as one leased uid, not a range")
+
 // childCmd builds the *exec.Cmd for every child this package starts: an
 // exec.CommandContext of binary and args with an empty environment, and, when
 // runAs is set, a Credential that runs the child as that identity with no
@@ -282,8 +287,10 @@ func attachDescriptor(extraFiles *[]*os.File, file *os.File) string {
 //
 // leased is the identity the child runs as, already leased from childUIDs by
 // the caller (#1111) — Probe for a probe, runFFmpeg for every ffmpeg run —
-// never a range: this takes no lease of its own, and the caller holds its
-// lease until this returns, which is after runChild has waited for the child.
+// never a range — one whose UIDCount is above 1 is refused with
+// errUnleasedRange before any process starts (#1549). This takes no lease of
+// its own, and the caller holds its lease until this returns, which is after
+// runChild has waited for the child.
 //
 // ctx already carries the caller's per-run deadline. cmd.WaitDelay is what
 // makes a deadline effective against a process that ignores it — killing one
@@ -319,6 +326,15 @@ func runCaptured(ctx context.Context, binary string, tr trampoline, leased *Iden
 
 	var extraFiles []*os.File
 	operand = attachDescriptor(&extraFiles, file)
+
+	// leased must be one uid: childCmd runs the child as leased.UID and would
+	// silently ignore the rest of a range, which would let two concurrent
+	// children share that uid — the exposure the lease exists to close (#1111).
+	// Refused before any process starts, after the operand so it still comes
+	// back on this failing path as on every other.
+	if leased != nil && leased.UIDCount > 1 {
+		return stdout, stderr, operand, errUnleasedRange
+	}
 
 	// The trampoline stands in for the binary only when a memory limit was
 	// configured; every other caller of New, NewThumbnailer or
