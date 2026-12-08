@@ -79,6 +79,15 @@ const (
 	// config's signingKeyFileName.
 	signingKeyTempPattern = "stream-signing-*.key"
 
+	// inMemoryKeyFallback is the sentence every warning in
+	// loadOrCreateSigningKey that falls back to generateSigningKey shares: what
+	// the server does instead of using the file, and what that costs stream URLs.
+	// Each warning joins it to its own lead-in and, where it has one, its own
+	// advice. It is written once so the five warnings cannot drift apart in how
+	// they describe the same state.
+	inMemoryKeyFallback = "this server is signing with a key held only in memory, so playback URLs " +
+		"issued now stop working when it restarts"
+
 	// inMemoryKeyThumbnailCost is the clause the two refusal warnings in
 	// loadOrCreateSigningKey share to name what a key held only in memory costs
 	// beyond stream URLs: library.DeriveImageIDKey derives image ids from the
@@ -271,9 +280,8 @@ func loadOrCreateSigningKey(ctx context.Context, logger *slog.Logger, path strin
 		// the target into place adopts its key, so that advice carries the same
 		// provenance condition the chown in the next branch does.
 		logger.WarnContext(ctx,
-			"the stored stream-URL signing key is a symbolic link and has not been followed; this "+
-				"server is signing with a key held only in memory, so playback URLs issued now stop "+
-				"working when it restarts, and "+inMemoryKeyThumbnailCost+". Nothing here creates a "+
+			"the stored stream-URL signing key is a symbolic link and has not been followed; "+
+				inMemoryKeyFallback+", and "+inMemoryKeyThumbnailCost+". Nothing here creates a "+
 				"link at that path — replace it with the key itself only if you can account for what it "+
 				"points at; otherwise delete it to have one generated, or "+signingKeyEnvRoute,
 			"path", path)
@@ -288,8 +296,7 @@ func loadOrCreateSigningKey(ctx context.Context, logger *slog.Logger, path strin
 		// the delete is the default.
 		logger.WarnContext(ctx,
 			"the stored stream-URL signing key belongs to another user and has not been trusted; "+
-				"this server is signing with a key held only in memory, so playback URLs issued now "+
-				"stop working when it restarts, and "+inMemoryKeyThumbnailCost+". Give the file to "+
+				inMemoryKeyFallback+", and "+inMemoryKeyThumbnailCost+". Give the file to "+
 				"the user this server runs as only if you can account for it, such as a backup you "+
 				"restored or an image upgrade; otherwise delete it to have one generated, or "+
 				signingKeyEnvRoute,
@@ -298,9 +305,8 @@ func loadOrCreateSigningKey(ctx context.Context, logger *slog.Logger, path strin
 
 	case err != nil:
 		logger.WarnContext(ctx,
-			"the stored stream-URL signing key could not be read; it has been left alone and this "+
-				"server is signing with a key held only in memory, so playback URLs issued now stop "+
-				"working when it restarts",
+			"the stored stream-URL signing key could not be read; it has been left alone and "+
+				inMemoryKeyFallback,
 			"path", path, "error", withoutPath(err))
 		return generateSigningKey()
 
@@ -319,8 +325,7 @@ func loadOrCreateSigningKey(ctx context.Context, logger *slog.Logger, path strin
 		case !signingKeyUsable(key):
 			logger.WarnContext(ctx,
 				"the stored stream-URL signing key is too short to sign with; it has been left alone "+
-					"and this server is signing with a key held only in memory, so playback URLs "+
-					"issued now stop working when it restarts. Delete the file to have one generated",
+					"and "+inMemoryKeyFallback+". Delete the file to have one generated",
 				"path", path, "bytes", len(key), "minimum", streaming.MinSigningKeyBytes)
 			return generateSigningKey()
 
@@ -333,9 +338,7 @@ func loadOrCreateSigningKey(ctx context.Context, logger *slog.Logger, path strin
 	key, err := createSigningKey(path)
 	if err != nil {
 		logger.WarnContext(ctx,
-			"the generated stream-URL signing key could not be persisted; this server is signing "+
-				"with a key held only in memory, so playback URLs issued now stop working when it "+
-				"restarts",
+			"the generated stream-URL signing key could not be persisted; "+inMemoryKeyFallback,
 			"path", path, "error", err)
 		return generateSigningKey()
 	}

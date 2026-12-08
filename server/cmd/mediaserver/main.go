@@ -231,10 +231,8 @@ func applyMemoryLimit(logger *slog.Logger, memoryLimitMiB int) {
 	// limit last.
 	previous := debug.SetMemoryLimit(-1)
 
-	applied := configured
-	if previous < configured {
-		applied = previous
-	} else {
+	applied := min(previous, configured)
+	if previous >= configured {
 		debug.SetMemoryLimit(configured)
 	}
 
@@ -1036,6 +1034,11 @@ func underPublicTLD(host string) bool {
 // resolveSigningKey instead, which is also what provisions it — the two have to
 // be decided together, or what a household is told and what the server did drift
 // apart.
+//
+// The child identity, the connection caps, the allowed hosts and the library
+// roots are each reported by a function of their own, called from here in a
+// fixed order: the sequence of calls below is the order the boot log carries
+// the warnings in.
 func warnAboutConfiguration(ctx context.Context, logger *slog.Logger, cfg config.Config) {
 	switch token := cfg.Admin.Token.Reveal(); {
 	case token == "":
@@ -1072,13 +1075,43 @@ func warnAboutConfiguration(ctx context.Context, logger *slog.Logger, cfg config
 	}
 	warnAboutChildIdentity(ctx, logger, cfg.Runtime, os.Geteuid(), runtime.GOOS)
 
-	// Unlike the settings above, a zero cap is not a typo this server can
-	// tell apart from a deliberate choice — internal/config.Defaults ships
-	// all three positive, so reaching zero here took an explicit override. It
-	// is still worth a line: every route including /healthz is unauthenticated
-	// to a connection, so a cap left at zero is the one setting standing
-	// between an unauthenticated LAN host and the process running out of
-	// memory one connection at a time.
+	warnAboutConnectionCaps(ctx, logger, cfg)
+
+	// Config.Validate already refuses anything past the contract's hour, so
+	// what is left here is legal — but per ADR 0006 a signed URL travels over
+	// plain HTTP and is only safe because it expires. Raising the lifetime
+	// stretches how long one observed on the LAN can be replayed, and revoking
+	// the device it was issued to does not withdraw it — only rotating the
+	// signing key does — so the household is told the trade it made.
+	// Zero means DefaultLifetime and is deliberately not caught by the `>`.
+	if cfg.Streaming.Lifetime > streaming.DefaultLifetime {
+		logger.WarnContext(ctx,
+			"the signed stream URL lifetime is raised above the default; a URL observed on plain HTTP "+
+				"can be replayed for that long, and revoking a device does not withdraw one; "+
+				"only rotating the signing key does",
+			"lifetime", cfg.Streaming.Lifetime,
+			"default", streaming.DefaultLifetime)
+	}
+
+	warnAboutAllowedHosts(ctx, logger, cfg)
+
+	warnAboutLibraryRoots(ctx, logger, cfg)
+}
+
+// warnAboutConnectionCaps is the part of warnAboutConfiguration that reports
+// the http connection caps: one disabled, or set so that it adds no protection
+// beyond another.
+//
+// warnAboutConfiguration calls it after the child identity and before the
+// stream lifetime, which is where these warnings stand in the boot log.
+func warnAboutConnectionCaps(ctx context.Context, logger *slog.Logger, cfg config.Config) {
+	// Unlike the settings warnAboutConfiguration checks before calling this, a
+	// zero cap is not a typo this server can tell apart from a deliberate
+	// choice — internal/config.Defaults ships all three positive, so reaching
+	// zero here took an explicit override. It is still worth a line: every
+	// route including /healthz is unauthenticated to a connection, so a cap
+	// left at zero is the one setting standing between an unauthenticated LAN
+	// host and the process running out of memory one connection at a time.
 	if cfg.HTTP.MaxConnections == 0 {
 		logger.WarnContext(ctx,
 			"no total connection cap is configured; a single LAN host can hold open "+
@@ -1131,23 +1164,14 @@ func warnAboutConfiguration(ctx context.Context, logger *slog.Logger, cfg config
 			"maxConnectionsPerAddress", cfg.HTTP.MaxConnectionsPerAddress,
 			"maxConnectionsPerAddressGroup", cfg.HTTP.MaxConnectionsPerAddressGroup)
 	}
+}
 
-	// Config.Validate already refuses anything past the contract's hour, so
-	// what is left here is legal — but per ADR 0006 a signed URL travels over
-	// plain HTTP and is only safe because it expires. Raising the lifetime
-	// stretches how long one observed on the LAN can be replayed, and revoking
-	// the device it was issued to does not withdraw it — only rotating the
-	// signing key does — so the household is told the trade it made.
-	// Zero means DefaultLifetime and is deliberately not caught by the `>`.
-	if cfg.Streaming.Lifetime > streaming.DefaultLifetime {
-		logger.WarnContext(ctx,
-			"the signed stream URL lifetime is raised above the default; a URL observed on plain HTTP "+
-				"can be replayed for that long, and revoking a device does not withdraw one; "+
-				"only rotating the signing key does",
-			"lifetime", cfg.Streaming.Lifetime,
-			"default", streaming.DefaultLifetime)
-	}
-
+// warnAboutAllowedHosts is the part of warnAboutConfiguration that reports
+// each http.allowedHosts entry under a public top-level domain (underPublicTLD).
+//
+// warnAboutConfiguration calls it after the stream lifetime and before the
+// library roots, which is where this warning stands in the boot log.
+func warnAboutAllowedHosts(ctx context.Context, logger *slog.Logger, cfg config.Config) {
 	// Legal, and sometimes the only name a household has, but each such entry
 	// hands back the protection http.allowedHosts exists for: whoever controls
 	// the zone above it can publish that exact name, and a browser resolving
@@ -1162,7 +1186,16 @@ func warnAboutConfiguration(ctx context.Context, logger *slog.Logger, cfg config
 				"host", host)
 		}
 	}
+}
 
+// warnAboutLibraryRoots is the part of warnAboutConfiguration that reports
+// each configured library root that cannot be read or is not a directory,
+// naming the root by its library name and never by its path.
+//
+// warnAboutConfiguration calls it last, so these warnings close the boot
+// log's configuration warnings. A configuration with no roots at all is reported by
+// warnAboutConfiguration itself, earlier, and reaches no line here.
+func warnAboutLibraryRoots(ctx context.Context, logger *slog.Logger, cfg config.Config) {
 	for _, lib := range cfg.Libraries {
 		info, err := os.Stat(lib.Path)
 		switch {
