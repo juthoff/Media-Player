@@ -11,7 +11,7 @@ title. The keyboard drives all of it.
 
 | Path | |
 |---|---|
-| `Player.tsx` | `Player({ title, context?, streamUrl, onError?, onLoaded?, startAt?, resume?, subtitles?, audio?, onSample?, next? })`: the full-viewport stage, a `<video>` without native controls on the signed URL and the `PlayerOverlay` over it, fed from the element's events; the controls, the keyboard shortcuts, auto-hide, full screen (Safari's own player on an iPhone), a click on the video (mouse: play/pause; touch: show or hide the controls), one polite announcer, media errors and resuming at `startAt`; with `subtitles`, one `<track>` on the loaded Blob URL; with `audio`, the chosen `audioTracks` entry enabled, and the audio menu offered when the browser's list lines up; with `onSample`, the progress samples; with `next`, the Next episode link and the Up next card from `UP_NEXT_LEAD_SECONDS` (20) before the end. |
+| `Player.tsx` | `Player({ title, context?, streamUrl, onError?, onLoaded?, startAt?, resume?, subtitles?, audio?, onSample?, next? })`: the full-viewport stage, a `<video>` without native controls on the signed URL and the `PlayerOverlay` over it, fed from the element's events; the controls, the keyboard shortcuts, auto-hide, full screen (Safari's own player on an iPhone), a click on the video (mouse: play/pause; touch: show or hide the controls), one polite announcer, media errors and resuming at `startAt`; with `subtitles`, one `<track>` on the loaded Blob URL; with `audio`, the chosen `audioTracks` entry enabled, and the audio menu offered when the browser's list lines up; with `onSample`, the progress samples; with `next`, the Next episode link and the Up next card from `UP_NEXT_LEAD_SECONDS` (20) before the end. It composes `useAudioSwitch`, `useAutoHide`, `usePressIntent` and `useProgressSampler`, and re-exports the type `PlayerAudio`, defined in `useAudioSwitch.ts`. |
 | `Player.css` | The black stage filling the viewport, the letterboxed video, the idle cursor, and the subtitle-failure notice. |
 | `Player.test.tsx` | The `<video>` attributes, the title rendered as text, the URL never logged or stored, the error, seek and resume hooks, the subtitle `<track>` and menu, the audio menu against a stubbed `audioTracks`, the overlay fed from media events, every control, full screen in each kind of browser, every shortcut and where it is ignored, auto-hide with fake timers, a mouse click on the video toggling play and a touch or pen tap only showing or hiding the controls, the announcer, when the panel exists, the progress samples, and the Next episode link, the Up next card's timing, countdown, hand-over, dismissal and announcement, the card hidden under the open panel and counting on, the overlay's Next episode handing over only inside the Up next window, and Escape peeling the panel, the card, full screen and the player one per press. |
 | `PlayerOverlay.tsx` | `PlayerOverlay(props)`: the stateless controls — Back, the title line (`Series · S2:E4 · Episode`), play or pause and the ten-second skips, the scrubber with its buffered range and time as text, elapsed and remaining, mute and volume, Next episode (given `nextHref`; a click goes to `onNext` instead, given one), full screen, and the Audio & subtitles panel. |
@@ -30,8 +30,12 @@ title. The keyboard drives all of it.
 | `NextEpisodeCard.stories.test.tsx` | Renders every story: the story names, the frame or none, each button, the card hidden under the open panel, markup shown as text, nothing stored. |
 | `playerKeys.ts` | `playerKeyAction(event)`: the shortcut a key names — Space/K, ←/→, ↑/↓, F, M, C, Escape — or none, and never with Alt, Control or Command held. |
 | `playerKeys.test.ts` | Each key, both cases, modifiers, and keys that are not shortcuts. |
+| `mediaSeconds.ts` | `seconds(value)`: a media element's `duration` or `currentTime` as a finite, positive number, or 0; what `Player` mirrors and `useProgressSampler` reports as the length. |
+| `mediaSeconds.test.ts` | A positive finite value kept, and NaN, both infinities, zero and a negative number as 0. |
 | `useAutoHide.ts` | `useAutoHide(active)`: whether the controls are shown, hiding them three seconds after the last `wake` while `active`, or at once on `hide` until the next wake. |
 | `useAutoHide.test.ts` | The countdown, wake, inactive, toggling active, no timer left behind, `hide` while active and inactive, and stable `wake` and `hide`, with fake timers. |
+| `usePressIntent.ts` | `usePressIntent(visible, togglePlay, hide)`: the six handlers that note the press before a click on the video or on an overlay bar's empty part, forget a cancelled one, and decide the click — play or pause for a mouse on the video, hide shown controls for a touch or pen tap. No effect; the two presses live in refs. |
+| `usePressIntent.test.ts` | Each pointer type against shown and hidden controls on the video and on a bar, a click with no press, a press used once, forgotten presses, `visible` read at the press, the latest `togglePlay` and `hide`, and the two presses kept apart. |
 | `AudioMenu.tsx` | `AudioMenu({ tracks, selected, onSelect, supported })`: a labelled `<select>` of every audio track, unplayable ones disabled with their reason; nothing when unsupported or with fewer than two tracks. |
 | `AudioMenu.test.tsx` | Hidden states, options and labels, disabled tracks, the selected value, `onSelect`, and an untrusted title shown as text. |
 | `AudioMenu.stories.tsx` | `SingleTrack`, `SeveralTracks`, `UnplayableTracks`, `RememberedPreference`, `Unsupported`, and the shared `FIXTURE_AUDIO_TRACKS`. |
@@ -42,6 +46,8 @@ title. The keyboard drives all of it.
 | `audioPreference.test.ts` | Round trip, the empty and missing cases, and storage that throws. |
 | `useAudio.ts` | `useAudio(tracks)`: the first choice per title and remembering a new one. |
 | `useAudio.test.ts` | Choice, preference, a new title re-choosing, and a stable `select`. |
+| `useAudioSwitch.ts` | `useAudioSwitch(audio)`: keeps the browser's `audioTracks` list from the last metadata load, says whether it lines up with the server's (`aligned`), enables the chosen entry on every load (`onLoadedMetadata(element)`) and every new choice, and reports a track the browser's own picker enabled through `audio.onSelect`. Defines `PlayerAudio`, the `audio` prop's shape. |
+| `useAudioSwitch.test.ts` | The hook against fake lists on a detached `<video>`: alignment, a list of another length or none left alone, the choice applied on load, on a new choice and on a second load, the `change` listener added, replaced and removed, a switch made outside the menu reported, and `audio` taken away and given back. |
 | `languageMatch.ts` | `languageRank(trackTag, preference)` (exact, primary subtag, none), `languageName(tag)`, `trackLabelBase(track)` — the start both menus' labels share: the language or `Unknown language`, then ` — title`, then ` (forced)` — and `isNonEmpty(value)`, re-exported from `../ui/isNonEmpty.ts` for every player module. |
 | `languageMatch.test.ts` | Each rank, case, missing tags, a tag `Intl.DisplayNames` refuses, and each part of the label's shared beginning, which ends at the forced marker for an audio and a subtitle track alike. |
 | `SubtitleMenu.tsx` | `SubtitleMenu({ tracks, selected, onSelect })`: a labelled `<select>` of Off and every track, unavailable ones disabled with their reason; nothing for a title without subtitles. |
@@ -58,6 +64,8 @@ title. The keyboard drives all of it.
 | `Player.stories.test.tsx` | Renders every story: one `<video>` on the story's URL, fixture URLs only, markup shown as text, nothing stored. |
 | `usePlayback.ts` | `usePlayback(client, item, start?)`: loads the title and a stream URL in parallel, starts at the title's saved position unless it is finished or `start` is `begin`, renews the URL after a media error, and maps failures to `unpaired` (only the server's own 401, code `unauthorized`; a proxy's 401 is `failed`, #1331), `not-found`, `not-playable` or `failed`. A loaded state carries the overlay's `context`: the name, an episode's series and `S2:E4`, and the Back route to the title's detail; and `runtimeSeconds`, the probed `mediaInfo.durationSeconds`. Re-exports the type `PlaybackItem`, defined in `../route.ts` beside the play route that carries it, for every player module. |
 | `usePlayback.test.ts` | The state machine against a fake client: parallel load, the start position, the probed runtime, renewal, the one-renewal cap, error mapping (a proxy's 401 is `failed`, not `unpaired`), abort on unmount and on an item change. |
+| `useProgressSampler.ts` | `useProgressSampler(video, playing, onSample)`: when the player samples (#1309) — an `interval` sample every `PROGRESS_INTERVAL_MS` while playing, `hidden` as the tab is hidden or the page unloaded, `unmount` as the player is left — and `emitSample(reason, element)` for the samples `Player` takes after a media event. Nothing is reported before `markLoaded()`, and `onSample` is read through a ref, so a re-render restarts no timer. |
+| `useProgressSampler.test.ts` | The hook on a detached `<video>` with fake timers: the interval and its restart, nothing before metadata, each reason, an unknown length as 0, no `onSample`, a new `onSample` without a restart, the hidden and `pagehide` samples, one `unmount` sample from the element found at mount, no timer or listener left, and a stable `emitSample`. |
 | `useProgressRecorder.ts` | `useProgressRecorder(client, item, runtimeSeconds?)`: turns the player's `PlaybackSample`s into `upsertProgress` calls (#1309), clamped to the shorter of the element's length and the probed runtime (#1333), `completed` only at the end, one ordinary request at a time with only the latest kept and aborted after `PROGRESS_TIMEOUT_MS` (10 s), and the hidden and unmount samples sent at once with `keepalive`, aborting the ordinary request on its way (#1332). Failures and aborts are dropped. |
 | `useProgressRecorder.test.ts` | Each reason's request, clamping to the element's length and to the probed runtime, the samples not worth sending, the single-in-flight rule, keepalive overtaking, failures that neither retry nor escape, a new item, and, on fake timers, the timeout and the keepalive abort. |
 | `PlayerPage.tsx` | `PlayerView({ state, subtitles?, audio?, onSample? })`, the stateless rendering of each state, and `PlayerPage({ client, item, start? })`, which feeds it from `usePlayback`, `useSubtitle` and `useAudio` and records progress through `useProgressRecorder`. |
@@ -95,24 +103,27 @@ title as the track's language, or `off`.
 
 ```
 ready.audioTracks ──► useAudio ──initialAudio(tracks, readAudioPreference())──► selected
-<video> loadedmetadata ──► audioTracks.length === tracks.length? ──yes──► enable [selected], show AudioMenu
-AudioMenu ──onSelect──► select(position) ──► writeAudioPreference(language) ──► enable [position]
+<video> loadedmetadata ──► useAudioSwitch: audioTracks.length === tracks.length? ──yes──► enable [selected], show AudioMenu
+AudioMenu ──onSelect──► select(position) ──► writeAudioPreference(language) ──► useAudioSwitch: enable [position]
 ```
 
 `useAudio` chooses once per title, the same way: the remembered language, else the file's default
-track. `Player` does the switching. Each time the `<video>` loads metadata, a renewed URL included,
-it checks the browser's `audioTracks`, enables the chosen entry and turns the others off. It does
-this again on every new choice.
+track. `useAudioSwitch`, called by `Player`, does the switching. Each time the `<video>` loads
+metadata, a renewed URL included, `Player` hands it the element: it checks the browser's
+`audioTracks`, enables the chosen entry and turns the others off. It does this again on every new
+choice.
 
 ```
 <video> play, pause, timeupdate, durationchange, progress, volumechange ──► media state ──► <PlayerOverlay/>
 <PlayerOverlay/> buttons and sliders ──► video.play() / pause() / currentTime / volume / muted
 document keydown ──► playerKeyAction ──► the same actions;  any input ──► useAutoHide.wake()
-<video> click ──mouse──► play / pause;  ──touch, pen──► controls shown? useAutoHide.hide() : (already woken)
+<video> pointerdown, click ──► usePressIntent ──mouse──► play / pause;  ──touch, pen──► controls shown? useAutoHide.hide() : (already woken)
 ```
 
 `Player` mirrors the element's events into the state the overlay draws, and every control writes
 back to the element rather than to that state, so the element stays the one source of truth.
+`usePressIntent` holds the press before a click on the video or on an empty bar and decides what
+that click does.
 
 ```
 <video> playing ──every 10 s──┐
@@ -121,8 +132,10 @@ pagehide, tab hidden, unmount ┘                                               
                          PUT /api/v1/progress/{type}/{id} ◄── one at a time, latest kept ◄────┘ (hidden/unmount: at once, keepalive)
 ```
 
-`Player` decides when to sample, and only once metadata has loaded; `useProgressRecorder` decides
-what reaches the server. The next sample is never more than ten seconds away, so a failed request
+`Player` decides when to sample, and only once metadata has loaded: `useProgressSampler` runs the
+interval and takes the hidden and unmount samples, and `Player`'s pause, seeked and ended handlers
+and the hand-over to the next episode take theirs through its `emitSample`. `useProgressRecorder`
+decides what reaches the server. The next sample is never more than ten seconds away, so a failed request
 is simply dropped. The stream URL is never part of a sample.
 
 An ordinary request still unanswered after `PROGRESS_TIMEOUT_MS`, one sample interval, is aborted
@@ -165,6 +178,7 @@ before it routes on (from the overlay's link only within the Up next window), an
   how the viewer reaches the controls. The click itself carries no reliable pointer type in every
   Safari, so the video's `pointerdown` notes the type, and whether the controls showed before it
   woke them, for the click that follows; a click with no press before it counts as a mouse click.
+  `usePressIntent` keeps that press and the bars' own, and decides both clicks.
   A press the browser cancels (a touch that became a pan) is forgotten on `pointercancel`, so it
   cannot leak into a later click that has no press of its own (#1390).
   The handler sits on the `<video>`, whose siblings are the overlay and the Up next card, so a
@@ -201,9 +215,21 @@ before it routes on (from the overlay's link only within the Up next window), an
   takes the click only while the window is open), so a middle-click or a new tab still works.
 - **On an iPhone, full screen is Safari's own player.** iOS has no element full screen, so the
   button calls `webkitEnterFullscreen` and Safari's native controls take over until it closes.
-- **Whether the audio menu shows is derived, not stored** (#1272). The element's list is read on
-  every `loadedmetadata`; the menu shows while that list is as long as the server's. The switching
-  stays in an effect, which sets no state.
+- **Whether the audio menu shows is derived, not stored** (#1272). `useAudioSwitch` reads the
+  element's list on every `loadedmetadata` and derives `aligned` in render; the menu shows while
+  that list is as long as the server's. The switching stays in an effect, which sets no state.
+- **`Player` composes four hooks, and the order of their calls is the order of its effects.**
+  React runs a custom hook's effects at the position of its call. So `useAudioSwitch` comes first
+  (enable the chosen track, then listen for the browser's own switch), then the player's own
+  subtitle-memory and `fullscreenchange` effects, `useAutoHide`'s countdown, the two keydown
+  effects, and `useProgressSampler` last (keep the latest `onSample`, the interval, then the hidden
+  and unmount samples). Moving a call moves its effects. `usePressIntent` has no effect; it is
+  called once `visible`, `hide` and `togglePlay` exist.
+- **The Up next window stays in `Player`.** It is derived in render from the media state `Player`
+  mirrors, and its three flags are written by the player's own media handlers: `ended` by play,
+  ended and seeked, `loaded` by the metadata load, the dismissal by Escape as well as the card. Its
+  announcement goes through the player's one status. A hook for it would take the position, the
+  length and the announcer in and hand three setters back, with no effect or handler of its own.
 - **Direct play only** ([ADR 0005](../../../docs/decisions/0005-direct-play-only.md)). No
   transcoding, no codec fallback, no media-source plumbing: the URL goes straight into `src`.
 - **The stream URL is a short-lived credential.** It appears in the `src` attribute and nowhere
@@ -238,7 +264,7 @@ before it routes on (from the overlay's link only within the Up next window), an
   rebuilds Safari's track list on the file's default, so `loadedmetadata` enables the chosen track
   again.
 - **Safari's own audio picker counts as a choice.** On an iPhone, Safari's full-screen player can
-  switch audio behind the menu, so `Player` listens for the list's `change` event and reports any
+  switch audio behind the menu, so `useAudioSwitch` listens for the list's `change` event and reports any
   other track it finds enabled through `onSelect`. The menu and the remembered language then follow, and the next
   load does not undo the switch. A position outside the list is ignored rather than turning every
   track off.

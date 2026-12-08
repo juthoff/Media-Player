@@ -182,8 +182,8 @@ export function browserAudioTracks(
  * two languages never play over each other.
  *
  * The position is the server's (`mediaInfo.audioTracks`), so call this only
- * once the browser's list is known to line up with it, as the `Player` checks
- * by length. A position outside the list (or not an integer) is ignored, so
+ * once the browser's list is known to line up with it, as `useAudioSwitch`
+ * checks by length. A position outside the list (or not an integer) is ignored, so
  * the browser keeps playing its current track rather than falling silent.
  *
  * @param list - The element's audio track list.

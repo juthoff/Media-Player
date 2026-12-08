@@ -1,7 +1,6 @@
 import "./Player.css";
 
 import {
-  type PointerEvent,
   type ReactElement,
   type SyntheticEvent,
   useEffect,
@@ -10,15 +9,9 @@ import {
 } from "react";
 
 import { routeHash } from "../route";
-import {
-  type AudioTrack,
-  type BrowserAudioTrackList,
-  browserAudioTracks,
-  enableAudioTrack,
-  enabledAudioTrack,
-} from "./audioChoice";
 import { AudioMenu } from "./AudioMenu";
 import { isNonEmpty } from "./languageMatch";
+import { seconds } from "./mediaSeconds";
 import { playerKeyAction, type PlayerKeyAction } from "./playerKeys";
 import {
   NEXT_EPISODE_COUNTDOWN_SECONDS,
@@ -32,13 +25,12 @@ import {
   subtitleLabel,
 } from "./subtitleChoice";
 import { SubtitleMenu } from "./SubtitleMenu";
+import { type PlayerAudio, useAudioSwitch } from "./useAudioSwitch";
 import { useAutoHide } from "./useAutoHide";
 import type { MediaFailure, PlaybackContext } from "./usePlayback";
-import {
-  type PlaybackSample,
-  PROGRESS_INTERVAL_MS,
-  type SampleReason,
-} from "./useProgressRecorder";
+import { usePressIntent } from "./usePressIntent";
+import type { PlaybackSample } from "./useProgressRecorder";
+import { useProgressSampler } from "./useProgressSampler";
 
 /**
  * The subtitle menu's state and the chosen track's loaded file, as
@@ -57,15 +49,10 @@ export interface PlayerSubtitles {
   failed: boolean;
 }
 
-/** The audio menu's state, as `useAudio` and the title's `mediaInfo` together provide it. */
-export interface PlayerAudio {
-  /** The title's `mediaInfo.audioTracks`. */
-  tracks: readonly AudioTrack[];
-  /** The chosen track's position in `tracks`, or null when none plays. */
-  selected: number | null;
-  /** Receives the viewer's choice from the menu. */
-  onSelect: (position: number) => void;
-}
+// The audio menu's state is defined beside the hook that switches the
+// browser's track on it (`./useAudioSwitch`); re-exported for the player's
+// callers, which import the player's prop types from here.
+export type { PlayerAudio };
 
 /** The `<video>` state the overlay draws, mirrored from the element's events. */
 interface MediaState {
@@ -83,14 +70,6 @@ interface MediaState {
   muted: boolean;
 }
 
-/** A press on the video, kept for the click that follows it (#1327). */
-interface VideoPress {
-  /** The press's `pointerType`: `mouse`, `touch` or `pen`. */
-  pointerType: string;
-  /** Whether the controls were shown before the press woke them. */
-  controlsShown: boolean;
-}
-
 /** The media state before the element has reported anything. */
 const INITIAL_MEDIA: MediaState = {
   playing: false,
@@ -105,16 +84,6 @@ const INITIAL_MEDIA: MediaState = {
 interface WebkitVideo extends HTMLVideoElement {
   /** Hands the video to Safari's native full-screen player (iPhone). */
   webkitEnterFullscreen?: () => void;
-}
-
-/**
- * A finite, non-negative number of seconds, or 0.
- *
- * @param value - A media element's `duration` or `currentTime`.
- * @returns The value, or 0 for NaN or Infinity.
- */
-function seconds(value: number): number {
-  return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
 /**
@@ -287,6 +256,12 @@ export const UP_NEXT_LEAD_SECONDS = 20;
  * A subtitle file that fails to load is announced as a `status`, and playback
  * carries on without it.
  *
+ * Four hooks carry a concern each: `useAudioSwitch` the browser's audio
+ * track, `useAutoHide` the idle fade, `usePressIntent` what a click on the
+ * video or an empty bar means, `useProgressSampler` when to sample. A hook's
+ * effects run at the position of its call, so the order of the calls in the
+ * body is the order of the player's effects.
+ *
  * @example
  * ```tsx
  * <Player title="Night of the Living Dead" context={context} streamUrl={stream.url} onError={renew} />
@@ -339,52 +314,12 @@ export function Player({
     );
   }
 
-  // The browser's audio list as the last metadata load found it; null before
-  // a load, where the browser has none, or without `audio`.
-  const [audioList, setAudioList] = useState<BrowserAudioTrackList | null>(
-    null,
-  );
-  // Without `audio` the list is forgotten, so giving `audio` back waits for
-  // the next load to show the menu. Adjusted during render, not in an effect.
-  if (audio === undefined && audioList !== null) {
-    setAudioList(null);
-  }
-  const audioTracks = audio?.tracks;
-  const audioSelected = audio?.selected ?? null;
-  const onAudioSelect = audio?.onSelect;
-  // Tracks are matched by position, so only a list as long as the server's
-  // lines up. Derived in render: whether the menu shows is not effect state
-  // (#1272).
-  const aligned =
-    audioList !== null &&
-    audioTracks !== undefined &&
-    audioList.length === audioTracks.length;
-
-  // A choice made in the menu is switched at once; one made before metadata
-  // loaded waits for handleLoadedMetadata.
-  useEffect(() => {
-    if (aligned && audioSelected !== null) {
-      enableAudioTrack(audioList, audioSelected);
-    }
-  }, [aligned, audioList, audioSelected]);
-
-  // Safari's native full-screen player (iPhone) carries its own audio picker.
-  // A switch made there is reported back as the viewer's choice, so the menu
-  // and the remembered language follow it and the next load does not undo it.
-  useEffect(() => {
-    if (!aligned || onAudioSelect === undefined) {
-      return undefined;
-    }
-    /** Reports a track switched outside the menu. */
-    const handleChange = (): void => {
-      const playing = enabledAudioTrack(audioList);
-      if (playing !== null && playing !== audioSelected) {
-        onAudioSelect(playing);
-      }
-    };
-    audioList.addEventListener?.("change", handleChange);
-    return () => audioList.removeEventListener?.("change", handleChange);
-  }, [aligned, audioList, audioSelected, onAudioSelect]);
+  // The browser's audio track follows the choice (`useAudioSwitch`): its two
+  // effects run here, before every other effect of the player. `aligned` says
+  // whether the browser's list lines up with the server's, which is what the
+  // audio menu waits for.
+  const audioSwitch = useAudioSwitch(audio);
+  const { aligned } = audioSwitch;
 
   // The subtitle choice the props carry is the last one too.
   useEffect(() => {
@@ -404,19 +339,12 @@ export function Player({
     return () => document.removeEventListener("fullscreenchange", onChange);
   }, []);
 
-  const hasAudioMenu = aligned && audioTracks.length >= 2;
+  const hasAudioMenu = aligned && (audio?.tracks.length ?? 0) >= 2;
   const hasPanel = (subtitles?.tracks.length ?? 0) > 0 || hasAudioMenu;
   // The panel exists only while the title has something for it; a stale
   // `panelOpen` must not pin the controls on screen.
   const panelShown = panelOpen && hasPanel;
   const { visible, wake, hide } = useAutoHide(media.playing && !panelShown);
-  // The press a click on the video follows (#1327): its pointer type, and
-  // whether the controls showed before it woke them. Cleared by that click,
-  // or by a `pointercancel` when no click will come (#1390).
-  const press = useRef<VideoPress | null>(null);
-  // The same for a press on an overlay bar's empty part (#1389), kept apart
-  // so a bar press never reaches a later click on the video.
-  const barPress = useRef<VideoPress | null>(null);
   // Read at render: a browser either offers element full screen, or (iPhone)
   // only the video's own, or neither.
   const canElementFullscreen =
@@ -547,83 +475,17 @@ export function Player({
     }
   }
 
-  /**
-   * Notes a press on the video before the stage's own `pointerdown` wakes the
-   * controls, so the click after it knows the pointer type and whether they
-   * were shown.
-   *
-   * @param event - The video's `pointerdown`.
-   */
-  function handleVideoPointerDown(event: PointerEvent<HTMLVideoElement>): void {
-    press.current = { pointerType: event.pointerType, controlsShown: visible };
-  }
-
-  /**
-   * Forgets a press the browser cancelled, as it does when a touch turns into
-   * a pan or drag (#1390): no click follows it, so a press left behind would
-   * make the next click without a press of its own (assistive technology)
-   * read as a touch and toggle the controls instead of play.
-   */
-  function forgetVideoPress(): void {
-    press.current = null;
-  }
-
-  /**
-   * A click on the video (#1327, ADR 0036): a mouse click plays or pauses; a
-   * touch or pen tap only reveals the controls (the stage's `pointerdown`
-   * already woke them) or, when they were shown, hides them. A click with no
-   * press before it, as assistive technology may send, counts as a mouse
-   * click. The overlay's controls and the Up next card are the video's
-   * siblings, so a click on them never reaches here.
-   */
-  function handleVideoClick(): void {
-    const last = press.current;
-    press.current = null;
-    if (last === null || last.pointerType === "mouse") {
-      togglePlay();
-    } else if (last.controlsShown) {
-      hide();
-    }
-  }
-
-  /**
-   * Notes a press on the empty part of one of the overlay's bars, as the
-   * video's own press is noted: its pointer type and whether the controls
-   * showed before the stage's `pointerdown` woke them (#1389). The overlay
-   * decides what a bar's empty part is (#1396).
-   *
-   * @param event - The bar's `pointerdown`.
-   */
-  function handleEmptyBarPointerDown(
-    event: PointerEvent<HTMLDivElement>,
-  ): void {
-    barPress.current = {
-      pointerType: event.pointerType,
-      controlsShown: visible,
-    };
-  }
-
-  /**
-   * Forgets a bar press no click on the bar's empty part follows: the
-   * browser cancelled it, or a control, the title or the panel was pressed
-   * or clicked instead.
-   */
-  function forgetBarPress(): void {
-    barPress.current = null;
-  }
-
-  /**
-   * A click on the empty part of an overlay bar (#1389): a touch or pen tap
-   * there hides controls that were shown, as a tap on the video does. A
-   * mouse click there does nothing.
-   */
-  function handleEmptyBarClick(): void {
-    const last = barPress.current;
-    barPress.current = null;
-    if (last !== null && last.pointerType !== "mouse" && last.controlsShown) {
-      hide();
-    }
-  }
+  // What a click on the video or on the empty part of an overlay bar means
+  // (#1327, #1389): each handler notes or reads the press before the click,
+  // with this render's `visible`, `togglePlay` and `hide`.
+  const {
+    handleVideoPointerDown,
+    forgetVideoPress,
+    handleVideoClick,
+    handleEmptyBarPointerDown,
+    forgetBarPress,
+    handleEmptyBarClick,
+  } = usePressIntent(visible, togglePlay, hide);
 
   /** Dismisses the Up next card for this title, stopping its countdown. */
   function dismissUpNext(): void {
@@ -724,72 +586,16 @@ export function Player({
     return () => document.removeEventListener("keydown", listener);
   }, []);
 
-  // Progress samples (#1309). `onSample` is read through a ref, so the
-  // timers and listeners below never restart because a parent re-rendered.
-  const onSampleRef = useRef(onSample);
-  useEffect(() => {
-    onSampleRef.current = onSample;
-  });
-  // Whether this element has loaded metadata: before that, its position and
-  // length are nothing worth recording. A ref beside `loaded`, because
-  // emitSample is built once and must read the current value when called.
-  const metadataLoaded = useRef(false);
-
-  /**
-   * Reports where playback is, once metadata has loaded.
-   *
-   * @param reason - Why the sample is taken.
-   * @param element - The `<video>` to read; null reports nothing.
-   */
-  const emitSample = useRef(
-    (reason: SampleReason, element: HTMLVideoElement | null): void => {
-      const report = onSampleRef.current;
-      if (report === undefined || element === null || !metadataLoaded.current) {
-        return;
-      }
-      report({
-        reason,
-        positionSeconds: element.currentTime,
-        durationSeconds: seconds(element.duration),
-      });
-    },
-    // Kept from the first render: one identity, so the effects below never
-    // restart; everything it reads comes through refs.
-  ).current;
-
-  // Every PROGRESS_INTERVAL_MS while playing; restarted by every play.
-  useEffect(() => {
-    if (!media.playing) {
-      return undefined;
-    }
-    const timer = setInterval(
-      () => emitSample("interval", video.current),
-      PROGRESS_INTERVAL_MS,
-    );
-    return () => clearInterval(timer);
-  }, [media.playing, emitSample]);
-
-  // As the tab is hidden or closed, and as the player is left: the samples
-  // the recorder sends with keepalive.
-  useEffect(() => {
-    // Kept for the cleanup: the ref is detached before it runs.
-    const element = video.current;
-    /** Samples when the tab goes into the background. */
-    const onVisibility = (): void => {
-      if (document.visibilityState === "hidden") {
-        emitSample("hidden", element);
-      }
-    };
-    /** Samples as the page is unloaded or put in the back-forward cache. */
-    const onPageHide = (): void => emitSample("hidden", element);
-    document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("pagehide", onPageHide);
-    return () => {
-      document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("pagehide", onPageHide);
-      emitSample("unmount", element);
-    };
-  }, [emitSample]);
+  // Progress samples (#1309): the interval while playing and the samples as
+  // the tab is hidden or the player is left are `useProgressSampler`'s, whose
+  // three effects run here, after every other effect of the player. The
+  // handlers below take the samples that follow a media event with
+  // `emitSample`; `markLoaded` lets samples through by a ref kept beside `loaded`.
+  const { emitSample, markLoaded } = useProgressSampler(
+    video,
+    media.playing,
+    onSample,
+  );
 
   /**
    * Mirrors a pause and records the position.
@@ -871,17 +677,7 @@ export function Player({
    */
   function handleLoadedMetadata(event: SyntheticEvent<HTMLVideoElement>): void {
     const element = event.currentTarget;
-    const list =
-      audioTracks === undefined ? undefined : browserAudioTracks(element);
-    setAudioList(list ?? null);
-    if (
-      list !== undefined &&
-      audioTracks !== undefined &&
-      list.length === audioTracks.length &&
-      audioSelected !== null
-    ) {
-      enableAudioTrack(list, audioSelected);
-    }
+    audioSwitch.onLoadedMetadata(element);
     if (startAt > 0) {
       element.currentTime = startAt;
     }
@@ -890,7 +686,7 @@ export function Player({
       // viewer presses play. Nothing to report, and nothing may be logged here.
       element.play().catch(() => undefined);
     }
-    metadataLoaded.current = true;
+    markLoaded();
     setLoaded(true);
     sync(event);
     onLoaded?.();
