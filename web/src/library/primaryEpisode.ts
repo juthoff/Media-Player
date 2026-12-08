@@ -114,27 +114,28 @@ export function primaryEpisode(
   }
 
   // Continue-watching first, so its entry is the one kept for an episode both
-  // sources name, and its order breaks a tie. An entry the player would start
-  // over from (the server lists a position of 0) is passed by and not marked
-  // listed, so the episode's own progress is still judged below (#1422).
+  // sources name, and its order breaks a tie. `taken` holds the episodes whose
+  // entry was accepted. An entry the player would start over from (the server
+  // lists a position of 0) is passed by and not taken, so the episode's own
+  // progress is still judged below (#1422).
   const watching: Played[] = [];
-  const listed = new Set<string>();
+  const taken = new Set<string>();
   for (const item of continueWatching) {
     const found =
       item.itemType === "episode" ? located.get(item.itemId) : undefined;
     if (
       found !== undefined &&
-      !listed.has(item.itemId) &&
+      !taken.has(item.itemId) &&
       resumePosition(item) > 0
     ) {
-      listed.add(item.itemId);
+      taken.add(item.itemId);
       watching.push({ found, record: item, at: parseInstant(item.updatedAt) });
     }
   }
   const finished: Played[] = [];
   for (const found of located.values()) {
     const own = found.episode.progress;
-    if (own === undefined || listed.has(found.episode.id)) {
+    if (own === undefined || taken.has(found.episode.id)) {
       continue;
     }
     const played = { found, record: own, at: parseInstant(own.updatedAt) };
