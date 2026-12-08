@@ -79,6 +79,7 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // seedMovieImaged indexes a file and writes a film against it carrying imageID,
@@ -125,7 +126,7 @@ func seedEpisodeImaged(t *testing.T, db *storage.DB, libraryID, seriesID, season
 	t.Helper()
 
 	file := seedFile(t, db, libraryID, title+".mp4")
-	stored, err := db.Episodes().Upsert(t.Context(), library.Episode{
+	stored, err := storagetest.UpsertEpisode(t.Context(), db, library.Episode{
 		SeriesID:      seriesID,
 		SeasonID:      seasonID,
 		MediaFileID:   file.ID,

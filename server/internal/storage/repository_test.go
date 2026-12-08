@@ -29,7 +29,7 @@
 //     root still gets a fresh ID
 //  3. an indexed file keeps its identifier across a re-probe — checks: the
 //     returned ID before and after, CreatedAt, and every probe-derived field
-//     read back through GetByLocation, including the nil ones and the two
+//     read back through MediaFileByLocation, including the nil ones and the two
 //     decode-cost columns 0003_decode_byte_budget.sql added — and that both of
 //     those read back nil for a file only the walk has seen — and, in passing,
 //     that MeasureByLibrary's count agrees with ListByLibrary's own length for
@@ -178,6 +178,7 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // defaultPage is how many rows the two continue-watching listings return to a
@@ -225,7 +226,7 @@ func seedRoot(t *testing.T, db *storage.DB, name, path string, kind library.Type
 func seedFile(t *testing.T, db *storage.DB, libraryID, relativePath string) library.MediaFile {
 	t.Helper()
 
-	stored, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+	stored, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 		LibraryID:    libraryID,
 		RelativePath: relativePath,
 		SizeBytes:    4096,
@@ -292,7 +293,7 @@ func seedEpisode(t *testing.T, db *storage.DB, libraryID, seriesID, seasonID str
 	t.Helper()
 
 	file := seedFile(t, db, libraryID, title+".mp4")
-	stored, err := db.Episodes().Upsert(t.Context(), library.Episode{
+	stored, err := storagetest.UpsertEpisode(t.Context(), db, library.Episode{
 		SeriesID:      seriesID,
 		SeasonID:      seasonID,
 		MediaFileID:   file.ID,
@@ -539,7 +540,7 @@ func TestRepositories(t *testing.T) {
 
 	t.Run("an indexed file keeps its identifier across a re-probe", func(t *testing.T) {
 		// Attributes checked: MediaFile.ID and CreatedAt across two writes, and
-		// every probe-derived field read back through GetByLocation.
+		// every probe-derived field read back through MediaFileByLocation.
 		t.Parallel()
 
 		db := openIndex(t)
@@ -556,7 +557,7 @@ func TestRepositories(t *testing.T) {
 			ModTime: time.Date(2024, 3, 1, 12, 0, 0, 123456789, time.UTC),
 		}
 
-		first, err := db.MediaFiles().Upsert(t.Context(), walked)
+		first, err := storagetest.UpsertMediaFile(t.Context(), db, walked)
 		if err != nil {
 			t.Fatalf("Upsert() = %v, want nil", err)
 		}
@@ -617,7 +618,7 @@ func TestRepositories(t *testing.T) {
 		probed.TagEpisodeID = new("S00E07")
 		probed.TagMediaKind = new(10)
 
-		second, err := db.MediaFiles().Upsert(t.Context(), probed)
+		second, err := storagetest.UpsertMediaFile(t.Context(), db, probed)
 		if err != nil {
 			t.Fatalf("the re-probe Upsert() = %v, want nil", err)
 		}
@@ -630,12 +631,12 @@ func TestRepositories(t *testing.T) {
 				first.CreatedAt, second.CreatedAt)
 		}
 
-		read, err := db.MediaFiles().GetByLocation(t.Context(), root.ID, path)
+		read, err := storagetest.MediaFileByLocation(t.Context(), db, root.ID, path)
 		if err != nil {
-			t.Fatalf("GetByLocation() = %v, want the probed file", err)
+			t.Fatalf("MediaFileByLocation() = %v, want the probed file", err)
 		}
 		if read.ID != first.ID {
-			t.Errorf("GetByLocation().ID = %q, want %q", read.ID, first.ID)
+			t.Errorf("MediaFileByLocation().ID = %q, want %q", read.ID, first.ID)
 		}
 		if !read.ModTime.Equal(walked.ModTime) {
 			t.Errorf("MediaFile.ModTime = %v, want %v exactly — change detection compares it "+
@@ -718,7 +719,7 @@ func TestRepositories(t *testing.T) {
 		unplayable := seedFile(t, db, root.ID, "Kaputt/Kaputt.mp4")
 		unplayable.Playable = false
 		unplayable.PlayabilityReason = new("unsupported audio codec: ac3")
-		if _, err := db.MediaFiles().Upsert(t.Context(), unplayable); err != nil {
+		if _, err := storagetest.UpsertMediaFile(t.Context(), db, unplayable); err != nil {
 			t.Fatalf("recording an unplayable file: %v", err)
 		}
 		readBack, err := db.MediaFiles().Get(t.Context(), unplayable.ID)
@@ -773,8 +774,8 @@ func TestRepositories(t *testing.T) {
 				"root size", count, err, len(files))
 		}
 
-		if _, err := db.MediaFiles().GetByLocation(t.Context(), root.ID, "Nichts.mp4"); !errors.Is(err, storage.ErrNotFound) {
-			t.Errorf("GetByLocation() for a path that is not indexed = %v, want ErrNotFound", err)
+		if _, err := storagetest.MediaFileByLocation(t.Context(), db, root.ID, "Nichts.mp4"); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("MediaFileByLocation() for a path that is not indexed = %v, want ErrNotFound", err)
 		}
 	})
 
@@ -788,7 +789,7 @@ func TestRepositories(t *testing.T) {
 		// SQLite has foreign keys off by default, so this assertion is really about
 		// whether the connection pragma took: without it the row would be accepted
 		// and every ON DELETE CASCADE in the schema would be inert.
-		_, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		_, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 			LibraryID:    "lb_never_configured",
 			RelativePath: "Irgendwas.mp4",
 			SizeBytes:    1,
@@ -1313,8 +1314,8 @@ func TestRepositories(t *testing.T) {
 		if _, err := db.Seasons().Upsert(t.Context(), season); err != nil {
 			t.Fatalf("Seasons().Upsert() with a description = %v, want nil", err)
 		}
-		if _, err := db.Episodes().Upsert(t.Context(), episode); err != nil {
-			t.Fatalf("Episodes().Upsert() with a description = %v, want nil", err)
+		if _, err := storagetest.UpsertEpisode(t.Context(), db, episode); err != nil {
+			t.Fatalf("UpsertEpisode() with a description = %v, want nil", err)
 		}
 
 		assertDescription := func(name string, got *string, want string) {
@@ -1374,8 +1375,8 @@ func TestRepositories(t *testing.T) {
 		if _, err := db.Seasons().Upsert(t.Context(), season); err != nil {
 			t.Fatalf("Seasons().Upsert() clearing the description = %v, want nil", err)
 		}
-		if _, err := db.Episodes().Upsert(t.Context(), episode); err != nil {
-			t.Fatalf("Episodes().Upsert() clearing the description = %v, want nil", err)
+		if _, err := storagetest.UpsertEpisode(t.Context(), db, episode); err != nil {
+			t.Fatalf("UpsertEpisode() clearing the description = %v, want nil", err)
 		}
 		for name, got := range map[string]*string{
 			"Movie":   mustGetMovie(t, db, movie.ID).Description,
@@ -1459,7 +1460,7 @@ func TestRepositories(t *testing.T) {
 			{season: seasons[0], number: 1, title: "Der Fluch"},
 		} {
 			file := seedFile(t, db, root.ID, e.title+".mp4")
-			if _, err := db.Episodes().Upsert(t.Context(), library.Episode{
+			if _, err := storagetest.UpsertEpisode(t.Context(), db, library.Episode{
 				SeriesID:       series.ID,
 				SeasonID:       e.season.ID,
 				MediaFileID:    file.ID,
@@ -1527,7 +1528,7 @@ func TestRepositories(t *testing.T) {
 		// An absolutely numbered season keeps the number as written on the file
 		// alongside the resolved season-relative one.
 		absoluteFile := seedFile(t, db, root.ID, "Absolut.mp4")
-		absolute, err := db.Episodes().Upsert(t.Context(), library.Episode{
+		absolute, err := storagetest.UpsertEpisode(t.Context(), db, library.Episode{
 			SeriesID:       series.ID,
 			SeasonID:       seasons[1].ID,
 			MediaFileID:    absoluteFile.ID,
@@ -1652,7 +1653,7 @@ func TestRepositories(t *testing.T) {
 			}
 		}
 
-		kept, err := db.Episodes().Upsert(t.Context(), episode("101 Geheimnisse.mp4"))
+		kept, err := storagetest.UpsertEpisode(t.Context(), db, episode("101 Geheimnisse.mp4"))
 		if err != nil {
 			t.Fatalf("writing the first episode: %v", err)
 		}
@@ -1660,7 +1661,7 @@ func TestRepositories(t *testing.T) {
 		// The loser of the collision is recorded in unmatched_file with a reason a
 		// human can act on, which is strictly better than one of them silently
 		// overwriting the other and the household finding out during an evening.
-		_, err = db.Episodes().Upsert(t.Context(), episode("101 Geheimnisse (Kopie).mp4"))
+		_, err = storagetest.UpsertEpisode(t.Context(), db, episode("101 Geheimnisse (Kopie).mp4"))
 		if !errors.Is(err, storage.ErrConflict) {
 			t.Fatalf("the second file resolving to S01E01 = %v, want ErrConflict", err)
 		}
@@ -1848,7 +1849,7 @@ func TestRepositories(t *testing.T) {
 		// it. A row whose two parents disagree would be listed under a series
 		// its season is not in, so the schema refuses it rather than trusting
 		// every writer to keep them in step.
-		_, err := db.Episodes().Upsert(t.Context(), library.Episode{
+		_, err := storagetest.UpsertEpisode(t.Context(), db, library.Episode{
 			SeriesID: other.ID, SeasonID: season.ID, MediaFileID: file.ID,
 			SeasonNumber: 1, EpisodeNumber: 1, Title: "Geheimnisse",
 		})
@@ -1896,7 +1897,7 @@ func TestRepositories(t *testing.T) {
 		moved.SeasonID = otherSeason.ID
 		moved.SeasonNumber = 2
 		moved.Title = "Geheimnisse (verschoben)"
-		if _, err := db.Episodes().Upsert(t.Context(), moved); !isForeignKeyRefusal(err) {
+		if _, err := storagetest.UpsertEpisode(t.Context(), db, moved); !isForeignKeyRefusal(err) {
 			t.Fatalf("Upsert() moving the episode to a season of %q while naming %q = %v, "+
 				"want ErrConflict from the foreign key", other.Title, dark.Title, err)
 		}
@@ -1988,7 +1989,7 @@ func TestRepositories(t *testing.T) {
 		moved := kept
 		moved.SeriesID = other.ID
 		moved.SeasonID = otherSeason.ID
-		if _, err := db.Episodes().Upsert(t.Context(), moved); err != nil {
+		if _, err := storagetest.UpsertEpisode(t.Context(), db, moved); err != nil {
 			t.Fatalf("Upsert() moving the episode with both parents = %v, want nil", err)
 		}
 

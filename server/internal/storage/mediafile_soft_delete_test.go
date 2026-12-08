@@ -15,7 +15,7 @@
 //     is a separate query somebody has to have remembered to write.
 //   - The scanner's own reads must stay unfiltered, because they are what
 //     decides whether to resurrect a row at all. MediaFileRepo.Get,
-//     GetByLocation, ListByLibrary and MeasureByLibrary, MovieRepo's
+//     MediaFileByLocation, ListByLibrary and MeasureByLibrary, MovieRepo's
 //     ListIncludingTombstoned and EpisodeRepo's ListByLibraryIncludingTombstoned
 //     are pinned here for that reason — a filter added to any of them would be
 //     invisible to every other test in this package and would silently turn a
@@ -46,7 +46,7 @@
 //     unchanged across it, the error for an empty batch and for an identifier
 //     the index never held, and that a live row is left alone
 //  158. every read the scanner reconciles from stays unfiltered — checks:
-//     MediaFileRepo.Get, GetByLocation, ListByLibrary and MeasureByLibrary
+//     MediaFileRepo.Get, MediaFileByLocation, ListByLibrary and MeasureByLibrary
 //     against a tombstoned row, MovieRepo.ListIncludingTombstoned and
 //     EpisodeRepo.ListByLibraryIncludingTombstoned against theirs
 //  159. a film whose file is tombstoned leaves every listing a household can
@@ -176,6 +176,7 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // tombstoneBase is the instant scenarios that back-date a tombstone treat as
@@ -200,7 +201,7 @@ func seedProbedFile(t *testing.T, db *storage.DB, libraryID, relativePath string
 	t.Helper()
 
 	probed := time.Date(2026, 2, 1, 8, 30, 0, 0, time.UTC)
-	stored, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+	stored, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 		LibraryID:         libraryID,
 		RelativePath:      relativePath,
 		SizeBytes:         734003200,
@@ -237,7 +238,7 @@ func seedProbedFile(t *testing.T, db *storage.DB, libraryID, relativePath string
 // rows whose DeletedAt is already set: upsertMediaFileOne writes whatever
 // deleted_at a MediaFile carries (see mediafile_repo.go's own comment on why
 // that column is in the unconditional SET clause), so seeding count rows and
-// tombstoning them is the one call MediaFiles().Upsert's ordinary contract
+// tombstoning them is the one call UpsertMediaFile's ordinary contract
 // never exercises, but that this package's own repository never refuses
 // either.
 func seedFiles(t *testing.T, db *storage.DB, libraryID string, count int, deletedAt time.Time) []string {
@@ -463,7 +464,7 @@ func TestMediaFileSoftDelete(t *testing.T) {
 	t.Run("a file that comes back is resurrected in place rather than indexed again", func(t *testing.T) {
 		// Attributes checked: the returned MediaFile.ID and CreatedAt against
 		// the original, DeletedAt, UpdatedAt against the original, the refreshed
-		// SizeBytes and Container read back through GetByLocation, and
+		// SizeBytes and Container read back through MediaFileByLocation, and
 		// MeasureByLibrary's count for the root.
 		t.Parallel()
 
@@ -492,7 +493,7 @@ func TestMediaFileSoftDelete(t *testing.T) {
 		// probe, carrying no identifier and no DeletedAt of its own. The
 		// resurrection is a side effect of the ordinary write, not a separate
 		// call, which is what makes it impossible for the scanner to forget.
-		returned, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		returned, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 			LibraryID:    root.ID,
 			RelativePath: "Manitu.mp4",
 			SizeBytes:    999_000_000,
@@ -524,9 +525,9 @@ func TestMediaFileSoftDelete(t *testing.T) {
 		// Read back rather than trusted from the return value: the ON CONFLICT
 		// SET clause is hand-kept, and a deleted_at left out of it would still
 		// let the returned value look right.
-		stored, err := db.MediaFiles().GetByLocation(t.Context(), root.ID, "Manitu.mp4")
+		stored, err := storagetest.MediaFileByLocation(t.Context(), db, root.ID, "Manitu.mp4")
 		if err != nil {
-			t.Fatalf("GetByLocation() after the resurrection = %v, want the row", err)
+			t.Fatalf("MediaFileByLocation() after the resurrection = %v, want the row", err)
 		}
 		if stored.DeletedAt != nil {
 			t.Errorf("the stored DeletedAt = %v, want nil — the returned value said the row was "+
@@ -604,7 +605,7 @@ func TestMediaFileSoftDelete(t *testing.T) {
 	})
 
 	t.Run("every read the scanner reconciles from stays unfiltered", func(t *testing.T) {
-		// Attributes checked: MediaFileRepo.Get, GetByLocation, ListByLibrary and
+		// Attributes checked: MediaFileRepo.Get, MediaFileByLocation, ListByLibrary and
 		// MeasureByLibrary against a tombstoned row, MovieRepo.
 		// ListIncludingTombstoned and EpisodeRepo.
 		// ListByLibraryIncludingTombstoned against theirs.
@@ -634,9 +635,9 @@ func TestMediaFileSoftDelete(t *testing.T) {
 			t.Errorf("MediaFiles().Get() for a tombstoned row = %+v, %v; want the row — the scan "+
 				"reads it to decide whether to resurrect it", got, err)
 		}
-		if got, err := db.MediaFiles().GetByLocation(t.Context(), films.ID, "Manitu.mp4"); err != nil ||
+		if got, err := storagetest.MediaFileByLocation(t.Context(), db, films.ID, "Manitu.mp4"); err != nil ||
 			got.ID != file.ID {
-			t.Errorf("MediaFiles().GetByLocation() for a tombstoned row = %+v, %v; want the row — "+
+			t.Errorf("MediaFileByLocation() for a tombstoned row = %+v, %v; want the row — "+
 				"this is the lookup that decides whether a walked file needs probing", got, err)
 		}
 		listed, err := db.MediaFiles().ListByLibrary(t.Context(), films.ID)
@@ -945,7 +946,7 @@ func TestTombstonedTitlesAreHidden(t *testing.T) {
 			}
 
 			// The mount comes back and the scan walks the file again.
-			resurrected, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+			resurrected, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 				LibraryID:    root.ID,
 				RelativePath: "Manitu.mp4",
 				SizeBytes:    4096,

@@ -33,10 +33,10 @@
 // EpisodeRepo.Upsert and a MediaFileRepo.GetByLocation. Nothing the server
 // ships called any of them — the scanner writes a root's rows in batches and
 // reads them back a root at a time — so they were repository surface kept up
-// for the sake of tests alone, and were removed (#1475). The tests of
-// internal/api, internal/scanner, internal/streaming and cmd/mediaserver still
-// stage one row at a time and still look one path up, and this package is
-// where that convenience lives now.
+// for the sake of tests alone, and were removed (#1475). Tests across the
+// server — internal/storage's own among them — still stage one row at a time
+// and still look one path up, and this package is where that convenience lives
+// now, once (#1550).
 //
 // UpsertMediaFile, UpsertEpisode and MediaFileByLocation go through the calls
 // the server itself makes — MediaFileRepo.UpsertMany, EpisodeRepo.UpsertMany
@@ -45,10 +45,11 @@
 // staged through one is therefore a row the scanner could have written, and a
 // row read through one is a row the scanner would have read.
 //
-// internal/storage's own tests do not import this package. Open is their
-// subject, so they open their index through helpers of their own, and they
-// reach the three one-row forms, and a few more only they need, as methods a
-// _test.go file in that package declares on the repositories themselves.
+// internal/storage's own external tests import this package for the three
+// one-row forms too, so each has one definition (#1550). They still open their
+// index through helpers of their own — Open is their subject — and reach the
+// few more forms only they need as methods a _test.go file in that package
+// declares on the repositories themselves.
 package storagetest
 
 import (

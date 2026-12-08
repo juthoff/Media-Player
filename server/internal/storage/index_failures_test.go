@@ -159,6 +159,7 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // unreadableProbed is a third value the timestamp columns accept and parseTime
@@ -232,7 +233,7 @@ func TestMediaFileRepositoryFailures(t *testing.T) {
 			// whether this file already has an identifier.
 			runDirect(t, path, `ALTER TABLE media_file RENAME TO media_file_hidden`)
 
-			stored, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+			stored, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 				LibraryID:    root.ID,
 				RelativePath: "Das Boot.mkv",
 				SizeBytes:    4096,
@@ -244,7 +245,7 @@ func TestMediaFileRepositoryFailures(t *testing.T) {
 					"error: a scan told the file was indexed goes on to write a title against "+
 					"an identifier no row carries; it returned %+v", stored)
 			}
-			if want := "writing an indexed file"; !strings.Contains(err.Error(), want) {
+			if want := "writing indexed files"; !strings.Contains(err.Error(), want) {
 				t.Errorf("Upsert() = %v, want the message to carry %q", err, want)
 			}
 			if !strings.Contains(err.Error(), missingTable) {
@@ -282,7 +283,7 @@ func TestMediaFileRepositoryFailures(t *testing.T) {
 			// and that creation time is the value it cannot read.
 			runDirect(t, path, `UPDATE media_file SET created_at = '`+unreadableAdded+`'`)
 
-			stored, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+			stored, err := storagetest.UpsertMediaFile(t.Context(), db, library.MediaFile{
 				LibraryID:    root.ID,
 				RelativePath: "Das Boot.mkv",
 				SizeBytes:    8192,
@@ -293,7 +294,7 @@ func TestMediaFileRepositoryFailures(t *testing.T) {
 				t.Fatalf("Upsert() over a row with an unreadable created_at = nil, want an "+
 					"error; it returned %+v", stored)
 			}
-			if want := "writing an indexed file"; !strings.Contains(err.Error(), want) {
+			if want := "writing indexed files"; !strings.Contains(err.Error(), want) {
 				t.Errorf("Upsert() = %v, want the message to carry %q", err, want)
 			}
 			if !strings.Contains(err.Error(), unreadableAdded) {

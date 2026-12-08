@@ -17,18 +17,19 @@
 // batch one past it.
 //
 // The second half of the file is the repository methods only this package's
-// tests call (#1475): the one-row writes they stage a fixture with, and the
+// tests call (#1475): a one-row tombstone they stage a fixture with, and the
 // reads they check a row through. Nothing the server ships called any of them
 // — the scanner writes and tombstones in batches, and the API reads through
 // the filtered listings — so they were taken off the repositories and live
-// here, declared on the same receivers, which is why no test in this directory
-// had to change to keep using them. Each upsert runs the very body its batch
-// counterpart runs per row, Tombstone issues the UPDATE TombstoneMany issues
-// for one id, and each read selects through the column list and
-// scan function the shipped reads share, so a scenario that goes through one
-// of these still exercises shipped code. Tests in other packages cannot see a
-// _test.go file; the three of these they need have their own form in
-// internal/storage/storagetest, built on the exported batch calls.
+// here, declared on the same receivers. Tombstone issues the UPDATE
+// TombstoneMany issues for one id, and each read selects through the column
+// list and scan function the shipped reads share, so a scenario that goes
+// through one of these still exercises shipped code.
+//
+// The one-row upserts and the lookup by path are not here: they live once, in
+// internal/storage/storagetest, built on the exported batch calls, and this
+// package's external tests import them from there like every other package's
+// tests do (#1550).
 //
 // The _test.go suffix keeps all of it out of every non-test build.
 package storage
@@ -112,45 +113,6 @@ func recordCarrying(records []string, want string) bool {
 	return false
 }
 
-// Upsert writes one file, minting an identifier for one the index has not seen
-// at that location and reusing the existing one otherwise — the one-row form
-// of UpsertMany, for a scenario staging a single row.
-//
-// It runs upsertMediaFileOne, the body UpsertMany runs per row, in a
-// transaction of its own, so UpsertMany's contract — the identifier and
-// created_at surviving a re-probe, a tombstoned row resurrected, the tracks
-// synced when TracksProbed is set — is what a scenario observes through it.
-func (r *MediaFileRepo) Upsert(ctx context.Context, file library.MediaFile) (library.MediaFile, error) {
-	var stored library.MediaFile
-
-	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		var err error
-		stored, err = upsertMediaFileOne(ctx, tx, file, time.Now())
-		return err
-	})
-	if err != nil {
-		return library.MediaFile{}, fmt.Errorf("writing an indexed file: %w", err)
-	}
-	return stored, nil
-}
-
-// GetByLocation returns the file at a path under a root, without its tracks,
-// or ErrNotFound.
-//
-// Deliberately unfiltered on deleted_at, as ListByLibrary is: it is how a
-// scenario reads a tombstoned row back by the path it was indexed at.
-func (r *MediaFileRepo) GetByLocation(ctx context.Context, libraryID, relativePath string) (library.MediaFile, error) {
-	row := r.db.reader.QueryRowContext(ctx,
-		`SELECT `+mediaFileColumns+` FROM media_file WHERE library_id = ? AND relative_path = ?`,
-		libraryID, relativePath)
-
-	file, err := scanMediaFile(row)
-	if err != nil {
-		return library.MediaFile{}, fmt.Errorf("reading an indexed file: %w", translate(err))
-	}
-	return file, nil
-}
-
 // Tombstone marks one file as no longer found — the one-row form of
 // TombstoneMany, for a scenario staging a single vanished file. Tombstoning
 // one that is not there, or one already tombstoned, is not an error.
@@ -167,26 +129,6 @@ func (r *MediaFileRepo) Tombstone(ctx context.Context, id string) error {
 		return fmt.Errorf("tombstoning an indexed file: %w", err)
 	}
 	return nil
-}
-
-// Upsert writes one episode, keyed on the media file it plays from — the
-// one-row form of UpsertMany, for a scenario staging a single row.
-//
-// It runs upsertOne, the body UpsertMany runs per row, in a transaction of its
-// own. Unlike UpsertMany, a conflict takes the whole call with it: the
-// transaction rolls back, nothing is written, and the error wraps ErrConflict.
-func (r *EpisodeRepo) Upsert(ctx context.Context, episode library.Episode) (library.Episode, error) {
-	var stored library.Episode
-
-	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		var err error
-		stored, err = upsertOne(ctx, tx, episode, time.Now())
-		return err
-	})
-	if err != nil {
-		return library.Episode{}, fmt.Errorf("writing an episode: %w", err)
-	}
-	return stored, nil
 }
 
 // ListBySeason returns a season's episodes, ordered by resolved episode

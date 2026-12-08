@@ -196,6 +196,7 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // unreadableAdded and unreadableUpdated are two values the timestamp columns
@@ -1611,7 +1612,7 @@ func TestEpisodeRepositoryFailures(t *testing.T) {
 			// The same media file, which is the key: a re-parse that improved the title
 			// must reach the row that is already there rather than standing a second
 			// episode beside it in the same slot.
-			second, err := db.Episodes().Upsert(t.Context(), library.Episode{
+			second, err := storagetest.UpsertEpisode(t.Context(), db, library.Episode{
 				SeriesID:      series.ID,
 				SeasonID:      season.ID,
 				MediaFileID:   first.MediaFileID,
@@ -1713,7 +1714,7 @@ func TestEpisodeRepositoryFailures(t *testing.T) {
 			stored := seedEpisode(t, db, root.ID, series.ID, season.ID, 1, 1, "Geheimnisse")
 			runDirect(t, path, `UPDATE episode SET added_at = '`+unreadableAdded+`'`)
 
-			episode, err := db.Episodes().Upsert(t.Context(), library.Episode{
+			episode, err := storagetest.UpsertEpisode(t.Context(), db, library.Episode{
 				SeriesID:      series.ID,
 				SeasonID:      season.ID,
 				MediaFileID:   stored.MediaFileID,
@@ -1726,7 +1727,7 @@ func TestEpisodeRepositoryFailures(t *testing.T) {
 				t.Fatalf("Upsert() over a row with an unreadable added_at = nil, want an error; it "+
 					"returned %+v", episode)
 			}
-			if want := "writing an episode"; !strings.Contains(err.Error(), want) {
+			if want := "writing episodes"; !strings.Contains(err.Error(), want) {
 				t.Errorf("Upsert() = %v, want the message to carry %q", err, want)
 			}
 			if !strings.Contains(err.Error(), unreadableAdded) {

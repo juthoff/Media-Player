@@ -54,6 +54,7 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 	"github.com/juthoff/Media-Player/server/migrations"
 )
 
@@ -129,8 +130,8 @@ func TestTitleGenres(t *testing.T) {
 		season := seedSeason(t, db, series.ID, 1)
 		episode := seedEpisode(t, db, shows.ID, series.ID, season.ID, 1, 1, "Geheimnisse")
 		episode.Genres = []string{"Mystery"}
-		if _, err := db.Episodes().Upsert(t.Context(), episode); err != nil {
-			t.Fatalf("Episodes().Upsert() with genres = %v, want nil", err)
+		if _, err := storagetest.UpsertEpisode(t.Context(), db, episode); err != nil {
+			t.Fatalf("UpsertEpisode() with genres = %v, want nil", err)
 		}
 
 		for _, reap := range []struct{ libraryID, fileID string }{
@@ -449,9 +450,9 @@ func TestTitleGenres(t *testing.T) {
 		tagEpisode := func(episode library.Episode, genres ...string) library.Episode {
 			t.Helper()
 			episode.Genres = genres
-			stored, err := db.Episodes().Upsert(t.Context(), episode)
+			stored, err := storagetest.UpsertEpisode(t.Context(), db, episode)
 			if err != nil {
-				t.Fatalf("Episodes().Upsert(%q) = %v, want nil", episode.Title, err)
+				t.Fatalf("UpsertEpisode(%q) = %v, want nil", episode.Title, err)
 			}
 			return stored
 		}

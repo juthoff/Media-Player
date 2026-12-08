@@ -13,7 +13,7 @@
 //     row behind
 //  201. a probed file's tracks round-trip in stream order — checks: every
 //     field of AudioTracks and SubtitleTracks and TracksProbed from
-//     GetWithTracks, and that Get and GetByLocation load neither list
+//     GetWithTracks, and that Get and MediaFileByLocation load neither list
 //  202. a re-probe updates a track in place — checks: the changed fields from
 //     Get, and that the row's created_at survives
 //  203. a track the re-probe no longer finds is retired, not dropped — checks:
@@ -64,6 +64,7 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // trackRows returns every row a track table holds for a file, retired ones
@@ -136,7 +137,7 @@ func withTracks(t *testing.T, db *storage.DB, file library.MediaFile,
 	file.AudioTracks = audio
 	file.SubtitleTracks = subs
 	file.TracksProbed = true
-	stored, err := db.MediaFiles().Upsert(t.Context(), file)
+	stored, err := storagetest.UpsertMediaFile(t.Context(), db, file)
 	if err != nil {
 		t.Fatalf("Upsert() with tracks = %v, want nil", err)
 	}
@@ -244,7 +245,7 @@ func TestMediaFileTracks(t *testing.T) {
 	t.Run("a probed file's tracks round-trip in stream order", func(t *testing.T) {
 		// Attributes checked: every field of both lists and TracksProbed from
 		// GetWithTracks, written out of stream order; and that Get and
-		// GetByLocation load neither list.
+		// MediaFileByLocation load neither list.
 		t.Parallel()
 
 		db := openIndex(t)
@@ -263,11 +264,11 @@ func TestMediaFileTracks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Get() = %v, want nil", err)
 		}
-		byLocation, err := db.MediaFiles().GetByLocation(t.Context(), films.ID, "Manitu.mp4")
+		byLocation, err := storagetest.MediaFileByLocation(t.Context(), db, films.ID, "Manitu.mp4")
 		if err != nil {
-			t.Fatalf("GetByLocation() = %v, want nil", err)
+			t.Fatalf("MediaFileByLocation() = %v, want nil", err)
 		}
-		for what, read := range map[string]library.MediaFile{"Get": plain, "GetByLocation": byLocation} {
+		for what, read := range map[string]library.MediaFile{"Get": plain, "MediaFileByLocation": byLocation} {
 			assertTracks(t, what, read, nil, nil)
 			if read.TracksProbed {
 				t.Errorf("%s: TracksProbed = true, want false", what)
@@ -459,7 +460,7 @@ func TestMediaFileTracks(t *testing.T) {
 		walked := readBack
 		walked.ProbedAt = nil
 		for what, row := range map[string]library.MediaFile{"a row read through Get": readBack, "an unprobed row": walked} {
-			if _, err := db.MediaFiles().Upsert(t.Context(), row); err != nil {
+			if _, err := storagetest.UpsertMediaFile(t.Context(), db, row); err != nil {
 				t.Fatalf("Upsert() of %s = %v, want nil", what, err)
 			}
 			assertTracks(t, "after writing back "+what, mustGetFile(t, db, file.ID),

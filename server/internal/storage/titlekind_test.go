@@ -48,6 +48,7 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
 // kindFixture is one file indexed under both kinds at once — the state a
@@ -78,7 +79,7 @@ func seedBothKinds(t *testing.T, relativePath string, db *storage.DB, path strin
 	movie := seedMovie(t, db, root.ID, file.ID, "Pilot")
 	series := seedSeries(t, db, root.ID, fixtureFolder(relativePath))
 	season := seedSeason(t, db, series.ID, 1)
-	episode, err := db.Episodes().Upsert(t.Context(), library.Episode{
+	episode, err := storagetest.UpsertEpisode(t.Context(), db, library.Episode{
 		SeriesID:      series.ID,
 		SeasonID:      season.ID,
 		MediaFileID:   file.ID,
