@@ -93,6 +93,12 @@ GIT_DIRTY     := $(if $(GIT_COMMIT),$(shell git -C $(REPO_ROOT) diff --quiet HEA
 # the environment, unless `make -e`) keeps it out of the binary.
 VERSION       := $(ADDON_VERSION)$(if $(GIT_COMMIT),+$(GIT_COMMIT)$(GIT_DIRTY))
 GO_LDFLAGS    := -X main.version=$(VERSION)
+# The compile every server binary shares: build-server and the two cross-builds
+# differ only in GOOS/GOARCH and the -o path. -trimpath keeps the building
+# machine's absolute paths out of the binary, which matters because the same
+# flag set produces the artifact shipped to the Pi. Recursively expanded (=), so
+# each recipe reads GO and GO_LDFLAGS when it runs, as a spelled-out line would.
+GO_BUILD       = $(GO) build -C $(SERVER_DIR) -trimpath -ldflags '$(GO_LDFLAGS)'
 
 # A bare `make` lists the targets rather than building anything.
 .DEFAULT_GOAL := help
@@ -142,13 +148,11 @@ check-generated:
 ## build: build the web assets and the server binary
 build: build-web build-server
 
-# Compiles the entrypoint into bin/mediaserver. -trimpath keeps the building
-# machine's absolute paths out of the binary, which matters because the same
-# flag set produces the artifact shipped to the Pi.
+# Compiles the entrypoint into bin/mediaserver, with the flags of GO_BUILD.
 ## build-server: compile the server for this machine into bin/mediaserver
 build-server:
 	@mkdir -p $(BIN_DIR)
-	$(GO) build -C $(SERVER_DIR) -trimpath -ldflags '$(GO_LDFLAGS)' -o $(BINARY) $(SERVER_PKG)
+	$(GO_BUILD) -o $(BINARY) $(SERVER_PKG)
 
 # Builds every workspace that defines a build script. Silently does nothing
 # while web/ is still a stub, and skips the npm build, with a message, where npm
@@ -204,18 +208,20 @@ check-webui-embedded: build
 # constraint is verifiable on any machine. Depends on build-web for the same
 # reason `build` does — server/internal/webui embeds the bundle, so an arm64
 # build without it would ship a server with no UI.
+#
+# build-linux-amd64 is the amd64 half of the development image (deploy/image),
+# for a laptop or a server that is not a Pi; nothing ships that binary to Home
+# Assistant.
+#
+# One static pattern rule builds both: the stem ($*) is the architecture, used
+# as GOARCH and as the suffix of the binary's name. The list in front names the
+# only two targets the rule applies to, so build-linux-<anything else> has no
+# rule.
 ## build-linux-arm64: cross-compile the add-on binary for the Raspberry Pi
-build-linux-arm64: build-web
-	@mkdir -p $(BIN_DIR)
-	GOOS=linux GOARCH=arm64 $(GO) build -C $(SERVER_DIR) -trimpath -ldflags '$(GO_LDFLAGS)' -o $(BINARY)-linux-arm64 $(SERVER_PKG)
-
-# The amd64 half of the development image (deploy/image), for a laptop or a
-# server that is not a Pi. Same flags and the same build-web dependency as
-# build-linux-arm64; nothing ships this binary to Home Assistant.
 ## build-linux-amd64: cross-compile the server for linux/amd64 (development image)
-build-linux-amd64: build-web
+build-linux-arm64 build-linux-amd64: build-linux-%: build-web
 	@mkdir -p $(BIN_DIR)
-	GOOS=linux GOARCH=amd64 $(GO) build -C $(SERVER_DIR) -trimpath -ldflags '$(GO_LDFLAGS)' -o $(BINARY)-linux-amd64 $(SERVER_PKG)
+	GOOS=linux GOARCH=$* $(GO_BUILD) -o $(BINARY)-linux-$* $(SERVER_PKG)
 
 # The add-on folder, assembled flat in bin/addon/: the manifest, the Dockerfile,
 # run.sh, the jq program and the binary. It is the Docker build context for

@@ -52,20 +52,26 @@ fi
 # in front of grep -I, a smudge filter) cannot rewrite what the passes read.
 # $GIT_DIR/info/attributes, core.attributesFile and core.autocrlf still apply;
 # git before 2.40 ignores the variable entirely.
-snapshot_failed() {
-  echo "check-binaries: could not snapshot the index — cannot verify tracked files." >&2
+#
+# fail <what> ends the guard at status 1 with "check-binaries: <what> — cannot
+# verify tracked files." on stderr. Every scan that cannot finish goes through
+# it, so a scan that breaks partway stops the guard instead of passing as
+# "nothing found". Each *_failure variable is one such <what>.
+fail() {
+  echo "check-binaries: $1 — cannot verify tracked files." >&2
   exit 1
 }
+snapshot_failure="could not snapshot the index"
 # The snapshot is the mktemp directory itself, which exists even when
 # checkout-index writes nothing (an empty index, or one of only gitlinks), so
 # the `cd "$snapshot"` below cannot fail on a missing directory.
 # The scrubbed-PATH tests in server/check_binaries_script_test.go link mktemp
 # and rm for this block; any new program run before the passes must be linked
 # there too.
-snapshot=$(mktemp -d "${TMPDIR:-/tmp}/check-binaries.XXXXXX") || snapshot_failed
+snapshot=$(mktemp -d "${TMPDIR:-/tmp}/check-binaries.XXXXXX") || fail "$snapshot_failure"
 trap 'rm -rf "$snapshot"' EXIT
-empty_tree=$(git hash-object -t tree /dev/null) || snapshot_failed
-GIT_ATTR_SOURCE=$empty_tree git checkout-index -a --ignore-skip-worktree-bits --prefix="$snapshot/" || snapshot_failed
+empty_tree=$(git hash-object -t tree /dev/null) || fail "$snapshot_failure"
+GIT_ATTR_SOURCE=$empty_tree git checkout-index -a --ignore-skip-worktree-bits --prefix="$snapshot/" || fail "$snapshot_failure"
 
 # tracked_paths prints `git ls-files -z`, with a top-level path named "-"
 # written as "./-": file(1) and grep both read stdin for a bare "-" operand,
@@ -139,11 +145,8 @@ tracked_paths() {
 # no operand is a usage error. -h keeps file(1) from following a tracked
 # symlink, which it otherwise does when POSIXLY_CORRECT is set, out of the
 # snapshot to a host file (#850).
-mime_failed() {
-  echo "check-binaries: the MIME scan failed (git, xargs, file(1) or grep exited non-zero) — cannot verify tracked files." >&2
-  exit 1
-}
-mime=$(tracked_paths | (cd "$snapshot" && xargs -0 -r file -h --mime-type --)) || mime_failed
+mime_failure="the MIME scan failed (git, xargs, file(1) or grep exited non-zero)"
+mime=$(tracked_paths | (cd "$snapshot" && xargs -0 -r file -h --mime-type --)) || fail "$mime_failure"
 # binary_mime_types holds the names described above, one ERE fragment per line
 # for what follows `application/` (#855), so a diff shows which name changed and
 # each can carry its own comment. Escape every "." and "+" that is literal. The
@@ -191,7 +194,7 @@ binary_mime_pattern=$(IFS='|'; printf '%s' "${binary_mime_types[*]}")
 offenders=$(
   printf '%s\n' "$mime" \
     | grep -E ":[[:space:]]*application/(${binary_mime_pattern})\$"
-) || [ "$?" -le 1 ] || mime_failed
+) || [ "$?" -le 1 ] || fail "$mime_failure"
 
 status=0
 
@@ -329,9 +332,14 @@ tracked_files() {
 # Single-quoted so $@ and $? expand in the inner sh. In each `sh -c "$grep_batch" grep ...`
 # call the bare `grep` is that shell's $0, not a second command; the flags start after it.
 grep_batch='grep "$@"; [ "$?" -le 1 ]'
-base64_failed() {
-  echo "check-binaries: the base64 scan failed (grep could not read a tracked file or could not run, or git could not read a symlink's link text or list the tracked paths) — cannot verify tracked files." >&2
-  exit 1
+base64_failure="the base64 scan failed (grep could not read a tracked file or could not run, or git could not read a symlink's link text or list the tracked paths)"
+# snapshot_grep <grep arguments> runs grep with those arguments over every
+# tracked regular file, inside the snapshot, in xargs batches, and prints what
+# grep prints. Its status is non-zero when listing the paths, the `cd` or xargs
+# fails, or a batch's grep exits above 1. -r keeps xargs from running a grep with no file operand,
+# which would read stdin, when no regular file is tracked.
+snapshot_grep() {
+  tracked_files | (cd "$snapshot" && xargs -0 -r sh -c "$grep_batch" grep "$@" --)
 }
 # count_matches <regex> <text> prints how many lines of text match the ERE
 # regex. grep -c still prints 0 when it exits 1 on no match, so the count is
@@ -341,24 +349,20 @@ count_matches() {
   printf '%s\n' "$2" | grep -c -E -e "$1" || [ "$?" -le 1 ]
 }
 
-unwrapped=$(
-  tracked_files \
-    | (cd "$snapshot" && xargs -0 sh -c "$grep_batch" grep -I -l -E -e "$unwrapped_re" --)
-) || base64_failed
+unwrapped=$(snapshot_grep -I -l -E -e "$unwrapped_re") || fail "$base64_failure"
 
 # -H keeps the path prefix even when xargs hands grep a single file; the count
 # is whatever follows the last colon.
 wrapped=$(
-  tracked_files \
-    | (cd "$snapshot" && xargs -0 sh -c "$grep_batch" grep -I -H -c -E -e "$wrapped_re" --) \
+  snapshot_grep -I -H -c -E -e "$wrapped_re" \
     | while IFS= read -r line; do
         # INVARIANT: keep the if-form, as in tracked_files: a status-1 last iteration
-        # would reach `|| base64_failed` through pipefail and fail a clean tree.
+        # would reach `|| fail "$base64_failure"` through pipefail and fail a clean tree.
         if [ "${line##*:}" -ge "$wrapped_min_lines" ]; then
           echo "${line%:*}"
         fi
       done
-) || base64_failed
+) || fail "$base64_failure"
 
 # Files holding a NUL byte. `grep -I` skips such a file when the NUL is early
 # enough for it to notice, so the two passes above never see it, and file(1)
@@ -385,12 +389,9 @@ wrapped=$(
 # The probe is stdin from the builtin printf: no file to collide with a tracked
 # path, and nothing new for the scrubbed-PATH tests to link.
 if ! printf 'probe\000line\n' | grep -a -q -e "$nul_re"; then
-  base64_failed
+  fail "$base64_failure"
 fi
-grep_binary=$(
-  tracked_files \
-    | (cd "$snapshot" && xargs -0 -r sh -c "$grep_batch" grep -a -l -e "$nul_re" --)
-) || base64_failed
+grep_binary=$(snapshot_grep -a -l -e "$nul_re") || fail "$base64_failure"
 
 # A symlink's own link text is never read by the passes above: tracked_files
 # drops every symlink, and file(1) reports inode/symlink. Git stores that text
@@ -405,7 +406,7 @@ grep_binary=$(
 # commit until it is resolved, which stages it at stage 0 for this pass (#870).
 # A grep status of 0 or 1 is a result; anything higher, a cat-file that fails,
 # or a here-string bash cannot create ends the loop at status 1 so the caller's
-# `|| base64_failed` stops the guard.
+# `|| fail "$base64_failure"` stops the guard.
 symlink_offenders() {
   # The tab sits in a variable because bash 3.2 (macOS /bin/bash) does not
   # expand $'\t' inside a double-quoted ${...%%...} or ${...#...} pattern.
@@ -432,7 +433,7 @@ symlink_offenders() {
   done
 }
 
-symlinks=$(symlink_offenders) || base64_failed
+symlinks=$(symlink_offenders) || fail "$base64_failure"
 
 # distinct_tracked_paths prints `git ls-files -z` with adjacent repeats of a
 # path removed, for the two path-name passes below. An unmerged path is listed
@@ -477,7 +478,7 @@ distinct_tracked_paths() {
 # Bash's own =~ does the matching, so a name holding a newline stays one unit
 # and no program beyond git runs. distinct_tracked_paths feeds a pipeline rather
 # than a process substitution, whose status bash drops, so under pipefail a git
-# that fails ends the function non-zero and the caller's `|| base64_failed`
+# that fails ends the function non-zero and the caller's `|| fail "$base64_failure"`
 # stops the guard. The wrapped list is printed inside the same braces because
 # the loop's variables live in the pipeline's subshell. An unmerged path is
 # judged once (see distinct_tracked_paths).
@@ -531,7 +532,7 @@ path_offenders() {
   }
 }
 
-paths=$(path_offenders) || base64_failed
+paths=$(path_offenders) || fail "$base64_failure"
 
 # mixed_offenders prints every tracked path holding an upper-case letter and a
 # digit (see mixed_min_total) when the base64 and base64url characters of those
@@ -565,7 +566,7 @@ mixed_offenders() {
   }
 }
 
-mixed=$(mixed_offenders) || base64_failed
+mixed=$(mixed_offenders) || fail "$base64_failure"
 
 report "text files must not carry an encoded payload (a base64 or base64url run of ${unwrapped_min_run}+ characters on one line):" "$unwrapped"
 report "text files must not carry an encoded payload (${wrapped_min_lines}+ lines of pure base64 or base64url, ${wrapped_min_width}+ characters wide):" "$wrapped"
