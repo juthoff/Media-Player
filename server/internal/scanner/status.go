@@ -280,7 +280,7 @@ const maxReportUnmatched = 500
 // mount was willing to spell.
 //
 // The bound counts the Path as stored, which is the escaped form
-// naming.EscapeLookalikePath or naming.EscapeControlAndBidi writes, up to ten
+// textsafe.EscapeLookalikePath or textsafe.EscapeControlAndBidi writes, up to ten
 // runes for each rune it spells out and six for each invalid byte, so an
 // escaped path reaches the cut sooner than the name on disk would. The cut
 // ignores escape boundaries and leaves no marker, so a cut Path can end inside

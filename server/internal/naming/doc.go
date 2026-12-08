@@ -143,11 +143,19 @@
 // that rune. One between two letters is never at an edge and is left exactly
 // as it was typed.
 //
-// That judgement of what renders as nothing is exported as VisiblyEmpty, for
-// the one caller outside this package with text of its own to ask it of:
+// That judgement of what renders as nothing is textsafe.VisiblyEmpty, which
+// one caller outside this package asks of text of its own:
 // internal/api refuses a pairing device's name as missing when, stripped and
 // collapsed, it is nothing but those runes, which is no title but takes the
 // same answer (#369).
+//
+// The scrub itself, that judgement, the rendering the lookalike rules below
+// compare names by and the escapes a report row's path is written through are
+// internal/textsafe's, a leaf package this one imports: they are about
+// untrusted text on its way to a screen rather than about paths, and
+// internal/api, internal/scanner and internal/media put text of their own
+// through them. What stays here is every rule that reads a path — which part
+// of a name is a title, which claimants collide, and what is reported.
 //
 // A series folder that is nothing but control or bidi-formatting characters is
 // a name this package cannot leave with a real title, so it marks them
@@ -485,7 +493,7 @@
 // folders.
 //
 // Reported as they are, the claimants would draw alike in the scan report too,
-// so EscapeLookalikePath writes out whatever this comparison folds away that
+// so textsafe.EscapeLookalikePath writes out whatever this comparison folds away that
 // draws nothing — an extension, padding or separator twin already reads apart;
 // internal/scanner applies it to every lookalike row, and to any ordinary row
 // that would draw like one (#494), and marks the claimant the index already
@@ -527,7 +535,7 @@
 //
 // Two kinds of near-twin are deliberately not folded. A letter from another
 // script that merely looks the same, a Cyrillic "а" for a Latin "a", is a
-// different character: renderedName folds no scripts, recognising such a
+// different character: textsafe.RenderedName folds no scripts, recognising such a
 // letter as a lookalike needs the Unicode confusables data this package does
 // not carry, and a mixed-script library has every right to two series folders
 // "Cap" and "Сар". A compatibility variant, such as a fullwidth letter or a
@@ -604,10 +612,10 @@
 // immediately followed by corruption, since nothing about that shape is
 // ambiguous; it does not resolve the mixed case, which would need an
 // extension allow-list this package deliberately doesn't have. A related
-// leak — U+200C/U+200D, kept rather than dropped by StripControlAndBidi, can
+// leak — U+200C/U+200D, kept rather than dropped by textsafe.StripControlAndBidi, can
 // defeat the same bound with no invalid byte involved — is closed instead
 // (#338), by a carve-out scoped to the boundary scrub alone rather than to
-// StripControlAndBidi itself, since the two runes are genuine title content
+// textsafe.StripControlAndBidi itself, since the two runes are genuine title content
 // wherever something visible is still standing beside them. Two other places
 // do not carry them through either, each for that same reason read a
 // different way: the series-folder marking above marks them rather than
@@ -616,7 +624,7 @@
 // what stands beside it there is on one side only (#387). See stripExtension's
 // own doc for the full reasoning behind the boundary carve-out. Every other
 // non-whitespace rune that draws nothing is discounted there too, but only
-// when it trails the suffix (#452): StripControlAndBidi keeps those runes
+// when it trails the suffix (#452): textsafe.StripControlAndBidi keeps those runes
 // everywhere, and a Hangul filler ahead of letters, as in "Mr." + U+3164 +
 // "Rob", is a space stand-in in a title rather than noise after an extension.
 //

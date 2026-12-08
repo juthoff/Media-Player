@@ -61,6 +61,7 @@ follow a Netflix-inspired design
 | `server/internal/storage/` | SQLite, migrations and repositories. |
 | `server/internal/storage/storagetest/` | Test support only: the one-row file and episode writes and the lookup of a file's row by path that tests outside `storage/` share. Never imported by shipped code. |
 | `server/internal/streaming/` | HTTP range serving and HMAC-signed stream URLs. |
+| `server/internal/textsafe/` | Makes untrusted text safe to show — a file or folder name, a tag, a pairing device's name, a Host header: strips control, bidi-formatting and other invisible characters, tests whether what is left draws anything, folds a name to what it looks like for the lookalike rules, and escapes a reported path so no such character is lost or hidden. A leaf: it imports no other package of the module. |
 | `server/internal/webui/` | `go:embed` of the built web assets. |
 | `server/migrations/` | Schema migrations. |
 | `server/*_test.go` | Repo-level checks: the contract, the codegen script, the Makefile and the CI workflow. They sit at the module root rather than in a package because their subject is a repository artefact, and this is the only Go module `make test` runs. |

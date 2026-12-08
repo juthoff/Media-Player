@@ -20,13 +20,14 @@ contains.
 | `library/` | The domain: movies, series, seasons, episodes. **No I/O.** | real |
 | `media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection, thumbnail extraction and subtitle conversion to WebVTT. | real |
 | `memlimit/` | A re-exec trampoline that bounds a child process's total virtual memory. | real |
-| `naming/` | Path and episode-number parsing, including the per-season absolute-versus-relative detection. | real |
+| `naming/` | Path and episode-number parsing, including the per-season absolute-versus-relative detection, and the rules for which names collide as lookalikes. Its text-safety helpers are `textsafe/`'s. | real |
 | `realffmpeg/` | Test support only: the linux-plus-real-binaries skip gates and the 50 MiB-fonts Matroska the memory-ceiling tests of `media/` and `scanner/` share. Imported from `_test.go` files, never from shipped code. | real |
 | `rootdir/` | Opens a library root or the thumbnail cache as an `*os.Root`, refusing one that is a symlink or not the directory its Lstat saw. | real |
 | `scanner/` | The incremental walk: reconcile what is on disk against what is in the index, convert each text subtitle track once, and sweep the thumbnail and subtitle caches. | real |
 | `storage/` | SQLite, migrations and repositories. | real |
 | `storage/storagetest/` | Test support only: the one-row file and episode writes and the lookup of a file's row by path that the tests of `api/`, `scanner/`, `streaming/` and `cmd/mediaserver` share, built on `storage/`'s batch calls. Imported from `_test.go` files, never from shipped code. | real |
 | `streaming/` | HTTP range serving and HMAC-signed stream URLs. | real |
+| `textsafe/` | Makes untrusted text safe to show: strips control, bidi-formatting and other invisible characters from display text, tests whether what is left draws anything, folds a name to what it looks like for the lookalike rules, and escapes a reported path so no such character is lost or hidden. **No I/O, no parsing.** | real |
 | `webui/` | `go:embed` of the built web assets, and the handler that serves them. | real |
 
 ## How it fits together
@@ -50,6 +51,7 @@ contains.
       library/  ─── types and shared rules only; imported by the packages above, imports none of them
       rootdir/  ─── opens a confined directory for api/, scanner/, media/ and streaming/; imports nothing internal
       addrgroup/ ── the address-group key for api/'s connection cap and storage/'s pairing cap; imports nothing internal
+      textsafe/ ─── strips, folds and escapes untrusted text for naming/, scanner/, media/, api/ and config/; imports nothing internal
       fakeexec/ ─── stand-in executables for media/ and scanner/ tests only; imports nothing internal
       realffmpeg/ ─ real-ffmpeg skip gates and fixtures for media/ and scanner/ tests only; imports nothing internal
       storage/storagetest/ ─ index fixtures for api/, scanner/, streaming/ and cmd/mediaserver tests only; imports storage/ and library/

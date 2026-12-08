@@ -210,7 +210,7 @@ func TestReadSidecar(t *testing.T) {
 		{
 			name: "whitespace controls other than newline and tab are dropped",
 			// &#13; is CR; &#133; and \u0085 are both NEL — controls
-			// naming.StripControlAndBidi keeps for a title.
+			// textsafe.StripControlAndBidi keeps for a title.
 			content: "<movie><plot>Erste&#13;Zeile und&#133;zweite\u0085Zeile.</plot></movie>",
 			want:    "ErsteZeile undzweiteZeile.",
 		},

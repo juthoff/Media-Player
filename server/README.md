@@ -12,7 +12,7 @@ plays: `streaming/` issues short-lived HMAC-signed URLs and range-serves the ori
 them, never re-encoding anything. And it now authenticates: `auth/` runs the contract's two-code
 pairing flow, stores each device's token as a hash, and checks the credential on every request that
 needs one, with the admin token kept separate from a device's. `config/`, `library/`, `storage/`,
-`naming/`, `scanner/`, `api/`, `streaming/` and `auth/` are real, and so are the schema migrations
+`naming/`, `textsafe/`, `scanner/`, `api/`, `streaming/` and `auth/` are real, and so are the schema migrations
 in `migrations/`.
 `media/` inspects a file with `ffprobe` and rules on whether it can be direct-played, grabs a
 frame with `ffmpeg` for the thumbnail a scan caches, and runs `ffmpeg` once more over each text
@@ -45,8 +45,8 @@ web client, which every path no operation claims is served from
 Four direct dependencies, all deliberate: `github.com/oapi-codegen/runtime` (parameter binding,
 which the generated code is written against), `gopkg.in/yaml.v3` (the configuration file, and the
 tests that parse the contract — pure Go with no transitive dependencies), `golang.org/x/text`
-(only `unicode/norm`, so `internal/naming` compares series-folder, season-folder and episode file
-names in Unicode canonical form; the standard library's copy is vendored and cannot be imported) and
+(only `unicode/norm`, so `internal/textsafe` renders the series-folder, season-folder and episode
+file names `internal/naming` compares in Unicode canonical form; the standard library's copy is vendored and cannot be imported) and
 `modernc.org/sqlite` (the index). The last is the only one with a dependency tree of its own, and
 every package in it is pure Go: that is the point of choosing it over the cgo driver, and
 `make build-linux-arm64` is what proves it still holds. Everything else in `go.mod` is indirect,
@@ -91,7 +91,7 @@ compares (`.gitattributes`, `.gitignore`, `.claude/hooks/allow-tracked-source-ed
 `.claude/hooks/format-on-edit.sh`, `.claude/rules/contract.md`, `docs/architecture.md`). A bare `go test ./...` can report a stale pass after editing any of those.
 
 `go test` runs a fuzz target's seeds and nothing more, and no make target fuzzes. The module has two
-fuzz targets, both in `internal/naming`: `FuzzEscapeLookalikePath` holds the lookalike-row escape to
+fuzz targets, both in `internal/textsafe`: `FuzzEscapeLookalikePath` holds the lookalike-row escape to
 its guarantees, and `FuzzEscapeControlAndBidi` holds the ordinary-row escape to its own and keeps the
 two forms disjoint. Both also check the width bounds `internal/scanner`'s walk charges its byte
 budgets by — neither form narrower than the path, the lookalike form never narrower than the ordinary
@@ -100,8 +100,8 @@ walk actually reads, to the length of the lookalike form it stands for. `go test
 target at a time, so to explore beyond their seeds run
 
 ```sh
-go test -C server -fuzz '^FuzzEscapeLookalikePath$' ./internal/naming
-go test -C server -fuzz '^FuzzEscapeControlAndBidi$' ./internal/naming
+go test -C server -fuzz '^FuzzEscapeLookalikePath$' ./internal/textsafe
+go test -C server -fuzz '^FuzzEscapeControlAndBidi$' ./internal/textsafe
 ```
 
 until interrupted or for a set `-fuzztime`; a failing input lands in that package's

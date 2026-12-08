@@ -103,7 +103,7 @@ const (
 	// one setting Han beside Latin, is never withheld for it. Rows an older
 	// build persisted keep the earlier text until a scan of their library gets
 	// as far as replacing its findings. The scanner reports each claimant's
-	// path escaped through EscapeLookalikePath, and the one the index already plays
+	// path escaped through textsafe.EscapeLookalikePath, and the one the index already plays
 	// under its own Indexed variant of this reason (#424). The text names the
 	// extension, padding and punctuation twins outright, because on the share
 	// they look plainly different (#430). It names no count of claimants, and
@@ -136,7 +136,7 @@ const (
 	// season word in front of a title is always Latin. As for
 	// ReasonConfusableEpisode, the text names a spliced title as a cause of its
 	// own, because such a winner is withheld with no lookalike beside it (#534).
-	// The scanner reports each file's path escaped through EscapeLookalikePath,
+	// The scanner reports each file's path escaped through textsafe.EscapeLookalikePath,
 	// and a file the index already plays under its own Indexed variant of this
 	// reason (#424). Like ReasonConfusableEpisode, the text names no count of
 	// claimants, so it stays true for the third folder's files (#475).
@@ -150,7 +150,7 @@ const (
 	// pick: every lookalike folder's files are reported, nothing is written for
 	// any of them, and what an earlier scan indexed for them stays as it was
 	// (#414). The scanner reports each file's path escaped through
-	// EscapeLookalikePath, and a file the index already plays under its own
+	// textsafe.EscapeLookalikePath, and a file the index already plays under its own
 	// Indexed variant of this reason. The text speaks of this folder and
 	// another rather than of two, because three spellings of one name are
 	// withheld the same way (#475). Unlike the episode and season reasons it

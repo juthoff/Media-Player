@@ -267,8 +267,8 @@ const (
 	zeroWidthSpace = string(rune(0x200B))
 )
 
-// The report paths of the twins above, as naming.EscapeLookalikePath writes
-// them into a lookalike row (#424): every difference renderedName folds away
+// The report paths of the twins above, as textsafe.EscapeLookalikePath writes
+// them into a lookalike row (#424): every difference textsafe.RenderedName folds away
 // spelled out as a literal backslash escape, so the two claimants of a
 // withheld slot are told apart on screen. Raw strings, so each backslash is
 // the one a household reads.
@@ -282,10 +282,10 @@ const (
 	episodeTwoZeroWidthTwinEscaped = `02 - Lügen\u{200B}.mp4`
 	// lookalikeSeasonFolderEscaped is the " Season 01" folder of the
 	// lookalike-folder scenario with its leading space escaped, since
-	// renderedName trims it.
+	// textsafe.RenderedName trims it.
 	lookalikeSeasonFolderEscaped = `\u{20}Season 01`
 	// lookalikeSeriesFolderEscaped is lookalikeSeriesFolder with its
-	// combining grapheme joiner escaped, since renderedName drops it (#414).
+	// combining grapheme joiner escaped, since textsafe.RenderedName drops it (#414).
 	lookalikeSeriesFolderEscaped = `Dark\u{34F}`
 )
 
@@ -1806,7 +1806,7 @@ func TestRescan(t *testing.T) {
 			// cyrillicCap is "Сар": U+0421 CYRILLIC CAPITAL LETTER ES, U+0430
 			// CYRILLIC SMALL LETTER A and U+0440 CYRILLIC SMALL LETTER ER.
 			cyrillicCap = string(rune(0x0421)) + string(rune(0x0430)) + string(rune(0x0440))
-			// cyrillicCapEscaped is cyrillicCap as naming.EscapeLookalikePath
+			// cyrillicCapEscaped is cyrillicCap as textsafe.EscapeLookalikePath
 			// writes it in a Latin path: one escape per letter.
 			cyrillicCapEscaped = `\u{421}\u{430}\u{440}`
 		)
@@ -1866,7 +1866,7 @@ func TestRescan(t *testing.T) {
 			cyrillicCap = string(rune(0x0421)) + string(rune(0x0430)) + string(rune(0x0440))
 			// cyrillicCapEscaped is cyrillicCap written out letter by letter.
 			cyrillicCapEscaped = `\u{421}\u{430}\u{440}`
-			// combiningGraphemeJoiner is U+034F, which renderedName drops, so
+			// combiningGraphemeJoiner is U+034F, which textsafe.RenderedName drops, so
 			// "1883" with it appended draws like "1883".
 			combiningGraphemeJoiner = string(rune(0x034F))
 			// seriesTwin is the 1883 folder with the joiner appended.

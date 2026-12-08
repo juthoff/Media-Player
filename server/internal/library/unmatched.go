@@ -28,12 +28,12 @@ type UnmatchedFile struct {
 	//
 	// It is not always the bytes on disk. The scanner writes control and bidi
 	// characters, whitespace other than U+0020, invalid UTF-8 and a backslash
-	// out as escapes through naming.EscapeControlAndBidi (#488, #664), and
+	// out as escapes through textsafe.EscapeControlAndBidi (#488, #664), and
 	// under the lookalike reasons —
 	// and for the truncation row of a lookalike series folder too large to
 	// number, and for any other row whose path would draw exactly like one of
 	// those rows' paths under the same library root — writes it through
-	// naming.EscapeLookalikePath instead, which also spells out what would
+	// textsafe.EscapeLookalikePath instead, which also spells out what would
 	// otherwise draw alike (#424, #444, #494). Either way
 	// a backslash escape stands for a rune, as \u{200B} does, or for a byte,
 	// as \x{FF} does, and never for text in the name. Do not open a file by it.

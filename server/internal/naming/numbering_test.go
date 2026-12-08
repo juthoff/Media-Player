@@ -2098,7 +2098,7 @@ func TestParseSeriesNumbering(t *testing.T) {
 			{
 				// The winner's own title mixes Latin and Cyrillic letters, and
 				// it is a different length from its rival's, so no position-by-
-				// position pairing catches it; mixedScripts does (#502). "Season"
+				// position pairing catches it; textsafe.MixedScripts does (#502). "Season"
 				// sorts before "Staffel", so the mixed title is beatsClaim's
 				// winner.
 				name: "a winner whose title mixes Latin and Cyrillic letters beside another titled folder",
@@ -2269,7 +2269,7 @@ func TestParseSeriesNumbering(t *testing.T) {
 				},
 			},
 			{
-				// Case is visible, so it is not a lookalike: renderedName folds
+				// Case is visible, so it is not a lookalike: textsafe.RenderedName folds
 				// nothing, and two names a household can tell apart on screen
 				// stay an ordinary duplicate with the byte tie-break deciding.
 				name: "two folders differing only in case",

@@ -963,8 +963,8 @@
 // any of the three levels — is reported under
 // ReasonConfusableEpisodeIndexed, ReasonConfusableSeasonFolderIndexed or
 // ReasonConfusableSeriesFolderIndexed instead of its base reason, and every
-// lookalike row's path is escaped through naming.EscapeLookalikePath rather
-// than the naming.EscapeControlAndBidi every other row takes: the lookalike
+// lookalike row's path is escaped through textsafe.EscapeLookalikePath rather
+// than the textsafe.EscapeControlAndBidi every other row takes: the lookalike
 // form writes out whatever the two names differ by, so each keeps a row that
 // reads apart from the other (#424; see incumbentReason and dedupeFindings).
 // A withheld series folder too large to number takes it for its truncation
@@ -1018,7 +1018,7 @@
 // machine without the count ever being reached. maxWalkedBytes is what
 // makes the assumption unnecessary. It charges each ordinary file path at the
 // width a report could write it at — the wider of the two forms,
-// naming.EscapeLookalikePath's, read off naming.EscapedLookalikeWidth, on
+// textsafe.EscapeLookalikePath's, read off textsafe.EscapedLookalikeWidth, on
 // every root, since a movie root can hold a series of TV-Show-tagged files
 // whose rows are lookalike claimants too (#547, #601) — without building the
 // string, rather than at its width on disk — up to six times as

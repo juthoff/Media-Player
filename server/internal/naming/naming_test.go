@@ -198,7 +198,7 @@ const (
 	// replacementChar is U+FFFD: what ParseSeries' last-resort title fallback
 	// marks a control, bidi, joiner, whitespace or default-ignorable character
 	// as (#420), what
-	// StripControlAndBidi substitutes for an invalid UTF-8 byte, and — used as
+	// textsafe.StripControlAndBidi substitutes for an invalid UTF-8 byte, and — used as
 	// a case's input rather than only its expected output — a validly-encoded
 	// U+FFFD a filename can carry on its own, indistinguishable from either of
 	// those once decoded.
@@ -220,7 +220,7 @@ const (
 	// other carve-out.
 	zeroWidthJoiner = string(rune(0x200D))
 	// lineSeparator is U+2028 LINE SEPARATOR: not category Cf and not
-	// unicode.IsControl, so outside what StripControlAndBidi itself removes —
+	// unicode.IsControl, so outside what textsafe.StripControlAndBidi itself removes —
 	// but unicode.IsSpace all the same, so every title-producing path already
 	// collapses it via the ordinary whitespace rules, with no carve-out of
 	// its own needed. Collapsing needs something beside it to collapse into,
@@ -306,7 +306,7 @@ const (
 	variationSelector17 = string(rune(0xE0100))
 	// hangulChoseongFiller is U+115F HANGUL CHOSEONG FILLER, the first of the
 	// four Hangul fillers: a letter (Lo) by category and default-ignorable by
-	// property, which StripControlAndBidi keeps and which renders as nothing
+	// property, which textsafe.StripControlAndBidi keeps and which renders as nothing
 	// of its own (#420).
 	hangulChoseongFiller = string(rune(0x115F))
 	// hangulJungseongFiller is U+1160 HANGUL JUNGSEONG FILLER, the second.
@@ -343,7 +343,7 @@ const (
 	// (#421).
 	interlinearAnnotationAnchor = string(rune(0xFFF9))
 	// invalidUTF8Byte is a single byte that is not valid UTF-8 on its own —
-	// unlike every constant above, it is not a rune StripControlAndBidi
+	// unlike every constant above, it is not a rune textsafe.StripControlAndBidi
 	// recognises and drops, but a raw byte strings.Map substitutes U+FFFD for
 	// instead (#336). A legacy, non-UTF-8-aware SMB client can leave exactly
 	// this kind of byte in a filename.
@@ -792,7 +792,7 @@ func TestParseMovie(t *testing.T) {
 			},
 			{
 				// The shape extractYear's comment once named as the one only
-				// visiblyEmpty caught there: a joiner with a no-break space
+				// textsafe.VisiblyEmpty caught there: a joiner with a no-break space
 				// between it and its twin, held out of the trim's reach by that
 				// space. It reached no further than the ordering above lets it,
 				// and the trim covers the space now regardless (#391); the year
@@ -805,7 +805,7 @@ func TestParseMovie(t *testing.T) {
 			{
 				// The joiner row above one class over (#420). A Hangul filler is
 				// a letter by category, so the scrub keeps it and the collapse
-				// does not take it as whitespace; before drawsNothing named it,
+				// does not take it as whitespace; before textsafe.DrawsNothing named it,
 				// it counted as something that survives the year, so "(1982)"
 				// was lifted into Year and the film was titled with a filler that
 				// draws as a blank. Now it counts for as little as the joiner
@@ -819,7 +819,7 @@ func TestParseMovie(t *testing.T) {
 			{
 				// The filler row above for a blank glyph (#451): a symbol by
 				// category, so nothing scrubs or collapses it, and before
-				// drawsNothing named it the year was lifted and the film titled
+				// textsafe.DrawsNothing named it the year was lifted and the film titled
 				// with the blank.
 				name: "a braille pattern blank beside a bracketed year, which keeps the year and loses the blank",
 				path: braillePatternBlank + " (1982).mp4",
@@ -1043,7 +1043,7 @@ func TestParseMovie(t *testing.T) {
 			},
 			{
 				// #342: the one invisible character the title rules keep. The
-				// joiner is real content beside a letter, so StripControlAndBidi
+				// joiner is real content beside a letter, so textsafe.StripControlAndBidi
 				// leaves it alone and ".mp4" is stripped as an ordinary
 				// extension — which used to leave a title of one joiner: a
 				// non-empty string that renders as nothing, indexed as though
@@ -1103,7 +1103,7 @@ func TestParseMovie(t *testing.T) {
 			},
 			{
 				// The rest of the default-ignorables outside category Cf, which
-				// drawsNothing names alongside the fillers: category Mn, kept by
+				// textsafe.DrawsNothing names alongside the fillers: category Mn, kept by
 				// the scrub, and nothing to draw with no letter to sit on.
 				name:     "a name that is nothing but a combining grapheme joiner",
 				path:     combiningGraphemeJoiner + ".mp4",
@@ -1134,7 +1134,7 @@ func TestParseMovie(t *testing.T) {
 				wantPath: hangulFiller + " " + hangulFiller + ".mp4",
 			},
 			{
-				// Two classes drawsNothing names, side by side: neither may
+				// Two classes textsafe.DrawsNothing names, side by side: neither may
 				// shield the other from the trim.
 				name:     "a Hangul filler beside a zero-width joiner",
 				path:     hangulFiller + zeroWidthJoiner + ".mp4",
@@ -1492,7 +1492,7 @@ func TestParseMovie(t *testing.T) {
 			{
 				// The guard on the row above: the heart stays, so the selector
 				// that turns it into the emoji stays with it. A cutset that
-				// simply took every drawsNothing rune off the right would store
+				// simply took every textsafe.DrawsNothing rune off the right would store
 				// the text-style heart instead.
 				name: "a variation selector-16 after a heart, kept as its emoji form",
 				path: "Herz " + heavyBlackHeart + variationSelector16 + ".mp4",
@@ -1540,7 +1540,7 @@ func TestParseMovie(t *testing.T) {
 			},
 			{
 				// Not category Cf and not unicode.IsControl, so this is not
-				// StripControlAndBidi's doing at all — it is unicode.IsSpace,
+				// textsafe.StripControlAndBidi's doing at all — it is unicode.IsSpace,
 				// which normalizeSeparators/strings.Fields already collapse the
 				// same as an ordinary space between two words.
 				name: "a Unicode line separator, already collapsed as whitespace",
@@ -1689,7 +1689,7 @@ func TestParseMovie(t *testing.T) {
 			{
 				// The load-bearing case for this whole fix, not just an
 				// extra one: ParseMovie pre-scrubs the whole base with
-				// StripControlAndBidi before stripExtension ever runs, so
+				// textsafe.StripControlAndBidi before stripExtension ever runs, so
 				// by the time scrubExtensionBoundary looks at this suffix,
 				// the raw invalid byte from the case above has already
 				// become a validly-encoded U+FFFD.
@@ -1736,9 +1736,9 @@ func TestParseMovie(t *testing.T) {
 		}{
 			{
 				// The leak #338 closes, and the one #336 left open behind it.
-				// U+200D is one of the two runes StripControlAndBidi
+				// U+200D is one of the two runes textsafe.StripControlAndBidi
 				// deliberately declines to drop, so ParseMovie's own
-				// StripControlAndBidi pre-scrub hands stripExtension the
+				// textsafe.StripControlAndBidi pre-scrub hands stripExtension the
 				// joiner intact and the raw suffix is "mp4" plus the
 				// joiner's three bytes — 6, one past maxExtensionLength —
 				// which used to fold the literal ".mp4" text into the title.
@@ -1855,7 +1855,7 @@ func TestParseMovie(t *testing.T) {
 		t.Parallel()
 
 		// #452. The joiner carve-out (#338) covered the two Cf runes
-		// StripControlAndBidi keeps, but the title rules know a wider set that
+		// textsafe.StripControlAndBidi keeps, but the title rules know a wider set that
 		// draws nothing and is not Cf — the Hangul fillers, the variation
 		// selectors, the combining grapheme joiner, and the blank glyphs — and
 		// every one of them survives the pre-scrub and used to be measured at
@@ -1978,7 +1978,7 @@ func TestParseMovie(t *testing.T) {
 		// spaced, and a spaced suffix is a title fragment rather than an
 		// extension — that is what keeps "Mr. Robot" whole. It used to ask by
 		// looking for a literal space or tab, which is a narrower question than
-		// the one the scrub answers: dropsFromTitle deliberately keeps every
+		// the one the scrub answers: textsafe.DropsFromTitle deliberately keeps every
 		// control character that is also whitespace, precisely so
 		// normalizeSeparators and strings.Fields can collapse it as the word
 		// separator it is, and a newline or a carriage return kept for that

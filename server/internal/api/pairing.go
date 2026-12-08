@@ -3,13 +3,12 @@ package api
 import (
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
 	"github.com/juthoff/Media-Player/server/internal/auth"
-	"github.com/juthoff/Media-Player/server/internal/naming"
+	"github.com/juthoff/Media-Player/server/internal/textsafe"
 )
 
 // deviceNameMaxLength is the longest device label this server accepts, matching
@@ -71,21 +70,22 @@ func withinBounds(value string, minLen, maxLen int) bool {
 // IssuePairing is the operator's way around them (#362).
 //
 // The name that is stored is not always the name that was sent: it goes through
-// naming.StripControlAndBidi first, because it is the only thing an approver
+// textsafe.StripControlAndBidi first, because it is the only thing an approver
 // judges a device by and a name free to reorder its own display can claim to be
 // a device it is not. StripControlAndBidi's own doc assumes what comes after it
 // is a strings.Fields collapse — every caller inside internal/naming supplies
-// one — so this is that collapse, applied here for the same reason: a
+// one — so this is that collapse, applied here, as textsafe.SingleLine, for the
+// same reason: a
 // character it deliberately keeps because it is also whitespace (an interior
 // tab, a forced line break) must not survive as one, or the approval screen
 // still lies about how the name lays out. Both of the contract's bounds are
 // then measured on what survives, so a name is never refused for length it
 // loses on the way in, and one that scrubs away to nothing is refused as
 // missing rather than stored blank (#79) — "nothing" being what renders as
-// nothing, asked as naming.VisiblyEmpty, since the strip keeps a few runes
+// nothing, asked as textsafe.VisiblyEmpty, since the strip keeps a few runes
 // that draw no glyph and a name of nothing but those is as blank to an
 // approver as an empty one (#369). Which characters go, which stay and which
-// of the kept ones draw nothing is internal/naming's own subject.
+// of the kept ones draw nothing is internal/textsafe's own subject.
 //
 // The attempt is bound to pairingAddr(r) — once approved, ClaimPairing accepts
 // it only from that same address, so a device that changes address between
@@ -134,9 +134,8 @@ func (s *Server) StartPairing(w http.ResponseWriter, r *http.Request) {
 // will be stored, or answers 400 and reports false.
 //
 // "Missing" is judged by what the stripped and collapsed name renders, through
-// naming.VisiblyEmpty, so a name of nothing but kept runes that draw nothing
-// is refused with the same sentence as an empty one (#369). That makes this
-// the one caller of VisiblyEmpty outside internal/naming.
+// textsafe.VisiblyEmpty, so a name of nothing but kept runes that draw nothing
+// is refused with the same sentence as an empty one (#369).
 //
 // Shared by StartPairing and IssuePairing, so the name an operator gives is
 // held to exactly the rules a device's own is: the approval screen and the
@@ -153,11 +152,11 @@ func (s *Server) pairingDeviceName(w http.ResponseWriter, r *http.Request) (stri
 	// the length this server enforces has to be the length of what is stored,
 	// not of what was sent — a kept joiner between two letters still counts,
 	// so this is the stored length rather than a count of glyphs, erring
-	// towards refusing a padded name. strings.Fields does the collapsing and
-	// the trimming in one pass, so what the caller is handed is also what was
-	// validated — nothing here computes a check on one string and stores
-	// another.
-	deviceName := strings.Join(strings.Fields(naming.StripControlAndBidi(request.DeviceName)), " ")
+	// towards refusing a padded name. textsafe.SingleLine is the strip and then
+	// strings.Fields, which does the collapsing and the trimming in one pass,
+	// so what the caller is handed is also what was validated — nothing here
+	// computes a check on one string and stores another.
+	deviceName := textsafe.SingleLine(request.DeviceName)
 	// The contract's minLength and maxLength, checked in the order that gives the
 	// more useful answer: an empty name is the likely client bug, an overlong one
 	// the likely paste. Neither message quotes what was sent.
@@ -171,8 +170,8 @@ func (s *Server) pairingDeviceName(w http.ResponseWriter, r *http.Request) (stri
 	// Go string and a blank line on the approval screen, the one place the name
 	// has to say something (#369). VisiblyEmpty is true for "" as well, so this
 	// is the same check widened rather than a second one beside it; which runes
-	// it discounts is internal/naming's subject, as the strip's are.
-	if naming.VisiblyEmpty(deviceName) {
+	// it discounts is internal/textsafe's subject, as the strip's are.
+	if textsafe.VisiblyEmpty(deviceName) {
 		s.invalid(w, r, "a device name is required", "deviceName")
 		return "", false
 	}

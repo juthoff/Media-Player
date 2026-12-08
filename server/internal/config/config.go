@@ -13,6 +13,7 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/naming"
+	"github.com/juthoff/Media-Player/server/internal/textsafe"
 )
 
 // maxLibraries is the largest number of library roots that may be configured.
@@ -955,7 +956,7 @@ func (c Config) validateAllowedHosts() []error {
 			problems = append(problems, fmt.Errorf(
 				"http.allowedHosts[%d]: %q must be a host name alone, without a scheme, port, path or "+
 					"wildcard — IP addresses need no entry", i, host))
-		case !isASCII(host):
+		case !textsafe.IsASCII(host):
 			problems = append(problems, fmt.Errorf(
 				"http.allowedHosts[%d]: %q is not ASCII; write an internationalised name in its "+
 					"xn-- form, which is what a browser sends", i, host))
@@ -966,16 +967,6 @@ func (c Config) validateAllowedHosts() []error {
 		}
 	}
 	return problems
-}
-
-// isASCII reports whether every byte of s is ASCII.
-func isASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
-			return false
-		}
-	}
-	return true
 }
 
 // validHostName reports whether host is made of dot-separated labels of one

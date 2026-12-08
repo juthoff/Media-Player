@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
-	"github.com/juthoff/Media-Player/server/internal/naming"
+	"github.com/juthoff/Media-Player/server/internal/textsafe"
 )
 
 // Error codes this server emits. The contract describes the set as open, so a
@@ -219,7 +219,7 @@ func (s *Server) misdirected(w http.ResponseWriter, r *http.Request) {
 // bidi characters stripped, invalid UTF-8 dropped and the result capped at
 // maxLoggedHostBytes, since it is text the caller chose.
 func loggableHost(r *http.Request) string {
-	host := strings.ToValidUTF8(naming.StripControlAndBidi(r.Host), "")
+	host := strings.ToValidUTF8(textsafe.StripControlAndBidi(r.Host), "")
 	if len(host) > maxLoggedHostBytes {
 		// The cut can land inside a multi-byte rune; the half is dropped
 		// rather than logged as a byte that is not text.

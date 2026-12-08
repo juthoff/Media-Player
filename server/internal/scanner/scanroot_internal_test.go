@@ -91,6 +91,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/naming"
 	"github.com/juthoff/Media-Player/server/internal/storage"
 	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
+	"github.com/juthoff/Media-Player/server/internal/textsafe"
 )
 
 // cancelOnLine is a slog.Handler that runs fire the first time it is handed a
@@ -507,7 +508,7 @@ func TestScanRootTagsEveryLookalikeClaimant(t *testing.T) {
 				episode,
 				episodeTwin,
 				"Lost/Season 01/01 - Absturz.mp4",
-				// renderedName trims the leading space, so this folder draws like
+				// textsafe.RenderedName trims the leading space, so this folder draws like
 				// "Season 01" while sorting ahead of it.
 				"Lost/ Season 01/01 - Kopie.mp4",
 				"Fringe/Season 01/01 - Pilot.mp4",
@@ -588,7 +589,7 @@ func TestScanRootTagsEveryLookalikeClaimant(t *testing.T) {
 
 			want := make(map[string]naming.Collision, len(tc.want))
 			for raw, collision := range tc.want {
-				want[naming.EscapeLookalikePath(raw)] = collision
+				want[textsafe.EscapeLookalikePath(raw)] = collision
 			}
 			if !maps.Equal(collisions, want) {
 				t.Errorf("scanRoot() collisions = %q, want %q — each lookalike row's escaped Path names "+
@@ -642,7 +643,7 @@ func TestScanRootWritesAMovieRootsRowsInTheOrdinaryForm(t *testing.T) {
 	// spells out every letter of a path with no Latin in it (#533), the
 	// ordinary form only the zero-width space.
 	cyrillicRow := untitled[1]
-	if naming.EscapeLookalikePath(cyrillicRow) == naming.EscapeControlAndBidi(cyrillicRow) {
+	if textsafe.EscapeLookalikePath(cyrillicRow) == textsafe.EscapeControlAndBidi(cyrillicRow) {
 		t.Fatalf("EscapeLookalikePath(%q) equals its ordinary form, so this fixture cannot tell a "+
 			"lookalike row from an ordinary one", cyrillicRow)
 	}
@@ -669,7 +670,7 @@ func TestScanRootWritesAMovieRootsRowsInTheOrdinaryForm(t *testing.T) {
 
 	want := make(map[string]bool, len(untitled))
 	for _, relPath := range untitled {
-		want[naming.EscapeControlAndBidi(relPath)] = true
+		want[textsafe.EscapeControlAndBidi(relPath)] = true
 	}
 	for _, row := range unmatched {
 		if unmatchedPriority(row.Reason) == tierLookalike {

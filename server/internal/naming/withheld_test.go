@@ -74,8 +74,8 @@
 // in the lookalike form so the two read apart (#494); see its
 // dedupe_internal_test.go for that side.
 //
-// Out of scope: which runes count as rendering alike, confusable_internal_test.go's
-// table, and what the scanner does with the answer, scanner's
+// Out of scope: which runes count as rendering alike, internal/textsafe's
+// rendered_internal_test.go's table, and what the scanner does with the answer, scanner's
 // TestWithheldScopesKeepVanishedRows and withheld_internal_test.go. The series
 // level's Collision, which ClaimSeriesFolders fills rather than ParseSeries, is
 // confusable_internal_test.go's TestClaimSeriesFolders.
@@ -621,7 +621,7 @@ func TestRendersLikeAnyPath(t *testing.T) {
 			want:  true,
 		},
 		{
-			// Trimmed off the end of the stem, as renderedFileName trims it.
+			// Trimmed off the end of the stem, as textsafe.RenderedFileName trims it.
 			name:  "a space before the dot",
 			input: "Dark/Season 01/02 - Lügen .mp4",
 			among: []string{lugenPath},

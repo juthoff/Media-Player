@@ -1,11 +1,11 @@
 // Tests for what startPairing does to PairingRequest.deviceName before it
-// bounds it and before it stores it: naming.StripControlAndBidi runs first, so
+// bounds it and before it stores it: textsafe.StripControlAndBidi runs first, so
 // the name an approver reads carries no control or bidi-formatting character,
 // then strings.Fields collapses whatever whitespace survives — including an
 // interior tab or forced line break, which the strip alone leaves standing —
 // to a single space with none at either end. Both of the contract's bounds
 // are measured on what comes out of that, not on what arrived (#79), and the
-// lower one is asked as naming.VisiblyEmpty rather than as a test for "", so a
+// lower one is asked as textsafe.VisiblyEmpty rather than as a test for "", so a
 // name of nothing but runes the strip keeps that draw nothing — a kept joiner,
 // a Hangul filler, a braille pattern blank — is refused as missing too (#369).
 //
@@ -110,7 +110,7 @@
 // Out of scope:
 //   - Which characters StripControlAndBidi removes and which it keeps, and
 //     which of the kept ones VisiblyEmpty counts as drawing nothing.
-//     internal/naming's subject; scenarios 6, 7 and 19-27 pin only that this
+//     internal/textsafe's subject; scenarios 6, 7 and 19-27 pin only that this
 //     call site takes those two functions' answers rather than carrying a
 //     second, drifting implementation of either rule.
 //   - A deviceName carrying invalid UTF-8. encoding/json will not decode one

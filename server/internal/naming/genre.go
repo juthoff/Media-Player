@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/textsafe"
 )
 
 // MaxGenres is the most genres SplitGenres keeps for one title: library's own
@@ -19,7 +20,7 @@ const genreSeparators = ";/,"
 // SplitGenres turns the genre text a title's source carries into the list the
 // index stores (#600). Each line — a ©gen tag, or one .nfo <genre> element —
 // is split on genreSeparators and each piece trimmed; a piece that is blank or
-// VisiblyEmpty is dropped, since a genre that draws nothing would sit in a
+// textsafe.VisiblyEmpty is dropped, since a genre that draws nothing would sit in a
 // client's filter as an empty chip. A genre named twice, across lines as well
 // as within one and compared by library.GenreKey, is kept once with its first
 // spelling. Order is the order the source wrote them in, and the list stops at
@@ -35,7 +36,7 @@ func SplitGenres(lines ...string) []string {
 			return strings.ContainsRune(genreSeparators, r)
 		}) {
 			genre := strings.TrimSpace(piece)
-			if VisiblyEmpty(genre) {
+			if textsafe.VisiblyEmpty(genre) {
 				continue
 			}
 			key := library.GenreKey(genre)

@@ -14,6 +14,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/naming"
 	"github.com/juthoff/Media-Player/server/internal/rootdir"
+	"github.com/juthoff/Media-Player/server/internal/textsafe"
 )
 
 // walkedFile is one file the walk found and could stat: where it is, and the
@@ -420,7 +421,7 @@ const maxWalkedFiles = 200_000
 //
 // A path is charged at the width its report row is written at, not at its
 // width on disk (#493). Every finding's path leaves dedupeFindings through
-// naming.EscapeLookalikePath or naming.EscapeControlAndBidi, and an escape is
+// textsafe.EscapeLookalikePath or textsafe.EscapeControlAndBidi, and an escape is
 // wider than what it stands for: a control byte becomes a five- or six-byte
 // \u{HEX} — \u{1} to \u{1F} — an invalid byte a six-byte \x{HEX}, and a
 // two-byte combining mark a seven-byte \u{HEX}, so a name made of nothing
@@ -509,7 +510,7 @@ const maxWalkedBytes = 64 << 20
 // differs between the two; the two move together if maxWalkedBytes is ever
 // retuned.
 //
-// The written width here is naming.EscapedLookalikeWidth's whatever the root's
+// The written width here is textsafe.EscapedLookalikeWidth's whatever the root's
 // kind — the width reportedWidth charges every root's files against
 // maxWalkedBytes. A
 // pruned path is only ever reported under ReasonSubtreeTooDeep or
@@ -523,9 +524,9 @@ const maxWalkedBytes = 64 << 20
 // result.skipped or result.hiddenDirs and the escaped copy dedupeFindings
 // writes, whichever form that copy takes.
 //
-// The price is measurement: naming.EscapedLookalikeWidth builds one transient
+// The price is measurement: textsafe.EscapedLookalikeWidth builds one transient
 // tokens slice per path charged, eight bytes per rune since #498, where the
-// ordinary form's measure, naming.EscapedControlAndBidiWidth, allocates
+// ordinary form's measure, textsafe.EscapedControlAndBidiWidth, allocates
 // nothing for a path with nothing to escape. That is paid for every pruned
 // path until the budget is spent and for none after, since chargePruned stops
 // measuring once it refuses — so a bare flood of mkdir calls buys transient
@@ -564,7 +565,7 @@ const maxPrunedBytes = maxWalkedBytes
 // reportedWidth is what one ordinary file path costs against maxWalkedBytes:
 // the length a report writes it at, never less than the raw length (#493).
 //
-// That is naming.EscapeLookalikePath's length, the wider of the two forms a
+// That is textsafe.EscapeLookalikePath's length, the wider of the two forms a
 // report row can take. Any file kept can end up a lookalike claimant — every
 // ReasonConfusable* finding is raised on an indexed file's path — so the
 // lookalike width is the honest worst case, and charging it keeps both the
@@ -576,7 +577,7 @@ const maxPrunedBytes = maxWalkedBytes
 // Arabic, say — every letter of which is charged at its escape (#533).
 //
 // Every root is charged it, whatever its type. From #547 to #601 a movie root
-// was charged naming.EscapeControlAndBidi's narrower length instead, since
+// was charged textsafe.EscapeControlAndBidi's narrower length instead, since
 // only a series root's plan raised lookalike rows; a TV-Show-tagged file can
 // now give a movie root a series of its own, whose slots raise them too, and
 // whether one will is not known until the probe pass, long after the walk has
@@ -588,9 +589,9 @@ const maxPrunedBytes = maxWalkedBytes
 // width is the raw length.
 //
 // The measure runs the escaper's own marking passes and sums what it would
-// write, so the width is read off naming's rules rather than off a second
+// write, so the width is read off textsafe's rules rather than off a second
 // copy of them kept in step by hand, and no string is built to be measured and
-// dropped (#490). naming.EscapedLookalikeWidth always builds one tokens slice, eight bytes per
+// dropped (#490). textsafe.EscapedLookalikeWidth always builds one tokens slice, eight bytes per
 // rune (#498), released at once; its NFC segment checks allocate nothing for
 // ASCII text and once for each segment holding anything else, and its script
 // count spills to the heap only for a path spelling more than four scripts. A
@@ -605,7 +606,7 @@ const maxPrunedBytes = maxWalkedBytes
 // library's names six times over, and every mark of a decomposed one, and
 // could trip the budget on a large library with nothing to escape at all.
 func reportedWidth(relPath string) int {
-	return naming.EscapedLookalikeWidth(relPath)
+	return textsafe.EscapedLookalikeWidth(relPath)
 }
 
 // maxWalkedIrregular bounds how many non-regular entries one root's walk will
@@ -662,8 +663,8 @@ func reportedWidth(relPath string) int {
 // maxWalkedBytes' own documented worst case, argued from maxWalkDepth rather
 // than from PATH_MAX (#526) — 1,024 of them
 // cost at most 16 MiB retained in result.findings, and, once
-// dedupeFindings has written each out — through naming.EscapeControlAndBidi,
-// or through naming.EscapeLookalikePath for a row drawn like a lookalike row's
+// dedupeFindings has written each out — through textsafe.EscapeControlAndBidi,
+// or through textsafe.EscapeLookalikePath for a row drawn like a lookalike row's
 // in the same report (#494), both of them at most six times the raw path — up
 // to six times that in the stored report if every byte of every name needed
 // escaping (#493): 96 MiB, one and a half times maxWalkedBytes' own ceiling
@@ -1007,7 +1008,7 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 	// chargePruned charges relPath against maxPrunedBytes, the budget shared
 	// by every skipped or hidden subtree's own path, and reports whether the
 	// caller may still retain it — append it to result.skipped or
-	// result.hiddenDirs. The charge is naming.EscapedLookalikeWidth, the
+	// result.hiddenDirs. The charge is textsafe.EscapedLookalikeWidth, the
 	// wider of the two forms a report row can take and never less than its
 	// raw length: a pruned path's finding is an ordinary row, but
 	// dedupeFindings writes it in the lookalike form when it draws like a
@@ -1037,7 +1038,7 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 		}
 		// Charged before the check, so the refused path's width stays in the
 		// prunedBytes the WARN reports; the escaped-flood tests pin that figure.
-		prunedBytes += naming.EscapedLookalikeWidth(relPath)
+		prunedBytes += textsafe.EscapedLookalikeWidth(relPath)
 		if prunedBytes > maxPrunedBytes {
 			prunedBudgetSpent = true
 			s.logger.WarnContext(ctx, "a library root pruned more subtrees than this scan will individually protect",

@@ -25,9 +25,9 @@ import "unicode/utf8"
 // since nothing inside was ever enumerated to have a path of its own this run.
 // Whichever it carries, a path is written as it is, with control and bidi
 // characters and whitespace other than U+0020 spelled out through
-// naming.EscapeControlAndBidi (#488, #664), except
+// textsafe.EscapeControlAndBidi (#488, #664), except
 // under the three lookalike reasons and their *Indexed variants below, where
-// it is escaped through naming.EscapeLookalikePath so the claimants of a
+// it is escaped through textsafe.EscapeLookalikePath so the claimants of a
 // withheld slot read apart (#424; see dedupeFindings). A
 // ReasonSeriesFolderTruncated row naming a withheld lookalike folder is
 // escaped that way too (#444; see escapesAsLookalike), and so is a row under
@@ -239,7 +239,7 @@ const (
 	// the grouping ever saw them, so they keep their rows and stay playable, and
 	// only their season and episode numbers are missing. A capped folder
 	// withheld for a lookalike name has its path written through
-	// naming.EscapeLookalikePath, like the rows of the files below it, so its
+	// textsafe.EscapeLookalikePath, like the rows of the files below it, so its
 	// row reads apart from its twin's name, and from the twin's own truncation
 	// row when both are capped (#444).
 	ReasonSeriesFolderTruncated = "this series folder holds more files than one scan will number at once"

@@ -65,7 +65,7 @@
 //     first so normalizeSeparators' "already spaced" guard is not fooled by
 //     it, the other side of that guard, where a space the title itself
 //     carries past the trim keeps the dot the household typed, and the
-//     shape the same reordering hands to visiblyEmpty rather than to the
+//     shape the same reordering hands to textsafe.VisiblyEmpty rather than to the
 //     trim — a joiner shielded at either end by a no-break space (#391,
 //     #392) — and the other boundary the same widening reaches, between the
 //     season word and its digits, where a space of any kind is skipped the
@@ -276,7 +276,7 @@ func TestParseSeriesTitle(t *testing.T) {
 		},
 		{
 			// One Unicode category further out than the case above — Zl rather
-			// than Zs — and the rune StripControlAndBidi's own doc names as
+			// than Zs — and the rune textsafe.StripControlAndBidi's own doc names as
 			// needing no carve-out of its own, because unicode.IsSpace already
 			// covers it everywhere a title is built. This is that claim asserted
 			// through the one path where nothing else survives to be the title,
@@ -327,7 +327,7 @@ func TestParseSeriesTitle(t *testing.T) {
 		},
 		{
 			// The two kept joiners survive both scrubbing fallbacks by design:
-			// StripControlAndBidi carves them out of its Cf removal — one of
+			// textsafe.StripControlAndBidi carves them out of its Cf removal — one of
 			// two carve-outs, beside the prepended concatenation marks (#421) —
 			// because they are real content in the scripts that rely on them,
 			// and strings.Fields does not treat them as whitespace.
@@ -369,7 +369,7 @@ func TestParseSeriesTitle(t *testing.T) {
 		{
 			// What reaches the second fallback's test is "joiner space
 			// joiner" — non-empty, and not only joiners — which is why that
-			// test asks visiblyEmpty rather than == "". The space between the
+			// test asks textsafe.VisiblyEmpty rather than == "". The space between the
 			// two marks is marked too rather than left standing: it is as
 			// invisible on its own as they are, and a title of two marks with a
 			// blank wedged between them is not what the fallback owes a
@@ -425,7 +425,7 @@ func TestParseSeriesTitle(t *testing.T) {
 			// The #420 shape on the series side. A Hangul filler is a letter by
 			// category, so neither scrub removes it and strings.Fields does not
 			// collapse it: the folder-name fallback used to hand the two fillers
-			// back as the title, a blank tile. visiblyEmpty discounts them now,
+			// back as the title, a blank tile. textsafe.VisiblyEmpty discounts them now,
 			// so the folder reaches the marking fallback, which marks each one.
 			name:       "a folder named in two Hangul fillers",
 			folder:     hangulFiller + halfwidthHangulFiller,
@@ -451,7 +451,7 @@ func TestParseSeriesTitle(t *testing.T) {
 			year:       nil,
 		},
 		{
-			// Three classes drawsNothing names in one folder — a filler, a
+			// Three classes textsafe.DrawsNothing names in one folder — a filler, a
 			// space and a joiner — and one mark per rune, the space included.
 			name:       "a folder named in a Hangul filler, a space and a zero-width joiner",
 			folder:     hangulFiller + " " + zeroWidthJoiner,
@@ -928,7 +928,7 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 		},
 		{
 			// "joiner space joiner" past the number: non-empty and not only
-			// joiners, the shape that tells a visiblyEmpty test from a test
+			// joiners, the shape that tells a textsafe.VisiblyEmpty test from a test
 			// for the joiners alone.
 			name:       "a folder whose title is two zero-width joiners with a space between them",
 			folder:     "Season 05 - " + zeroWidthJoiner + " " + zeroWidthNonJoiner,
@@ -954,7 +954,7 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 			wantNumber: 5,
 		},
 		{
-			// What the same reordering hands to the visiblyEmpty test rather
+			// What the same reordering hands to the textsafe.VisiblyEmpty test rather
 			// than to the trim, and the one shape on this path where that test
 			// is the catch instead of the backstop its own comment calls it
 			// (#391, #392). A no-break space is no control character and no
@@ -1618,7 +1618,7 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 			{
 				// The joiner sits in the stem, not the dot-segment, so the
 				// extension boundary's own scrub (#338) never sees it: ".mp4"
-				// comes off as usual and the joiner survives StripControlAndBidi
+				// comes off as usual and the joiner survives textsafe.StripControlAndBidi
 				// into what would be the title. It is refused for what it shows,
 				// the same as the override above — unlike "Der" + joiner +
 				// "Wald" further down, where a letter is there to be joined and
@@ -1698,7 +1698,7 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 			},
 			{
 				// The same hole one class over (#391). U+00A0 is no control
-				// character and no format character, so StripControlAndBidi
+				// character and no format character, so textsafe.StripControlAndBidi
 				// keeps it, and only the ASCII space was in the trim's cutset
 				// before the trim began taking every unicode.IsSpace rune off
 				// an edge: this file stored a title of "- Der.Tote", the
@@ -1735,7 +1735,7 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				// The third class the widened cutset has to reach, and the one
 				// the two rows above do not stand for. U+00A0 and U+3000 survive
 				// the scrub because no rule touches them; a tab survives it
-				// because of an explicit carve-out — dropsFromTitle keeps every
+				// because of an explicit carve-out — textsafe.DropsFromTitle keeps every
 				// control character that is also whitespace, so that dropping it
 				// cannot weld the words either side together — which makes this
 				// the class most at risk if that carve-out is ever moved or
@@ -1753,7 +1753,7 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 			},
 			{
 				// The shape titleAfterNumber's doc once named as the one only
-				// visiblyEmpty caught: a joiner with a no-break space either
+				// textsafe.VisiblyEmpty caught: a joiner with a no-break space either
 				// side of it, held out of the trim's reach by that space. The
 				// trim reaches it now and empties the title itself; the
 				// backstop behind it answers the same, so the row passes on
@@ -1800,7 +1800,7 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				// client can leave behind. scrubExtensionBoundary charges the
 				// trailing byte nothing, the same as a dropped control
 				// character, so the scrubbed suffix is "mp4" (3 bytes) rather
-				// than the "mp4�" (6 bytes) StripControlAndBidi's own
+				// than the "mp4�" (6 bytes) textsafe.StripControlAndBidi's own
 				// substitution would have produced — inside the bound, so the
 				// extension is recognised and stripped same as if the byte
 				// had never been appended.
@@ -1835,7 +1835,7 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				// back to being stripped, the same loss #334 introduced the
 				// rescue to avoid). Reads as title content instead, the same
 				// answer as before this fix, by a different route: previously
-				// StripControlAndBidi's substitution pushed the scrubbed
+				// textsafe.StripControlAndBidi's substitution pushed the scrubbed
 				// suffix to 6 bytes, past the bound; now scrubExtensionBoundary
 				// empties it below the bound but the non-empty check rejects
 				// it either way.
@@ -1874,7 +1874,7 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 			{
 				// #338, the episode-path counterpart to the same fix on
 				// ParseMovie's, and the leak #336 left open beside it: U+200D
-				// is one of the two runes StripControlAndBidi deliberately
+				// is one of the two runes textsafe.StripControlAndBidi deliberately
 				// keeps, so nothing anywhere upstream removes it and the raw
 				// suffix stripExtension is handed here is "mp4" plus its three
 				// bytes — 6, one past maxExtensionLength — which used to fold
@@ -1957,13 +1957,13 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				// The guard on all of the above: away from the extension
 				// boundary a joiner is ordinary title content — Persian and
 				// several Indic scripts write it between two glyphs — and
-				// StripControlAndBidi keeps it, unlike most of category Cf, which
+				// textsafe.StripControlAndBidi keeps it, unlike most of category Cf, which
 				// it removes. ParseSeries is where that is worth
 				// re-asserting rather than only on ParseMovie's path
 				// (naming_test.go's "a zero-width joiner, kept rather than
 				// stripped"), because this path hands stripExtension the raw
 				// filename with no call-site pre-scrub: if #338's carve-out
-				// ever leaked out of scrubExtensionBoundary into dropsFromTitle,
+				// ever leaked out of scrubExtensionBoundary into textsafe.DropsFromTitle,
 				// this is the case that would spell the episode differently.
 				name:      "a zero-width joiner inside the title, away from the extension boundary",
 				file:      "01 - Der" + zeroWidthJoiner + "Wald.mp4",
@@ -1971,7 +1971,7 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 			},
 			{
 				// #452, as it was reported. U+3164 is a letter by category, so
-				// neither StripControlAndBidi nor dropsFromTitle removes it, and
+				// neither textsafe.StripControlAndBidi nor textsafe.DropsFromTitle removes it, and
 				// the joiner carve-out above does not name it either: the raw
 				// suffix is "mp4" plus the filler's three bytes, one past
 				// maxExtensionLength, and the episode came back titled
@@ -2047,7 +2047,7 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				// The guard #452's fix must not cross: whitespace is still
 				// measured at the boundary (#339), so a no-break space after the
 				// filler keeps the suffix spaced and the segment title text. A
-				// fix that asked drawsNothing whole, its whitespace clause
+				// fix that asked textsafe.DrawsNothing whole, its whitespace clause
 				// included, would strip ".mp4" here, and with it every
 				// "Mr. Rob" case #339 protects.
 				name:      "a filler and a no-break space after the extension, still a spaced suffix",
@@ -2059,7 +2059,7 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				// filename. A suffix is only an extension when it is unspaced,
 				// and the test for that used to look for a literal space or
 				// tab — narrower than what the scrub in front of it keeps,
-				// since dropsFromTitle deliberately holds on to every control
+				// since textsafe.DropsFromTitle deliberately holds on to every control
 				// character that is also whitespace so normalizeSeparators can
 				// collapse it as the word separator it is. "\nTeil" is five
 				// scrubbed bytes, exactly maxExtensionLength, so the length

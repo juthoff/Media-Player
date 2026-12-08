@@ -2,13 +2,13 @@
 
 // Tests for what walkRoot charges a path against its two byte budgets when the
 // path holds something the report has to escape (#493): maxWalkedBytes for an
-// ordinary file, at naming.EscapeLookalikePath's width whatever the root,
+// ordinary file, at textsafe.EscapeLookalikePath's width whatever the root,
 // since any root's files can be lookalike claimants — a movie root's through
 // a series of TV-Show-tagged files (#547, #601) — and maxPrunedBytes for a pruned subtree, at
-// naming.EscapeLookalikePath's width whatever the root. A pruned row is written
+// textsafe.EscapeLookalikePath's width whatever the root. A pruned row is written
 // in that form whenever it draws like a lookalike row in the same report
 // (#494), and many raw names can draw like one claimant, so the ordinary
-// naming.EscapeControlAndBidi width is not a bound on it. Either escape is
+// textsafe.EscapeControlAndBidi width is not a bound on it. Either escape is
 // wider than what it stands for — a control byte becomes a five- or six-byte
 // \u{HEX}, a two-byte combining mark after an escape a seven-byte one — so a
 // root of such names charged at its raw width would hand the report up to six
@@ -76,7 +76,7 @@
 //     segment padded with plain spaces instead: a U+0020 is left raw by the
 //     ordinary escape wherever it stands (#664) and, in a trailing run, written
 //     as the six-byte \u{20} by the lookalike one, so only a walk charging
-//     naming.EscapedLookalikeWidth reaches the sub-budget — checks: the same
+//     textsafe.EscapedLookalikeWidth reaches the sub-budget — checks: the same
 //     attributes as scenario 46
 //  48. a movie root named wholly in Cyrillic is charged at the lookalike
 //     width (#601) — a tree of overflowAt files padded with "д", overflowAt
@@ -98,7 +98,7 @@
 // Out of scope:
 //   - Invalid UTF-8 in a name, written \x{HEX}. darwin refuses it, and its
 //     width is the six bytes of a two-digit control's, which scenario 44
-//     already charges; naming's escape_internal_test.go pins the width itself.
+//     already charges; textsafe's escape_internal_test.go pins the width itself.
 //   - A hidden directory's charge against maxPrunedBytes. It reaches the same
 //     chargePruned call a skipped subtree does, so a flood of them would
 //     restate scenarios 46 and 47 rather than test anything new.
@@ -112,7 +112,7 @@ import (
 	"testing"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
-	"github.com/juthoff/Media-Player/server/internal/naming"
+	"github.com/juthoff/Media-Player/server/internal/textsafe"
 )
 
 // escapedShape is one way of padding the path-byte fixture so that its report
@@ -130,7 +130,7 @@ type escapedShape struct {
 const marksPerRun = 30
 
 // TestWalkChargesEscapedFilePaths covers maxWalkedBytes charged at the width
-// a movie root's report writes a path at, naming.EscapeControlAndBidi's. See
+// a movie root's report writes a path at, textsafe.EscapeControlAndBidi's. See
 // scenarios 44 and 45 in the file header.
 //
 // Not parallel, and neither are the shapes: each builds a tree of tens of
@@ -156,13 +156,13 @@ func TestWalkChargesEscapedFilePaths(t *testing.T) {
 			// charged at its escaped width, while rawPerFile is what the same
 			// path would have cost before #493.
 			first := deepFilePathWith(t, prefix, 0, shape.pad, ".mp4")
-			perFile := len(naming.EscapeControlAndBidi(first))
+			perFile := len(textsafe.EscapeControlAndBidi(first))
 			rawPerFile := len(first)
 			overflowAt := maxWalkedBytes/perFile + 1
 
 			// Both forms write these pads alike, so the scenario states the
 			// escaped charge however the root's kind picks its form (#547).
-			if lookalike := len(naming.EscapeLookalikePath(first)); lookalike != perFile {
+			if lookalike := len(textsafe.EscapeLookalikePath(first)); lookalike != perFile {
 				t.Fatalf("the fixture path is %d bytes in the lookalike form and %d in the ordinary one — "+
 					"the pad is meant to escape alike in both, so the count below would depend on which "+
 					"form the walk charges", lookalike, perFile)
@@ -210,7 +210,7 @@ func TestWalkChargesEscapedFilePaths(t *testing.T) {
 					t.Errorf("the walk recorded %d findings, want none — every entry is an indexed "+
 						"file or a directory", len(result.findings))
 				}
-				if charged := escapedFileWidths(result, naming.EscapeControlAndBidi); charged != (overflowAt-1)*perFile || charged > maxWalkedBytes {
+				if charged := escapedFileWidths(result, textsafe.EscapeControlAndBidi); charged != (overflowAt-1)*perFile || charged > maxWalkedBytes {
 					t.Errorf("the walked files are %d bytes escaped, want %d and at most %d",
 						charged, (overflowAt-1)*perFile, maxWalkedBytes)
 				}
@@ -255,7 +255,7 @@ func TestWalkChargesEscapedFilePaths(t *testing.T) {
 					t.Errorf("the walk recorded %d findings, want 1 — the truncation alone",
 						len(result.findings))
 				}
-				if charged := escapedFileWidths(result, naming.EscapeControlAndBidi); charged > maxWalkedBytes {
+				if charged := escapedFileWidths(result, textsafe.EscapeControlAndBidi); charged > maxWalkedBytes {
 					t.Errorf("the walked files are %d bytes escaped, past the %d-byte budget — the "+
 						"report's copies of them are what this bound exists to hold",
 						charged, maxWalkedBytes)
@@ -313,8 +313,8 @@ func TestWalkChargesFilePathsAtTheLookalikeWidth(t *testing.T) {
 	prefix := buildDeepTreeWith(t, root, pad)
 
 	first := deepFilePathWith(t, prefix, 0, pad, ".mp4")
-	perLookalike := len(naming.EscapeLookalikePath(first))
-	perOrdinary := len(naming.EscapeControlAndBidi(first))
+	perLookalike := len(textsafe.EscapeLookalikePath(first))
+	perOrdinary := len(textsafe.EscapeControlAndBidi(first))
 	// The file a walk stops on is the one whose lookalike charge takes the
 	// total past the budget, so this many files is the smallest tree that
 	// truncates a root.
@@ -383,14 +383,14 @@ func TestWalkChargesFilePathsAtTheLookalikeWidth(t *testing.T) {
 	}
 }
 
-// escapedSkipWidths sums the width naming.EscapeLookalikePath writes each of
+// escapedSkipWidths sums the width textsafe.EscapeLookalikePath writes each of
 // result.skipped's paths at — what chargePruned charges them, the widest form
 // a pruned row can be written in (#494). Like escapedFileWidths it measures the
-// written string rather than calling naming.EscapedLookalikeWidth.
+// written string rather than calling textsafe.EscapedLookalikeWidth.
 func escapedSkipWidths(result walkResult) int {
 	total := 0
 	for _, p := range result.skipped {
-		total += len(naming.EscapeLookalikePath(p))
+		total += len(textsafe.EscapeLookalikePath(p))
 	}
 	return total
 }
@@ -406,7 +406,7 @@ func TestWalkChargesEscapedPrunedPaths(t *testing.T) {
 }
 
 // TestWalkChargesLookalikeWidthOnPrunedPaths covers maxPrunedBytes charged at
-// naming.EscapeLookalikePath's width rather than the ordinary form's. See
+// textsafe.EscapeLookalikePath's width rather than the ordinary form's. See
 // scenario 47 in the file header.
 //
 // A plain space is the pad because the two forms part on it: the ordinary form
@@ -422,7 +422,7 @@ func TestWalkChargesLookalikeWidthOnPrunedPaths(t *testing.T) {
 }
 
 // checkPrunedFloodAtEscapedWidth is scenarios 46 and 47: a skip flood padded
-// with pad, built to cross maxPrunedBytes at naming.EscapeLookalikePath's
+// with pad, built to cross maxPrunedBytes at textsafe.EscapeLookalikePath's
 // width and to stay under half of it at its raw width, walked one child under
 // that boundary and then once more at it. It skips t when the temporary
 // directory leaves too little of PATH_MAX for pad to open that margin.

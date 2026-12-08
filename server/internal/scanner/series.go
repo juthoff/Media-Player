@@ -13,6 +13,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/naming"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/textsafe"
 )
 
 // maxSeriesFolderFiles bounds how many files one series folder hands to a
@@ -948,7 +949,7 @@ func (p *seriesPlan) appendUnmatched(
 // noteCollision records item's lookalike group under the path dedupeFindings
 // will report it at, and ignores an item that collided with nothing.
 //
-// The key is naming.EscapeLookalikePath of the raw path because every
+// The key is textsafe.EscapeLookalikePath of the raw path because every
 // lookalike reason, incumbentReason's Indexed variants among them, is written
 // through that escape — so it is exactly the library.UnmatchedFile.Path
 // Report.addUnmatched later looks the row up by. A row that loses
@@ -961,7 +962,7 @@ func (p *seriesPlan) noteCollision(item naming.Unmatched) {
 	if p.collisions == nil {
 		p.collisions = make(map[string]naming.Collision)
 	}
-	p.collisions[naming.EscapeLookalikePath(item.Path)] = item.Collision
+	p.collisions[textsafe.EscapeLookalikePath(item.Path)] = item.Collision
 }
 
 // lookalikeCollisions is the plan's collisions, or nil for a nil plan, which

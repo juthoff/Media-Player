@@ -339,7 +339,7 @@
 // the shape maxWalkedFiles' arithmetic assumes but spelt wholly in Cyrillic,
 // is charged the lookalike form's width on any root since #601, and the budget
 // holds roughly the 70,000 maxWalkedBytes' doc states — checks: reportedWidth
-// against naming.EscapedLookalikeWidth, and maxWalkedBytes over that width
+// against textsafe.EscapedLookalikeWidth, and maxWalkedBytes over that width
 // against the documented figure. It is
 // TestWalkSingleScriptRootsChargeLookalikeWidth, beside the #526 test, and
 // needs no fixture for the same reason.
@@ -437,7 +437,7 @@ import (
 	"testing"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
-	"github.com/juthoff/Media-Player/server/internal/naming"
+	"github.com/juthoff/Media-Player/server/internal/textsafe"
 )
 
 // The fixture's shape. Every count here is spent against maxWalkedFiles, and
@@ -684,7 +684,7 @@ type budgetLogRecord struct {
 	// depth was large as well as deep.
 	Visited int `json:"visited"`
 	// PathBytes is how many bytes of relative path the walk had charged when it
-	// stopped — each path at naming.EscapeLookalikePath's width, the widest a
+	// stopped — each path at textsafe.EscapeLookalikePath's width, the widest a
 	// report row can be written at (#493, #601; see reportedWidth). That is
 	// the raw length unless the path holds something the form escapes. Zero is a claim rather
 	// than an absence on a root built out of nothing but directories and
@@ -714,7 +714,7 @@ type budgetLogRecord struct {
 	// maxPrunedBytes when it logged — the skipped and hidden-directory
 	// counterpart of PathBytes, carried only on chargePruned's own record, and
 	// likewise charged at the widest width the report can write it at:
-	// naming.EscapeLookalikePath's, since a pruned row drawing like a
+	// textsafe.EscapeLookalikePath's, since a pruned row drawing like a
 	// lookalike row in the same report takes that form (#493, #494).
 	PrunedBytes int `json:"prunedBytes"`
 	// HiddenDirs is how many dot-prefixed directories chargePruned had
@@ -1353,7 +1353,7 @@ type skipFlood struct {
 	pad string
 	// perSkip is what one skipped child charges against maxPrunedBytes: the
 	// length of its whole relative path below the root as
-	// naming.EscapeLookalikePath writes it — the wider of the two forms, and
+	// textsafe.EscapeLookalikePath writes it — the wider of the two forms, and
 	// the one a pruned row takes when it draws like a lookalike row in the
 	// same report (#493, #494) — which is rawPerSkip itself for a path with
 	// nothing to escape. Every child charges exactly this, which is what makes
@@ -1396,7 +1396,7 @@ const skipFloodCounterDigits = 5
 // counter followed by as many whole copies of pad as fit nameLen. An empty
 // pad is the original all-digit fixture, its counter as wide as the segment.
 //
-// perSkip is taken from a real child path through naming.EscapeLookalikePath,
+// perSkip is taken from a real child path through textsafe.EscapeLookalikePath,
 // the width chargePruned charges (#494), rather than from arithmetic that could
 // drift from what the fixture writes; rawPerSkip is the same path's own length.
 func buildSkipFloodWith(t *testing.T, root, pad string) skipFlood {
@@ -1429,7 +1429,7 @@ func buildSkipFloodWith(t *testing.T, root, pad string) skipFlood {
 	}
 	firstChild := strings.Join(append(segments, skipFloodNameWith(nameLen, counterDigits, 0, pad)), "/")
 	tree.rawPerSkip = len(firstChild)
-	tree.perSkip = len(naming.EscapeLookalikePath(firstChild))
+	tree.perSkip = len(textsafe.EscapeLookalikePath(firstChild))
 	// The child whose charge crosses maxPrunedBytes is the one this fixture is
 	// built to isolate: this many children is the smallest number whose last
 	// one is charged and then refused, and one fewer is the largest number
@@ -3386,9 +3386,9 @@ const (
 	// storage/open_failures_test.go sizes its own worst case on the same
 	// assumption.
 	nameMax = 255
-	// escapeGrowth is the most naming.EscapeControlAndBidi's doc promises any
+	// escapeGrowth is the most textsafe.EscapeControlAndBidi's doc promises any
 	// one byte of a path can grow by once it is written into a report row —
-	// and naming.EscapeLookalikePath's, the other form a row can take, promises
+	// and textsafe.EscapeLookalikePath's, the other form a row can take, promises
 	// no more. internal/naming exports no constant for it, so the number is
 	// taken from that prose.
 	escapeGrowth = 6
@@ -3483,7 +3483,7 @@ const (
 func TestWalkSingleScriptRootsChargeLookalikeWidth(t *testing.T) {
 	// Attributes checked: len of the built path; that EscapeLookalikePath
 	// changes it; reportedWidth(p) against
-	// naming.EscapedLookalikeWidth(p); and maxWalkedBytes over that width
+	// textsafe.EscapedLookalikeWidth(p); and maxWalkedBytes over that width
 	// against singleScriptSeriesFiles ± singleScriptSeriesSlack.
 	//
 	// д, ф and л are two bytes each and stay one rune under NFD, unlike й or ё,
@@ -3496,16 +3496,16 @@ func TestWalkSingleScriptRootsChargeLookalikeWidth(t *testing.T) {
 		t.Fatalf("the single-script path is %d bytes, want %d — the arithmetic below is about "+
 			"maxWalkedFiles' assumed path length", len(p), assumedPathLen)
 	}
-	if naming.EscapeLookalikePath(p) == p {
-		t.Fatalf("naming.EscapeLookalikePath(%q) leaves the path as it is — the fixture is meant to "+
+	if textsafe.EscapeLookalikePath(p) == p {
+		t.Fatalf("textsafe.EscapeLookalikePath(%q) leaves the path as it is — the fixture is meant to "+
 			"be one whose lookalike form spells every letter out (#533), and this one is not", p)
 	}
 
 	// Any root's files can be lookalike claimants, a movie root's through a
 	// series of TV-Show-tagged files, and their rows are written that wide.
 	series := reportedWidth(p)
-	if want := naming.EscapedLookalikeWidth(p); series != want {
-		t.Fatalf("reportedWidth(p) = %d, want naming.EscapedLookalikeWidth's %d", series, want)
+	if want := textsafe.EscapedLookalikeWidth(p); series != want {
+		t.Fatalf("reportedWidth(p) = %d, want textsafe.EscapedLookalikeWidth's %d", series, want)
 	}
 	// The lookalike width of a 300-byte path is at least 300, so with the check
 	// above passed the division below cannot be by zero.

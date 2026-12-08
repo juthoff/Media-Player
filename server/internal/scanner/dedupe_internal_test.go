@@ -115,7 +115,7 @@
 //  22. a reason holding a tab, a newline, U+2028 LINE SEPARATOR and U+2029
 //     PARAGRAPH SEPARATOR between its words, plus leading, trailing and
 //     doubled spaces, is written single-spaced and trimmed, since
-//     naming.StripControlAndBidi keeps whitespace controls for its caller to
+//     textsafe.StripControlAndBidi keeps whitespace controls for its caller to
 //     collapse (#371) — checks: the returned finding's reason.
 //  23. a path holding a leading space, a tab and a U+2028 is written with the
 //     tab and the separator escaped as \u{9} and \u{2028} and the space raw,
@@ -185,13 +185,13 @@ const combiningGraphemeJoiner = string(rune(0x034F))
 const hangulFiller = string(rune(0x3164))
 
 // lineSeparator is U+2028 LINE SEPARATOR, category Zl: whitespace that is
-// neither a control nor a format character, so naming.StripControlAndBidi
+// neither a control nor a format character, so textsafe.StripControlAndBidi
 // keeps it (#371), while the ordinary path escape writes it out as whitespace
 // other than U+0020 (#664).
 const lineSeparator = string(rune(0x2028))
 
 // paragraphSeparator is U+2029 PARAGRAPH SEPARATOR, category Zp, kept by
-// naming.StripControlAndBidi for the same reason as lineSeparator (#371).
+// textsafe.StripControlAndBidi for the same reason as lineSeparator (#371).
 const paragraphSeparator = string(rune(0x2029))
 
 // lugenClaimant is the lookalike claimant every #494 case sets a raw
@@ -210,12 +210,12 @@ const composedSeriesFolder = "Die Anfänge"
 const decomposedSeriesFolder = "Die Anfa" + combiningDiaeresis + "nge"
 
 // decomposedSeriesFolderEscaped is decomposedSeriesFolder as
-// naming.EscapeLookalikePath writes it, the diaeresis spelled out. A raw
+// textsafe.EscapeLookalikePath writes it, the diaeresis spelled out. A raw
 // string, so the backslash is the one a household reads.
 const decomposedSeriesFolderEscaped = `Die Anfa\u{308}nge`
 
 // TestLookalikePath pins which findings escapesAsLookalike sends to
-// naming.EscapeLookalikePath on their own merits: every lookalike reason, and a
+// textsafe.EscapeLookalikePath on their own merits: every lookalike reason, and a
 // truncation row only when its folder was withheld. An ordinary finding that
 // draws like a surviving lookalike row takes that form too, but through
 // dedupeFindings' rendering check rather than this one, so a false here does
@@ -300,7 +300,7 @@ func TestLookalikePath(t *testing.T) {
 }
 
 // TestEscapesPath pins which reasons have their path written through
-// naming.EscapeLookalikePath rather than naming.EscapeControlAndBidi. See
+// textsafe.EscapeLookalikePath rather than textsafe.EscapeControlAndBidi. See
 // scenario 10 in the file header.
 func TestEscapesPath(t *testing.T) {
 	t.Parallel()
@@ -399,7 +399,7 @@ func TestDedupeFindings(t *testing.T) {
 			// exploit for #52, reused here for its sibling gap. controlChar
 			// is U+0007 BEL, an ordinary C0 control with no display meaning
 			// of its own, standing in for the non-bidi half of what
-			// naming.StripControlAndBidi removes. The path is the row's key, so
+			// textsafe.StripControlAndBidi removes. The path is the row's key, so
 			// the override is written out rather than removed; the reason is
 			// display text only, so it is still scrubbed.
 			name: "a bidi override is escaped in a surviving path and a control character stripped from its reason",
@@ -875,7 +875,7 @@ func TestDedupeFindings(t *testing.T) {
 			},
 		},
 		{
-			// Scenario 22: naming.StripControlAndBidi keeps a tab, a newline
+			// Scenario 22: textsafe.StripControlAndBidi keeps a tab, a newline
 			// and the two Unicode separators as whitespace for its caller to
 			// collapse. Left raw, they break a report row over several lines
 			// or space its words apart; collapsed, the reason reads as one

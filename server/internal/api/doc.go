@@ -35,20 +35,20 @@
 // is the clearest case — the numbering mode was resolved per season folder at
 // scan time, so serving episodes in the contract's order is an ORDER BY rather
 // than a computation. The one import that might suggest otherwise is
-// internal/naming's, and it does not sit on this path at all: its single call
+// internal/textsafe's, and it does not sit on this path at all: beside
+// misdirected, which strips a refused Host header for its log line, its call
 // site here is pairingDeviceName, behind StartPairing and IssuePairing, which
-// runs a pairing device's deviceName through StripControlAndBidi rather than
+// runs a pairing device's deviceName through textsafe.SingleLine rather than
 // growing a second normaliser beside it, since that name is untrusted text an
-// approver reads off a screen — the class of string that function exists to
-// defuse — even though nothing here touches a filename (#79). It also
-// collapses what survives with strings.Fields, the step StripControlAndBidi's
-// own doc assumes a caller takes, and then asks VisiblyEmpty of the result in
+// approver reads off a screen — the class of string that package exists to
+// defuse — even though nothing here touches a filename (#79). SingleLine is
+// StripControlAndBidi and then a collapse of what survives with
+// strings.Fields, the step StripControlAndBidi's own doc assumes a caller
+// takes, and pairingDeviceName then asks VisiblyEmpty of the result in
 // place of a test for "", because the strip keeps a few runes that draw
 // nothing and a name of nothing but those is as blank on the approval screen
-// as an empty one (#369). internal/scanner calls StripControlAndBidi from
-// outside internal/naming too, on a scan report row's reason (#310), and takes
-// the same collapse step there (#371). pairingDeviceName is the only caller of
-// VisiblyEmpty outside internal/naming.
+// as an empty one (#369). internal/scanner calls SingleLine too, on a scan
+// report row's reason (#310, #371).
 //
 // What the handlers do own is what storage deliberately does not check.
 // upsertProgress reads the title before it writes a position, because storage is

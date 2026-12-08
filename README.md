@@ -69,6 +69,7 @@ Media-Player/
 │   │   ├── storage/           # SQLite, migrations, repositories
 │   │   │   └── storagetest/   # test support: one-row index fixtures for other packages' tests
 │   │   ├── streaming/         # range serving, signed URLs
+│   │   ├── textsafe/          # strips, folds and escapes untrusted text before it is shown
 │   │   └── webui/             # go:embed of the built web assets
 │   └── migrations/
 ├── packages/

@@ -1,5 +1,7 @@
 package naming
 
+import "github.com/juthoff/Media-Player/server/internal/textsafe"
+
 // Embedded is what one file's own metadata says about where it belongs in a
 // series — the MP4 atoms tvsn, tves and ©nam — handed to ParseSeries through
 // Override.Embedded so that each field outranks the path it would otherwise be
@@ -33,11 +35,11 @@ type Embedded struct {
 // A tag is as writable as a filename, and its text reaches this package already
 // scrubbed by internal/media but never asked whether it draws anything. A ©nam
 // made of a Hangul filler alone would otherwise outrank a perfectly good
-// filename and index the title under a blank — the case visiblyEmpty already
+// filename and index the title under a blank — the case textsafe.VisiblyEmpty already
 // refuses for a title read off a path (#342), so a tag is held to the same rule
 // rather than to a weaker one.
 func EmbeddedTitle(tag *string) *string {
-	if tag == nil || visiblyEmpty(*tag) {
+	if tag == nil || textsafe.VisiblyEmpty(*tag) {
 		return nil
 	}
 	return tag

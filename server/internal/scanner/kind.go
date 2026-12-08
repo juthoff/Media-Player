@@ -10,6 +10,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/media"
 	"github.com/juthoff/Media-Player/server/internal/naming"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/textsafe"
 )
 
 // titleRoute is what one indexed file becomes this scan.
@@ -256,13 +257,13 @@ func (s *Scanner) routeFiles(
 			// TagMediaKind is non-nil here.
 			if probed {
 				s.logger.InfoContext(ctx, "skipped a file tagged as a media kind this server does not index",
-					"library", lib.Name, "file", naming.EscapeControlAndBidi(relPath),
+					"library", lib.Name, "file", textsafe.EscapeControlAndBidi(relPath),
 					"kind", *file.TagMediaKind, "kindName", media.KindName(*file.TagMediaKind))
 			}
 		}
 		if missing != nil && probed {
 			s.logger.WarnContext(ctx, "a file tagged as a TV show kind lacks its show, season or episode tag, so it is indexed as its library's own type",
-				"library", lib.Name, "file", naming.EscapeControlAndBidi(relPath),
+				"library", lib.Name, "file", textsafe.EscapeControlAndBidi(relPath),
 				"missing", strings.Join(missing, ","))
 		}
 	}

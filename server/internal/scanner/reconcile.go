@@ -13,6 +13,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
 	"github.com/juthoff/Media-Player/server/internal/naming"
+	"github.com/juthoff/Media-Player/server/internal/textsafe"
 )
 
 // finding is a path the scan could not place, before a library and a clock are
@@ -1795,18 +1796,18 @@ func subtitleTracksFrom(probed []media.SubtitleTrack) []library.SubtitleTrack {
 // package's or internal/naming's fixed Reason constants but a message ffprobe
 // composed about the file (see finding's own doc) — left as it is, either
 // could reorder how a row renders in the scan report a household reads
-// through getScanStatus. The reason is scrubbed with
-// naming.StripControlAndBidi and then collapsed with strings.Fields, the step
+// through getScanStatus. The reason goes through textsafe.SingleLine: scrubbed with
+// textsafe.StripControlAndBidi and then collapsed with strings.Fields, the step
 // that function's own doc assumes its caller takes (#371): the scrub keeps a
 // tab, a newline, U+2028 and U+2029 because each is also whitespace, and left
 // standing in a reason ffprobe composed, any of them would misrepresent how the
-// row lays out. That is the same pair of calls internal/api's
+// row lays out. That is the same call internal/api's
 // pairingDeviceName makes on a device name.
 //
 // The path takes neither the scrub nor the collapse. It is the on-disk path an
 // operator needs to find the file, and the row's key, so a tab or line
 // separator in it is never collapsed or trimmed: both the ordinary escape,
-// naming.EscapeControlAndBidi, and the lookalike escape spell a non-space
+// textsafe.EscapeControlAndBidi, and the lookalike escape spell a non-space
 // whitespace rune out rather than folding it (#664).
 // Collapsing it would show a path that matches no file and could share its
 // key with one that does.
@@ -1814,7 +1815,7 @@ func subtitleTracksFrom(probed []media.SubtitleTrack) []library.SubtitleTrack {
 // The path is escaped, not scrubbed, because it is also the row's key. A
 // lookalike finding — escapesPath's reasons, and the truncation row of a
 // capped series folder in withheld (see escapesAsLookalike) — goes through
-// naming.EscapeLookalikePath (#424, #444), which writes out every difference
+// textsafe.EscapeLookalikePath (#424, #444), which writes out every difference
 // the eye would miss, so two claimants that draw alike keep two rows that do
 // not. An ordinary finding whose raw path draws, segment by segment, like a
 // surviving lookalike row's raw path goes through it too (#494) — asked by
@@ -1822,7 +1823,7 @@ func subtitleTracksFrom(probed []media.SubtitleTrack) []library.SubtitleTrack {
 // so a symlink named like a claimant plus a variation selector does not sit
 // beside the claimant's row drawn identically. Two ordinary rows that draw
 // like each other, with no lookalike row between them, are left as they are.
-// Every other path goes through naming.EscapeControlAndBidi, which writes
+// Every other path goes through textsafe.EscapeControlAndBidi, which writes
 // out what a scrub would remove, whitespace other than U+0020, a backslash and
 // a byte that is not valid UTF-8, and leaves everything else as it is.
 // withheld is the root's naming.ClaimSeriesFolders set, as
@@ -1886,11 +1887,11 @@ func dedupeFindings(findings []finding, withheld map[string]struct{}) []finding 
 		// index. The round trips in FuzzEscapeLookalikePath and
 		// FuzzEscapeControlAndBidi carry that.
 		if asLookalike[i] || naming.RendersLikeAnyPath(item.path, claimantRenderings) {
-			item.path = naming.EscapeLookalikePath(item.path)
+			item.path = textsafe.EscapeLookalikePath(item.path)
 		} else {
-			item.path = naming.EscapeControlAndBidi(item.path)
+			item.path = textsafe.EscapeControlAndBidi(item.path)
 		}
-		item.reason = strings.Join(strings.Fields(naming.StripControlAndBidi(item.reason)), " ")
+		item.reason = textsafe.SingleLine(item.reason)
 	}
 
 	slices.SortFunc(unique, func(a, b finding) int { return cmp.Compare(a.path, b.path) })
@@ -1898,7 +1899,7 @@ func dedupeFindings(findings []finding, withheld map[string]struct{}) []finding 
 }
 
 // escapesAsLookalike reports whether dedupeFindings writes item's path through
-// naming.EscapeLookalikePath: under one of escapesPath's reasons, or as the
+// textsafe.EscapeLookalikePath: under one of escapesPath's reasons, or as the
 // ReasonSeriesFolderTruncated row of a folder in withheld. A capped lookalike
 // folder's first files are reported under the lookalike reason, and its
 // truncation row would otherwise draw exactly like its twin's name — or like
@@ -1925,7 +1926,7 @@ func escapesAsLookalike(item finding, withheld map[string]struct{}) bool {
 }
 
 // escapesPath reports whether a finding with this reason has its path written
-// through naming.EscapeLookalikePath rather than naming.EscapeControlAndBidi:
+// through textsafe.EscapeLookalikePath rather than textsafe.EscapeControlAndBidi:
 // the three lookalike reasons naming withholds an episode slot, a season or a
 // series under, and this package's variants of them for a claimant the
 // library already plays (#424, #414). It decides on the reason alone; the

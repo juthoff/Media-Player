@@ -22,7 +22,7 @@
 //   - markControlAndBidi is only ever called, from seriesTitle, on a series
 //     folder whose name yielded nothing that renders through either earlier
 //     stage. Since #382 that includes a folder of nothing but U+200C and
-//     U+200D, which StripControlAndBidi keeps and strings.Fields does not
+//     U+200D, which textsafe.StripControlAndBidi keeps and strings.Fields does not
 //     collapse, so season_test.go drives the joiner rows end to end. The table
 //     here stays because it is the one place the rune-for-rune rule — joiners,
 //     an override, both ends of the control range, whitespace of every kind
@@ -33,7 +33,7 @@
 //     where the end-to-end rows cover one shape at a time.
 //   - seasonGroup.resolve's empty-folder answer needs a group with no files,
 //     and groupBySeason creates a group only in the statement immediately
-//     before it appends the file that caused it (naming.go's bySeason map).
+//     before it appends the file that caused it (grouping.go's bySeason map).
 //     The one group with no files is withholdSeason's, and ParseSeries never
 //     calls resolve on a withheld group, so resolve never meets one.
 //
@@ -58,7 +58,7 @@
 //     *ParsedSeason and the []Unmatched seasonGroup.resolve returns, with and
 //     without an anchor and a forced mode
 //  5. the two predicates seriesTitle's fallback chain rests on stay in step:
-//     every rune visiblyEmpty discounts, and every rune StripControlAndBidi
+//     every rune textsafe.VisiblyEmpty discounts, and every rune textsafe.StripControlAndBidi
 //     drops, is one markControlAndBidi marks — checks: markControlAndBidi's
 //     returned string for every single-rune string across the whole code
 //     space that either predicate counts as invisible, so that widening one
@@ -67,7 +67,7 @@
 //     every whitespace rune, and never a kept joiner or a digit — checks:
 //     isNumberSeparator's verdict for every rune in numberSeparators, for every
 //     rune across the code space that unicode.IsSpace reports, that
-//     isKeptJoiner accepts, or that cutLeadingDigits reads as a digit (#400)
+//     textsafe.IsKeptJoiner accepts, or that cutLeadingDigits reads as a digit (#400)
 //  7. a variation selector at a title's right edge stays with the rune it
 //     modifies and goes with it only when that rune is trimmed, and goes on
 //     its own at the left edge (#420) — checks: trimTitle's returned string
@@ -77,32 +77,29 @@
 //  8. every other default-ignorable rune outside category Cf comes off either
 //     edge of a title and is left alone between two letters (#420) — checks:
 //     trimTitle's returned string for the rune before "A", after "A" and
-//     between "A" and "B", and drawsNothing's verdict, for every rune
-//     ignorableBeyondFormat accepts that isVariationSelector does not, and how
+//     between "A" and "B", and textsafe.DrawsNothing's verdict, for every rune
+//     textsafe.IgnorableBeyondFormat accepts that isVariationSelector does not, and how
 //     many the sweep found
-//  9. a prepended concatenation mark is kept in a title though it is category
-//     Cf, because it draws, while the Cf runes beside it that draw nothing are
-//     still dropped (#421) — checks: isPrependedConcatenationMark's,
-//     dropsFromTitle's, drawsNothing's and visiblyEmpty's verdicts,
-//     StripControlAndBidi's returned string between two letters and trimTitle's
-//     with the mark leading digits, for every Prepended_Concatenation_Mark rune,
-//     and how many the sweep found; and dropsFromTitle's and
-//     isPrependedConcatenationMark's verdicts and StripControlAndBidi's
-//     returned string for the interlinear annotation controls and the Egyptian
-//     hieroglyph format controls
+//  9. a prepended concatenation mark is left at a title's left edge by the
+//     trim though it is category Cf, because it draws (#421) — checks:
+//     trimTitle's returned string with the mark leading digits, for every
+//     Prepended_Concatenation_Mark rune, and how many the sweep found. What
+//     the scrub and the predicates make of the mark, and of the Cf runes
+//     beside it that draw nothing, is internal/textsafe's
+//     strip_internal_test.go scenario 1
 //  10. a real extension followed by a rune that draws nothing, or that every
 //     title drops, is still read as that extension, while one followed by
 //     whitespace or a rune that draws stays charged for it (#452) — checks:
 //     scrubExtensionBoundary's returned string for "mp4" plus every rune
 //     across the code space. ParseMovie and ParseSeries reach the boundary
 //     end to end too, one rune at a time; this sweep is the one place the
-//     whole set is held against drawsNothing
+//     whole set is held against textsafe.DrawsNothing
 //
 // Out of scope: two blocks this file used to list as unreachable are reached
 // end to end since #419, and so are asserted there rather than here:
 //
 //   - seasonGroup.resolve's final "no episode survived" return, the
-//     len(episodes) == 0 test after its per-file loop (naming.go). The
+//     len(episodes) == 0 test after its per-file loop (grouping.go). The
 //     duplicate check alone still cannot empty a season, but a slot whose
 //     winning file has a lookalike is withheld whole, and a season folder
 //     whose every slot is withheld comes back nil with all its files reported.
@@ -125,6 +122,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/textsafe"
 )
 
 // TestBoundedNumberConversionGuard drives boundedNumber past the point where a
@@ -237,7 +235,7 @@ func TestBoundedNumberAtItsRealBounds(t *testing.T) {
 // TestMarkControlAndBidiMarksJoiners drives the last-resort title fallback
 // directly. seriesTitle reaches it only for a folder name that yielded nothing
 // that renders through both earlier fallbacks, and since #382 a folder of
-// nothing but joiners is one of those: StripControlAndBidi keeps the joiner
+// nothing but joiners is one of those: textsafe.StripControlAndBidi keeps the joiner
 // and strings.Fields does not treat it as whitespace, so it arrives here
 // intact and is marked along with everything else, there being no letter
 // left for it to join. season_test.go pins that end to end; this table pins
@@ -286,7 +284,7 @@ func TestMarkControlAndBidiMarksJoiners(t *testing.T) {
 			want: replacementChar + replacementChar,
 		},
 		{
-			// The tab parts company with dropsFromTitle for a reason older than
+			// The tab parts company with textsafe.DropsFromTitle for a reason older than
 			// the joiners — the scrub keeps it, since it is how two words end up
 			// separated, and this marks it, since by the time this runs there
 			// are no words left for it to separate — but it is no longer the one
@@ -326,7 +324,7 @@ func TestMarkControlAndBidiMarksJoiners(t *testing.T) {
 		},
 		{
 			// Neither control, Cf nor whitespace: a letter by category, marked
-			// only because drawsNothing names it. A folder of one used to pass
+			// only because textsafe.DrawsNothing names it. A folder of one used to pass
 			// straight through this function as the blank it draws as (#420).
 			name: "a Hangul filler",
 			in:   hangulFiller,
@@ -347,7 +345,7 @@ func TestMarkControlAndBidiMarksJoiners(t *testing.T) {
 		},
 		{
 			// Outside Default_Ignorable_Code_Point altogether, so no ignorable
-			// test reaches it: marked only because drawsNothing names the blank
+			// test reaches it: marked only because textsafe.DrawsNothing names the blank
 			// glyphs. A folder of one used to come back as the blank (#451).
 			name: "a braille pattern blank",
 			in:   braillePatternBlank,
@@ -384,31 +382,31 @@ func TestMarkControlAndBidiMarksJoiners(t *testing.T) {
 
 // TestMarkingCoversEverythingInvisible pins the relation the fallback chain in
 // seriesTitle rests on rather than any one rune: the guard that routes a folder
-// to markControlAndBidi asks visiblyEmpty of the folder scrubbed and collapsed,
-// so a rune has to be markable if visiblyEmpty discounts it, or if
-// StripControlAndBidi drops it — those are the only two ways a rune of the
+// to markControlAndBidi asks textsafe.VisiblyEmpty of the folder scrubbed and collapsed,
+// so a rune has to be markable if textsafe.VisiblyEmpty discounts it, or if
+// textsafe.StripControlAndBidi drops it — those are the only two ways a rune of the
 // folder can be absent from what the guard looks at. Since #420 the
-// visiblyEmpty half is shared code — both read drawsNothing — but the
-// StripControlAndBidi half is still kept in step by hand, as visiblyEmpty's
+// textsafe.VisiblyEmpty half is shared code — both read textsafe.DrawsNothing — but the
+// textsafe.StripControlAndBidi half is still kept in step by hand, as textsafe.VisiblyEmpty's
 // doc admits, and the table in TestMarkControlAndBidiMarksJoiners pins named
 // runes only; this is what turns the hand-sync into a failing test when
 // someone widens what the scrub drops and forgets the marking, or splits the
-// shared predicate apart again. A widening of the visiblyEmpty half has
+// shared predicate apart again. A widening of the textsafe.VisiblyEmpty half has
 // happened twice already: #420 added the default-ignorables outside category Cf — the
-// Hangul fillers, U+034F and the variation selectors — through drawsNothing,
-// and #451 the blank glyphs isBlankGlyph names, and this sweep is what held
+// Hangul fillers, U+034F and the variation selectors — through textsafe.DrawsNothing,
+// and #451 the blank glyphs textsafe's isBlankGlyph names, and this sweep is what held
 // the two together across both changes.
 //
 // The whole code space is swept rather than a sample, because the cost is a
 // few million cheap calls and the alternative is guessing which block the next
 // invisible rune lives in. Surrogates are skipped: string(rune) turns them into
-// U+FFFD, which is a different question and one StripControlAndBidi's own doc
+// U+FFFD, which is a different question and one textsafe.StripControlAndBidi's own doc
 // already answers.
 func TestMarkingCoversEverythingInvisible(t *testing.T) {
 	t.Parallel()
 
 	// Attributes checked: markControlAndBidi's returned string for every
-	// single-rune string that visiblyEmpty discounts or StripControlAndBidi
+	// single-rune string that textsafe.VisiblyEmpty discounts or textsafe.StripControlAndBidi
 	// drops.
 	for r := rune(0); r <= utf8.MaxRune; r++ {
 		if r >= 0xD800 && r <= 0xDFFF {
@@ -416,7 +414,7 @@ func TestMarkingCoversEverythingInvisible(t *testing.T) {
 		}
 
 		s := string(r)
-		if !visiblyEmpty(s) && StripControlAndBidi(s) != "" {
+		if !textsafe.VisiblyEmpty(s) && textsafe.StripControlAndBidi(s) != "" {
 			continue
 		}
 
@@ -430,18 +428,18 @@ func TestMarkingCoversEverythingInvisible(t *testing.T) {
 }
 
 // TestTrimCoversEverythingVisiblyEmpty pins the second relation trimTitle's
-// cutset rests on: every rune visiblyEmpty discounts — the two kept
+// cutset rests on: every rune textsafe.VisiblyEmpty discounts — the two kept
 // zero-width joiners, every unicode.IsSpace rune, since #420 every
 // default-ignorable rune outside category Cf and since #451 the blank glyphs
-// isBlankGlyph names — is also a rune trimTitle removes, so a string of
+// textsafe's isBlankGlyph names — is also a rune trimTitle removes, so a string of
 // nothing but such runes trims to "" regardless of how many there are or how
 // they interleave (#387, #391, #420, #451). Five comments across this package
-// call a visiblyEmpty call downstream of trimTitle a pure backstop on the
+// call a textsafe.VisiblyEmpty call downstream of trimTitle a pure backstop on the
 // strength of that inclusion holding; nothing but prose held it before this
 // test, the same shape TestMarkingCoversEverythingInvisible guards for
-// markControlAndBidi. Both now read drawsNothing, so the inclusion is shared
+// markControlAndBidi. Both now read textsafe.DrawsNothing, so the inclusion is shared
 // code rather than a hand-sync, but the trim reaches it through a right edge
-// with a rule of its own and could be split from it again. Widen visiblyEmpty
+// with a rule of its own and could be split from it again. Widen textsafe.VisiblyEmpty
 // or narrow the trim without the other following, and this is what fails
 // rather than five stale comments going undetected. #420 and #451 were such
 // widenings, and the variation selectors are the one place the two do not
@@ -459,31 +457,31 @@ func TestTrimCoversEverythingVisiblyEmpty(t *testing.T) {
 	t.Parallel()
 
 	// Attributes checked: trimTitle's returned string for every single-rune
-	// string that visiblyEmpty discounts.
+	// string that textsafe.VisiblyEmpty discounts.
 	for r := rune(0); r <= utf8.MaxRune; r++ {
 		if r >= 0xD800 && r <= 0xDFFF {
 			continue
 		}
 
 		s := string(r)
-		if !visiblyEmpty(s) {
+		if !textsafe.VisiblyEmpty(s) {
 			continue
 		}
 
 		if got := trimTitle(s); got != "" {
-			t.Errorf("trimTitle(%U) = %q, want %q — visiblyEmpty already counts this rune as "+
+			t.Errorf("trimTitle(%U) = %q, want %q — textsafe.VisiblyEmpty already counts this rune as "+
 				"invisible, so a title of nothing but it has to trim away to nothing, or the "+
-				"visiblyEmpty call downstream of every trimTitle site stops being the backstop "+
+				"textsafe.VisiblyEmpty call downstream of every trimTitle site stops being the backstop "+
 				"its comment says it is", r, got, "")
 		}
 	}
 }
 
 // TestExtensionBoundaryDiscountsWhatDrawsNothing pins the set of runes a
-// trailing "mp4" survives at no charge (#452): everything dropsFromTitle
-// drops, an invalid byte's U+FFFD, and every rune drawsNothing names except
+// trailing "mp4" survives at no charge (#452): everything textsafe.DropsFromTitle
+// drops, an invalid byte's U+FFFD, and every rune textsafe.DrawsNothing names except
 // whitespace, which #339's space test has to keep seeing. The expected set is
-// spelled out from drawsNothing here rather than read through
+// spelled out from textsafe.DrawsNothing here rather than read through
 // uncountedAtBoundary, so a helper narrowed to fewer clauses fails this sweep
 // instead of quietly shrinking what it checks. The whole code space is swept,
 // surrogates skipped, for the reasons TestTrimCoversEverythingVisiblyEmpty
@@ -498,7 +496,7 @@ func TestExtensionBoundaryDiscountsWhatDrawsNothing(t *testing.T) {
 			continue
 		}
 
-		discounted := r == utf8.RuneError || dropsFromTitle(r) || (drawsNothing(r) && !unicode.IsSpace(r))
+		discounted := r == utf8.RuneError || textsafe.DropsFromTitle(r) || (textsafe.DrawsNothing(r) && !unicode.IsSpace(r))
 		got := scrubExtensionBoundary("mp4" + string(r))
 		if discounted && got != "mp4" {
 			t.Errorf("scrubExtensionBoundary(%q + %U) = %q, want %q — the rune draws nothing or is "+
@@ -598,7 +596,7 @@ func TestTrimKeepsAVariationSelectorWithItsBase(t *testing.T) {
 //
 // The whole code space is swept rather than a sample, for the reason
 // TestMarkingCoversEverythingInvisible gives, and the set is read off the
-// predicates drawsNothing is built from, so a rune added to ignorableBeyondFormat
+// predicates textsafe.DrawsNothing is built from, so a rune added to textsafe.IgnorableBeyondFormat
 // is swept here the moment it is added. Every rune of the set is checked
 // against isVariationSelector rather than against the stdlib table, so that
 // the split between this test and the one above is the split trimTitle itself
@@ -614,22 +612,22 @@ func TestTrimTakesEdgeIgnorables(t *testing.T) {
 	var ignorables int
 
 	// Attributes checked: trimTitle's returned string for the rune before
-	// "A", after "A", and between "A" and "B"; drawsNothing's verdict for the
+	// "A", after "A", and between "A" and "B"; textsafe.DrawsNothing's verdict for the
 	// rune; and how many such runes the sweep found.
 	for r := rune(0); r <= utf8.MaxRune; r++ {
 		if r >= 0xD800 && r <= 0xDFFF {
 			continue
 		}
-		if !ignorableBeyondFormat(r) || isVariationSelector(r) {
+		if !textsafe.IgnorableBeyondFormat(r) || isVariationSelector(r) {
 			continue
 		}
 		ignorables++
 
 		s := string(r)
 
-		if !drawsNothing(r) {
-			t.Errorf("drawsNothing(%U) = false, want true — ignorableBeyondFormat names it, so "+
-				"visiblyEmpty, the trim and the marking all have to count it as drawing nothing", r)
+		if !textsafe.DrawsNothing(r) {
+			t.Errorf("textsafe.DrawsNothing(%U) = false, want true — textsafe.IgnorableBeyondFormat names it, so "+
+				"textsafe.VisiblyEmpty, the trim and the marking all have to count it as drawing nothing", r)
 		}
 
 		if in, got := s+"A", trimTitle(s+"A"); got != "A" {
@@ -647,43 +645,39 @@ func TestTrimTakesEdgeIgnorables(t *testing.T) {
 	}
 
 	// Unlike the selector sweep, this set is chosen through the code under
-	// test, so the count also catches ignorableBeyondFormat narrowing. It is
+	// test, so the count also catches textsafe.IgnorableBeyondFormat narrowing. It is
 	// still tied to the toolchain's tables: a reserved code point assigned in
 	// a later Unicode version can leave the property.
 	if ignorables != wantIgnorables {
 		t.Errorf("the sweep found %d ignorables outside category Cf that are not variation "+
-			"selectors under Unicode %s, want %d — either ignorableBeyondFormat or "+
+			"selectors under Unicode %s, want %d — either textsafe.IgnorableBeyondFormat or "+
 			"isVariationSelector changed, or a Go upgrade changed "+
 			"Other_Default_Ignorable_Code_Point and wantIgnorables needs recounting",
 			ignorables, unicode.Version, wantIgnorables)
 	}
 }
 
-// TestDropsFromTitleKeepsVisibleFormatCharacters pins the carve-out #421 added
-// to dropsFromTitle: a rune with Unicode's Prepended_Concatenation_Mark
-// property — U+0600 ARABIC NUMBER SIGN, U+06DD ARABIC END OF AYAH and the
-// eleven others — is category Cf, yet draws a sign spanning the digits after
-// it, so a title keeps it rather than losing a mark the household can see. It
-// is the other half of the same line that the rest of the category falls on:
-// the interlinear annotation controls and the Egyptian hieroglyph format
-// controls are Cf too and sit close to the marks in spirit — both shape how
-// neighbouring text is laid out — but neither draws anything of its own, so
-// both are still dropped.
+// TestTrimKeepsAPrependedConcatenationMark pins trimTitle's half of the
+// carve-out #421 added to textsafe.DropsFromTitle: a rune with Unicode's
+// Prepended_Concatenation_Mark property — U+0600 ARABIC NUMBER SIGN, U+06DD
+// ARABIC END OF AYAH and the eleven others — is category Cf, yet draws a sign
+// spanning the digits after it, so the trim leaves it at a title's left edge
+// rather than storing the bare number. The other half — that the scrub keeps
+// the mark, that it draws and that a title of one is not empty, while the Cf
+// runes beside it that draw nothing are still dropped — is internal/textsafe's
+// TestDropsFromTitleKeepsVisibleFormatCharacters.
 //
 // The whole code space is swept rather than the thirteen runes named, for the
 // reason TestMarkingCoversEverythingInvisible gives, and the set is read off
-// unicode.Prepended_Concatenation_Mark directly rather than through
-// isPrependedConcatenationMark, so a helper narrowed to the Arabic block fails
-// here instead of quietly shrinking the set the sweep runs over. Surrogates
-// are skipped because string(rune) turns them into U+FFFD.
-func TestDropsFromTitleKeepsVisibleFormatCharacters(t *testing.T) {
+// unicode.Prepended_Concatenation_Mark directly, so the sweep runs over the
+// property itself rather than over what a helper makes of it. Surrogates are
+// skipped because string(rune) turns them into U+FFFD.
+func TestTrimKeepsAPrependedConcatenationMark(t *testing.T) {
 	t.Parallel()
 
 	t.Run("every prepended concatenation mark is kept", func(t *testing.T) {
-		// Attributes checked: isPrependedConcatenationMark's, dropsFromTitle's,
-		// drawsNothing's and visiblyEmpty's verdicts, StripControlAndBidi's
-		// returned string for the mark between two letters, trimTitle's for
-		// the mark in front of digits, and how many marks the sweep found.
+		// Attributes checked: trimTitle's returned string for the mark in
+		// front of digits, and how many marks the sweep found.
 		t.Parallel()
 
 		// Counted so the sweep cannot pass by finding nothing: U+0600 to
@@ -703,27 +697,6 @@ func TestDropsFromTitleKeepsVisibleFormatCharacters(t *testing.T) {
 
 			mark := string(r)
 
-			if !isPrependedConcatenationMark(r) {
-				t.Errorf("isPrependedConcatenationMark(%U) = false, want true — it has the "+
-					"property, so dropsFromTitle would drop a mark that draws", r)
-			}
-			if dropsFromTitle(r) {
-				t.Errorf("dropsFromTitle(%U) = true, want false — the mark draws a visible sign, so "+
-					"dropping it changes what the title shows, and renderedName would call two "+
-					"names lookalikes that render differently", r)
-			}
-			if in, got := "A"+mark+"B", StripControlAndBidi("A"+mark+"B"); got != in {
-				t.Errorf("StripControlAndBidi(%q) = %q, want it unchanged — the mark is title "+
-					"content the household can see, not formatting noise", in, got)
-			}
-			if drawsNothing(r) {
-				t.Errorf("drawsNothing(%U) = true, want false — the mark draws, so the trim would "+
-					"take it off a title's edge and visiblyEmpty would refuse a title made of it", r)
-			}
-			if visiblyEmpty(mark) {
-				t.Errorf("visiblyEmpty(%q) = true, want false — a title of one mark draws that "+
-					"mark, so it is a title rather than nothing", mark)
-			}
 			// The mark sits in front of the digits it spans, which puts it at a
 			// title's left edge whenever the digits open the title.
 			if in, got := mark+"12", trimTitle(mark+"12"); got != in {
@@ -737,87 +710,18 @@ func TestDropsFromTitleKeepsVisibleFormatCharacters(t *testing.T) {
 		if marks != wantMarks {
 			t.Errorf("the sweep found %d Prepended_Concatenation_Mark runes under Unicode %s, want "+
 				"%d — either the assertions above ran over a different set than the one "+
-				"isPrependedConcatenationMark's doc names, or a Go upgrade changed the property "+
-				"and wantMarks, along with the docs that list the marks, needs recounting",
+				"internal/textsafe's isPrependedConcatenationMark names, or a Go upgrade changed the "+
+				"property and wantMarks, along with the docs that list the marks, needs recounting",
 				marks, unicode.Version, wantMarks)
 		}
 	})
-
-	t.Run("every other format character is dropped", func(t *testing.T) {
-		// Attributes checked: dropsFromTitle's verdict for every category Cf
-		// rune, against the two carve-outs it is allowed.
-		t.Parallel()
-
-		// The two named ranges below document intent; this sweep is what
-		// catches a carve-out widened to any other Cf rune at all.
-		for r := rune(0); r <= utf8.MaxRune; r++ {
-			if !unicode.Is(unicode.Cf, r) {
-				continue
-			}
-
-			want := !isKeptJoiner(r) && !unicode.Is(unicode.Prepended_Concatenation_Mark, r)
-			if got := dropsFromTitle(r); got != want {
-				t.Errorf("dropsFromTitle(%U) = %t, want %t: the joiners and the prepended "+
-					"concatenation marks are the only Cf runes a title keeps", r, got, want)
-			}
-		}
-	})
-
-	// Two Cf ranges deliberately left out of the carve-out, one row each so a
-	// carve-out widened to either fails by name.
-	tests := []struct {
-		name     string
-		from, to rune
-	}{
-		{
-			// U+FFF9 INTERLINEAR ANNOTATION ANCHOR, U+FFFA SEPARATOR and U+FFFB
-			// TERMINATOR delimit ruby text a plain-text renderer does not draw.
-			name: "the interlinear annotation controls",
-			from: 0xFFF9,
-			to:   0xFFFB,
-		},
-		{
-			// U+13430 to U+1343F arrange hieroglyphs into quadrats; they shape
-			// the layout of the signs around them and draw nothing themselves.
-			name: "the Egyptian hieroglyph format controls",
-			from: 0x13430,
-			to:   0x1343F,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name+" are still dropped", func(t *testing.T) {
-			// Attributes checked: dropsFromTitle's and
-			// isPrependedConcatenationMark's verdicts and StripControlAndBidi's
-			// returned string for the rune between two letters, for every rune
-			// of the range.
-			t.Parallel()
-
-			for r := tc.from; r <= tc.to; r++ {
-				if isPrependedConcatenationMark(r) {
-					t.Errorf("isPrependedConcatenationMark(%U) = true, want false — it is no "+
-						"Prepended_Concatenation_Mark, so the carve-out has been widened past the "+
-						"property it is named for", r)
-				}
-				if !dropsFromTitle(r) {
-					t.Errorf("dropsFromTitle(%U) = false, want true — it is category Cf and draws "+
-						"nothing, so a title that kept it would compare unequal to its plain twin "+
-						"while rendering identically", r)
-				}
-				if in, got := "A"+string(r)+"B", StripControlAndBidi("A"+string(r)+"B"); got != "AB" {
-					t.Errorf("StripControlAndBidi(%q) = %q, want %q — the rune carries nothing of "+
-						"the title and is removed like every other Cf rune that draws nothing", in, got, "AB")
-				}
-			}
-		})
-	}
 }
 
 // TestNumberSeparatorSkipsOnlySeparators pins what isNumberSeparator may and
 // may not skip between a season word and its digits, as relations rather than
 // as a list: it takes everything numberSeparators names and every rune
 // unicode.IsSpace reports (#395), and it takes neither of the two joiners
-// isKeptJoiner keeps nor any rune cutLeadingDigits would read as a digit. The
+// textsafe.IsKeptJoiner keeps nor any rune cutLeadingDigits would read as a digit. The
 // first half is what lets "Season 4" read alike whatever stands in the gap;
 // the second is the carve-out isNumberSeparator's doc calls the point rather
 // than drift — trimTitle's cutset takes the joiners, and copying that clause
@@ -869,7 +773,7 @@ func TestNumberSeparatorSkipsOnlySeparators(t *testing.T) {
 
 	t.Run("no kept joiner and no digit cutLeadingDigits reads", func(t *testing.T) {
 		// Attributes checked: isNumberSeparator's verdict for every rune
-		// isKeptJoiner accepts and every rune cutLeadingDigits reads as a
+		// textsafe.IsKeptJoiner accepts and every rune cutLeadingDigits reads as a
 		// digit, and how many of each the sweep found.
 		t.Parallel()
 
@@ -887,7 +791,7 @@ func TestNumberSeparatorSkipsOnlySeparators(t *testing.T) {
 				continue
 			}
 
-			if isKeptJoiner(r) {
+			if textsafe.IsKeptJoiner(r) {
 				joiners++
 				if isNumberSeparator(r) {
 					t.Errorf("isNumberSeparator(%U) = true, want false — a zero-width joiner "+
@@ -907,7 +811,7 @@ func TestNumberSeparatorSkipsOnlySeparators(t *testing.T) {
 		}
 
 		if joiners != wantJoiners {
-			t.Errorf("the sweep found %d runes isKeptJoiner accepts, want %d — the joiner "+
+			t.Errorf("the sweep found %d runes textsafe.IsKeptJoiner accepts, want %d — the joiner "+
 				"assertions above ran over a different set than the two zero-width joiners",
 				joiners, wantJoiners)
 		}

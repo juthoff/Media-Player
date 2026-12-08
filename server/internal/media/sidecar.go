@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/text/encoding/htmlindex"
 
-	"github.com/juthoff/Media-Player/server/internal/naming"
+	"github.com/juthoff/Media-Player/server/internal/textsafe"
 )
 
 // maxSidecarBytes is the most of a sidecar ReadSidecar will read. A Kodi
@@ -307,7 +307,7 @@ func elementText(decoder *xml.Decoder) (string, error) {
 // other than newline and tab dropped, and the result cut to
 // maxDescriptionRunes and maxDescriptionBytes.
 //
-// naming.StripControlAndBidi does most of the dropping, for the reason it
+// textsafe.StripControlAndBidi does most of the dropping, for the reason it
 // exists: a sidecar is as writable by anyone on the share as a filename is.
 // It keeps the whitespace controls a title may carry, though — carriage
 // return, vertical tab, form feed, NEL — and a plot has no use for any of
@@ -321,7 +321,7 @@ func elementText(decoder *xml.Decoder) (string, error) {
 // description would pin the buffer it was cut from for as long as the scan
 // holds it (a scan holds a root's worth at once).
 func cleanDescription(raw string) string {
-	text := naming.StripControlAndBidi(strings.ToValidUTF8(raw, "�"))
+	text := textsafe.StripControlAndBidi(strings.ToValidUTF8(raw, "�"))
 	text = strings.Map(func(r rune) rune {
 		if r != '\n' && r != '\t' && unicode.IsControl(r) {
 			return -1

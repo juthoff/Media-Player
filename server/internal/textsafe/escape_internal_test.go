@@ -1,21 +1,22 @@
 // Tests for EscapeLookalikePath, which rewrites the path of a lookalike report
-// row so that every difference renderedName folds away is written out where a
+// row so that every difference RenderedName folds away is written out where a
 // household can read it (#424), and for EscapeControlAndBidi, which writes out
 // what StripControlAndBidi would drop from every other report row's path, and
 // every whitespace rune but U+0020 (#664), in the same spelling, so that no two
 // paths share a row in either form (#488).
 //
-// EscapeControlAndBidi's scenarios assert it against dropsFromTitle,
-// StripControlAndBidi's unexported predicate, for the same in-step reason the
+// EscapeControlAndBidi's scenarios assert it against DropsFromTitle,
+// StripControlAndBidi's predicate, for the same in-step reason the
 // paragraph below gives.
 //
-// Package naming, not naming_test. EscapeLookalikePath is exported, and
+// Package textsafe, not textsafe_test. EscapeLookalikePath is exported, and
 // scenario 1 needs nothing more; but scenarios 2 and 3 assert it against
-// renderedName and renderedFileName, the unexported renderings that decide
-// what counts as a lookalike in the first place, and the guarantee worth
+// RenderedName and RenderedFileName, the renderings that decide
+// what counts as a lookalike in the first place, and the later ones read the
+// unexported token machinery, and the guarantee worth
 // having is exactly that the two stay in step — which only an in-package test
-// can state, the same way guards_internal_test.go pins markControlAndBidi
-// against visiblyEmpty.
+// can state, the same way internal/naming's guards_internal_test.go pins
+// markControlAndBidi against VisiblyEmpty.
 //
 // Scenarios:
 //  1. EscapeLookalikePath writes out what draws alike and leaves the rest —
@@ -56,20 +57,20 @@
 //     letter inside a Latin path's extension left raw, while a Cyrillic
 //     word after a file name's leading dot or after a dot in a folder,
 //     which is no extension, is escaped
-//  2. every lookalike pair numbering_test.go withholds a slot or a season
+//  2. every lookalike pair internal/naming's numbering_test.go withholds a slot or a season
 //     for comes out told apart, the pure cross-script pair "Cap" and
 //     Cyrillic "Сар" among them (#504), under a Latin series folder and
 //     under the letterless "1883" (#533), and a Cyrillic "ПГ" beside a
 //     Greek "ΠΓ" with no Latin letter in either — checks: the two escaped
-//     paths differ, each escaped segment is a fixed point of renderedName
-//     and the last also of renderedFileName, the two escaped paths'
+//     paths differ, each escaped segment is a fixed point of RenderedName
+//     and the last also of RenderedFileName, the two escaped paths'
 //     renderings differ, and, where a row names them, the exact escaped
 //     form of either path
-//  3. the escape covers renderedName across the whole code space — checks:
-//     for every rune r such that renderedName changes "a"+r+"b" or "x"+r,
+//  3. the escape covers RenderedName across the whole code space — checks:
+//     for every rune r such that RenderedName changes "a"+r+"b" or "x"+r,
 //     EscapeLookalikePath of that string does not contain r raw and is a fixed
-//     point of renderedName, and how many such runes the sweep found. The
-//     script rule of #504 is not swept here: renderedName folds no script,
+//     point of RenderedName, and how many such runes the sweep found. The
+//     script rule of #504 is not swept here: RenderedName folds no script,
 //     so a foreign letter is a rune this sweep never selects; scenario 1's
 //     rows and scenario 4's foreign-letter check cover it instead
 //  4. the escape holds its guarantees for any path, not just one rune at a
@@ -86,8 +87,8 @@
 //     combining acute, Cyrillic letters in an extension, and the all-Cyrillic
 //     and all-Greek titles under "1883" (#533) — checks: the result is
 //     valid UTF-8,
-//     every segment is a fixed point of renderedName and the last also of
-//     renderedFileName, decodeLookalikeEscapes gives back the input byte
+//     every segment is a fixed point of RenderedName and the last also of
+//     RenderedFileName, decodeLookalikeEscapes gives back the input byte
 //     for byte, which alone shows no two paths share an escaped spelling, and
 //     len(p) <= len(EscapeControlAndBidi(p)) <= len(EscapeLookalikePath(p))
 //     <= 6*len(p), the width bounds internal/scanner's walk charges by (#493),
@@ -128,7 +129,7 @@
 //     drops it, it is a backslash, or it is whitespace other than U+0020,
 //     across the whole code space — checks: for every rune r, that
 //     EscapeControlAndBidi of "a"+r+"b" is "a\u{HEX}b" when
-//     dropsFromTitle(r), r is a backslash, or unicode.IsSpace(r) and r is not
+//     DropsFromTitle(r), r is a backslash, or unicode.IsSpace(r) and r is not
 //     U+0020, and "a"+r+"b" otherwise
 //  9. EscapeControlAndBidi returns a path with nothing to escape without
 //     allocating — checks: testing.AllocsPerRun of a plain path and of an
@@ -192,7 +193,7 @@
 // happens to them afterwards — internal/scanner's dedupe_internal_test.go and
 // rescan_test.go drive that, including the #488 ordinary-beside-lookalike
 // pairs.
-package naming
+package textsafe
 
 import (
 	"fmt"
@@ -442,7 +443,7 @@ func TestEscapeLookalikePath(t *testing.T) {
 			want: "Lu" + combiningGraveBelow + "gen.mp4",
 		},
 		{
-			// renderedName keeps the mark, so there is no difference for the
+			// RenderedName keeps the mark, so there is no difference for the
 			// escape to write out, and the row reads as the household typed it.
 			name: "an Arabic end of ayah is left raw",
 			in:   "Sura/Season 01/01 - Sura " + arabicEndOfAyah + "12.mp4",
@@ -478,7 +479,7 @@ func TestEscapeLookalikePath(t *testing.T) {
 			want: `Die Anfa\u{308}nge`,
 		},
 		{
-			// The joiner is dropped by renderedName; the diaeresis after it is
+			// The joiner is dropped by RenderedName; the diaeresis after it is
 			// NFC within its own segment, but would draw on the joiner's
 			// closing brace, so it is escaped too.
 			name: "a combining grapheme joiner before the mark",
@@ -516,7 +517,7 @@ func TestEscapeLookalikePath(t *testing.T) {
 			want: `Season 01\u{FE0F}`,
 		},
 		{
-			// renderedName reads it as a space; written raw, it would look
+			// RenderedName reads it as a space; written raw, it would look
 			// like one.
 			name: "a Hangul filler standing in for a space",
 			in:   "Die" + hangulFiller + "Anf" + precomposedADiaeresis + "nge",
@@ -554,7 +555,7 @@ func TestEscapeLookalikePath(t *testing.T) {
 			want: `01 - Pilot.mp4\u{20}`,
 		},
 		{
-			// renderedFileName renders the stem apart, so its trailing space
+			// RenderedFileName renders the stem apart, so its trailing space
 			// is trimmed and has to be written out.
 			name: "a space before the extension dot",
 			in:   "Dark/01 - Der Wald .mp4",
@@ -573,7 +574,7 @@ func TestEscapeLookalikePath(t *testing.T) {
 			want: "Dark/Season 01 - Dr .No/01 - Pilot.mp4",
 		},
 		{
-			// renderedFileName renders a name with nothing before its dot
+			// RenderedFileName renders a name with nothing before its dot
 			// whole, so a dot at the front is no extension dot.
 			name: "a space after a leading dot in a file name stays raw",
 			in:   "Dark/. x",
@@ -667,7 +668,7 @@ func TestEscapeLookalikePath(t *testing.T) {
 }
 
 // TestEscapeLookalikePathTellsPairsApart asserts the guarantee the escape
-// exists for, over the lookalike pairs numbering_test.go withholds a slot or a
+// exists for, over the lookalike pairs internal/naming's numbering_test.go withholds a slot or a
 // season for. See scenario 2 in the file header.
 func TestEscapeLookalikePathTellsPairsApart(t *testing.T) {
 	t.Parallel()
@@ -751,14 +752,14 @@ func TestEscapeLookalikePathTellsPairsApart(t *testing.T) {
 	}
 
 	// rendered is a whole escaped path as the household sees it: each folder
-	// by renderedName, the file name by renderedFileName.
+	// by RenderedName, the file name by RenderedFileName.
 	rendered := func(p string) string {
 		segments := strings.Split(p, "/")
 		for i, segment := range segments {
 			if i == len(segments)-1 {
-				segments[i] = renderedFileName(segment)
+				segments[i] = RenderedFileName(segment)
 			} else {
-				segments[i] = renderedName(segment)
+				segments[i] = RenderedName(segment)
 			}
 		}
 		return strings.Join(segments, "/")
@@ -767,8 +768,8 @@ func TestEscapeLookalikePathTellsPairsApart(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			// Attributes checked: the two escaped paths differ; every escaped
-			// segment is a fixed point of renderedName, the last also of
-			// renderedFileName; the two escaped paths render differently; and,
+			// segment is a fixed point of RenderedName, the last also of
+			// RenderedFileName; the two escaped paths render differently; and,
 			// where wantA or wantB is set, the escaped form of a or b.
 			t.Parallel()
 
@@ -791,14 +792,14 @@ func TestEscapeLookalikePathTellsPairsApart(t *testing.T) {
 			for _, escaped := range []string{escapedA, escapedB} {
 				segments := strings.Split(escaped, "/")
 				for i, segment := range segments {
-					if got := renderedName(segment); got != segment {
+					if got := RenderedName(segment); got != segment {
 						t.Errorf("segment %q of %q renders as %q — the escape left something "+
-							"renderedName still folds away", segment, escaped, got)
+							"RenderedName still folds away", segment, escaped, got)
 					}
 					if i == len(segments)-1 {
-						if got := renderedFileName(segment); got != segment {
+						if got := RenderedFileName(segment); got != segment {
 							t.Errorf("file name %q of %q renders as %q — the escape left something "+
-								"renderedFileName still folds away", segment, escaped, got)
+								"RenderedFileName still folds away", segment, escaped, got)
 						}
 					}
 				}
@@ -812,7 +813,7 @@ func TestEscapeLookalikePathTellsPairsApart(t *testing.T) {
 	}
 }
 
-// TestEscapeCoversRenderedName sweeps the code space for runes renderedName
+// TestEscapeCoversRenderedName sweeps the code space for runes RenderedName
 // changes and asserts EscapeLookalikePath writes each of them out. See
 // scenario 3 in the file header.
 //
@@ -823,9 +824,9 @@ func TestEscapeLookalikePathTellsPairsApart(t *testing.T) {
 func TestEscapeCoversRenderedName(t *testing.T) {
 	t.Parallel()
 
-	// Attributes checked: for every rune r such that renderedName changes
+	// Attributes checked: for every rune r such that RenderedName changes
 	// "a"+r+"b" or "x"+r, that EscapeLookalikePath of the string holds no raw r
-	// and is a fixed point of renderedName; and the number of runes found.
+	// and is a fixed point of RenderedName; and the number of runes found.
 	found := 0
 	for r := rune(0); r <= utf8.MaxRune; r++ {
 		if r >= 0xD800 && r <= 0xDFFF {
@@ -834,19 +835,19 @@ func TestEscapeCoversRenderedName(t *testing.T) {
 
 		raw := string(r)
 		for _, s := range []string{"a" + raw + "b", "x" + raw} {
-			if renderedName(s) == s {
+			if RenderedName(s) == s {
 				continue
 			}
 			found++
 
 			escaped := EscapeLookalikePath(s)
 			if strings.Contains(escaped, raw) {
-				t.Errorf("EscapeLookalikePath(%q) = %q still holds %U raw — renderedName changes "+
+				t.Errorf("EscapeLookalikePath(%q) = %q still holds %U raw — RenderedName changes "+
 					"this string, so the rune is one a lookalike twin can differ by unseen", s,
 					escaped, r)
 			}
-			if got := renderedName(escaped); got != escaped {
-				t.Errorf("EscapeLookalikePath(%q) = %q, which renderedName still changes to %q",
+			if got := RenderedName(escaped); got != escaped {
+				t.Errorf("EscapeLookalikePath(%q) = %q, which RenderedName still changes to %q",
 					s, escaped, got)
 			}
 		}
@@ -857,8 +858,8 @@ func TestEscapeCoversRenderedName(t *testing.T) {
 	// thousands. A sweep that found next to none has stopped testing anything.
 	const minFound = 1000
 	if found < minFound {
-		t.Errorf("the sweep found %d strings renderedName changes, want at least %d — the "+
-			"assertions above ran over far fewer runes than renderedName folds", found, minFound)
+		t.Errorf("the sweep found %d strings RenderedName changes, want at least %d — the "+
+			"assertions above ran over far fewer runes than RenderedName folds", found, minFound)
 	}
 }
 
@@ -873,7 +874,7 @@ func TestEscapeCoversRenderedName(t *testing.T) {
 // have already mattered, and a plain go test runs nothing but them. From the
 // repository root,
 //
-//	go test -C server -fuzz '^FuzzEscapeLookalikePath$' ./internal/naming
+//	go test -C server -fuzz '^FuzzEscapeLookalikePath$' ./internal/textsafe
 //
 // explores beyond them until interrupted or -fuzztime runs out, and saves any
 // failing input under testdata/fuzz/FuzzEscapeLookalikePath, where every later
@@ -932,9 +933,9 @@ func FuzzEscapeLookalikePath(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, p string) {
 		// Attributes checked: that EscapeLookalikePath's result is valid
-		// UTF-8; that every segment of it is a fixed point of renderedName and
-		// the last also of renderedFileName; that the whole result is a fixed
-		// point of renderedPath, so RendersLikeAnyPath cuts a path where this
+		// UTF-8; that every segment of it is a fixed point of RenderedName and
+		// the last also of RenderedFileName; that the whole result is a fixed
+		// point of RenderedPath, so RendersLikeAnyPath cuts a path where this
 		// escape does and two lookalike rows can never render alike (#494);
 		// that decoding it gives back p byte for byte; the width bounds len(p) <=
 		// len(EscapeControlAndBidi(p)) <= len(escaped) <= 6*len(p); and that
@@ -950,19 +951,19 @@ func FuzzEscapeLookalikePath(f *testing.F) {
 
 		segments := strings.Split(escaped, "/")
 		for i, segment := range segments {
-			if got := renderedName(segment); got != segment {
+			if got := RenderedName(segment); got != segment {
 				t.Errorf("segment %q of EscapeLookalikePath(%q) renders as %q — the escape left "+
-					"something renderedName still folds away", segment, p, got)
+					"something RenderedName still folds away", segment, p, got)
 			}
 			if i == len(segments)-1 {
-				if got := renderedFileName(segment); got != segment {
+				if got := RenderedFileName(segment); got != segment {
 					t.Errorf("file name %q of EscapeLookalikePath(%q) renders as %q — the escape "+
-						"left something renderedFileName still folds away", segment, p, got)
+						"left something RenderedFileName still folds away", segment, p, got)
 				}
 			}
 		}
-		if got := renderedPath(escaped); got != escaped {
-			t.Errorf("EscapeLookalikePath(%q) = %q renders as %q — renderedPath cuts the path "+
+		if got := RenderedPath(escaped); got != escaped {
+			t.Errorf("EscapeLookalikePath(%q) = %q renders as %q — RenderedPath cuts the path "+
 				"somewhere the escape does not, so two rows it spells apart could still "+
 				"compare alike", p, escaped, got)
 		}
@@ -1043,7 +1044,7 @@ func TestAppendUpperHex(t *testing.T) {
 // strictness is what lets FuzzEscapeLookalikePath's and
 // FuzzEscapeControlAndBidi's round trips check how the escape is spelled, not
 // only that it can be undone. A raw rune that should have been escaped is
-// still copied without complaint; the fuzz targets' renderedName and
+// still copied without complaint; the fuzz targets' RenderedName and
 // StripControlAndBidi checks are what catch it.
 func decodeLookalikeEscapes(s string) (string, error) {
 	var b []byte
@@ -1342,7 +1343,7 @@ func TestEscapeControlAndBidiCoversStripAndWhitespace(t *testing.T) {
 	t.Parallel()
 
 	// Attributes checked: for every rune r, EscapeControlAndBidi("a"+r+"b") is
-	// "a\u{HEX}b" when dropsFromTitle(r), r is a backslash, or
+	// "a\u{HEX}b" when DropsFromTitle(r), r is a backslash, or
 	// unicode.IsSpace(r) and r is not U+0020, and "a"+r+"b" otherwise.
 	failures := 0
 	for r := rune(0); r <= utf8.MaxRune; r++ {
@@ -1352,7 +1353,7 @@ func TestEscapeControlAndBidiCoversStripAndWhitespace(t *testing.T) {
 
 		in := "a" + string(r) + "b"
 		want := in
-		if dropsFromTitle(r) || r == '\\' || (unicode.IsSpace(r) && r != ' ') {
+		if DropsFromTitle(r) || r == '\\' || (unicode.IsSpace(r) && r != ' ') {
 			want = fmt.Sprintf(`a\u{%X}b`, r)
 		}
 		if got := EscapeControlAndBidi(in); got != want {
@@ -1486,7 +1487,7 @@ const maxEscapeTokenSize = 8
 
 // maxWalkedBytesRestated is internal/scanner's maxWalkedBytes, the most path
 // text one walk reads, restated because this package cannot import scanner:
-// scanner imports naming, so it would be a cycle. It only sizes a failure
+// scanner imports this package, so it would be a cycle. It only sizes a failure
 // message, so a drift would misreport a figure rather than pass a bad token.
 const maxWalkedBytesRestated = 64 << 20
 
@@ -1523,7 +1524,7 @@ var benchmarkWidthSink int
 // charges it for. See scenario 16 in the file header. Run it from the
 // repository root with
 //
-//	go -C server test ./internal/naming/ -run NONE -bench BenchmarkEscapedLookalikeWidth -benchmem
+//	go -C server test ./internal/textsafe/ -run NONE -bench BenchmarkEscapedLookalikeWidth -benchmem
 //
 // The B/op column is the one #498 moves: the tokens slice is one escapeToken
 // per rune, so it grows with the path and with the token's size.
@@ -1568,7 +1569,7 @@ func BenchmarkEscapedLookalikeWidth(b *testing.B) {
 // holding a control byte or a bidi override, which pay for one tokens slice.
 // See scenario 17 in the file header. Run it from the repository root with
 //
-//	go -C server test ./internal/naming/ -run NONE -bench BenchmarkEscapedControlAndBidiWidth -benchmem
+//	go -C server test ./internal/textsafe/ -run NONE -bench BenchmarkEscapedControlAndBidiWidth -benchmem
 func BenchmarkEscapedControlAndBidiWidth(b *testing.B) {
 	paths := []struct {
 		name string
@@ -1599,7 +1600,7 @@ func BenchmarkEscapedControlAndBidiWidth(b *testing.B) {
 // path with a single seen-set (#488). Each seed pairs a path with the one a
 // scrub would have made it collide with. From the repository root,
 //
-//	go test -C server -fuzz '^FuzzEscapeControlAndBidi$' ./internal/naming
+//	go test -C server -fuzz '^FuzzEscapeControlAndBidi$' ./internal/textsafe
 //
 // explores beyond them, saving any failing input under
 // testdata/fuzz/FuzzEscapeControlAndBidi.

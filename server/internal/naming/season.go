@@ -54,7 +54,7 @@ const numberSeparators = " \t-–—_."
 // cutLeadingDigits nothing to read — dropping the folder as a season entirely
 // rather than merely mis-trimming it (#395).
 //
-// Unlike trimTitle's cutset it has no isKeptJoiner clause, nor drawsNothing's
+// Unlike trimTitle's cutset it has no textsafe.IsKeptJoiner clause, nor textsafe.DrawsNothing's
 // default-ignorables or blank glyphs (#451), and that is the point rather than
 // drift: a zero-width joiner or a U+2800 BRAILLE PATTERN BLANK between the
 // word and its digits is not skipped, so parseSeasonFolder declines the folder
@@ -118,7 +118,7 @@ func parseSeasonFolder(name string) (int, *string, bool) {
 		return 0, nil, false
 	}
 
-	// == "" rather than visiblyEmpty, and not an oversight beside
+	// == "" rather than textsafe.VisiblyEmpty, and not an oversight beside
 	// titleAfterNumber's own use of it: titleAfterNumber already returns ""
 	// for a remainder that renders as nothing, so the two tests are the same
 	// test here.

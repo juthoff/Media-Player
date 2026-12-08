@@ -69,7 +69,7 @@ linters:
     misspell:
       ignore-rules:
         # German, not a misspelling of "production": it is part of a German
-        # episode path in internal/naming's escape tests.
+        # episode path in internal/textsafe's escape tests.
         - produktion
     nolintlint:
       # A //nolint directive must carry a `// reason` after it.
