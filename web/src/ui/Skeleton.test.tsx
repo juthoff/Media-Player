@@ -16,24 +16,20 @@
  *    `.skeleton__block` elements (at least one), and every `.skeleton__heading`,
  *    `__card`, `__title`, `__line`, `__button`, `__backdrop` and `__episode`
  *    element also carrying `skeleton__block`.
- * 4. `RowSkeleton` is one heading bar and six cards by default: the number of
+ * 4. `RowSkeleton` is one heading bar and six cards: the number of
  *    `.skeleton__heading` (one) and of `.skeleton__card` (six).
- * 5. `RowSkeleton` draws as many cards as asked: the number of
- *    `.skeleton__card` for `cards` 1 and 9, with still one heading.
- * 6. `GridSkeleton` is twelve cards by default and as many as asked: the
- *    number of `.skeleton__card` for `cards` omitted (12), 1 and 20, and of
- *    `.skeleton__heading` (zero).
- * 7. `BillboardSkeleton` is a title, text lines and a button: the number of
+ * 5. `GridSkeleton` is twelve cards and no heading: the number of
+ *    `.skeleton__card` (12) and of `.skeleton__heading` (zero).
+ * 6. `BillboardSkeleton` is a title, text lines and a button: the number of
  *    `.skeleton__title` (one), `.skeleton__line` (at least one) and
  *    `.skeleton__button` (at least one).
- * 8. `DetailSkeleton` is a backdrop, a title, text lines and episodes: the
+ * 7. `DetailSkeleton` is a backdrop, a title, text lines and episodes: the
  *    number of `.skeleton__backdrop` (one), `.skeleton__title` (one),
  *    `.skeleton__line` (at least two) and `.skeleton__episode` (at least
  *    three).
  *
  * Out of scope: the shimmer itself and its reduced-motion variant (CSS,
- * checked by eye in Storybook), and `cards` of zero or a negative or
- * fractional count, which nothing asks for.
+ * checked by eye in Storybook).
  */
 import { cleanup, render } from "@testing-library/react";
 import type { ReactElement } from "react";
@@ -142,7 +138,7 @@ describe("Skeleton", () => {
     },
   );
 
-  it("draws RowSkeleton as one heading bar and six cards by default", () => {
+  it("draws RowSkeleton as one heading bar and six cards", () => {
     // Asserts: count of .skeleton__heading and of .skeleton__card.
     const root = renderRoot(<RowSkeleton />);
 
@@ -150,33 +146,13 @@ describe("Skeleton", () => {
     expect(count(root, "skeleton__card")).toBe(6);
   });
 
-  it.each([1, 9])(
-    "draws RowSkeleton with %i cards when asked, under one heading bar",
-    (cards) => {
-      // Asserts: count of .skeleton__card and of .skeleton__heading.
-      const root = renderRoot(<RowSkeleton cards={cards} />);
+  it("draws GridSkeleton as twelve cards and no heading", () => {
+    // Asserts: count of .skeleton__card and of .skeleton__heading.
+    const root = renderRoot(<GridSkeleton />);
 
-      expect(count(root, "skeleton__card")).toBe(cards);
-      expect(count(root, "skeleton__heading")).toBe(1);
-    },
-  );
-
-  it.each<{ cards: number | undefined; expected: number }>([
-    { cards: undefined, expected: 12 },
-    { cards: 1, expected: 1 },
-    { cards: 20, expected: 20 },
-  ])(
-    "draws GridSkeleton with $expected cards for cards $cards, and no heading",
-    ({ cards, expected }) => {
-      // Asserts: count of .skeleton__card and of .skeleton__heading.
-      const root = renderRoot(
-        cards === undefined ? <GridSkeleton /> : <GridSkeleton cards={cards} />,
-      );
-
-      expect(count(root, "skeleton__card")).toBe(expected);
-      expect(count(root, "skeleton__heading")).toBe(0);
-    },
-  );
+    expect(count(root, "skeleton__card")).toBe(12);
+    expect(count(root, "skeleton__heading")).toBe(0);
+  });
 
   it("draws BillboardSkeleton as a title, text lines and a button", () => {
     // Asserts: count of .skeleton__title, .skeleton__line and .skeleton__button.

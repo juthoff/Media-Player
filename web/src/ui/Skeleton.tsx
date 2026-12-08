@@ -2,10 +2,10 @@ import "./Skeleton.css";
 
 import type { ReactElement } from "react";
 
-/** How many placeholder cards a {@link RowSkeleton} draws by default: a screenful and a bit. */
+/** How many placeholder cards a {@link RowSkeleton} draws: a screenful and a bit. */
 const ROW_CARDS = 6;
 
-/** How many placeholder cards a {@link GridSkeleton} draws by default. */
+/** How many placeholder cards a {@link GridSkeleton} draws. */
 const GRID_CARDS = 12;
 
 /** How many placeholder episodes a {@link DetailSkeleton} draws. */
@@ -53,32 +53,23 @@ export function BillboardSkeleton(): ReactElement {
   );
 }
 
-/** Props for {@link RowSkeleton}. */
-export interface RowSkeletonProps {
-  /** How many card shapes; defaults to six. */
-  cards?: number | undefined;
-}
-
 /**
  * A row's shape while the library loads (#1311): a heading bar and a line of
- * 16:9 card shapes, laid out like `TitleRow`.
+ * six 16:9 card shapes, laid out like `TitleRow`.
  *
- * @param props - How many cards.
  * @returns The skeleton.
  *
  * @example
  * ```tsx
- * <RowSkeleton cards={5} />
+ * <RowSkeleton />
  * ```
  */
-export function RowSkeleton({
-  cards = ROW_CARDS,
-}: RowSkeletonProps): ReactElement {
+export function RowSkeleton(): ReactElement {
   return (
     <div className="skeleton skeleton--row" aria-hidden="true">
       <div className="skeleton__block skeleton__heading" />
       <div className="skeleton__row-track">
-        {keys(cards).map((key) => (
+        {keys(ROW_CARDS).map((key) => (
           <div key={key} className="skeleton__block skeleton__card" />
         ))}
       </div>
@@ -86,17 +77,10 @@ export function RowSkeleton({
   );
 }
 
-/** Props for {@link GridSkeleton}. */
-export interface GridSkeletonProps {
-  /** How many card shapes; defaults to twelve. */
-  cards?: number | undefined;
-}
-
 /**
- * A browse grid's shape while the library loads (#1311): card shapes in the
- * grid's own columns.
+ * A browse grid's shape while the library loads (#1311): twelve card shapes
+ * in the grid's own columns.
  *
- * @param props - How many cards.
  * @returns The skeleton.
  *
  * @example
@@ -104,12 +88,10 @@ export interface GridSkeletonProps {
  * <GridSkeleton />
  * ```
  */
-export function GridSkeleton({
-  cards = GRID_CARDS,
-}: GridSkeletonProps): ReactElement {
+export function GridSkeleton(): ReactElement {
   return (
     <div className="skeleton skeleton--grid" aria-hidden="true">
-      {keys(cards).map((key) => (
+      {keys(GRID_CARDS).map((key) => (
         <div key={key} className="skeleton__block skeleton__card" />
       ))}
     </div>

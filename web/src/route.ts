@@ -1,26 +1,42 @@
 import type { PlaybackItem } from "./player/usePlayback";
 
-/** `#/play/{movie|episode}/{id}`, with `id` one non-empty, still-encoded segment. */
-const PLAY_ROUTE = /^#\/play\/(movie|episode)\/([^/]+)$/;
+/**
+ * `#/play/{movie|episode}/{id}` and an optional query, with `id` one
+ * non-empty, still-encoded segment. Group 3 is the query, without its `?`.
+ */
+const PLAY_ROUTE = /^#\/play\/(movie|episode)\/([^/?]+)(?:\?(.*))?$/;
+
+/** The item types {@link PLAY_ROUTE} admits. */
+const PLAY_TYPES = ["movie", "episode"] as const;
+
+/** `#/title/{movie|series}/{id}`, with `id` one non-empty, still-encoded segment. */
+const TITLE_ROUTE = /^#\/title\/(movie|series)\/([^/]+)$/;
+
+/** The title types {@link TITLE_ROUTE} admits. */
+const TITLE_TYPES = ["movie", "series"] as const;
 
 /**
- * Reads the item to play out of a URL hash of the form `#/play/{type}/{id}`,
- * with no query: {@link parseRoute}'s reader for play routes.
+ * Reads the type and the id out of a match of {@link PLAY_ROUTE} or
+ * {@link TITLE_ROUTE}, whose group 1 is the type and group 2 the
+ * still-encoded id: {@link parseRoute}'s reader for both routes.
  *
- * @param hash - `window.location.hash`, including the leading `#`.
- * @returns The item, with its id percent-decoded, or null when the hash is
- *   not a play route, its id is not valid percent-encoding, or the id decodes
- *   to the dot segment `.` or `..`.
+ * @param match - What the route's pattern matched, or null when it did not.
+ * @param types - The types the route admits. The pattern already guarantees
+ *   one of them on a match; finding it here narrows the string to `T`.
+ * @returns The type and the percent-decoded id, or null when there is no
+ *   match, the id is not valid percent-encoding, or it decodes to the dot
+ *   segment `.` or `..`.
  */
-function parsePlayRoute(hash: string): PlaybackItem | null {
-  const match = PLAY_ROUTE.exec(hash);
-  const type = match?.[1];
-  const encodedId = match?.[2];
-  // The regex already guarantees both on a match; this re-check narrows `type` to ItemType for TypeScript.
-  if ((type !== "movie" && type !== "episode") || encodedId === undefined) {
+function typedId<T extends string>(
+  match: RegExpExecArray | null,
+  types: readonly T[],
+): { type: T; id: string } | null {
+  const type = types.find((candidate) => candidate === match?.[1]);
+  const segment = match?.[2];
+  if (type === undefined || segment === undefined) {
     return null;
   }
-  const id = decodeId(encodedId);
+  const id = decodeId(segment);
   return id === null ? null : { type, id };
 }
 
@@ -88,12 +104,6 @@ export type Route =
 /** Where a play route asks playback to start. */
 export type PlayStart = "resume" | "begin";
 
-/** A play route's optional query: `?start=resume` or `?start=begin`. */
-const PLAY_QUERY = /^(#\/play\/[^?]*)(?:\?(.*))?$/;
-
-/** `#/title/{movie|series}/{id}`, with `id` one non-empty, still-encoded segment. */
-const TITLE_ROUTE = /^#\/title\/(movie|series)\/([^/]+)$/;
-
 /** `#/search`, optionally followed by a query string. */
 const SEARCH_ROUTE = /^#\/search(?:\?(.*))?$/;
 
@@ -138,24 +148,17 @@ export function parseRoute(hash: string): Route {
     return { page: "search", query };
   }
   const title = TITLE_ROUTE.exec(hash);
-  const titleType = title?.[1];
-  const titleSegment = title?.[2];
-  if (
-    (titleType === "movie" || titleType === "series") &&
-    titleSegment !== undefined
-  ) {
-    const id = decodeId(titleSegment);
-    return id === null ? HOME : { page: "title", type: titleType, id };
+  if (title !== null) {
+    const titled = typedId(title, TITLE_TYPES);
+    return titled === null ? HOME : { page: "title", ...titled };
   }
-  // Group 1 is the play path without its query; any other hash goes to
-  // parsePlayRoute whole, which refuses it.
-  const play = PLAY_QUERY.exec(hash);
-  const item = parsePlayRoute(play?.[1] ?? hash);
+  const play = PLAY_ROUTE.exec(hash);
+  const item = typedId(play, PLAY_TYPES);
   if (item === null) {
     return HOME;
   }
   // Any other value, or none, leaves `start` out: the player's own default.
-  const start = new URLSearchParams(play?.[2] ?? "").get("start");
+  const start = new URLSearchParams(play?.[3] ?? "").get("start");
   return start === "resume" || start === "begin"
     ? { page: "play", item, start }
     : { page: "play", item };

@@ -29,17 +29,17 @@ interface WakeState {
 }
 
 /**
- * Hides the player's controls after `delayMs` without input (#1308), but only
- * while `active` — playing with no panel open. While inactive they stay
- * shown; becoming inactive shows them at once, and becoming active starts the
- * countdown afresh. `hide` hides them before the countdown runs out, as a
- * touch tap on the video does (#1327); the next wake shows them again.
+ * Hides the player's controls after {@link AUTO_HIDE_MS} without input
+ * (#1308), but only while `active` — playing with no panel open. While
+ * inactive they stay shown; becoming inactive shows them at once, and
+ * becoming active starts the countdown afresh. `hide` hides them before the
+ * countdown runs out, as a touch tap on the video does (#1327); the next wake
+ * shows them again.
  *
  * The countdown is an effect keyed on a wake counter, so each `wake` replaces
  * the pending timer and none outlives the component.
  *
  * @param active - Whether the controls may hide.
- * @param delayMs - How long without input before they do.
  * @returns Whether they are shown, and the functions that wake and hide them.
  *
  * @example
@@ -47,10 +47,7 @@ interface WakeState {
  * const { visible, wake, hide } = useAutoHide(playing && !panelOpen);
  * ```
  */
-export function useAutoHide(
-  active: boolean,
-  delayMs: number = AUTO_HIDE_MS,
-): AutoHide {
+export function useAutoHide(active: boolean): AutoHide {
   // Hidden is remembered per wake, so a new wake shows them without an effect.
   const [state, setState] = useState<WakeState>({
     wakes: 0,
@@ -70,10 +67,10 @@ export function useAutoHide(
     }
     const timer = setTimeout(
       () => setState((current) => ({ ...current, hiddenAfter: wakes })),
-      delayMs,
+      AUTO_HIDE_MS,
     );
     return () => clearTimeout(timer);
-  }, [active, delayMs, wakes]);
+  }, [active, wakes]);
 
   const wake = useCallback(
     () => setState((current) => ({ ...current, wakes: current.wakes + 1 })),

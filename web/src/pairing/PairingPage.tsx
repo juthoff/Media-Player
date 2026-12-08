@@ -75,25 +75,6 @@ const IDLE: NamingPhase = {
 };
 
 /**
- * The end state a poll that ended without a token leads to. An approval is
- * not one of them: it must go through storing the token, which can still end
- * in `unsaved` (#1288).
- *
- * @param outcome - How the poll ended, other than approved.
- * @returns The phase to show.
- */
-function endPhase(outcome: Exclude<PollOutcome["outcome"], "approved">): Phase {
-  switch (outcome) {
-    case "refused":
-      return { status: "refused" };
-    case "expired":
-      return { status: "expired" };
-    case "gave-up":
-      return { status: "gave-up" };
-  }
-}
-
-/**
  * Whether a failed claim of an issued code means the server will never accept
  * it: a 4xx other than the rate limit (unknown, expired, already claimed, or
  * malformed). A 429, a 5xx or a network failure says nothing about the code,
@@ -288,7 +269,10 @@ export function PairingPage({
         storeToken(result.token.token);
         return;
       }
-      setPhase(endPhase(result.outcome));
+      // A poll that ended without a token ends in the state its outcome
+      // names: refused, expired or gave-up. Approval is not among them: it
+      // goes through storeToken, which can still end in unsaved (#1288).
+      setPhase({ status: result.outcome });
     } finally {
       end(controller);
     }

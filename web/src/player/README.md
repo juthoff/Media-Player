@@ -23,15 +23,15 @@ title. The keyboard drives all of it.
 | `nextEpisode.test.ts` | Gaps, season boundaries, empty seasons, the last episode, unknown ids, specials kept apart, seasons placed by embedded tags, unsorted input left unchanged, and `toNextUp`'s offer. |
 | `useNextEpisode.ts` | `useNextEpisode(client, episodeId, seriesId)`: `getSeries` once the episode's series is known, and its `NextUp`; null for a movie, while loading and on any failure, which is never surfaced. |
 | `useNextEpisode.test.ts` | The lookup against a fake client: the offer, none after the last episode, no request for a movie, quiet failures, aborts on unmount and on new ids, and no stale answer. |
-| `NextEpisodeCard.tsx` | `NextEpisodeCard({ next, running, ended, onPlay, onDismiss, seconds?, hidden? })`: the Up next region — frame, label, title, a ten-second countdown that holds while not running or while the tab is hidden, Play now, and Watch credits (Cancel once ended); with `hidden`, mounted and counting but out of sight. |
+| `NextEpisodeCard.tsx` | `NextEpisodeCard({ next, running, ended, onPlay, onDismiss, hidden? })`: the Up next region — frame, label, title, a ten-second countdown that holds while not running or while the tab is hidden, Play now, and Watch credits (Cancel once ended); with `hidden`, mounted and counting but out of sight. |
 | `NextEpisodeCard.css` | The raised card in the lower right above the controls, the draining countdown bar, and `[hidden]` overriding its `display`. |
 | `NextEpisodeCard.test.tsx` | The card's content, the countdown with fake timers, holding and resuming, one hand-over, Play now, the dismiss button's two names, no timer left after unmount, and a hidden card counting on. |
 | `NextEpisodeCard.stories.tsx` | `Counting`, `WithoutFrame`, `Ended`, `HiddenUnderPanel` (over the overlay with its panel open) and `UntrustedTitle`, on the player's stage. |
 | `NextEpisodeCard.stories.test.tsx` | Renders every story: the story names, the frame or none, each button, the card hidden under the open panel, markup shown as text, nothing stored. |
 | `playerKeys.ts` | `playerKeyAction(event)`: the shortcut a key names — Space/K, ←/→, ↑/↓, F, M, C, Escape — or none, and never with Alt, Control or Command held. |
 | `playerKeys.test.ts` | Each key, both cases, modifiers, and keys that are not shortcuts. |
-| `useAutoHide.ts` | `useAutoHide(active, delayMs?)`: whether the controls are shown, hiding them three seconds after the last `wake` while `active`, or at once on `hide` until the next wake. |
-| `useAutoHide.test.ts` | The countdown, wake, inactive, toggling active, a custom delay, no timer left behind, `hide` while active and inactive, and stable `wake` and `hide`, with fake timers. |
+| `useAutoHide.ts` | `useAutoHide(active)`: whether the controls are shown, hiding them three seconds after the last `wake` while `active`, or at once on `hide` until the next wake. |
+| `useAutoHide.test.ts` | The countdown, wake, inactive, toggling active, no timer left behind, `hide` while active and inactive, and stable `wake` and `hide`, with fake timers. |
 | `AudioMenu.tsx` | `AudioMenu({ tracks, selected, onSelect, supported })`: a labelled `<select>` of every audio track, unplayable ones disabled with their reason; nothing when unsupported or with fewer than two tracks. |
 | `AudioMenu.test.tsx` | Hidden states, options and labels, disabled tracks, the selected value, `onSelect`, and an untrusted title shown as text. |
 | `AudioMenu.stories.tsx` | `SingleTrack`, `SeveralTracks`, `UnplayableTracks`, `RememberedPreference`, `Unsupported`, and the shared `FIXTURE_AUDIO_TRACKS`. |

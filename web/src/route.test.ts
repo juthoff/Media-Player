@@ -60,6 +60,9 @@
  * 20. A search reads its query from `q` among other parameters, the first
  *     one counting: the route's `query` for `q` after another parameter and
  *     for `q` given twice.
+ * 21. A play hash whose query holds a line break is no play route, so the
+ *     query is never read into the id: the route returned, `home`, for
+ *     `#/play/movie/42?a\nb`.
  *
  * Out of scope: listening for `hashchange`, which is the caller's job.
  */
@@ -398,5 +401,12 @@ describe("where a search's query comes from", () => {
   ])("reads $hash as a search for $query", ({ hash, query }) => {
     // Asserts: the returned route's page and query.
     expect(parseRoute(hash)).toEqual({ page: "search", query });
+  });
+});
+
+describe("a play hash whose query holds a line break", () => {
+  it("reads #/play/movie/42?a\\nb as home, not as a movie whose id holds the query", () => {
+    // Asserts: the returned route.
+    expect(parseRoute("#/play/movie/42?a\nb")).toEqual(HOME);
   });
 });

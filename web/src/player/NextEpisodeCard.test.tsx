@@ -18,30 +18,27 @@
  *    until then (none).
  * 5. At zero it plays the next episode exactly once: `onPlay`'s call count at
  *    9999 ms, 10 000 ms and 15 s.
- * 6. A custom `seconds` sets the start: the number in the text, and
- *    `onPlay`'s call count at 2999 and 3000 ms.
- * 7. Not running freezes the countdown and running again resumes it: the
+ * 6. Not running freezes the countdown and running again resumes it: the
  *    number after 5 s not running, then 1 s after a rerender with `running`,
  *    and `onPlay`'s call count.
- * 8. A hidden tab freezes the countdown and a visible one resumes it: the
+ * 7. A hidden tab freezes the countdown and a visible one resumes it: the
  *    number after 2 s, after 5 s hidden, and 1 s after `visibilitychange` back
  *    to `visible`; and a card mounted while hidden stays at ten.
- * 9. `Play now` is a link to the next episode that plays it in place: its
+ * 8. `Play now` is a link to the next episode that plays it in place: its
  *    `href`, `onPlay`'s call count after a click, and the click's
  *    `defaultPrevented` (the `fireEvent` return value).
- * 10. The dismiss button is `Watch credits` before the end and `Cancel` after
- *     it, and calls `onDismiss`: the buttons named each way for `ended` false
- *     and true, `onDismiss`'s and `onPlay`'s call counts after a click.
- * 11. Unmounting leaves no timer and plays nothing: `vi.getTimerCount()` after
+ * 9. The dismiss button is `Watch credits` before the end and `Cancel` after
+ *    it, and calls `onDismiss`: the buttons named each way for `ended` false
+ *    and true, `onDismiss`'s and `onPlay`'s call counts after a click.
+ * 10. Unmounting leaves no timer and plays nothing: `vi.getTimerCount()` after
  *     unmounting and `onPlay`'s call count 20 s later.
- * 12. The hand-over happens once however it is asked for: `onPlay`'s call
+ * 11. The hand-over happens once however it is asked for: `onPlay`'s call
  *     count after two clicks on `Play now` and the countdown running out.
- * 13. The progress bar shrinks with the countdown: the inline `width` of
- *     `.next-episode__progress` at the start, after 3 s, and after 1 s of a
- *     four-second countdown.
- * 14. The countdown hands over through the latest `onPlay`: after a rerender
+ * 12. The progress bar shrinks with the countdown: the inline `width` of
+ *     `.next-episode__progress` at the start and after 3 s.
+ * 13. The countdown hands over through the latest `onPlay`: after a rerender
  *     with a new callback, each callback's call count once it runs out.
- * 15. A `hidden` card stays mounted out of sight and keeps counting (#1336):
+ * 14. A `hidden` card stays mounted out of sight and keeps counting (#1336):
  *     the region (absent from the accessibility tree), the hidden region's
  *     `hidden` attribute, the number after 4 s, `onPlay`'s call count once it
  *     runs out, and the `hidden` attribute after a rerender without it.
@@ -143,8 +140,6 @@ interface CardProps {
   onPlay: () => void;
   /** Receives the dismissal. */
   onDismiss: () => void;
-  /** The countdown's start, when not the default. */
-  seconds?: number;
   /** Whether the card is out of sight. */
   hidden?: boolean;
 }
@@ -250,17 +245,6 @@ describe("NextEpisodeCard", () => {
     expect(props.onPlay).toHaveBeenCalledTimes(1);
   });
 
-  it("starts from a given number of seconds", () => {
-    // Asserts: the shown number; onPlay call count at 2999 and 3000 ms.
-    const { props } = renderCard({ seconds: 3 });
-
-    expect(countdown()).toBe(3);
-    advance(2_999);
-    expect(props.onPlay).not.toHaveBeenCalled();
-    advance(1);
-    expect(props.onPlay).toHaveBeenCalledTimes(1);
-  });
-
   it("holds the countdown while not running and resumes it when running again", () => {
     // Asserts: the shown number after 5 s not running and 1 s after running; onPlay calls.
     const { props, rerender } = renderCard({ running: false });
@@ -361,7 +345,7 @@ describe("NextEpisodeCard", () => {
   });
 
   it("shrinks the progress bar as the countdown runs", () => {
-    // Asserts: the inline width of .next-episode__progress at 0 s, 3 s, and 1 s into a 4 s countdown.
+    // Asserts: the inline width of .next-episode__progress at 0 s and 3 s.
     /**
      * The progress bar's inline width.
      *
@@ -375,11 +359,6 @@ describe("NextEpisodeCard", () => {
     expect(width(ten.container)).toBe("100%");
     advance(3_000);
     expect(width(ten.container)).toBe("70%");
-    cleanup();
-
-    const four = renderCard({ seconds: 4 });
-    advance(1_000);
-    expect(width(four.container)).toBe("75%");
   });
 
   it("hands over through the onPlay of the latest render", () => {

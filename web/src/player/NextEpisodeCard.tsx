@@ -31,8 +31,6 @@ export interface NextEpisodeCardProps {
   onPlay: () => void;
   /** Hides the card, to watch the credits or stay. */
   onDismiss: () => void;
-  /** Where the countdown starts; {@link NEXT_EPISODE_COUNTDOWN_SECONDS} by default. */
-  seconds?: number;
   /**
    * Keeps the card mounted but out of sight, and out of the accessibility
    * tree, while something else holds its corner (#1336); the countdown is
@@ -93,10 +91,9 @@ export function NextEpisodeCard({
   ended,
   onPlay,
   onDismiss,
-  seconds = NEXT_EPISODE_COUNTDOWN_SECONDS,
   hidden = false,
 }: NextEpisodeCardProps): ReactElement {
-  const [remaining, setRemaining] = useState(seconds);
+  const [remaining, setRemaining] = useState(NEXT_EPISODE_COUNTDOWN_SECONDS);
   const visible = usePageVisible();
   const counting = running && visible && remaining > 0;
   // Read through a ref, so a parent's new callback never restarts a step.
@@ -154,7 +151,9 @@ export function NextEpisodeCard({
           className="next-episode__progress"
           aria-hidden="true"
           // A width, not a colour: the CSSOM style prop the CSP admits.
-          style={{ width: `${(remaining / seconds) * 100}%` }}
+          style={{
+            width: `${(remaining / NEXT_EPISODE_COUNTDOWN_SECONDS) * 100}%`,
+          }}
         />
       </div>
       <div className="next-episode__body">
