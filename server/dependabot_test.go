@@ -34,7 +34,7 @@
 // surrounding repository. Once the repository root is found, a missing
 // dependabot.yml is a failure, not a skip.
 //
-// The config is parsed with gopkg.in/yaml.v3; the workflows are read as raw
+// The config is parsed with go.yaml.in/yaml/v3; the workflows are read as raw
 // text lines in scenario 4, because the version comment Dependabot needs is a
 // YAML comment, which a decoded document no longer has.
 //
@@ -78,7 +78,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 // dependabotPath is the Dependabot configuration under test, relative to the

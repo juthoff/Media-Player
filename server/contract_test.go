@@ -20,7 +20,7 @@
 // list responses are shaped so the generators emit usable types. Those three
 // rules are the ones that bite silently, so they are asserted here.
 //
-// Assertions use the standard library only. gopkg.in/yaml.v3 is used purely to
+// Assertions use the standard library only. go.yaml.in/yaml/v3 is used purely to
 // parse the document under test — it is pure Go with no transitive
 // dependencies, so the cgo-free arm64 cross-compile is unaffected. The document
 // is deliberately parsed into generic YAML nodes rather than typed structs:
@@ -144,7 +144,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/juthoff/Media-Player/server/internal/contracttest"
 )

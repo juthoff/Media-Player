@@ -45,7 +45,7 @@ web client, which every path no operation claims is served from
 | `testdata/openapi.yaml` | A committed symlink to `../../contracts/openapi.yaml`, through which every test that reads the contract opens it, so `go test`'s cache sees a contract edit (#33). See below. |
 
 Four direct dependencies, all deliberate: `github.com/oapi-codegen/runtime` (parameter binding,
-which the generated code is written against), `gopkg.in/yaml.v3` (the configuration file, and the
+which the generated code is written against), `go.yaml.in/yaml/v3` (the configuration file, and the
 tests that parse the contract — pure Go with no transitive dependencies), `golang.org/x/text`
 (only `unicode/norm`, so `internal/textsafe` renders the series-folder, season-folder and episode
 file names `internal/naming` compares in Unicode canonical form; the standard library's copy is vendored and cannot be imported) and

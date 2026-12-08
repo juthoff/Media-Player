@@ -20,7 +20,7 @@
 // involved, and covering one proves nothing about the others: fmt's Stringer
 // for %v/%s/%q, fmt's GoStringer for %#v, encoding.TextMarshaler for
 // encoding/json, slog.LogValuer for log/slog, and yaml.Marshaler for
-// gopkg.in/yaml.v3. A type implementing only String is redacted under fmt and
+// go.yaml.in/yaml/v3. A type implementing only String is redacted under fmt and
 // leaks under all four of the rest.
 //
 // Scenarios:
@@ -34,7 +34,7 @@
 //  4. Reveal returns the value unchanged — checks: the returned string
 //  5. the zero value is redacted too — checks: the rendering of Secret("") and
 //     that Reveal still reports it as empty
-//  6. gopkg.in/yaml.v3 marshals the placeholder — checks: the YAML of the value,
+//  6. go.yaml.in/yaml/v3 marshals the placeholder — checks: the YAML of the value,
 //     of the Streaming group that holds it, and of a Config holding both
 //
 // Out of scope:
@@ -51,7 +51,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/juthoff/Media-Player/server/internal/config"
 )
@@ -137,12 +137,12 @@ func TestSecret(t *testing.T) {
 		assertRedacted(t, "json.Marshal(cfg)", string(body))
 	})
 
-	t.Run("gopkg.in/yaml.v3 marshals the placeholder", func(t *testing.T) {
+	t.Run("go.yaml.in/yaml/v3 marshals the placeholder", func(t *testing.T) {
 		// Attributes checked: the YAML produced for the value, for the Streaming
 		// group that holds it, and for a Config holding both credentials.
 		t.Parallel()
 
-		// yaml.v3 consults none of the four mechanisms above — not String, not
+		// yaml/v3 consults none of the four mechanisms above — not String, not
 		// GoString, and, unlike encoding/json, not encoding.TextMarshaler either.
 		// MarshalYAML is the only thing between a marshalled configuration and the
 		// key, and YAML is the serializer this package itself imports, which makes

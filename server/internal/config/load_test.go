@@ -231,7 +231,7 @@
 //     Validate directly. Scenario 11 asserts only that Load surfaces them.
 //   - Reading the real os.Environ or os.Args, which is cmd/mediaserver's job
 //     and is exercised end to end in cmd/mediaserver/main_test.go.
-//   - yaml.v3's own wording for a value of the wrong type. Scenario 36's
+//   - yaml/v3's own wording for a value of the wrong type. Scenario 36's
 //     unquoted-number case asserts that such a document is refused and names
 //     the file, and nothing about the sentence the decoder chose.
 //   - A signing key containing " #", which a plain YAML scalar would cut at the
@@ -2187,7 +2187,7 @@ libraries:
 		t.Parallel()
 
 		// Quoted in the YAML so the document hands the decoder a string and the
-		// refusal is time.ParseDuration's, not yaml.v3's — scenario 36's bare
+		// refusal is time.ParseDuration's, not yaml/v3's — scenario 36's bare
 		// number is the decoder's case.
 		values := []struct {
 			name  string
@@ -3330,7 +3330,7 @@ libraries:
 	})
 }
 
-// lineSeparator is one of the three code points yaml.v3 reads as a line break
+// lineSeparator is one of the three code points yaml/v3 reads as a line break
 // although JSON, and so the add-on's jq filter, writes it raw inside a string.
 type lineSeparator struct {
 	// name is how a subtest names the code point.
@@ -3411,7 +3411,7 @@ func TestLoadLineSeparators(t *testing.T) {
 				path := writeConfigFile(t, tc.body)
 				cfg, err := config.Load(nil, envOf(map[string]string{config.EnvConfig: path}), io.Discard)
 				if err == nil {
-					t.Fatalf("Load() = %+v, nil; want the file refused — yaml.v3 folds a raw %s into a "+
+					t.Fatalf("Load() = %+v, nil; want the file refused — yaml/v3 folds a raw %s into a "+
 						"line break, so the value read is not the value written", cfg, tc.codePoint)
 				}
 				for _, want := range []string{tc.codePoint, tc.line} {

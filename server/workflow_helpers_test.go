@@ -18,7 +18,7 @@ import (
 	"reflect"
 	"testing"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 // TestJobPermissionsRule pins scenario 1: the rule ci_workflow_test.go's

@@ -12,8 +12,8 @@
 // so a test skips loudly when the module has no surrounding repository and
 // fails when the repository is there but the workflow is not.
 //
-// The workflows are parsed with gopkg.in/yaml.v3. The YAML 1.1 gotcha — `on`
-// read as the boolean true — does not apply: yaml.v3 keeps `on` as the string
+// The workflows are parsed with go.yaml.in/yaml/v3. The YAML 1.1 gotcha — `on`
+// read as the boolean true — does not apply: yaml/v3 keeps `on` as the string
 // key "on" when decoding into a string-keyed map or a tagged struct field.
 //
 // The pure rule, jobPermissionsOK, and the walker, eachWorkflowEnv, are
@@ -27,7 +27,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 // pinnedUses matches a `uses` value pinned to a full commit SHA: an

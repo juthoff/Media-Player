@@ -10,8 +10,8 @@
 // was extracted without the surrounding repository. Once the repository root
 // is found, a missing workflow file is a failure, not a skip.
 //
-// The workflow is parsed with gopkg.in/yaml.v3. The YAML 1.1 gotcha — `on`
-// read as the boolean true — does not apply: yaml.v3 keeps `on` as the string
+// The workflow is parsed with go.yaml.in/yaml/v3. The YAML 1.1 gotcha — `on`
+// read as the boolean true — does not apply: yaml/v3 keeps `on` as the string
 // key "on" when decoding into a string-keyed map or a tagged struct field.
 //
 // Scenarios:
@@ -231,7 +231,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 // ciWorkflowPath is the workflow file under test, relative to the repository

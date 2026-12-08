@@ -62,7 +62,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 // golangciLintModule is the module path the tool modfile must require.

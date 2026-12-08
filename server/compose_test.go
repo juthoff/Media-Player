@@ -10,7 +10,7 @@
 // without the surrounding repository. Once the repository root is found, a
 // missing deploy/docker-compose.yml is a failure, not a skip.
 //
-// The Compose file is parsed with gopkg.in/yaml.v3. Volumes, ports and the
+// The Compose file is parsed with go.yaml.in/yaml/v3. Volumes, ports and the
 // environment are each accepted in Compose's short and long forms, so the
 // tests pin what the service does rather than how the file spells it.
 //
@@ -49,7 +49,7 @@
 //     `seccomp:unconfined`, `apparmor:unconfined`, `label:disable` or
 //     `systempaths:unconfined`, each also in its `=` spelling
 //  12. not privileged — checks: `privileged` is absent or decodes as the bool
-//     false; true (in any spelling yaml.v3 decodes as true) or a value that is
+//     false; true (in any spelling yaml/v3 decodes as true) or a value that is
 //     not a bool fails, because privileged grants every capability and lifts
 //     seccomp and AppArmor whatever cap_drop says, undoing #897
 //  13. the security_opt verdict — checks: composeSecurityOptProblems, over named
@@ -74,7 +74,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/juthoff/Media-Player/server/internal/config"
 )
@@ -386,7 +386,7 @@ func composeParseEnv(t *testing.T, node yaml.Node) map[string]composeEnvValue {
 	case yaml.MappingNode:
 		for i := 0; i+1 < len(node.Content); i += 2 {
 			key, value := node.Content[i], node.Content[i+1]
-			// yaml.v3 tags `KEY:`, `KEY: null` and `KEY: ~` alike as !!null, the
+			// yaml/v3 tags `KEY:`, `KEY: null` and `KEY: ~` alike as !!null, the
 			// pass-through; `KEY: ""` is a !!str and so a literal empty value.
 			env[key.Value] = composeEnvValue{Value: value.Value, HasValue: value.Tag != "!!null"}
 		}

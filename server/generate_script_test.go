@@ -18,7 +18,7 @@
 // Assertions use the standard library only. That is a preference here rather than
 // a constraint — the module does have dependencies (the generated
 // std-http-server code binds header and query parameters through
-// github.com/oapi-codegen/runtime, and gopkg.in/yaml.v3 parses the contract in
+// github.com/oapi-codegen/runtime, and go.yaml.in/yaml/v3 parses the contract in
 // contract_test.go). ADR 0003 forbids cgo, not dependencies; it anticipates
 // modernc.org/sqlite by name. Nothing in this file needs more than os/exec and
 // strings, so no assertion library is pulled in for its sake.

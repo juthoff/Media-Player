@@ -23,7 +23,7 @@
 // CI job rather than a unit test. The check here is the part that can run
 // anywhere, including on a plane.
 //
-// Assertions use the standard library plus gopkg.in/yaml.v3, which already parses
+// Assertions use the standard library plus go.yaml.in/yaml/v3, which already parses
 // the contract in contract_test.go. loadContract and operations are declared
 // there — same package, same document — so they are reused rather than
 // duplicated.

@@ -10,7 +10,7 @@
 // if the module was extracted without the surrounding repository. Once the
 // repository root is found, a missing add-on file is a failure, not a skip.
 //
-// The manifest is parsed with gopkg.in/yaml.v3. The options translation is
+// The manifest is parsed with go.yaml.in/yaml/v3. The options translation is
 // exercised end to end: the add-on's jq program turns a fixture options.json
 // into a configuration document, and config.Load — the server's own loader,
 // with its unknown-key refusal and its validation — reads that document back.
@@ -180,7 +180,7 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/juthoff/Media-Player/server/internal/config"
 	"github.com/juthoff/Media-Player/server/internal/library"

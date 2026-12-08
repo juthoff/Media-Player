@@ -33,8 +33,8 @@ func (s Secret) MarshalText() ([]byte, error) { return []byte(redacted), nil }
 // otherwise store the raw string in the record.
 func (s Secret) LogValue() slog.Value { return slog.StringValue(redacted) }
 
-// MarshalYAML renders the secret as [REDACTED] for gopkg.in/yaml.v3. None of
-// the four above covers it: yaml.v3 does not consult encoding.TextMarshaler, so
+// MarshalYAML renders the secret as [REDACTED] for go.yaml.in/yaml/v3. None of
+// the four above covers it: yaml/v3 does not consult encoding.TextMarshaler, so
 // marshalling a Config — a diagnostic dump, a test fixture — would otherwise
 // write the key out in full. YAML is the one serializer this package actually
 // imports, which makes it the likeliest to be reached for.

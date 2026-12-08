@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 )
@@ -142,7 +142,7 @@ var ErrVersionRequested = errors.New("config: version requested")
 // A pointer distinguishes "the file set this to the zero value" from "the file
 // did not mention it", which is what lets the file override defaults without
 // erasing settings it says nothing about. And the fields that are enums in
-// Config are plain strings here, because yaml.v3 does not consult
+// Config are plain strings here, because yaml/v3 does not consult
 // encoding.TextUnmarshaler — decoding straight into a slog.Level would fail,
 // and decoding into library.Type would accept any string at all. Converting
 // them here is also where a bad value gets an error naming the YAML path the
@@ -174,7 +174,7 @@ type file struct {
 	// Log is the log: block, nil when the document has none.
 	Log *struct {
 		// Level overrides Log.Level. It is a string rather than a slog.Level
-		// because yaml.v3 does not consult encoding.TextUnmarshaler, so the
+		// because yaml/v3 does not consult encoding.TextUnmarshaler, so the
 		// name is parsed by applyFile, where a bad value can be reported
 		// against the YAML path the human typed.
 		Level *string `yaml:"level"`
@@ -507,7 +507,7 @@ func copyIfSet[T any](dst, src *T) {
 	}
 }
 
-// yamlOnlyLineBreaks names the three characters YAML 1.1, and so yaml.v3,
+// yamlOnlyLineBreaks names the three characters YAML 1.1, and so yaml/v3,
 // reads as line breaks although JSON treats them as ordinary text, keyed by
 // the rune with the name an error message gives it.
 var yamlOnlyLineBreaks = map[rune]string{
@@ -522,16 +522,16 @@ var yamlOnlyLineBreaks = map[rune]string{
 // yamlOnlyLineBreaks as a raw character, anywhere in it, comments included.
 //
 // The add-on's jq filter writes JSON, and jq leaves these three unescaped.
-// yaml.v3 then folds them inside a quoted scalar, so an option value would
+// yaml/v3 then folds them inside a quoted scalar, so an option value would
 // load different from what was typed, with no error. `jq -a` is no way out:
-// it escapes astral characters as surrogate pairs, which yaml.v3 refuses.
+// it escapes astral characters as surrogate pairs, which yaml/v3 refuses.
 // Refusing is safer than loading a changed admin token or library path. A
 // person who really means one of these characters can write it as a YAML
 // escape in a double-quoted scalar: a backslash, a u, and the four hex digits.
 // The scan reads raw bytes only, so the escape is never refused.
 //
 // The line it reports is 1-based and counts only '\n', the way an editor
-// does. yaml.v3's own line numbers count these characters as breaks too.
+// does. yaml/v3's own line numbers count these characters as breaks too.
 func checkLineBreaks(data []byte) error {
 	line := 1
 	for _, r := range string(data) {
