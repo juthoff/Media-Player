@@ -414,50 +414,41 @@ func applyFile(cfg *Config, path string) error {
 		return fmt.Errorf("reading %s: %w", path, err)
 	}
 
-	if doc.HTTP != nil && doc.HTTP.Addr != nil {
-		cfg.HTTP.Addr = *doc.HTTP.Addr
+	// Each section is guarded once; within it, a key the document left out
+	// leaves its field alone. The lists are taken as decoded, not copied, and a
+	// key that converts, parses or wraps its value keeps its own guard.
+	if doc.HTTP != nil {
+		copyIfSet(&cfg.HTTP.Addr, doc.HTTP.Addr)
+		copyIfSet(&cfg.HTTP.MaxConnections, doc.HTTP.MaxConnections)
+		copyIfSet(&cfg.HTTP.MaxConnectionsPerAddress, doc.HTTP.MaxConnectionsPerAddress)
+		copyIfSet(&cfg.HTTP.MaxConnectionsPerAddressGroup, doc.HTTP.MaxConnectionsPerAddressGroup)
+		copyIfSet(&cfg.HTTP.AllowedHosts, doc.HTTP.AllowedHosts)
+		copyIfSet(&cfg.HTTP.TrustedProxies, doc.HTTP.TrustedProxies)
+		copyIfSet(&cfg.HTTP.TrustedHops, doc.HTTP.TrustedHops)
 	}
-	if doc.HTTP != nil && doc.HTTP.MaxConnections != nil {
-		cfg.HTTP.MaxConnections = *doc.HTTP.MaxConnections
+	if doc.Data != nil {
+		copyIfSet(&cfg.Data.Dir, doc.Data.Dir)
 	}
-	if doc.HTTP != nil && doc.HTTP.MaxConnectionsPerAddress != nil {
-		cfg.HTTP.MaxConnectionsPerAddress = *doc.HTTP.MaxConnectionsPerAddress
-	}
-	if doc.HTTP != nil && doc.HTTP.MaxConnectionsPerAddressGroup != nil {
-		cfg.HTTP.MaxConnectionsPerAddressGroup = *doc.HTTP.MaxConnectionsPerAddressGroup
-	}
-	if doc.HTTP != nil && doc.HTTP.AllowedHosts != nil {
-		cfg.HTTP.AllowedHosts = *doc.HTTP.AllowedHosts
-	}
-	if doc.HTTP != nil && doc.HTTP.TrustedProxies != nil {
-		cfg.HTTP.TrustedProxies = *doc.HTTP.TrustedProxies
-	}
-	if doc.HTTP != nil && doc.HTTP.TrustedHops != nil {
-		cfg.HTTP.TrustedHops = *doc.HTTP.TrustedHops
-	}
-	if doc.Data != nil && doc.Data.Dir != nil {
-		cfg.Data.Dir = *doc.Data.Dir
-	}
-	if doc.Log != nil && doc.Log.Level != nil {
-		level, err := parseLevel(*doc.Log.Level)
-		if err != nil {
-			return fmt.Errorf("%s: log.level: %w", path, err)
+	if doc.Log != nil {
+		if doc.Log.Level != nil {
+			level, err := parseLevel(*doc.Log.Level)
+			if err != nil {
+				return fmt.Errorf("%s: log.level: %w", path, err)
+			}
+			cfg.Log.Level = level
 		}
-		cfg.Log.Level = level
+		if doc.Log.Format != nil {
+			cfg.Log.Format = Format(*doc.Log.Format)
+		}
 	}
-	if doc.Log != nil && doc.Log.Format != nil {
-		cfg.Log.Format = Format(*doc.Log.Format)
-	}
-	if doc.Scan != nil && doc.Scan.Extensions != nil {
-		cfg.Scan.Extensions = *doc.Scan.Extensions
-	}
-	if doc.Scan != nil && doc.Scan.OnStartup != nil {
-		cfg.Scan.OnStartup = *doc.Scan.OnStartup
-	}
-	if doc.Streaming != nil && doc.Streaming.SigningKey != nil {
-		cfg.Streaming.SigningKey = Secret(*doc.Streaming.SigningKey)
+	if doc.Scan != nil {
+		copyIfSet(&cfg.Scan.Extensions, doc.Scan.Extensions)
+		copyIfSet(&cfg.Scan.OnStartup, doc.Scan.OnStartup)
 	}
 	if doc.Streaming != nil {
+		if doc.Streaming.SigningKey != nil {
+			cfg.Streaming.SigningKey = Secret(*doc.Streaming.SigningKey)
+		}
 		if err := applyDurationFile(path, "streaming.lifetime",
 			doc.Streaming.Lifetime, &cfg.Streaming.Lifetime); err != nil {
 			return err
@@ -467,22 +458,16 @@ func applyFile(cfg *Config, path string) error {
 			return err
 		}
 	}
-	if doc.Admin != nil && doc.Admin.Token != nil {
-		cfg.Admin.Token = Secret(*doc.Admin.Token)
+	if doc.Admin != nil {
+		if doc.Admin.Token != nil {
+			cfg.Admin.Token = Secret(*doc.Admin.Token)
+		}
 	}
 	if doc.Runtime != nil {
-		if doc.Runtime.MemoryLimitMiB != nil {
-			cfg.Runtime.MemoryLimitMiB = *doc.Runtime.MemoryLimitMiB
-		}
-		if doc.Runtime.ChildUID != nil {
-			cfg.Runtime.ChildUID = *doc.Runtime.ChildUID
-		}
-		if doc.Runtime.ChildGID != nil {
-			cfg.Runtime.ChildGID = *doc.Runtime.ChildGID
-		}
-		if doc.Runtime.ChildUIDCount != nil {
-			cfg.Runtime.ChildUIDCount = *doc.Runtime.ChildUIDCount
-		}
+		copyIfSet(&cfg.Runtime.MemoryLimitMiB, doc.Runtime.MemoryLimitMiB)
+		copyIfSet(&cfg.Runtime.ChildUID, doc.Runtime.ChildUID)
+		copyIfSet(&cfg.Runtime.ChildGID, doc.Runtime.ChildGID)
+		copyIfSet(&cfg.Runtime.ChildUIDCount, doc.Runtime.ChildUIDCount)
 	}
 	if doc.Libraries != nil {
 		cfg.Libraries = make([]Library, 0, len(*doc.Libraries))
@@ -510,6 +495,16 @@ func applyFile(cfg *Config, path string) error {
 		}
 	}
 	return nil
+}
+
+// copyIfSet copies the file's value src into dst when the document set it, and
+// leaves dst alone when src is nil, which is how file says a key was absent.
+// It is a plain assignment, so a slice is taken as decoded rather than copied:
+// an empty list stays empty, and dst shares src's backing array.
+func copyIfSet[T any](dst, src *T) {
+	if src != nil {
+		*dst = *src
+	}
 }
 
 // yamlOnlyLineBreaks names the three characters YAML 1.1, and so yaml.v3,
@@ -687,19 +682,20 @@ func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
 			*c.dst = n
 		}
 	}
-	if v, ok := lookupEnv(EnvHTTPAllowedHosts); ok {
-		if hosts := splitListEnv(v); len(hosts) > 0 {
-			cfg.HTTP.AllowedHosts = hosts
+	for _, c := range []struct {
+		name string
+		dst  *[]string
+	}{
+		{EnvHTTPAllowedHosts, &cfg.HTTP.AllowedHosts},
+		{EnvHTTPTrustedProxies, &cfg.HTTP.TrustedProxies},
+		{EnvHTTPTrustedHops, &cfg.HTTP.TrustedHops},
+	} {
+		v, ok := lookupEnv(c.name)
+		if !ok {
+			continue
 		}
-	}
-	if v, ok := lookupEnv(EnvHTTPTrustedProxies); ok {
-		if proxies := splitListEnv(v); len(proxies) > 0 {
-			cfg.HTTP.TrustedProxies = proxies
-		}
-	}
-	if v, ok := lookupEnv(EnvHTTPTrustedHops); ok {
-		if hops := splitListEnv(v); len(hops) > 0 {
-			cfg.HTTP.TrustedHops = hops
+		if entries := splitListEnv(v); len(entries) > 0 {
+			*c.dst = entries
 		}
 	}
 	if v, ok := lookupEnv(EnvDataDir); ok {

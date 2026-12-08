@@ -852,14 +852,17 @@ func (c Config) Validate() error {
 	if c.HTTP.Addr == "" {
 		problems = append(problems, errors.New("http.addr: must not be empty"))
 	}
-	if c.HTTP.MaxConnections < 0 {
-		problems = append(problems, errors.New("http.maxConnections: must not be negative"))
-	}
-	if c.HTTP.MaxConnectionsPerAddress < 0 {
-		problems = append(problems, errors.New("http.maxConnectionsPerAddress: must not be negative"))
-	}
-	if c.HTTP.MaxConnectionsPerAddressGroup < 0 {
-		problems = append(problems, errors.New("http.maxConnectionsPerAddressGroup: must not be negative"))
+	for _, limit := range []struct {
+		key   string
+		value int
+	}{
+		{"http.maxConnections", c.HTTP.MaxConnections},
+		{"http.maxConnectionsPerAddress", c.HTTP.MaxConnectionsPerAddress},
+		{"http.maxConnectionsPerAddressGroup", c.HTTP.MaxConnectionsPerAddressGroup},
+	} {
+		if limit.value < 0 {
+			problems = append(problems, fmt.Errorf("%s: must not be negative", limit.key))
+		}
 	}
 	if c.Data.Dir == "" {
 		problems = append(problems, errors.New("data.dir: must not be empty"))
