@@ -33,6 +33,14 @@
   letter-spacing: 0.02em;
 }
 
+/* What the page says while it has no card to show yet: App waiting to learn
+   whether the server accepts the Home Assistant identity (#1583). */
+.auth-page__status {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
 .auth-card {
   display: flex;
   flex-direction: column;

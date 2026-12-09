@@ -30,6 +30,7 @@ export function fakeClient(overrides: Partial<ApiClient> = {}): ApiClient {
   const unexpected = (name: string) => (): Promise<never> =>
     Promise.reject(new Error(`unexpected call to ${name}`));
   return {
+    identityAccepted: unexpected("identityAccepted"),
     getMovie: unexpected("getMovie"),
     getEpisode: unexpected("getEpisode"),
     getSeries: unexpected("getSeries"),

@@ -9,9 +9,9 @@ The React components Vite bundles into `web/dist`. `index.html` loads `main.tsx`
 |---|---|
 | `main.tsx` | Entry point. Imports the theme (`ui/theme.css`), then mounts `App` into `#root` inside `StrictMode`. |
 | `vite-env.d.ts` | Vite's client types, so a `.css` or `?raw` import type-checks. |
-| `App.tsx` | The application shell: the admin screen on `#/admin/pairing`, else the pairing screen while no device token is stored, else the screen the route names — the full-viewport player, or a library page under the top bar, with a title's detail drawn over the last page shown, which is `inert` meanwhile. Builds the API client, whose `onUnauthorized` (the server's own 401) forgets the token and shows the pairing screen at once, without a reload (#1330). Decides once whether to suggest the Home Screen and shows the dismissible banner below the top bar (#1298). |
+| `App.tsx` | The application shell: the admin screen on `#/admin/pairing`, else the pairing screen while no device token is stored and the server does not accept the Home Assistant identity (#1583), else the screen the route names — the full-viewport player, or a library page under the top bar, with a title's detail drawn over the last page shown, which is `inert` meanwhile. Builds the API client, whose `onUnauthorized` (the server's own 401) forgets the token and shows the pairing screen at once, without a reload (#1330). Served under a path prefix it asks the server once whether the identity is accepted, and where it is, opens the routes without pairing and keeps no token. Decides once whether to suggest the Home Screen and shows the dismissible banner below the top bar (#1298). |
 | `App.css` | The page frames: library pages start below the fixed bar (home runs under it), the player is black and full-viewport. |
-| `App.test.tsx` | The pairing screen without a token, a pairing that leads to playback, the admin screen paired or not and an issue through it, home loading the three listings, a title's detail over the page with the page inert and Close leaving it by Back or by replacing the hash, each library page under the bar, the Movies grid and the search results drawn from the listings, the bar hidden on the player, the page kept beneath a title, search navigation, playing with the stored token, the server's own 401 bringing the pairing screen back without a reload, and a proxy's 401 keeping the token and showing the ordinary failure, and the Home Screen banner: where it shows, standalone or not, dismissed and remembered, and shown again when storage refuses the dismissal. |
+| `App.test.tsx` | The pairing screen without a token, a pairing that leads to playback, the admin screen paired or not and an issue through it, home loading the three listings, a title's detail over the page with the page inert and Close leaving it by Back or by replacing the hash, each library page under the bar, the Movies grid and the search results drawn from the listings, the bar hidden on the player, the page kept beneath a title, search navigation, playing with the stored token, the server's own 401 bringing the pairing screen back without a reload, and a proxy's 401 keeping the token and showing the ordinary failure, the Home Assistant identity under an Ingress prefix (the probe answered 200 opening the routes with no token kept and a left-over one removed, a refusal or a failure leading to pairing or leaving a stored token alone, the wait while it is pending, a later 401 bringing pairing back, no banner), and the Home Screen banner: where it shows, standalone or not, dismissed and remembered, and shown again when storage refuses the dismissal. |
 | `App.stories.tsx` | The shell's workshop story. |
 | `App.stories.test.tsx` | Renders every App story and checks the heading. |
 | `route.ts` | `parseRoute(hash)`: the `Route` a hash names — home, series, movies, search, a title's detail, play (with `?start=resume` or `begin`), admin — with home for anything else. `routeHash(route)` builds the hash back. These two functions are the module's whole behaviour; its patterns, one per route, the reader of the type and id that the title and play patterns share, and the admin hash are private to it. `PlaybackItem`, the movie or episode a play route carries, is defined here, so `library/` and `player/` both read it from the root and this file imports from neither. |
@@ -36,6 +36,7 @@ The React components Vite bundles into `web/dist`. `index.html` loads `main.tsx`
 ```
 index.html ──► main.tsx ──createRoot──► <App/> ──#/play/{type}/{id}──► player/<PlayerPage/> ──► <Player/>
                                            ├── #/admin/pairing ──► admin/<AdminPairingPage/>
+                                           ├── no device token, under a prefix ──► identityAccepted()? ── yes ──► the routes, no token
                                            ├── no device token ──► pairing/<PairingPage/>
                                            ├── #/, #/series, #/movies, #/search?q= ──► library/<LibraryProvider/>
                                            │       └── shell/<TopBar/> + shell/<HomeScreenBanner/> (Safari tab, not dismissed)
@@ -43,12 +44,23 @@ index.html ──► main.tsx ──createRoot──► <App/> ──#/play/{typ
                                            │           #/movies and #/series browse/<BrowsePage/>, #/search browse/<SearchPage/>)
                                            ├── #/title/{movie|series}/{id} ──► detail/<TitleDetail/> over the last page
                                            └── api/createApiClient(fetch, readDeviceToken, onUnauthorized)
-                                                   └── server's own 401 ──► clearDeviceToken + paired = false ──► pairing/<PairingPage/>
+                                                   └── server's own 401 ──► clearDeviceToken + access = unpaired ──► pairing/<PairingPage/>
 ```
 
+`App` keeps one `access` state: `token` (a device token is stored), `identity` (the server
+authorises this browser by the Home Assistant identity its proxy adds, ADR 0038), `unpaired` (the
+pairing screen) and `checking` (no token, and the server has not answered yet; the auth page shows
+"Loading…"). Only a page served under a path prefix has a proxy in front that could name a user,
+so only there does `App` ask, once at mount, with the client's token-less `identityAccepted`
+(#1583). A 200 means `identity`: a token an earlier version stored is removed, requests carry no
+`Authorization`, and nothing writes a token because the pairing screen never mounts. Any other
+answer, or none, leaves a stored token working as it did and sends a browser without one to
+pairing, which is also what a proxy the server does not trust gets. At the root, the LAN port,
+nothing is asked.
+
 The pairing gate is also the revocation path (#1330): when the server refuses the device token
-mid-session, `App` forgets it and leaves whatever page or player was showing for the pairing
-screen, in the same render tree, with no reload. A 401 from a proxy in front of the server (Home
+mid-session, or stops accepting the identity, `App` forgets the token and leaves whatever page or
+player was showing for the pairing screen, in the same render tree, with no reload. A 401 from a proxy in front of the server (Home
 Assistant Ingress, #1331) carries no `unauthorized` code, so it neither unpairs nor reads as "not
 paired": the page or the player shows its ordinary could-not-load failure and the token is kept.
 

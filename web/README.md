@@ -6,7 +6,9 @@ inside the server binary rather than being served separately.
 
 **Status: the streaming client.** React 19, Vite and Vitest are wired up. A device pairs on the
 pairing screen and keeps its token in `localStorage`
-([ADR 0026](../docs/decisions/0026-keep-the-device-token-in-localstorage.md)); the paired app
+([ADR 0026](../docs/decisions/0026-keep-the-device-token-in-localstorage.md)), except in the Home
+Assistant sidebar, where the server accepts the Home Assistant identity and the client neither
+pairs nor keeps a token (#1583); the paired app
 offers a home page of a billboard and rows, Movies and Series grids, search and a title detail, and
 `#/play/{movie|episode}/{id}` plays a title from a signed stream URL it renews once it expires,
 records progress and counts down to the next episode. The client is M5.

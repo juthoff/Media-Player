@@ -99,8 +99,9 @@ export class ApiError extends Error {
 }
 
 /**
- * Whether a failure is the server's own refusal of the device token: a 401
- * carrying {@link UNAUTHORIZED_CODE}, which means this browser is not paired.
+ * Whether a failure is the server's own refusal of the request's credential,
+ * the device token or the identity sent in its place: a 401 carrying
+ * {@link UNAUTHORIZED_CODE}, which means this browser has to pair.
  * A proxy's 401 carries no such code and keeps the token (#1331), so it is an
  * ordinary failure. The one place this test is written (#1391).
  *
@@ -136,13 +137,24 @@ export interface ApiClientOptions {
   /** Returns the device token, read afresh for every request; null when unpaired. */
   getToken: () => string | null;
   /**
-   * Called once per request refused for lack of a valid device token: when
-   * none is held, or when the server itself answers 401 with the contract's
-   * `unauthorized` code. A 401 without that code (a proxy such as Home
+   * Called once per request refused for lack of a valid credential: when no
+   * device token is held and none is optional ({@link tokenOptional}), or
+   * when the server itself answers 401 with the contract's `unauthorized`
+   * code, to a token or to a request sent without one. A 401 without that code (a proxy such as Home
    * Assistant Ingress refusing its own session, #1331) rejects as an ordinary
    * {@link ApiError} and does not call it, so the token is kept.
    */
   onUnauthorized?: () => void;
+  /**
+   * Whether a request may go out with no device token, read afresh for every
+   * request: true once the server has shown, through
+   * {@link ApiClient.identityAccepted}, that it authorises this browser by the
+   * Home Assistant identity its proxy adds (ADR 0038). While it answers true
+   * and no token is held, a request is sent without an `Authorization` header
+   * in place of being refused locally; a held token is still sent. Defaults to
+   * never.
+   */
+  tokenOptional?: () => boolean;
   /**
    * Prefixed to every path the client sends and to every stream URL it hands
    * out: the page's directory from `documentBase`, so the client works behind a
@@ -155,10 +167,27 @@ export interface ApiClientOptions {
  * The API operations the player uses, each typed by the generated contract.
  *
  * Every method rejects with {@link ApiError} on a non-2xx answer or when no
- * device token is held, and with `fetch`'s own error on a network failure or
- * an abort through `signal`. Ids are passed raw; the client percent-encodes them.
+ * device token is held and none is optional
+ * ({@link ApiClientOptions.tokenOptional}), and with `fetch`'s own error on a
+ * network failure or an abort through `signal`. Ids are passed raw; the client
+ * percent-encodes them.
  */
 export interface ApiClient {
+  /**
+   * Asks whether the server authorises this browser without a device token,
+   * as it does for a Home Assistant user whose request comes through Ingress
+   * (ADR 0038, #1583): one `listContinueWatching` sent with no `Authorization`
+   * header, whatever token is stored. It reads no token and never calls
+   * `onUnauthorized`, so asking can neither leak a token nor unpair anything.
+   *
+   * @param signal - Aborts the request.
+   * @returns True for a JSON 200. False for every other answer: the server's
+   *   own 401, a proxy's, a 5xx, a 200 reached only through a redirect or
+   *   that is not JSON. Only the server's 200 to the request itself says the
+   *   identity is accepted. A network failure or an abort is no answer and
+   *   rejects as `fetch` does.
+   */
+  identityAccepted(signal?: AbortSignal): Promise<boolean>;
   /**
    * `getMovie`: one movie's metadata. A 404 means the id is not in the index.
    *
@@ -313,6 +342,30 @@ export interface ApiClient {
   imageUrl(id: string): string;
 }
 
+/**
+ * The `listContinueWatching` route, which `identityAccepted` probes: a
+ * device-authorised `GET` with a small JSON answer. Checked against the
+ * contract's JSON `GET`s so a rename or a reshaped operation fails `tsc`.
+ *
+ * INVARIANT: the route must stay one the server asks a credential for
+ * (`requireDevice` in `server/internal/api/auth.go`). An open route would
+ * answer 200 to everyone, and `App` would then drop every stored token.
+ * Nothing on the server or in the contract records that it is probed.
+ */
+const PROBE_PATH = "/api/v1/continue-watching" satisfies JsonGetPath;
+
+/**
+ * Whether a response declares a JSON body, whatever parameters follow the
+ * media type and however it is cased.
+ *
+ * @param response - The response, body unread.
+ * @returns True for `application/json`, with or without parameters.
+ */
+function declaresJson(response: Response): boolean {
+  const mediaType = response.headers.get("Content-Type")?.split(";", 1)[0];
+  return mediaType?.trim().toLowerCase() === "application/json";
+}
+
 /** The `getImage` route; checked against the contract's `paths` so a rename fails `tsc`. */
 const IMAGE_PATH = "/api/v1/images/{id}" satisfies keyof paths;
 
@@ -465,10 +518,14 @@ async function apiError(response: Response): Promise<ApiError> {
  *
  * Every request sends the device token as `Authorization: Bearer`, never in
  * the URL (ADR 0026), and nothing is written to the console, so neither the
- * token nor a stream URL can leak through a log. Network failures and aborts
- * reject with the error `fetch` gave; HTTP failures reject with {@link ApiError}.
+ * token nor a stream URL can leak through a log. Where the host says a token
+ * is optional and none is held, a request carries no credential of its own:
+ * the proxy in front of the server names the user (ADR 0038). Network
+ * failures and aborts reject with the error `fetch` gave; HTTP failures
+ * reject with {@link ApiError}.
  *
- * @param options - The fetch to use, the token source and the 401 hook.
+ * @param options - The fetch to use, the token source, whether a token is
+ *   optional, and the 401 hook.
  * @returns The client.
  *
  * @example
@@ -495,11 +552,12 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
    * @param write - For a write: its method, its JSON body and whether the
    *   request may outlive the page.
    * @returns The successful response.
-   * @throws {ApiError} On a non-2xx answer, or when there is no device token.
-   *   `onUnauthorized` is called first for a missing token, and for a 401
-   *   whose body carries the code `unauthorized`, unless the browser holds a
-   *   different token by the time it arrives; any other 401 is not the
-   *   server's own (a proxy's, ADR 0032) and does not call it.
+   * @throws {ApiError} On a non-2xx answer, or when there is no device token
+   *   and none is optional. `onUnauthorized` is called first for a token
+   *   missing where one is needed, and for a 401 whose body carries the code
+   *   `unauthorized`, unless the browser holds a different token by the time
+   *   it arrives; any other 401 is not the server's own (a proxy's, ADR 0032)
+   *   and does not call it.
    */
   async function send(
     path: string,
@@ -508,14 +566,15 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     write?: { method: "PUT"; body: unknown; keepalive: boolean },
   ): Promise<Response> {
     const token = options.getToken();
-    if (token === null) {
+    const headers: Record<string, string> = { Accept: accept };
+    if (token !== null) {
+      headers.Authorization = `Bearer ${token}`;
+    } else if (options.tokenOptional?.() !== true) {
       options.onUnauthorized?.();
       throw new ApiError(401, UNAUTHORIZED_CODE);
     }
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${token}`,
-      Accept: accept,
-    };
+    // Otherwise no header at all: the proxy in front of the server names the
+    // user (ADR 0038), and the server's own 401 below still ends that.
     const init: RequestInit = { headers, signal };
     if (write !== undefined) {
       headers["Content-Type"] = "application/json";
@@ -535,7 +594,8 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       // too, with its own body; that is an ordinary failure, not an unpairing.
       // A refusal of a token this browser has since replaced (a late answer
       // to a request sent before it paired again) says nothing about the new
-      // one, so it does not forget it.
+      // one, so it does not forget it. A request sent without a token is
+      // judged the same way: its refusal does not forget one stored since.
       if (response.status === 401 && code === UNAUTHORIZED_CODE) {
         const held = options.getToken();
         if (held === null || held === token) {
@@ -554,8 +614,8 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
    * @param params - The path parameters, raw; they are encoded here.
    * @param signal - Aborts the request when the caller loses interest.
    * @returns The decoded body, typed by the contract.
-   * @throws {ApiError} On a non-2xx answer, when there is no device token, or
-   *   when a path parameter is unsafe.
+   * @throws {ApiError} On a non-2xx answer, when there is no device token and
+   *   none is optional, or when a path parameter is unsafe.
    */
   async function get<P extends JsonGetPath>(
     template: P,
@@ -605,6 +665,27 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
   }
 
   return {
+    // Bypasses `send` on purpose: the question is what the server makes of a
+    // request with no token, so none is read and a refusal unpairs nothing.
+    identityAccepted: async (signal) => {
+      const response = await options.fetch(base + PROBE_PATH, {
+        headers: { Accept: "application/json" },
+        signal,
+      });
+      // Only the server's own 200 counts. One reached through a redirect (a
+      // proxy's login page, say) or one that is not JSON (a proxy's catch-all
+      // page) is not its answer to this request, and taking it for one would
+      // drop the token with nothing left to lead back to pairing.
+      const accepted =
+        response.status === 200 &&
+        !response.redirected &&
+        declaresJson(response);
+      // Only the status is wanted; release the body so the connection is not
+      // held open until the response is garbage collected. A release that
+      // fails changes nothing about the answer.
+      await response.body?.cancel().catch(() => undefined);
+      return accepted;
+    },
     getMovie: (id, signal) => get("/api/v1/movies/{id}", { id }, signal),
     getEpisode: (id, signal) => get("/api/v1/episodes/{id}", { id }, signal),
     getSeries: (id, signal) => get("/api/v1/series/{id}", { id }, signal),

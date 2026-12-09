@@ -26,8 +26,10 @@
  *    the video's `src` and the level-2 heading's text once the second movie
  *    has loaded.
  * 6. Served under a Home Assistant Ingress prefix, every request and the
- *    stream URL take that prefix (#762, ADR 0032): the URL of every `fetch`
- *    call and the video's `src`.
+ *    stream URL take that prefix (#762, ADR 0032), the identity probe
+ *    (#1583) included: that every `fetch` call's URL starts with the prefix,
+ *    the set of fetched URLs (the movie, its stream URL and the probe, in
+ *    any order), and the video's `src`.
  * 7. Without a stored device token the app shows the pairing screen in place
  *    of the routes, even on a play hash (#1005): the level-1 heading's text,
  *    the textbox named `Device name`, the number of `<video>` elements, and
@@ -114,6 +116,76 @@
  *     under `media-player.home-screen-hint-dismissed`, and a remount keeps it
  *     hidden; with `Storage.prototype.setItem` refusing, Dismiss still hides
  *     it, nothing is stored under that key, and a remount shows it again.
+ * 27. Under the Ingress prefix with no token, a probe answered 200 opens the
+ *     routes with no pairing and no token (#1583): the empty library's text,
+ *     the level-1 heading `Home`, the one `navigation` landmark named
+ *     `Primary`, the absence of the textbox `Device name`, that the probe
+ *     URL was fetched, the absence of an `Authorization` header on every
+ *     `fetch` call, the `Storage.setItem` calls under `DEVICE_TOKEN_KEY`
+ *     (none) and the stored value under it (none). Under `<StrictMode>` the
+ *     app still ends there: the level-1 heading `Home`, the empty library's
+ *     text and the absence of `Device name`; its effect runs twice, so the
+ *     first two `fetch` calls are probes, the first one's `signal` aborted
+ *     and the second one's not.
+ * 28. Under the prefix with a token left by an earlier version, the routes
+ *     show at once and a probe answered 200 forgets the token: the one
+ *     `navigation` landmark named `Primary` right after mounting, the stored
+ *     value under `DEVICE_TOKEN_KEY` (gone), then, after a `hashchange` to a
+ *     play route, the video's `src`, the `Authorization` header of the movie
+ *     and stream URL requests (none), and the number of token-less
+ *     continue-watching requests (one: the probe is sent once per mount).
+ * 29. Under the prefix with no token, a probe the server refuses with its own
+ *     401 shows the pairing screen: the textbox `Device name`, the absence of
+ *     the `Primary` navigation, the number of `fetch` calls (one), and that
+ *     call's URL (the probe) and missing `Authorization` header. An approved
+ *     pairing then stores its token and plays the route, with the poll's wait
+ *     on Vitest's fake `setTimeout`: the first and only call before pairing
+ *     is the probe, the user code shown while waiting, the stored value under
+ *     `DEVICE_TOKEN_KEY`, the video's `src`, the movie request's
+ *     `Authorization` header (the new token), and the number of probes (one:
+ *     pairing does not ask again).
+ * 30. In the identity state the server's own 401 on a later request shows
+ *     the pairing screen with no reload and asks nothing more: after the
+ *     empty library's text and a `hashchange` to a play route whose movie
+ *     answers 401 `unauthorized`, the textbox `Device name`, the number of
+ *     `<video>` elements, the stored value under `DEVICE_TOKEN_KEY` (none),
+ *     the `Storage.setItem` calls under it (none), the number of token-less
+ *     continue-watching requests (as before the 401) and of `fetch` calls (as
+ *     when the pairing screen appeared).
+ * 31. While the probe is pending with no token, the app waits on the auth
+ *     card: the `status` role's text (`Loading…`), the level-1 heading
+ *     `Media Player`, the absence of the textbox `Device name` and of the
+ *     `Primary` navigation, and the fetched URLs (the probe alone). On
+ *     `#/admin/pairing` the probe goes out as well and the operator's screen
+ *     shows all the same: the field labelled `Admin token`, and the fetched
+ *     URLs (the probe alone).
+ * 32. A probe that fails (a network error, a 500, a proxy's HTML 401) is no
+ *     identity: with no token, that the probe was the one `fetch` call, then
+ *     the textbox `Device name` and the absence of the `Primary` navigation;
+ *     with a token, that a token-less probe was sent, then the level-1
+ *     heading `Home`, the one `Primary` navigation, the absence of
+ *     `Device name`, and the stored value under `DEVICE_TOKEN_KEY`
+ *     (unchanged).
+ * 33. In the identity state there is no token to lose, so no Add to Home
+ *     Screen banner: with `suggestHomeScreen` true, after the empty library's
+ *     text, the absence of the `complementary` landmark named `Add to Home
+ *     Screen`. With a token held it shows while the probe is pending and is
+ *     gone once the probe is answered 200: the landmark before and after, and
+ *     the stored value under `DEVICE_TOKEN_KEY` (gone).
+ * 34. A probe answered after the app has unmounted changes nothing: with a
+ *     token held, unmounted while the probe is pending and the probe then
+ *     answered 200, the stored value under `DEVICE_TOKEN_KEY` (unchanged),
+ *     the `Storage.setItem` calls under it (none) and the calls to
+ *     `console.error` (none).
+ * 35. The server's own 401 for a stored token may come before the probe's
+ *     200: the textbox `Device name` and the stored value under
+ *     `DEVICE_TOKEN_KEY` (gone) after the 401, then, once the probe answers
+ *     200, the empty library's text, the one `Primary` navigation, the
+ *     absence of `Device name`, the `Storage.setItem` calls under the key
+ *     (none) and its stored value (none).
+ *
+ * At the root (`/`) nothing is probed: scenario 7 pins zero `fetch` calls
+ * with no token and scenario 2 exactly the three listings with one.
  *
  * The document path is reset to `/` and real timers restored after each test
  * as well.
@@ -128,10 +200,12 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { type ReactElement, StrictMode } from "react";
+import { afterEach, describe, expect, it, type MockInstance, vi } from "vitest";
 
 import { App } from "./App";
 import { HOME_SCREEN_HINT } from "./pairing/standalone";
+import { deferred, flush, nth } from "./testing/async";
 import { jsonResponse, urlOf } from "./testing/fixtures";
 
 /**
@@ -181,6 +255,12 @@ const STREAM: StreamUrl = {
 
 /** The directory Home Assistant Ingress serves the page from, without its trailing slash. */
 const INGRESS_PREFIX = "/api/hassio_ingress/abc";
+
+/**
+ * The URL of the token-less request the app probes the Home Assistant
+ * identity with under {@link INGRESS_PREFIX} (#1583): `listContinueWatching`'s.
+ */
+const PROBE_URL = `${INGRESS_PREFIX}/api/v1/continue-watching`;
 
 /** The hash that asks the app to play movie `2`. */
 const SECOND_PLAY_HASH = "#/play/movie/2";
@@ -397,6 +477,141 @@ function navigate(hash: string): void {
   });
 }
 
+/**
+ * Whether a `fetch` call is the app's identity probe: {@link PROBE_URL} sent
+ * with no `Authorization` header. In the identity state the library's own
+ * continue-watching listing looks the same, and the stand-in servers answer
+ * both alike.
+ *
+ * @param input - The first argument the fake `fetch` received.
+ * @param init - The second argument, if any.
+ * @returns True for a token-less request to the probe URL.
+ */
+function isProbe(
+  input: Parameters<typeof fetch>[0],
+  init?: RequestInit,
+): boolean {
+  return (
+    urlOf(input) === PROBE_URL &&
+    !new Headers(init?.headers).has("Authorization")
+  );
+}
+
+/**
+ * {@link fakeServer} whose answer to the identity probe is `answer`'s instead
+ * of its 200 listing; every other request, a token-carrying listing included,
+ * it answers as usual.
+ *
+ * @param answer - Settles the probe: resolves a response, rejects, or never settles.
+ * @returns The stand-in server.
+ */
+function probeServer(answer: () => Promise<Response>): typeof fetch {
+  return async (input, init) =>
+    isProbe(input, init) ? answer() : fakeServer(input, init);
+}
+
+/**
+ * The server's own refusal of a request that carries no usable identity.
+ *
+ * @returns A 401 whose JSON `code` is `unauthorized`.
+ */
+function serverRefusal(): Promise<Response> {
+  return Promise.resolve(
+    jsonResponse(401, { code: "unauthorized", message: "no identity" }),
+  );
+}
+
+/**
+ * The number of identity probes a `fetch` mock saw, by {@link isProbe}. In the
+ * identity state the library's own continue-watching listing counts too.
+ *
+ * @param fetchMock - The mock `renderUnderIngress` returned.
+ * @returns How many token-less requests went to {@link PROBE_URL}.
+ */
+function probeCount(fetchMock: ReturnType<typeof vi.fn<typeof fetch>>): number {
+  return fetchMock.mock.calls.filter(([input, init]) => isProbe(input, init))
+    .length;
+}
+
+/** A stand-in server whose first identity probe waits for the test, from {@link heldProbeServer}. */
+interface HeldProbeServer {
+  /** The stand-in server to pass to `renderUnderIngress`. */
+  server: typeof fetch;
+  /** Lets the held probe through to the fallback server, inside `act`. */
+  release: () => Promise<void>;
+}
+
+/**
+ * Holds the first identity probe until the test releases it, then lets the
+ * fallback answer it; every other request, later token-less listings
+ * included, the fallback answers at once. The answer is built only on
+ * release, so a later listing never shares the probe's body.
+ *
+ * @param fallback - Answers every request; {@link fakeServer}, which answers
+ *   the probe 200, by default.
+ * @returns The server and the function that releases its probe.
+ */
+function heldProbeServer(fallback: typeof fetch = fakeServer): HeldProbeServer {
+  const gate = deferred<void>();
+  let held = false;
+  return {
+    server: async (input, init) => {
+      if (!held && isProbe(input, init)) {
+        held = true;
+        await gate.promise;
+      }
+      return fallback(input, init);
+    },
+    release: () =>
+      act(async () => {
+        gate.resolve();
+      }),
+  };
+}
+
+/** How {@link renderUnderIngress} mounts the app. */
+interface IngressRenderOptions {
+  /** The URL hash to start on, including its leading `#`; none by default. */
+  hash?: string;
+  /** The device token to seed under `DEVICE_TOKEN_KEY`; none by default. */
+  token?: string;
+  /** What to render; `<App />` by default. */
+  ui?: ReactElement;
+}
+
+/**
+ * Mounts the app served from {@link INGRESS_PREFIX}, the way Home Assistant
+ * Ingress serves it, with `fetch` answered by `server`.
+ *
+ * @param server - The stand-in server.
+ * @param options - The hash, a seeded token and the element; see {@link IngressRenderOptions}.
+ * @returns The `fetch` mock and the render result.
+ */
+function renderUnderIngress(
+  server: typeof fetch,
+  { hash = "", token, ui = <App /> }: IngressRenderOptions = {},
+): ReturnType<typeof render> & {
+  fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
+} {
+  const fetchMock = vi.fn<typeof fetch>(server);
+  vi.stubGlobal("fetch", fetchMock);
+  if (token !== undefined) {
+    localStorage.setItem(DEVICE_TOKEN_KEY, token);
+  }
+  window.history.replaceState(null, "", `${INGRESS_PREFIX}/${hash}`);
+  return { ...render(ui), fetchMock };
+}
+
+/**
+ * The `Storage.setItem` calls a spy saw under `DEVICE_TOKEN_KEY`.
+ *
+ * @param setItem - A spy on `Storage.prototype.setItem`.
+ * @returns The arguments of each such call.
+ */
+function tokenWrites(setItem: MockInstance<Storage["setItem"]>): unknown[][] {
+  return setItem.mock.calls.filter(([key]) => key === DEVICE_TOKEN_KEY);
+}
+
 describe("App", () => {
   it("renders a level-1 heading reading Media Player", () => {
     // Asserts: the level-1 heading's textContent.
@@ -503,8 +718,8 @@ describe("App", () => {
     );
   });
 
-  it("prefixes every request and the stream URL with the Ingress directory the page is served from", async () => {
-    // Asserts: URL of every fetch call; video src.
+  it("prefixes every request, the identity probe included, and the stream URL with the Ingress directory the page is served from", async () => {
+    // Asserts: every fetched URL starts with the prefix; the set of fetched URLs; video src.
     const fetchMock = vi.fn<typeof fetch>(fakeServer);
     vi.stubGlobal("fetch", fetchMock);
     localStorage.setItem(DEVICE_TOKEN_KEY, SEEDED_TOKEN);
@@ -517,10 +732,20 @@ describe("App", () => {
         INGRESS_PREFIX + STREAM.url,
       ),
     );
-    expect(fetchMock.mock.calls.map(([input]) => urlOf(input))).toEqual([
-      `${INGRESS_PREFIX}/api/v1/movies/1`,
-      `${INGRESS_PREFIX}/api/v1/items/movie/1/stream-url`,
-    ]);
+    const urls = fetchMock.mock.calls.map(([input]) => urlOf(input));
+    for (const url of urls) {
+      expect(url.startsWith(`${INGRESS_PREFIX}/`)).toBe(true);
+    }
+    // A set, since the probe runs beside the player and either may go first;
+    // fakeServer answers the probe 200, so which requests carry the token is
+    // not this scenario's business.
+    expect([...new Set(urls)].sort()).toEqual(
+      [
+        `${INGRESS_PREFIX}/api/v1/movies/1`,
+        `${INGRESS_PREFIX}/api/v1/items/movie/1/stream-url`,
+        PROBE_URL,
+      ].sort(),
+    );
   });
 
   it("shows the pairing screen in place of the player, and sends nothing, when no device token is stored", () => {
@@ -1165,6 +1390,382 @@ describe("App", () => {
         "Couldn't load this title. Try again later.",
       );
       expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBe(SEEDED_TOKEN);
+    });
+  });
+
+  describe("the Home Assistant identity under Ingress (#1583)", () => {
+    /** The ways a probe can fail to vouch for the request's identity, each answered in place of a 200. */
+    const PROBE_FAILURES = [
+      {
+        label: "a network failure",
+        answer: (): Promise<Response> =>
+          Promise.reject(new TypeError("Failed to fetch")),
+      },
+      {
+        label: "a 500",
+        answer: (): Promise<Response> =>
+          Promise.resolve(
+            jsonResponse(500, { code: "internal", message: "boom" }),
+          ),
+      },
+      {
+        label: "a proxy's HTML 401",
+        answer: (): Promise<Response> =>
+          Promise.resolve(
+            new Response("<html><body>401 Unauthorized</body></html>", {
+              status: 401,
+              headers: { "Content-Type": "text/html" },
+            }),
+          ),
+      },
+    ];
+
+    /**
+     * {@link fakeServer} under the Ingress prefix that refuses the probe with
+     * the server's own 401 and pairs like {@link pairingServer}: its pairing
+     * requests are handed on with the prefix stripped, since
+     * {@link pairingServer} matches root paths exactly.
+     */
+    const ingressPairingServer: typeof fetch = async (input, init) => {
+      if (isProbe(input, init)) {
+        return serverRefusal();
+      }
+      const url = urlOf(input);
+      if (url.startsWith(`${INGRESS_PREFIX}/api/v1/pairing`)) {
+        return pairingServer(url.slice(INGRESS_PREFIX.length), init);
+      }
+      return fakeServer(input, init);
+    };
+
+    it("opens the routes with no pairing and keeps no token when the probe is answered 200", async () => {
+      // Asserts: empty library text; level-1 heading Home; one nav named Primary; no Device name textbox; the probe was fetched; no Authorization on any call; setItem calls and stored value under DEVICE_TOKEN_KEY.
+      const setItem = vi.spyOn(Storage.prototype, "setItem");
+      const { fetchMock } = renderUnderIngress(fakeServer);
+
+      expect(
+        (await screen.findByText("Your library is empty.")).textContent,
+      ).toBe("Your library is empty.");
+      expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
+        "Home",
+      );
+      expect(
+        screen.getAllByRole("navigation", { name: "Primary" }).length,
+      ).toBe(1);
+      expect(screen.queryByRole("textbox", { name: "Device name" })).toBeNull();
+      expect(fetchMock.mock.calls.map(([input]) => urlOf(input))).toContain(
+        PROBE_URL,
+      );
+      for (const [, init] of fetchMock.mock.calls) {
+        expect(new Headers(init?.headers).has("Authorization")).toBe(false);
+      }
+      expect(tokenWrites(setItem)).toEqual([]);
+      expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBeNull();
+    });
+
+    it("still ends on the home page under StrictMode when the probe is answered 200, the first probe aborted", async () => {
+      // Asserts: level-1 heading Home; empty library text; no Device name textbox; the first two calls are probes, the first one's signal aborted and the second's not.
+      const { fetchMock } = renderUnderIngress(fakeServer, {
+        ui: (
+          <StrictMode>
+            <App />
+          </StrictMode>
+        ),
+      });
+
+      expect(
+        await screen.findByRole("heading", { level: 1, name: "Home" }),
+      ).not.toBeNull();
+      expect(
+        (await screen.findByText("Your library is empty.")).textContent,
+      ).toBe("Your library is empty.");
+      expect(screen.queryByRole("textbox", { name: "Device name" })).toBeNull();
+      // StrictMode runs the effect twice: the first run's probe is aborted
+      // by its cleanup and only the second one's answer counts.
+      const [firstInput, firstInit] = nth(fetchMock.mock.calls, 0);
+      const [secondInput, secondInit] = nth(fetchMock.mock.calls, 1);
+      expect([urlOf(firstInput), urlOf(secondInput)]).toEqual([
+        PROBE_URL,
+        PROBE_URL,
+      ]);
+      expect(firstInit?.signal?.aborted).toBe(true);
+      expect(secondInit?.signal?.aborted).toBe(false);
+    });
+
+    it("shows the routes at once with a token left by an earlier version, forgets it once the probe is answered 200, and sends none afterwards", async () => {
+      // Asserts: one nav named Primary right after mounting; stored value under DEVICE_TOKEN_KEY; video src after a hashchange; Authorization of the movie and stream URL requests.
+      const { container, fetchMock } = renderUnderIngress(fakeServer, {
+        token: SEEDED_TOKEN,
+      });
+      expect(
+        screen.getAllByRole("navigation", { name: "Primary" }).length,
+      ).toBe(1);
+
+      await waitFor(() =>
+        expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBeNull(),
+      );
+      navigate(PLAY_HASH);
+
+      await waitFor(() =>
+        expect(container.querySelector("video")?.getAttribute("src")).toBe(
+          INGRESS_PREFIX + STREAM.url,
+        ),
+      );
+      const playRequests = fetchMock.mock.calls.filter(([input]) =>
+        [
+          `${INGRESS_PREFIX}/api/v1/movies/1`,
+          `${INGRESS_PREFIX}/api/v1/items/movie/1/stream-url`,
+        ].includes(urlOf(input)),
+      );
+      expect(playRequests.length).toBeGreaterThanOrEqual(2);
+      for (const [, init] of playRequests) {
+        expect(new Headers(init?.headers).get("Authorization")).toBeNull();
+      }
+      // The library loaded with the token before the answer, so the one
+      // token-less continue-watching request is the probe: sent once only.
+      expect(probeCount(fetchMock)).toBe(1);
+    });
+
+    it("shows the pairing screen when the server refuses the probe with its own 401, having sent nothing else", async () => {
+      // Asserts: Device name textbox; no nav named Primary; fetch call count; the call's URL and missing Authorization.
+      const { fetchMock } = renderUnderIngress(probeServer(serverRefusal));
+
+      expect(
+        await screen.findByRole("textbox", { name: "Device name" }),
+      ).not.toBeNull();
+      await flush();
+
+      expect(
+        screen.queryAllByRole("navigation", { name: "Primary" }).length,
+      ).toBe(0);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [input, init] = nth(fetchMock.mock.calls, 0);
+      expect(urlOf(input)).toBe(PROBE_URL);
+      expect(new Headers(init?.headers).has("Authorization")).toBe(false);
+    });
+
+    it("stores the token an approved pairing issues after a refused probe and then plays the route", async () => {
+      // Asserts: the one call before pairing is the probe; user code while waiting; stored token; video src; Authorization of the movie request.
+      // Only the timer pollForToken sleeps on is faked; the clock stays real so the attempt's expiry is ahead of it.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { container, fetchMock } = renderUnderIngress(
+        ingressPairingServer,
+        { hash: PLAY_HASH },
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(isProbe(...nth(fetchMock.mock.calls, 0))).toBe(true);
+
+      fireEvent.click(screen.getByRole("button", { name: "Pair this device" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByText(USER_CODE).textContent).toBe(USER_CODE);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      vi.useRealTimers();
+
+      expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBe(ISSUED_TOKEN);
+      await waitFor(() =>
+        expect(container.querySelector("video")?.getAttribute("src")).toBe(
+          INGRESS_PREFIX + STREAM.url,
+        ),
+      );
+      expect(
+        fetchMock.mock.calls.map(([input, init]) => [
+          urlOf(input),
+          new Headers(init?.headers).get("Authorization"),
+        ]),
+      ).toContainEqual([
+        `${INGRESS_PREFIX}/api/v1/movies/1`,
+        `Bearer ${ISSUED_TOKEN}`,
+      ]);
+      // Pairing does not ask again.
+      expect(probeCount(fetchMock)).toBe(1);
+    });
+
+    it("shows the pairing screen without a reload when the server refuses a later request with its own 401, and asks nothing more", async () => {
+      // Asserts: Device name textbox; video count; stored value under DEVICE_TOKEN_KEY; setItem calls under it; token-less continue-watching count and fetch call count, unchanged after the pairing screen.
+      const setItem = vi.spyOn(Storage.prototype, "setItem");
+      const { container, fetchMock } = renderUnderIngress(
+        async (input, init) =>
+          urlOf(input) === `${INGRESS_PREFIX}/api/v1/movies/1`
+            ? serverRefusal()
+            : fakeServer(input, init),
+      );
+      await screen.findByText("Your library is empty.");
+      const probesBefore = probeCount(fetchMock);
+
+      navigate(PLAY_HASH);
+
+      expect(
+        await screen.findByRole("textbox", { name: "Device name" }),
+      ).not.toBeNull();
+      const callsAtPairing = fetchMock.mock.calls.length;
+      await flush();
+      expect(container.querySelectorAll("video").length).toBe(0);
+      expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBeNull();
+      expect(tokenWrites(setItem)).toEqual([]);
+      // No second probe, and nothing else either, once the pairing screen shows.
+      expect(probeCount(fetchMock)).toBe(probesBefore);
+      expect(fetchMock.mock.calls.length).toBe(callsAtPairing);
+    });
+
+    it("waits on the auth card, showing neither pairing nor the routes, while the probe is pending", () => {
+      // Asserts: status text; level-1 heading text; no Device name textbox; no nav named Primary; fetched URLs.
+      const { fetchMock } = renderUnderIngress(
+        probeServer(() => new Promise<Response>(() => undefined)),
+      );
+
+      expect(screen.getByRole("status").textContent).toBe("Loading…");
+      expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
+        "Media Player",
+      );
+      expect(screen.queryByRole("textbox", { name: "Device name" })).toBeNull();
+      expect(
+        screen.queryAllByRole("navigation", { name: "Primary" }).length,
+      ).toBe(0);
+      expect(fetchMock.mock.calls.map(([input]) => urlOf(input))).toEqual([
+        PROBE_URL,
+      ]);
+    });
+
+    it("shows the admin pairing screen while the probe, sent there too, is pending", () => {
+      // Asserts: field labelled Admin token; fetched URLs.
+      const { fetchMock } = renderUnderIngress(
+        probeServer(() => new Promise<Response>(() => undefined)),
+        { hash: ADMIN_PAIRING_HASH },
+      );
+
+      expect(screen.getByLabelText("Admin token")).not.toBeNull();
+      expect(fetchMock.mock.calls.map(([input]) => urlOf(input))).toEqual([
+        PROBE_URL,
+      ]);
+    });
+
+    it("shows the Add to Home Screen banner with a token while the probe is pending, and drops it once the probe is answered 200", async () => {
+      // Asserts: the banner while pending; its absence and the stored value under DEVICE_TOKEN_KEY after the 200.
+      const { server, release } = heldProbeServer();
+      renderUnderIngress(server, {
+        token: SEEDED_TOKEN,
+        ui: <App suggestHomeScreen />,
+      });
+      expect(
+        screen.queryByRole("complementary", { name: "Add to Home Screen" }),
+      ).not.toBeNull();
+
+      await release();
+
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("complementary", { name: "Add to Home Screen" }),
+        ).toBeNull(),
+      );
+      expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBeNull();
+    });
+
+    it("changes nothing and logs nothing when the probe answers 200 after the app has unmounted", async () => {
+      // Asserts: stored value under DEVICE_TOKEN_KEY (unchanged); setItem calls under it; console.error calls.
+      const { server, release } = heldProbeServer();
+      const { unmount } = renderUnderIngress(server, { token: SEEDED_TOKEN });
+      const setItem = vi.spyOn(Storage.prototype, "setItem");
+      const consoleError = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => undefined);
+
+      unmount();
+      await release();
+      await flush();
+
+      expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBe(SEEDED_TOKEN);
+      expect(tokenWrites(setItem)).toEqual([]);
+      expect(consoleError).not.toHaveBeenCalled();
+    });
+
+    it("lets the identity in when the probe answers 200 after the server's own 401 already refused the stored token", async () => {
+      // Asserts: Device name textbox and stored value after the 401; then empty library text, one nav named Primary, no Device name textbox, setItem calls and stored value under DEVICE_TOKEN_KEY.
+      const { server, release } = heldProbeServer(async (input, init) =>
+        new Headers(init?.headers).has("Authorization")
+          ? serverRefusal()
+          : fakeServer(input, init),
+      );
+      renderUnderIngress(server, { token: SEEDED_TOKEN });
+      const setItem = vi.spyOn(Storage.prototype, "setItem");
+      expect(
+        await screen.findByRole("textbox", { name: "Device name" }),
+      ).not.toBeNull();
+      expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBeNull();
+
+      await release();
+
+      expect(
+        (await screen.findByText("Your library is empty.")).textContent,
+      ).toBe("Your library is empty.");
+      expect(
+        screen.getAllByRole("navigation", { name: "Primary" }).length,
+      ).toBe(1);
+      expect(screen.queryByRole("textbox", { name: "Device name" })).toBeNull();
+      expect(tokenWrites(setItem)).toEqual([]);
+      expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBeNull();
+    });
+
+    it.each(PROBE_FAILURES)(
+      "shows the pairing screen when the probe meets $label and no token is held",
+      async ({ answer }) => {
+        // Asserts: the one fetch call is the probe; Device name textbox; no nav named Primary.
+        const { fetchMock } = renderUnderIngress(probeServer(answer));
+
+        await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+        expect(isProbe(...nth(fetchMock.mock.calls, 0))).toBe(true);
+        expect(
+          await screen.findByRole("textbox", { name: "Device name" }),
+        ).not.toBeNull();
+        expect(
+          screen.queryAllByRole("navigation", { name: "Primary" }).length,
+        ).toBe(0);
+      },
+    );
+
+    it.each(PROBE_FAILURES)(
+      "keeps the app and the token when the probe meets $label",
+      async ({ answer }) => {
+        // Asserts: a token-less probe was sent; level-1 heading Home; one nav named Primary; no Device name textbox; stored value under DEVICE_TOKEN_KEY.
+        const { fetchMock } = renderUnderIngress(probeServer(answer), {
+          token: SEEDED_TOKEN,
+        });
+
+        await waitFor(() =>
+          expect(
+            fetchMock.mock.calls.some(([input, init]) => isProbe(input, init)),
+          ).toBe(true),
+        );
+        await flush();
+
+        expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
+          "Home",
+        );
+        expect(
+          screen.getAllByRole("navigation", { name: "Primary" }).length,
+        ).toBe(1);
+        expect(
+          screen.queryByRole("textbox", { name: "Device name" }),
+        ).toBeNull();
+        expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBe(SEEDED_TOKEN);
+      },
+    );
+
+    it("shows no Add to Home Screen banner in the identity state", async () => {
+      // Asserts: absence of the complementary landmark named Add to Home Screen.
+      renderUnderIngress(fakeServer, { ui: <App suggestHomeScreen /> });
+
+      await screen.findByText("Your library is empty.");
+
+      expect(
+        screen.queryByRole("complementary", { name: "Add to Home Screen" }),
+      ).toBeNull();
     });
   });
 });

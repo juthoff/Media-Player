@@ -51,12 +51,17 @@ presses Pair, never on mount, shows the user code while `pollForToken` runs, sto
 with `writeDeviceToken` and only then calls `onPaired`, or shows `unsaved` when storage refuses it.
 
 ```
-App ── no stored token ──► <PairingPage onPaired={() => setPaired(true)}> ──► <PairingView state=…>
- └──── token stored ──────► the routes (#/play/…)
+App ── no stored token ──► <PairingPage onPaired={() => setAccess("token")}> ──► <PairingView state=…>
+ ├──── token stored ──────► the routes (#/play/…)
+ └──── identity accepted ─► the routes, never this screen
 ```
 
-`App` keeps `paired` in state, read once from `readDeviceToken()` at mount, and shows the pairing
-screen in place of every route while it is false; `route.ts` knows nothing of pairing.
+`App` keeps `access` in state, read once from `readDeviceToken()` at mount, and shows the pairing
+screen in place of every route while it is `unpaired`; `route.ts` knows nothing of pairing. Behind
+Home Assistant Ingress the server authorises the browser by the Home Assistant identity, so `App`
+never mounts this screen there and no token is written on Home Assistant's origin (#1583; see
+[`../README.md`](../README.md)). It does mount behind a proxy the server does not trust, where
+pairing works as anywhere else.
 
 ## Design
 
@@ -106,8 +111,8 @@ screen in place of every route while it is false; `route.ts` knows nothing of pa
   cleanup, and a late answer is ignored, so nothing is stored after the page is gone. Nothing starts
   in an effect, so StrictMode's simulated remount starts nothing twice.
 - **The pairing gate is also the revocation path** (#1330). When the server itself refuses the
-  token mid-session (a 401 with the code `unauthorized`), `App` forgets it and sets `paired` false,
-  so this screen replaces the page or the player at once, without a reload. A proxy's 401 (#1331)
+  token mid-session (a 401 with the code `unauthorized`), `App` forgets it and sets `access` to
+  `unpaired`, so this screen replaces the page or the player at once, without a reload. A proxy's 401 (#1331)
   keeps the token and the page.
 - **Safari is told to add the app to the Home Screen** (#1298). Safari deletes a site's
   `localStorage`, the device token with it, after seven days of Safari use without a visit, unless

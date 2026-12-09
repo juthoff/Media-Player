@@ -15,7 +15,10 @@ consequence anticipated now exists.
 
 Extended 2026-12-08 by [0038](0038-acquire-device-tokens-through-the-device-grant-with-home-assistant-approvers.md),
 which settles how a household member acquires the token without the admin token, and under which a
-request through Ingress will be authorised by the Home Assistant identity instead of a stored token.
+request through Ingress is authorised by the Home Assistant identity instead of a stored token. The
+web client relies on that since 2026-12-09
+([#1583](https://github.com/juthoff/Media-Player/issues/1583)): where the server accepts the
+identity it stores no token, which narrows the last consequence below.
 
 ## Context
 
@@ -105,3 +108,12 @@ script can read.
   and `revokeDevice` ends it. A household that does not trust its frontend add-ons can use the LAN
   port instead, whose origin, and therefore whose `localStorage`, is separate (a browser paired at
   one is unpaired at the other).
+
+  Since #1583 the token is no longer kept on Home Assistant's origin in the ordinary case. Served
+  under a path prefix, the web client asks the server once whether it accepts the Home Assistant
+  identity ([0038](0038-acquire-device-tokens-through-the-device-grant-with-home-assistant-approvers.md)),
+  with one library request that carries no token. Where it does, the client shows no pairing
+  screen, removes a token an earlier version stored there, and writes none, so there is nothing
+  under `media-player.device-token` for another panel's script to read. The exposure above remains
+  only where the identity is not accepted: behind a proxy missing from `http.trustedProxies` the
+  client pairs and stores its token as before, on whatever origin that proxy serves it from.

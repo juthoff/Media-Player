@@ -25,22 +25,68 @@ import { useScrolled } from "./shell/useScrolled";
 import { AuthPage } from "./ui/AuthPage";
 
 /**
- * Builds the client the app talks to the server with: the browser's `fetch`
- * and the stored device token (ADR 0026).
+ * What lets this browser in to the library, or keeps it out:
  *
- * @param onUnauthorized - Called when the server itself refuses the device
- *   token, or none is held; see `ApiClientOptions.onUnauthorized`.
- * @returns The client.
+ * - `checking`: no token is stored and the server has not yet said whether it
+ *   accepts the proxy's Home Assistant identity; neither pairing nor a route
+ *   is shown.
+ * - `token`: a device token is stored (ADR 0026).
+ * - `identity`: the server authorises this browser by the Home Assistant
+ *   identity its proxy adds (ADR 0038), so no token is stored or sent.
+ * - `unpaired`: neither; the pairing screen is shown.
  */
-function browserClient(onUnauthorized: () => void): ApiClient {
-  return createApiClient({
+type Access = "checking" | "token" | "identity" | "unpaired";
+
+/** The app's client, with the one switch that changes how it authorises. */
+interface BrowserSession {
+  /** The client every page talks to the server with. */
+  client: ApiClient;
+  /**
+   * From now on, sends requests without a device token when none is stored.
+   * It lasts until the server itself answers 401, which ends it before
+   * `onUnauthorized` runs.
+   */
+  relyOnIdentity: () => void;
+}
+
+/**
+ * Builds the client the app talks to the server with: the browser's `fetch`
+ * and the stored device token (ADR 0026), or no token at all once
+ * `relyOnIdentity` has been called (ADR 0038).
+ *
+ * @param base - The page's directory from `documentBase`; non-empty behind
+ *   Home Assistant Ingress, which serves the page under a prefix (ADR 0032).
+ * @param onUnauthorized - Called when the server itself refuses the request's
+ *   credential, or no token is held where one is needed; see
+ *   `ApiClientOptions.onUnauthorized`.
+ * @returns The client and its switch.
+ */
+function browserSession(
+  base: string,
+  onUnauthorized: () => void,
+): BrowserSession {
+  // Whether requests rely on the proxy's identity. Kept here, not in React
+  // state, because the client reads it per request, between renders.
+  let relyingOnIdentity = false;
+  const client = createApiClient({
     // Looked up per call, not captured, so a replaced global fetch is honoured.
     fetch: (input, init) => globalThis.fetch(input, init),
     getToken: readDeviceToken,
-    onUnauthorized,
-    // Non-empty behind Home Assistant Ingress, which serves the page under a prefix (ADR 0032).
-    base: documentBase(window.location.pathname),
+    onUnauthorized: () => {
+      // The server's own 401 says the identity is no longer accepted, so the
+      // requests that follow are refused locally until this browser pairs.
+      relyingOnIdentity = false;
+      onUnauthorized();
+    },
+    tokenOptional: () => relyingOnIdentity,
+    base,
   });
+  return {
+    client,
+    relyOnIdentity: () => {
+      relyingOnIdentity = true;
+    },
+  };
 }
 
 /**
@@ -77,7 +123,13 @@ export interface AppProps {
  * The application shell: the top-level component `main.tsx` mounts.
  *
  * A browser that holds no device token sees the pairing screen in place of
- * every route until it is paired (#1005). Once paired, the hash picks the
+ * every route until it is paired (#1005), unless the server authorises it by
+ * the Home Assistant identity (#1583): served under a path prefix, as behind
+ * Ingress, the app asks once with `identityAccepted`, showing only "Loading…"
+ * meanwhile if it holds no token. Where the identity is accepted the routes
+ * open without pairing, a token an earlier version stored is removed, and
+ * none is written; anywhere else, behind a proxy the server does not trust
+ * included, pairing works as before. Once let in, the hash picks the
  * screen (`route.ts`, ADR 0036): `#/play/{movie|episode}/{id}` opens the
  * full-viewport player with no top bar; home, `#/series`, `#/movies` and
  * `#/search?q=` show their page under the {@link TopBar}; a title's detail,
@@ -85,7 +137,8 @@ export interface AppProps {
  * when the link was opened directly, and that page and the bar are `inert`
  * meanwhile. Anything else is home. When the server
  * itself refuses the token mid-session (a 401 with the code `unauthorized`,
- * a revoked token say), the token is forgotten and the pairing screen comes
+ * a revoked token say, or an identity it has stopped accepting), the token
+ * is forgotten and the pairing screen comes
  * back at once, with no reload (#1330). A 401 from a proxy in front of the
  * server (#1331) is not that: the token is kept, and the page or the player
  * shows its ordinary could-not-load failure.
@@ -101,7 +154,8 @@ export interface AppProps {
  * after a week without a visit (ADR 0026), the pairing card and every library
  * page suggest adding Media Player to the Home Screen (#1298). On the pages it
  * is a {@link HomeScreenBanner} below the top bar, until the viewer dismisses
- * it; the player and the admin screen have no top bar and show no banner.
+ * it; the player and the admin screen have no top bar and show no banner, and
+ * neither does a browser let in by the identity, which has no token to lose.
  *
  * @param props - See {@link AppProps}; `main.tsx` passes none.
  * @returns The screen for the current route.
@@ -114,18 +168,68 @@ export interface AppProps {
  * ```
  */
 export function App({ suggestHomeScreen }: AppProps = {}): ReactElement {
-  // Read once: pairing sets it, and the server's own 401 clears it.
-  const [paired, setPaired] = useState(() => readDeviceToken() !== null);
+  // The page's directory never changes while the app runs: routes are hashes.
+  const [base] = useState(() => documentBase(window.location.pathname));
+  // Read once: pairing and the identity probe set it, and the server's own
+  // 401 clears it. Only a page under a prefix has a proxy in front that could
+  // name a Home Assistant user, so only there is there anything to check.
+  const [access, setAccess] = useState<Access>(() => {
+    if (readDeviceToken() !== null) {
+      return "token";
+    }
+    return base === "" ? "unpaired" : "checking";
+  });
   // INVARIANT: one client for the app's life; usePlayback restarts its load on
   // a new client. A lazy state initialiser is what guarantees one: React runs
-  // it once and never discards it, where useMemo is only a cache. setPaired
+  // it once and never discards it, where useMemo is only a cache. setAccess
   // is stable, so the closure it captures stays valid for that whole life.
-  const [client] = useState(() =>
-    browserClient(() => {
+  const [{ client, relyOnIdentity }] = useState(() =>
+    browserSession(base, () => {
       clearDeviceToken();
-      setPaired(false);
+      setAccess("unpaired");
     }),
   );
+  // Asks the server once whether it accepts the proxy's Home Assistant
+  // identity (#1583). With a token stored the routes are already showing and
+  // the answer only decides whether that token is still needed.
+  useEffect(() => {
+    if (base === "") {
+      return;
+    }
+    const controller = new AbortController();
+    /**
+     * Acts on the probe's answer, unless the effect was cleaned up meanwhile.
+     *
+     * @param accepted - Whether the server answered the token-less request.
+     */
+    const settle = (accepted: boolean): void => {
+      if (controller.signal.aborted) {
+        return;
+      }
+      if (accepted) {
+        // The switch first, so no request ever finds neither a token nor the
+        // switch. Then a token an earlier version left on Home Assistant's
+        // origin is removed; none is written while this state lasts, since
+        // it never shows the pairing screen. Requests already sent with that
+        // token are safe: beside an accepted identity the server never judges
+        // a bearer (ADR 0039), so none can answer 401 and end this.
+        relyOnIdentity();
+        clearDeviceToken();
+        // Unconditional, unlike the branch below: a 200 also lifts an
+        // `unpaired` a refused stored token caused while the probe was out.
+        setAccess("identity");
+      } else {
+        // A stored token keeps working as it did; only a browser with nothing
+        // else falls back to pairing.
+        setAccess((current) => (current === "checking" ? "unpaired" : current));
+      }
+    };
+    // A probe that fails outright says nothing in favour of the identity.
+    client.identityAccepted(controller.signal).then(settle, () => {
+      settle(false);
+    });
+    return () => controller.abort();
+  }, [base, client, relyOnIdentity]);
   const [homeScreenHint] = useState(() =>
     decideHomeScreenHint(suggestHomeScreen),
   );
@@ -162,12 +266,21 @@ export function App({ suggestHomeScreen }: AppProps = {}): ReactElement {
       </AuthPage>
     );
   }
-  if (!paired) {
+  if (access === "checking") {
+    return (
+      <AuthPage>
+        <p className="auth-page__status" role="status">
+          Loading…
+        </p>
+      </AuthPage>
+    );
+  }
+  if (access === "unpaired") {
     return (
       <AuthPage>
         <PairingPage
           client={client}
-          onPaired={() => setPaired(true)}
+          onPaired={() => setAccess("token")}
           suggestHomeScreen={homeScreenHint}
         />
       </AuthPage>
@@ -215,7 +328,9 @@ export function App({ suggestHomeScreen }: AppProps = {}): ReactElement {
           solid={scrolled || page.page !== "home"}
           onQueryChange={showSearch}
         />
-        {homeScreenHint && !hintDismissed && (
+        {/* The hint is about Safari forgetting a stored token, so it is for
+            a browser that keeps one. */}
+        {homeScreenHint && access === "token" && !hintDismissed && (
           <HomeScreenBanner onDismiss={dismissHint} />
         )}
         <main

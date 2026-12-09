@@ -73,4 +73,8 @@ examined: a stale one does not refuse the request, and a valid one is not marked
   the rest of #1560. Until then the Supervisor adds the identity to every request that client
   makes, so the token it stored is never examined: the device it paired as is not marked as seen,
   and revoking that device does not stop that browser. In `listDevices` such a device looks like
-  one that has gone quiet, and is not.
+  one that has gone quiet, and is not. Ended by
+  [#1583](https://github.com/juthoff/Media-Player/issues/1583): the web client now asks the server
+  whether it accepts the identity and, where it does, shows no pairing screen, removes the token
+  an earlier version stored and sends none. A device paired through the sidebar before that stays
+  in `listDevices`, unused, until an administrator revokes it.

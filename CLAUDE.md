@@ -172,5 +172,6 @@ controls, fetching the stream URL with the device token it keeps in `localStorag
 renewing the URL once it expires, offers subtitles and, in Safari, audio tracks in a panel that
 remembers the viewer's language, records progress so a title resumes where it stopped, and counts
 down to the next episode at the end. Every URL it builds resolves against the directory the page
-was served from, so it also works behind Home Assistant Ingress (ADR 0032). The directory READMEs
+was served from, so it also works behind Home Assistant Ingress (ADR 0032), where the server
+authorises it by the Home Assistant identity and it neither pairs nor keeps a device token (#1583). The directory READMEs
 describe what each path is *for*, which is not always what it currently contains.

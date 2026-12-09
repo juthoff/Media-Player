@@ -583,6 +583,24 @@ default entry with a `/`. If `trusted_proxies` is emptied on the form, the pairi
 address a pairing claim is bound to see one address for the whole household
 ([ADR 0029](../../docs/decisions/0029-attribute-pairing-through-an-explicitly-trusted-proxy.md)).
 
+**The sidebar needs no pairing and keeps no device token**
+([#1560](https://github.com/juthoff/Media-Player/issues/1560),
+[#1583](https://github.com/juthoff/Media-Player/issues/1583)). The server authorises every device
+operation through Ingress by the Home Assistant identity
+([ADR 0039](../../docs/decisions/0039-a-home-assistant-user-has-no-device.md)). The web client,
+served under the Ingress prefix, asks the server once whether that is so, with one library request
+that carries no token. Answered 200, it opens the library without the pairing screen, removes a
+`media-player.device-token` an earlier version left in Home Assistant's `localStorage`, and writes
+none. If `trusted_proxies` is emptied, or the panel is reached through a proxy that is not listed
+there, that request answers 401 and the panel pairs like a browser on the LAN port, token
+included. A browser on host port 8080 is never asked and pairs as before. Not yet checked on the
+Pi: the record above predates this change.
+
+Removing the token from the browser does not revoke it. A device that was paired through the
+sidebar before this change stays in `listDevices`, and its token, which other panels' scripts could
+read while it sat on Home Assistant's origin, still works on host port 8080. Revoke such devices
+with `revokeDevice` once the sidebar has been opened with the new version.
+
 `trusted_proxies` also decides who is a Home Assistant user
 ([ADR 0038](../../docs/decisions/0038-acquire-device-tokens-through-the-device-grant-with-home-assistant-approvers.md),
 [#1295](https://github.com/juthoff/Media-Player/issues/1295)). Only a request whose connecting peer
@@ -597,8 +615,9 @@ under a `Host` that
 without an `allowed_hosts` entry, so the add-on sets no default. This was confirmed under a real
 Supervisor ([#764](https://github.com/juthoff/Media-Player/issues/764)). Should a later Supervisor
 change that, the add-on log names the cause: a `421 misdirected_request` line carries the `Host` to
-list under `allowed_hosts`. A `401` on every API request would instead mean the proxy had stopped
-passing the `Authorization` header through.
+list under `allowed_hosts`. A `401` on every API request through the sidebar would instead mean the
+server no longer believes the identity headers: the Supervisor's address has changed, or
+`trusted_proxies` no longer lists it. The panel then shows the pairing screen.
 
 **Each library root is its own mount.** The library is several independent roots, each declaring its
 own type, so each maps to a separate Home Assistant network storage mount and a separate entry in

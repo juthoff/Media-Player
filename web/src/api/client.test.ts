@@ -191,6 +191,52 @@
  *     another `code` (`session_expired`) or the `unknown` code a body without
  *     one maps to (a proxy's 401, #1331), for a 403 carrying
  *     `UNAUTHORIZED_CODE`, and for a plain `Error`, a string and `undefined`.
+ * 57. `identityAccepted` asks without a token whether the request's own
+ *     identity is enough (#1583): at the root and under an Ingress `base`, the
+ *     number of fetch calls (one), the fetched URL (`base` +
+ *     `/api/v1/continue-watching`), the method (`GET`), the `Accept` header,
+ *     the absence of an `Authorization` header although `getToken` holds a
+ *     token, the number of calls to `getToken` and `onUnauthorized` (zero),
+ *     and the resolved value (`true` on a 200).
+ * 58. `identityAccepted` resolves `false` on any other answer: for the
+ *     server's own 401 `unauthorized`, a proxy's HTML 401, a JSON 401 with no
+ *     code, a 500, a 204 (a 2xx that is not 200), a 200 whose `redirected`
+ *     is true (reached only through a redirect, a proxy's login page say), a
+ *     200 that is an HTML page (a proxy's catch-all) and a 200 that declares
+ *     no content type, the resolved value and the number of calls to
+ *     `onUnauthorized` (zero).
+ * 59. `identityAccepted` lets a transport failure through and forwards the
+ *     caller's signal: the rejection is the very `TypeError` or `AbortError`
+ *     `fetch` rejected with, not an `ApiError`, with zero calls to
+ *     `onUnauthorized`; the `signal` of the fetch init.
+ * 60. `tokenOptional` lets a request go without a token (#1583): with it
+ *     answering true and no token held, for `getMovie`, `createStreamUrl`,
+ *     `listContinueWatching`, `getSubtitle` and `upsertProgress`, the number
+ *     of fetch calls (one), the fetched URL, the absence of an
+ *     `Authorization` header, that the call resolves, and the number of calls
+ *     to `onUnauthorized` (zero).
+ * 61. Without a token the 401 rule still holds: with `tokenOptional` true and
+ *     no token, for `getMovie` and `upsertProgress`, the server's own JSON 401
+ *     `unauthorized` rejects with an `ApiError` 401 `unauthorized` after one
+ *     fetch and calls `onUnauthorized` once; a proxy's HTML 401 rejects with
+ *     an `ApiError` 401 `unknown` and calls it zero times; and a 401
+ *     `unauthorized` that arrives after `getToken` started answering a token
+ *     calls it zero times.
+ * 62. A held token still wins, and `tokenOptional` is read per request: with
+ *     it true and a token held, the `Authorization` header (`Bearer <token>`);
+ *     with it false and no token, the local refusal as before (zero fetch
+ *     calls, `ApiError` 401 `unauthorized`, one call to `onUnauthorized`);
+ *     and when it turns from false to true between two requests, the number
+ *     of fetch calls after each (zero, then one) and the second request's
+ *     missing `Authorization` header.
+ * 63. `identityAccepted` reads only the status and releases the body: the
+ *     response's `bodyUsed` after a JSON 200 and after the server's own 401;
+ *     with a body whose `cancel` rejects, the number of calls to that
+ *     `cancel` (one) and the resolved value (`true`, unchanged by the failed
+ *     release); for a JSON 200 with no body at all, the resolved value
+ *     (`true`); and for a 200 declared as `Application/JSON; charset=utf-8`,
+ *     the resolved value (`true`: the media type is matched without regard
+ *     to case or parameters).
  *
  * Out of scope: the response body's shape (the server is trusted to answer per
  * the contract; the generated types describe it), and retries, which the
@@ -2539,5 +2585,446 @@ describe("isUnpaired", () => {
   ])("answers false for $label", ({ error }) => {
     // Asserts: isUnpaired's answer is false.
     expect(isUnpaired(error)).toBe(false);
+  });
+});
+
+/** The path `identityAccepted` probes: `listContinueWatching`'s, the cheapest authorised read. */
+const PROBE_PATH = "/api/v1/continue-watching";
+
+/**
+ * Builds the 401 a proxy such as Home Assistant Ingress answers with: an HTML
+ * page, so no contract `code`.
+ *
+ * @returns The response.
+ */
+function proxyHtml401(): Response {
+  return new Response("<html><body>401 Unauthorized</body></html>", {
+    status: 401,
+    headers: { "Content-Type": "text/html" },
+  });
+}
+
+/**
+ * Builds a 200 the browser reached only by following a redirect, as when a
+ * proxy sends the request to its login page. A `Response` built by hand never
+ * reports one, so its `redirected` is overridden to read true.
+ *
+ * @returns The response, with a JSON body and `redirected` true.
+ */
+function redirected200(): Response {
+  const response = jsonResponse(200, { items: [], total: 0 });
+  Object.defineProperty(response, "redirected", { value: true });
+  return response;
+}
+
+describe("createApiClient identityAccepted (#1583)", () => {
+  it.each([
+    { label: "at the root", base: undefined, url: PROBE_PATH },
+    {
+      label: "under an Ingress base",
+      base: INGRESS_BASE,
+      url: `${INGRESS_BASE}${PROBE_PATH}`,
+    },
+  ])(
+    "sends one GET for continue watching $label with no token, never reading it, and resolves true on a 200",
+    async ({ base, url }) => {
+      // Asserts: fetch call count, fetched URL, method, Accept header, no Authorization, getToken and onUnauthorized call counts, resolved value.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(200, CONTINUE_LIST),
+      );
+      const getToken = vi.fn(() => TOKEN);
+      const onUnauthorized = vi.fn();
+      const client = createApiClient({
+        ...(base === undefined ? {} : { base }),
+        fetch: fetchMock,
+        getToken,
+        onUnauthorized,
+      });
+
+      const accepted = await client.identityAccepted();
+
+      expect(accepted).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const request = seenRequest(fetchMock, 0);
+      expect(request.url).toBe(url);
+      expect(request.method ?? "GET").toBe("GET");
+      expect(request.headers.get("Accept")).toBe("application/json");
+      expect(request.headers.has("Authorization")).toBe(false);
+      expect(getToken).not.toHaveBeenCalled();
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    {
+      label: "the server's own 401 unauthorized",
+      answer: () =>
+        jsonResponse(401, { code: "unauthorized", message: SERVER_MESSAGE }),
+    },
+    { label: "a proxy's HTML 401", answer: proxyHtml401 },
+    {
+      label: "a JSON 401 with no code",
+      answer: () => jsonResponse(401, { message: "Unauthorized" }),
+    },
+    {
+      label: "a 500",
+      answer: () =>
+        jsonResponse(500, { code: "internal", message: SERVER_MESSAGE }),
+    },
+    {
+      label: "a 204",
+      answer: () => new Response(null, { status: 204 }),
+    },
+    { label: "a 200 reached through a redirect", answer: redirected200 },
+    {
+      label: "a 200 that is an HTML page",
+      answer: () =>
+        new Response("<html><body>Welcome</body></html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        }),
+    },
+    {
+      label: "a 200 that declares no content type",
+      answer: () => new Response(null, { status: 200 }),
+    },
+  ])(
+    "resolves false on $label without calling onUnauthorized",
+    async ({ answer }) => {
+      // Asserts: resolved value, fetch call count, onUnauthorized call count.
+      const fetchMock = vi.fn<typeof fetch>(async () => answer());
+      const onUnauthorized = vi.fn();
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => null,
+        onUnauthorized,
+      });
+
+      const accepted = await client.identityAccepted();
+
+      expect(accepted).toBe(false);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    {
+      label: "a network TypeError",
+      make: () => new TypeError("Failed to fetch"),
+    },
+    {
+      label: "an AbortError",
+      make: () => new DOMException("The operation was aborted.", "AbortError"),
+    },
+  ])(
+    "lets $label through as the same object, not an ApiError",
+    async ({ make }) => {
+      // Asserts: the rejection is the identical object fetch rejected with; not an ApiError; onUnauthorized call count.
+      const failure = make();
+      const onUnauthorized = vi.fn();
+      const client = createApiClient({
+        fetch: async () => {
+          throw failure;
+        },
+        getToken: () => null,
+        onUnauthorized,
+      });
+
+      const error = await rejectionOf(client.identityAccepted());
+
+      expect(error).toBe(failure);
+      expect(error).not.toBeInstanceOf(ApiError);
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    },
+  );
+
+  it("forwards the caller's abort signal to fetch", async () => {
+    // Asserts: the signal of the fetch init is the caller's signal.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(200, CONTINUE_LIST),
+    );
+    const client = createApiClient({ fetch: fetchMock, getToken: () => null });
+    const controller = new AbortController();
+
+    await client.identityAccepted(controller.signal);
+
+    expect(seenRequest(fetchMock, 0).signal).toBe(controller.signal);
+  });
+
+  it.each([
+    { label: "a 200", status: 200 },
+    { label: "the server's own 401", status: 401 },
+  ])("releases the unread body of $label", async ({ status }) => {
+    // Asserts: the response's bodyUsed after the call settles.
+    const response = jsonResponse(status, {
+      code: "unauthorized",
+      items: [],
+      total: 0,
+    });
+    const client = createApiClient({
+      fetch: async () => response,
+      getToken: () => null,
+    });
+
+    await client.identityAccepted();
+
+    expect(response.bodyUsed).toBe(true);
+  });
+
+  it("still resolves true on a 200 whose body refuses to be released", async () => {
+    // Asserts: the number of calls to the body's cancel; the resolved value.
+    const cancel = vi.fn(() => Promise.reject(new Error("release failed")));
+    const client = createApiClient({
+      fetch: async () =>
+        new Response(new ReadableStream({ cancel }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      getToken: () => null,
+    });
+
+    const accepted = await client.identityAccepted();
+
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(accepted).toBe(true);
+  });
+
+  it("resolves true on a JSON 200 with no body at all", async () => {
+    // Asserts: the resolved value.
+    const client = createApiClient({
+      fetch: async () =>
+        new Response(null, {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      getToken: () => null,
+    });
+
+    await expect(client.identityAccepted()).resolves.toBe(true);
+  });
+
+  it("resolves true on a 200 whose JSON content type is cased differently and carries a charset", async () => {
+    // Asserts: the resolved value.
+    const client = createApiClient({
+      fetch: async () =>
+        new Response("{}", {
+          status: 200,
+          headers: { "Content-Type": "Application/JSON; charset=utf-8" },
+        }),
+      getToken: () => null,
+    });
+
+    await expect(client.identityAccepted()).resolves.toBe(true);
+  });
+});
+
+/**
+ * Every operation that goes through `send`, with the path it fetches and an
+ * answer that satisfies it, so `tokenOptional` is checked on each kind of
+ * request: a JSON read, a stream grant, a listing, a WebVTT read and a write.
+ */
+const TOKEN_OPTIONAL_OPERATIONS = [
+  {
+    call: "getMovie",
+    path: "/api/v1/movies/42",
+    answer: () => jsonResponse(200, MOVIE),
+    request: (client: ReturnType<typeof createApiClient>) =>
+      client.getMovie("42"),
+  },
+  {
+    call: "createStreamUrl",
+    path: "/api/v1/items/movie/42/stream-url",
+    answer: () => jsonResponse(200, STREAM),
+    request: (client: ReturnType<typeof createApiClient>) =>
+      client.createStreamUrl("movie", "42"),
+  },
+  {
+    call: "listContinueWatching",
+    path: "/api/v1/continue-watching",
+    answer: () => jsonResponse(200, CONTINUE_LIST),
+    request: (client: ReturnType<typeof createApiClient>) =>
+      client.listContinueWatching(),
+  },
+  {
+    call: "getSubtitle",
+    path: "/api/v1/subtitles/sb_en-1",
+    answer: () => vttResponse(SUBTITLE_BODY),
+    request: (client: ReturnType<typeof createApiClient>) =>
+      client.getSubtitle("sb_en-1"),
+  },
+  {
+    call: "upsertProgress",
+    path: "/api/v1/progress/movie/42",
+    answer: () => jsonResponse(200, PROGRESS),
+    request: (client: ReturnType<typeof createApiClient>) =>
+      client.upsertProgress("movie", "42", { positionSeconds: 12 }),
+  },
+] as const;
+
+/** The two operations the 401 rule is checked on: a read and a background write. */
+const UNPAIRING_OPERATIONS = TOKEN_OPTIONAL_OPERATIONS.filter(
+  ({ call }) => call === "getMovie" || call === "upsertProgress",
+);
+
+describe("createApiClient tokenOptional (#1583)", () => {
+  it.each(TOKEN_OPTIONAL_OPERATIONS)(
+    "$call goes out with no Authorization header when no token is held and a token is optional",
+    async ({ path, answer, request }) => {
+      // Asserts: fetch call count, fetched URL, no Authorization, the call resolves, onUnauthorized call count.
+      const fetchMock = vi.fn<typeof fetch>(async () => answer());
+      const onUnauthorized = vi.fn();
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => null,
+        tokenOptional: () => true,
+        onUnauthorized,
+      });
+
+      await request(client);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const seen = seenRequest(fetchMock, 0);
+      expect(seen.url).toBe(path);
+      expect(seen.headers.has("Authorization")).toBe(false);
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(UNPAIRING_OPERATIONS)(
+    "$call reports the server's own 401 to onUnauthorized once after sending without a token",
+    async ({ request }) => {
+      // Asserts: fetch call count, error class, status 401, code unauthorized, onUnauthorized call count.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(401, { code: "unauthorized", message: SERVER_MESSAGE }),
+      );
+      const onUnauthorized = vi.fn();
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => null,
+        tokenOptional: () => true,
+        onUnauthorized,
+      });
+
+      const error = await rejectionOf(request(client));
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(401);
+      expect((error as ApiError).code).toBe("unauthorized");
+      expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(UNPAIRING_OPERATIONS)(
+    "$call rejects a proxy's 401 to a token-less request as an ordinary failure without calling onUnauthorized",
+    async ({ request }) => {
+      // Asserts: fetch call count, error class, status 401, code unknown, onUnauthorized call count.
+      const fetchMock = vi.fn<typeof fetch>(async () => proxyHtml401());
+      const onUnauthorized = vi.fn();
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => null,
+        tokenOptional: () => true,
+        onUnauthorized,
+      });
+
+      const error = await rejectionOf(request(client));
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(401);
+      expect((error as ApiError).code).toBe("unknown");
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(UNPAIRING_OPERATIONS)(
+    "$call does not forget a token stored while its token-less request was in flight",
+    async ({ request }) => {
+      // Asserts: no Authorization on the request sent; error class, status 401, code unauthorized; onUnauthorized call count.
+      let held: string | null = null;
+      const fetchMock = vi.fn<typeof fetch>(async () => {
+        held = TOKEN;
+        return jsonResponse(401, {
+          code: "unauthorized",
+          message: SERVER_MESSAGE,
+        });
+      });
+      const onUnauthorized = vi.fn();
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => held,
+        tokenOptional: () => true,
+        onUnauthorized,
+      });
+
+      const error = await rejectionOf(request(client));
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(seenRequest(fetchMock, 0).headers.has("Authorization")).toBe(
+        false,
+      );
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(401);
+      expect((error as ApiError).code).toBe("unauthorized");
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    },
+  );
+
+  it("still sends a held token as the bearer when a token is optional", async () => {
+    // Asserts: the Authorization header.
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, MOVIE));
+    const client = createApiClient({
+      fetch: fetchMock,
+      getToken: () => TOKEN,
+      tokenOptional: () => true,
+    });
+
+    await client.getMovie("42");
+
+    expect(seenRequest(fetchMock, 0).headers.get("Authorization")).toBe(
+      `Bearer ${TOKEN}`,
+    );
+  });
+
+  it("refuses a token-less request locally, as before, when tokenOptional answers false", async () => {
+    // Asserts: fetch call count, error class, status 401, code unauthorized, onUnauthorized call count.
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, MOVIE));
+    const onUnauthorized = vi.fn();
+    const client = createApiClient({
+      fetch: fetchMock,
+      getToken: () => null,
+      tokenOptional: () => false,
+      onUnauthorized,
+    });
+
+    const error = await rejectionOf(client.getMovie("42"));
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(401);
+    expect((error as ApiError).code).toBe("unauthorized");
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads tokenOptional afresh for every request", async () => {
+    // Asserts: fetch call count after a request with tokenOptional false and after one with it true; the second request's missing Authorization.
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, MOVIE));
+    let optional = false;
+    const client = createApiClient({
+      fetch: fetchMock,
+      getToken: () => null,
+      tokenOptional: () => optional,
+    });
+
+    await rejectionOf(client.getMovie("42"));
+    expect(fetchMock).toHaveBeenCalledTimes(0);
+
+    optional = true;
+    await client.getMovie("42");
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(seenRequest(fetchMock, 0).headers.has("Authorization")).toBe(false);
   });
 });

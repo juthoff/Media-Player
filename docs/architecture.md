@@ -36,7 +36,9 @@ content-addressed id itself the capability. `webui/` embeds the bundle
 ([0031](decisions/0031-serve-the-web-client-outside-the-contract.md)); `web/src/` is
 React, Vite and Vitest, and it is built too: a device pairs on the pairing
 screen and keeps its token in `localStorage`
-([0026](decisions/0026-keep-the-device-token-in-localstorage.md)), the paired app
+([0026](decisions/0026-keep-the-device-token-in-localstorage.md)) — except behind
+Home Assistant Ingress, where it asks the server whether the Home Assistant
+identity is accepted and then neither pairs nor keeps a token (#1583) — the paired app
 offers a home page, Movies and Series grids, search and a title detail, and the
 player page loads a title and a signed stream URL with that token, plays it, and
 renews the URL once it expires. The library pages and the player's controls
