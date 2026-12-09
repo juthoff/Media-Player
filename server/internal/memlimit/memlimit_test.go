@@ -78,6 +78,16 @@
 //     an ordinary refusal and the codes either side of the range. Literal
 //     codes, as scenario 13, so a renumbered constant fails here too
 //
+//  23. the real target runs with exactly one environment variable,
+//     MALLOC_ARENA_MAX=1, and nothing the trampoline itself inherited (#1555),
+//     table-driven over a trampoline started with an empty environment, one
+//     carrying MEDIAPLAYER_STREAMING_SIGNING_KEY and an unrelated variable, and
+//     one already carrying a different MALLOC_ARENA_MAX — checks: the target's
+//     environment, as `env` prints it, line for line. One arena keeps ffmpeg
+//     7's per-thread malloc arenas from reserving address space the RLIMIT_AS
+//     ceiling has to pay for; the signing key must never reach ffprobe or
+//     ffmpeg
+//
 // Out of scope:
 //   - RLIMIT_AS actually bounding anything. See the package comment and
 //     internal/media/memorylimit_test.go, above.
@@ -174,6 +184,70 @@ func TestDispatchReachesRealTarget(t *testing.T) {
 	}
 	if got := strings.TrimSpace(string(out)); got != "trampoline worked" {
 		t.Errorf("subprocess printed %q, want %q", got, "trampoline worked")
+	}
+}
+
+// TestDispatchGivesTargetOnlyOneMallocArena covers scenario 23.
+func TestDispatchGivesTargetOnlyOneMallocArena(t *testing.T) {
+	t.Parallel()
+
+	envBinary, err := exec.LookPath("env")
+	if err != nil {
+		t.Skip("skipping: no env on PATH")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable() = %v", err)
+	}
+
+	// want is the target's whole environment, whatever the trampoline was
+	// started with.
+	want := []string{"MALLOC_ARENA_MAX=1"}
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// trampolineEnv is the environment the trampoline subprocess itself is
+		// started with.
+		trampolineEnv []string
+	}{
+		{
+			name:          "a trampoline started with no environment",
+			trampolineEnv: []string{},
+		},
+		{
+			name: "a trampoline carrying the signing key and another variable passes neither on",
+			trampolineEnv: []string{
+				"MEDIAPLAYER_STREAMING_SIGNING_KEY=secret",
+				"FOO=bar",
+			},
+		},
+		{
+			name:          "a trampoline carrying its own MALLOC_ARENA_MAX passes on only the one arena",
+			trampolineEnv: []string{"MALLOC_ARENA_MAX=8"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the target's environment as env prints it, one
+			// variable per line, compared line for line.
+			t.Parallel()
+
+			ctx, cancel := context.WithTimeout(t.Context(), subprocessTimeout)
+			defer cancel()
+			// The ceiling only has to admit a dynamically linked env, as in
+			// scenario 2; it is not a measured value.
+			cmd := exec.CommandContext(ctx, self, memlimit.Args(64<<20, 0, envBinary, nil)...)
+			cmd.Env = tc.trampolineEnv
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("subprocess = %v", err)
+			}
+			got := strings.Fields(string(out))
+			if !slices.Equal(got, want) {
+				t.Errorf("target environment = %q, want exactly %q", got, want)
+			}
+		})
 	}
 }
 

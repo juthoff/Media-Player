@@ -233,6 +233,27 @@ const (
 	exitExecFailed      = 71
 )
 
+// targetEnv is the whole environment Dispatch hands the real target: one
+// variable, never anything this process inherited (see Dispatch).
+//
+// MALLOC_ARENA_MAX=1 keeps glibc to its main malloc arena (#1555). glibc gives
+// each thread that allocates concurrently an arena of its own, and each arena
+// reserves up to 64 MiB of address space on a 64-bit build however little of
+// it is used. ffmpeg 7's command line runs the demuxer, decoder, filtergraph
+// and muxer on threads of their own, so under the RLIMIT_AS ceiling this
+// package applies those reservations, not memory used, decided whether a run
+// fitted: extracting a frame of 4K HEVC needed 616 MiB on Debian trixie's
+// ffmpeg 7.1 and 360 MiB with this one arena, while its peak resident set
+// stayed at 95 MiB either way (deploy/addon/README.md, "The ffmpeg build").
+// One arena costs lock contention between those threads, which is nothing
+// next to decoding one frame. On ffmpeg 5.1, whose command line is single
+// threaded, and on a libc that is not glibc, the variable changes nothing.
+//
+// INVARIANT: no LANG, LC_* or LANGUAGE here. internal/media's
+// descriptorOpenFailed matches strerror's untranslated English in the
+// target's stderr.
+var targetEnv = []string{"MALLOC_ARENA_MAX=1"}
+
 // exitProcessBudgetExhausted is the status Dispatch exits with, on linux, when
 // the process cap it is about to apply leaves the target fewer than
 // targetTaskReserve tasks because other processes of the same real uid already
@@ -421,12 +442,15 @@ func setClampedLimit(resource int, requested uint64) error {
 // Dispatch writes nothing to stdout or stderr on any path — those file
 // descriptors are inherited from the parent's exec.Cmd, the same pipe
 // internal/media's cappedBuffer captures as the real binary's own
-// diagnostics — and it hands the real target an empty environment
-// unconditionally, matching internal/media's own cmd.Env = []string{} on the
-// hop that spawns the trampoline in the first place: the stream-signing key
-// arrives through the environment precisely so a command line staying
-// world-readable does not leak it, and nothing in this package's own
-// argv — a limit, a resolved path, the file being probed — is a secret.
+// diagnostics — and it hands the real target targetEnv as its whole
+// environment unconditionally, nothing this process inherited, matching
+// internal/media's own cmd.Env = []string{} on the hop that spawns the
+// trampoline in the first place: the stream-signing key arrives through the
+// environment precisely so a command line staying world-readable does not
+// leak it, and nothing in this package's own argv — a limit, a resolved path,
+// the file being probed — is a secret. targetEnv's one variable, an arena cap
+// for glibc's malloc, is there because the ceiling counts reserved address
+// space (#1555).
 func Dispatch(args []string) {
 	if len(args) == 0 || args[argSentinel] != sentinel {
 		return
@@ -476,10 +500,9 @@ func Dispatch(args []string) {
 	if err != nil {
 		os.Exit(exitExecFailed)
 	}
-	// SlicePtrFromStrings returns len+1 entries, so even for nil this is a
-	// one-element slice holding execve's NULL terminator — which is what makes
-	// &envvp[0] below a pointer to an empty environment rather than to nothing.
-	envvp, err := syscall.SlicePtrFromStrings(nil)
+	// SlicePtrFromStrings returns len+1 entries, the last execve's NULL
+	// terminator, so &envvp[0] below points at a terminated environment.
+	envvp, err := syscall.SlicePtrFromStrings(targetEnv)
 	if err != nil {
 		os.Exit(exitExecFailed)
 	}
@@ -557,7 +580,7 @@ func Dispatch(args []string) {
 	// target can enforce would make the package a liability off linux rather
 	// than a no-op. No ceiling is applied on this path, so the allocation
 	// window above does not apply either — the ordinary library call is fine.
-	if err := syscall.Exec(binary, execArgs, []string{}); err != nil { //nolint:gosec // execs this process's own command line, which internal/media's trampoline builds; whoever sets it could run the program directly, and no shell runs
+	if err := syscall.Exec(binary, execArgs, targetEnv); err != nil { //nolint:gosec // execs this process's own command line, which internal/media's trampoline builds; whoever sets it could run the program directly, and no shell runs
 		os.Exit(exitExecFailed)
 	}
 	// unreachable: syscall.Exec replaces this process image on success.

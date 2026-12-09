@@ -443,8 +443,9 @@ var descriptorOpenFailedCases = map[int]string{
 // Neither phrase is ffmpeg's own prose, which is what makes requiring it
 // cheap rather than brittle: av_strerror falls back to the C library's
 // strerror for an errno-shaped AVERROR, and every child this package forks
-// runs with an empty environment (Prober.run, runDescriptorSelfCheck), so no
-// locale can translate either text out from under this match.
+// runs with an empty environment (Prober.run, runDescriptorSelfCheck), or
+// through the trampoline with only a malloc arena cap (memlimit's targetEnv),
+// so no locale can translate either text out from under this match.
 //
 // Load-bearing on the caller already holding a verified, already-open file
 // handle by the time ffprobe runs against it: Probe only ever reaches output

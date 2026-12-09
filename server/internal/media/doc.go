@@ -381,8 +381,9 @@
 // and scaling rather than a child free to take every core the Pi has.
 //
 // Each probe is bounded in time end to end, ffprobe's environment is emptied so
-// that a compromised child inherits no secret, and what it prints is capped — so
-// a file crafted to hang or to print gigabytes costs one slot for one timeout
+// that a compromised child inherits no secret (under the memlimit trampoline it
+// holds one malloc arena cap and nothing else, #1555), and what it prints is
+// capped — so a file crafted to hang or to print gigabytes costs one slot for one timeout
 // rather than the scan.
 //
 // A configured Identity goes one step further than the empty environment: the

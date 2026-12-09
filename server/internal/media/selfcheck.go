@@ -311,9 +311,10 @@ func runAndReportSelfCheck(ctx context.Context, binary, program string, argv []s
 
 	// childCmd, as every real exec in this package: an empty environment and
 	// the identity real runs get, so the check proves what they will need. A
-	// trampolined run loses nothing by it: memlimit.Dispatch also hands the
-	// real target an empty environment unconditionally, and the identity
-	// applies to the trampoline, whose execve the real target inherits it
+	// trampolined run loses nothing by it: memlimit.Dispatch hands the real
+	// target the same fixed environment whatever it inherited (one malloc
+	// arena cap, #1555, the same for the check and the real run), and the
+	// identity applies to the trampoline, whose execve the real target inherits it
 	// through.
 	cmd := childCmd(ctx, program, argv, leased)
 	var stderr bytes.Buffer

@@ -20,7 +20,7 @@
 // The ceiling is applied the way an operator applies one, by a shell's
 // `ulimit -v` before exec, which sets the soft and the hard limit together as
 // systemd's LimitAS= does. internal/memlimit's trampoline cannot stand in: it
-// hands its target an empty environment, and the server reads where its
+// hands its target none of its own environment, and the server reads where its
 // configuration lives from MEDIAPLAYER_CONFIG.
 //
 // What it reports:

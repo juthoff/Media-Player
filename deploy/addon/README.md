@@ -274,7 +274,19 @@ comes from `apt` (5.1). There
 were three candidates: this one, the Alpine base with musl, and a pinned third-party static build.
 Bookworm won because #212's `RLIMIT_AS` measurements were taken on bookworm. Its libraries also sit
 in the standard paths, and they have to: the memlimit trampoline starts `ffprobe` and `ffmpeg` with
-an empty environment, so `LD_LIBRARY_PATH` is never available to them.
+nothing in their environment but `MALLOC_ARENA_MAX=1` (below), so `LD_LIBRARY_PATH` is never
+available to them.
+
+**Each child gets one malloc arena.** The trampoline sets `MALLOC_ARENA_MAX=1` for every `ffprobe`
+and `ffmpeg` it starts ([#1555](https://github.com/juthoff/Media-Player/issues/1555)). glibc gives
+each thread that allocates at the same time as another an arena of its own, and each arena reserves
+up to 64 MiB of address space however little it holds. `RLIMIT_AS` counts those reservations. On
+bookworm's `ffmpeg` 5.1, whose command line runs on one thread, this changes nothing. `ffmpeg` 7
+runs the demuxer, decoder, filters and muxer on threads of their own, so on Debian trixie's 7.1 the
+reservations doubled what extraction needed while the resident size stayed put: measured under
+Docker Desktop on four cores on 2026-12-08, the 4K HEVC frame needed 616 MiB without the cap and
+360 MiB with it, at 95 MiB resident either way. On this image the cap moved no figure: every ceiling
+measured below came out the same, to the MiB, with it on the same day.
 
 `ProbeMemoryLimit` (512 MiB) and `ExtractMemoryLimit` (640 MiB) were measured against this image
 ([#216](https://github.com/juthoff/Media-Player/issues/216)), most recently on the base
@@ -485,14 +497,15 @@ replaces it with `/usr/bin:/bin` before running anything
 the image, so nothing running as `mediachild` can place a binary the lookup would find first.
 Debian's `ffmpeg`, `ffprobe` and `jq` all install to `/usr/bin`. The lookup happens once, at
 startup. After that every child, the memlimit trampoline included, is started by its absolute
-path with an empty environment. A base bump has to keep `ffprobe` and `ffmpeg` in `/usr/bin` or
+path with no `PATH` in its environment. A base bump has to keep `ffprobe` and `ffmpeg` in `/usr/bin` or
 `/bin`. Otherwise the server still starts, but it logs a warning that the binary was not found, and
 scans then fail or make no thumbnails. `server/addon_test.go` pins the exact line and its place
 before the first command.
 
 **The admin token never reaches argv or the environment.** `run.sh` writes it into the generated
 config file under `umask 077` and passes only the file's path. The server's ffprobe and ffmpeg
-children get an empty environment anyway, but a process listing still shows argv.
+children inherit none of its environment anyway (they hold only `MALLOC_ARENA_MAX=1`), but a
+process listing still shows argv.
 
 **The options schema mirrors `server/internal/config`, by checklist.** The schema is a second
 declaration of the server's configuration shape, in a different language. No test compares the two
