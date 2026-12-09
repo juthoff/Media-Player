@@ -300,17 +300,38 @@ type HTTP struct {
 	// proxy appended. An entry here that is not a proxy hands that
 	// address the power to name any client it likes, so list only what is.
 	//
-	// It also decides who is a Home Assistant user (ADR 0038): only a request
-	// whose connecting peer is inside one of these prefixes has its
-	// X-Remote-User-Id and X-Remote-User-Name believed, and such a user may
-	// approve a pairing in place of the admin token and, in place of a device
-	// token, read the library, play it and record progress (#1560). A
-	// TrustedHops entry is not enough. An entry here that is not the Supervisor
-	// therefore also hands that address the whole library and the power to
-	// approve devices, as any Home Assistant user it names, with no credential
-	// at all. Nothing else in internal/api reads it; the connection caps above
-	// count the connection's own address regardless.
+	// It does not decide who is a Home Assistant user: that is IdentityProxies
+	// alone (ADR 0040), so an ordinary reverse proxy listed here for
+	// attribution is not thereby believed about X-Remote-User-Id. Nothing else
+	// in internal/api reads it; the connection caps above count the
+	// connection's own address regardless.
 	TrustedProxies []string
+
+	// IdentityProxies are the proxies whose Home Assistant identity headers the
+	// server believes, each an IP address or a CIDR prefix. Empty, the
+	// default, means none: no request is a Home Assistant user's, and every
+	// one needs a device token or the admin token (ADR 0040).
+	//
+	// Only a request whose connecting peer is inside one of these prefixes has
+	// its X-Remote-User-Id and X-Remote-User-Name believed (ADR 0038), and such
+	// a user may approve a pairing in place of the admin token and, in place of
+	// a device token, read the library, play it and record progress (#1560).
+	// An entry therefore hands that address the whole library and the power to
+	// approve devices, as any Home Assistant user it names, with no credential
+	// at all.
+	//
+	// It exists apart from TrustedProxies because the two trusts differ
+	// (#1584). The Supervisor replaces the identity headers with the logged-in
+	// user's own (#1294); an ordinary reverse proxy such as nginx, Caddy or
+	// Traefik passes on whatever the client wrote, and is still a proxy whose
+	// X-Forwarded-For is worth reading. List here only a proxy that
+	// authenticates the user and overwrites the headers itself. The add-on
+	// fixes this at the Supervisor, 172.30.32.2, and offers no option for it.
+	//
+	// The two lists are independent: an entry here is not read for
+	// X-Forwarded-For unless TrustedProxies lists it too, and a TrustedProxies
+	// or TrustedHops entry is never enough for the identity.
+	IdentityProxies []string
 
 	// TrustedHops are addresses believed as hops inside a trusted proxy's
 	// X-Forwarded-For header but never as the connecting peer, each an IP
@@ -344,9 +365,15 @@ func (h HTTP) TrustedHopPrefixes() []netip.Prefix {
 	return trustedPrefixes(h.TrustedHops)
 }
 
+// IdentityProxyPrefixes returns IdentityProxies as prefixes, on
+// TrustedProxyPrefixes' exact terms.
+func (h HTTP) IdentityProxyPrefixes() []netip.Prefix {
+	return trustedPrefixes(h.IdentityProxies)
+}
+
 // trustedPrefixes parses entries with parseTrustedPrefix, in order, skipping
-// any it refuses: the shared body of TrustedProxyPrefixes and
-// TrustedHopPrefixes.
+// any it refuses: the shared body of TrustedProxyPrefixes, TrustedHopPrefixes
+// and IdentityProxyPrefixes.
 func trustedPrefixes(entries []string) []netip.Prefix {
 	prefixes := make([]netip.Prefix, 0, len(entries))
 	for _, entry := range entries {
@@ -357,10 +384,11 @@ func trustedPrefixes(entries []string) []netip.Prefix {
 	return prefixes
 }
 
-// parseTrustedPrefix reads one http.trustedProxies or http.trustedHops entry,
-// an IP address or a CIDR prefix, as a masked prefix. An address carrying an IPv6 zone is refused:
-// a zoned address never matches a prefix, so such an entry would trust
-// nothing while looking as though it trusted something.
+// parseTrustedPrefix reads one http.trustedProxies, http.trustedHops or
+// http.identityProxies entry, an IP address or a CIDR prefix, as a masked
+// prefix. An address carrying an IPv6 zone is refused: a zoned address never
+// matches a prefix, so such an entry would trust nothing while looking as
+// though it trusted something.
 //
 // An IPv4-mapped entry is read as the IPv4 address or prefix it maps, since
 // internal/api decides trust on the unmapped address and an IPv6 prefix never
@@ -917,15 +945,16 @@ func (c Config) Validate() error {
 	problems = append(problems, c.validateAllowedHosts()...)
 	problems = append(problems, validateTrustedList("http.trustedProxies", c.HTTP.TrustedProxies)...)
 	problems = append(problems, validateTrustedList("http.trustedHops", c.HTTP.TrustedHops)...)
+	problems = append(problems, validateTrustedList("http.identityProxies", c.HTTP.IdentityProxies)...)
 	problems = append(problems, c.validateLibraries()...)
 
 	return errors.Join(problems...)
 }
 
-// validateTrustedList checks one list of trusted addresses, HTTP.TrustedProxies
-// or HTTP.TrustedHops, which key names in its messages: one problem per entry
-// that parseTrustedPrefix refuses, so that an entry trustedPrefixes would
-// silently skip is reported at startup instead.
+// validateTrustedList checks one list of trusted addresses, HTTP.TrustedProxies,
+// HTTP.TrustedHops or HTTP.IdentityProxies, which key names in its messages:
+// one problem per entry that parseTrustedPrefix refuses, so that an entry
+// trustedPrefixes would silently skip is reported at startup instead.
 func validateTrustedList(key string, entries []string) []error {
 	var problems []error
 	for i, entry := range entries {
@@ -1200,10 +1229,11 @@ func (c *Config) normalize() {
 	}
 	c.HTTP.TrustedProxies = trimmedClone(c.HTTP.TrustedProxies)
 	c.HTTP.TrustedHops = trimmedClone(c.HTTP.TrustedHops)
+	c.HTTP.IdentityProxies = trimmedClone(c.HTTP.IdentityProxies)
 }
 
 // trimmedClone returns a copy of entries with each one's surrounding space
-// trimmed, for the two trusted-address lists.
+// trimmed, for the three trusted-address lists.
 //
 // Cloned for normalize's reason — the slice can alias the one the YAML decoder
 // produced, and normalizing must not reach back into the caller's document —

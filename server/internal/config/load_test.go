@@ -225,6 +225,15 @@
 //     and the default; and per refusal, that an unparsable variable is named in
 //     the error, that a non-boolean file value names the file, that there is no
 //     flag, and that Load returned no configuration
+//  52. the identity proxies resolve from the file and the environment, on the
+//     trusted proxies' terms (#1584; run beside scenarios 42 and 43) — checks:
+//     config.EnvHTTPIdentityProxies is MEDIAPLAYER_HTTP_IDENTITY_PROXIES;
+//     HTTP.IdentityProxies empty with nothing set; trimmed from the file with
+//     HTTP.TrustedProxies and HTTP.TrustedHops kept apart; replaced by a
+//     comma-separated variable with stray whitespace and an empty entry; left
+//     to the file by an empty, a whitespace-only and a commas-only variable;
+//     that a malformed entry from the variable or the file is refused naming
+//     http.identityProxies[i]; and that there is no flag
 //
 // Out of scope:
 //   - The individual validation rules; config_test.go tables them against
@@ -2832,6 +2841,146 @@ libraries:
 							"no configuration", got)
 					}
 				})
+			}
+		})
+	})
+
+	t.Run("the identity proxies resolve from the file and the environment", func(t *testing.T) {
+		t.Parallel()
+
+		// identityProxiesYAML lists one trusted proxy, one hop and two identity
+		// proxies, the first quoted so the whitespace around it survives YAML
+		// and reaches normalize. The other two lists are there, each holding an
+		// address of its own, so an entry read into the wrong list fails the row.
+		const identityProxiesYAML = "http:\n  trustedProxies:\n    - 10.0.0.9\n" +
+			"  trustedHops:\n    - 172.30.32.1\n" +
+			"  identityProxies:\n    - ' 172.30.32.2 '\n    - fd00::1\n"
+
+		t.Run("the environment variable is named on the trusted proxies' pattern", func(t *testing.T) {
+			// Attributes checked: the value of config.EnvHTTPIdentityProxies.
+			t.Parallel()
+
+			if got, want := config.EnvHTTPIdentityProxies, "MEDIAPLAYER_HTTP_IDENTITY_PROXIES"; got != want {
+				t.Errorf("config.EnvHTTPIdentityProxies = %q, want %q", got, want)
+			}
+		})
+
+		t.Run("nothing set believes no identity", func(t *testing.T) {
+			// Attributes checked: HTTP.IdentityProxies with no file, no
+			// environment and no flags.
+			t.Parallel()
+
+			cfg, err := config.Load(nil, noEnv, io.Discard)
+			if err != nil {
+				t.Fatalf("Load() = %v", err)
+			}
+			if got := cfg.HTTP.IdentityProxies; len(got) != 0 {
+				t.Errorf("HTTP.IdentityProxies = %q, want none — only a deployment that knows its "+
+					"proxy rewrites X-Remote-User-Id may name one", got)
+			}
+		})
+
+		t.Run("the file's list is read and trimmed, apart from the other two lists", func(t *testing.T) {
+			// Attributes checked: HTTP.IdentityProxies, trimmed, in the order the
+			// file listed them, and HTTP.TrustedProxies and HTTP.TrustedHops
+			// untouched by them.
+			t.Parallel()
+
+			cfg, err := config.Load([]string{"--config", writeConfigFile(t, identityProxiesYAML)}, noEnv, io.Discard)
+			if err != nil {
+				t.Fatalf("Load() = %v", err)
+			}
+			if got, want := strings.Join(cfg.HTTP.IdentityProxies, ","), "172.30.32.2,fd00::1"; got != want {
+				t.Errorf("HTTP.IdentityProxies = %q, want [%s]", cfg.HTTP.IdentityProxies, want)
+			}
+			if got, want := strings.Join(cfg.HTTP.TrustedProxies, ","), "10.0.0.9"; got != want {
+				t.Errorf("HTTP.TrustedProxies = %q, want [%s]", cfg.HTTP.TrustedProxies, want)
+			}
+			if got, want := strings.Join(cfg.HTTP.TrustedHops, ","), "172.30.32.1"; got != want {
+				t.Errorf("HTTP.TrustedHops = %q, want [%s]", cfg.HTTP.TrustedHops, want)
+			}
+		})
+
+		t.Run("the environment's list replaces the file's", func(t *testing.T) {
+			// Attributes checked: HTTP.IdentityProxies after a variable listing
+			// two entries with stray whitespace and an empty entry.
+			t.Parallel()
+
+			cfg, err := config.Load([]string{"--config", writeConfigFile(t, identityProxiesYAML)},
+				envOf(map[string]string{config.EnvHTTPIdentityProxies: " 10.0.0.1 , 192.168.0.0/16,"}), io.Discard)
+			if err != nil {
+				t.Fatalf("Load() = %v", err)
+			}
+			if got, want := strings.Join(cfg.HTTP.IdentityProxies, ","), "10.0.0.1,192.168.0.0/16"; got != want {
+				t.Errorf("HTTP.IdentityProxies = %q, want [%s]", cfg.HTTP.IdentityProxies, want)
+			}
+		})
+
+		t.Run("a variable that lists nothing falls through to the file", func(t *testing.T) {
+			// Attributes checked: HTTP.IdentityProxies for an empty, a
+			// whitespace-only and a commas-only variable over a file listing two.
+			t.Parallel()
+
+			path := writeConfigFile(t, identityProxiesYAML)
+			for _, blank := range []string{"", "   ", " , ,"} {
+				cfg, err := config.Load([]string{"--config", path},
+					envOf(map[string]string{config.EnvHTTPIdentityProxies: blank}), io.Discard)
+				if err != nil {
+					t.Fatalf("Load() with %s=%q = %v", config.EnvHTTPIdentityProxies, blank, err)
+				}
+				if got, want := strings.Join(cfg.HTTP.IdentityProxies, ","), "172.30.32.2,fd00::1"; got != want {
+					t.Errorf("HTTP.IdentityProxies with %s=%q = %q, want [%s]",
+						config.EnvHTTPIdentityProxies, blank, cfg.HTTP.IdentityProxies, want)
+				}
+			}
+		})
+
+		t.Run("a malformed entry is refused by its index, from either source", func(t *testing.T) {
+			t.Parallel()
+
+			tests := []struct {
+				name string
+				args []string
+				env  map[string]string
+				want string
+			}{
+				{
+					name: "from the variable",
+					env:  map[string]string{config.EnvHTTPIdentityProxies: "10.0.0.1,10.0.0.0/33"},
+					want: "http.identityProxies[1]: ",
+				},
+				{
+					name: "from the file",
+					args: []string{"--config", writeConfigFile(t, "http:\n  identityProxies:\n    - not-an-ip\n")},
+					want: "http.identityProxies[0]: ",
+				},
+			}
+			for _, tc := range tests {
+				t.Run(tc.name, func(t *testing.T) {
+					// Attributes checked: that Load returns an error containing the
+					// entry's http.identityProxies[i] path, and no configuration.
+					t.Parallel()
+
+					cfg, err := config.Load(tc.args, envOf(tc.env), io.Discard)
+					if err == nil || !strings.Contains(err.Error(), tc.want) {
+						t.Fatalf("Load() = %v, want an error naming %q", err, tc.want)
+					}
+					if got := cfg.HTTP.IdentityProxies; got != nil {
+						t.Errorf("Load() returned HTTP.IdentityProxies = %q alongside its error, want "+
+							"no configuration", got)
+					}
+				})
+			}
+		})
+
+		t.Run("there is no flag", func(t *testing.T) {
+			// Attributes checked: that Load rejects --http-identity-proxies as
+			// undefined, the same decision the other two lists got.
+			t.Parallel()
+
+			var usage bytes.Buffer
+			if cfg, err := config.Load([]string{"--http-identity-proxies", "10.0.0.1"}, noEnv, &usage); err == nil {
+				t.Fatalf("Load(--http-identity-proxies) = %+v, nil; want the undefined flag rejected", cfg)
 			}
 		})
 	})

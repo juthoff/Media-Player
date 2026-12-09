@@ -119,6 +119,10 @@ type Server struct {
 	// proxy's X-Forwarded-For header without ever believing a header they send
 	// themselves, a copy of Options.TrustedHops. Empty when none are.
 	trustedHops []netip.Prefix
+	// identityProxies are the prefixes ingressUser believes the Home Assistant
+	// identity headers from, a copy of Options.IdentityProxies. Empty when none
+	// are, and no request then carries an identity.
+	identityProxies []netip.Prefix
 	// webui serves the embedded web client's files, handing a miss to notFound.
 	// Nil when Options.WebUI was, and fallback then answers 404 alone.
 	webui http.Handler
@@ -181,6 +185,13 @@ type Options struct {
 	// TrustedProxies they have no effect, since no header is read. The add-on
 	// lists Home Assistant Core here (#765, ADR 0029).
 	TrustedHops []netip.Prefix
+	// IdentityProxies are the proxies whose X-Remote-User-Id and
+	// X-Remote-User-Name headers name the Home Assistant user a request is
+	// from. Nil or empty means none: the headers are ignored from every peer.
+	// It is read apart from TrustedProxies, which grants no identity, and an
+	// entry here has no X-Forwarded-For read unless it is listed there too.
+	// The add-on lists the Supervisor alone. See ingressUser and ADR 0040.
+	IdentityProxies []netip.Prefix
 	// WebUI is the built web client, served from every path no API route
 	// claims. Nil means none, and such a path answers 404 as it always has.
 	// See fallback.
@@ -269,8 +280,9 @@ func New(opts Options) (*Server, error) {
 		libraries:    libraries,
 		allowedHosts: allowedHosts,
 		// Cloned for the reason libraries is copied above.
-		trustedProxies: slices.Clone(opts.TrustedProxies),
-		trustedHops:    slices.Clone(opts.TrustedHops),
+		trustedProxies:  slices.Clone(opts.TrustedProxies),
+		trustedHops:     slices.Clone(opts.TrustedHops),
+		identityProxies: slices.Clone(opts.IdentityProxies),
 	}
 	// Built after the struct because a miss is answered by the server's own
 	// notFound, so it carries the contract's error shape like every other 404.

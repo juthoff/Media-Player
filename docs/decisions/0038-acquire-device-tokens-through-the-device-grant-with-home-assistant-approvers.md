@@ -15,6 +15,10 @@ The Supervisor behaviour this rests on was observed on a real Raspberry Pi on 20
 Extended 2026-12-09 by [0039](0039-a-home-assistant-user-has-no-device.md), which settles what
 stands in for the device on a request the identity authorised.
 
+Extended 2026-12-09 by [0040](0040-believe-the-home-assistant-identity-only-from-proxies-listed-for-it.md):
+the peer whose identity headers are believed is named by `http.identityProxies`, not by
+`http.trustedProxies`.
+
 ## Context
 
 A device gets its token in one of two ways today. The device-code flow runs `startPairing`, shows a

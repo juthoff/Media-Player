@@ -51,7 +51,9 @@
 //     (absent is the server's default), a trusted_proxies list of
 //     exactly the Ingress proxy, 172.30.32.2, and a trusted_hops list of exactly
 //     the bridge gateway, 172.30.32.1 (#765), with no entry in either a CIDR
-//     prefix, so the default never trusts the whole hassio network (#762)
+//     prefix, so the default never trusts the whole hassio network (#762);
+//     and no key of `options` or `schema` names an identity proxy, since the
+//     add-on fixes that list rather than offering it (#1584)
 //  3. Options translation, skipped without jq — checks, for a full options
 //     file, a minimal one, log_level set to "" and to null, and a library
 //     entry carrying an extra key: config.Load accepts the jq output (so an
@@ -75,7 +77,11 @@
 //     log, streaming) is left out whole; and for
 //     every case Runtime.ChildUID and Runtime.ChildGID are 2001, the
 //     mediachild account's ids, whatever the options say (#717), and
-//     Runtime.ChildUIDCount is 4, the range of child uids (#1153)
+//     Runtime.ChildUIDCount is 4, the range of child uids (#1153); and for
+//     every case, trusted_proxies emptied or naming another address included,
+//     the jq output's http.identityProxies is exactly ["172.30.32.2"], the
+//     Supervisor's Ingress proxy, and HTTP.IdentityProxies loads as that one
+//     address (#1584)
 //  4. Dockerfile — checks: the only FROM is the multi-arch Debian trixie Home
 //     Assistant base, pinned by its exact index digest (#716, #1434); some RUN
 //     installs ffmpeg and jq with apt-get, and no apt-get install names an
@@ -444,6 +450,33 @@ func TestAddonSchemaMatchesOptions(t *testing.T) {
 		if got := entry["bare_season_folders"]; got != "bool?" {
 			t.Errorf("schema.libraries[0].bare_season_folders = %v (%T), want bool?; config.Library's "+
 				"bareSeasonFolders is a per-root setting the form must offer (#44)", got, got)
+		}
+	})
+
+	t.Run("identity proxies are not offered (#1584)", func(t *testing.T) {
+		// Attributes checked: the keys of options and of schema.
+		//
+		// The add-on fixes http.identityProxies at the Supervisor's address: an
+		// option would let an operator believe X-Remote-User-Id from a peer that
+		// does not rewrite it, handing that peer the library and pairing
+		// approval as any Home Assistant user it names. Matched on the word
+		// rather than one spelling, so identity_proxy or ha_identity are caught
+		// as well as identity_proxies.
+		for _, section := range []struct {
+			// name is the manifest block, as the failure message names it.
+			name string
+			// values is that block's mapping.
+			values map[string]any
+		}{
+			{name: "options", values: options},
+			{name: "schema", values: schema},
+		} {
+			for key, value := range section.values {
+				if strings.Contains(strings.ToLower(key), "identity") {
+					t.Errorf("%s.%s = %v, want no such key; the identity proxy is fixed by "+
+						"options-to-config.jq, not offered on the form", section.name, key, value)
+				}
+			}
 		}
 	})
 
@@ -920,6 +953,24 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 			},
 			wantLevel: slog.LevelInfo,
 		},
+		{
+			// #1584: an operator who points trusted_proxies at a proxy of their
+			// own moves whose X-Forwarded-For is read, not whose identity
+			// headers are believed; the identity proxy stays the Supervisor's.
+			name: "a trusted proxy elsewhere leaves the identity proxy fixed",
+			options: `{
+				"libraries": [{"name": "Filme", "type": "movie", "path": "/media/Filme"}],
+				"admin_token": "",
+				"allowed_hosts": [],
+				"trusted_proxies": ["192.168.1.10"],
+				"trusted_hops": []
+			}`,
+			wantLibraries: []config.Library{
+				{Name: "Filme", Type: library.TypeMovie, Path: "/media/Filme"},
+			},
+			wantProxies: []string{"192.168.1.10"},
+			wantLevel:   slog.LevelInfo,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -966,6 +1017,12 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 				t.Errorf("translated config has no http.trustedHops for trusted_hops %q\n%s",
 					tt.wantHops, raw)
 			}
+			// #1584: written whatever the options say, as http.addr is, so the
+			// Supervisor is the one peer whose identity headers are believed.
+			if got := addonIdentityProxies(doc); !slices.Equal(got, []string{addonIdentityProxy}) {
+				t.Errorf("translated http.identityProxies = %q, want exactly [%s], the Supervisor's "+
+					"Ingress proxy, in every case\n%s", got, addonIdentityProxy, raw)
+			}
 
 			lookupEnv := func(name string) (string, bool) {
 				if name == config.EnvConfig {
@@ -1009,6 +1066,10 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 			}
 			if !slices.Equal(cfg.HTTP.TrustedHops, tt.wantHops) {
 				t.Errorf("HTTP.TrustedHops = %q, want %q", cfg.HTTP.TrustedHops, tt.wantHops)
+			}
+			if want := []string{addonIdentityProxy}; !slices.Equal(cfg.HTTP.IdentityProxies, want) {
+				t.Errorf("HTTP.IdentityProxies = %q, want %q, whatever trusted_proxies says (#1584)",
+					cfg.HTTP.IdentityProxies, want)
 			}
 			if cfg.Log.Level != tt.wantLevel {
 				t.Errorf("Log.Level = %s, want %s", cfg.Log.Level, tt.wantLevel)
@@ -1152,6 +1213,31 @@ const addonChildID = "2001"
 // addonChildUIDCount is how many consecutive uids, starting at addonChildID,
 // options-to-config.jq hands the server in runtime.childUidCount (#1153).
 const addonChildUIDCount = 4
+
+// addonIdentityProxy is the one address options-to-config.jq hands the server
+// in http.identityProxies (#1584): the Supervisor's Ingress proxy, the only
+// peer that replaces X-Remote-User-Id with the logged-in user's own.
+const addonIdentityProxy = "172.30.32.2"
+
+// addonIdentityProxies returns the translated document's http.identityProxies
+// as strings, or nil when the document has no such list — so a missing key and
+// a list holding anything but strings both fail a comparison.
+func addonIdentityProxies(doc map[string]any) []string {
+	section, _ := doc["http"].(map[string]any)
+	list, ok := section["identityProxies"].([]any)
+	if !ok {
+		return nil
+	}
+	entries := make([]string, 0, len(list))
+	for _, entry := range list {
+		s, isString := entry.(string)
+		if !isString {
+			return nil
+		}
+		entries = append(entries, s)
+	}
+	return entries
+}
 
 // addonBinary is the name of the server binary in the add-on build context,
 // the one COPY source `make addon-context` adds rather than deploy/addon/

@@ -5,17 +5,19 @@
 // A request the Supervisor's proxy delivers carries the logged-in user's
 // X-Remote-User-Id, and that identity alone authorises it: no device token, and
 // no device row behind it. The peer test is the one ingressUser already applies
-// to approvePairing — the connecting peer must be inside Options.TrustedProxies
-// — and the identity is believed or not exactly as it is there. What a device
+// to approvePairing — the connecting peer must be inside
+// Options.IdentityProxies, which since #1584 is a list apart from
+// Options.TrustedProxies — and the identity is believed or not exactly as it
+// is there. What a device
 // operation does with the identity is that of any client: a position goes to
 // the one household profile, and a signed stream URL names the user, prefixed
 // `homeassistant:`, in its device slot.
 //
 // Package api_test, through the real handler, authenticator, streamer and
 // index, for the reason pairing_test.go gives. Every scenario configures
-// hopOptions() — the ingress proxy (172.30.32.2) trusted as a peer, the bridge
-// gateway (172.30.32.1) only as a hop — unless it is about a server configured
-// otherwise. Requests that carry the harness's device token are the household's
+// hopOptions() — the ingress proxy (172.30.32.2) trusted as a peer and listed
+// as the one identity proxy, the bridge gateway (172.30.32.1) only as a hop —
+// unless it is about a server configured otherwise. Requests that carry the harness's device token are the household's
 // other clients, and read back what the identity's requests wrote.
 //
 // Every refusal ends with a control: the same request through the proxy with
@@ -27,7 +29,7 @@
 //     operation (listMovies, listContinueWatching): the status code; and for
 //     listMovies, MovieList.Total, the id of its one item, and that listDevices
 //     afterwards holds only the harness device (no device row for the user)
-//  2. the identity is believed from no peer but a trusted proxy — checks, per
+//  2. the identity is believed from no peer but an identity proxy — checks, per
 //     peer (a LAN client, the trusted hop, a LAN client naming the proxy in
 //     X-Forwarded-For): the status code and Error.Code of listMovies, and the
 //     control
@@ -72,12 +74,21 @@
 //  13. an identity with no name still authorises and is attributed by its id —
 //     checks, per name header (absent, empty): the status code of
 //     createStreamUrl and Claims.Device of the token it signed
-//  14. the trusted proxy's address in IPv4-mapped IPv6 form is believed —
+//  14. the identity proxy's address in IPv4-mapped IPv6 form is believed —
 //     checks: the status code of listMovies
 //  15. a valid device token beside the identity is not marked as seen —
 //     checks: Device.lastSeenAt in listDevices before any request (null), after
 //     a request carrying both (null), and after one carrying the token alone
 //     (set)
+//  16. a trusted proxy that is not an identity proxy carries no identity
+//     (#1584) — checks: the status code and Error.Code of listMovies with the
+//     identity from the trusted proxy, and the status code of the same read
+//     with the harness's device token on the same handler
+//  17. an identity proxy is believed although it is not a trusted proxy
+//     (#1584) — checks, per configuration (no trusted proxy at all, a trusted
+//     proxy elsewhere): the status code of listMovies with only the identity,
+//     Claims.Device of a stream URL minted with it, and the status code and
+//     Error.Code of listMovies from the same peer with no identity
 //
 // Out of scope:
 //   - How the identity is parsed and bounded. pairing_approver_test.go
@@ -97,6 +108,7 @@ package api_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -364,7 +376,7 @@ func TestDeviceOperationsAsHomeAssistantUser(t *testing.T) {
 		})
 	})
 
-	t.Run("the identity is believed from no peer but a trusted proxy", func(t *testing.T) {
+	t.Run("the identity is believed from no peer but an identity proxy", func(t *testing.T) {
 		t.Parallel()
 
 		tests := []struct {
@@ -887,7 +899,7 @@ func TestDeviceOperationsAsHomeAssistantUser(t *testing.T) {
 		}
 	})
 
-	t.Run("the trusted proxy's address in IPv4-mapped IPv6 form is believed", func(t *testing.T) {
+	t.Run("the identity proxy's address in IPv4-mapped IPv6 form is believed", func(t *testing.T) {
 		// Attributes checked: the status code of listMovies.
 		t.Parallel()
 
@@ -932,6 +944,76 @@ func TestDeviceOperationsAsHomeAssistantUser(t *testing.T) {
 			"the control, listMovies with the device token alone")
 		if listedDevice(t, fixture.handler, h.device.ID).LastSeenAt == nil {
 			t.Error("Device.lastSeenAt is still null after the device's own request, want a stamp")
+		}
+	})
+
+	t.Run("a trusted proxy that is not an identity proxy carries no identity", func(t *testing.T) {
+		// Attributes checked: the status code and Error.Code of listMovies with
+		// the identity from the trusted proxy, and the status code of the same
+		// read with the harness's device token.
+		t.Parallel()
+
+		// Issue #1584: trusting a proxy's X-Forwarded-For says nothing about
+		// whether it rewrites X-Remote-User-Id. With IdentityProxies empty, the
+		// Supervisor's own address is a trusted proxy and still no identity.
+		fixture := newIngressFixture(t, api.Options{
+			TrustedProxies: hopOptions().TrustedProxies,
+			TrustedHops:    hopOptions().TrustedHops,
+		})
+
+		assertRefused(t, asIngressUser(t, fixture.handler, http.MethodGet, listMoviesTarget, ""),
+			http.StatusUnauthorized, "unauthorized")
+
+		// The handler serves the route at all: a device token is answered.
+		assertAnswered(t, do(t, fixture.handler, http.MethodGet, listMoviesTarget),
+			"listMovies with the harness's device token")
+	})
+
+	t.Run("an identity proxy is believed although it is not a trusted proxy", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name string
+			// trusted is Options.TrustedProxies, never holding the peer.
+			trusted []netip.Prefix
+		}{
+			{name: "with no trusted proxy at all", trusted: nil},
+			{
+				name:    "beside a trusted proxy elsewhere",
+				trusted: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the status code of listMovies with only the
+				// identity, Claims.Device of the stream URL minted with it, and
+				// the status code and Error.Code of listMovies from the same peer
+				// with no identity.
+				t.Parallel()
+
+				// The two lists are independent: the peer delivering the identity
+				// need not be one whose X-Forwarded-For is read.
+				fixture := newIngressFixture(t, api.Options{
+					TrustedProxies:  tc.trusted,
+					IdentityProxies: []netip.Prefix{netip.MustParsePrefix("172.30.32.2/32")},
+				})
+
+				assertAnswered(t, asIngressUser(t, fixture.handler, http.MethodGet, listMoviesTarget, ""),
+					"listMovies with only a Home Assistant identity from an identity proxy")
+
+				rec := asIngressUser(t, fixture.handler, http.MethodGet,
+					"/api/v1/items/movie/"+fixture.movie.ID+"/stream-url", "")
+				assertAnswered(t, rec, "createStreamUrl with only a Home Assistant identity")
+				if device, _ := streamDevice(t, rec); device != ingressDevicePrefix+haUserID {
+					t.Errorf("Claims.Device = %q, want %q", device, ingressDevicePrefix+haUserID)
+				}
+
+				// The control: the same peer without the identity is asked for a
+				// credential, so the answers above were the identity's.
+				assertRefused(t, sendWithHeaders(t, fixture.handler, http.MethodGet, listMoviesTarget,
+					"", "", proxyAddr, nil), http.StatusUnauthorized, "unauthorized")
+			})
 		}
 	})
 }

@@ -157,8 +157,9 @@
 //     trusted proxy — checks, per configuration: the status of each claim
 //     across one forwarded client's burst and the one past it, and the status
 //     of a claim forwarded for a second client in the same window (404 behind
-//     a trusted proxy; 429 with no proxy trusted or from a peer outside the
-//     trusted prefix)
+//     a trusted proxy; 429 with no proxy trusted, from a peer outside the
+//     trusted prefix, or from an identity proxy that is not a trusted proxy,
+//     #1584)
 //  36. a pairing opened for one forwarded client is claimed by that client
 //     alone — checks: the status code and Error.Code of a claim forwarded for
 //     a second client, the status of a claim from the proxy with no header and
@@ -177,6 +178,14 @@
 //     checks: the status code of a claim through the proxy naming only the
 //     gateway (404), then the status code and Device.Id of a claim through it
 //     forwarded for the client that opened the attempt via the gateway (200)
+//
+// Beside a trusted proxy — TestPairingBehindAProxy, issue #1584. A peer in
+// Options.IdentityProxies has its Home Assistant identity believed, and that is
+// all; whose X-Forwarded-For is read stays Options.TrustedProxies' decision:
+//  39. an identity proxy that is not a trusted proxy forwards for nobody —
+//     checks: the status code and Device.Id of a claim from the identity proxy
+//     forwarded for a second client, against an attempt the same peer opened
+//     forwarded for the first (200: both are the peer's own address)
 //
 // Out of scope:
 //   - Which credential each route requires, and what the refusals look like.
@@ -2482,7 +2491,8 @@ func sendForwarded(
 
 // TestPairingBehindAProxy checks that the pairing routes attribute a request
 // forwarded by a trusted proxy to the client it names, at the rate limit and at
-// the #83 claim binding alike. See the file header, scenarios 35 and 36.
+// the #83 claim binding alike, and that an identity proxy is not thereby one.
+// See the file header, scenarios 35, 36 and 39.
 func TestPairingBehindAProxy(t *testing.T) {
 	t.Parallel()
 
@@ -2490,8 +2500,11 @@ func TestPairingBehindAProxy(t *testing.T) {
 		t.Parallel()
 
 		tests := []struct {
-			name       string
-			trusted    []netip.Prefix
+			name    string
+			trusted []netip.Prefix
+			// identity is Options.IdentityProxies, the peers whose Home
+			// Assistant identity is believed; nil for none.
+			identity   []netip.Prefix
 			remoteAddr string
 			// wantOther is the status of a claim forwarded for forwardedB once
 			// forwardedA has spent the whole burst: 404 is a budget of its own
@@ -2521,6 +2534,15 @@ func TestPairingBehindAProxy(t *testing.T) {
 				remoteAddr: directAddr,
 				wantOther:  http.StatusTooManyRequests,
 			},
+			{
+				// Issue #1584: believing a peer's identity headers is not
+				// believing its X-Forwarded-For. The two lists are independent.
+				name:       "an identity proxy that is not a trusted proxy buys no second budget with the header",
+				trusted:    nil,
+				identity:   []netip.Prefix{proxyPrefix},
+				remoteAddr: proxyAddr,
+				wantOther:  http.StatusTooManyRequests,
+			},
 		}
 
 		for _, tc := range tests {
@@ -2532,8 +2554,9 @@ func TestPairingBehindAProxy(t *testing.T) {
 
 				now := time.Now()
 				handler := newHandler(t, api.Options{
-					Now:            func() time.Time { return now },
-					TrustedProxies: tc.trusted,
+					Now:             func() time.Time { return now },
+					TrustedProxies:  tc.trusted,
+					IdentityProxies: tc.identity,
 				})
 
 				// Polls of an unknown code, for the reason scenario 11 gives: they
@@ -2639,6 +2662,35 @@ func TestPairingBehindAProxy(t *testing.T) {
 			t.Errorf("DeviceToken.Device.Id = %q, want %q", got, want)
 		}
 	})
+
+	t.Run("an identity proxy that is not a trusted proxy forwards for nobody", func(t *testing.T) {
+		// Attributes checked: the status code and Device.Id of a claim from the
+		// identity proxy forwarded for forwardedB, against an attempt the same
+		// peer opened forwarded for forwardedA.
+		t.Parallel()
+
+		// Issue #1584: listing a peer so its identity headers are believed must
+		// not also hand it X-Forwarded-For. Were the header read, the attempt
+		// would be bound to forwardedA and this claim, naming forwardedB, would
+		// be refused with 404; read as the peer itself, both are 172.30.32.2.
+		handler := newHandler(t, api.Options{
+			IdentityProxies: []netip.Prefix{netip.MustParsePrefix("172.30.32.2/32")},
+		})
+		claim, approved := startAndApprove(t, handler, ingressAddr, forwardedA)
+
+		claimed := sendForwarded(t, handler, "/api/v1/pairing/claim", claim, ingressAddr, forwardedB)
+		if claimed.Code != http.StatusOK {
+			t.Fatalf("a claim from the identity proxy forwarded for %s, against an attempt it opened "+
+				"forwarded for %s = %d, want %d — an identity proxy's X-Forwarded-For is not read, so "+
+				"both are the proxy's own address (body: %s)",
+				forwardedB, forwardedA, claimed.Code, http.StatusOK, claimed.Body)
+		}
+		var issued gen.DeviceToken
+		decodeJSON(t, claimed, &issued)
+		if got, want := issued.Device.Id, approved.Id; got != want {
+			t.Errorf("DeviceToken.Device.Id = %q, want %q", got, want)
+		}
+	})
 }
 
 const (
@@ -2654,11 +2706,15 @@ const (
 )
 
 // hopOptions is the add-on's default split since issue #765: the ingress
-// proxy trusted as a peer, the bridge gateway only skipped as a hop.
+// proxy trusted as a peer, the bridge gateway only skipped as a hop. Since
+// issue #1584 the ingress proxy is also the one identity proxy, the only peer
+// whose X-Remote-User-Id is believed — a list of its own, which the add-on
+// fixes at that address.
 func hopOptions() api.Options {
 	return api.Options{
-		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("172.30.32.2/32")},
-		TrustedHops:    []netip.Prefix{netip.MustParsePrefix("172.30.32.1/32")},
+		TrustedProxies:  []netip.Prefix{netip.MustParsePrefix("172.30.32.2/32")},
+		TrustedHops:     []netip.Prefix{netip.MustParsePrefix("172.30.32.1/32")},
+		IdentityProxies: []netip.Prefix{netip.MustParsePrefix("172.30.32.2/32")},
 	}
 }
 

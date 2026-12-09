@@ -64,6 +64,9 @@
 //	MEDIAPLAYER_HTTP_TRUSTED_HOPS                       (no flag)     hops skipped in that header but
 //	                                                                  never trusted as the peer,
 //	                                                                  comma-separated, none by default
+//	MEDIAPLAYER_HTTP_IDENTITY_PROXIES                   (no flag)     proxies whose X-Remote-User-Id
+//	                                                                  is believed, comma-separated,
+//	                                                                  none by default
 //	MEDIAPLAYER_RUNTIME_CHILD_UID                       (no flag)     uid ffprobe and ffmpeg run as,
 //	                                                                  0 (the server's own) by default
 //	MEDIAPLAYER_RUNTIME_CHILD_GID                       (no flag)     gid ffprobe and ffmpeg run as,

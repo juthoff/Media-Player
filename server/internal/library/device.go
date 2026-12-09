@@ -46,7 +46,7 @@ type Device struct {
 // request that approved a device (ADR 0038).
 //
 // It is recorded rather than authenticated here: the server believed it only
-// because the request came from a trusted proxy, and it is kept so an
+// because the request came from an identity proxy, and it is kept so an
 // administrator can see who let a device in.
 type Approver struct {
 	// UserID is the user's Home Assistant id, from X-Remote-User-Id.

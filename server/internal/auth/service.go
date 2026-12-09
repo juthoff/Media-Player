@@ -517,7 +517,8 @@ func (s *Service) Approve(ctx context.Context, userCode string) (library.Device,
 // device it mints (ADR 0038).
 //
 // Whether approver is who they say is not decided here: internal/api believes
-// the identity only from a trusted proxy, and this records what it was handed.
+// the identity only from an identity proxy, and this records what it was
+// handed.
 func (s *Service) ApproveAs(ctx context.Context, userCode string, approver library.Approver) (library.Device, error) {
 	return s.approve(ctx, userCode, &approver)
 }

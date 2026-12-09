@@ -55,6 +55,11 @@ const (
 	// EnvHTTPTrustedHops overrides http.trustedHops with a comma-separated
 	// list, on EnvHTTPTrustedProxies' exact terms and for the same reason.
 	EnvHTTPTrustedHops = "MEDIAPLAYER_HTTP_TRUSTED_HOPS"
+	// EnvHTTPIdentityProxies overrides http.identityProxies with a
+	// comma-separated list, on EnvHTTPTrustedProxies' exact terms and for the
+	// same reason: which proxy authenticates the user is a fact about the
+	// deployment.
+	EnvHTTPIdentityProxies = "MEDIAPLAYER_HTTP_IDENTITY_PROXIES"
 	// EnvDataDir overrides data.dir.
 	EnvDataDir = "MEDIAPLAYER_DATA_DIR"
 	// EnvLogLevel overrides log.level.
@@ -165,6 +170,8 @@ type file struct {
 		TrustedProxies *[]string `yaml:"trustedProxies"`
 		// TrustedHops replaces HTTP.TrustedHops.
 		TrustedHops *[]string `yaml:"trustedHops"`
+		// IdentityProxies replaces HTTP.IdentityProxies.
+		IdentityProxies *[]string `yaml:"identityProxies"`
 	} `yaml:"http"`
 	// Data is the data: block, nil when the document has none.
 	Data *struct {
@@ -425,6 +432,7 @@ func applyFile(cfg *Config, path string) error {
 		copyIfSet(&cfg.HTTP.AllowedHosts, doc.HTTP.AllowedHosts)
 		copyIfSet(&cfg.HTTP.TrustedProxies, doc.HTTP.TrustedProxies)
 		copyIfSet(&cfg.HTTP.TrustedHops, doc.HTTP.TrustedHops)
+		copyIfSet(&cfg.HTTP.IdentityProxies, doc.HTTP.IdentityProxies)
 	}
 	if doc.Data != nil {
 		copyIfSet(&cfg.Data.Dir, doc.Data.Dir)
@@ -648,8 +656,8 @@ func splitListEnv(v string) []string {
 // the two streaming durations and EnvScanOnStartup — go further, treating one
 // that is exported but blank the same as one that was never exported at all;
 // see EnvRuntimeMemoryLimitMiB's doc comment for why, which the other eight
-// follow. EnvHTTPAllowedHosts, EnvHTTPTrustedProxies and EnvHTTPTrustedHops do
-// the same for a list that splits into no entries.
+// follow. EnvHTTPAllowedHosts, EnvHTTPTrustedProxies, EnvHTTPTrustedHops and
+// EnvHTTPIdentityProxies do the same for a list that splits into no entries.
 func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
 	if v, ok := lookupEnv(EnvHTTPAddr); ok {
 		cfg.HTTP.Addr = v
@@ -689,6 +697,7 @@ func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
 		{EnvHTTPAllowedHosts, &cfg.HTTP.AllowedHosts},
 		{EnvHTTPTrustedProxies, &cfg.HTTP.TrustedProxies},
 		{EnvHTTPTrustedHops, &cfg.HTTP.TrustedHops},
+		{EnvHTTPIdentityProxies, &cfg.HTTP.IdentityProxies},
 	} {
 		v, ok := lookupEnv(c.name)
 		if !ok {

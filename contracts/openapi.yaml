@@ -1452,11 +1452,14 @@ components:
         with that user's own values.
 
         It is honoured only when the connecting peer is one of the server's
-        configured trusted proxies (`http.trustedProxies`, the Supervisor at
-        `172.30.32.2` in the add-on, ADR 0029). From every other peer — a LAN
-        client on the published port, or an address listed only as a trusted
-        hop — the headers are ignored, so a request relying on them alone is
-        refused as unauthenticated. With no trusted proxy configured, no request
+        configured identity proxies (`http.identityProxies`, which the add-on
+        fixes at the Supervisor, `172.30.32.2`;
+        [ADR 0040](../docs/decisions/0040-believe-the-home-assistant-identity-only-from-proxies-listed-for-it.md)).
+        From every other peer — a LAN client on the published port, or an
+        address listed only as a trusted proxy or a trusted hop, whose
+        `X-Forwarded-For` is read and nothing more — the headers are ignored,
+        so a request relying on them alone is refused as unauthenticated. With
+        no identity proxy configured, which is the server's default, no request
         carries an identity.
 
         `X-Remote-User-Id` must be sent once, as 1 to 128 printable ASCII

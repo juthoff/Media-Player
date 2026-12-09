@@ -87,14 +87,17 @@ func withIngressUser(r *http.Request, user library.Approver) *http.Request {
 // carries one this server believes.
 //
 // The headers are believed only from a connecting peer inside the configured
-// trusted proxies — the Supervisor, which replaces whatever a browser sent in
-// them with the logged-in user's own values (#1294). A trusted hop is not
-// enough: hops are skipped in X-Forwarded-For, never trusted as the peer
-// (#765), and everything in the host's network namespace connects from the one
-// the add-on lists. Neither is X-Forwarded-For consulted, since the identity
-// belongs to the connection that delivered it, not to an address it names.
+// identity proxies — the Supervisor, which replaces whatever a browser sent in
+// them with the logged-in user's own values (#1294). A trusted proxy is not
+// enough: that list says whose X-Forwarded-For is read, and an ordinary
+// reverse proxy passes the identity headers on as the client wrote them (ADR
+// 0040). Nor is a trusted hop: hops are skipped in X-Forwarded-For, never
+// trusted as the peer (#765), and everything in the host's network namespace
+// connects from the one the add-on lists. Neither is X-Forwarded-For
+// consulted, since the identity belongs to the connection that delivered it,
+// not to an address it names.
 //
-// From a trusted peer the id must be one value of 1 to
+// From an identity proxy the id must be one value of 1 to
 // homeAssistantIDMaxLength printable ASCII characters with no space. The name is
 // reduced to one line of visible text and must then fit
 // homeAssistantNameMaxLength; the id stands in for a missing or visibly empty
@@ -103,7 +106,7 @@ func withIngressUser(r *http.Request, user library.Approver) *http.Request {
 // corrected one: the Supervisor sends neither, so either means the request did
 // not come the way this function assumes.
 func (s *Server) ingressUser(r *http.Request) (library.Approver, bool) {
-	if !inPrefixes(clientAddr(r), s.trustedProxies) {
+	if !inPrefixes(clientAddr(r), s.identityProxies) {
 		return library.Approver{}, false
 	}
 
@@ -114,7 +117,7 @@ func (s *Server) ingressUser(r *http.Request) (library.Approver, bool) {
 	names := r.Header.Values(homeAssistantUserNameHeader)
 	if len(ids) > 1 || len(names) > 1 || !validHomeAssistantID(ids[0]) {
 		s.logger.WarnContext(r.Context(),
-			"ignored a Home Assistant identity from a trusted proxy: an identity header is repeated or the user id is not one this server believes")
+			"ignored a Home Assistant identity from an identity proxy: an identity header is repeated or the user id is not one this server believes")
 		return library.Approver{}, false
 	}
 	id := ids[0]
@@ -126,7 +129,7 @@ func (s *Server) ingressUser(r *http.Request) (library.Approver, bool) {
 			// standing in for a missing one has passed its own, longer bound.
 			if utf8.RuneCountInString(reduced) > homeAssistantNameMaxLength {
 				s.logger.WarnContext(r.Context(),
-					"ignored a Home Assistant identity from a trusted proxy: the user name is too long")
+					"ignored a Home Assistant identity from an identity proxy: the user name is too long")
 				return library.Approver{}, false
 			}
 			name = reduced

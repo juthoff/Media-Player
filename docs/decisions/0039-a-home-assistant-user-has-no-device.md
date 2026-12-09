@@ -7,6 +7,10 @@ Accepted 2026-12-09, for [#1560](https://github.com/juthoff/Media-Player/issues/
 stands: a request through Ingress is authorised by the Home Assistant identity alone. That record
 left open what such a request is where the server names a device today, and this one settles it.
 
+Extended 2026-12-09 by [0040](0040-believe-the-home-assistant-identity-only-from-proxies-listed-for-it.md):
+where this record says `http.trustedProxies`, the list that decides the identity is now
+`http.identityProxies`.
+
 ## Context
 
 0038 decided that the Home Assistant identity, believed only from a peer in `http.trustedProxies`,

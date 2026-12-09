@@ -64,6 +64,13 @@
 //     checks, for the default data directory and for a configured one: that it
 //     returns exactly SigningKeyPath, ThumbnailDir and SubtitleDir in that
 //     order, and that IndexPath is not among them
+//  16. the defaults believe no identity (#1584) — checks: HTTP.IdentityProxies
+//     and HTTP.IdentityProxyPrefixes() on Defaults()
+//  17. IdentityProxyPrefixes parses entries as TrustedProxyPrefixes does
+//     (#1584) — checks, per list: the count and String() of every returned
+//     prefix, in order, for a bare IPv4 address beside a network, a bare IPv6
+//     address, a masked network, an IPv4-mapped address and network, and nil,
+//     with TrustedProxies and TrustedHops set to something else
 //
 // Scenario 7 carries the trusted-proxy rows (#85): the four accepted shapes
 // and the IPv4-mapped ones down to /96, and per bad entry — not an address, a
@@ -72,7 +79,11 @@
 // "http.trustedProxies[i]: " naming its index, plus several bad entries joined
 // with an unrelated problem. It carries the trusted-hop rows too (#765): the
 // accepted shapes, and two bad entries counted and named
-// "http.trustedHops[i]: " with no http.trustedProxies in the message. And it
+// "http.trustedHops[i]: " with no http.trustedProxies in the message. It
+// carries the identity-proxy rows (#1584): the accepted shapes, an IPv4-mapped
+// address among them, and two bad entries counted and named
+// "http.identityProxies[i]: " in the other lists' wording, with neither other
+// list in the message. And it
 // carries the child-identity rows (#717): a uid and gid set together, at 2001
 // and at the uint32 maximum, are accepted; one without the other is one
 // problem naming both runtime.childUid and runtime.childGid; a negative or
@@ -961,6 +972,31 @@ func TestConfig(t *testing.T) {
 				unwanted:     []string{"http.trustedHops[1]", "http.trustedProxies"},
 			},
 			{
+				// Issue #1584: identity proxies take the trusted proxies' shapes.
+				name: "identity proxies as IPv4 and IPv6 addresses and networks are accepted",
+				mutate: func(c *config.Config) {
+					c.HTTP.IdentityProxies = []string{"172.30.32.2", "172.30.32.0/23", "fd00::1", "fd00::/8",
+						"::ffff:172.30.32.2"}
+				},
+				wantProblems: 0,
+			},
+			{
+				// Checked under its own name, in the message the other two lists
+				// get, so the operator is pointed at the entry they wrote — and a
+				// typo here is a Supervisor whose identity is silently never
+				// believed.
+				name: "every bad identity proxy is reported under http.identityProxies",
+				mutate: func(c *config.Config) {
+					c.HTTP.IdentityProxies = []string{"not-an-ip", "172.30.32.2", "172.30.32.2:8080"}
+				},
+				wantProblems: 2,
+				want: []string{
+					`http.identityProxies[0]: "not-an-ip" is not an IP address or a CIDR prefix such as 192.0.2.0/24`,
+					`http.identityProxies[2]: "172.30.32.2:8080" is not an IP address or a CIDR prefix`,
+				},
+				unwanted: []string{"http.identityProxies[1]", "http.trustedProxies", "http.trustedHops"},
+			},
+			{
 				name: "a negative memory limit, which debug.SetMemoryLimit would silently leave " +
 					"unchanged rather than reject",
 				mutate:       func(c *config.Config) { c.Runtime.MemoryLimitMiB = -1 },
@@ -1835,6 +1871,97 @@ func TestTrustedHops(t *testing.T) {
 				}
 				if rendered := prefixStrings(got); rendered != tc.want {
 					t.Errorf("TrustedHopPrefixes() for %q = [%s], want [%s]",
+						tc.entries, rendered, tc.want)
+				}
+			})
+		}
+	})
+}
+
+// TestIdentityProxies checks the identity-proxy setting's default and the
+// prefixes it resolves to (issue #1584). See the file header, scenarios 16 and
+// 17; Validate's rows for it are in scenario 7.
+func TestIdentityProxies(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the defaults believe no identity", func(t *testing.T) {
+		// Attributes checked: HTTP.IdentityProxies and the length of
+		// HTTP.IdentityProxyPrefixes() on Defaults().
+		t.Parallel()
+
+		// A default identity proxy would be an address whose X-Remote-User-Id
+		// the server believes on a LAN where nobody configured one — any caller
+		// arriving from it could name itself any Home Assistant user.
+		cfg := config.Defaults()
+		if got := cfg.HTTP.IdentityProxies; len(got) != 0 {
+			t.Errorf("HTTP.IdentityProxies = %v, want none", got)
+		}
+		if got := cfg.HTTP.IdentityProxyPrefixes(); len(got) != 0 {
+			t.Errorf("HTTP.IdentityProxyPrefixes() = %v, want none", got)
+		}
+	})
+
+	t.Run("IdentityProxyPrefixes parses entries as TrustedProxyPrefixes does", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name    string
+			entries []string
+			// want is the String() of every returned prefix, comma-joined.
+			want string
+		}{
+			{
+				name:    "a bare IPv4 address is a /32, in order with a network",
+				entries: []string{"172.30.32.2", "fd00::/8"},
+				want:    "172.30.32.2/32,fd00::/8",
+			},
+			{
+				name:    "a bare IPv6 address is a /128",
+				entries: []string{"fd00::1"},
+				want:    "fd00::1/128",
+			},
+			{
+				name:    "a network with host bits set is masked",
+				entries: []string{"172.30.33.9/23"},
+				want:    "172.30.32.0/23",
+			},
+			{
+				name:    "an IPv4-mapped address is its IPv4 /32",
+				entries: []string{"::ffff:172.30.32.2"},
+				want:    "172.30.32.2/32",
+			},
+			{
+				name:    "an IPv4-mapped network is its IPv4 network, 96 bits shorter",
+				entries: []string{"::ffff:172.30.32.0/119"},
+				want:    "172.30.32.0/23",
+			},
+			{
+				name:    "nil is no prefix",
+				entries: nil,
+				want:    "",
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the number of prefixes IdentityProxyPrefixes
+				// returns, and the String() of each, in order.
+				t.Parallel()
+
+				// The other two lists are set to something else so an identity
+				// list read from either of their fields instead fails the row.
+				h := config.HTTP{
+					IdentityProxies: tc.entries,
+					TrustedProxies:  []string{"10.9.9.9"},
+					TrustedHops:     []string{"10.8.8.8"},
+				}
+				got := h.IdentityProxyPrefixes()
+				if wantLen := len(tc.entries); len(got) != wantLen {
+					t.Errorf("IdentityProxyPrefixes() for %q returned %d prefixes, want %d",
+						tc.entries, len(got), wantLen)
+				}
+				if rendered := prefixStrings(got); rendered != tc.want {
+					t.Errorf("IdentityProxyPrefixes() for %q = [%s], want [%s]",
 						tc.entries, rendered, tc.want)
 				}
 			})

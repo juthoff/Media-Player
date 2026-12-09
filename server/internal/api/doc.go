@@ -207,7 +207,8 @@
 //
 // A third caller presents no token at all: a Home Assistant user the
 // Supervisor identifies on a request it forwards through Ingress, believed
-// only from a peer in Options.TrustedProxies (ingress.go, ADR 0038). The
+// only from a peer in Options.IdentityProxies (ingress.go, ADR 0038 and 0040;
+// Options.TrustedProxies grants no identity). The
 // identity stands in for a device token on every device route and for the
 // admin token on approvePairing and previewPairing alone. Such a request
 // carries the user on its context and no device, since none stands behind it;

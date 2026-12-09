@@ -127,6 +127,12 @@
 //  26. a boot that did not opt in starts no scan (#899) — checks: that the
 //     scan status is idle once ready fires, that no line names a startup
 //     scan, and run's return value
+//  27. the Home Assistant identity is believed only from a configured identity
+//     proxy (#1584) — for the loopback peer listed under http.identityProxies,
+//     and for the same peer listed only under http.trustedProxies, checks: the
+//     status of GET /api/v1/movies carrying only X-Remote-User-Id, the decoded
+//     MovieList where that status is 200, the status of the same request with
+//     no identity header, and run's return value
 //
 // Scenarios 5 and 6 lean on a split internal/api makes and this file does not
 // restate lightly: a token that verifies but names a title the index does not
@@ -772,6 +778,51 @@ func encodeFilm(t *testing.T, path string) {
 	if err := cmd.Run(); err != nil {
 		t.Skipf("skipping: this ffmpeg could not produce the fixture (%v): %s", err, diagnostics.String())
 	}
+}
+
+// homeAssistantUserIDHeader is the header the Home Assistant Supervisor names
+// the logged-in user in, which scenario 27 presents in place of a credential.
+//
+// Written out rather than borrowed from internal/api, whose constant is
+// unexported, for the reason signingKeyFile is: the name is a promise to the
+// Supervisor and to the contract's ingressAuth scheme, so renaming it has to be
+// a deliberate act on both sides.
+const homeAssistantUserIDHeader = "X-Remote-User-Id"
+
+// homeAssistantUserID is a Home Assistant user id in the shape the Supervisor
+// sends, 32 hexadecimal characters (#1294).
+const homeAssistantUserID = "8d7f3e2a1b0c4d5e6f708192a3b4c5d6"
+
+// getAsHomeAssistantUser performs one GET against the running server with no
+// credential, carrying userID in homeAssistantUserIDHeader when it is not
+// empty, and returns the response and its body.
+//
+// A helper of its own rather than a header parameter on request, which every
+// other scenario calls and none of them needs one for.
+func getAsHomeAssistantUser(t *testing.T, addr net.Addr, path, userID string) (*http.Response, []byte) {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+addr.String()+path, nil)
+	if err != nil {
+		t.Fatalf("building GET %s: %v", path, err)
+	}
+	if userID != "" {
+		req.Header.Set(homeAssistantUserIDHeader, userID)
+	}
+
+	// A client of its own with a timeout, for the reason get gives.
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("reading the response body of GET %s: %v", path, err)
+	}
+	return resp, body
 }
 
 // TestRun drives the server end to end. See the file header for the scenario
@@ -2494,6 +2545,86 @@ func TestRun(t *testing.T) {
 		cancel()
 		if err := <-server.done; err != nil {
 			t.Errorf("run() = %v, want nil", err)
+		}
+	})
+
+	t.Run("the Home Assistant identity is believed only from a configured identity proxy", func(t *testing.T) {
+		// Attributes checked: the status of GET /api/v1/movies carrying only
+		// X-Remote-User-Id, the decoded MovieList when that status is 200, the
+		// status of the same request without the header, and run's return value.
+		t.Parallel()
+
+		// The wiring is what is under test: internal/config reads both lists and
+		// internal/api decides on api.Options.IdentityProxies, each on its own
+		// tests, and only run joins them. The peer is this test's own loopback
+		// connection, so listing 127.0.0.1 is listing the client. Dropping the
+		// IdentityProxies line from run fails the first case; feeding it the
+		// trusted proxies instead fails both.
+		for _, tc := range []struct {
+			// name says which list names the loopback peer.
+			name string
+			// httpYAML is the http section of the configuration file.
+			httpYAML string
+			// want is the status the identity alone earns.
+			want int
+		}{
+			{
+				name:     "listed under http.identityProxies",
+				httpYAML: "http:\n  identityProxies:\n    - 127.0.0.1\n",
+				want:     http.StatusOK,
+			},
+			{
+				name:     "listed only under http.trustedProxies",
+				httpYAML: "http:\n  trustedProxies:\n    - 127.0.0.1\n",
+				want:     http.StatusUnauthorized,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				configPath := filepath.Join(t.TempDir(), "config.yaml")
+				if err := os.WriteFile(configPath, []byte(tc.httpYAML), 0o600); err != nil {
+					t.Fatalf("writing the configuration file: %v", err)
+				}
+
+				ctx, cancel := context.WithCancel(t.Context())
+				server := startServer(t, ctx,
+					"--config", configPath,
+					"--http-addr", "127.0.0.1:0",
+					"--data-dir", filepath.Join(t.TempDir(), "data"),
+				)
+
+				resp, body := getAsHomeAssistantUser(t, server.addr, "/api/v1/movies", homeAssistantUserID)
+				if resp.StatusCode != tc.want {
+					t.Errorf("GET /api/v1/movies carrying only %s from the loopback peer %s = %d, "+
+						"want %d (body: %s)", homeAssistantUserIDHeader, tc.name, resp.StatusCode,
+						tc.want, body)
+				}
+				if resp.StatusCode == http.StatusOK {
+					// Decoded into the contract's own type, so a 200 that is not
+					// the film listing — a fallback page, say — is not mistaken
+					// for the device route answering.
+					var movies gen.MovieList
+					if err := json.Unmarshal(body, &movies); err != nil {
+						t.Errorf("decoding the film listing the identity earned: %v (body: %s)", err, body)
+					}
+					if movies.Total != 0 || len(movies.Items) != 0 {
+						t.Errorf("listMovies on a boot with no libraries = %+v, want an empty list", movies)
+					}
+				}
+
+				// The route is behind a credential either way, so the status
+				// above is the header's doing rather than an open route's.
+				if resp, body := getAsHomeAssistantUser(t, server.addr, "/api/v1/movies", ""); resp.StatusCode != http.StatusUnauthorized {
+					t.Errorf("GET /api/v1/movies with no identity header and no token = %d, want %d "+
+						"(body: %s)", resp.StatusCode, http.StatusUnauthorized, body)
+				}
+
+				cancel()
+				if err := <-server.done; err != nil {
+					t.Errorf("run() = %v, want nil", err)
+				}
+			})
 		}
 	})
 }

@@ -16,6 +16,10 @@ Extended 2026-12-08 by [0038](0038-acquire-device-tokens-through-the-device-gran
 the same `http.trustedProxies` list decides whether a request's Home Assistant identity headers are
 believed.
 
+Extended 2026-12-09 by [0040](0040-believe-the-home-assistant-identity-only-from-proxies-listed-for-it.md):
+that identity is decided by a list of its own, `http.identityProxies`, and `http.trustedProxies`
+again decides only whose `X-Forwarded-For` is read.
+
 ## Context
 
 Three things key on the address a pairing request is attributed to:

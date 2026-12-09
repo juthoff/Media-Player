@@ -18,6 +18,10 @@
 # The 4 is the peak number of concurrent children (the scanner's two probes, never overlapping its
 # one thumbnail or conversion) plus two spare uids for a quarantined one (#1159, ADR 0033, "Why
 # four"); raise it with any stage's concurrency, or runs queue in the lease pool.
+# The identity proxy is fixed at the Supervisor, 172.30.32.2, the one peer that replaces the
+# X-Remote-User-* headers with the logged-in user's own (#1294): whoever is listed there reads the
+# library with no credential, so it is not a list the form may grow, and it does not follow
+# trusted_proxies, which only says whose X-Forwarded-For is read (#1584, ADR 0040).
 # Every other server setting is an option,
 # except the three README.md's parity table names as not offered (#44).
 #
@@ -39,7 +43,7 @@ def section(key): if length > 0 then {(key): .} else {} end;
 {
   runtime: ({childUid: 2001, childGid: 2001, childUidCount: 4} + setint("memoryLimitMiB"; .memory_limit_mib)),
   http: (
-    {addr: ":8080"}
+    {addr: ":8080", identityProxies: ["172.30.32.2"]}
     + setint("maxConnections"; .max_connections)
     + setint("maxConnectionsPerAddress"; .max_connections_per_address)
     + setint("maxConnectionsPerAddressGroup"; .max_connections_per_address_group)

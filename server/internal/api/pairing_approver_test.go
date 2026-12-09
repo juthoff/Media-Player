@@ -3,7 +3,9 @@
 //
 // The Supervisor's proxy adds X-Remote-User-Id and X-Remote-User-Name to every
 // request it forwards, replacing whatever a browser sent. The server believes
-// them only when the connecting peer is inside Options.TrustedProxies. Of the
+// them only when the connecting peer is inside Options.IdentityProxies, a list
+// apart from Options.TrustedProxies since #1584: a peer trusted for
+// X-Forwarded-For is not thereby believed about who is asking. Of the
 // administration routes, only approvePairing (and previewPairing) take them in
 // place of the admin token; the user is recorded on the device it lets in and
 // returned as Device.approvedBy. The device operations accept the same identity
@@ -12,9 +14,9 @@
 // Package api_test, through the real handler, authenticator and index, for the
 // reason pairing_test.go gives: what is pinned is only real once it has been
 // through the database. Every scenario configures hopOptions() — the add-on's
-// split, the ingress proxy (172.30.32.2) trusted as a peer and the bridge
-// gateway (172.30.32.1) only as a hop — unless it is about a server configured
-// otherwise. Pairings are started from httptest's default address, so their
+// split, the ingress proxy (172.30.32.2) trusted as a peer and listed as the
+// one identity proxy, and the bridge gateway (172.30.32.1) only as a hop —
+// unless it is about a server configured otherwise. Pairings are started from httptest's default address, so their
 // claims come from there too; only the approval travels through the proxy.
 //
 // Most refusals below end with a control: the same attempt approved by the
@@ -27,7 +29,7 @@
 //     the status code, Device.Name, Device.approvedBy.id and .name; the
 //     approvedBy listDevices shows for that device; the status code,
 //     DeviceToken.Token, Device.Id and Device.approvedBy of the claim
-//  2. the identity is believed from no peer but a trusted proxy — checks, per
+//  2. the identity is believed from no peer but an identity proxy — checks, per
 //     peer (a LAN client, the trusted hop, a LAN client naming the proxy in
 //     X-Forwarded-For): the status code and Error.Code of the approval, the
 //     status of a claim afterwards (still pending), and the control
@@ -66,17 +68,27 @@
 //  12. a repeated identity header is no identity — checks, per header
 //     (X-Remote-User-Id twice, X-Remote-User-Name twice): the status code and
 //     Error.Code, and the control
-//  13. the trusted proxy's address in IPv4-mapped IPv6 form is believed —
+//  13. the identity proxy's address in IPv4-mapped IPv6 form is believed —
 //     checks: the status code and Device.approvedBy
 //  14. with no admin token configured, the identity still approves — checks:
 //     the status code and Error.Code of an admin-token approval through the
 //     proxy without the identity, then the status code and Device.approvedBy
 //     of the identity's
+//  15. a trusted proxy that is not an identity proxy carries no identity
+//     (#1584) — checks: the status code and Error.Code of approvePairing and
+//     of previewPairing from the trusted proxy, the status of a claim
+//     afterwards (still pending), and the status code and absent approvedBy
+//     of an admin approval on the same handler
+//  16. an identity proxy is believed although it is not a trusted proxy
+//     (#1584) — checks, per configuration (no trusted proxy at all, a trusted
+//     proxy elsewhere): the status code, deviceName and expiresAt of
+//     previewPairing, and the status code and Device.approvedBy of
+//     approvePairing
 //
 // Out of scope:
 //   - Which peers are trusted and how X-Forwarded-For is walked. pairing_test.go
-//     (scenarios 35 to 38) and ratelimit_test.go own that rule; scenario 2
-//     asserts only that the identity follows the same peer test.
+//     (scenarios 35 to 39) and ratelimit_test.go own that rule; scenarios 2,
+//     15 and 16 assert only which peers the identity is believed from.
 //   - Which other routes the identity authorises. ingress_device_test.go drives
 //     the device operations it reaches (#1560) and startScan and getScanStatus,
 //     which it does not; auth_test.go and contract_auth_test.go walk every route
@@ -90,6 +102,7 @@ package api_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -275,7 +288,7 @@ func TestApprovePairingAsHomeAssistantUser(t *testing.T) {
 		}
 	})
 
-	t.Run("the identity is believed from no peer but a trusted proxy", func(t *testing.T) {
+	t.Run("the identity is believed from no peer but an identity proxy", func(t *testing.T) {
 		t.Parallel()
 
 		tests := []struct {
@@ -742,12 +755,12 @@ func TestApprovePairingAsHomeAssistantUser(t *testing.T) {
 		}
 	})
 
-	t.Run("the trusted proxy's address in IPv4-mapped IPv6 form is believed", func(t *testing.T) {
+	t.Run("the identity proxy's address in IPv4-mapped IPv6 form is believed", func(t *testing.T) {
 		// Attributes checked: the status code and Device.approvedBy.
 		t.Parallel()
 
 		// A dual-stack listener reports an IPv4 peer in this form; it is the
-		// same proxy, and the trusted prefix is written in IPv4.
+		// same proxy, and the identity prefix is written in IPv4.
 		handler := newHandler(t, hopOptions())
 		session := startSession(t, handler, "Kitchen tablet")
 
@@ -767,11 +780,12 @@ func TestApprovePairingAsHomeAssistantUser(t *testing.T) {
 		db := openIndex(t)
 		logger := storagetest.DiscardLogger()
 		handler := newHandler(t, api.Options{
-			DB:             db,
-			Logger:         logger,
-			Auth:           newAuth(t, db, logger, auth.Options{AdminToken: ""}),
-			TrustedProxies: hopOptions().TrustedProxies,
-			TrustedHops:    hopOptions().TrustedHops,
+			DB:              db,
+			Logger:          logger,
+			Auth:            newAuth(t, db, logger, auth.Options{AdminToken: ""}),
+			TrustedProxies:  hopOptions().TrustedProxies,
+			TrustedHops:     hopOptions().TrustedHops,
+			IdentityProxies: hopOptions().IdentityProxies,
 		})
 		session := startSession(t, handler, "Kitchen tablet")
 
@@ -784,6 +798,83 @@ func TestApprovePairingAsHomeAssistantUser(t *testing.T) {
 		assertApprovedBy(t,
 			approveWith(t, handler, session.UserCode, proxyAddr, identity(haUserID, haUserName)),
 			haUserID, haUserName)
+	})
+
+	t.Run("a trusted proxy that is not an identity proxy carries no identity", func(t *testing.T) {
+		// Attributes checked: the status code and Error.Code of approvePairing
+		// and of previewPairing from the trusted proxy, the claim's status
+		// afterwards, and the status code and absent approvedBy of an admin
+		// approval on the same handler.
+		t.Parallel()
+
+		// Issue #1584: an operator who lists a proxy for X-Forwarded-For has not
+		// said it strips and rewrites X-Remote-User-Id. Only IdentityProxies
+		// says that, and here it is empty.
+		handler := newHandler(t, api.Options{
+			TrustedProxies: hopOptions().TrustedProxies,
+			TrustedHops:    hopOptions().TrustedHops,
+		})
+		session := startSession(t, handler, "Kitchen tablet")
+
+		assertRefused(t, approveWith(t, handler, session.UserCode, proxyAddr, identity(haUserID, haUserName)),
+			http.StatusUnauthorized, "unauthorized")
+		assertRefused(t, previewWith(t, handler, session.UserCode, proxyAddr, identity(haUserID, haUserName)),
+			http.StatusUnauthorized, "unauthorized")
+
+		// Still waiting: the refused approval approved nothing.
+		if polled := claimPairing(t, handler, session.DeviceCode); polled.Code != http.StatusAccepted {
+			t.Fatalf("a claim after the refused approval = %d, want %d (body: %s)",
+				polled.Code, http.StatusAccepted, polled.Body)
+		}
+
+		// The control: the route answers an approver this server does accept,
+		// and records no Home Assistant user for it.
+		admin := approvePairing(t, handler, session.UserCode)
+		if admin.Code != http.StatusOK {
+			t.Fatalf("the admin approval afterwards = %d, want %d (body: %s)", admin.Code, http.StatusOK, admin.Body)
+		}
+		assertAbsent(t, admin, "approvedBy")
+	})
+
+	t.Run("an identity proxy is believed although it is not a trusted proxy", func(t *testing.T) {
+		t.Parallel()
+
+		ingressProxy := []netip.Prefix{netip.MustParsePrefix("172.30.32.2/32")}
+		tests := []struct {
+			name string
+			// trusted is Options.TrustedProxies, never holding the peer.
+			trusted []netip.Prefix
+		}{
+			{name: "with no trusted proxy at all", trusted: nil},
+			{
+				name:    "beside a trusted proxy elsewhere",
+				trusted: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the status code, deviceName and expiresAt of
+				// the preview, then the status code and Device.approvedBy of the
+				// approval.
+				t.Parallel()
+
+				// The two lists are independent: the peer delivering the identity
+				// need not be one whose X-Forwarded-For is read.
+				handler := newHandler(t, api.Options{
+					TrustedProxies:  tc.trusted,
+					IdentityProxies: ingressProxy,
+				})
+				session := startSession(t, handler, "Kitchen tablet")
+
+				assertPreview(t,
+					previewWith(t, handler, session.UserCode, proxyAddr, identity(haUserID, haUserName)),
+					"Kitchen tablet", session.ExpiresAt)
+				assertApprovedBy(t,
+					approveWith(t, handler, session.UserCode, proxyAddr, identity(haUserID, haUserName)),
+					haUserID, haUserName)
+			})
+		}
 	})
 }
 

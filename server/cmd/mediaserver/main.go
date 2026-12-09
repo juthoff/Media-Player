@@ -532,20 +532,21 @@ func run(
 	startedAt := time.Now()
 
 	server, err := api.New(api.Options{
-		Logger:         logger,
-		DB:             db,
-		Scanner:        scan,
-		Streamer:       stream,
-		Auth:           credentials,
-		Version:        version,
-		StartedAt:      startedAt,
-		ThumbnailDir:   cfg.ThumbnailDir(),
-		SubtitleDir:    cfg.SubtitleDir(),
-		LibraryIDs:     libraryIDs(libraries),
-		AllowedHosts:   cfg.HTTP.AllowedHosts,
-		TrustedProxies: cfg.HTTP.TrustedProxyPrefixes(),
-		TrustedHops:    cfg.HTTP.TrustedHopPrefixes(),
-		WebUI:          ui,
+		Logger:          logger,
+		DB:              db,
+		Scanner:         scan,
+		Streamer:        stream,
+		Auth:            credentials,
+		Version:         version,
+		StartedAt:       startedAt,
+		ThumbnailDir:    cfg.ThumbnailDir(),
+		SubtitleDir:     cfg.SubtitleDir(),
+		LibraryIDs:      libraryIDs(libraries),
+		AllowedHosts:    cfg.HTTP.AllowedHosts,
+		TrustedProxies:  cfg.HTTP.TrustedProxyPrefixes(),
+		TrustedHops:     cfg.HTTP.TrustedHopPrefixes(),
+		IdentityProxies: cfg.HTTP.IdentityProxyPrefixes(),
+		WebUI:           ui,
 	})
 	if err != nil {
 		return err

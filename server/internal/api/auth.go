@@ -64,7 +64,10 @@ var openPatterns = map[string]bool{
 // failures against it are guesses at the admin token rather than at a pairing
 // code. A Home Assistant user may also reach it through Ingress (ADR 0038); for
 // them the failures are wrong pairing codes, counted against the browser's
-// address the Supervisor forwards, and the same budget bounds both.
+// address the Supervisor forwards, and the same budget bounds both. That
+// address is read only while the Supervisor is also a trusted proxy: an
+// identity proxy that is not one has its own address counted, so every user
+// behind it shares one budget (ADR 0040).
 //
 // The fourth is previewPairing, which answers the same question about a code
 // that approvePairing does and so shares its budget: otherwise it would be a

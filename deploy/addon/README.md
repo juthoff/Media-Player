@@ -120,8 +120,9 @@ config.yaml  ──schema──►  HA add-on UI  ──user input──►  /da
                                          /tmp/mediaserver.yaml (0600)  ──MEDIAPLAYER_CONFIG──►  mediaserver
 ```
 
-The add-on fixes three settings instead of offering them: the data directory is `/data`, the
-directory the Supervisor persists; the listen address is `:8080`; and the child identity,
+The add-on fixes four settings instead of offering them: the data directory is `/data`, the
+directory the Supervisor persists; the listen address is `:8080`; the identity proxy,
+`http.identityProxies`, is the Supervisor, `172.30.32.2` (#1584); and the child identity,
 `runtime.childUid`/`childGid`, is `2001`, the `mediachild` account, with `runtime.childUidCount`
 `4`, so each concurrent child leases its own uid from 2001–2004 (#1111). An optional option left empty
 is omitted from the generated file, so the server's own default applies. A blank `log.level`, for
@@ -529,6 +530,7 @@ accepts has a row:
 | `http.allowedHosts` | `allowed_hosts` | list of strings |
 | `http.trustedProxies` | `trusted_proxies` | list of strings, defaults to the Supervisor |
 | `http.trustedHops` | `trusted_hops` | list of strings, defaults to Core |
+| `http.identityProxies` | fixed | `172.30.32.2`, the Supervisor: the one peer whose `X-Remote-User-*` headers are believed, never something an operator can widen ([#1584](https://github.com/juthoff/Media-Player/issues/1584)) |
 | `data.dir` | fixed | `/data`, the directory the Supervisor persists |
 | `log.level` | `log_level` | `list(debug\|info\|warn\|error)?` |
 | `log.format` | `log_format` | `list(text\|json)?` |
@@ -591,9 +593,10 @@ operation through Ingress by the Home Assistant identity
 served under the Ingress prefix, asks the server once whether that is so, with one library request
 that carries no token. Answered 200, it opens the library without the pairing screen, removes a
 `media-player.device-token` an earlier version left in Home Assistant's `localStorage`, and writes
-none. If `trusted_proxies` is emptied, or the panel is reached through a proxy that is not listed
-there, that request answers 401 and the panel pairs like a browser on the LAN port, token
-included. A browser on host port 8080 is never asked and pairs as before. Not yet checked on the
+none. If the panel's requests reach the server from any address but the Supervisor's,
+`172.30.32.2`, that request answers 401 and the panel pairs like a browser on the LAN port, token
+included. The `trusted_proxies` option has no part in that. A browser on host port 8080 is never
+asked and pairs as before. Not yet checked on the
 Pi: the record above predates this change.
 
 Removing the token from the browser does not revoke it. A device that was paired through the
@@ -601,13 +604,17 @@ sidebar before this change stays in `listDevices`, and its token, which other pa
 read while it sat on Home Assistant's origin, still works on host port 8080. Revoke such devices
 with `revokeDevice` once the sidebar has been opened with the new version.
 
-`trusted_proxies` also decides who is a Home Assistant user
+**Who is a Home Assistant user is not an option.** `options-to-config.jq` writes
+`http.identityProxies` as the Supervisor, `172.30.32.2`, on every start
 ([ADR 0038](../../docs/decisions/0038-acquire-device-tokens-through-the-device-grant-with-home-assistant-approvers.md),
-[#1295](https://github.com/juthoff/Media-Player/issues/1295)). Only a request whose connecting peer
-is listed there has its `X-Remote-User-Id` and `X-Remote-User-Name` believed, and such a user may
-approve a pairing without the admin token. `trusted_hops` does not count. So an entry there that is
-not the Supervisor lets that container approve devices as any Home Assistant user it names, and an
-emptied `trusted_proxies` leaves approval to the admin token alone.
+[ADR 0040](../../docs/decisions/0040-believe-the-home-assistant-identity-only-from-proxies-listed-for-it.md),
+[#1584](https://github.com/juthoff/Media-Player/issues/1584)). Only a request whose connecting peer
+is that address has its `X-Remote-User-Id` and `X-Remote-User-Name` believed, and such a user reads
+the library without a device token and may approve a pairing without the admin token.
+`trusted_proxies` and `trusted_hops` do not count: an entry added to either is read for
+`X-Forwarded-For` and names no user, and emptying `trusted_proxies` does not switch the identity
+off. An install updated from a version where `trusted_proxies` decided both needs no change to its
+options.
 
 **The Ingress `Host` passes the Host check as is.** The Supervisor's proxy reaches the container
 under a `Host` that
@@ -616,8 +623,9 @@ without an `allowed_hosts` entry, so the add-on sets no default. This was confir
 Supervisor ([#764](https://github.com/juthoff/Media-Player/issues/764)). Should a later Supervisor
 change that, the add-on log names the cause: a `421 misdirected_request` line carries the `Host` to
 list under `allowed_hosts`. A `401` on every API request through the sidebar would instead mean the
-server no longer believes the identity headers: the Supervisor's address has changed, or
-`trusted_proxies` no longer lists it. The panel then shows the pairing screen.
+server no longer believes the identity headers: the Supervisor's address is no longer the
+`172.30.32.2` that `options-to-config.jq` fixes as the identity proxy. The panel then shows the
+pairing screen.
 
 **Each library root is its own mount.** The library is several independent roots, each declaring its
 own type, so each maps to a separate Home Assistant network storage mount and a separate entry in

@@ -58,6 +58,7 @@ kind: it gathers a decision first recorded in a code comment and the contract.
 | [0037](0037-order-progress-writes-by-client-time.md) | Order progress writes by the client's sample time |
 | [0038](0038-acquire-device-tokens-through-the-device-grant-with-home-assistant-approvers.md) | Acquire every device token through the device grant, with Home Assistant users as approvers |
 | [0039](0039-a-home-assistant-user-has-no-device.md) | A Home Assistant user authorised through Ingress has no device |
+| [0040](0040-believe-the-home-assistant-identity-only-from-proxies-listed-for-it.md) | Believe the Home Assistant identity only from proxies listed for it |
 
 ## Writing a new one
 
