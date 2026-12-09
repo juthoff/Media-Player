@@ -146,10 +146,12 @@
 // # The device field
 //
 // The payload names the device the URL was issued to, which internal/api takes
-// from the credential that authenticated the createStreamUrl request. It is
-// attribution and not authorisation; UnpairedDevice carries what the contract
-// requires of the field, why nothing at stream time branches on it, and what a
-// token minted for no identified device holds instead.
+// from the credential that authenticated the createStreamUrl request; for a
+// Home Assistant user identified through Ingress, who has no device, it names
+// the user instead (ADR 0039). It is attribution and not authorisation;
+// UnpairedDevice carries what the contract requires of the field, why nothing
+// at stream time branches on it, and what a token minted for no identified
+// device holds instead.
 //
 // That is the thing to hold in mind about revocation, and internal/auth says the
 // same from its side. Revoking a device stops its next API request; the stream

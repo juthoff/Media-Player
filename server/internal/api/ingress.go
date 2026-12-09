@@ -21,6 +21,9 @@ const homeAssistantUserNameHeader = "X-Remote-User-Name"
 // homeAssistantIDMaxLength is the longest X-Remote-User-Id believed. Home
 // Assistant's ids are 32 hexadecimal characters (#1294); the bound leaves room
 // for another format without letting a header of any length reach the index.
+//
+// INVARIANT: the id is also signed into a stream token (stream.go): about 300
+// of streaming.MaxTokenLength's 1024 bytes here, and Verify refuses more.
 const homeAssistantIDMaxLength = 128
 
 // homeAssistantNameMaxLength is the longest login name believed, in runes after
@@ -28,15 +31,27 @@ const homeAssistantIDMaxLength = 128
 // short labels shown in the same device list.
 const homeAssistantNameMaxLength = deviceNameMaxLength
 
-// approverPatterns are the routes a Home Assistant user identified through
-// Ingress may reach in place of the admin token (ADR 0038).
+// homeAssistantDevicePrefix is what precedes a Home Assistant user's id in the
+// device slot of a stream URL issued to them through Ingress.
+//
+// No device stands behind such a request (ADR 0039), and the slot is
+// attribution only, so it names the user instead. The prefix keeps the result
+// from ever reading as a device id, which is "dv_" and base32.
+const homeAssistantDevicePrefix = "homeassistant:"
+
+// approverPatterns are the administration routes a Home Assistant user
+// identified through Ingress may reach in place of the admin token (ADR 0038).
 //
 // Only approvePairing and previewPairing, which looks a code up the way an
 // approval would and changes nothing. Every Home Assistant user may approve a
-// device, and that is all the identity grants: every other administration route
-// ignores the headers and keeps asking for the admin token, because a household
-// member who can reach the sidebar is not thereby trusted to list, revoke or
-// issue devices, or to start a scan.
+// device, and that is all the identity grants under adminPrefix: every other
+// administration route ignores the headers and keeps asking for the admin
+// token, because a household member who can reach the sidebar is not thereby
+// trusted to list, revoke or issue devices, or to start a scan.
+//
+// The device routes are not listed here and need no list: every route behind
+// requireDevice accepts the identity in place of a device token (ADR 0038,
+// #1560), which authenticate decides by tier.
 var approverPatterns = map[string]bool{
 	// INVARIANT: an entry must refuse a body that is not JSON (body.go), which
 	// is the CSRF defence: the identity rides Home Assistant's ambient Ingress
@@ -49,17 +64,23 @@ var approverPatterns = map[string]bool{
 	"POST /api/v1/admin/pairing/preview": true,
 }
 
-// approverKey is the context key the Home Assistant user who approved a request
-// is carried under, unforgeable outside this package for the reason deviceKey
-// is.
-type approverKey struct{}
+// ingressUserKey is the context key the Home Assistant user who authorised a
+// request is carried under, unforgeable outside this package for the reason
+// deviceKey is.
+type ingressUserKey struct{}
 
-// approverFromContext returns the Home Assistant user authenticate identified
-// for this request, and whether there was one. There is none on a request the
-// admin token authorised.
-func approverFromContext(ctx context.Context) (library.Approver, bool) {
-	approver, ok := ctx.Value(approverKey{}).(library.Approver)
-	return approver, ok
+// ingressUserFromContext returns the Home Assistant user authenticate
+// identified for this request, and whether there was one. There is none on a
+// request a device token or the admin token authorised.
+func ingressUserFromContext(ctx context.Context) (library.Approver, bool) {
+	user, ok := ctx.Value(ingressUserKey{}).(library.Approver)
+	return user, ok
+}
+
+// withIngressUser returns r carrying user as the Home Assistant user who
+// authorised it, for ingressUserFromContext to read back.
+func withIngressUser(r *http.Request, user library.Approver) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), ingressUserKey{}, user))
 }
 
 // ingressUser returns the Home Assistant user a request carries, and whether it

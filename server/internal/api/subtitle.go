@@ -10,10 +10,11 @@ import (
 // GetSubtitle serves a subtitle track's cached WebVTT file by its subtitle id.
 //
 // Authenticated, per ADR 0025: unlike getImage's thumbnail, a subtitle file
-// carries a title's spoken dialogue, so it sits behind the device token the
-// rest of the catalog does rather than treating the id as the capability. The
-// web client fetches it with that token and hands <track> a Blob URL, which is
-// why no Access-Control-Allow-Origin is sent here or anywhere (ADR 0019).
+// carries a title's spoken dialogue, so it sits behind the credential the rest
+// of the catalog does — a device token, or a Home Assistant user through
+// Ingress (ADR 0038) — rather than treating the id as the capability. The web
+// client fetches it with that credential and hands <track> a Blob URL, which
+// is why no Access-Control-Allow-Origin is sent here or anywhere (ADR 0019).
 //
 // Everything else follows GetImage, whose doc comment carries the full
 // reasoning: a malformed id and an id naming no cached file answer the same

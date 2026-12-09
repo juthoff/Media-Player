@@ -303,11 +303,13 @@ type HTTP struct {
 	// It also decides who is a Home Assistant user (ADR 0038): only a request
 	// whose connecting peer is inside one of these prefixes has its
 	// X-Remote-User-Id and X-Remote-User-Name believed, and such a user may
-	// approve a pairing in place of the admin token. A TrustedHops entry is not
-	// enough. An entry here that is not the Supervisor therefore also hands that
-	// address the power to approve devices as any Home Assistant user it names.
-	// Nothing else in internal/api reads it; the connection caps above count the
-	// connection's own address regardless.
+	// approve a pairing in place of the admin token and, in place of a device
+	// token, read the library, play it and record progress (#1560). A
+	// TrustedHops entry is not enough. An entry here that is not the Supervisor
+	// therefore also hands that address the whole library and the power to
+	// approve devices, as any Home Assistant user it names, with no credential
+	// at all. Nothing else in internal/api reads it; the connection caps above
+	// count the connection's own address regardless.
 	TrustedProxies []string
 
 	// TrustedHops are addresses believed as hops inside a trusted proxy's

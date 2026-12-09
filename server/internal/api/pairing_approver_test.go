@@ -3,9 +3,11 @@
 //
 // The Supervisor's proxy adds X-Remote-User-Id and X-Remote-User-Name to every
 // request it forwards, replacing whatever a browser sent. The server believes
-// them only when the connecting peer is inside Options.TrustedProxies, and only
-// on approvePairing, where they stand in for the admin token. The user is
-// recorded on the device it lets in and returned as Device.approvedBy.
+// them only when the connecting peer is inside Options.TrustedProxies. Of the
+// administration routes, only approvePairing (and previewPairing) take them in
+// place of the admin token; the user is recorded on the device it lets in and
+// returned as Device.approvedBy. The device operations accept the same identity
+// in place of a device token (#1560), which ingress_device_test.go covers.
 //
 // Package api_test, through the real handler, authenticator and index, for the
 // reason pairing_test.go gives: what is pinned is only real once it has been
@@ -75,9 +77,10 @@
 //   - Which peers are trusted and how X-Forwarded-For is walked. pairing_test.go
 //     (scenarios 35 to 38) and ratelimit_test.go own that rule; scenario 2
 //     asserts only that the identity follows the same peer test.
-//   - Whether the identity authorises any route but approvePairing beyond the
-//     four admin operations scenario 8 drives. auth_test.go and
-//     contract_auth_test.go walk every route against the contract's schemes.
+//   - Which other routes the identity authorises. ingress_device_test.go drives
+//     the device operations it reaches (#1560) and startScan and getScanStatus,
+//     which it does not; auth_test.go and contract_auth_test.go walk every route
+//     against the contract's schemes.
 //   - What the stored columns look like. storage's pairing_approver_test.go
 //     asserts them; auth's service_approver_test.go the service between.
 //   - A device token sent beside a valid identity, and a wrong admin token

@@ -50,7 +50,7 @@ var openPatterns = map[string]bool{
 	"POST /api/v1/pairing":       true,
 	"POST /api/v1/pairing/claim": true,
 	// GET /api/v1/subtitles/{id} is absent on purpose, though <track src> cannot send
-	// a header either: clients fetch it with the device token and hand over a Blob (ADR 0025).
+	// a header either: clients fetch it with their credential and hand over a Blob (ADR 0025).
 }
 
 // limitedPatterns are the routes the pairing rate limit covers, spelled as the
@@ -93,7 +93,8 @@ type requirement int
 const (
 	// requireNone is a route reachable with no credential.
 	requireNone requirement = iota
-	// requireDevice is a route any paired device may reach.
+	// requireDevice is a route any paired device may reach, and a Home
+	// Assistant user identified through Ingress in a device's place (ADR 0038).
 	requireDevice
 	// requireAdmin is a route only the admin token reaches.
 	requireAdmin
@@ -114,16 +115,18 @@ type deviceKey struct{}
 // deviceFromContext returns the device that authenticated the request, and
 // whether there was one.
 //
-// There is not, on the five open routes. A handler that needs a device is
-// therefore behind requireDevice by construction, and the boolean is the
-// compiler-visible reminder of that rather than a case anyone expects to hit.
+// There is not, on the five open routes, nor on a requireDevice route a Home
+// Assistant user reached through Ingress: that request carries
+// ingressUserFromContext's user and no device (ADR 0039). A handler that needs
+// to name who is asking therefore reads both, and the boolean is what makes it
+// say what it does with neither.
 func deviceFromContext(ctx context.Context) (library.Device, bool) {
 	device, ok := ctx.Value(deviceKey{}).(library.Device)
 	return device, ok
 }
 
 // authenticate refuses a request that does not carry what its route requires,
-// and hands the authenticated device to the ones that do.
+// and hands the device or the Home Assistant user, never both, to the rest.
 //
 // The route is not guessed from the path. It is asked of the mux this
 // middleware wraps — the same mux that is about to route the request — so the
@@ -202,13 +205,30 @@ func (s *Server) authenticate(mux *http.ServeMux) http.Handler {
 			// Ingress user's wrong codes spend the per-address budget an
 			// admin-token guess does.
 			if approver, ok := s.ingressUser(r); ok {
-				mux.ServeHTTP(w, r.WithContext(
-					context.WithValue(r.Context(), approverKey{}, approver)))
+				mux.ServeHTTP(w, withIngressUser(r, approver))
 				return
 			}
 			s.serveAdmin(w, r, mux)
 
 		case requireDevice:
+			// The identity first here too, and alone: a request the Supervisor
+			// delivered is authorised as the Home Assistant user (ADR 0038,
+			// #1560), with no device on its context, since none stands behind it
+			// (ADR 0039). A bearer token sent beside it is not examined, so a
+			// page that still holds a stale one is not refused for it, and no
+			// device is marked as seen by a request that did not need it.
+			//
+			// INVARIANT: the identity rides Home Assistant's ambient Ingress
+			// cookie, so every device route that changes state must refuse a body
+			// that is not JSON (body.go) — the CSRF defence approverPatterns
+			// records for its own routes. upsertProgress is the one such route
+			// today, and it reads its body through decodeBody.
+			// A POST must require that body too (decodeBody; readBody passes an
+			// empty one); ingress_device_test.go scenario 12 walks each POST.
+			if user, ok := s.ingressUser(r); ok {
+				mux.ServeHTTP(w, withIngressUser(r, user))
+				return
+			}
 			device, err := s.auth.Device(r.Context(), bearerToken(r))
 			switch {
 			case errors.Is(err, auth.ErrUnauthenticated):

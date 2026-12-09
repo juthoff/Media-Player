@@ -511,11 +511,12 @@ export interface paths {
          *     `SubtitleTrack.id` from a movie's or an episode's `mediaInfo`; a track
          *     without one has no WebVTT to fetch.
          *
-         *     Authenticated with the device token like every other library read,
-         *     unlike `getImage`: a subtitle carries the film's dialogue, which is
-         *     closer to the film itself than a thumbnail is. A `<track src>` cannot
-         *     carry the bearer header, so a web client fetches the file itself with
-         *     its token and hands the `<track>` element a Blob URL made from the
+         *     Authenticated like every other library read, with the device token or
+         *     a Home Assistant user identified through Ingress in its place, unlike
+         *     `getImage`: a subtitle carries the film's dialogue, which is closer to
+         *     the film itself than a thumbnail is. A `<track src>` cannot carry the
+         *     bearer header, so a web client fetches the file itself with its
+         *     credential and hands the `<track>` element a Blob URL made from the
          *     body. The request is same-origin, so no response carries an
          *     `Access-Control-Allow-Origin` header. See
          *     [ADR 0025](../docs/decisions/0025-authorise-subtitle-fetches-with-the-device-token.md).
@@ -2570,7 +2571,9 @@ export interface components {
         };
         /**
          * @description The token was missing, malformed, unknown or revoked — the device token
-         *     on most routes, the admin token on `/api/v1/admin`.
+         *     on most routes, the admin token on `/api/v1/admin` — and the request
+         *     carried no Home Assistant identity the operation accepts in its place
+         *     (`ingressAuth`).
          */
         Unauthorized: {
             headers: {

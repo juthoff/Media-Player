@@ -386,7 +386,7 @@ func (s *Server) ApprovePairing(w http.ResponseWriter, r *http.Request) {
 		device library.Device
 		err    error
 	)
-	if approver, ok := approverFromContext(r.Context()); ok {
+	if approver, ok := ingressUserFromContext(r.Context()); ok {
 		device, err = s.auth.ApproveAs(r.Context(), approval.UserCode, approver)
 	} else {
 		device, err = s.auth.Approve(r.Context(), approval.UserCode)

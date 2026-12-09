@@ -100,8 +100,13 @@ servers:
 # endpoints (neither can receive a bearer header, so each authenticates itself
 # a different way — see ADR 0010 for the image one), and the two pairing
 # operations a device reaches before it has a token to send.
+#
+# Two alternatives, either of which is enough: a device token, or a Home
+# Assistant user identified through Ingress (ADR 0038, #1560). The operations
+# under /api/v1/admin override this and do not inherit the second.
 security:
   - bearerAuth: []
+  - ingressAuth: []
 
 tags:
   - name: pairing
@@ -828,11 +833,12 @@ paths:
         `SubtitleTrack.id` from a movie's or an episode's `mediaInfo`; a track
         without one has no WebVTT to fetch.
 
-        Authenticated with the device token like every other library read,
-        unlike `getImage`: a subtitle carries the film's dialogue, which is
-        closer to the film itself than a thumbnail is. A `<track src>` cannot
-        carry the bearer header, so a web client fetches the file itself with
-        its token and hands the `<track>` element a Blob URL made from the
+        Authenticated like every other library read, with the device token or
+        a Home Assistant user identified through Ingress in its place, unlike
+        `getImage`: a subtitle carries the film's dialogue, which is closer to
+        the film itself than a thumbnail is. A `<track src>` cannot carry the
+        bearer header, so a web client fetches the file itself with its
+        credential and hands the `<track>` element a Blob URL made from the
         body. The request is same-origin, so no response carries an
         `Access-Control-Allow-Origin` header. See
         [ADR 0025](../docs/decisions/0025-authorise-subtitle-fetches-with-the-device-token.md).
@@ -1377,6 +1383,10 @@ components:
         This token grants read access to the library and the right to record
         playback progress. It does not grant administration — see `adminAuth`.
 
+        Every operation that accepts this token also accepts, in its place, a
+        Home Assistant user identified through Ingress — see `ingressAuth`. A
+        client served through Ingress therefore needs no token and no pairing.
+
         Appropriate to a server reachable only from the home LAN — deliberately
         not OAuth and not sessions. Five operations need no token at all:
         `/healthz`, so a supervisor can probe it; `/stream/{token}` and
@@ -1454,10 +1464,21 @@ components:
         most once, reduced to one line of visible text and recorded as the
         approver's name, which must then fit 64 characters; the id stands in for
         a missing or visibly empty name. A request breaking any of these carries
-        no identity at all. Only `approvePairing` and `previewPairing` accept
-        this scheme, as an alternative to `adminAuth`: every Home Assistant user
-        may look up and approve a device, and no other administration is
-        reachable this way.
+        no identity at all.
+
+        It is accepted wherever a device token is, as an alternative to
+        `bearerAuth`: a Home Assistant user reads the library, resolves stream
+        URLs and records playback progress without pairing anything. No device
+        stands behind such a request, so none appears in `listDevices`; a
+        stream URL issued this way is attributed to the user, and progress goes
+        to the one household profile every device shares. Where a request
+        carries both an identity the server believes and a bearer token, the
+        identity decides and the token is not examined.
+
+        Under `/api/v1/admin`, only `approvePairing` and `previewPairing`
+        accept this scheme, as an alternative to `adminAuth`: every Home
+        Assistant user may look up and approve a device, and no other
+        administration is reachable this way.
 
   parameters:
     MovieId:
@@ -1746,7 +1767,9 @@ components:
     Unauthorized:
       description: |
         The token was missing, malformed, unknown or revoked — the device token
-        on most routes, the admin token on `/api/v1/admin`.
+        on most routes, the admin token on `/api/v1/admin` — and the request
+        carried no Home Assistant identity the operation accepts in its place
+        (`ingressAuth`).
       content:
         application/json:
           schema:

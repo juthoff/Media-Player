@@ -39,9 +39,10 @@ var errCachedFileMissing = errors.New("no cached file")
 // directory could link the stream-signing key, which sits in the same data
 // directory and so on the same device, under a cached file's derivable name,
 // and getImage — which is unauthenticated — would serve it to anyone, and
-// getSubtitle to any paired device. Both answer it with the same 404 as
-// errCachedFileMissing, so a caller learns nothing new, but it is kept distinct
-// so the handler can warn: unlike a miss, it is never an ordinary state.
+// getSubtitle to any paired device or Home Assistant user. Both answer it with
+// the same 404 as errCachedFileMissing, so a caller learns nothing new, but it
+// is kept distinct so the handler can warn: unlike a miss, it is never an
+// ordinary state.
 //
 // This refuses, where the matching gap in storage's refusePlantedIndex (#127)
 // is meant to close with a warning only. What is at stake differs: there it is

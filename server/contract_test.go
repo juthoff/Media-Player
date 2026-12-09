@@ -38,11 +38,15 @@
 //     header and security scheme carries a description (ADR 0007) — checks: the
 //     `description` field of each, reported as a complete list of file:line
 //     locations, behind a floor that fails if the walk found nothing to walk
-//  4. every operation carries the security it is supposed to — checks: each
-//     operation's `security` override against a closed allowlist, in both
-//     directions: that only getHealth, streamMedia, getImage, startPairing and
-//     claimPairing are unauthenticated, and that the six operations under
-//     /api/v1/admin name adminAuth rather than inheriting the device token
+//  4. every operation carries the security it is supposed to — checks: that the
+//     global `security` block is exactly the alternatives bearerAuth then
+//     ingressAuth (ADR 0038, #1560), and each operation's `security` override
+//     against a closed allowlist, in both directions: that only getHealth,
+//     streamMedia, getImage, startPairing and claimPairing are unauthenticated,
+//     that the six admin-only operations under /api/v1/admin name adminAuth
+//     rather than inheriting that pair, that approvePairing and previewPairing
+//     name adminAuth or ingressAuth, and that every other operation inherits
+//     the pair
 //  5. an operation that declares the admin token sits where the middleware looks
 //     for it — checks: every operation's resolved security scheme against its
 //     path, in both directions — that each operation resolving to adminAuth sits
@@ -307,7 +311,8 @@ func soleScheme(list *yaml.Node) (name string, ok bool) {
 //
 // It exists for the operations the allowlist below explicitly grants more than
 // one credential, which soleScheme's doc says must "come back here and say
-// which it accepts".
+// which it accepts", and since #1560 for the global block itself, which is
+// the pair bearerAuth or ingressAuth.
 func schemeAlternatives(list *yaml.Node) (names []string, ok bool) {
 	if list == nil || list.Kind != yaml.SequenceNode || len(list.Content) == 0 {
 		return nil, false
@@ -333,6 +338,9 @@ func schemeAlternatives(list *yaml.Node) (names []string, ok bool) {
 // that care about schemes go through here so that one reading of a `security`
 // block serves both: a resolver that disagreed with itself would let one
 // scenario bless what the other forbids.
+//
+// inherited need not name a scheme: scenario 4 passes inheritedPair, the global
+// alternatives as one string, which no single-scheme override can equal.
 func effectiveScheme(op operation, inherited string) (name string, ok bool) {
 	security := field(op.node, "security")
 	if security == nil {
@@ -923,6 +931,10 @@ func TestContract(t *testing.T) {
 		t.Parallel()
 
 		// The document sets a global requirement and an operation overrides it.
+		// The global one is a pair of alternatives, the device token or a Home
+		// Assistant user identified through Ingress (ADR 0038, #1560): every
+		// device operation is reached either way, so an operation that inherits
+		// it is judged as inheriting both, never one of them alone.
 		// Five are entitled to be open: the health probe, which a supervisor
 		// calls without a token; the stream endpoint, which authenticates on its
 		// token's signature instead; the image endpoint, whose content-addressed
@@ -944,6 +956,10 @@ func TestContract(t *testing.T) {
 			deviceTok = "bearerAuth"
 			adminTok  = "adminAuth"
 			ingressID = "ingressAuth"
+			// inheritedPair stands for the global alternatives in the comparison
+			// below, which reduces every operation to one string. It is no scheme
+			// name, so an override naming a single scheme can never equal it.
+			inheritedPair = deviceTok + " or " + ingressID
 		)
 		want := map[string]string{
 			"getHealth":     open,
@@ -965,12 +981,13 @@ func TestContract(t *testing.T) {
 		// accepts a Home Assistant user through Ingress beside the admin token
 		// because every Home Assistant user may approve a device (ADR 0038), and
 		// previewPairing beside it, so the same user can check the name before
-		// approving; the identity reaches nothing else, which want enforces by
-		// naming no operation with ingressAuth.
+		// approving. Beyond those two and the device operations, which inherit
+		// the identity from the global pair (#1560), it reaches no administration:
+		// want pins every other admin operation to adminAuth alone.
 		//
-		// Mirrored by approverPatterns in internal/api/ingress.go, the routes the
-		// server actually lets the identity reach; nothing checks that the two
-		// agree.
+		// Mirrored by approverPatterns in internal/api/ingress.go, the
+		// administration routes the server actually lets the identity reach;
+		// nothing checks that the two agree.
 		alternatives := map[string][]string{
 			"approvePairing": {adminTok, ingressID},
 			"previewPairing": {adminTok, ingressID},
@@ -988,16 +1005,20 @@ func TestContract(t *testing.T) {
 			t.Fatal("the global `security` block contains an empty requirement, which makes " +
 				"authentication optional document-wide")
 		}
-		// Which scheme it names, not just that it names one. Everything below
-		// compares against deviceTok as the inherited default, and that default is
-		// a constant here rather than a reading of the document — so without this
-		// check, renaming the global requirement would leave every unoverridden
-		// operation still computing bearerAuth, matching, and passing, while the
-		// document actually demanded a different credential.
-		if scheme, ok := soleScheme(global); !ok || scheme != deviceTok {
-			t.Fatalf("the global `security` block names %q, want exactly one requirement naming %q — "+
-				"the per-operation checks below assume that is what an operation inherits",
-				scheme, deviceTok)
+		// Which schemes it names, in which order, not just that it names some.
+		// Everything below compares against inheritedPair as the inherited
+		// default, and that default is a constant here rather than a reading of
+		// the document — so without this check, renaming or dropping either
+		// alternative would leave every unoverridden operation still computing
+		// inheritedPair, matching, and passing, while the document actually
+		// demanded a different credential. Each alternative is a requirement of
+		// its own (ADR 0038, #1560): the device token or the Home Assistant
+		// identity, never both at once.
+		wantGlobal := []string{deviceTok, ingressID}
+		if schemes, ok := schemeAlternatives(global); !ok || !slices.Equal(schemes, wantGlobal) {
+			t.Fatalf("the global `security` block names %q, want exactly the alternatives %q, each a "+
+				"requirement of its own — the per-operation checks below assume that is what an "+
+				"operation inherits", schemes, wantGlobal)
 		}
 
 		byID := make(map[string]operation, len(want))
@@ -1015,9 +1036,12 @@ func TestContract(t *testing.T) {
 				continue
 			}
 
-			// deviceTok is what an operation without an override inherits, which
-			// the check above has just established is what the global block says.
-			got, resolved := effectiveScheme(op, deviceTok)
+			// inheritedPair is what an operation without an override inherits,
+			// which the check above has just established is what the global block
+			// says. An override naming bearerAuth alone resolves to deviceTok and
+			// fails below: the server lets the identity reach every device
+			// operation, and a contract withholding it there would be wrong.
+			got, resolved := effectiveScheme(op, inheritedPair)
 			if !resolved {
 				// Reported rather than folded into `got`, because the comparison
 				// below cannot express it: an alternatives list satisfied by
@@ -1033,7 +1057,7 @@ func TestContract(t *testing.T) {
 
 			expected, listed := want[op.id]
 			if !listed {
-				expected = deviceTok
+				expected = inheritedPair
 			}
 			if got == expected {
 				continue
@@ -1046,6 +1070,10 @@ func TestContract(t *testing.T) {
 			case expected == open:
 				t.Errorf("%s (%s) is expected to be unauthenticated but requires %q",
 					op.route(), op.id, got)
+			case expected == inheritedPair:
+				t.Errorf("%s (%s) requires %q, want it to inherit %q — a device operation accepts "+
+					"the Home Assistant identity beside the device token (ADR 0038, #1560), and an "+
+					"admin one belongs in the allowlist", op.route(), op.id, got, inheritedPair)
 			default:
 				t.Errorf("%s (%s) requires %q, want %q — an admin operation that falls back to the "+
 					"device token is reachable by any paired device", op.route(), op.id, got, expected)
@@ -1116,7 +1144,10 @@ func TestContract(t *testing.T) {
 		// Read from the document rather than assumed, so a failure here reports
 		// what an operation without an override actually inherits. A global block
 		// that is missing or names something unexpected is scenario 4's finding.
-		inherited, _ := soleScheme(field(root, "security"))
+		// Read as alternatives, since the global block is the device token or the
+		// Home Assistant identity (ADR 0038, #1560), and reported joined.
+		inheritedSchemes, _ := schemeAlternatives(field(root, "security"))
+		inherited := strings.Join(inheritedSchemes, " or ")
 
 		admin := 0
 		for _, op := range operations(root) {

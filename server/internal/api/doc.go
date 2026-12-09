@@ -7,7 +7,7 @@
 // # What is implemented
 //
 // Every operation the contract declares. GetSubtitle serves a track's cached
-// WebVTT file behind the device token like any library read (ADR 0025), with
+// WebVTT file behind a credential like any library read (ADR 0025), with
 // the same confinement inside its cache directory GetImage applies to
 // thumbnails; see subtitle.go. The movie
 // and series listings, the three detail operations — the movie and episode
@@ -205,6 +205,14 @@
 // is 403 rather than 401, which is the contract's distinction between a
 // credential that is no good and one that is real and does not reach that far.
 //
+// A third caller presents no token at all: a Home Assistant user the
+// Supervisor identifies on a request it forwards through Ingress, believed
+// only from a peer in Options.TrustedProxies (ingress.go, ADR 0038). The
+// identity stands in for a device token on every device route and for the
+// admin token on approvePairing and previewPairing alone. Such a request
+// carries the user on its context and no device, since none stands behind it;
+// createStreamUrl names the user where it would name the device (ADR 0039).
+//
 // Authentication bounds who may ask for something and not what the something
 // means, which is why the one irreversible request this API accepts carries a
 // field of its own. allowEmptyRoot on a scan request is what lets the scanner
@@ -275,7 +283,7 @@
 // An image id is getImage's whole credential and never expires, so a path under
 // /api/v1/images/ is collapsed to /api/v1/images/{id} the same way, and a
 // subtitle id under /api/v1/subtitles/ to /api/v1/subtitles/{id}: not a
-// credential, since getSubtitle checks the device token, but a never-expiring
+// credential, since getSubtitle asks for one of its own, but a never-expiring
 // name for a file of the film's dialogue, which ADR 0019 keeps out of the log
 // wherever an image id is. All three routes
 // are recognised in every spelling the router sends to them — a doubled

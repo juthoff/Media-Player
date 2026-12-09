@@ -61,12 +61,13 @@ const (
 	// carries no device credential to check a token against, so Verify returns
 	// the device and Serve never branches on it.
 	//
-	// createStreamUrl names the device that authenticated the request, because
-	// that route requires a device token. This is the value left for a caller
-	// with no device to name — a route moved out from behind that requirement,
-	// or a test — and it exists so that such a token is attributed to nobody
-	// rather than to an empty slot or to an identifier that would look real in a
-	// log.
+	// createStreamUrl names the device that authenticated the request, or the
+	// Home Assistant user where the request came through Ingress with no device
+	// behind it (ADR 0039), because that route requires one or the other. This
+	// is the value left for a caller with neither to name — a route moved out
+	// from behind that requirement, or a test — and it exists so that such a
+	// token is attributed to nobody rather than to an empty slot or to an
+	// identifier that would look real in a log.
 	UnpairedDevice = "unpaired"
 
 	// MinSigningKeyBytes is the shortest configured signing key this package

@@ -12,6 +12,9 @@ The Supervisor behaviour this rests on was observed on a real Raspberry Pi on 20
 ([#1294](https://github.com/juthoff/Media-Player/issues/1294); the record is in
 [`deploy/addon/README.md`](../../deploy/addon/README.md)).
 
+Extended 2026-12-09 by [0039](0039-a-home-assistant-user-has-no-device.md), which settles what
+stands in for the device on a request the identity authorised.
+
 ## Context
 
 A device gets its token in one of two ways today. The device-code flow runs `startPairing`, shows a

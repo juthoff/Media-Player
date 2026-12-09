@@ -39,12 +39,19 @@ func (s *Server) CreateStreamUrl(w http.ResponseWriter, r *http.Request, pType g
 	// token that named nobody would make a log line about playback say nothing
 	// about which device was playing.
 	//
-	// This route requires a device token, so the context always carries one; the
-	// fallback is what a route moved out from behind that requirement would get,
-	// and it is the constant that meant "nobody" before pairing existed rather
-	// than an identifier that would look real in a log.
+	// This route requires a device token or a Home Assistant identity, so the
+	// context always carries one of them. A Home Assistant user has no device
+	// (ADR 0039), so the slot names the user, behind a prefix no device id
+	// starts with. The fallback is what a route moved out from behind that
+	// requirement would get, and it is the constant that meant "nobody" before
+	// pairing existed rather than an identifier that would look real in a log.
+	//
+	// INVARIANT: authenticate attaches a user or a device, never both, so no
+	// test pins this order. User first: the identity decides (ADR 0039).
 	device := streaming.UnpairedDevice
-	if authenticated, ok := deviceFromContext(r.Context()); ok {
+	if user, ok := ingressUserFromContext(r.Context()); ok {
+		device = homeAssistantDevicePrefix + user.UserID
+	} else if authenticated, ok := deviceFromContext(r.Context()); ok {
 		device = authenticated.ID
 	}
 
