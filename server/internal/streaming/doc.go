@@ -24,11 +24,11 @@
 // rather than merely labelled: a later v2 with a different payload layout cannot
 // be reached by rewriting a v1 prefix, and a v1 token cannot be replayed as v2.
 //
-// The payload names the item type, the item, the device and an expiry — the type
+// The payload names the item type, the item, the holder and an expiry — the type
 // alongside the identifier so a token minted for a movie cannot resolve an
 // episode that happens to share one. Every variable-length field is
 // length-prefixed rather than delimited. With a delimiter, an identifier
-// containing that byte could be re-read as a shorter identifier plus a device of
+// containing that byte could be re-read as a shorter identifier plus a holder of
 // someone else's choosing, and the only defence would be remembering to reject
 // the byte everywhere a field is set; the length prefix removes the class
 // instead of guarding against it. Decoding rejects trailing bytes, so a payload
@@ -143,15 +143,15 @@
 // purpose whatever shape the value arrived in, which is what lets this package
 // stop asking whether it ought to be base64-decoding its own configuration.
 //
-// # The device field
+// # The holder field
 //
-// The payload names the device the URL was issued to, which internal/api takes
-// from the credential that authenticated the createStreamUrl request; for a
-// Home Assistant user identified through Ingress, who has no device, it names
-// the user instead (ADR 0039). It is attribution and not authorisation;
-// UnpairedDevice carries what the contract requires of the field, why nothing
-// at stream time branches on it, and what a token minted for no identified
-// device holds instead.
+// The payload names who the URL was issued to, which internal/api takes from
+// the credential that authenticated the createStreamUrl request: the device,
+// or, for a Home Assistant user identified through Ingress, who has no device,
+// the user (ADR 0039). It is attribution and not authorisation;
+// UnpairedHolder carries what the contract requires of the field, why nothing
+// at stream time branches on it, and what a token minted for nobody identified
+// holds instead.
 //
 // That is the thing to hold in mind about revocation, and internal/auth says the
 // same from its side. Revoking a device stops its next API request; the stream

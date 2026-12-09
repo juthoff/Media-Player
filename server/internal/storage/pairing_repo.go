@@ -418,7 +418,7 @@ func (r *PairingRepo) Approve(ctx context.Context, userCodeHash string, now time
 func (r *PairingRepo) ApproveBy(
 	ctx context.Context,
 	userCodeHash string,
-	approver library.Approver,
+	approver library.HomeAssistantUser,
 	now time.Time,
 ) (library.Device, error) {
 	return r.approve(ctx, userCodeHash, &approver, now)
@@ -487,7 +487,7 @@ func approvableAttempt(attempts []library.PairingAttempt, now time.Time) (librar
 func (r *PairingRepo) approve(
 	ctx context.Context,
 	userCodeHash string,
-	approver *library.Approver,
+	approver *library.HomeAssistantUser,
 	now time.Time,
 ) (library.Device, error) {
 	var device library.Device
@@ -607,7 +607,7 @@ func mintDevice(
 	ctx context.Context,
 	tx *sql.Tx,
 	name string,
-	approver *library.Approver,
+	approver *library.HomeAssistantUser,
 	now time.Time,
 ) (library.Device, error) {
 	device := library.Device{

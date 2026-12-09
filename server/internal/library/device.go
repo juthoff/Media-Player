@@ -39,16 +39,17 @@ type Device struct {
 	// Ingress, or nil when the admin token approved it or an operator issued it
 	// (ADR 0038). A pointer so that "no Home Assistant user" is not a zero value
 	// a reader has to know to test for.
-	Approver *Approver
+	Approver *HomeAssistantUser
 }
 
-// Approver is a Home Assistant user as the Supervisor identified them on the
-// request that approved a device (ADR 0038).
+// HomeAssistantUser is a Home Assistant user as the Supervisor identified them
+// on a request that came through Ingress: the one that approved a device (ADR
+// 0038), or any device operation the identity authorised by itself (ADR 0039).
 //
 // It is recorded rather than authenticated here: the server believed it only
-// because the request came from an identity proxy, and it is kept so an
-// administrator can see who let a device in.
-type Approver struct {
+// because the request came from an identity proxy. On a device it is kept so an
+// administrator can see who let that device in.
+type HomeAssistantUser struct {
 	// UserID is the user's Home Assistant id, from X-Remote-User-Id.
 	UserID string
 	// Name is the user's login name, from X-Remote-User-Name, reduced to one

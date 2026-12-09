@@ -53,13 +53,13 @@ const (
 	// in which a URL observed on the wire still works.
 	DefaultLifetime = 5 * time.Minute
 
-	// UnpairedDevice is what the device slot carries when a token is minted for
-	// no identified device.
+	// UnpairedHolder is what the holder slot carries when a token is minted for
+	// nobody identified.
 	//
 	// The contract requires the payload to name a device, and states plainly
 	// that this is attribution rather than authorisation: the stream endpoint
 	// carries no device credential to check a token against, so Verify returns
-	// the device and Serve never branches on it.
+	// the holder and Serve never branches on it.
 	//
 	// createStreamUrl names the device that authenticated the request, or the
 	// Home Assistant user where the request came through Ingress with no device
@@ -68,7 +68,7 @@ const (
 	// from behind that requirement, or a test — and it exists so that such a
 	// token is attributed to nobody rather than to an empty slot or to an
 	// identifier that would look real in a log.
-	UnpairedDevice = "unpaired"
+	UnpairedHolder = "unpaired"
 
 	// MinSigningKeyBytes is the shortest configured signing key this package
 	// will sign with. Below it NewSigner refuses, and a server built over such a
@@ -139,9 +139,10 @@ type Claims struct {
 	ItemType library.ItemType
 	// ItemID is the title this token plays.
 	ItemID string
-	// Device is who the token was issued to, for attribution only. See
-	// UnpairedDevice.
-	Device string
+	// Holder is who the token was issued to, for attribution only: a device
+	// id, a Home Assistant user behind a prefix, or UnpairedHolder. See
+	// UnpairedHolder.
+	Holder string
 	// ExpiresAt is when the signature stops being accepted, to the second.
 	ExpiresAt time.Time
 }
@@ -392,7 +393,7 @@ func (s *Signer) mac(signed string) []byte {
 // Every variable-length field is length-prefixed rather than separated by a
 // delimiter. That is what makes the encoding unambiguous by construction: with
 // a delimiter, an identifier containing that byte could be re-read as a shorter
-// identifier plus a device of the attacker's choosing, and the only defence
+// identifier plus a holder of the attacker's choosing, and the only defence
 // would be remembering to reject the byte at every place a field is set. The
 // length prefix removes the class rather than guarding against it.
 //
@@ -407,7 +408,7 @@ func encodeClaims(c Claims) []byte {
 	var b []byte
 	b = appendField(b, string(c.ItemType))
 	b = appendField(b, c.ItemID)
-	b = appendField(b, c.Device)
+	b = appendField(b, c.Holder)
 	return binary.AppendUvarint(b, uint64(c.ExpiresAt.Unix())) //nolint:gosec // decodeClaims reverses the same bit-for-bit reinterpretation, so the round trip is exact
 }
 
@@ -450,7 +451,7 @@ func decodeClaims(payload []byte) (Claims, error) {
 	if err != nil {
 		return Claims{}, err
 	}
-	device, rest, err := readField(rest)
+	holder, rest, err := readField(rest)
 	if err != nil {
 		return Claims{}, err
 	}
@@ -469,7 +470,7 @@ func decodeClaims(payload []byte) (Claims, error) {
 	c := Claims{
 		ItemType:  library.ItemType(itemType),
 		ItemID:    itemID,
-		Device:    device,
+		Holder:    holder,
 		ExpiresAt: time.Unix(int64(expires), 0).UTC(), //nolint:gosec // reverses encodeClaims' reinterpretation; the payload is HMAC-verified, so only this server's key could mint an out-of-range value
 	}
 	if !c.ItemType.Valid() {

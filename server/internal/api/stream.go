@@ -33,11 +33,11 @@ func (s *Server) CreateStreamUrl(w http.ResponseWriter, r *http.Request, pType g
 		return
 	}
 
-	// The device the token is issued to is attribution, not authorisation: the
+	// The holder the token is issued to is attribution, not authorisation: the
 	// stream endpoint carries no device credential to check a signed URL
 	// against, so nothing downstream branches on this. It is recorded because a
 	// token that named nobody would make a log line about playback say nothing
-	// about which device was playing.
+	// about who was playing.
 	//
 	// This route requires a device token or a Home Assistant identity, so the
 	// context always carries one of them. A Home Assistant user has no device
@@ -48,14 +48,14 @@ func (s *Server) CreateStreamUrl(w http.ResponseWriter, r *http.Request, pType g
 	//
 	// INVARIANT: authenticate attaches a user or a device, never both, so no
 	// test pins this order. User first: the identity decides (ADR 0039).
-	device := streaming.UnpairedDevice
+	holder := streaming.UnpairedHolder
 	if user, ok := ingressUserFromContext(r.Context()); ok {
-		device = homeAssistantDevicePrefix + user.UserID
+		holder = homeAssistantHolderPrefix + user.UserID
 	} else if authenticated, ok := deviceFromContext(r.Context()); ok {
-		device = authenticated.ID
+		holder = authenticated.ID
 	}
 
-	grant, err := s.stream.Issue(r.Context(), itemType, id, device)
+	grant, err := s.stream.Issue(r.Context(), itemType, id, holder)
 
 	var notPlayable *streaming.NotPlayableError
 	switch {

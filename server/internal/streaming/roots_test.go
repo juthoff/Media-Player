@@ -232,7 +232,7 @@ func TestConfiguredRoots(t *testing.T) {
 					Roots:      []string{configuredRoot},
 				})
 
-				grant, err := stream.Issue(t.Context(), library.ItemMovie, strayMovie.ID, streaming.UnpairedDevice)
+				grant, err := stream.Issue(t.Context(), library.ItemMovie, strayMovie.ID, streaming.UnpairedHolder)
 				assertIssueRefusedRoot(t, err)
 				if grant != (streaming.Grant{}) {
 					t.Errorf("Issue() returned %+v for a row outside the configured roots", grant)
@@ -273,7 +273,7 @@ func TestConfiguredRoots(t *testing.T) {
 
 				// And the configured root is untouched by all of it, through the same
 				// Streamer: the check refuses one row, not every row.
-				grant, err = stream.Issue(t.Context(), library.ItemMovie, playableMovie.ID, streaming.UnpairedDevice)
+				grant, err = stream.Issue(t.Context(), library.ItemMovie, playableMovie.ID, streaming.UnpairedHolder)
 				if err != nil {
 					t.Fatalf("Issue() for a title under the configured root = %v, want a grant", err)
 				}
@@ -374,7 +374,7 @@ func TestConfiguredRoots(t *testing.T) {
 					Roots:      []string{tc.configured(dir)},
 				})
 
-				grant, err := stream.Issue(t.Context(), library.ItemMovie, movie.ID, streaming.UnpairedDevice)
+				grant, err := stream.Issue(t.Context(), library.ItemMovie, movie.ID, streaming.UnpairedHolder)
 				if !tc.wantServed {
 					assertIssueRefusedRoot(t, err)
 					if grant != (streaming.Grant{}) {

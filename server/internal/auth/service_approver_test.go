@@ -32,11 +32,11 @@ import (
 
 // testApprover is the Home Assistant user the scenarios approve as. A name
 // outside ASCII, so a layer that mangled it on the way through would show.
-var testApprover = library.Approver{UserID: "4c1d6e0b9a2f47b8a3e5d7c9f1b2a4e6", Name: "Zoë"}
+var testApprover = library.HomeAssistantUser{UserID: "4c1d6e0b9a2f47b8a3e5d7c9f1b2a4e6", Name: "Zoë"}
 
 // listedApprover returns the Approver List reports for the device id, failing
 // the test when List does not carry that device.
-func listedApprover(t *testing.T, service *auth.Service, id string) *library.Approver {
+func listedApprover(t *testing.T, service *auth.Service, id string) *library.HomeAssistantUser {
 	t.Helper()
 
 	devices, err := service.List(t.Context())
@@ -54,7 +54,7 @@ func listedApprover(t *testing.T, service *auth.Service, id string) *library.App
 
 // assertApprover checks that got is the approver want, naming where got was
 // read from in the failure.
-func assertApprover(t *testing.T, where string, got *library.Approver, want library.Approver) {
+func assertApprover(t *testing.T, where string, got *library.HomeAssistantUser, want library.HomeAssistantUser) {
 	t.Helper()
 
 	if got == nil {

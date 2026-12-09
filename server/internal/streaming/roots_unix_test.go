@@ -120,7 +120,7 @@ func TestConfiguredRootRejectsSymlinkDetour(t *testing.T) {
 	// not elsewhere's, because "link/.." never survives filepath.Clean. A
 	// server that opened the row's text instead would serve elsewhereContent
 	// here.
-	grant, err := stream.Issue(t.Context(), library.ItemMovie, strayMovie.ID, streaming.UnpairedDevice)
+	grant, err := stream.Issue(t.Context(), library.ItemMovie, strayMovie.ID, streaming.UnpairedHolder)
 	if err != nil {
 		t.Fatalf("Issue() for a row whose path cleans to the configured root = %v, want a grant", err)
 	}
@@ -138,7 +138,7 @@ func TestConfiguredRootRejectsSymlinkDetour(t *testing.T) {
 	}
 
 	// The title under the actually-configured root is unaffected.
-	grant, err = stream.Issue(t.Context(), library.ItemMovie, playableMovie.ID, streaming.UnpairedDevice)
+	grant, err = stream.Issue(t.Context(), library.ItemMovie, playableMovie.ID, streaming.UnpairedHolder)
 	if err != nil {
 		t.Fatalf("Issue() for a title under the configured root = %v, want a grant", err)
 	}
@@ -199,7 +199,7 @@ func TestConfiguredRootReplacedBySymlink(t *testing.T) {
 	// The grant is minted and played while the root is still genuine, so a
 	// refusal below cannot be put down to a token that never worked: this is
 	// exactly what a client holding a URL across the swap would send.
-	grant, err := stream.Issue(t.Context(), library.ItemMovie, movie.ID, streaming.UnpairedDevice)
+	grant, err := stream.Issue(t.Context(), library.ItemMovie, movie.ID, streaming.UnpairedHolder)
 	if err != nil {
 		t.Fatalf("Issue() while the root is genuine = %v, want a grant", err)
 	}
@@ -228,7 +228,7 @@ func TestConfiguredRootReplacedBySymlink(t *testing.T) {
 	// that has left the mount: the contract's 409, not Serve's 404 — the same
 	// mapping scenario 4 in streamer_test.go pins for a vanished file.
 	// The grant itself is never printed: its URL is a signed credential.
-	_, err = stream.Issue(t.Context(), library.ItemMovie, movie.ID, streaming.UnpairedDevice)
+	_, err = stream.Issue(t.Context(), library.ItemMovie, movie.ID, streaming.UnpairedHolder)
 	if notPlayable, ok := errors.AsType[*streaming.NotPlayableError](err); !ok {
 		t.Errorf("Issue() with the configured root replaced by a symlink = %v, want a "+
 			"*NotPlayableError — the link was followed to a directory nobody configured", err)

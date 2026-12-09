@@ -130,7 +130,7 @@ func scanDevice(row rowScanner) (library.Device, error) {
 		if name == "" {
 			name = approverID.String
 		}
-		device.Approver = &library.Approver{UserID: approverID.String, Name: name}
+		device.Approver = &library.HomeAssistantUser{UserID: approverID.String, Name: name}
 	}
 
 	var err error

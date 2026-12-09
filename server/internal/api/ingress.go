@@ -31,13 +31,13 @@ const homeAssistantIDMaxLength = 128
 // short labels shown in the same device list.
 const homeAssistantNameMaxLength = deviceNameMaxLength
 
-// homeAssistantDevicePrefix is what precedes a Home Assistant user's id in the
-// device slot of a stream URL issued to them through Ingress.
+// homeAssistantHolderPrefix is what precedes a Home Assistant user's id in the
+// holder slot of a stream URL issued to them through Ingress.
 //
 // No device stands behind such a request (ADR 0039), and the slot is
 // attribution only, so it names the user instead. The prefix keeps the result
 // from ever reading as a device id, which is "dv_" and base32.
-const homeAssistantDevicePrefix = "homeassistant:"
+const homeAssistantHolderPrefix = "homeassistant:"
 
 // approverPatterns are the administration routes a Home Assistant user
 // identified through Ingress may reach in place of the admin token (ADR 0038).
@@ -72,14 +72,14 @@ type ingressUserKey struct{}
 // ingressUserFromContext returns the Home Assistant user authenticate
 // identified for this request, and whether there was one. There is none on a
 // request a device token or the admin token authorised.
-func ingressUserFromContext(ctx context.Context) (library.Approver, bool) {
-	user, ok := ctx.Value(ingressUserKey{}).(library.Approver)
+func ingressUserFromContext(ctx context.Context) (library.HomeAssistantUser, bool) {
+	user, ok := ctx.Value(ingressUserKey{}).(library.HomeAssistantUser)
 	return user, ok
 }
 
 // withIngressUser returns r carrying user as the Home Assistant user who
 // authorised it, for ingressUserFromContext to read back.
-func withIngressUser(r *http.Request, user library.Approver) *http.Request {
+func withIngressUser(r *http.Request, user library.HomeAssistantUser) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), ingressUserKey{}, user))
 }
 
@@ -105,20 +105,20 @@ func withIngressUser(r *http.Request, user library.Approver) *http.Request {
 // repeated, or a value outside those bounds, is no identity at all rather than a
 // corrected one: the Supervisor sends neither, so either means the request did
 // not come the way this function assumes.
-func (s *Server) ingressUser(r *http.Request) (library.Approver, bool) {
+func (s *Server) ingressUser(r *http.Request) (library.HomeAssistantUser, bool) {
 	if !inPrefixes(clientAddr(r), s.identityProxies) {
-		return library.Approver{}, false
+		return library.HomeAssistantUser{}, false
 	}
 
 	ids := r.Header.Values(homeAssistantUserIDHeader)
 	if len(ids) == 0 {
-		return library.Approver{}, false
+		return library.HomeAssistantUser{}, false
 	}
 	names := r.Header.Values(homeAssistantUserNameHeader)
 	if len(ids) > 1 || len(names) > 1 || !validHomeAssistantID(ids[0]) {
 		s.logger.WarnContext(r.Context(),
 			"ignored a Home Assistant identity from an identity proxy: an identity header is repeated or the user id is not one this server believes")
-		return library.Approver{}, false
+		return library.HomeAssistantUser{}, false
 	}
 	id := ids[0]
 
@@ -130,12 +130,12 @@ func (s *Server) ingressUser(r *http.Request) (library.Approver, bool) {
 			if utf8.RuneCountInString(reduced) > homeAssistantNameMaxLength {
 				s.logger.WarnContext(r.Context(),
 					"ignored a Home Assistant identity from an identity proxy: the user name is too long")
-				return library.Approver{}, false
+				return library.HomeAssistantUser{}, false
 			}
 			name = reduced
 		}
 	}
-	return library.Approver{UserID: id, Name: name}, true
+	return library.HomeAssistantUser{UserID: id, Name: name}, true
 }
 
 // validHomeAssistantID reports whether id is a user id this server records: 1

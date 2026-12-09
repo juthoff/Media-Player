@@ -519,13 +519,13 @@ func (s *Service) Approve(ctx context.Context, userCode string) (library.Device,
 // Whether approver is who they say is not decided here: internal/api believes
 // the identity only from an identity proxy, and this records what it was
 // handed.
-func (s *Service) ApproveAs(ctx context.Context, userCode string, approver library.Approver) (library.Device, error) {
+func (s *Service) ApproveAs(ctx context.Context, userCode string, approver library.HomeAssistantUser) (library.Device, error) {
 	return s.approve(ctx, userCode, &approver)
 }
 
 // approve is Approve and ApproveAs: approver is nil for the admin token's
 // approval. The code is normalised and hashed here, once, for both.
-func (s *Service) approve(ctx context.Context, userCode string, approver *library.Approver) (library.Device, error) {
+func (s *Service) approve(ctx context.Context, userCode string, approver *library.HomeAssistantUser) (library.Device, error) {
 	now := s.now()
 	codeHash := hash(normalizeUserCode(userCode))
 

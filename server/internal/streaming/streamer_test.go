@@ -324,7 +324,7 @@ func (p playable) add(t *testing.T, relPath string, content []byte) library.Movi
 func (p playable) token(t *testing.T) string {
 	t.Helper()
 
-	grant, err := p.stream.Issue(t.Context(), library.ItemMovie, p.movie.ID, streaming.UnpairedDevice)
+	grant, err := p.stream.Issue(t.Context(), library.ItemMovie, p.movie.ID, streaming.UnpairedHolder)
 	if err != nil {
 		t.Fatalf("Issue() = %v, want a grant", err)
 	}
@@ -340,7 +340,7 @@ func mintToken(t *testing.T, itemType library.ItemType, itemID string) string {
 	token, err := newSigner(t, testSigningKey, nil).Sign(streaming.Claims{
 		ItemType:  itemType,
 		ItemID:    itemID,
-		Device:    streaming.UnpairedDevice,
+		Holder:    streaming.UnpairedHolder,
 		ExpiresAt: time.Now().Add(time.Minute),
 	})
 	if err != nil {
@@ -465,7 +465,7 @@ func TestStreamer(t *testing.T) {
 					Now:        func() time.Time { return issuedAt },
 				})
 
-				grant, err := stream.Issue(t.Context(), library.ItemMovie, p.movie.ID, streaming.UnpairedDevice)
+				grant, err := stream.Issue(t.Context(), library.ItemMovie, p.movie.ID, streaming.UnpairedHolder)
 				if err != nil {
 					t.Fatalf("Issue() = %v, want a grant", err)
 				}
@@ -500,7 +500,7 @@ func TestStreamer(t *testing.T) {
 			Now:        func() time.Time { return now },
 		})
 
-		grant, err := stream.Issue(t.Context(), library.ItemMovie, p.movie.ID, streaming.UnpairedDevice)
+		grant, err := stream.Issue(t.Context(), library.ItemMovie, p.movie.ID, streaming.UnpairedHolder)
 		if err != nil {
 			t.Fatalf("Issue() = %v, want a grant", err)
 		}
@@ -581,7 +581,7 @@ func TestStreamer(t *testing.T) {
 				// whether it is a *NotPlayableError.
 				t.Parallel()
 
-				grant, err := p.stream.Issue(t.Context(), tc.itemType, tc.itemID, streaming.UnpairedDevice)
+				grant, err := p.stream.Issue(t.Context(), tc.itemType, tc.itemID, streaming.UnpairedHolder)
 				if err == nil {
 					t.Fatalf("Issue() = %+v, want an error", grant)
 				}
@@ -651,7 +651,7 @@ func TestStreamer(t *testing.T) {
 				movie := indexMovie(t, db, root, file, "Ein Film")
 				stream := newStreamer(t, streaming.Options{DB: db, SigningKey: []byte(testSigningKey)})
 
-				grant, err := stream.Issue(t.Context(), library.ItemMovie, movie.ID, streaming.UnpairedDevice)
+				grant, err := stream.Issue(t.Context(), library.ItemMovie, movie.ID, streaming.UnpairedHolder)
 				var notPlayable *streaming.NotPlayableError
 				if !errors.As(err, &notPlayable) {
 					t.Fatalf("Issue() = %v, want a *NotPlayableError", err)
@@ -684,7 +684,7 @@ func TestStreamer(t *testing.T) {
 		first := seedPlayable(t, "Ein Film (2019).mp4", mediaBytes(256))
 		second := first.add(t, "Ein zweiter Film (2021).mp4", mediaBytes(512))
 
-		secondGrant, err := first.stream.Issue(t.Context(), library.ItemMovie, second.ID, streaming.UnpairedDevice)
+		secondGrant, err := first.stream.Issue(t.Context(), library.ItemMovie, second.ID, streaming.UnpairedHolder)
 		if err != nil {
 			t.Fatalf("Issue() = %v, want a grant", err)
 		}
@@ -736,7 +736,7 @@ func TestStreamer(t *testing.T) {
 		p := seedPlayable(t, "Ein Film (2019).mp4", mediaBytes(64))
 		unsigned := newStreamer(t, streaming.Options{DB: p.db})
 
-		grant, err := unsigned.Issue(t.Context(), library.ItemMovie, p.movie.ID, streaming.UnpairedDevice)
+		grant, err := unsigned.Issue(t.Context(), library.ItemMovie, p.movie.ID, streaming.UnpairedHolder)
 		if !errors.Is(err, streaming.ErrUnsigned) {
 			t.Errorf("Issue() = %v, want ErrUnsigned", err)
 		}
@@ -747,7 +747,7 @@ func TestStreamer(t *testing.T) {
 		forged := rawToken(nil, streaming.Claims{
 			ItemType:  library.ItemMovie,
 			ItemID:    p.movie.ID,
-			Device:    streaming.UnpairedDevice,
+			Holder:    streaming.UnpairedHolder,
 			ExpiresAt: time.Now().Add(time.Minute),
 		})
 
@@ -790,7 +790,7 @@ func TestStreamer(t *testing.T) {
 		p := seedPlayable(t, "Ein Film (2019).mp4", mediaBytes(64))
 		short := newStreamer(t, streaming.Options{DB: p.db, SigningKey: []byte(shortSigningKey)})
 
-		grant, err := short.Issue(t.Context(), library.ItemMovie, p.movie.ID, streaming.UnpairedDevice)
+		grant, err := short.Issue(t.Context(), library.ItemMovie, p.movie.ID, streaming.UnpairedHolder)
 		if !errors.Is(err, streaming.ErrUnsigned) {
 			t.Errorf("Issue() = %v, want ErrUnsigned — a key that cannot be signed with is no "+
 				"more usable than none", err)
@@ -811,7 +811,7 @@ func TestStreamer(t *testing.T) {
 		claims := streaming.Claims{
 			ItemType:  library.ItemMovie,
 			ItemID:    p.movie.ID,
-			Device:    streaming.UnpairedDevice,
+			Holder:    streaming.UnpairedHolder,
 			ExpiresAt: time.Now().Add(time.Minute),
 		}
 
@@ -968,7 +968,7 @@ func TestStreamer(t *testing.T) {
 			SigningKey: []byte(testSigningKey),
 		})
 
-		grant, err := stream.Issue(t.Context(), library.ItemMovie, p.movie.ID, streaming.UnpairedDevice)
+		grant, err := stream.Issue(t.Context(), library.ItemMovie, p.movie.ID, streaming.UnpairedHolder)
 		if err != nil {
 			t.Fatalf("Issue() = %v, want a grant", err)
 		}
@@ -1034,7 +1034,7 @@ func TestStreamer(t *testing.T) {
 				// is the first half of every row: neither key is a boot failure.
 				stream := newStreamer(t, streaming.Options{DB: p.db, SigningKey: []byte(tc.key)})
 
-				grant, err := stream.Issue(t.Context(), library.ItemMovie, p.movie.ID, streaming.UnpairedDevice)
+				grant, err := stream.Issue(t.Context(), library.ItemMovie, p.movie.ID, streaming.UnpairedHolder)
 				if !tc.wantSigned {
 					if !errors.Is(err, streaming.ErrUnsigned) {
 						t.Fatalf("Issue() over a key of %d bytes = %v, want ErrUnsigned", len(tc.key), err)
@@ -1148,7 +1148,7 @@ func TestStreamer(t *testing.T) {
 					t.Errorf("Unsigned() over a key of %d bytes = %t, want %t", len(tc.key), got, tc.wantUnsigned)
 				}
 
-				grant, err := stream.Issue(t.Context(), library.ItemMovie, p.movie.ID, streaming.UnpairedDevice)
+				grant, err := stream.Issue(t.Context(), library.ItemMovie, p.movie.ID, streaming.UnpairedHolder)
 				if tc.wantUnsigned {
 					if !errors.Is(err, streaming.ErrUnsigned) {
 						t.Fatalf("Issue() = %v, want ErrUnsigned: Unsigned() reports this server cannot "+

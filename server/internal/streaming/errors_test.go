@@ -61,7 +61,7 @@ func TestErrorText(t *testing.T) {
 		movie := indexMovie(t, db, root, file, "Ein Film")
 		stream := newStreamer(t, streaming.Options{DB: db, SigningKey: []byte(testSigningKey)})
 
-		_, err := stream.Issue(t.Context(), library.ItemMovie, movie.ID, streaming.UnpairedDevice)
+		_, err := stream.Issue(t.Context(), library.ItemMovie, movie.ID, streaming.UnpairedHolder)
 		var notPlayable *streaming.NotPlayableError
 		if !errors.As(err, &notPlayable) {
 			t.Fatalf("Issue() = %v, want a *NotPlayableError", err)

@@ -356,9 +356,9 @@ func TestStreamUrl(t *testing.T) {
 		// check a signature against, so nothing downstream branches on it — but a
 		// token that named nobody would make a log line about playback say nothing
 		// about who was playing.
-		if want := harness(t, fixture.handler).device.ID; claims.Device != want {
-			t.Errorf("Claims.Device = %q, want %q — the device the request authenticated as",
-				claims.Device, want)
+		if want := harness(t, fixture.handler).device.ID; claims.Holder != want {
+			t.Errorf("Claims.Holder = %q, want %q — the device the request authenticated as",
+				claims.Holder, want)
 		}
 
 		// The assertion the whole issue turns on: the signature this operation
@@ -1161,7 +1161,7 @@ func forgeStreamToken(t *testing.T, configured, itemID string) string {
 	token, err := signer.Sign(streaming.Claims{
 		ItemType:  library.ItemMovie,
 		ItemID:    itemID,
-		Device:    streaming.UnpairedDevice,
+		Holder:    streaming.UnpairedHolder,
 		ExpiresAt: time.Now().Add(time.Minute),
 	})
 	if err != nil {

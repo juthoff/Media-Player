@@ -186,7 +186,7 @@ func TestResolve(t *testing.T) {
 		episode := seedEpisode(t, db, root, indexFile(t, db, root, relPath, true, nil))
 		stream := newStreamer(t, streaming.Options{DB: db, SigningKey: []byte(testSigningKey)})
 
-		grant, err := stream.Issue(t.Context(), library.ItemEpisode, episode.ID, streaming.UnpairedDevice)
+		grant, err := stream.Issue(t.Context(), library.ItemEpisode, episode.ID, streaming.UnpairedHolder)
 		if err != nil {
 			t.Fatalf("Issue() for an episode = %v, want a grant", err)
 		}
@@ -265,7 +265,7 @@ func TestResolve(t *testing.T) {
 
 				// A 409 at issue time: the title is indexed and the client asking for
 				// it was not wrong, so what it learns is that the file is not there.
-				grant, err := stream.Issue(t.Context(), library.ItemMovie, movie.ID, streaming.UnpairedDevice)
+				grant, err := stream.Issue(t.Context(), library.ItemMovie, movie.ID, streaming.UnpairedHolder)
 				var notPlayable *streaming.NotPlayableError
 				if !errors.As(err, &notPlayable) {
 					t.Fatalf("Issue() = %v, want a *NotPlayableError", err)
@@ -354,7 +354,7 @@ func TestResolve(t *testing.T) {
 				token := mintToken(t, library.ItemMovie, movie.ID)
 				damageIndex(t, path, tc.damage)
 
-				grant, issueErr := stream.Issue(t.Context(), library.ItemMovie, movie.ID, streaming.UnpairedDevice)
+				grant, issueErr := stream.Issue(t.Context(), library.ItemMovie, movie.ID, streaming.UnpairedHolder)
 				if grant != (streaming.Grant{}) {
 					t.Errorf("Issue() returned %+v over a broken index", grant)
 				}
@@ -420,7 +420,7 @@ func TestResolve(t *testing.T) {
 
 		damageIndex(t, path, "UPDATE movie SET id = ''")
 
-		grant, err := stream.Issue(t.Context(), library.ItemMovie, "", streaming.UnpairedDevice)
+		grant, err := stream.Issue(t.Context(), library.ItemMovie, "", streaming.UnpairedHolder)
 		if !errors.Is(err, streaming.ErrTokenMalformed) {
 			t.Fatalf("Issue() = %v, want the refusal Sign returns for claims it cannot mint", err)
 		}

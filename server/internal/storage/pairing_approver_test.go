@@ -47,11 +47,11 @@ import (
 
 // pairingApprover is the Home Assistant user the scenarios approve as. Its
 // name is outside ASCII so a column that mangled it would show.
-var pairingApprover = library.Approver{UserID: "4c1d6e0b9a2f47b8a3e5d7c9f1b2a4e6", Name: "Zoë"}
+var pairingApprover = library.HomeAssistantUser{UserID: "4c1d6e0b9a2f47b8a3e5d7c9f1b2a4e6", Name: "Zoë"}
 
 // listedDeviceApprover returns the Approver List reports for the device id,
 // failing the test when List does not carry it.
-func listedDeviceApprover(t *testing.T, db *storage.DB, id string) *library.Approver {
+func listedDeviceApprover(t *testing.T, db *storage.DB, id string) *library.HomeAssistantUser {
 	t.Helper()
 
 	devices, err := db.Devices().List(t.Context())
@@ -69,7 +69,7 @@ func listedDeviceApprover(t *testing.T, db *storage.DB, id string) *library.Appr
 
 // checkApprover checks that got is the approver want, naming where got was
 // read from in the failure.
-func checkApprover(t *testing.T, where string, got *library.Approver, want library.Approver) {
+func checkApprover(t *testing.T, where string, got *library.HomeAssistantUser, want library.HomeAssistantUser) {
 	t.Helper()
 
 	if got == nil {
@@ -245,7 +245,7 @@ func TestPairingApprover(t *testing.T) {
 			// stored in the row.
 			userID, userName sql.NullString
 			// want is the Device.Approver List returns, nil for none.
-			want *library.Approver
+			want *library.HomeAssistantUser
 		}{
 			{
 				name:     "an empty id beside a name",
@@ -261,13 +261,13 @@ func TestPairingApprover(t *testing.T) {
 			{
 				name:   "an id beside a NULL name, so the id stands in",
 				userID: sql.NullString{String: pairingApprover.UserID, Valid: true},
-				want:   &library.Approver{UserID: pairingApprover.UserID, Name: pairingApprover.UserID},
+				want:   &library.HomeAssistantUser{UserID: pairingApprover.UserID, Name: pairingApprover.UserID},
 			},
 			{
 				name:     "an id beside an empty name, so the id stands in",
 				userID:   sql.NullString{String: pairingApprover.UserID, Valid: true},
 				userName: sql.NullString{String: "", Valid: true},
-				want:     &library.Approver{UserID: pairingApprover.UserID, Name: pairingApprover.UserID},
+				want:     &library.HomeAssistantUser{UserID: pairingApprover.UserID, Name: pairingApprover.UserID},
 			},
 		}
 

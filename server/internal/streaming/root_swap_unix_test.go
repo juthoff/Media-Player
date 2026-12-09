@@ -305,7 +305,7 @@ func TestServeUnderARootSwappedMidRequest(t *testing.T) {
 	// Minted before the swap starts, while the film is certainly there: Issue
 	// refuses a missing file, and a race that began with a failed Issue would
 	// test nothing.
-	grant, err := stream.Issue(t.Context(), library.ItemMovie, movie.ID, streaming.UnpairedDevice)
+	grant, err := stream.Issue(t.Context(), library.ItemMovie, movie.ID, streaming.UnpairedHolder)
 	if err != nil {
 		t.Fatalf("Issue() before the swap = %v, want a grant", err)
 	}

@@ -249,7 +249,7 @@ func (s *Streamer) Unsigned() bool {
 // own timeout rather than failing fast, which is the same exposure the scanner
 // already carries.
 //
-// device is recorded in the token for attribution only. See UnpairedDevice.
+// holder is recorded in the token for attribution only. See UnpairedHolder.
 //
 // Returns ErrUnsigned when no usable signing key is configured,
 // ErrTitleNotFound when the index holds no such title, and a *NotPlayableError
@@ -257,7 +257,7 @@ func (s *Streamer) Unsigned() bool {
 // since — the contract puts both in the same 409. Anything else is an index
 // fault and must not be rendered as a 404. ctx bounds the index queries only;
 // the existence check runs against the mount without one.
-func (s *Streamer) Issue(ctx context.Context, itemType library.ItemType, itemID, device string) (Grant, error) {
+func (s *Streamer) Issue(ctx context.Context, itemType library.ItemType, itemID, holder string) (Grant, error) {
 	if s.signer == nil {
 		return Grant{}, ErrUnsigned
 	}
@@ -280,7 +280,7 @@ func (s *Streamer) Issue(ctx context.Context, itemType library.ItemType, itemID,
 	token, err := s.signer.Sign(Claims{
 		ItemType:  itemType,
 		ItemID:    itemID,
-		Device:    device,
+		Holder:    holder,
 		ExpiresAt: expiresAt,
 	})
 	if err != nil {

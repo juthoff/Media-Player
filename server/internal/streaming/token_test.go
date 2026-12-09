@@ -23,7 +23,7 @@
 //
 // Scenarios:
 //  1. a minted token round-trips every claim — checks: Claims.ItemType,
-//     Claims.ItemID, Claims.Device and Claims.ExpiresAt as Verify returns them
+//     Claims.ItemID, Claims.Holder and Claims.ExpiresAt as Verify returns them
 //  2. a token minted with another key does not verify — checks: that the error
 //     is ErrTokenSignature rather than ErrTokenMalformed, and that no claims
 //     came back with it
@@ -39,7 +39,7 @@
 //     is the bound that stops a clock stepped backwards reviving a token; and
 //     that Sign mints an already-expired token without complaint
 //  5. a field carrying a delimiter round-trips unchanged — checks:
-//     Claims.ItemID and Claims.Device for values containing '.', '|' and NUL
+//     Claims.ItemID and Claims.Holder for values containing '.', '|' and NUL
 //  6. a payload with trailing bytes is refused even when the MAC is good —
 //     checks: that the error is ErrTokenMalformed
 //  7. a token longer than the contract's cap is refused — checks: the error for
@@ -89,7 +89,7 @@
 //     gets ErrUnsigned from both rather than a panic
 //
 // Out of scope:
-//   - The device field as authorisation. Nothing branches on it: the stream
+//   - The holder field as authorisation. Nothing branches on it: the stream
 //     endpoint carries no device credential to check it against, so it is
 //     asserted as a value that round-trips and nothing more.
 //   - The one-hour lifetime cap as New applies it, where a lifetime is chosen.
@@ -159,7 +159,7 @@ func newSigner(t *testing.T, key string, now func() time.Time) *streaming.Signer
 // up as a failing test rather than as two copies agreeing with each other.
 func encodePayload(c streaming.Claims) []byte {
 	var b []byte
-	for _, field := range []string{string(c.ItemType), c.ItemID, c.Device} {
+	for _, field := range []string{string(c.ItemType), c.ItemID, c.Holder} {
 		b = binary.AppendUvarint(b, uint64(len(field)))
 		b = append(b, field...)
 	}
@@ -284,7 +284,7 @@ func TestSigner(t *testing.T) {
 				claims: streaming.Claims{
 					ItemType:  library.ItemMovie,
 					ItemID:    "mv_dfx3hg2qk7",
-					Device:    streaming.UnpairedDevice,
+					Holder:    streaming.UnpairedHolder,
 					ExpiresAt: testExpiry,
 				},
 			},
@@ -293,7 +293,7 @@ func TestSigner(t *testing.T) {
 				claims: streaming.Claims{
 					ItemType:  library.ItemEpisode,
 					ItemID:    "ep_7z9q2mv4xa",
-					Device:    streaming.UnpairedDevice,
+					Holder:    streaming.UnpairedHolder,
 					ExpiresAt: testExpiry,
 				},
 			},
@@ -302,7 +302,7 @@ func TestSigner(t *testing.T) {
 				claims: streaming.Claims{
 					ItemType:  library.ItemMovie,
 					ItemID:    "mv_dfx3hg2qk7",
-					Device:    "wohnzimmer-fernseher",
+					Holder:    "wohnzimmer-fernseher",
 					ExpiresAt: testExpiry,
 				},
 			},
@@ -311,7 +311,7 @@ func TestSigner(t *testing.T) {
 				claims: streaming.Claims{
 					ItemType:  library.ItemMovie,
 					ItemID:    "mv_dfx3hg2qk7",
-					Device:    "",
+					Holder:    "",
 					ExpiresAt: testExpiry,
 				},
 			},
@@ -319,7 +319,7 @@ func TestSigner(t *testing.T) {
 
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
-				// Attributes checked: Claims.ItemType, Claims.ItemID, Claims.Device
+				// Attributes checked: Claims.ItemType, Claims.ItemID, Claims.Holder
 				// and Claims.ExpiresAt as Verify returns them.
 				t.Parallel()
 
@@ -338,8 +338,8 @@ func TestSigner(t *testing.T) {
 				if got.ItemID != tc.claims.ItemID {
 					t.Errorf("Claims.ItemID = %q, want %q", got.ItemID, tc.claims.ItemID)
 				}
-				if got.Device != tc.claims.Device {
-					t.Errorf("Claims.Device = %q, want %q", got.Device, tc.claims.Device)
+				if got.Holder != tc.claims.Holder {
+					t.Errorf("Claims.Holder = %q, want %q", got.Holder, tc.claims.Holder)
 				}
 				// Equal rather than ==, because the payload carries Unix seconds and
 				// the value comes back in UTC however it went in.
@@ -363,7 +363,7 @@ func TestSigner(t *testing.T) {
 		token, err := theirs.Sign(streaming.Claims{
 			ItemType:  library.ItemMovie,
 			ItemID:    "mv_dfx3hg2qk7",
-			Device:    streaming.UnpairedDevice,
+			Holder:    streaming.UnpairedHolder,
 			ExpiresAt: testExpiry,
 		})
 		if err != nil {
@@ -387,7 +387,7 @@ func TestSigner(t *testing.T) {
 		valid, err := signer.Sign(streaming.Claims{
 			ItemType:  library.ItemMovie,
 			ItemID:    "mv_dfx3hg2qk7",
-			Device:    streaming.UnpairedDevice,
+			Holder:    streaming.UnpairedHolder,
 			ExpiresAt: testExpiry,
 		})
 		if err != nil {
@@ -499,7 +499,7 @@ func TestSigner(t *testing.T) {
 				token: rawToken(key, streaming.Claims{
 					ItemType:  library.ItemType("series"),
 					ItemID:    "sr_dfx3hg2qk7",
-					Device:    streaming.UnpairedDevice,
+					Holder:    streaming.UnpairedHolder,
 					ExpiresAt: testExpiry,
 				}),
 				want: streaming.ErrTokenMalformed,
@@ -509,7 +509,7 @@ func TestSigner(t *testing.T) {
 				token: rawToken(key, streaming.Claims{
 					ItemType:  library.ItemMovie,
 					ItemID:    "",
-					Device:    streaming.UnpairedDevice,
+					Holder:    streaming.UnpairedHolder,
 					ExpiresAt: testExpiry,
 				}),
 				want: streaming.ErrTokenMalformed,
@@ -542,7 +542,7 @@ func TestSigner(t *testing.T) {
 		token, err := newSigner(t, testSigningKey, nil).Sign(streaming.Claims{
 			ItemType:  library.ItemMovie,
 			ItemID:    "mv_dfx3hg2qk7",
-			Device:    streaming.UnpairedDevice,
+			Holder:    streaming.UnpairedHolder,
 			ExpiresAt: testExpiry,
 		})
 		if err != nil {
@@ -609,7 +609,7 @@ func TestSigner(t *testing.T) {
 	})
 
 	t.Run("a field carrying a delimiter round-trips unchanged", func(t *testing.T) {
-		// Attributes checked: Claims.ItemID and Claims.Device for values
+		// Attributes checked: Claims.ItemID and Claims.Holder for values
 		// containing '.', '|' and NUL.
 		t.Parallel()
 
@@ -622,7 +622,7 @@ func TestSigner(t *testing.T) {
 		claims := streaming.Claims{
 			ItemType:  library.ItemMovie,
 			ItemID:    "mv_a.b|c\x00d.movie",
-			Device:    "wohn.zimmer|fernseher\x00",
+			Holder:    "wohn.zimmer|fernseher\x00",
 			ExpiresAt: testExpiry,
 		}
 
@@ -639,8 +639,8 @@ func TestSigner(t *testing.T) {
 		if got.ItemID != claims.ItemID {
 			t.Errorf("Claims.ItemID = %q, want %q", got.ItemID, claims.ItemID)
 		}
-		if got.Device != claims.Device {
-			t.Errorf("Claims.Device = %q, want %q", got.Device, claims.Device)
+		if got.Holder != claims.Holder {
+			t.Errorf("Claims.Holder = %q, want %q", got.Holder, claims.Holder)
 		}
 	})
 
@@ -658,7 +658,7 @@ func TestSigner(t *testing.T) {
 		valid, err := signer.Sign(streaming.Claims{
 			ItemType:  library.ItemMovie,
 			ItemID:    "mv_dfx3hg2qk7",
-			Device:    streaming.UnpairedDevice,
+			Holder:    streaming.UnpairedHolder,
 			ExpiresAt: testExpiry,
 		})
 		if err != nil {
@@ -692,7 +692,7 @@ func TestSigner(t *testing.T) {
 			token, err := signer.Sign(streaming.Claims{
 				ItemType:  library.ItemMovie,
 				ItemID:    "mv_" + strings.Repeat("a", n),
-				Device:    streaming.UnpairedDevice,
+				Holder:    streaming.UnpairedHolder,
 				ExpiresAt: testExpiry,
 			})
 			if err != nil {
@@ -758,7 +758,7 @@ func TestSigner(t *testing.T) {
 		claims := streaming.Claims{
 			ItemType:  library.ItemMovie,
 			ItemID:    "mv_dfx3hg2qk7",
-			Device:    streaming.UnpairedDevice,
+			Holder:    streaming.UnpairedHolder,
 			ExpiresAt: testExpiry,
 		}
 
@@ -943,7 +943,7 @@ func TestSigner(t *testing.T) {
 				claims := streaming.Claims{
 					ItemType:  library.ItemMovie,
 					ItemID:    "mv_dfx3hg2qk7",
-					Device:    streaming.UnpairedDevice,
+					Holder:    streaming.UnpairedHolder,
 					ExpiresAt: testExpiry,
 				}
 				token, err := signer.Sign(claims)
@@ -976,7 +976,7 @@ func TestSigner(t *testing.T) {
 		payload := base64.RawURLEncoding.EncodeToString(encodePayload(streaming.Claims{
 			ItemType:  library.ItemMovie,
 			ItemID:    "mv_dfx3hg2qk7",
-			Device:    streaming.UnpairedDevice,
+			Holder:    streaming.UnpairedHolder,
 			ExpiresAt: testExpiry,
 		}))
 
@@ -1009,7 +1009,7 @@ func TestSigner(t *testing.T) {
 		token, err := newSigner(t, testSigningKey, nil).Sign(streaming.Claims{
 			ItemType:  library.ItemMovie,
 			ItemID:    "mv_a/b+c=d?e#f g",
-			Device:    "wohn zimmer/fernseher",
+			Holder:    "wohn zimmer/fernseher",
 			ExpiresAt: testExpiry,
 		})
 		if err != nil {
@@ -1050,27 +1050,27 @@ func TestSigner(t *testing.T) {
 			{
 				name: "no item type at all",
 				claims: streaming.Claims{
-					ItemID: "mv_dfx3hg2qk7", Device: streaming.UnpairedDevice, ExpiresAt: testExpiry,
+					ItemID: "mv_dfx3hg2qk7", Holder: streaming.UnpairedHolder, ExpiresAt: testExpiry,
 				},
 			},
 			{
 				name: "a kind of title that cannot be played",
 				claims: streaming.Claims{
 					ItemType: library.ItemType("series"), ItemID: "sr_dfx3hg2qk7",
-					Device: streaming.UnpairedDevice, ExpiresAt: testExpiry,
+					Holder: streaming.UnpairedHolder, ExpiresAt: testExpiry,
 				},
 			},
 			{
 				name: "a playable kind in the wrong case",
 				claims: streaming.Claims{
 					ItemType: library.ItemType("Movie"), ItemID: "mv_dfx3hg2qk7",
-					Device: streaming.UnpairedDevice, ExpiresAt: testExpiry,
+					Holder: streaming.UnpairedHolder, ExpiresAt: testExpiry,
 				},
 			},
 			{
 				name: "no item id",
 				claims: streaming.Claims{
-					ItemType: library.ItemMovie, Device: streaming.UnpairedDevice, ExpiresAt: testExpiry,
+					ItemType: library.ItemMovie, Holder: streaming.UnpairedHolder, ExpiresAt: testExpiry,
 				},
 			},
 		}
@@ -1114,7 +1114,7 @@ func TestSigner(t *testing.T) {
 		token, err := signer.Sign(streaming.Claims{
 			ItemType:  library.ItemMovie,
 			ItemID:    "mv_dfx3hg2qk7",
-			Device:    streaming.UnpairedDevice,
+			Holder:    streaming.UnpairedHolder,
 			ExpiresAt: testExpiry,
 		})
 		if err != nil {
@@ -1211,7 +1211,7 @@ func TestSigner(t *testing.T) {
 				claims := streaming.Claims{
 					ItemType:  library.ItemMovie,
 					ItemID:    "mv_dfx3hg2qk7",
-					Device:    streaming.UnpairedDevice,
+					Holder:    streaming.UnpairedHolder,
 					ExpiresAt: testExpiry,
 				}
 
@@ -1285,7 +1285,7 @@ func TestSigner(t *testing.T) {
 			},
 			{
 				name:    "three fields and no expiry",
-				payload: concat(field("movie"), field("mv_dfx3hg2qk7"), field(streaming.UnpairedDevice)),
+				payload: concat(field("movie"), field("mv_dfx3hg2qk7"), field(streaming.UnpairedHolder)),
 			},
 			{
 				// The length says nine bytes follow and five do. Read without the
@@ -1368,10 +1368,10 @@ func TestSigner(t *testing.T) {
 				name: "the item type's length padded to two bytes",
 				claims: streaming.Claims{
 					ItemType: library.ItemMovie, ItemID: itemID,
-					Device: streaming.UnpairedDevice, ExpiresAt: testExpiry,
+					Holder: streaming.UnpairedHolder, ExpiresAt: testExpiry,
 				},
 				payload: concat(padUvarint(5, 2), []byte("movie"),
-					field(itemID), field(streaming.UnpairedDevice), expiryBytes),
+					field(itemID), field(streaming.UnpairedHolder), expiryBytes),
 				varint: padUvarint(5, 2),
 				value:  5,
 			},
@@ -1379,10 +1379,10 @@ func TestSigner(t *testing.T) {
 				name: "the item id's length padded to two bytes",
 				claims: streaming.Claims{
 					ItemType: library.ItemMovie, ItemID: itemID,
-					Device: streaming.UnpairedDevice, ExpiresAt: testExpiry,
+					Holder: streaming.UnpairedHolder, ExpiresAt: testExpiry,
 				},
 				payload: concat(field("movie"), padUvarint(uint64(len(itemID)), 2), []byte(itemID),
-					field(streaming.UnpairedDevice), expiryBytes),
+					field(streaming.UnpairedHolder), expiryBytes),
 				varint: padUvarint(uint64(len(itemID)), 2),
 				value:  uint64(len(itemID)),
 			},
@@ -1390,13 +1390,13 @@ func TestSigner(t *testing.T) {
 				name: "the device's length padded to three bytes",
 				claims: streaming.Claims{
 					ItemType: library.ItemMovie, ItemID: itemID,
-					Device: streaming.UnpairedDevice, ExpiresAt: testExpiry,
+					Holder: streaming.UnpairedHolder, ExpiresAt: testExpiry,
 				},
 				payload: concat(field("movie"), field(itemID),
-					padUvarint(uint64(len(streaming.UnpairedDevice)), 3),
-					[]byte(streaming.UnpairedDevice), expiryBytes),
-				varint: padUvarint(uint64(len(streaming.UnpairedDevice)), 3),
-				value:  uint64(len(streaming.UnpairedDevice)),
+					padUvarint(uint64(len(streaming.UnpairedHolder)), 3),
+					[]byte(streaming.UnpairedHolder), expiryBytes),
+				varint: padUvarint(uint64(len(streaming.UnpairedHolder)), 3),
+				value:  uint64(len(streaming.UnpairedHolder)),
 			},
 			{
 				// The issue's own example, in situ: an empty device is a
@@ -1407,7 +1407,7 @@ func TestSigner(t *testing.T) {
 				name: "an empty device's zero length padded to two bytes",
 				claims: streaming.Claims{
 					ItemType: library.ItemMovie, ItemID: itemID,
-					Device: "", ExpiresAt: testExpiry,
+					Holder: "", ExpiresAt: testExpiry,
 				},
 				payload: concat(field("movie"), field(itemID), padUvarint(0, 2), expiryBytes),
 				varint:  padUvarint(0, 2),
@@ -1421,9 +1421,9 @@ func TestSigner(t *testing.T) {
 				name: "the expiry padded by one byte",
 				claims: streaming.Claims{
 					ItemType: library.ItemMovie, ItemID: itemID,
-					Device: streaming.UnpairedDevice, ExpiresAt: testExpiry,
+					Holder: streaming.UnpairedHolder, ExpiresAt: testExpiry,
 				},
-				payload: concat(field("movie"), field(itemID), field(streaming.UnpairedDevice),
+				payload: concat(field("movie"), field(itemID), field(streaming.UnpairedHolder),
 					padUvarint(expiry, len(expiryBytes)+1)),
 				varint: padUvarint(expiry, len(expiryBytes)+1),
 				value:  expiry,
@@ -1432,9 +1432,9 @@ func TestSigner(t *testing.T) {
 				name: "the expiry padded to ten bytes, the longest a varint may be",
 				claims: streaming.Claims{
 					ItemType: library.ItemMovie, ItemID: itemID,
-					Device: streaming.UnpairedDevice, ExpiresAt: testExpiry,
+					Holder: streaming.UnpairedHolder, ExpiresAt: testExpiry,
 				},
-				payload: concat(field("movie"), field(itemID), field(streaming.UnpairedDevice),
+				payload: concat(field("movie"), field(itemID), field(streaming.UnpairedHolder),
 					padUvarint(expiry, 10)),
 				varint: padUvarint(expiry, 10),
 				value:  expiry,
@@ -1463,7 +1463,7 @@ func TestSigner(t *testing.T) {
 						err)
 				}
 				if got.ItemType != tc.claims.ItemType || got.ItemID != tc.claims.ItemID ||
-					got.Device != tc.claims.Device || !got.ExpiresAt.Equal(tc.claims.ExpiresAt) {
+					got.Holder != tc.claims.Holder || !got.ExpiresAt.Equal(tc.claims.ExpiresAt) {
 					t.Fatalf("Verify() = %+v for the canonical spelling, want %+v", got, tc.claims)
 				}
 

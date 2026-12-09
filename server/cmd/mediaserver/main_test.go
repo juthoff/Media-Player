@@ -310,7 +310,7 @@ func mintStreamToken(t *testing.T, key []byte) string {
 	token, err := signer.Sign(streaming.Claims{
 		ItemType:  library.ItemMovie,
 		ItemID:    unknownItemID,
-		Device:    streaming.UnpairedDevice,
+		Holder:    streaming.UnpairedHolder,
 		ExpiresAt: time.Now().Add(streaming.DefaultLifetime).UTC().Truncate(time.Second),
 	})
 	if err != nil {

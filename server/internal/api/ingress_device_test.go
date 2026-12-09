@@ -11,7 +11,7 @@
 // is there. What a device
 // operation does with the identity is that of any client: a position goes to
 // the one household profile, and a signed stream URL names the user, prefixed
-// `homeassistant:`, in its device slot.
+// `homeassistant:`, in its holder slot.
 //
 // Package api_test, through the real handler, authenticator, streamer and
 // index, for the reason pairing_test.go gives. Every scenario configures
@@ -52,7 +52,7 @@
 //     read with a device token is then empty, and the status code of the same
 //     write as JSON
 //  8. a stream URL minted through the proxy names the Home Assistant user —
-//     checks: the status code of createStreamUrl and Claims.Device of the token
+//     checks: the status code of createStreamUrl and Claims.Holder of the token
 //     it signed, with the identity alone and with the identity beside the
 //     harness's valid device token; and the status code of playing the URL
 //  9. an identity beside a device token nobody holds is still answered —
@@ -73,7 +73,7 @@
 //     walked, and the control (listMovies with the identity, 200)
 //  13. an identity with no name still authorises and is attributed by its id —
 //     checks, per name header (absent, empty): the status code of
-//     createStreamUrl and Claims.Device of the token it signed
+//     createStreamUrl and Claims.Holder of the token it signed
 //  14. the identity proxy's address in IPv4-mapped IPv6 form is believed —
 //     checks: the status code of listMovies
 //  15. a valid device token beside the identity is not marked as seen —
@@ -87,7 +87,7 @@
 //  17. an identity proxy is believed although it is not a trusted proxy
 //     (#1584) — checks, per configuration (no trusted proxy at all, a trusted
 //     proxy elsewhere): the status code of listMovies with only the identity,
-//     Claims.Device of a stream URL minted with it, and the status code and
+//     Claims.Holder of a stream URL minted with it, and the status code and
 //     Error.Code of listMovies from the same peer with no identity
 //
 // Out of scope:
@@ -127,13 +127,13 @@ const (
 	listMoviesTarget = "/api/v1/movies"
 	// continueWatchingTarget is listContinueWatching's path.
 	continueWatchingTarget = "/api/v1/continue-watching"
-	// ingressDevicePrefix is what createStreamUrl writes before the Home
-	// Assistant user id in a stream token's device slot, so a log line about
+	// ingressHolderPrefix is what createStreamUrl writes before the Home
+	// Assistant user id in a stream token's holder slot, so a log line about
 	// playback names the person rather than a device that does not exist.
 	//
-	// Restated rather than read from the package: homeAssistantDevicePrefix in
+	// Restated rather than read from the package: homeAssistantHolderPrefix in
 	// ingress.go is unexported, and ADR 0039 fixes the value it must match.
-	ingressDevicePrefix = "homeassistant:"
+	ingressHolderPrefix = "homeassistant:"
 )
 
 // ingressFixture is a handler configured with the add-on's proxy split over an
@@ -304,10 +304,10 @@ func continueWatching(t *testing.T, handler http.Handler) gen.ContinueWatchingLi
 	return list
 }
 
-// streamDevice verifies the token in a createStreamUrl response with the key
-// the fixture signs with, and returns the device slot it carries and the URL
+// streamHolder verifies the token in a createStreamUrl response with the key
+// the fixture signs with, and returns the holder slot it carries and the URL
 // the response issued.
-func streamDevice(t *testing.T, rec *httptest.ResponseRecorder) (string, string) {
+func streamHolder(t *testing.T, rec *httptest.ResponseRecorder) (string, string) {
 	t.Helper()
 
 	var issued gen.StreamUrl
@@ -320,7 +320,7 @@ func streamDevice(t *testing.T, rec *httptest.ResponseRecorder) (string, string)
 	if err != nil {
 		t.Fatalf("verifying the issued token: %v", err)
 	}
-	return claims.Device, issued.Url
+	return claims.Holder, issued.Url
 }
 
 // TestDeviceOperationsAsHomeAssistantUser checks the ingressAuth scheme on the
@@ -616,7 +616,7 @@ func TestDeviceOperationsAsHomeAssistantUser(t *testing.T) {
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
 				// Attributes checked: the status code of createStreamUrl, the
-				// Claims.Device of the token it signed, and the status code of
+				// Claims.Holder of the token it signed, and the status code of
 				// playing the URL.
 				t.Parallel()
 
@@ -631,11 +631,11 @@ func TestDeviceOperationsAsHomeAssistantUser(t *testing.T) {
 				assertAnswered(t, rec, "createStreamUrl with a Home Assistant identity")
 
 				// Attribution, not authorisation: the token is a capability on its
-				// own, and the device slot is what a log line about playback reads.
-				device, url := streamDevice(t, rec)
-				if want := ingressDevicePrefix + haUserID; device != want {
-					t.Errorf("Claims.Device = %q, want %q — the Home Assistant user who asked, "+
-						"not a device", device, want)
+				// own, and the holder slot is what a log line about playback reads.
+				holder, url := streamHolder(t, rec)
+				if want := ingressHolderPrefix + haUserID; holder != want {
+					t.Errorf("Claims.Holder = %q, want %q — the Home Assistant user who asked, "+
+						"not a device", holder, want)
 				}
 
 				played := sendWithHeaders(t, fixture.handler, http.MethodGet, url, "", "", proxyAddr, nil)
@@ -881,19 +881,19 @@ func TestDeviceOperationsAsHomeAssistantUser(t *testing.T) {
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
 				// Attributes checked: the status code of createStreamUrl and
-				// Claims.Device of the token it signed.
+				// Claims.Holder of the token it signed.
 				t.Parallel()
 
 				// The id stands in for a missing name, and the name is no part of
-				// the attribution either way: the device slot is the id's.
+				// the attribution either way: the holder slot is the id's.
 				fixture := newIngressFixture(t, hopOptions())
 				rec := sendWithHeaders(t, fixture.handler, http.MethodGet,
 					"/api/v1/items/movie/"+fixture.movie.ID+"/stream-url", "", "", proxyAddr, tc.headers)
 				assertAnswered(t, rec, "createStreamUrl with an identity and "+tc.name)
 
-				device, _ := streamDevice(t, rec)
-				if want := ingressDevicePrefix + haUserID; device != want {
-					t.Errorf("Claims.Device = %q, want %q", device, want)
+				holder, _ := streamHolder(t, rec)
+				if want := ingressHolderPrefix + haUserID; holder != want {
+					t.Errorf("Claims.Holder = %q, want %q", holder, want)
 				}
 			})
 		}
@@ -987,7 +987,7 @@ func TestDeviceOperationsAsHomeAssistantUser(t *testing.T) {
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
 				// Attributes checked: the status code of listMovies with only the
-				// identity, Claims.Device of the stream URL minted with it, and
+				// identity, Claims.Holder of the stream URL minted with it, and
 				// the status code and Error.Code of listMovies from the same peer
 				// with no identity.
 				t.Parallel()
@@ -1005,8 +1005,8 @@ func TestDeviceOperationsAsHomeAssistantUser(t *testing.T) {
 				rec := asIngressUser(t, fixture.handler, http.MethodGet,
 					"/api/v1/items/movie/"+fixture.movie.ID+"/stream-url", "")
 				assertAnswered(t, rec, "createStreamUrl with only a Home Assistant identity")
-				if device, _ := streamDevice(t, rec); device != ingressDevicePrefix+haUserID {
-					t.Errorf("Claims.Device = %q, want %q", device, ingressDevicePrefix+haUserID)
+				if holder, _ := streamHolder(t, rec); holder != ingressHolderPrefix+haUserID {
+					t.Errorf("Claims.Holder = %q, want %q", holder, ingressHolderPrefix+haUserID)
 				}
 
 				// The control: the same peer without the identity is asked for a
