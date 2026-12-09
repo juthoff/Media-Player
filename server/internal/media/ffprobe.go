@@ -66,7 +66,7 @@ const (
 //
 // Five hundred and twelve mebibytes, measured rather than reasoned (#216,
 // 2026-11-16): memoryceilingmeasure_test.go run inside the add-on image
-// (deploy/addon: Debian bookworm's dynamically linked ffmpeg 5.1, linux/arm64,
+// (deploy/addon, then: Debian bookworm's dynamically linked ffmpeg 5.1, linux/arm64,
 // pinned to the Pi's four cores), and again against Ubuntu 24.04's ffmpeg 6.1,
 // the build CI runs. Start-up alone costs 240 MiB on 5.1 and 256 MiB on 6.1:
 // ffprobe cannot finish loading its own shared libraries under that, before a
@@ -101,6 +101,13 @@ const (
 // and malloc arenas an unbounded one spreads across its cores; it adapts
 // rather than fails. A change of base image or ffmpeg build means running the
 // harness again (deploy/addon/README.md, "The ffmpeg build").
+//
+// The add-on has since moved to Debian trixie's ffmpeg 7.1 (#1434), measured
+// on 2026-12-08 under Docker Desktop on four cores with the trampoline's one
+// malloc arena (#1555): start-up 240 MiB, the realistic film 256, the
+// font-heavy Matroska 400 (512 keeps a quarter of headroom over it). On 7.1
+// the aggregate attack needs 600 to 624 MiB to probe, so this ceiling now
+// refuses it, as ErrProbeMemoryCeiling, rather than bounding it at itself.
 //
 // defaultProbeConcurrency lets two probes run at once, and probeAll never
 // overlaps with the extraction pass (scanner/reconcile.go's scanRoot runs

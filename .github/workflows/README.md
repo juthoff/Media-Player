@@ -125,7 +125,7 @@ and nothing in the workflow sets `continue-on-error`.
   reviewed by hand and measured again ([`deploy/addon/README.md`](../../deploy/addon/README.md)).
   `server/addon_test.go` holds the exact `FROM` line, so that pull request stays red until a
   person updates the test. A second `docker` entry, for `/deploy/image`, bumps the development
-  image's `debian:bookworm-slim` digest, also in a pull request of its own (#941). Nothing was
+  image's `debian:trixie-slim` digest, also in a pull request of its own (#941). Nothing was
   measured against that digest and `server/image_test.go` accepts any one, so its pull request is
   green and needs only a review ([`deploy/image/README.md`](../../deploy/image/README.md)). Every
   entry sets `cooldown.default-days: 7` (#942), so no version update proposes a release younger

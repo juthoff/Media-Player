@@ -220,11 +220,13 @@ const (
 // not to sit close to it. TestIntegrationMemoryLimitAdmitsRealisticMultiTrack
 // holds the margin over start-up.
 //
-// The figures assume the memlimit trampoline's MALLOC_ARENA_MAX=1 (#1555).
-// ffmpeg 7 decodes on several threads, and without that cap glibc's
-// per-thread arenas lift Debian trixie's 7.1 to 616 MiB for the 8-bit HEVC
-// picture; with it the costliest extraction on 7.1 is the three-hour film's
-// 448 MiB, and 1.25 times that still rounds up to less than this constant.
+// The add-on now ships Debian trixie's ffmpeg 7.1 (#1434). Its figures assume
+// the memlimit trampoline's MALLOC_ARENA_MAX=1 (#1555): ffmpeg 7 decodes on
+// several threads, and without that cap glibc's per-thread arenas lift 7.1 to
+// 616 MiB for the 8-bit HEVC picture. With it the costliest extraction on 7.1
+// is the three-hour film's 448 MiB, the HEVC pictures 360 and 352, the
+// sixty-four-stream file 624, and 1.25 times the costliest real need still
+// rounds up to less than this constant.
 //
 // Kept as its own constant rather than shared with ProbeMemoryLimit
 // because the two are scaled by different concurrency, not by the same

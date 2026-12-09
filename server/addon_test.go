@@ -76,11 +76,11 @@
 //     every case Runtime.ChildUID and Runtime.ChildGID are 2001, the
 //     mediachild account's ids, whatever the options say (#717), and
 //     Runtime.ChildUIDCount is 4, the range of child uids (#1153)
-//  4. Dockerfile — checks: the only FROM is the aarch64 Debian bookworm Home
-//     Assistant base, pinned by its exact index digest (#716); some RUN
+//  4. Dockerfile — checks: the only FROM is the multi-arch Debian trixie Home
+//     Assistant base, pinned by its exact index digest (#716, #1434); some RUN
 //     installs ffmpeg and jq with apt-get, and no apt-get install names an
 //     ffmpeg with a version, release or architecture suffix or picks a target
-//     release, so ffmpeg floats within bookworm on purpose (#716, README.md
+//     release, so ffmpeg floats within trixie on purpose (#716, README.md
 //     "The ffmpeg build"); some RUN checks the ffmpeg build for the cc_dec and
 //     lavfi pieces at build time; some RUN creates the mediachild system group
 //     with `groupadd --system --gid 2001 mediachild` and some RUN the user with
@@ -1239,7 +1239,7 @@ func TestAddonDockerfileBuildsTheRuntimeImage(t *testing.T) {
 		return bodies
 	}()
 
-	t.Run("the only FROM is the digest-pinned aarch64 Debian base", func(t *testing.T) {
+	t.Run("the only FROM is the digest-pinned multi-arch Debian trixie base", func(t *testing.T) {
 		// One stage only: a later stage would ship from its own FROM, which this
 		// exact match would then no longer guard (#716).
 		var froms []string
@@ -1248,8 +1248,8 @@ func TestAddonDockerfileBuildsTheRuntimeImage(t *testing.T) {
 				froms = append(froms, instruction)
 			}
 		}
-		want := "FROM ghcr.io/home-assistant/aarch64-base-debian:bookworm" +
-			"@sha256:77e9ecf7505ad48fefec20a7adae323479cd1544de7bdf74441f267aaed3d776"
+		want := "FROM ghcr.io/home-assistant/base-debian:trixie" +
+			"@sha256:a7e1db1748f4b3c2d5c01d680f5f85ab32bfd3a0d320d1a9647e6a74e049ed9e"
 		if len(froms) != 1 || froms[0] != want {
 			t.Errorf("FROM instructions = %q, want exactly [%q]; the memory limits were measured against "+
 				"this image, so a bump replaces the digest and never drops it (#716)", froms, want)
@@ -1287,8 +1287,8 @@ func TestAddonDockerfileBuildsTheRuntimeImage(t *testing.T) {
 				case field == "ffmpeg":
 					plain = true
 				case strings.HasPrefix(field, "ffmpeg"), field == "-t", strings.HasPrefix(field, "--target-release"):
-					t.Errorf("apt-get install carries %q, want plain ffmpeg from bookworm; ffmpeg floats within "+
-						"bookworm's 5.1 on purpose because Debian drops superseded versions from the archive, so "+
+					t.Errorf("apt-get install carries %q, want plain ffmpeg from trixie; ffmpeg floats within "+
+						"trixie's 7.1 on purpose because Debian drops superseded versions from the archive, so "+
 						"a pin would break the build (#716, README.md \"The ffmpeg build\")", field)
 				}
 			}

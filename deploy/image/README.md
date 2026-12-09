@@ -9,7 +9,7 @@ It is **not** how the server is deployed; that is the Home Assistant add-on in
 
 | Path | |
 |---|---|
-| `Dockerfile` | Debian bookworm-slim (pinned by digest), Debian's `ffmpeg`, the `mediachild` account, and the server binary for the platform being built. |
+| `Dockerfile` | Debian trixie-slim (pinned by digest), Debian's `ffmpeg`, the `mediachild` account, and the server binary for the platform being built. |
 
 ## How it works
 
@@ -78,8 +78,8 @@ ship it on a platform nobody measured, and the add-on only ever runs on the Pi
 ([ADR 0002](../../docs/decisions/0002-run-as-a-home-assistant-add-on.md)). This image leaves the
 add-on untouched and puts the second architecture somewhere it cannot affect the deployment.
 
-**Same Debian release, same ffmpeg.** bookworm is the release under the add-on's base, so both
-images run `ffmpeg` 5.1. A behaviour seen in a container on a laptop is then the behaviour the Pi
+**Same Debian release, same ffmpeg.** trixie is the release under the add-on's base, so both
+images run `ffmpeg` 7.1 ([#1434](https://github.com/juthoff/Media-Player/issues/1434)). A behaviour seen in a container on a laptop is then the behaviour the Pi
 will show. `ffmpeg` floats within that release for the add-on's reason: Debian drops superseded
 versions from the archive, so an exact pin breaks the build at the next security update. The build
 refuses an `ffmpeg` without `cc_dec` or `lavfi`

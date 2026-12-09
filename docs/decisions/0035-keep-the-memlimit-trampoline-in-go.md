@@ -81,3 +81,10 @@ from Go.
   server address-space limit below about 1 GiB, or if Go gains a way to set an
   rlimit between fork and exec through `SysProcAttr`. The second case would
   remove the need for a trampoline altogether.
+
+## Corrections
+
+- 2026-12-08 ([#1434](https://github.com/juthoff/Media-Player/issues/1434)):
+  both images moved from Debian bookworm to trixie. `util-linux` is still an
+  essential package there (2.41.5), so the `prlimit` alternative above still
+  adds no dependency, and the reasons it was rejected are unchanged.

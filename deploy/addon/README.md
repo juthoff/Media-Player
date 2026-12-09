@@ -268,51 +268,54 @@ the Pi accepted it ([#731](https://github.com/juthoff/Media-Player/issues/731)),
 and Docker Engine 23 and later use BuildKit for `docker build` by default. Under the legacy builder
 the build fails on that flag rather than producing an image with the wrong modes.
 
-**The ffmpeg build is Debian bookworm's own, dynamically linked.** The base is
-`ghcr.io/home-assistant/aarch64-base-debian:bookworm`, pinned by its index digest, and `ffmpeg`
-comes from `apt` (5.1). There
-were three candidates: this one, the Alpine base with musl, and a pinned third-party static build.
-Bookworm won because #212's `RLIMIT_AS` measurements were taken on bookworm. Its libraries also sit
-in the standard paths, and they have to: the memlimit trampoline starts `ffprobe` and `ffmpeg` with
-nothing in their environment but `MALLOC_ARENA_MAX=1` (below), so `LD_LIBRARY_PATH` is never
-available to them.
+**The ffmpeg build is Debian trixie's own, dynamically linked.** The base is
+`ghcr.io/home-assistant/base-debian:trixie`, Home Assistant's multi-arch name for it, pinned by its
+index digest, and `ffmpeg` comes from `apt` (7.1). There were three candidates: Debian, the Alpine
+base with musl, and a pinned third-party static build. Debian won because #212's `RLIMIT_AS`
+measurements were taken on it (on bookworm, until the move to trixie in
+[#1434](https://github.com/juthoff/Media-Player/issues/1434), when bookworm's security support
+passed to the LTS team). Its libraries also sit in the standard paths, and they have to: the
+memlimit trampoline starts `ffprobe` and `ffmpeg` with nothing in their environment but
+`MALLOC_ARENA_MAX=1` (below), so `LD_LIBRARY_PATH` is never available to them.
 
 **Each child gets one malloc arena.** The trampoline sets `MALLOC_ARENA_MAX=1` for every `ffprobe`
 and `ffmpeg` it starts ([#1555](https://github.com/juthoff/Media-Player/issues/1555)). glibc gives
 each thread that allocates at the same time as another an arena of its own, and each arena reserves
-up to 64 MiB of address space however little it holds. `RLIMIT_AS` counts those reservations. On
-bookworm's `ffmpeg` 5.1, whose command line runs on one thread, this changes nothing. `ffmpeg` 7
-runs the demuxer, decoder, filters and muxer on threads of their own, so on Debian trixie's 7.1 the
-reservations doubled what extraction needed while the resident size stayed put: measured under
-Docker Desktop on four cores on 2026-12-08, the 4K HEVC frame needed 616 MiB without the cap and
-360 MiB with it, at 95 MiB resident either way. On this image the cap moved no figure: every ceiling
-measured below came out the same, to the MiB, with it on the same day.
+up to 64 MiB of address space however little it holds. `RLIMIT_AS` counts those reservations.
+`ffmpeg` 7 runs the demuxer, decoder, filters and muxer on threads of their own, so without the cap
+trixie's 7.1 needed twice what bookworm's single-threaded 5.1 did to extract a frame while the
+resident size stayed put: measured under Docker Desktop on four cores on 2026-12-08, the 4K HEVC
+frame needed 616 MiB without the cap and 360 MiB with it, at 95 MiB resident either way. On 5.1 the
+cap moved no figure.
 
 `ProbeMemoryLimit` (512 MiB) and `ExtractMemoryLimit` (640 MiB) were measured against this image
 ([#216](https://github.com/juthoff/Media-Player/issues/216)), most recently on the base
-`sha256:77e9ecf7505ad48fefec20a7adae323479cd1544de7bdf74441f267aaed3d776`
-([#1056](https://github.com/juthoff/Media-Player/issues/1056)). Its `ffprobe` and `ffmpeg` need
-240 MiB of address space just to load their shared libraries. A film with eight audio and eight
-subtitle tracks needs 248 MiB to probe and 288 MiB to extract from. The costliest probe measured
-is a Matroska carrying 50 MiB of attached fonts, at 392 MiB. The costliest extraction is from a
-three-hour film, whose sample index is built on open, at 400 MiB. Both are sized for Ubuntu
-24.04's `ffmpeg` 6.1 as well, which needs up to 448 MiB to probe and 504 MiB to extract from, so a
-newer base is not refused at the edge. `server/addon_test.go` fails when the `Dockerfile` pins a
-digest this README does not name, so a bump cannot skip the measurement.
+`sha256:a7e1db1748f4b3c2d5c01d680f5f85ab32bfd3a0d320d1a9647e6a74e049ed9e` (`ffmpeg`
+7.1.6-0+deb13u1), under Docker Desktop on four cores on 2026-12-08
+([#1434](https://github.com/juthoff/Media-Player/issues/1434)). Its `ffprobe` needs 240 MiB of
+address space just to load its shared libraries, its `ffmpeg` 312 MiB. A film with eight audio and
+eight subtitle tracks needs 256 MiB to probe and 336 MiB to extract from. The costliest probe
+measured is a Matroska carrying 50 MiB of attached fonts, at 400 MiB. The costliest extraction is
+from a three-hour film, whose sample index is built on open, at 448 MiB; the costliest admitted
+HEVC pictures need 360 MiB (8-bit 4096x2160) and 352 MiB (10-bit 2784x1566). Each limit keeps its
+quarter of headroom over those: 400 × 1.25 rounds up to 512, and 448 × 1.25 to 576, under 640. The
+64-stream attack files now need 600 to 624 MiB to probe, so `ProbeMemoryLimit` refuses them at the
+probe, where on bookworm they probed under it (304 MiB). `server/addon_test.go` fails when the
+`Dockerfile` pins a digest this README does not name, so a bump cannot skip the measurement.
 
 **The base is pinned, `ffmpeg` floats.** The `FROM` names the base by digest
 ([#716](https://github.com/juthoff/Media-Player/issues/716)), so the image the limits above were
 measured against is the image every build starts from; `server/addon_test.go` holds the exact line.
-`ffmpeg` carries no `apt` version on purpose. Debian keeps only the current bookworm build in its
+`ffmpeg` carries no `apt` version on purpose. Debian keeps only the current trixie build in its
 archive and drops the superseded one at each security update or point release, so an exact
 `ffmpeg=<version>` would stop the image from building until someone re-pinned it. Floating keeps the
-security fixes and stays on 5.1, the major version bookworm ships for its whole life; the build-time
+security fixes and stays on 7.1, the major version trixie ships for its whole life; the build-time
 `cc_dec` and `lavfi` check below still refuses a build the server cannot use. Dependabot proposes a
 new digest in a pull request of its own each week a new one exists
 ([`.github/dependabot.yml`](../../.github/dependabot.yml), #701); that pull request fails `make test`
 until the test below is updated and this README names the new digest, so the steps here still
 apply to it. To bump the base by hand, run
-`docker buildx imagetools inspect ghcr.io/home-assistant/aarch64-base-debian:bookworm` and copy the
+`docker buildx imagetools inspect ghcr.io/home-assistant/base-debian:trixie` and copy the
 top-level `Digest:` (the index), not the `linux/arm64` entry under `Manifests:`. Put it in the
 `Dockerfile` and the test, measure again, and name it beside the new figures in this README.
 
@@ -355,12 +358,15 @@ on the Pi than on a laptop, hence the longer timeout; the run below took 17 minu
 `docker exec <container> rm /tmp/media.test` removes the binary, and a Rebuild of the add-on
 discards everything the run left behind. Turn the SSH add-on's protection mode back on.
 
-**Measured on the Pi, 2026-11-28** (installed add-on, four cores, base
-`sha256:77e9ecf7505ad48fefec20a7adae323479cd1544de7bdf74441f267aaed3d776`,
-[#1056](https://github.com/juthoff/Media-Player/issues/1056)). The figures match the run on the
+**Measured on the Pi, 2026-11-28, on the previous bookworm base** (installed add-on, four cores,
+base `sha256:77e9ecf7505ad48fefec20a7adae323479cd1544de7bdf74441f267aaed3d776`, `ffmpeg` 5.1,
+[#1056](https://github.com/juthoff/Media-Player/issues/1056)). The trixie base has not been
+measured on the Pi yet ([#1555](https://github.com/juthoff/Media-Player/issues/1555)); until it is,
+the Docker Desktop figures above are the ones the limits rest on. Under Docker Desktop on trixie
+each resident size below came out within 7 MiB of the Pi's. The figures match the run on the
 previous base, `sha256:d4b28f55cbd80f6547f95c288cec6106fc7642894905f71928627ee92acf16d0`, on
 2026-11-25, to the MiB (one resident figure moved by 1 MiB), and every address-space figure quoted
-here matches the Docker Desktop run above:
+here matched the Docker Desktop run on that base:
 `ffprobe` and `ffmpeg` start under 240 MiB; the realistic film needs 248 MiB to probe and 288 MiB to
 extract from; the Matroska with 50 MiB of fonts needs 392 MiB to probe; the three-hour film needs
 400 MiB to extract from. The 64-stream attacks need 304 MiB to probe and 368 MiB to extract from,
@@ -461,8 +467,9 @@ copies it with mode `0755`, `server/addon_test.go` refuses any special bit, and 
 an unprivileged caller's arguments through
 ([#219](https://github.com/juthoff/Media-Player/issues/219)).
 
-**No file in the image is setuid or setgid.** Nothing sets `no_new_privs` on the `mediachild`
-children, because Go's `SysProcAttr` has no field for it. The pinned base ships `su`, `mount`,
+**No file in the image is setuid or setgid.** The memlimit trampoline sets `no_new_privs` on every
+child it starts ([#959](https://github.com/juthoff/Media-Player/issues/959)), but a child started
+without it, when the trampoline is degraded, has no such bit. The pinned base ships `su`, `mount`,
 `umount`, `passwd`, `chsh`, `chfn`, `gpasswd`, `newgrp` and s6's `s6-overlay-suexec` setuid-root.
 An exploited `ffprobe` could exec any of them, so a bug in one would be a way back to root. The
 last `RUN` clears every such bit image-wide, then fails the build if any file still has mode

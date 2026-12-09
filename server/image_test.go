@@ -15,7 +15,7 @@
 // containsAll and the chmod patterns), so both images are judged by one parser.
 //
 // Scenarios:
-//  1. Dockerfile — checks: the only FROM is `debian:bookworm-slim` pinned by
+//  1. Dockerfile — checks: the only FROM is `debian:trixie-slim` pinned by
 //     `@sha256:` and 64 lowercase hex digits, one stage only; some apt-get
 //     install RUN installs plain `ffmpeg`, and none names an ffmpeg with a
 //     version, release or architecture suffix or passes `-t` or
@@ -71,9 +71,9 @@ const imageBinarySource = "mediaserver-linux-${TARGETARCH}"
 // BuildKit gives TARGETARCH for linux/arm64 and linux/amd64.
 var imageArches = []string{"arm64", "amd64"}
 
-// imageFrom matches the one FROM the dev image may have: Debian bookworm-slim
-// pinned by its sha256 digest, never a movable tag alone.
-var imageFrom = regexp.MustCompile(`^FROM debian:bookworm-slim@sha256:[0-9a-f]{64}$`)
+// imageFrom matches the one FROM the dev image may have: Debian trixie-slim
+// pinned by its sha256 digest, never a movable tag alone (#1434).
+var imageFrom = regexp.MustCompile(`^FROM debian:trixie-slim@sha256:[0-9a-f]{64}$`)
 
 // imageFilePath returns the absolute path of name inside the image directory.
 func imageFilePath(t *testing.T, name string) string {
@@ -150,7 +150,7 @@ func TestImageDockerfileBuildsTheMultiArchImage(t *testing.T) {
 		}
 	}
 
-	t.Run("the only FROM is digest-pinned debian bookworm-slim", func(t *testing.T) {
+	t.Run("the only FROM is digest-pinned debian trixie-slim", func(t *testing.T) {
 		var froms []string
 		for _, instruction := range instructions {
 			if keyword, _ := addonKeyword(instruction); keyword == "FROM" {
@@ -174,8 +174,8 @@ func TestImageDockerfileBuildsTheMultiArchImage(t *testing.T) {
 				case field == "ffmpeg":
 					plain = true
 				case strings.HasPrefix(field, "ffmpeg"), field == "-t", strings.HasPrefix(field, "--target-release"):
-					t.Errorf("apt-get install carries %q, want plain ffmpeg from bookworm; ffmpeg floats within "+
-						"bookworm on purpose because Debian drops superseded versions from the archive (#716)", field)
+					t.Errorf("apt-get install carries %q, want plain ffmpeg from trixie; ffmpeg floats within "+
+						"trixie on purpose because Debian drops superseded versions from the archive (#716)", field)
 				}
 			}
 		}

@@ -1,16 +1,16 @@
-# The development image: Debian bookworm, Debian's own ffmpeg, and the static server binary for
+# The development image: Debian trixie, Debian's own ffmpeg, and the static server binary for
 # whichever platform BuildKit is building, linux/arm64 or linux/amd64 (#14). It is not the
 # deployment; the Home Assistant add-on in ../addon is (README.md, "Why a second image"). The build
 # context is the flat folder `make image-context` assembles in bin/image/ from this file plus both
 # cross-compiled binaries. COPY --chmod needs BuildKit, and a two-platform build needs buildx. The
 # base is pinned by digest so a rebuild of the same commit gets the same image.
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 # BuildKit sets TARGETARCH per platform (arm64, amd64); it picks the binary below. Declared without
 # a default so a build outside BuildKit fails at the COPY instead of shipping the wrong architecture.
 ARG TARGETARCH
 
-# ffmpeg is the only runtime dependency the server has. It floats within bookworm's 5.1, the same
+# ffmpeg is the only runtime dependency the server has. It floats within trixie's 7.1, the same
 # release the add-on ships, for the add-on's reason: Debian drops a superseded version from the
 # archive, so an exact pin would stop the build at the next security update (#716).
 RUN apt-get update \
