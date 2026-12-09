@@ -35,6 +35,26 @@ type Device struct {
 	// made no request since pairing. For a device that paired and then went
 	// quiet, that is the signal that it is the one to revoke.
 	LastSeenAt *time.Time
+	// Approver is the Home Assistant user who approved this device through
+	// Ingress, or nil when the admin token approved it or an operator issued it
+	// (ADR 0038). A pointer so that "no Home Assistant user" is not a zero value
+	// a reader has to know to test for.
+	Approver *Approver
+}
+
+// Approver is a Home Assistant user as the Supervisor identified them on the
+// request that approved a device (ADR 0038).
+//
+// It is recorded rather than authenticated here: the server believed it only
+// because the request came from a trusted proxy, and it is kept so an
+// administrator can see who let a device in.
+type Approver struct {
+	// UserID is the user's Home Assistant id, from X-Remote-User-Id.
+	UserID string
+	// Name is the user's login name, from X-Remote-User-Name, reduced to one
+	// line of visible text, or UserID when the name was missing. Untrusted text:
+	// render it as text.
+	Name string
 }
 
 // PairingAttempt is one pairing in flight: opened when a device asks to pair,

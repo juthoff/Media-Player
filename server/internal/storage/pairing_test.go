@@ -26,8 +26,9 @@
 // Scenarios:
 //  1. the migration adds both tables with the columns and indexes the flow
 //     rests on — checks: the column names of device and pairing_attempt,
-//     including 0005's open_addr and 0007's admin_issued, and the five index
-//     names 0002 declares
+//     including 0005's open_addr, 0007's admin_issued and 0020's
+//     approver_user_id and approver_name, and the five index names 0002
+//     declares
 //  2. an attempt is opened, approved and claimed exactly once — checks:
 //     PairingAttempt.ID's prefix, DeviceName, CreatedAt, ExpiresAt and
 //     Approved(); Device.ID's prefix, Name, CreatedAt and PairedAt after the
@@ -401,8 +402,12 @@ func TestDevicePairing(t *testing.T) {
 			indexes []string
 		}{
 			{
-				name:    "device",
-				columns: []string{"id", "name", "token_hash", "created_at", "paired_at", "last_seen_at"},
+				name: "device",
+				// approver_user_id and approver_name are 0020's, appended by ALTER
+				// TABLE after last_seen_at (#1295, ADR 0038): the Home Assistant
+				// user who approved the device, NULL for every other approval.
+				columns: []string{"id", "name", "token_hash", "created_at", "paired_at", "last_seen_at",
+					"approver_user_id", "approver_name"},
 				indexes: []string{"device_token_hash_unique", "device_created_at"},
 			},
 			{

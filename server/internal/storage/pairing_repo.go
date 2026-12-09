@@ -401,44 +401,115 @@ var ErrTooManyAttempts = errors.New("storage: too many open pairing attempts")
 // It answers, in the order the contract distinguishes them: ErrNotFound for a
 // code that names no unexpired attempt, ErrAmbiguousCode when it somehow names
 // more than one, and ErrConflict when the attempt it names has already been
-// approved. Expired attempts are purged first, so an expired one is a miss
+// approved. An expired attempt is left out of the lookup, so it is a miss
 // rather than a separate answer — the contract folds "unknown" and "expired"
-// into one 404 for approvePairing too.
+// into one 404 for approvePairing too. Expired attempts are also purged first,
+// as cleanup.
 func (r *PairingRepo) Approve(ctx context.Context, userCodeHash string, now time.Time) (library.Device, error) {
+	return r.approve(ctx, userCodeHash, nil, now)
+}
+
+// ApproveBy approves the attempt holding userCodeHash exactly as Approve does,
+// and records approver on the device it mints (ADR 0038).
+//
+// A separate entry point rather than a nil-able parameter on Approve, so the
+// admin-token path and every caller written before Home Assistant approvers
+// existed say nothing about one.
+func (r *PairingRepo) ApproveBy(
+	ctx context.Context,
+	userCodeHash string,
+	approver library.Approver,
+	now time.Time,
+) (library.Device, error) {
+	return r.approve(ctx, userCodeHash, &approver, now)
+}
+
+// PreviewByUserCode returns the attempt Approve would approve for userCodeHash,
+// without approving it, so an approver can check the device's name first
+// (previewPairing, ADR 0038).
+//
+// It answers exactly what Approve would at the same moment — ErrNotFound,
+// ErrAmbiguousCode or ErrConflict — because both go through attemptsByUserCode
+// and approvableAttempt. It reads the reader pool and promises nothing: an
+// approval after it can still be refused, through expiry or a concurrent
+// approval. Being a read, it does not purge as Approve does.
+func (r *PairingRepo) PreviewByUserCode(
+	ctx context.Context,
+	userCodeHash string,
+	now time.Time,
+) (library.PairingAttempt, error) {
+	// Translated here rather than inside attemptsByUserCode: in Approve its errors
+	// reach writeTx, which translates them, and translate is not idempotent.
+	attempts, err := attemptsByUserCode(ctx, r.db.reader, userCodeHash, now)
+	if err != nil {
+		return library.PairingAttempt{}, fmt.Errorf("previewing a pairing attempt: %w", translate(err))
+	}
+	attempt, err := approvableAttempt(attempts, now)
+	if err != nil {
+		return library.PairingAttempt{}, fmt.Errorf("previewing a pairing attempt: %w", err)
+	}
+	return attempt, nil
+}
+
+// approvableAttempt is the one attempt among those a user code names that an
+// approval may act on, or the sentinel the contract answers instead: ErrNotFound
+// for none, ErrAmbiguousCode for more than one, ErrNotFound for one minted later
+// than now, and ErrConflict for one already approved. attempts must already
+// exclude expired ones. Approve and PreviewByUserCode share it so the two
+// cannot answer the same code differently.
+func approvableAttempt(attempts []library.PairingAttempt, now time.Time) (library.PairingAttempt, error) {
+	switch {
+	case len(attempts) == 0:
+		return library.PairingAttempt{}, ErrNotFound
+	case len(attempts) > 1:
+		// The unique index makes this unreachable, and it is checked anyway:
+		// the contract requires an ambiguous code to be refused outright rather
+		// than resolved by picking one, and a future migration that relaxed
+		// that index would otherwise turn this into a silent choice between two
+		// devices.
+		return library.PairingAttempt{}, ErrAmbiguousCode
+	}
+	attempt := attempts[0]
+	// Excluding expired attempts does not exclude one minted under a clock that
+	// read later than now; it is refused here, before anything is minted for it
+	// (#594).
+	if mintedAhead(attempt.CreatedAt, now) {
+		return library.PairingAttempt{}, ErrNotFound
+	}
+	if attempt.Approved() {
+		return library.PairingAttempt{}, ErrConflict
+	}
+	return attempt, nil
+}
+
+// approve is Approve and ApproveBy: approver is nil for the admin token's
+// approval and names the Home Assistant user for the other.
+func (r *PairingRepo) approve(
+	ctx context.Context,
+	userCodeHash string,
+	approver *library.Approver,
+	now time.Time,
+) (library.Device, error) {
 	var device library.Device
 
 	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		// Cleanup rather than correctness: attemptsByUserCode bounds expiry
+		// itself, so no answer below depends on this purge. It reclaims expired
+		// rows and the unclaimed devices they minted.
 		if err := purgeExpired(ctx, tx, now); err != nil {
 			return err
 		}
 
-		attempts, err := attemptsByUserCode(ctx, tx, userCodeHash)
+		attempts, err := attemptsByUserCode(ctx, tx, userCodeHash, now)
 		if err != nil {
 			return err
 		}
-		switch {
-		case len(attempts) == 0:
-			return ErrNotFound
-		case len(attempts) > 1:
-			// The unique index makes this unreachable, and it is checked anyway:
-			// the contract requires an ambiguous code to be refused outright
-			// rather than resolved by picking one, and a future migration that
-			// relaxed that index would otherwise turn this into a silent choice
-			// between two devices.
-			return ErrAmbiguousCode
-		}
-		attempt := attempts[0]
-		// The purge above only takes attempts past their expiry; one minted
-		// under a clock that read later than now survives it and is refused
-		// here, before anything is minted for it (#594).
-		if mintedAhead(attempt.CreatedAt, now) {
-			return ErrNotFound
-		}
-		if attempt.Approved() {
-			return ErrConflict
+		attempt, err := approvableAttempt(attempts, now)
+		if err != nil {
+			return err
 		}
 
-		device, err = mintDevice(ctx, tx, attempt.DeviceName, now)
+		device, err = mintDevice(ctx, tx, attempt.DeviceName, approver, now)
 		if err != nil {
 			return err
 		}
@@ -503,7 +574,7 @@ func (r *PairingRepo) Issue(
 		}
 
 		var err error
-		device, err = mintDevice(ctx, tx, issuing.DeviceName, now)
+		device, err = mintDevice(ctx, tx, issuing.DeviceName, nil, now)
 		if err != nil {
 			return err
 		}
@@ -528,16 +599,33 @@ func (r *PairingRepo) Issue(
 // Shared by Approve and Issue, the two writes that create the device an
 // attempt points at; it runs inside the caller's transaction so the device and
 // the attempt naming it land together or not at all.
-func mintDevice(ctx context.Context, tx *sql.Tx, name string, now time.Time) (library.Device, error) {
+//
+// approver is the Home Assistant user who approved it, or nil; both approver
+// columns are written from it together, so a row never holds one without the
+// other (migration 0020).
+func mintDevice(
+	ctx context.Context,
+	tx *sql.Tx,
+	name string,
+	approver *library.Approver,
+	now time.Time,
+) (library.Device, error) {
 	device := library.Device{
 		ID:        library.NewID(library.PrefixDevice),
 		Name:      name,
 		CreatedAt: storedTime(now),
 	}
+	var approverID, approverName sql.NullString
+	if approver != nil {
+		recorded := *approver
+		device.Approver = &recorded
+		approverID = sql.NullString{String: recorded.UserID, Valid: true}
+		approverName = sql.NullString{String: recorded.Name, Valid: true}
+	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO device (id, name, token_hash, created_at, paired_at, last_seen_at)
-		 VALUES (?, ?, NULL, ?, NULL, NULL)`,
-		device.ID, device.Name, formatTime(now)); err != nil {
+		`INSERT INTO device (id, name, token_hash, created_at, paired_at, last_seen_at, approver_user_id, approver_name)
+		 VALUES (?, ?, NULL, ?, NULL, NULL, ?, ?)`,
+		device.ID, device.Name, formatTime(now), approverID, approverName); err != nil {
 		return library.Device{}, err
 	}
 	return device, nil
@@ -861,15 +949,25 @@ func checkOpenLimits(ctx context.Context, q queryer, addr string, limits OpenLim
 	return nil
 }
 
-// attemptsByUserCode reads every attempt holding a user code.
+// attemptsByUserCode reads every unexpired attempt holding a user code, through
+// q: Approve's write transaction or PreviewByUserCode's reader.
 //
 // It returns a slice where a single row would do, because the caller has to be
 // able to tell "one" from "more than one": the contract requires an ambiguous
 // code to be refused rather than resolved, and a query that took the first row
 // could not report the difference.
-func attemptsByUserCode(ctx context.Context, tx *sql.Tx, userCodeHash string) ([]library.PairingAttempt, error) {
-	return queryAll(ctx, tx, scanAttempt,
-		`SELECT `+pairingColumns+` FROM pairing_attempt WHERE user_code_hash = ?`, userCodeHash)
+//
+// The expiry bound is what lets a read answer as Approve does without purging;
+// inside Approve, which purges first, it excludes nothing.
+func attemptsByUserCode(
+	ctx context.Context,
+	q queryer,
+	userCodeHash string,
+	now time.Time,
+) ([]library.PairingAttempt, error) {
+	return queryAll(ctx, q, scanAttempt,
+		`SELECT `+pairingColumns+` FROM pairing_attempt WHERE user_code_hash = ? AND expires_at > ?`,
+		userCodeHash, formatTime(now))
 }
 
 // scanAttempt reads one pairing_attempt row in the column order pairingColumns

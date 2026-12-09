@@ -3,7 +3,7 @@
 SQL migrations for the SQLite index. Applied in order at startup, before the server accepts a
 request.
 
-**Status: eighteen migrations, all applied.** `0001_initial_schema.sql` creates the nine tables the
+**Status: twenty migrations, all applied.** `0001_initial_schema.sql` creates the nine tables the
 index is built on, `0002_device_pairing.sql` adds the two that device pairing needs — `device`
 and `pairing_attempt` — `0003_decode_byte_budget.sql` adds `media_file.pix_fmt` and
 `media_file.bits_per_raw_sample`, the two probe-reported fields the extraction pass's byte-aware
@@ -74,6 +74,9 @@ there (#680). `0019_progress_written_at.sql` gives `progress` a nullable `writte
 sample time in a fixed-width UTC millisecond layout, which `upsertProgress` orders writes by so a late
 request cannot put a position back (#1388, ADR 0037) — no backfill: a stored row reads NULL, which
 accepts the next write whatever it carries, and a write without one leaves the stored value as it was.
+`0020_device_approver.sql` gives `device` a nullable `approver_user_id` and `approver_name`, the Home
+Assistant user who approved the device through Ingress (#1295, ADR 0038) — both NULL for a device
+the admin token approved or an operator issued — no backfill: no earlier device had such an approver.
 `0001` reserved the pairing tables by name and said why they were not written
 yet: their shape depended on how pairing worked, which the contract settled first.
 

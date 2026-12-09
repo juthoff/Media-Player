@@ -70,9 +70,10 @@ const notJSONMessage = "request body must be sent as application/json"
 // exposed by it:
 //
 //   - decodeScanRequest (StartScan) calls it directly, behind the admin token;
-//   - decodeBody calls it for ApprovePairing and, through pairingDeviceName, for
-//     IssuePairing, both behind the admin token, and for UpsertProgress, behind
-//     a device token;
+//   - decodeBody calls it for ApprovePairing and PreviewPairing, behind the
+//     admin token or a Home Assistant user through Ingress (ADR 0038), whose
+//     body declares only userCode; through pairingDeviceName, for IssuePairing,
+//     behind the admin token; and for UpsertProgress, behind a device token;
 //   - decodeBody also calls it for StartPairing (through pairingDeviceName) and
 //     ClaimPairing, which are unauthenticated, but their bodies declare exactly
 //     one field each (deviceName, deviceCode), so a name that folds onto a

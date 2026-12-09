@@ -226,9 +226,10 @@ var (
 // listing whose scan is a per-table helper, may instead be parseTime's on a
 // timestamp the helper could not read — and EpisodeRepo.UpsertMany translates
 // a row's error itself because that one is recorded in a result rather than
-// returned to writeTx. A listing that runs inside a transaction, such as
-// attemptsByUserCode, hands its own errors back untranslated on purpose and
-// lets writeTx do it.
+// returned to writeTx. A listing that can run inside a transaction, such as
+// attemptsByUserCode, hands its own errors back untranslated on purpose: inside
+// one writeTx translates them, and a caller on the reader pool
+// (PreviewByUserCode) translates them itself.
 //
 // So what would break the rule is a nesting rather than another call site: a
 // method that read through another repository from inside its own writeTx

@@ -583,6 +583,14 @@ default entry with a `/`. If `trusted_proxies` is emptied on the form, the pairi
 address a pairing claim is bound to see one address for the whole household
 ([ADR 0029](../../docs/decisions/0029-attribute-pairing-through-an-explicitly-trusted-proxy.md)).
 
+`trusted_proxies` also decides who is a Home Assistant user
+([ADR 0038](../../docs/decisions/0038-acquire-device-tokens-through-the-device-grant-with-home-assistant-approvers.md),
+[#1295](https://github.com/juthoff/Media-Player/issues/1295)). Only a request whose connecting peer
+is listed there has its `X-Remote-User-Id` and `X-Remote-User-Name` believed, and such a user may
+approve a pairing without the admin token. `trusted_hops` does not count. So an entry there that is
+not the Supervisor lets that container approve devices as any Home Assistant user it names, and an
+emptied `trusted_proxies` leaves approval to the admin token alone.
+
 **The Ingress `Host` passes the Host check as is.** The Supervisor's proxy reaches the container
 under a `Host` that
 [ADR 0017](../../docs/decisions/0017-answer-only-to-host-names-public-dns-cannot-produce.md) accepts

@@ -54,7 +54,7 @@ var openPatterns = map[string]bool{
 }
 
 // limitedPatterns are the routes the pairing rate limit covers, spelled as the
-// mux registers them. They are exactly the three operations the contract
+// mux registers them. They are exactly the four operations the contract
 // declares a 429 on, and no others: answering 429 anywhere else would be a
 // status no client generated from the contract has a branch for.
 //
@@ -62,9 +62,15 @@ var openPatterns = map[string]bool{
 // nothing but time. The third is approvePairing, and it is here for a different
 // reason the contract states plainly: it is admin-authenticated, so repeated
 // failures against it are guesses at the admin token rather than at a pairing
-// code.
+// code. A Home Assistant user may also reach it through Ingress (ADR 0038); for
+// them the failures are wrong pairing codes, counted against the browser's
+// address the Supervisor forwards, and the same budget bounds both.
 //
-// That third one is why the limit is applied here rather than inside the
+// The fourth is previewPairing, which answers the same question about a code
+// that approvePairing does and so shares its budget: otherwise it would be a
+// free place to guess codes, or the admin token, beside the limited one.
+//
+// The last two are why the limit is applied here rather than inside the
 // handlers. This middleware refuses a bad admin token before any handler runs,
 // so a limit that lived in ApprovePairing would only ever count callers who had
 // already authenticated — which is to say it would throttle the household and
@@ -78,6 +84,7 @@ var limitedPatterns = map[string]bool{
 	"POST /api/v1/pairing":               true,
 	"POST /api/v1/pairing/claim":         true,
 	"POST /api/v1/admin/pairing/approve": true,
+	"POST /api/v1/admin/pairing/preview": true,
 }
 
 // requirement is what a route demands of a request.
@@ -90,6 +97,10 @@ const (
 	requireDevice
 	// requireAdmin is a route only the admin token reaches.
 	requireAdmin
+	// requireApprover is an administration route a Home Assistant user,
+	// identified through Ingress, reaches as an alternative to the admin token:
+	// those in approverPatterns (ADR 0038).
+	requireApprover
 )
 
 // deviceKey is the context key the authenticated device is carried under.
@@ -171,29 +182,31 @@ func (s *Server) authenticate(mux *http.ServeMux) http.Handler {
 			}
 		}
 
-		// No default case: a fourth requirement added without one here would
+		// No default case: another requirement added without one here would
 		// answer 200 with an empty body rather than refusing.
 		switch requirementFor(pattern) {
 		case requireNone:
 			mux.ServeHTTP(w, r)
 
 		case requireAdmin:
-			err := s.auth.Admin(bearerToken(r))
-			if errors.Is(err, auth.ErrNoAdminToken) {
-				// Logged, because the cause is the deployment rather than the
-				// caller and an operator has no other way to connect a refused
-				// approval to an unset variable. The caller is told the same thing
-				// a wrong token is told.
-				s.logger.WarnContext(r.Context(),
-					"refused an administration request: no admin token is configured")
-				s.unauthorized(w, r)
+			s.serveAdmin(w, r, mux)
+
+		case requireApprover:
+			// The identity first: a request the Supervisor delivered is the Home
+			// Assistant user's, whatever token the page beside it also sent, and
+			// is recorded as theirs. Without one, the route is an ordinary admin
+			// route, refused exactly as one would be.
+			//
+			// Every approver route is also in limitedPatterns, so the JSON-only
+			// check and the pairing limit above have already run by now: an
+			// Ingress user's wrong codes spend the per-address budget an
+			// admin-token guess does.
+			if approver, ok := s.ingressUser(r); ok {
+				mux.ServeHTTP(w, r.WithContext(
+					context.WithValue(r.Context(), approverKey{}, approver)))
 				return
 			}
-			if err != nil {
-				s.refuseAdmin(w, r)
-				return
-			}
-			mux.ServeHTTP(w, r)
+			s.serveAdmin(w, r, mux)
 
 		case requireDevice:
 			device, err := s.auth.Device(r.Context(), bearerToken(r))
@@ -208,6 +221,27 @@ func (s *Server) authenticate(mux *http.ServeMux) http.Handler {
 			}
 		}
 	})
+}
+
+// serveAdmin hands an administration request to mux if it carries the admin
+// token, and refuses it otherwise: the requireAdmin tier, and requireApprover's
+// when no Home Assistant identity stands in for the token.
+func (s *Server) serveAdmin(w http.ResponseWriter, r *http.Request, mux *http.ServeMux) {
+	err := s.auth.Admin(bearerToken(r))
+	if errors.Is(err, auth.ErrNoAdminToken) {
+		// Logged, because the cause is the deployment rather than the caller and
+		// an operator has no other way to connect a refused approval to an unset
+		// variable. The caller is told the same thing a wrong token is told.
+		s.logger.WarnContext(r.Context(),
+			"refused an administration request: no admin token is configured")
+		s.unauthorized(w, r)
+		return
+	}
+	if err != nil {
+		s.refuseAdmin(w, r)
+		return
+	}
+	mux.ServeHTTP(w, r)
 }
 
 // refuseAdmin answers an administration request whose token is not the admin
@@ -227,7 +261,8 @@ func (s *Server) authenticate(mux *http.ServeMux) http.Handler {
 // token it sent is its own, which it sent.
 //
 // It does disclose one thing a *credential-less* prober cannot otherwise
-// learn: this 403 exists only on a requireAdmin route, so a caller already
+// learn: this 403 exists only on an administration route (requireAdmin, or
+// requireApprover without a Home Assistant identity), so a caller already
 // holding a valid device token can use it to tell an admin route from a
 // device one — the split requirementFor's own doc says an unauthenticated
 // probe cannot make (#88).
@@ -313,6 +348,10 @@ func requirementFor(pattern string) requirement {
 		return requireNone
 	case openPatterns[pattern]:
 		return requireNone
+	// Ahead of isAdminPath: every approver route sits under adminPrefix and would
+	// otherwise classify as admin-token only.
+	case approverPatterns[pattern]:
+		return requireApprover
 	case isAdminPath(routePath(pattern)):
 		return requireAdmin
 	default:

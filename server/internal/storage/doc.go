@@ -260,9 +260,10 @@
 // once its loop has ended. EpisodeRepo.UpsertMany translates a row's own
 // error alongside these; that is a call site rather than a fourth boundary,
 // because the error is recorded into a result rather than returned to one of
-// the three above — see translate's own comment for why. A listing that runs
+// the three above — see translate's own comment for why. A listing that can run
 // inside a transaction, such as attemptsByUserCode, hands its own errors back
-// untranslated on purpose and lets writeTx's boundary do it instead of its own.
+// untranslated on purpose and lets writeTx's boundary do it instead of its own;
+// a caller running it on the reader pool, PreviewByUserCode, translates itself.
 //
 // The third of those decides nothing reachable today, and is kept for the
 // shape rather than for an answer: none of a listing's three exits is

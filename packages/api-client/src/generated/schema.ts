@@ -718,9 +718,13 @@ export interface paths {
         /**
          * Approve a pairing attempt by its user code
          * @description The out-of-band step that turns a pairing attempt into an issued token.
-         *     Someone holding the admin token reads the `userCode` off the waiting
-         *     device's screen and sends it here; the device's next poll of
-         *     `claimPairing` then returns its token.
+         *     Someone reads the `userCode` off the waiting device's screen and sends it
+         *     here; the device's next poll of `claimPairing` then returns its token.
+         *
+         *     Two kinds of approver are accepted, as alternatives: someone holding the
+         *     admin token, or any Home Assistant user reaching this operation through
+         *     Ingress (`ingressAuth`, ADR 0038). A device approved by a Home Assistant
+         *     user records that user as its `approvedBy`.
          *
          *     This is the only thing standing between an unauthenticated caller and a
          *     device token, which is why it is the one step in the flow that cannot be
@@ -740,6 +744,41 @@ export interface paths {
          *     rather than probing.
          */
         post: operations["approvePairing"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/pairing/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Show which device a user code would approve, without approving it
+         * @description Names the device waiting under a `userCode`, so an approver can check
+         *     that the name they are about to let in is the one on the screen in
+         *     front of them before calling `approvePairing` (ADR 0038). Nothing is
+         *     approved, minted or changed: the attempt stays pending and the same
+         *     code still approves afterwards.
+         *
+         *     Accepts the same approvers as `approvePairing`, as alternatives: the
+         *     admin token, or any Home Assistant user reaching it through Ingress
+         *     (`ingressAuth`). It shares `approvePairing`'s rate limit, so a code
+         *     cannot be guessed here any faster than it can be approved.
+         *
+         *     The `userCode` travels in the body, as on `approvePairing`, so it does
+         *     not reach an access log. `400` is a body that is not a
+         *     `PairingApproval`. `404` is a code that is unknown or has expired;
+         *     `409` is one already approved, or one matching more than one open
+         *     attempt, answered exactly as `approvePairing` would answer it.
+         */
+        post: operations["previewPairing"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2301,6 +2340,27 @@ export interface components {
             userCode: string;
         };
         /**
+         * @description The device a user code would approve, as `previewPairing` reports it
+         *     before anything is approved. Carries no code and no identifier: the
+         *     approver already holds the code, and the device has no id until it is
+         *     approved.
+         */
+        PairingPreview: {
+            /**
+             * @description What the waiting device called itself when it started pairing — the
+             *     name `approvePairing` would give the device. Chosen by the device,
+             *     so untrusted: render it as text, never as markup.
+             * @example Living room TV
+             */
+            deviceName: string;
+            /**
+             * Format: date-time
+             * @description When the attempt's codes stop being accepted, on the server's
+             *     clock. Approving after this answers `404`.
+             */
+            expiresAt: string;
+        };
+        /**
          * @description A pairing attempt an operator opened through `issuePairing`: already
          *     approved, so the device that presents `deviceCode` to `claimPairing`
          *     receives its token on the first call. Carries the same server
@@ -2395,6 +2455,36 @@ export interface components {
              * @example 2026-08-16T21:04:52Z
              */
             lastSeenAt?: string | null;
+            /**
+             * @description The Home Assistant user who approved this device through Ingress
+             *     (`ingressAuth`), so an administrator can see who let a device in
+             *     before revoking it. Absent when the admin token approved the device
+             *     or `issuePairing` issued it, and always absent from `claimPairing`'s
+             *     response: the device collecting its token is not authenticated, and
+             *     a device someone was talked into approving must not learn their Home
+             *     Assistant login.
+             */
+            approvedBy?: components["schemas"]["HomeAssistantUser"];
+        };
+        /**
+         * @description A Home Assistant user, as the Supervisor identified them on a request
+         *     through Ingress. Recorded, not authenticated by this server: it is what
+         *     Home Assistant vouched for at the time of the approval.
+         */
+        HomeAssistantUser: {
+            /**
+             * @description The user's Home Assistant id, from `X-Remote-User-Id`: stable for
+             *     as long as the user exists in Home Assistant.
+             * @example 4c1d6e0b9a2f47b8a3e5d7c9f1b2a4e6
+             */
+            id: string;
+            /**
+             * @description The user's Home Assistant login name, from `X-Remote-User-Name`,
+             *     reduced to one line of visible text, or the id when the name was
+             *     missing. Text this server does not vouch for — render it as text.
+             * @example anna
+             */
+            name: string;
         };
         /**
          * @description A page of movies. Named rather than inline so every generator emits a
@@ -2523,7 +2613,9 @@ export interface components {
          *     time.
          *     `approvePairing` answers it too: it is admin-authenticated, which makes
          *     repeated failures against it guesses at the admin token rather than at a
-         *     pairing code.
+         *     pairing code — or, from a Home Assistant user through Ingress, guesses
+         *     at a pairing code. `previewPairing` shares that budget, since it answers
+         *     the same question about a code that `approvePairing` does.
          */
         TooManyRequests: {
             headers: {
@@ -3592,6 +3684,60 @@ export interface operations {
              *     likely a second device showing a code that happens to collide than
              *     the same person clicking twice — and a code matching two open
              *     attempts is refused outright rather than resolved by picking one.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            421: components["responses"]["MisdirectedRequest"];
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    previewPairing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The user code displayed by the device that is waiting to pair. */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PairingApproval"];
+            };
+        };
+        responses: {
+            /** @description A device is waiting under that code; the body names it and says until when. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairingPreview"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description No pairing attempt is waiting under that user code, or it expired. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /**
+             * @description That attempt has already been approved, or the code matched more
+             *     than one open attempt — the two answers `approvePairing` would give
+             *     it, so a preview never promises an approval that would then be
+             *     refused.
              */
             409: {
                 headers: {

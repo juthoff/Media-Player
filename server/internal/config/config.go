@@ -299,8 +299,15 @@ type HTTP struct {
 	// can write anything at the left of the header, but not past the entry its
 	// proxy appended. An entry here that is not a proxy hands that
 	// address the power to name any client it likes, so list only what is.
-	// Nothing outside internal/api's pairing attribution reads it; the
-	// connection caps above count the connection's own address regardless.
+	//
+	// It also decides who is a Home Assistant user (ADR 0038): only a request
+	// whose connecting peer is inside one of these prefixes has its
+	// X-Remote-User-Id and X-Remote-User-Name believed, and such a user may
+	// approve a pairing in place of the admin token. A TrustedHops entry is not
+	// enough. An entry here that is not the Supervisor therefore also hands that
+	// address the power to approve devices as any Home Assistant user it names.
+	// Nothing else in internal/api reads it; the connection caps above count the
+	// connection's own address regardless.
 	TrustedProxies []string
 
 	// TrustedHops are addresses believed as hops inside a trusted proxy's

@@ -30,13 +30,20 @@ import (
 // collected its token from one that really paired, and a null lastSeenAt is what
 // says a device has made no request since — which, for a device that paired and
 // then went quiet, is the signal that it is the one to revoke.
+//
+// approvedBy is set only for a device a Home Assistant user approved through
+// Ingress, and omitted otherwise, as the contract describes (ADR 0038).
 func deviceResponse(d library.Device) gen.Device {
-	return gen.Device{
+	device := gen.Device{
 		Id:         d.ID,
 		Name:       d.Name,
 		PairedAt:   d.PairedAt,
 		LastSeenAt: d.LastSeenAt,
 	}
+	if d.Approver != nil {
+		device.ApprovedBy = &gen.HomeAssistantUser{Id: d.Approver.UserID, Name: d.Approver.Name}
+	}
+	return device
 }
 
 // genresBody converts a title's genres for a response: nil for none, so the

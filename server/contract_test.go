@@ -56,12 +56,13 @@
 //     listContinueWatching and listDevices, and that each referenced component
 //     exists
 //  8. the pairing codes never travel in a path or a query — checks: the
-//     `parameters` list of startPairing, claimPairing and approvePairing, the
-//     `parameters` hoisted onto their path items, and their path templates
+//     `parameters` list of startPairing, claimPairing, approvePairing,
+//     previewPairing and issuePairing, the `parameters` hoisted onto their path
+//     items, and their path templates
 //  9. the rate-limited operations, and only they, declare a 429 — checks, in
 //     both directions: the `'429'` entry under the responses of startPairing,
-//     claimPairing and approvePairing, and that the response component it
-//     references exists; and that no other operation's responses carry a
+//     claimPairing, approvePairing and previewPairing, and that the response
+//     component it references exists; and that no other operation's responses carry a
 //     `'429'`, behind a floor that fails if the walk found no operations
 //  10. every operation declares a 500 referencing InternalError — checks: the
 //     `'500'` entry under every operation's responses, that its `$ref` is
@@ -110,6 +111,11 @@
 //     each property is `type: array`, that its `items` refer to the AudioTrack
 //     and SubtitleTrack components respectively, and that both components
 //     exist
+//  19. schemeAlternatives, the reading scenario 4 applies to an operation
+//     granted several credentials, on literal `security` lists — checks: the
+//     names and ok it returns for no node, a mapping, an empty list, one and
+//     two alternatives in either order, an empty requirement among them, and a
+//     requirement naming two schemes alone or after a valid one
 //
 // Out of scope:
 //   - Structural validity of the document (`make lint-contract` owns that) and
@@ -290,6 +296,30 @@ func soleScheme(list *yaml.Node) (name string, ok bool) {
 		return "", false
 	}
 	return named[0].key, true
+}
+
+// schemeAlternatives names, in document order, the schemes an alternatives
+// list accepts: one requirement per alternative, each naming exactly one scheme.
+// ok is false for any other shape — no list, an empty or optional requirement,
+// or a requirement naming several schemes at once — so a caller comparing the
+// result against what it expects cannot be satisfied by a list that also opens
+// the route or demands a combination nobody listed.
+//
+// It exists for the operations the allowlist below explicitly grants more than
+// one credential, which soleScheme's doc says must "come back here and say
+// which it accepts".
+func schemeAlternatives(list *yaml.Node) (names []string, ok bool) {
+	if list == nil || list.Kind != yaml.SequenceNode || len(list.Content) == 0 {
+		return nil, false
+	}
+	for _, requirement := range list.Content {
+		named := entries(requirement)
+		if len(named) != 1 {
+			return nil, false
+		}
+		names = append(names, named[0].key)
+	}
+	return names, true
 }
 
 // effectiveScheme resolves the one security scheme an operation actually
@@ -763,6 +793,9 @@ func TestContract(t *testing.T) {
 			{"post", "/api/v1/admin/scan"},
 			{"get", "/api/v1/admin/scan/status"},
 			{"post", "/api/v1/admin/pairing/approve"},
+			// Naming the device a code would approve, before approving it, issue
+			// #1295.
+			{"post", "/api/v1/admin/pairing/preview"},
 			// The operator's way round both caps on open attempts, issue #362.
 			{"post", "/api/v1/admin/pairing"},
 			{"get", "/api/v1/admin/devices"},
@@ -910,20 +943,37 @@ func TestContract(t *testing.T) {
 			open      = "" // no authentication at all
 			deviceTok = "bearerAuth"
 			adminTok  = "adminAuth"
+			ingressID = "ingressAuth"
 		)
 		want := map[string]string{
-			"getHealth":      open,
-			"streamMedia":    open,
-			"getImage":       open,
-			"startPairing":   open,
-			"claimPairing":   open,
-			"getServerInfo":  adminTok,
-			"startScan":      adminTok,
-			"getScanStatus":  adminTok,
-			"approvePairing": adminTok,
-			"issuePairing":   adminTok,
-			"listDevices":    adminTok,
-			"revokeDevice":   adminTok,
+			"getHealth":     open,
+			"streamMedia":   open,
+			"getImage":      open,
+			"startPairing":  open,
+			"claimPairing":  open,
+			"getServerInfo": adminTok,
+			"startScan":     adminTok,
+			"getScanStatus": adminTok,
+			"issuePairing":  adminTok,
+			"listDevices":   adminTok,
+			"revokeDevice":  adminTok,
+		}
+		// The operations granted more than one credential, each alternative
+		// named in the order the document lists it. Closed like want, and for the
+		// reason soleScheme gives: an alternatives list is guarded by its weakest
+		// member, so each one here is a decision someone wrote down. approvePairing
+		// accepts a Home Assistant user through Ingress beside the admin token
+		// because every Home Assistant user may approve a device (ADR 0038), and
+		// previewPairing beside it, so the same user can check the name before
+		// approving; the identity reaches nothing else, which want enforces by
+		// naming no operation with ingressAuth.
+		//
+		// Mirrored by approverPatterns in internal/api/ingress.go, the routes the
+		// server actually lets the identity reach; nothing checks that the two
+		// agree.
+		alternatives := map[string][]string{
+			"approvePairing": {adminTok, ingressID},
+			"previewPairing": {adminTok, ingressID},
 		}
 
 		// The premise first: every operation without an override inherits the
@@ -953,6 +1003,17 @@ func TestContract(t *testing.T) {
 		byID := make(map[string]operation, len(want))
 		for _, op := range operations(root) {
 			byID[op.id] = op
+
+			// Judged here alone: an entry for the same operation in want as well
+			// would never be read, and the stale-entry check below would not notice.
+			if accepted, granted := alternatives[op.id]; granted {
+				got, ok := schemeAlternatives(field(op.node, "security"))
+				if !ok || !slices.Equal(got, accepted) {
+					t.Errorf("%s (%s) accepts %q, want exactly the alternatives %q, each a "+
+						"requirement of its own", op.route(), op.id, got, accepted)
+				}
+				continue
+			}
 
 			// deviceTok is what an operation without an override inherits, which
 			// the check above has just established is what the global block says.
@@ -996,6 +1057,12 @@ func TestContract(t *testing.T) {
 			if _, ok := byID[id]; !ok {
 				t.Errorf("the allowlist names %q, which no longer exists; prune it rather than "+
 					"leaving it to bless a future operation of that name", id)
+			}
+		}
+		for _, id := range slices.Sorted(maps.Keys(alternatives)) {
+			if _, ok := byID[id]; !ok {
+				t.Errorf("the alternatives allowlist names %q, which no longer exists; prune it rather "+
+					"than leaving it to bless a future operation of that name", id)
 			}
 		}
 
@@ -1238,7 +1305,7 @@ func TestContract(t *testing.T) {
 		// deviceCode", because the defect this guards against is a parameter added
 		// later under a name nobody thought to forbid. A pairing operation that
 		// genuinely needs one has to delete this expectation deliberately.
-		codeCarrying := []string{"startPairing", "claimPairing", "approvePairing", "issuePairing"}
+		codeCarrying := []string{"startPairing", "claimPairing", "approvePairing", "previewPairing", "issuePairing"}
 
 		byID := make(map[string]operation)
 		for _, op := range operations(root) {
@@ -1306,6 +1373,9 @@ func TestContract(t *testing.T) {
 		// generator still emits a client, and no other scenario in this file
 		// notices. The list mirrors the scope TooManyRequests' own description
 		// states, and the reverse walk below holds the contract to it.
+		//
+		// Mirrored by limitedPatterns in internal/api/auth.go, the routes the
+		// server actually throttles; nothing checks that the two agree.
 		rateLimited := []struct {
 			// id is the operationId that must declare a 429.
 			id string
@@ -1326,6 +1396,11 @@ func TestContract(t *testing.T) {
 				id: "approvePairing",
 				reason: "it is admin-authenticated, so its repeated failures are guesses at the " +
 					"admin token and the rate limit is what bounds them",
+			},
+			{
+				id: "previewPairing",
+				reason: "it answers the same question about a code that approvePairing does, so " +
+					"it shares that budget rather than doubling the rate a code can be guessed at",
 			},
 		}
 
@@ -2067,4 +2142,82 @@ func TestContract(t *testing.T) {
 			})
 		}
 	})
+}
+
+// TestSchemeAlternatives pins scenario 19: schemeAlternatives on literal
+// `security` lists, so a shape scenario 4 must refuse is shown to be refused
+// rather than summarised into the names it happens to contain.
+func TestSchemeAlternatives(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// security is a `security` list's YAML; empty for no node at all.
+		security string
+		// want is the names schemeAlternatives returns.
+		want []string
+		// wantOK is its ok.
+		wantOK bool
+	}{
+		{name: "no security node", security: "", want: nil, wantOK: false},
+		{name: "a mapping rather than a list", security: "adminAuth: []\n", want: nil, wantOK: false},
+		{
+			// An empty list is OpenAPI's spelling of "no authentication".
+			name: "an empty list", security: "[]\n", want: nil, wantOK: false,
+		},
+		{name: "one requirement", security: "- adminAuth: []\n", want: []string{"adminAuth"}, wantOK: true},
+		{
+			name:     "two alternatives, in document order",
+			security: "- adminAuth: []\n- ingressAuth: []\n",
+			want:     []string{"adminAuth", "ingressAuth"},
+			wantOK:   true,
+		},
+		{
+			name:     "the same two alternatives the other way round",
+			security: "- ingressAuth: []\n- adminAuth: []\n",
+			want:     []string{"ingressAuth", "adminAuth"},
+			wantOK:   true,
+		},
+		{
+			// The empty requirement makes the route open whatever else is listed.
+			name:     "an empty requirement among the alternatives",
+			security: "- {}\n- adminAuth: []\n",
+			want:     nil,
+			wantOK:   false,
+		},
+		{
+			// Both schemes at once, which is a combination rather than a choice.
+			name:     "one requirement naming two schemes",
+			security: "- adminAuth: []\n  ingressAuth: []\n",
+			want:     nil,
+			wantOK:   false,
+		},
+		{
+			name:     "an alternative naming two schemes after a valid one",
+			security: "- adminAuth: []\n- adminAuth: []\n  ingressAuth: []\n",
+			want:     nil,
+			wantOK:   false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Attributes checked: the names and ok schemeAlternatives returns.
+			t.Parallel()
+
+			var list *yaml.Node
+			if tt.security != "" {
+				var doc yaml.Node
+				if err := yaml.Unmarshal([]byte(tt.security), &doc); err != nil {
+					t.Fatalf("decode %q: %v", tt.security, err)
+				}
+				list = doc.Content[0]
+			}
+			got, ok := schemeAlternatives(list)
+			if ok != tt.wantOK || !slices.Equal(got, tt.want) {
+				t.Errorf("schemeAlternatives(%q) = %q, %t, want %q, %t",
+					tt.security, got, ok, tt.want, tt.wantOK)
+			}
+		})
+	}
 }

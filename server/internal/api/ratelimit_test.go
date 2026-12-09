@@ -5,7 +5,7 @@
 // which is the exception in this repository and the same one middleware_test.go
 // makes. pairing_test.go already drives the limit end to end over HTTP — a burst
 // that trips a 429, a Retry-After that carries what remains of the window, one
-// budget shared across the three pairing routes — and that is where the
+// budget shared across the rate-limited pairing routes — and that is where the
 // behaviour a client sees belongs. What is left over cannot be reached from
 // outside at all:
 //
@@ -79,7 +79,7 @@
 //
 // Out of scope:
 //   - The status code, Error.Code and Retry-After header a refused caller sees,
-//     and that one budget covers all three pairing routes. pairing_test.go's
+//     and that one budget covers every rate-limited pairing route. pairing_test.go's
 //     subject, over HTTP, where a client would see them.
 //   - The burst and window values themselves. Twenty a minute is policy, and
 //     asserting the constants would restate the lines that declare them; every

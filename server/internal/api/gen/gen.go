@@ -275,6 +275,15 @@ type ContinueWatchingList struct {
 // recognise a device and revoke it. A null `pairedAt` is what distinguishes
 // the two states.
 type Device struct {
+	// ApprovedBy The Home Assistant user who approved this device through Ingress
+	// (`ingressAuth`), so an administrator can see who let a device in
+	// before revoking it. Absent when the admin token approved the device
+	// or `issuePairing` issued it, and always absent from `claimPairing`'s
+	// response: the device collecting its token is not authenticated, and
+	// a device someone was talked into approving must not learn their Home
+	// Assistant login.
+	ApprovedBy *HomeAssistantUser `json:"approvedBy,omitempty"`
+
 	// Id The identifier `revokeDevice` takes. Minted when an attempt is
 	// approved or issued, before the token is collected, and never reused once the device is revoked, so an identifier seen in
 	// a log always names the same device.
@@ -681,6 +690,26 @@ type HealthStatus struct {
 //
 // Example: ok
 type HealthStatusStatus string
+
+// HomeAssistantUser A Home Assistant user, as the Supervisor identified them on a request
+// through Ingress. Recorded, not authenticated by this server: it is what
+// Home Assistant vouched for at the time of the approval.
+type HomeAssistantUser struct {
+	// Id The user's Home Assistant id, from `X-Remote-User-Id`: stable for
+	// as long as the user exists in Home Assistant.
+	//
+	//
+	// Example: 4c1d6e0b9a2f47b8a3e5d7c9f1b2a4e6
+	Id string `json:"id"`
+
+	// Name The user's Home Assistant login name, from `X-Remote-User-Name`,
+	// reduced to one line of visible text, or the id when the name was
+	// missing. Text this server does not vouch for — render it as text.
+	//
+	//
+	// Example: anna
+	Name string `json:"name"`
+}
 
 // Id An opaque, stable identifier. Clients should treat it as an unparsed
 // string: a library identifier survives rescans of an unchanged file and a
@@ -1172,6 +1201,24 @@ type PairingPending struct {
 	//
 	// Example: 5
 	PollIntervalSeconds int `json:"pollIntervalSeconds"`
+}
+
+// PairingPreview The device a user code would approve, as `previewPairing` reports it
+// before anything is approved. Carries no code and no identifier: the
+// approver already holds the code, and the device has no id until it is
+// approved.
+type PairingPreview struct {
+	// DeviceName What the waiting device called itself when it started pairing — the
+	// name `approvePairing` would give the device. Chosen by the device,
+	// so untrusted: render it as text, never as markup.
+	//
+	//
+	// Example: Living room TV
+	DeviceName string `json:"deviceName"`
+
+	// ExpiresAt When the attempt's codes stop being accepted, on the server's
+	// clock. Approving after this answers `404`.
+	ExpiresAt time.Time `json:"expiresAt"`
 }
 
 // PairingRequest What a device says about itself when it starts pairing, or what an
@@ -2500,6 +2547,9 @@ type IssuePairingJSONRequestBody = PairingRequest
 // ApprovePairingJSONRequestBody defines body for ApprovePairing for application/json ContentType.
 type ApprovePairingJSONRequestBody = PairingApproval
 
+// PreviewPairingJSONRequestBody defines body for PreviewPairing for application/json ContentType.
+type PreviewPairingJSONRequestBody = PairingApproval
+
 // StartScanJSONRequestBody defines body for StartScan for application/json ContentType.
 type StartScanJSONRequestBody = ScanRequest
 
@@ -2529,6 +2579,9 @@ type ServerInterface interface {
 	// ApprovePairing Approve a pairing attempt by its user code
 	// (POST /api/v1/admin/pairing/approve)
 	ApprovePairing(w http.ResponseWriter, r *http.Request)
+	// PreviewPairing Show which device a user code would approve, without approving it
+	// (POST /api/v1/admin/pairing/preview)
+	PreviewPairing(w http.ResponseWriter, r *http.Request)
 	// StartScan Start a library scan
 	// (POST /api/v1/admin/scan)
 	StartScan(w http.ResponseWriter, r *http.Request)
@@ -2661,6 +2714,20 @@ func (siw *ServerInterfaceWrapper) ApprovePairing(w http.ResponseWriter, r *http
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ApprovePairing(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PreviewPairing operation middleware
+func (siw *ServerInterfaceWrapper) PreviewPairing(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PreviewPairing(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -3257,6 +3324,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/admin/scan/status", wrapper.GetScanStatus)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/admin/pairing", wrapper.IssuePairing)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/admin/pairing/approve", wrapper.ApprovePairing)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/admin/pairing/preview", wrapper.PreviewPairing)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/admin/devices", wrapper.ListDevices)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/v1/admin/devices/{id}", wrapper.RevokeDevice)
 

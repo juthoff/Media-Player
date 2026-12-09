@@ -509,23 +509,80 @@ func (s *Service) Claim(ctx context.Context, req ClaimRequest) (string, library.
 // presents the matching device code, so approving a code read off the wrong
 // screen pairs the wrong device.
 func (s *Service) Approve(ctx context.Context, userCode string) (library.Device, error) {
-	now := s.now()
+	return s.approve(ctx, userCode, nil)
+}
 
-	device, err := s.db.PairingAttempts().Approve(ctx, hash(normalizeUserCode(userCode)), now)
-	switch {
-	case errors.Is(err, storage.ErrNotFound):
-		s.logger.WarnContext(ctx, "refused a pairing approval: no matching open attempt")
-		return library.Device{}, ErrUnknownAttempt
-	case errors.Is(err, storage.ErrAmbiguousCode):
-		return library.Device{}, ErrAmbiguousCode
-	case errors.Is(err, storage.ErrConflict):
-		return library.Device{}, ErrAlreadyResolved
-	case err != nil:
-		return library.Device{}, err
+// ApproveAs approves the attempt the code names exactly as Approve does, and
+// records approver, the Home Assistant user the request came from, on the
+// device it mints (ADR 0038).
+//
+// Whether approver is who they say is not decided here: internal/api believes
+// the identity only from a trusted proxy, and this records what it was handed.
+func (s *Service) ApproveAs(ctx context.Context, userCode string, approver library.Approver) (library.Device, error) {
+	return s.approve(ctx, userCode, &approver)
+}
+
+// approve is Approve and ApproveAs: approver is nil for the admin token's
+// approval. The code is normalised and hashed here, once, for both.
+func (s *Service) approve(ctx context.Context, userCode string, approver *library.Approver) (library.Device, error) {
+	now := s.now()
+	codeHash := hash(normalizeUserCode(userCode))
+
+	var (
+		device library.Device
+		err    error
+	)
+	if approver == nil {
+		device, err = s.db.PairingAttempts().Approve(ctx, codeHash, now)
+	} else {
+		device, err = s.db.PairingAttempts().ApproveBy(ctx, codeHash, *approver, now)
+	}
+	if err != nil {
+		return library.Device{}, s.userCodeError(ctx, err, "refused a pairing approval: no matching open attempt")
 	}
 
-	s.logger.InfoContext(ctx, "a pairing attempt was approved", "device", device.ID)
+	logArgs := []any{"device", device.ID}
+	if approver != nil {
+		// The Home Assistant id, not the name: the id is what an operator can
+		// match against Home Assistant's own user list, and it is not text a
+		// user chose.
+		logArgs = append(logArgs, "homeAssistantUser", approver.UserID)
+	}
+	s.logger.InfoContext(ctx, "a pairing attempt was approved", logArgs...)
 	return device, nil
+}
+
+// Preview returns the waiting attempt the code names, without approving it, so
+// an approver can check the device's name before calling Approve (ADR 0038).
+//
+// The code is normalised and hashed as Approve does it, and the answers are
+// Approve's: ErrUnknownAttempt, ErrAmbiguousCode or ErrAlreadyResolved. Nothing
+// is logged on success, since nothing changed.
+func (s *Service) Preview(ctx context.Context, userCode string) (library.PairingAttempt, error) {
+	attempt, err := s.db.PairingAttempts().PreviewByUserCode(ctx, hash(normalizeUserCode(userCode)), s.now())
+	if err != nil {
+		return library.PairingAttempt{}, s.userCodeError(ctx, err, "refused a pairing preview: no matching open attempt")
+	}
+	return attempt, nil
+}
+
+// userCodeError translates what storage answers about a user code into this
+// package's errors, for Approve, ApproveAs and Preview alike, so the three
+// cannot tell a caller different things about the same code. A miss is logged
+// with missLog, since it is the one answer an operator may want to connect to a
+// mistyped code; anything unrecognised is returned as it is.
+func (s *Service) userCodeError(ctx context.Context, err error, missLog string) error {
+	switch {
+	case errors.Is(err, storage.ErrNotFound):
+		s.logger.WarnContext(ctx, missLog)
+		return ErrUnknownAttempt
+	case errors.Is(err, storage.ErrAmbiguousCode):
+		return ErrAmbiguousCode
+	case errors.Is(err, storage.ErrConflict):
+		return ErrAlreadyResolved
+	default:
+		return err
+	}
 }
 
 // List returns every device holding a token, newest first, including one

@@ -22,8 +22,10 @@
 // GetImage reads a cached frame off disk by its image id and serves that,
 // unauthenticated per ADR 0010 since the id itself is the capability; see
 // image.go. So is the whole credential lifecycle: the two pairing routes a
-// device reaches before it has a token, the approval behind the admin token,
-// the device listing and the revocation, all of them driving internal/auth.
+// device reaches before it has a token, the approval and its read-only
+// preview behind the admin token or a Home Assistant user identified through
+// Ingress (ingress.go, ADR 0038), the device listing and the revocation, all of
+// them driving internal/auth.
 //
 // GetImage and GetSubtitle take the name of the file an id opens from
 // internal/cachefile, which gives one only for an id of the shape the minter
@@ -162,7 +164,8 @@
 // routes, because a device with no token cannot present one to ask for one;
 // those two are the only route this API has from no credential to a
 // credential, which is why they are also the only unauthenticated routes under
-// a rate limit (approvePairing shares their budget; see limitedPatterns).
+// a rate limit (approvePairing and previewPairing share their budget; see
+// limitedPatterns).
 //
 // /images/{id} is left out of that limit on purpose (#683). A flood of
 // well-shaped random ids costs the server, per request, the shape check, the

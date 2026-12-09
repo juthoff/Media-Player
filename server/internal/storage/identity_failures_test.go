@@ -307,17 +307,24 @@ func TestDeviceRepositoryFailures(t *testing.T) {
 			`INSERT INTO device_source (id, name, token_hash, created_at, overflow) VALUES
 			   ('dev_first','Wohnzimmer','hash-first','`+storedBase+`',0),
 			   ('dev_second','Küche','hash-second','2026-03-01T20:14:00Z',-9223372036854775808)`,
+			// 0020's approver columns are in the index and the view too (#1295):
+			// the listing selects them, and an index that did not cover them would
+			// leave the plan free to sort.
 			`CREATE INDEX device_source_listing ON device_source
-			   (created_at DESC, id DESC, name, overflow, token_hash, paired_at, last_seen_at)`,
-			`CREATE VIEW device (id, name, token_hash, created_at, paired_at, last_seen_at) AS
+			   (created_at DESC, id DESC, name, overflow, token_hash, paired_at, last_seen_at,
+			    approver_user_id, approver_name)`,
+			`CREATE VIEW device (id, name, token_hash, created_at, paired_at, last_seen_at,
+			                     approver_user_id, approver_name) AS
 			   SELECT id, CASE WHEN overflow < 0 THEN abs(overflow) ELSE name END,
-			          token_hash, created_at, paired_at, last_seen_at
+			          token_hash, created_at, paired_at, last_seen_at,
+			          approver_user_id, approver_name
 			     FROM device_source`)
 
 		// DeviceRepo.List's statement, restated. It has to be: the plan is what
 		// decides whether this scenario reaches rows.Err() at all, and a copy that
 		// drifted from deviceColumns would be asserting about a different query.
-		const listing = `SELECT id, name, created_at, paired_at, last_seen_at ` +
+		const listing = `SELECT id, name, created_at, paired_at, last_seen_at, ` +
+			`approver_user_id, approver_name ` +
 			`FROM device ORDER BY created_at DESC, id DESC`
 		if plan := queryPlan(t, path, listing); strings.Contains(plan, "TEMP B-TREE") {
 			t.Fatalf("the plan for the device listing is %q, which sorts before it yields: this "+

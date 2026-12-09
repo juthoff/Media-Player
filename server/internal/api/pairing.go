@@ -8,6 +8,7 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
 	"github.com/juthoff/Media-Player/server/internal/auth"
+	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/textsafe"
 )
 
@@ -261,9 +262,16 @@ func (s *Server) ClaimPairing(w http.ResponseWriter, r *http.Request) {
 	case err == nil:
 		// The one response in this API that carries a device token. The server
 		// keeps only a hash, so this body is the sole copy that will ever exist.
+		//
+		// Without the approver: this caller is unauthenticated, and a device a
+		// household member was talked into approving would otherwise learn their
+		// Home Assistant id and login name, half of a Home Assistant credential.
+		// Who approved a device is for the administration routes to show.
+		claimed := deviceResponse(device)
+		claimed.ApprovedBy = nil
 		s.writeJSON(w, r, http.StatusOK, gen.DeviceToken{
 			Token:  token,
-			Device: deviceResponse(device),
+			Device: claimed,
 		})
 
 	case errors.Is(err, auth.ErrPendingApproval):
@@ -297,16 +305,60 @@ func (s *Server) ClaimPairing(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// PreviewPairing names the device a user code would approve, without approving
+// it, so an approver can check the name against the screen in front of them
+// first (ADR 0038).
+//
+// It reaches exactly what ApprovePairing reaches — the same two approvers, the
+// same body, the same bound on userCode — and shares its rate limit, which
+// authenticate applies, so a code can be guessed here no faster than it can be
+// approved. Its 404 and 409 are the ones an approval of the same code would get
+// at the same moment.
+func (s *Server) PreviewPairing(w http.ResponseWriter, r *http.Request) {
+	var approval gen.PairingApproval
+	if !s.decodeBody(w, r, &approval, "the request body could not be read as a pairing approval") {
+		return
+	}
+	// The contract's bound, checked on what was sent, as ApprovePairing does.
+	if !withinBounds(approval.UserCode, userCodeMinLength, userCodeMaxLength) {
+		s.invalid(w, r, "that is not a pairing code", "userCode")
+		return
+	}
+
+	attempt, err := s.auth.Preview(r.Context(), approval.UserCode)
+	// INVARIANT: mirrors ApprovePairing's refusals. A sentinel auth's
+	// userCodeError gains needs a case in both, or one route answers it as a 500.
+	switch {
+	case err == nil:
+		s.writeJSON(w, r, http.StatusOK, gen.PairingPreview{
+			DeviceName: attempt.DeviceName,
+			ExpiresAt:  attempt.ExpiresAt,
+		})
+	case errors.Is(err, auth.ErrUnknownAttempt):
+		s.missing(w, r, "no pairing attempt is waiting under that code")
+	case errors.Is(err, auth.ErrAlreadyResolved):
+		s.conflict(w, r, "that pairing attempt has already been approved")
+	case errors.Is(err, auth.ErrAmbiguousCode):
+		s.conflict(w, r, "that code matches more than one open pairing attempt")
+	default:
+		s.internalError(w, r, err, "previewPairing")
+	}
+}
+
 // ApprovePairing approves a waiting pairing attempt by the code the device is
 // displaying.
 //
-// Behind adminAuth: it is the only thing standing between an unauthenticated
-// caller and a device token, which is why it is the one step in the flow that
-// cannot be driven by the device itself.
+// Behind adminAuth, or a Home Assistant user identified through Ingress
+// (ingressAuth, ADR 0038): it is the only thing standing between an
+// unauthenticated caller and a device token, which is why it is the one step in
+// the flow that cannot be driven by the device itself. A Home Assistant user is
+// recorded on the device as its approver; the admin token's approval records no
+// one.
 //
 // It is rate-limited despite being authenticated, because repeated failures
-// against it are guesses at the admin token rather than at a pairing code — the
-// contract says so, and puts a 429 on this operation for that reason. The limit
+// against it are guesses at the admin token, or, from a Home Assistant user, at
+// a pairing code — the contract says so, and puts a 429 on this operation for
+// that reason. The limit
 // is applied in authenticate rather than here, because a wrong admin token never
 // reaches this function and a limit that counted only the callers who got past
 // it would throttle the household instead of the attacker.
@@ -328,7 +380,17 @@ func (s *Server) ApprovePairing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	device, err := s.auth.Approve(r.Context(), approval.UserCode)
+	// A Home Assistant user identified through Ingress is recorded on the device;
+	// the admin token's approval records no one (ADR 0038).
+	var (
+		device library.Device
+		err    error
+	)
+	if approver, ok := approverFromContext(r.Context()); ok {
+		device, err = s.auth.ApproveAs(r.Context(), approval.UserCode, approver)
+	} else {
+		device, err = s.auth.Approve(r.Context(), approval.UserCode)
+	}
 	switch {
 	case err == nil:
 		s.writeJSON(w, r, http.StatusOK, deviceResponse(device))

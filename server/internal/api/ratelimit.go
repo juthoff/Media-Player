@@ -59,7 +59,7 @@ const (
 // LimitConnections in connlimit.go, which cmd/mediaserver hands all three
 // connection caps to in one call (issues #41 and #365). Nothing here consults
 // that count, or the other way round — a caller within its connection
-// allowance is still rate limited on these three routes.
+// allowance is still rate limited on the routes in limitedPatterns.
 //
 // It is safe for concurrent use.
 type limiter struct {
@@ -171,7 +171,7 @@ func (l *limiter) evictOldest() {
 // The limit is applied before the body is read, so a caller working through
 // codes is refused without the server decoding what they sent.
 func (s *Server) limitPairing(w http.ResponseWriter, r *http.Request) bool {
-	// INVARIANT: one budget across all three pairing operations, not one each.
+	// INVARIANT: one budget across every route in limitedPatterns, not one each.
 	// A caller working through device codes would otherwise get a fresh
 	// allowance by switching endpoint, which is the whole point of the bound.
 	retryAfter := s.pairingLimit.reserve(s.pairingAddr(r))

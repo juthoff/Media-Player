@@ -16,7 +16,7 @@ import (
 // hash: it is compared here, by looking a presented one up, and a repository
 // that returned it would make leaking it a matter of one careless response
 // body.
-const deviceColumns = `id, name, created_at, paired_at, last_seen_at`
+const deviceColumns = `id, name, created_at, paired_at, last_seen_at, approver_user_id, approver_name`
 
 // DeviceRepo reads and writes the devices holding a token.
 //
@@ -109,14 +109,28 @@ func (r *DeviceRepo) Seen(ctx context.Context, id string, at time.Time) error {
 }
 
 // scanDevice reads one device row in the column order deviceColumns declares.
+//
+// The approver is read only when its id is set: mintDevice writes both approver
+// columns or neither, so a row with an id and no name is not one this package
+// writes, and the id then stands in for the name as it does on the way in.
 func scanDevice(row rowScanner) (library.Device, error) {
 	var (
-		device               library.Device
-		createdAt            string
-		pairedAt, lastSeenAt sql.NullString
+		device                   library.Device
+		createdAt                string
+		pairedAt, lastSeenAt     sql.NullString
+		approverID, approverName sql.NullString
 	)
-	if err := row.Scan(&device.ID, &device.Name, &createdAt, &pairedAt, &lastSeenAt); err != nil {
+	if err := row.Scan(&device.ID, &device.Name, &createdAt, &pairedAt, &lastSeenAt,
+		&approverID, &approverName); err != nil {
 		return library.Device{}, err
+	}
+	// The text, not Valid: an empty id names no one, so it reads as NULL does.
+	if approverID.String != "" {
+		name := approverName.String
+		if name == "" {
+			name = approverID.String
+		}
+		device.Approver = &library.Approver{UserID: approverID.String, Name: name}
 	}
 
 	var err error
