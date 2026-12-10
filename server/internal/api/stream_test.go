@@ -23,10 +23,11 @@
 //
 // Scenarios:
 //  1. a playable title is issued a URL that plays — checks: the status, the
-//     Content-Type, that Url is rooted at /stream/, that ExpiresAt lies within
-//     the contract's cap and equals the expiry signed into the token, that the
-//     token names the title and the device, that itemType and itemId are echoed,
-//     and that feeding the URL straight back returns the whole fixture
+//     Content-Type, that Cache-Control is exactly no-store (#1585), that Url is
+//     rooted at /stream/, that ExpiresAt lies within the contract's cap and
+//     equals the expiry signed into the token, that the token names the title
+//     and the device, that itemType and itemId are echoed, and that feeding the
+//     URL straight back returns the whole fixture
 //  2. a title that cannot be played is refused at issue time — checks, per case:
 //     the status, Error.Code, that the message is the recorded reason, and that
 //     no filesystem path reaches the body
@@ -296,8 +297,9 @@ func TestStreamUrl(t *testing.T) {
 	t.Parallel()
 
 	t.Run("a playable title is issued a URL that plays", func(t *testing.T) {
-		// Attributes checked: the status, the Content-Type, the URL's prefix, the
-		// expiry's bounds, the echoed type and id, and the body the URL serves.
+		// Attributes checked: the status, the Content-Type, the Cache-Control, the
+		// URL's prefix, the expiry's bounds, the echoed type and id, and the body
+		// the URL serves.
 		t.Parallel()
 
 		fixture := newStreamFixture(t, streamOptions{key: testSigningKey})
@@ -306,6 +308,11 @@ func TestStreamUrl(t *testing.T) {
 		rec := fixture.issue(t)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("createStreamUrl = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body)
+		}
+		// The body is a credential until it expires, so no cache may keep it.
+		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("createStreamUrl's Cache-Control = %q, want %q — the body is a credential "+
+				"until it expires", got, "no-store")
 		}
 
 		var body gen.StreamUrl

@@ -2854,6 +2854,11 @@ export interface components {
          *     carried a device token.
          */
         SubtitleCacheControl: string;
+        /**
+         * @description Caching policy for a response whose body is a credential: `no-store`.
+         *     No cache may keep it, whether shared or the client's own.
+         */
+        NoStoreCacheControl: string;
         /** @description How many seconds to wait before trying again. Sent with every `429`. */
         RetryAfter: number;
     };
@@ -3174,6 +3179,7 @@ export interface operations {
             /** @description A signed URL that plays the title until it expires. */
             200: {
                 headers: {
+                    "Cache-Control": components["headers"]["NoStoreCacheControl"];
                     [name: string]: unknown;
                 };
                 content: {

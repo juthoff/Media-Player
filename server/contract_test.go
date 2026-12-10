@@ -123,6 +123,10 @@
 //     names and ok it returns for no node, a mapping, an empty list, one and
 //     two alternatives in either order, an empty requirement among them, and a
 //     requirement naming two schemes alone or after a valid one
+//  20. createStreamUrl declares that its 200 is never stored (#1585) — checks:
+//     that the 200's `Cache-Control` header is a `$ref` to
+//     `#/components/headers/NoStoreCacheControl`, and that
+//     `components.headers` holds that component
 //
 // Out of scope:
 //   - Structural validity of the document (`make lint-contract` owns that) and
@@ -2142,6 +2146,47 @@ func TestContract(t *testing.T) {
 			t.Errorf("components.responses.NotImplemented is still defined; getSubtitle was the " +
 				"only operation it was declared for, and an unreferenced response component is " +
 				"documentation for a state no operation is in")
+		}
+	})
+
+	t.Run("createStreamUrl declares that its 200 is never stored", func(t *testing.T) {
+		// Attributes checked: the `$ref` on createStreamUrl's 200's Cache-Control
+		// header, and the existence of the NoStoreCacheControl component.
+		t.Parallel()
+
+		// The body is a signed URL, a credential until it expires. The directive
+		// is declared rather than left to RFC 9111's rule for requests carrying
+		// an Authorization header, because one authorised by Home Assistant
+		// identity through Ingress carries none.
+		const (
+			id            = "createStreamUrl"
+			wantComponent = "NoStoreCacheControl"
+			wantCacheRef  = "#/components/headers/" + wantComponent
+		)
+
+		byID := make(map[string]operation)
+		for _, op := range operations(root) {
+			byID[op.id] = op
+		}
+		op, ok := byID[id]
+		if !ok {
+			t.Fatalf("no operation with operationId %q in the contract", id)
+		}
+
+		ok200 := field(field(op.node, "responses"), "200")
+		if ok200 == nil {
+			t.Fatalf("%s (%s) declares no 200 response", op.route(), id)
+		}
+
+		cacheRef := text(field(field(field(ok200, "headers"), "Cache-Control"), "$ref"))
+		if cacheRef != wantCacheRef {
+			t.Errorf("%s (%s): the 200's Cache-Control header is %q, want a $ref to %s — the "+
+				"body is a credential until it expires, so no cache may keep it",
+				op.route(), id, cacheRef, wantCacheRef)
+		}
+
+		if field(field(field(root, "components"), "headers"), wantComponent) == nil {
+			t.Errorf("components.headers.%s is not defined", wantComponent)
 		}
 	})
 

@@ -632,6 +632,9 @@ paths:
       responses:
         "200":
           description: A signed URL that plays the title until it expires.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStoreCacheControl"
           content:
             application/json:
               schema:
@@ -1735,6 +1738,14 @@ components:
         The file never changes under its identifier, so it may be kept for a
         long time — but only by the client that fetched it, since the request
         carried a device token.
+      schema:
+        type: string
+        description: A `Cache-Control` directive.
+
+    NoStoreCacheControl:
+      description: |
+        Caching policy for a response whose body is a credential: `no-store`.
+        No cache may keep it, whether shared or the client's own.
       schema:
         type: string
         description: A `Cache-Control` directive.

@@ -16,7 +16,9 @@ import (
 // both want a plain URL they can hand to the platform, and intercepting their
 // requests to attach a header is a great deal of machinery to avoid. The URL it
 // returns is a credential until it expires, which is why nothing here logs the
-// response.
+// response, and why the 200 is marked no-store: a request authorised by the Home
+// Assistant identity carries no Authorization header, which is what otherwise
+// keeps a shared cache from storing the answer (#1585).
 //
 // Whether the file is playable, and whether it is still on the mount, are both
 // settled here rather than at play time — the contract puts them here so that a
@@ -61,6 +63,7 @@ func (s *Server) CreateStreamUrl(w http.ResponseWriter, r *http.Request, pType g
 	switch {
 	case err == nil:
 		itemType := gen.ItemType(itemType)
+		w.Header().Set("Cache-Control", "no-store")
 		s.writeJSON(w, r, http.StatusOK, gen.StreamUrl{
 			Url:       grant.URL,
 			ExpiresAt: grant.ExpiresAt,

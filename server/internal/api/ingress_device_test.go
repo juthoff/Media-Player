@@ -52,9 +52,10 @@
 //     read with a device token is then empty, and the status code of the same
 //     write as JSON
 //  8. a stream URL minted through the proxy names the Home Assistant user —
-//     checks: the status code of createStreamUrl and Claims.Holder of the token
-//     it signed, with the identity alone and with the identity beside the
-//     harness's valid device token; and the status code of playing the URL
+//     checks: the status code and Cache-Control (exactly no-store, #1585) of
+//     createStreamUrl and Claims.Holder of the token it signed, with the
+//     identity alone and with the identity beside the harness's valid device
+//     token; and the status code of playing the URL
 //  9. an identity beside a device token nobody holds is still answered —
 //     checks: the status code of listMovies, and that the same token alone,
 //     from a LAN peer, is refused with 401
@@ -615,9 +616,9 @@ func TestDeviceOperationsAsHomeAssistantUser(t *testing.T) {
 
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
-				// Attributes checked: the status code of createStreamUrl, the
-				// Claims.Holder of the token it signed, and the status code of
-				// playing the URL.
+				// Attributes checked: the status code and Cache-Control of
+				// createStreamUrl, the Claims.Holder of the token it signed, and
+				// the status code of playing the URL.
 				t.Parallel()
 
 				fixture := newIngressFixture(t, hopOptions())
@@ -629,6 +630,14 @@ func TestDeviceOperationsAsHomeAssistantUser(t *testing.T) {
 				rec := sendWithHeaders(t, fixture.handler, http.MethodGet,
 					"/api/v1/items/movie/"+fixture.movie.ID+"/stream-url", "", "", proxyAddr, headers)
 				assertAnswered(t, rec, "createStreamUrl with a Home Assistant identity")
+
+				// The identity alone needs no Authorization header, and without
+				// one RFC 9111 section 3.5 does not keep the response out of a
+				// shared cache; only the server's own directive does.
+				if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+					t.Errorf("createStreamUrl's Cache-Control = %q, want %q — a signed URL minted "+
+						"through Ingress must stay out of every cache", got, "no-store")
+				}
 
 				// Attribution, not authorisation: the token is a capability on its
 				// own, and the holder slot is what a log line about playback reads.
