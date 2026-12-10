@@ -108,6 +108,8 @@ const (
 // font-heavy Matroska 400 (512 keeps a quarter of headroom over it). On 7.1
 // the aggregate attack needs 600 to 624 MiB to probe, so this ceiling now
 // refuses it, as ErrProbeMemoryCeiling, rather than bounding it at itself.
+// TestIntegrationManyStreamProbeRefusalIsNotTheFilesFault holds that a build
+// refusing it never blames the file (#1581).
 //
 // defaultProbeConcurrency lets two probes run at once, and probeAll never
 // overlaps with the extraction pass (scanner/reconcile.go's scanRoot runs

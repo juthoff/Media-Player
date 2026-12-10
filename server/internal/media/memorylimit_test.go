@@ -117,6 +117,13 @@
 //     like scenario 4; skipped when New itself cannot start at 320 MiB (the
 //     start-up floor is 240-256 MiB), and failed outright when 320 MiB admits
 //     the fixture, since the scenario then proves nothing.
+//  12. a 64-stream file the shipped ProbeMemoryLimit refuses is not the file's
+//     own refusal (#1581) — checks, against real ffprobe, for the measurement
+//     harness's streamCopiedAttack and then distinctlyEncodedAttack (600-624
+//     MiB on ffmpeg 7.1): Probe returns err nil with no MemoryLimit, and under
+//     ProbeMemoryLimit an error of one of scenario 11's two correct shapes,
+//     never an explained *media.ProbeError. Linux-only, like scenario 4;
+//     skipped at the first file the build admits (ffmpeg 5.1 and CI's 6.1).
 //
 // Out of scope:
 //   - Proving RLIMIT_AS actually bounds a real decode's memory, as opposed to
@@ -402,8 +409,56 @@ func TestIntegrationMemoryCeilingRefusalIsNotTheFilesFault(t *testing.T) {
 		t.Fatalf("Probe() under %d MiB = nil, want a refusal: the fixture was measured to need "+
 			"392-448 MiB, so this build no longer reproduces #741 and the scenario proves nothing", ceiling>>20)
 	}
+	requireCeilingRefusalShape(t, fixture.name, ceiling, err)
+}
+
+// TestIntegrationManyStreamProbeRefusalIsNotTheFilesFault covers scenario 12
+// (#1581).
+func TestIntegrationManyStreamProbeRefusalIsNotTheFilesFault(t *testing.T) {
+	// Attributes checked, per fixture: Probe's err with no MemoryLimit; under
+	// media.ProbeMemoryLimit, that err is media.ErrProbeMemoryCeiling or a
+	// *media.ProbeError with Unexplained() true.
+	t.Parallel()
+	realffmpeg.RequireLinuxX264(t)
+
+	unlimited, err := media.New(media.Options{Logger: discardLogger()})
+	if err != nil {
+		t.Fatalf("New() = %v, want a Prober", err)
+	}
+	bounded, err := media.New(media.Options{Logger: discardLogger(), MemoryLimit: media.ProbeMemoryLimit})
+	if err != nil {
+		t.Fatalf("New(MemoryLimit: ProbeMemoryLimit) = %v, want a Prober: it is the shipped ceiling", err)
+	}
+
+	// Builders, not fixtures, and no subtests: a build that admits the cheap
+	// first file skips the whole test before the 64 encodes of the second.
+	for _, build := range []func() measureFixture{
+		func() measureFixture { return streamCopiedAttack(t) },
+		func() measureFixture { return distinctlyEncodedAttack(t, 2) },
+	} {
+		fixture := build()
+		if _, err := unlimited.Probe(t.Context(), fixture.root, fixture.rel); err != nil {
+			t.Fatalf("%s: Probe() with no MemoryLimit = %v, want the fixture probed cleanly: without that, "+
+				"a refusal under ProbeMemoryLimit proves nothing about the ceiling", fixture.name, err)
+		}
+
+		_, err := bounded.Probe(t.Context(), fixture.root, fixture.rel)
+		if err == nil {
+			t.Skipf("skipping: this ffprobe admits %q under %d MiB, so that file has no refusal to check",
+				fixture.name, media.ProbeMemoryLimit>>20)
+		}
+		requireCeilingRefusalShape(t, fixture.name, media.ProbeMemoryLimit, err)
+	}
+}
+
+// requireCeilingRefusalShape fails the test unless err, what Probe returned for
+// the named fixture under limit bytes, is a refusal the scanner keeps the title
+// for.
+func requireCeilingRefusalShape(t *testing.T, fixture string, limit uint64, err error) {
+	t.Helper()
+
 	// Two shapes are correct, and which one a run gets depends on the build,
-	// not on this package. On arm64 (the add-on's ffmpeg 5.1, and 6.1) ffprobe
+	// not on this package. On arm64 (ffmpeg 5.1, 6.1 and the add-on's 7.1) ffprobe
 	// explains the refusal as AVERROR(ENOMEM), which Probe turns into
 	// ErrProbeMemoryCeiling. On CI's x86_64 6.1 it runs out before it can
 	// print -show_error at all, the unexplained *ProbeError #213 already keeps.
@@ -412,16 +467,16 @@ func TestIntegrationMemoryCeilingRefusalIsNotTheFilesFault(t *testing.T) {
 	var probeErr *media.ProbeError
 	switch {
 	case errors.Is(err, media.ErrProbeMemoryCeiling):
-		t.Logf("Probe() under %d MiB = %v: explained ENOMEM, recognised as the ceiling", ceiling>>20, err)
+		t.Logf("%s: Probe() under %d MiB = %v: explained ENOMEM, recognised as the ceiling", fixture, limit>>20, err)
 	case errors.As(err, &probeErr) && probeErr.Unexplained():
-		t.Logf("Probe() under %d MiB = %v: unexplained refusal, already kept since #213", ceiling>>20, err)
+		t.Logf("%s: Probe() under %d MiB = %v: unexplained refusal, already kept since #213", fixture, limit>>20, err)
 	case errors.As(err, &probeErr):
-		t.Errorf("Probe() under %d MiB = %v (Code %d), want media.ErrProbeMemoryCeiling or an unexplained "+
-			"*media.ProbeError: the scanner tombstones an indexed title for an explained refusal", ceiling>>20,
-			err, probeErr.Code)
+		t.Errorf("%s: Probe() under %d MiB = %v (Code %d), want media.ErrProbeMemoryCeiling or an unexplained "+
+			"*media.ProbeError: the scanner tombstones an indexed title for an explained refusal", fixture,
+			limit>>20, err, probeErr.Code)
 	default:
-		t.Errorf("Probe() under %d MiB = %v, want media.ErrProbeMemoryCeiling or an unexplained "+
-			"*media.ProbeError — anything else is not the refusal this scenario is about", ceiling>>20, err)
+		t.Errorf("%s: Probe() under %d MiB = %v, want media.ErrProbeMemoryCeiling or an unexplained "+
+			"*media.ProbeError — anything else is not the refusal this scenario is about", fixture, limit>>20, err)
 	}
 }
 
