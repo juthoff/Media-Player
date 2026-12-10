@@ -101,7 +101,8 @@
 //     checks: Approve's error against ErrAmbiguousCode, that no device was
 //     minted, and that neither attempt was approved
 //  84. approving when the device cannot be minted mints nothing and approves
-//     nothing — checks: the error naming the approving step and the table, and
+//     nothing — checks: the error naming the approving step and carrying the
+//     staged message, the zero Device returned, that no device row exists, and
 //     that the attempt is still unapproved
 //  85. approving when the attempt cannot be marked approved takes the device
 //     with it — checks: the error against ErrConflict, and that no device row
@@ -951,29 +952,39 @@ func TestPairingRepositoryFailures(t *testing.T) {
 	})
 
 	t.Run("approving when the device cannot be minted approves nothing", func(t *testing.T) {
-		// Attributes checked: the error naming the approving step and the table, and
-		// the approval state of the attempt afterwards.
+		// Attributes checked: the error naming the approving step and carrying the
+		// staged message, the Device returned, the rows in device, and the approval
+		// state of the attempt afterwards.
 		t.Parallel()
 
 		db, path := openPairingIndex(t)
 		newAttempt(t, db, "wohnzimmer", pairingBase)
-		// Only the device table: the purge and the lookup both name pairing_attempt
-		// and still run, so the insert is what fails.
-		runDirect(t, path, `ALTER TABLE device RENAME TO device_hidden`)
+		// A trigger on the one statement under test: the insert that mints the
+		// device. The purge's DELETE FROM device and the lookup still run, so the
+		// insert is what fails — a hidden device table would stop the purge first.
+		runDirect(t, path,
+			`CREATE TRIGGER refuse_the_device BEFORE INSERT ON device
+			 BEGIN SELECT RAISE(ABORT, 'staged: the device cannot be minted'); END`)
 
 		device, err := db.PairingAttempts().Approve(
 			t.Context(), "user-code-hash-wohnzimmer", pairingBase)
 
 		if err == nil {
-			t.Fatalf("Approve() against an index with no device table = nil, want an error; it "+
+			t.Fatalf("Approve() with the device insert refused = nil, want an error; it "+
 				"returned %+v", device)
 		}
 		if want := "approving a pairing attempt"; !strings.Contains(err.Error(), want) {
 			t.Errorf("Approve() = %v, want the message to carry %q", err, want)
 		}
-		if want := "device"; !strings.Contains(err.Error(), want) {
-			t.Errorf("Approve() = %v, want the message to name the table it could not reach, %q",
-				err, want)
+		if want := "staged: the device cannot be minted"; !strings.Contains(err.Error(), want) {
+			t.Errorf("Approve() = %v, want the message to carry %q: anything else failed "+
+				"before the insert was reached", err, want)
+		}
+		if device.ID != "" {
+			t.Errorf("Approve() returned %+v alongside %v, want the zero Device", device, err)
+		}
+		if got, want := countRows(t, path, "device"), 0; got != want {
+			t.Errorf("device holds %d rows afterwards, want %d", got, want)
 		}
 		// The two writes are one fact, and this is the half that can be observed:
 		// an attempt marked approved with no device to point at is the state nothing
