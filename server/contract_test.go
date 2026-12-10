@@ -51,7 +51,10 @@
 //     for it — checks: every operation's resolved security scheme against its
 //     path, in both directions — that each operation resolving to adminAuth sits
 //     under /api/v1/admin, and that each operation under that prefix resolves to
-//     adminAuth rather than inheriting the device token
+//     adminAuth rather than inheriting the device token; and for an operation
+//     whose security is an alternatives list (approvePairing, previewPairing,
+//     #1562), that it sits under the prefix if it names adminAuth among its
+//     alternatives, and names adminAuth among them if it sits under the prefix
 //  6. the unauthenticated health probe discloses nothing but a status — checks:
 //     the `$ref` on getHealth's 200 application/json schema, and the
 //     `properties` and `required` key sets of the HealthStatus component
@@ -987,7 +990,9 @@ func TestContract(t *testing.T) {
 		//
 		// Mirrored by approverPatterns in internal/api/ingress.go, the
 		// administration routes the server actually lets the identity reach;
-		// nothing checks that the two agree.
+		// internal/api/contract_tiers_test.go compares the routes the running
+		// server lets the identity reach with the operations naming ingressAuth
+		// (#1562).
 		alternatives := map[string][]string{
 			"approvePairing": {adminTok, ingressID},
 			"previewPairing": {adminTok, ingressID},
@@ -1112,8 +1117,9 @@ func TestContract(t *testing.T) {
 	})
 
 	t.Run("an operation that declares the admin token sits under the admin prefix", func(t *testing.T) {
-		// Attributes checked: each operation's resolved security scheme against
-		// its path, in both directions.
+		// Attributes checked: each operation's resolved security scheme, or for
+		// an alternatives list whether it names adminAuth, against its path, in
+		// both directions.
 		t.Parallel()
 
 		// internal/api never reads this document. Its middleware decides what a
@@ -1151,9 +1157,35 @@ func TestContract(t *testing.T) {
 
 		admin := 0
 		for _, op := range operations(root) {
+			underPrefix := op.path == adminPrefix || strings.HasPrefix(op.path, adminPrefix+"/")
+
 			scheme, resolved := effectiveScheme(op, inherited)
 			if !resolved {
-				continue // an unresolvable requirement list is scenario 4's finding
+				// An alternatives list — approvePairing and previewPairing accept
+				// adminAuth or ingressAuth (ADR 0038) — is judged on whether it
+				// names the admin token among its alternatives: the middleware
+				// still decides by path, so one that does must sit under the
+				// prefix, and one under the prefix must offer the admin token, or a
+				// client holding only that is refused. A list that is not
+				// alternatives at all is scenario 4's finding.
+				alternatives, ok := schemeAlternatives(field(op.node, "security"))
+				if !ok {
+					continue
+				}
+				namesAdmin := slices.Contains(alternatives, adminTok)
+				switch {
+				case namesAdmin && !underPrefix:
+					t.Errorf("%s (%s) accepts %q among %q but does not sit under %s; the middleware "+
+						"picks the credential from the path, so this route is served behind the device "+
+						"token and every paired device reaches an operation documented as needing one of those",
+						op.route(), op.id, adminTok, alternatives, adminPrefix)
+				case !namesAdmin && underPrefix:
+					t.Errorf("%s (%s) sits under %s but accepts only %q; the middleware demands the "+
+						"admin token for that path, so a client generated from this document sends the "+
+						"wrong credential and the operation refuses every caller that followed the contract",
+						op.route(), op.id, adminPrefix, alternatives)
+				}
+				continue
 			}
 			if scheme == adminTok {
 				admin++
@@ -1166,7 +1198,6 @@ func TestContract(t *testing.T) {
 				got = "no credential at all"
 			}
 
-			underPrefix := op.path == adminPrefix || strings.HasPrefix(op.path, adminPrefix+"/")
 			switch {
 			case scheme == adminTok && !underPrefix:
 				t.Errorf("%s (%s) requires %q but does not sit under %s; the middleware picks the "+
@@ -1406,7 +1437,9 @@ func TestContract(t *testing.T) {
 		// states, and the reverse walk below holds the contract to it.
 		//
 		// Mirrored by limitedPatterns in internal/api/auth.go, the routes the
-		// server actually throttles; nothing checks that the two agree.
+		// server actually throttles; internal/api/contract_tiers_test.go compares
+		// the routes the running server throttles with the operations declaring
+		// a 429 (#1562).
 		rateLimited := []struct {
 			// id is the operationId that must declare a 429.
 			id string

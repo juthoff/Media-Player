@@ -56,10 +56,12 @@ var approverPatterns = map[string]bool{
 	// INVARIANT: an entry must refuse a body that is not JSON (body.go), which
 	// is the CSRF defence: the identity rides Home Assistant's ambient Ingress
 	// cookie (ADR 0038). Mirror it in contract_test.go's alternatives
-	// allowlist; nothing checks that the two agree. It must be in
-	// limitedPatterns (auth.go) too: authenticate's requireApprover case
+	// allowlist and in the contract's ingressAuth entries; contract_tiers_test.go
+	// fails when the contract and the running server disagree (#1562). It must
+	// be in limitedPatterns (auth.go) too: authenticate's requireApprover case
 	// assumes the JSON-only check and the pairing limit already ran, so a route
-	// missing there is neither throttled nor CSRF-safe.
+	// missing there is neither throttled nor CSRF-safe, which the same file's
+	// TestApproverRoutesAreLimited checks.
 	"POST /api/v1/admin/pairing/approve": true,
 	"POST /api/v1/admin/pairing/preview": true,
 }

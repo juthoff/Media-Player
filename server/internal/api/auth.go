@@ -58,6 +58,8 @@ var openPatterns = map[string]bool{
 // mux registers them. They are exactly the four operations the contract
 // declares a 429 on, and no others: answering 429 anywhere else would be a
 // status no client generated from the contract has a branch for.
+// contract_tiers_test.go holds the two to each other: it compares the routes
+// the running server throttles with the operations declaring a 429 (#1562).
 //
 // The first two are the unauthenticated pair, where guessing costs an attacker
 // nothing but time. The third is approvePairing, and it is here for a different
