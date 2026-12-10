@@ -128,6 +128,17 @@ var ErrCodeTaken = errors.New("storage: user code already in use")
 // condition neither should see in practice.
 var errEmptyOpenAddr = errors.New("storage: pairing attempt has no opening address")
 
+// errEmptyApproverID reports that ApproveBy was asked to record an approver
+// with no user id.
+//
+// Unexported for the reason errEmptyOpenAddr is: internal/api's ingressUser
+// already refuses an identity without an id, so a caller reaching this has a
+// bug, and the right response is whatever internalError does with an
+// unrecognised error. It is refused here as well because an empty id would be
+// stored and then read back as no approver at all (scanDevice), so the device
+// ApproveBy returned would name an approver no later read ever does (#1563).
+var errEmptyApproverID = errors.New("storage: approver has no user id")
+
 // MaxPairingLifetime is the longest lifetime Open and Issue will record for an
 // attempt. Past it, an attempt stops being the short-lived thing the pairing
 // flow's safety rests on: its codes are an unauthenticated route to a token
@@ -415,12 +426,19 @@ func (r *PairingRepo) Approve(ctx context.Context, userCodeHash string, now time
 // A separate entry point rather than a nil-able parameter on Approve, so the
 // admin-token path and every caller written before Home Assistant approvers
 // existed say nothing about one.
+//
+// An approver whose UserID is empty is refused with errEmptyApproverID, ahead
+// of the transaction, so the bug path costs neither a write nor a purge and
+// the attempt stays approvable.
 func (r *PairingRepo) ApproveBy(
 	ctx context.Context,
 	userCodeHash string,
 	approver library.HomeAssistantUser,
 	now time.Time,
 ) (library.Device, error) {
+	if approver.UserID == "" {
+		return library.Device{}, fmt.Errorf("approving a pairing attempt: %w", errEmptyApproverID)
+	}
 	return r.approve(ctx, userCodeHash, &approver, now)
 }
 
@@ -602,7 +620,8 @@ func (r *PairingRepo) Issue(
 //
 // approver is the Home Assistant user who approved it, or nil; both approver
 // columns are written from it together, so a row never holds one without the
-// other (migration 0020).
+// other (migration 0020). A non-nil approver always has a user id: ApproveBy,
+// the only caller that passes one, refuses an empty id before it gets here.
 func mintDevice(
 	ctx context.Context,
 	tx *sql.Tx,

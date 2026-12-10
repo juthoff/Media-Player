@@ -26,6 +26,11 @@
 //  6. ApproveBy when the device cannot be minted approves nothing — checks: its
 //     error carries the staged INSERT failure, the Device returned is the zero
 //     one, device holds no row, and the attempt is still unapproved
+//  7. ApproveBy with an empty UserID approves nothing, issue #1563 — checks:
+//     its error is neither ErrNotFound nor ErrConflict and names the missing
+//     user id, the Device returned is the zero one, device holds no row, the
+//     attempt is still unapproved, and a later ApproveBy with a user id
+//     approves it and records that approver
 //
 // Out of scope:
 //   - The column list itself, which pairing_test.go's scenario 1 pins with the
@@ -331,5 +336,50 @@ func TestPairingApprover(t *testing.T) {
 		if got, want := countRows(t, path, "pairing_attempt WHERE device_id IS NOT NULL"), 0; got != want {
 			t.Errorf("%d attempts are approved afterwards, want %d", got, want)
 		}
+	})
+
+	t.Run("ApproveBy with an empty UserID approves nothing", func(t *testing.T) {
+		// Attributes checked: ApproveBy's error, the Device it returns, the rows in
+		// device, the approval state of the attempt, and Device.Approver from a
+		// later ApproveBy of the same attempt.
+		t.Parallel()
+
+		db, path := openPairingIndex(t)
+		ctx := t.Context()
+		newAttempt(t, db, "living-room", pairingBase)
+
+		// A name with no id behind it is what a request whose Home Assistant
+		// identity lost its user id would hand over; the read side would show
+		// such a device as unapproved, so the write must not mint one.
+		noUserID := library.HomeAssistantUser{UserID: "", Name: pairingApprover.Name}
+		device, err := db.PairingAttempts().ApproveBy(ctx, "user-code-hash-living-room", noUserID, pairingBase)
+		if err == nil {
+			t.Fatalf("ApproveBy() with an empty UserID = nil, want an error; it returned %+v", device)
+		}
+		if errors.Is(err, storage.ErrNotFound) || errors.Is(err, storage.ErrConflict) {
+			t.Errorf("ApproveBy() with an empty UserID = %v, want neither ErrNotFound nor ErrConflict", err)
+		}
+		for _, want := range []string{"approving a pairing attempt", "approver has no user id"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("ApproveBy() = %v, want the message to carry %q", err, want)
+			}
+		}
+		if device.ID != "" || device.Approver != nil {
+			t.Errorf("ApproveBy() returned %+v alongside %v, want the zero Device", device, err)
+		}
+		if got, want := countRows(t, path, "device"), 0; got != want {
+			t.Errorf("device holds %d rows afterwards, want %d", got, want)
+		}
+		if got, want := countRows(t, path, "pairing_attempt WHERE device_id IS NOT NULL"), 0; got != want {
+			t.Errorf("%d attempts are approved afterwards, want %d", got, want)
+		}
+
+		// The refusal left the attempt open, so the approver it was meant for can
+		// still approve it.
+		approved, err := db.PairingAttempts().ApproveBy(ctx, "user-code-hash-living-room", pairingApprover, pairingBase)
+		if err != nil {
+			t.Fatalf("ApproveBy() after the refused approval = %v, want the device it minted", err)
+		}
+		checkApprover(t, "ApproveBy", approved.Approver, pairingApprover)
 	})
 }
