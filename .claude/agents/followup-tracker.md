@@ -344,8 +344,7 @@ Report tightly:
 ## Temporary files and shell rules
 
 - **Temporary files:** this repo's project tmp dir is `/private/tmp/claude-<uid>/<project path with
-  every / replaced by ->` — on this machine
-  `/private/tmp/claude-501/-Users-someone-git-Media-Player` — with an alias under `/tmp/`. Write
+  every / replaced by ->`, with an alias under `/tmp/`. Write
   only in a subdirectory of it that is listed in `.claude/tmp-subdirs.allow`, or in this session's
   own `<session-id>/scratchpad`. Name the subdirectory in the plan first; the edit that adds it to
   the list is the approval. Create it with a literal `mkdir -p`, never `mktemp`, and never touch

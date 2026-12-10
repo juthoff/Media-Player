@@ -2,8 +2,8 @@
 # here; the edit to this file is the approval. Read by .claude/hooks/lib/allow-list.sh.
 #
 # Relative entries are subdirectories of this repo's project tmp dir, which the hooks derive as
-# /private/tmp/claude-<uid>/<project dir with / replaced by -> (on the machine this was written
-# on: /private/tmp/claude-501/-Users-someone-git-Media-Player; the same entry also covers the
+# /private/tmp/claude-<uid>/<project dir with / replaced by -> (for example
+# /private/tmp/claude-501/-Users-someone-git-Media-Player; the same entry also covers the
 # /tmp/claude-<uid>/... alias). Write/Edit/Bash writes there are pre-approved, and tsc/tsx runs on
 # them are pre-approved (allow-scratch-ts.sh). The current session's own <session_id>/scratchpad
 # is always writable and needs no entry, and so is Claude Code's session scratchpad outside the

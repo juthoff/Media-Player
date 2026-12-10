@@ -366,8 +366,8 @@ green or until you have a genuine finding to escalate.
 # Go — statement/line coverage; Go ships no branch-coverage tool, so branch coverage is enforced
 # by exhaustively covering every if/switch/error-return per the coverage matrix, not measured
 # directly. -func lists per-function %, prints the uncovered lines to chase down.
-go -C server test ./internal/naming/... -coverprofile=/private/tmp/claude-501/-Users-someone-git-Media-Player/coverage/cover.out -covermode=count
-go -C server tool cover -func=/private/tmp/claude-501/-Users-someone-git-Media-Player/coverage/cover.out
+go -C server test ./internal/naming/... -coverprofile=<project tmp dir>/coverage/cover.out -covermode=count
+go -C server tool cover -func=<project tmp dir>/coverage/cover.out
 
 # Web — vitest's coverage reporter (v8 or istanbul, whichever web/package.json already has
 # configured) reports statements, branches, functions and lines directly.
@@ -545,8 +545,7 @@ its signature declares.
 ## Temporary files and shell rules
 
 - **Temporary files:** this repo's project tmp dir is `/private/tmp/claude-<uid>/<project path with
-  every / replaced by ->` — on this machine
-  `/private/tmp/claude-501/-Users-someone-git-Media-Player` — with an alias under `/tmp/`. Write
+  every / replaced by ->`, with an alias under `/tmp/`. Write
   only in a subdirectory of it that is listed in `.claude/tmp-subdirs.allow` (yours is
   `coverage`), or in this session's own `<session-id>/scratchpad`. Name the subdirectory in the
   plan first; the edit that adds it to the list is the approval. Create it with a literal

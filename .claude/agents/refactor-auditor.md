@@ -78,7 +78,7 @@ and move on. Never work around a guard (no other tool, no renamed path, no `git 
 
 Name the run date `<date>` (YYYY-MM-DD). Report:
 `<project tmp dir>/refactor-audit/report-<date>.md`; ledger: `…/refactor-audit/ledger-<date>.md`.
-On this machine the project tmp dir is `/private/tmp/claude-501/-Users-someone-git-Media-Player`.
+The project tmp dir is `/private/tmp/claude-<uid>/<project path with every / replaced by ->`.
 If both files exist from an earlier run, **resume**: read the ledger and continue from the first
 path not yet marked.
 
@@ -287,8 +287,7 @@ Labels: … · Milestone: …
 ## Temporary files and shell rules
 
 - **Temporary files:** this repo's project tmp dir is `/private/tmp/claude-<uid>/<project path with
-  every / replaced by ->` — on this machine
-  `/private/tmp/claude-501/-Users-someone-git-Media-Player` — with an alias under `/tmp/`. Write
+  every / replaced by ->`, with an alias under `/tmp/`. Write
   only in a subdirectory of it that is listed in `.claude/tmp-subdirs.allow` (yours is
   `refactor-audit`), or in this session's own `<session-id>/scratchpad`. Name the subdirectory in
   the plan first; the edit that adds it to the list is the approval. Create it with a literal
