@@ -448,7 +448,7 @@ func credentialFor(handler http.Handler, target string) string {
 		return ""
 	}
 	switch {
-	case strings.HasPrefix(target, "/api/v1/admin/"):
+	case underAdminPrefix(target):
 		return "Bearer " + testAdminToken
 	case strings.HasPrefix(target, "/api/v1/pairing"),
 		strings.HasPrefix(target, "/stream/"),

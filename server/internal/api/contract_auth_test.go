@@ -39,7 +39,6 @@ package api_test
 import (
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 
 	"go.yaml.in/yaml/v3"
@@ -194,16 +193,9 @@ paths:
 
 			got := specOpenRoutes(t, parseDocument(t, tc.doc))
 
-			want := make(map[string]bool, len(tc.want))
-			for _, route := range tc.want {
-				want[route] = true
-			}
-			if extra := missingFrom(got, want); len(extra) > 0 {
-				t.Errorf("specOpenRoutes returned %q, which the document does not mark open", extra)
-			}
-			if missing := missingFrom(want, got); len(missing) > 0 {
-				t.Errorf("specOpenRoutes did not return %q, which the document marks open", missing)
-			}
+			compareRoutes(t, got, setOf(tc.want),
+				"specOpenRoutes returned %q, which the document does not mark open",
+				"specOpenRoutes did not return %q, which the document marks open")
 		})
 	}
 }
@@ -255,14 +247,11 @@ func TestOpenRoutesMatchContract(t *testing.T) {
 		}
 	}
 
-	if extra := missingFrom(server, spec); len(extra) > 0 {
-		t.Errorf("open on the server but not in contracts/openapi.yaml: %q — the server answers "+
-			"these with no credential while every generated client is told they need one", extra)
-	}
-	if missing := missingFrom(spec, server); len(missing) > 0 {
-		t.Errorf("open in contracts/openapi.yaml but not on the server: %q — the contract tells "+
-			"clients to call these with no credential and the server answers 401", missing)
-	}
+	compareRoutes(t, server, spec,
+		"open on the server but not in contracts/openapi.yaml: %q — the server answers "+
+			"these with no credential while every generated client is told they need one",
+		"open in contracts/openapi.yaml but not on the server: %q — the contract tells "+
+			"clients to call these with no credential and the server answers 401")
 }
 
 // TestContractPathIsInsideModule checks that this package reads the contract
@@ -276,6 +265,20 @@ func TestContractPathIsInsideModule(t *testing.T) {
 	t.Parallel()
 
 	contracttest.CheckPath(t, "the open-route comparison")
+}
+
+// compareRoutes fails the test once for each direction in which got and want
+// differ. extraFormat reports the routes only got holds and missingFormat those
+// only want holds; each carries a single %q, which takes the sorted routes.
+func compareRoutes(t *testing.T, got, want map[string]bool, extraFormat, missingFormat string) {
+	t.Helper()
+
+	if extra := missingFrom(got, want); len(extra) > 0 {
+		t.Errorf(extraFormat, extra)
+	}
+	if missing := missingFrom(want, got); len(missing) > 0 {
+		t.Errorf(missingFormat, missing)
+	}
 }
 
 // missingFrom returns, sorted, the keys of have that are absent from want.
@@ -328,25 +331,11 @@ func specOpenRoutes(t *testing.T, root *yaml.Node) map[string]bool {
 	t.Helper()
 
 	open := map[string]bool{}
-	paths := contracttest.Field(root, "paths")
-	if paths == nil || paths.Kind != yaml.MappingNode {
-		t.Fatal("the document has no `paths` mapping, so it marks nothing open or closed")
-	}
-	for i := 0; i+1 < len(paths.Content); i += 2 {
-		path, item := paths.Content[i].Value, paths.Content[i+1]
-		if item.Kind != yaml.MappingNode {
-			continue
+	eachOperation(t, root, func(route string, operation *yaml.Node) {
+		if isOpen(contracttest.Field(operation, "security")) {
+			open[route] = true
 		}
-		for j := 0; j+1 < len(item.Content); j += 2 {
-			method, operation := item.Content[j].Value, item.Content[j+1]
-			if !operationMethods[method] {
-				continue
-			}
-			if isOpen(contracttest.Field(operation, "security")) {
-				open[strings.ToUpper(method)+" "+path] = true
-			}
-		}
-	}
+	})
 	return open
 }
 

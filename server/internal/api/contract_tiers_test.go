@@ -239,13 +239,9 @@ paths:
 
 			got := specIngressRoutes(t, parseDocument(t, tc.doc))
 
-			want := setOf(tc.want)
-			if extra := missingFrom(got, want); len(extra) > 0 {
-				t.Errorf("specIngressRoutes returned %q, which the document does not grant %s", extra, ingressScheme)
-			}
-			if missing := missingFrom(want, got); len(missing) > 0 {
-				t.Errorf("specIngressRoutes did not return %q, which the document grants %s", missing, ingressScheme)
-			}
+			compareRoutes(t, got, setOf(tc.want),
+				"specIngressRoutes returned %q, which the document does not grant "+ingressScheme,
+				"specIngressRoutes did not return %q, which the document grants "+ingressScheme)
 		})
 	}
 }
@@ -373,13 +369,9 @@ paths:
 
 			got := specLimitedRoutes(t, parseDocument(t, tc.doc))
 
-			want := setOf(tc.want)
-			if extra := missingFrom(got, want); len(extra) > 0 {
-				t.Errorf("specLimitedRoutes returned %q, which the document does not declare a 429 on", extra)
-			}
-			if missing := missingFrom(want, got); len(missing) > 0 {
-				t.Errorf("specLimitedRoutes did not return %q, which the document declares a 429 on", missing)
-			}
+			compareRoutes(t, got, setOf(tc.want),
+				"specLimitedRoutes returned %q, which the document does not declare a 429 on",
+				"specLimitedRoutes did not return %q, which the document declares a 429 on")
 		})
 	}
 }
@@ -405,16 +397,12 @@ func TestIngressRoutesMatchContract(t *testing.T) {
 	}
 	server := serverIngressRoutes(t)
 
-	if extra := missingFrom(server, spec); len(extra) > 0 {
-		t.Errorf("reachable with a Home Assistant identity on the server but not in "+
+	compareRoutes(t, server, spec,
+		"reachable with a Home Assistant identity on the server but not in "+
 			"contracts/openapi.yaml: %q — the server lets a user through Ingress reach these while "+
-			"every generated client is told %s does not apply", extra, ingressScheme)
-	}
-	if missing := missingFrom(spec, server); len(missing) > 0 {
-		t.Errorf("%s in contracts/openapi.yaml but not on the server: %q — the contract tells "+
-			"clients a user through Ingress may call these and the server answers 401",
-			ingressScheme, missing)
-	}
+			"every generated client is told "+ingressScheme+" does not apply",
+		ingressScheme+" in contracts/openapi.yaml but not on the server: %q — the contract tells "+
+			"clients a user through Ingress may call these and the server answers 401")
 }
 
 // TestLimitedRoutesMatchContract checks that the routes the server counts
@@ -437,14 +425,11 @@ func TestLimitedRoutesMatchContract(t *testing.T) {
 	}
 	server := serverLimitedRoutes(t)
 
-	if extra := missingFrom(server, spec); len(extra) > 0 {
-		t.Errorf("rate-limited on the server but not in contracts/openapi.yaml: %q — the server "+
-			"answers these with 429 and no generated client has a branch for it", extra)
-	}
-	if missing := missingFrom(spec, server); len(missing) > 0 {
-		t.Errorf("declaring a 429 in contracts/openapi.yaml but not limited on the server: %q — "+
-			"the contract promises a bound on guessing there that the server does not apply", missing)
-	}
+	compareRoutes(t, server, spec,
+		"rate-limited on the server but not in contracts/openapi.yaml: %q — the server "+
+			"answers these with 429 and no generated client has a branch for it",
+		"declaring a 429 in contracts/openapi.yaml but not limited on the server: %q — "+
+			"the contract promises a bound on guessing there that the server does not apply")
 }
 
 // TestApproverRoutesAreLimited checks that every administration route the
@@ -467,7 +452,7 @@ func TestApproverRoutesAreLimited(t *testing.T) {
 	// Sorted so the failures list routes the same way every run.
 	for _, route := range slices.Sorted(maps.Keys(ingress)) {
 		_, path, _ := strings.Cut(route, " ")
-		if path != adminPathPrefix && !strings.HasPrefix(path, adminPathPrefix+"/") {
+		if !underAdminPrefix(path) {
 			continue
 		}
 		approvers++
@@ -643,23 +628,13 @@ func serverLimitedRoutes(t *testing.T) map[string]bool {
 	return limited
 }
 
-// walkBody is the body the route walks send with method: an empty JSON object
-// for a POST, and nothing otherwise — the body doUncredentialled sends, which
-// serverLimitedRoutes uses.
-//
-// The limited routes refuse a POST with no body, and one not declared JSON,
-// with 400 before they look at a credential or count the request (#1565,
-// #359). Without a body every limited route would read as one needing no
-// credential in serverIngressRoutes, and as one that is not limited in
-// serverLimitedRoutes.
-func walkBody(method string) string {
-	if method == http.MethodPost {
-		return `{}`
-	}
-	return ""
+// underAdminPrefix reports whether path is an administration route's:
+// adminPathPrefix itself or anything below it.
+func underAdminPrefix(path string) bool {
+	return path == adminPathPrefix || strings.HasPrefix(path, adminPathPrefix+"/")
 }
 
-// setOf returns routes as a set, for missingFrom.
+// setOf returns routes as a set, for compareRoutes.
 func setOf(routes []string) map[string]bool {
 	set := make(map[string]bool, len(routes))
 	for _, route := range routes {

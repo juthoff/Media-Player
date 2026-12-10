@@ -248,7 +248,7 @@ func fixtureTarget(pattern string, f ingressFixture) (method, target string) {
 // Scenario 11 catches a route wrongly included; one left out goes unwalked.
 func isDeviceRoute(pattern string) bool {
 	_, path, _ := strings.Cut(pattern, " ")
-	return !openRoutes[pattern] && path != "/api/v1/admin" && !strings.HasPrefix(path, "/api/v1/admin/")
+	return !openRoutes[pattern] && !underAdminPrefix(path)
 }
 
 // asIngressUser sends one request through the trusted proxy carrying the valid

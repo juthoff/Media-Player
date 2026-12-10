@@ -164,23 +164,28 @@ func requestFor(pattern string) (method, target string) {
 
 // doUncredentialled sends the request requestFor builds for pattern with no
 // Authorization header, which is how the route walks ask whether a route is
-// open.
-//
-// A POST carries an empty JSON object. The pairing routes refuse a request with
-// no body before they look at its credential (#1565), so a bodiless POST to
-// approvePairing or previewPairing answers 400 and would read as a route that
-// needs no credential. With a body the middleware has nothing to refuse but the
-// missing credential, and no route is let through because of it: the check
-// under test runs before any handler reads a body.
+// open. It carries the body walkBody gives.
 func doUncredentialled(t *testing.T, handler http.Handler, pattern string) *httptest.ResponseRecorder {
 	t.Helper()
 
 	method, target := requestFor(pattern)
-	body := ""
+	return sendAs(t, handler, method, target, walkBody(method), "")
+}
+
+// walkBody is the body the route walks send with method: an empty JSON object
+// for a POST, and nothing otherwise.
+//
+// The limited routes refuse a POST with no body, and one not declared JSON,
+// with 400 before they look at its credential or count the request (#1565,
+// #359). A bodiless POST to one would therefore read as a route that needs no
+// credential, or as one that is not limited. With a body only the credential
+// and the pairing budget are left to refuse it, and no route is let through
+// because of it: both are checked before any handler reads a body.
+func walkBody(method string) string {
 	if method == http.MethodPost {
-		body = `{}`
+		return `{}`
 	}
-	return sendAs(t, handler, method, target, body, "")
+	return ""
 }
 
 // capturingLogger returns a logger writing JSON into a buffer the caller can
