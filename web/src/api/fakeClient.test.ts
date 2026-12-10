@@ -7,7 +7,7 @@
  *    itself: per operation — the movie, episode, stream and subtitle reads,
  *    the three pairing calls, the library listings and `getSeries` added
  *    for the home page (#1305), `upsertProgress` (#1309), and
- *    `identityAccepted`, the token-less Ingress probe (#1583) — the
+ *    `probeIdentity`, the token-less Ingress probe (#1583) — the
  *    rejection's class and `message`.
  * 2. `imageUrl` throws, naming itself and the id: the thrown error's class
  *    and `message`.
@@ -34,7 +34,7 @@ const ASYNC_OPERATIONS = [
   "listContinueWatching",
   "getSeries",
   "upsertProgress",
-  "identityAccepted",
+  "probeIdentity",
 ] as const;
 
 /**

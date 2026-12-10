@@ -159,13 +159,16 @@
  *     `#/admin/pairing` the probe goes out as well and the operator's screen
  *     shows all the same: the field labelled `Admin token`, and the fetched
  *     URLs (the probe alone).
- * 32. A probe that fails (a network error, a 500, a proxy's HTML 401) is no
- *     identity: with no token, that the probe was the one `fetch` call, then
- *     the textbox `Device name` and the absence of the `Primary` navigation;
- *     with a token, that a token-less probe was sent, then the level-1
- *     heading `Home`, the one `Primary` navigation, the absence of
- *     `Device name`, and the stored value under `DEVICE_TOKEN_KEY`
- *     (unchanged).
+ * 32. A probe that fails (a network error, a 500, a proxy's HTML 401, an HTML
+ *     200) is neither an identity nor a refusal of one (#1588): with no
+ *     token, the level-2 heading `Could not reach the server` and the button
+ *     `Try again`, the level-1 heading `Media Player`, the absence of the
+ *     textbox `Device name` and of the `Primary` navigation, that the probe
+ *     was the one `fetch` call, and the stored value under `DEVICE_TOKEN_KEY`
+ *     and the `Storage.setItem` calls under it (none); with a token, that a
+ *     token-less probe was sent, then the level-1 heading `Home`, the one
+ *     `Primary` navigation, the absence of `Device name` and of that level-2
+ *     heading, and the stored value under `DEVICE_TOKEN_KEY` (unchanged).
  * 33. In the identity state there is no token to lose, so no Add to Home
  *     Screen banner: with `suggestHomeScreen` true, after the empty library's
  *     text, the absence of the `complementary` landmark named `Add to Home
@@ -182,7 +185,33 @@
  *     `DEVICE_TOKEN_KEY` (gone) after the 401, then, once the probe answers
  *     200, the empty library's text, the one `Primary` navigation, the
  *     absence of `Device name`, the `Storage.setItem` calls under the key
- *     (none) and its stored value (none).
+ *     (none) and its stored value (none). If the probe then meets a failure
+ *     of scenario 32 instead, pairing stays: the very same textbox, the
+ *     absence of the unreachable card's heading, the number of probes (one)
+ *     and the stored value (none).
+ * 36. Try again on the unreachable card asks once more (#1588): while that
+ *     probe is pending, the `status` role's text (`Loading…`), the absence of
+ *     the card's heading, and the number of probes (two). Answered 200, the
+ *     empty library's text, the one `Primary` navigation, the absence of the
+ *     card's heading, and the stored value under `DEVICE_TOKEN_KEY` (none);
+ *     answered with the server's own 401, the textbox `Device name` and the
+ *     absence of the card's heading; met by each failure of scenario 32, the
+ *     card's heading, the absence of `Device name`, and the number of probes
+ *     (two, then three once Try again is pressed again).
+ * 37. A failed probe leaves the admin screen alone: on `#/admin/pairing`, the
+ *     field labelled `Admin token` and the absence of the card's heading;
+ *     after a `hashchange` to `#/`, the card's heading and no more probes
+ *     (one in all).
+ * 38. A probe that fails after the app has unmounted changes nothing: with no
+ *     token, per failure of scenario 32, the document's text (empty), the
+ *     number of `fetch` calls (one), the stored value under
+ *     `DEVICE_TOKEN_KEY` (none) and the calls to `console.error` (none). A
+ *     retry's probe is abandoned like the first: its `signal` before
+ *     (not aborted) and after (aborted) an unmount. Under `<StrictMode>` the
+ *     app outlives its first, abandoned probe: the number of probes (two),
+ *     then, once that first one meets each failure while the second is
+ *     pending, the `status` role's text (`Loading…`) and the absence of the
+ *     card's heading and of `Device name`.
  *
  * At the root (`/`) nothing is probed: scenario 7 pins zero `fetch` calls
  * with no token and scenario 2 exactly the three listings with one.
@@ -1418,7 +1447,83 @@ describe("App", () => {
             }),
           ),
       },
+      {
+        label: "an HTML 200",
+        answer: (): Promise<Response> =>
+          Promise.resolve(
+            new Response("<html><body>Welcome</body></html>", {
+              status: 200,
+              headers: { "Content-Type": "text/html" },
+            }),
+          ),
+      },
     ];
+
+    /** The level-2 heading of the card shown when a probe got no usable answer (#1588). */
+    const UNREACHABLE_HEADING = "Could not reach the server";
+
+    /**
+     * The unreachable card's heading, if the card is showing.
+     *
+     * @returns The level-2 heading, or null.
+     */
+    function unreachableHeading(): HTMLElement | null {
+      return screen.queryByRole("heading", {
+        level: 2,
+        name: UNREACHABLE_HEADING,
+      });
+    }
+
+    /**
+     * Waits for the unreachable card to show.
+     *
+     * @returns Its level-2 heading; rejects, failing the test, if none appears.
+     */
+    function findUnreachableHeading(): Promise<HTMLElement> {
+      return screen.findByRole("heading", {
+        level: 2,
+        name: UNREACHABLE_HEADING,
+      });
+    }
+
+    /**
+     * The failure a first probe meets in the tests of Try again: a 502 while
+     * the add-on restarts.
+     *
+     * @returns A proxy's HTML 502.
+     */
+    function badGateway(): Promise<Response> {
+      return Promise.resolve(
+        new Response("<html><body>502 Bad Gateway</body></html>", {
+          status: 502,
+          headers: { "Content-Type": "text/html" },
+        }),
+      );
+    }
+
+    /**
+     * A {@link probeServer} whose first probe meets {@link badGateway} and
+     * every later one is answered by `retryAnswer`.
+     *
+     * @param retryAnswer - Settles the probes after the first.
+     * @returns The stand-in server.
+     */
+    function retryServer(retryAnswer: () => Promise<Response>): typeof fetch {
+      let failed = false;
+      return probeServer(() => {
+        if (failed) {
+          return retryAnswer();
+        }
+        failed = true;
+        return badGateway();
+      });
+    }
+
+    /** Waits for the unreachable card, then clicks its Try again. */
+    async function clickTryAgain(): Promise<void> {
+      await findUnreachableHeading();
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    }
 
     /**
      * {@link fakeServer} under the Ingress prefix that refuses the probe with
@@ -1713,26 +1818,225 @@ describe("App", () => {
     });
 
     it.each(PROBE_FAILURES)(
-      "shows the pairing screen when the probe meets $label and no token is held",
+      "keeps the pairing screen when the probe meets $label after the server's own 401 already refused the stored token",
       async ({ answer }) => {
-        // Asserts: the one fetch call is the probe; Device name textbox; no nav named Primary.
-        const { fetchMock } = renderUnderIngress(probeServer(answer));
+        // Asserts: Device name textbox and stored value under DEVICE_TOKEN_KEY after the 401; then, after the probe's failure, the same textbox, no card heading, probe count and stored value.
+        const { server, release } = heldProbeServer(async (input, init) =>
+          isProbe(input, init) ? answer() : serverRefusal(),
+        );
+        const { fetchMock } = renderUnderIngress(server, {
+          token: SEEDED_TOKEN,
+        });
+        const deviceName = await screen.findByRole("textbox", {
+          name: "Device name",
+        });
+        expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBeNull();
 
-        await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-        expect(isProbe(...nth(fetchMock.mock.calls, 0))).toBe(true);
-        expect(
-          await screen.findByRole("textbox", { name: "Device name" }),
-        ).not.toBeNull();
-        expect(
-          screen.queryAllByRole("navigation", { name: "Primary" }).length,
-        ).toBe(0);
+        await release();
+        await flush();
+
+        // The same element, so a name being typed survives.
+        expect(screen.queryByRole("textbox", { name: "Device name" })).toBe(
+          deviceName,
+        );
+        expect(unreachableHeading()).toBeNull();
+        expect(probeCount(fetchMock)).toBe(1);
+        expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBeNull();
       },
     );
 
     it.each(PROBE_FAILURES)(
+      "keeps waiting under StrictMode when the probe it abandoned meets $label while the second is pending",
+      async ({ answer }) => {
+        // Asserts: probe count; after the abandoned probe's failure, status text, no card heading, no Device name textbox.
+        // The second probe reaches the fallback first, as the first is held.
+        let secondSent = false;
+        const { server, release } = heldProbeServer(
+          probeServer(() => {
+            if (secondSent) {
+              return answer();
+            }
+            secondSent = true;
+            return new Promise<Response>(() => undefined);
+          }),
+        );
+        const { fetchMock } = renderUnderIngress(server, {
+          ui: (
+            <StrictMode>
+              <App />
+            </StrictMode>
+          ),
+        });
+        expect(probeCount(fetchMock)).toBe(2);
+
+        await release();
+        await flush();
+
+        expect(screen.getByRole("status").textContent).toBe("Loading…");
+        expect(unreachableHeading()).toBeNull();
+        expect(
+          screen.queryByRole("textbox", { name: "Device name" }),
+        ).toBeNull();
+      },
+    );
+
+    it.each(PROBE_FAILURES)(
+      "offers a retry, not pairing, when the probe meets $label and no token is held",
+      async ({ answer }) => {
+        // Asserts: card heading; Try again button; level-1 heading text; no Device name textbox; no nav named Primary; the one fetch call is the probe; stored value and setItem calls under DEVICE_TOKEN_KEY.
+        const setItem = vi.spyOn(Storage.prototype, "setItem");
+        const { fetchMock } = renderUnderIngress(probeServer(answer));
+
+        expect(await findUnreachableHeading()).not.toBeNull();
+        await flush();
+
+        expect(
+          screen.getByRole("button", { name: "Try again" }),
+        ).not.toBeNull();
+        expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
+          "Media Player",
+        );
+        expect(
+          screen.queryByRole("textbox", { name: "Device name" }),
+        ).toBeNull();
+        expect(
+          screen.queryAllByRole("navigation", { name: "Primary" }).length,
+        ).toBe(0);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(isProbe(...nth(fetchMock.mock.calls, 0))).toBe(true);
+        expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBeNull();
+        expect(tokenWrites(setItem)).toEqual([]);
+      },
+    );
+
+    it("shows Loading… and sends exactly one more probe on Try again", async () => {
+      // Asserts: status text; no card heading; probe count and fetch call count while the retry is pending.
+      const { fetchMock } = renderUnderIngress(
+        retryServer(() => new Promise<Response>(() => undefined)),
+      );
+
+      await clickTryAgain();
+      await flush();
+
+      expect(screen.getByRole("status").textContent).toBe("Loading…");
+      expect(unreachableHeading()).toBeNull();
+      expect(probeCount(fetchMock)).toBe(2);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("opens the library when the retry is answered 200", async () => {
+      // Asserts: empty library text; one nav named Primary; no card heading; stored value under DEVICE_TOKEN_KEY.
+      renderUnderIngress(
+        retryServer(() =>
+          Promise.resolve(jsonResponse(200, { items: [], total: 0 })),
+        ),
+      );
+
+      await clickTryAgain();
+
+      expect(
+        (await screen.findByText("Your library is empty.")).textContent,
+      ).toBe("Your library is empty.");
+      expect(
+        screen.getAllByRole("navigation", { name: "Primary" }).length,
+      ).toBe(1);
+      expect(unreachableHeading()).toBeNull();
+      expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBeNull();
+    });
+
+    it("shows the pairing screen when the server refuses the retry with its own 401", async () => {
+      // Asserts: Device name textbox; no card heading.
+      renderUnderIngress(retryServer(serverRefusal));
+
+      await clickTryAgain();
+
+      expect(
+        await screen.findByRole("textbox", { name: "Device name" }),
+      ).not.toBeNull();
+      expect(unreachableHeading()).toBeNull();
+    });
+
+    it.each(PROBE_FAILURES)(
+      "offers the retry again when it meets $label",
+      async ({ answer }) => {
+        // Asserts: Loading… while the retry is out; then card heading, no Device name textbox, probe count; probe count after one more Try again.
+        const retried = deferred<void>();
+        const { fetchMock } = renderUnderIngress(
+          retryServer(() => retried.promise.then(answer)),
+        );
+        await clickTryAgain();
+        expect(screen.getByRole("status").textContent).toBe("Loading…");
+
+        await act(async () => retried.resolve());
+
+        expect(await findUnreachableHeading()).not.toBeNull();
+        expect(
+          screen.queryByRole("textbox", { name: "Device name" }),
+        ).toBeNull();
+        expect(probeCount(fetchMock)).toBe(2);
+
+        await clickTryAgain();
+        await flush();
+
+        expect(probeCount(fetchMock)).toBe(3);
+      },
+    );
+
+    it("keeps the admin pairing screen after a failed probe, and offers the retry only away from it", async () => {
+      // Asserts: field labelled Admin token and no card heading; after a hashchange to home, the card heading and the probe count.
+      const { fetchMock } = renderUnderIngress(probeServer(badGateway), {
+        hash: ADMIN_PAIRING_HASH,
+      });
+      await flush();
+
+      expect(screen.getByLabelText("Admin token")).not.toBeNull();
+      expect(unreachableHeading()).toBeNull();
+
+      navigate("#/");
+
+      expect(await findUnreachableHeading()).not.toBeNull();
+      expect(probeCount(fetchMock)).toBe(1);
+    });
+
+    it.each(PROBE_FAILURES)(
+      "changes nothing and logs nothing when the probe meets $label after the app has unmounted",
+      async ({ answer }) => {
+        // Asserts: document text; fetch call count; stored value under DEVICE_TOKEN_KEY; console.error calls.
+        const { server, release } = heldProbeServer(probeServer(answer));
+        const { fetchMock, unmount } = renderUnderIngress(server);
+        const consoleError = vi
+          .spyOn(console, "error")
+          .mockImplementation(() => undefined);
+
+        unmount();
+        await release();
+        await flush();
+
+        expect(document.body.textContent).toBe("");
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBeNull();
+        expect(consoleError).not.toHaveBeenCalled();
+      },
+    );
+
+    it("abandons the retry's probe when the app unmounts", async () => {
+      // Asserts: the second probe's signal before and after the unmount.
+      const { fetchMock, unmount } = renderUnderIngress(
+        retryServer(() => new Promise<Response>(() => undefined)),
+      );
+      await clickTryAgain();
+      const [, init] = nth(fetchMock.mock.calls, 1);
+      expect(init?.signal?.aborted).toBe(false);
+
+      unmount();
+
+      expect(init?.signal?.aborted).toBe(true);
+    });
+
+    it.each(PROBE_FAILURES)(
       "keeps the app and the token when the probe meets $label",
       async ({ answer }) => {
-        // Asserts: a token-less probe was sent; level-1 heading Home; one nav named Primary; no Device name textbox; stored value under DEVICE_TOKEN_KEY.
+        // Asserts: a token-less probe was sent; level-1 heading Home; one nav named Primary; no Device name textbox; no card heading; stored value under DEVICE_TOKEN_KEY.
         const { fetchMock } = renderUnderIngress(probeServer(answer), {
           token: SEEDED_TOKEN,
         });
@@ -1753,6 +2057,7 @@ describe("App", () => {
         expect(
           screen.queryByRole("textbox", { name: "Device name" }),
         ).toBeNull();
+        expect(unreachableHeading()).toBeNull();
         expect(localStorage.getItem(DEVICE_TOKEN_KEY)).toBe(SEEDED_TOKEN);
       },
     );

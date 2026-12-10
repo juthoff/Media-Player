@@ -3,7 +3,11 @@ import "./App.css";
 import { type ReactElement, useEffect, useState } from "react";
 
 import { AdminPairingPage } from "./admin/AdminPairingPage";
-import { type ApiClient, createApiClient } from "./api/client";
+import {
+  type ApiClient,
+  createApiClient,
+  type IdentityAnswer,
+} from "./api/client";
 import { clearDeviceToken, readDeviceToken } from "./api/deviceToken";
 import { documentBase } from "./api/documentBase";
 import { BrowsePage } from "./browse/BrowsePage";
@@ -23,6 +27,7 @@ import {
 import { TopBar } from "./shell/TopBar";
 import { useScrolled } from "./shell/useScrolled";
 import { AuthPage } from "./ui/AuthPage";
+import { UnreachableCard } from "./ui/UnreachableCard";
 
 /**
  * What lets this browser in to the library, or keeps it out:
@@ -34,8 +39,11 @@ import { AuthPage } from "./ui/AuthPage";
  * - `identity`: the server authorises this browser by the Home Assistant
  *   identity its proxy adds (ADR 0038), so no token is stored or sent.
  * - `unpaired`: neither; the pairing screen is shown.
+ * - `unreachable`: no token is stored and the server could not be asked
+ *   (#1588), so a retry is offered. Not pairing: that would leave a token on
+ *   Home Assistant's origin for what may be a passing failure.
  */
-type Access = "checking" | "token" | "identity" | "unpaired";
+type Access = "checking" | "token" | "identity" | "unpaired" | "unreachable";
 
 /** The app's client, with the one switch that changes how it authorises. */
 interface BrowserSession {
@@ -125,11 +133,13 @@ export interface AppProps {
  * A browser that holds no device token sees the pairing screen in place of
  * every route until it is paired (#1005), unless the server authorises it by
  * the Home Assistant identity (#1583): served under a path prefix, as behind
- * Ingress, the app asks once with `identityAccepted`, showing only "Loading…"
+ * Ingress, the app asks once with `probeIdentity`, showing only "Loading…"
  * meanwhile if it holds no token. Where the identity is accepted the routes
  * open without pairing, a token an earlier version stored is removed, and
- * none is written; anywhere else, behind a proxy the server does not trust
- * included, pairing works as before. Once let in, the hash picks the
+ * none is written; where the server itself refuses, behind a proxy it does
+ * not trust say, pairing works as before. When the server could not be asked
+ * and no token is held, an {@link UnreachableCard} offers to ask again in
+ * place of pairing (#1588). Once let in, the hash picks the
  * screen (`route.ts`, ADR 0036): `#/play/{movie|episode}/{id}` opens the
  * full-viewport player with no top bar; home, `#/series`, `#/movies` and
  * `#/search?q=` show their page under the {@link TopBar}; a title's detail,
@@ -189,9 +199,13 @@ export function App({ suggestHomeScreen }: AppProps = {}): ReactElement {
       setAccess("unpaired");
     }),
   );
-  // Asks the server once whether it accepts the proxy's Home Assistant
-  // identity (#1583). With a token stored the routes are already showing and
-  // the answer only decides whether that token is still needed.
+  // How often the viewer has pressed Try again. Nothing reads the number: a
+  // change is what makes the effect below ask once more.
+  const [probeAttempt, setProbeAttempt] = useState(0);
+  // Asks the server whether it accepts the proxy's Home Assistant identity
+  // (#1583): once at mount, and once per Try again (#1588). With a token
+  // stored the routes are already showing and the answer only decides whether
+  // that token is still needed.
   useEffect(() => {
     if (base === "") {
       return;
@@ -200,13 +214,13 @@ export function App({ suggestHomeScreen }: AppProps = {}): ReactElement {
     /**
      * Acts on the probe's answer, unless the effect was cleaned up meanwhile.
      *
-     * @param accepted - Whether the server answered the token-less request.
+     * @param answer - What became of the token-less request.
      */
-    const settle = (accepted: boolean): void => {
+    const settle = (answer: IdentityAnswer): void => {
       if (controller.signal.aborted) {
         return;
       }
-      if (accepted) {
+      if (answer === "accepted") {
         // The switch first, so no request ever finds neither a token nor the
         // switch. Then a token an earlier version left on Home Assistant's
         // origin is removed; none is written while this state lasts, since
@@ -220,16 +234,24 @@ export function App({ suggestHomeScreen }: AppProps = {}): ReactElement {
         setAccess("identity");
       } else {
         // A stored token keeps working as it did; only a browser with nothing
-        // else falls back to pairing.
-        setAccess((current) => (current === "checking" ? "unpaired" : current));
+        // else falls back to pairing, or to asking again.
+        const fallback = answer === "refused" ? "unpaired" : "unreachable";
+        setAccess((current) => (current === "checking" ? fallback : current));
       }
     };
-    // A probe that fails outright says nothing in favour of the identity.
-    client.identityAccepted(controller.signal).then(settle, () => {
-      settle(false);
+    // A probe that fails outright says nothing about the identity.
+    client.probeIdentity(controller.signal).then(settle, () => {
+      settle("unreachable");
     });
     return () => controller.abort();
-  }, [base, client, relyOnIdentity]);
+  }, [base, client, relyOnIdentity, probeAttempt]);
+  /** Asks again whether the identity is accepted, waiting as on the first load. */
+  const retryProbe = (): void => {
+    // INVARIANT: not only for show: outside `checking`, `settle` drops every
+    // answer but `accepted`, so a refusal would never reach pairing.
+    setAccess("checking");
+    setProbeAttempt((attempt) => attempt + 1);
+  };
   const [homeScreenHint] = useState(() =>
     decideHomeScreenHint(suggestHomeScreen),
   );
@@ -272,6 +294,13 @@ export function App({ suggestHomeScreen }: AppProps = {}): ReactElement {
         <p className="auth-page__status" role="status">
           Loading…
         </p>
+      </AuthPage>
+    );
+  }
+  if (access === "unreachable") {
+    return (
+      <AuthPage>
+        <UnreachableCard onRetry={retryProbe} />
       </AuthPage>
     );
   }

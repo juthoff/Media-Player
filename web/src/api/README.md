@@ -7,12 +7,12 @@ device token that authorises it. Everything in `web/` that reaches `/api/v1` goe
 
 | Path | |
 |---|---|
-| `client.ts` | `createApiClient({ fetch, getToken, tokenOptional, onUnauthorized, base })`: `identityAccepted`, the token-less probe that asks whether the server authorises this browser by the Home Assistant identity (#1583), `getMovie`, `getEpisode`, `getSeries`, the listings `listMovies`, `listSeries` and `listContinueWatching`, `createStreamUrl`, `getSubtitle` (WebVTT as text), `upsertProgress` (a `PUT`, with an optional `keepalive` for a closing page), the unauthenticated `startPairing` and `claimPairing`, and `issuePairing` behind an explicit admin token, typed from `@media-player/api-client`, plus `imageUrl(id)`, the unauthenticated `getImage` URL for an `<img src>` (ADR 0010). A non-2xx answer becomes `ApiError { status, code, retryAfterSeconds? }`. |
-| `client.test.ts` | Paths and id encoding, the Bearer header (never the URL), the `Accept` type, error mapping, 401 handling (only the server's own `unauthorized` 401 calls `onUnauthorized`, never a proxy's), `startPairing`'s and `claimPairing`'s bodies, missing token header and `Retry-After`, `issuePairing`'s admin bearer (never the device token, never stored or logged, no `onUnauthorized` on 401/403), and nothing written to the console; `isUnpaired` true only for a 401 carrying `unauthorized`; `identityAccepted`'s one token-less request, true only on a JSON 200 not reached through a redirect, its body released, never reading the token or calling `onUnauthorized`; and `tokenOptional`: requests sent without `Authorization` when no token is held, a held token still sent, the server's own 401 still reported. |
+| `client.ts` | `createApiClient({ fetch, getToken, tokenOptional, onUnauthorized, base })`: `probeIdentity`, the token-less probe that asks whether the server authorises this browser by the Home Assistant identity (#1583) and answers `accepted`, `refused` or `unreachable` (#1588), `getMovie`, `getEpisode`, `getSeries`, the listings `listMovies`, `listSeries` and `listContinueWatching`, `createStreamUrl`, `getSubtitle` (WebVTT as text), `upsertProgress` (a `PUT`, with an optional `keepalive` for a closing page), the unauthenticated `startPairing` and `claimPairing`, and `issuePairing` behind an explicit admin token, typed from `@media-player/api-client`, plus `imageUrl(id)`, the unauthenticated `getImage` URL for an `<img src>` (ADR 0010). A non-2xx answer becomes `ApiError { status, code, retryAfterSeconds? }`. |
+| `client.test.ts` | Paths and id encoding, the Bearer header (never the URL), the `Accept` type, error mapping, 401 handling (only the server's own `unauthorized` 401 calls `onUnauthorized`, never a proxy's), `startPairing`'s and `claimPairing`'s bodies, missing token header and `Retry-After`, `issuePairing`'s admin bearer (never the device token, never stored or logged, no `onUnauthorized` on 401/403), and nothing written to the console; `isUnpaired` true only for a 401 carrying `unauthorized`; `probeIdentity`'s one token-less request, `accepted` only on a JSON 200 and `refused` only on the server's own 401, neither reached through a redirect, `unreachable` on anything else, its body never left open, never reading the token or calling `onUnauthorized`; and `tokenOptional`: requests sent without `Authorization` when no token is held, a held token still sent, the server's own 401 still reported. |
 | `documentBase.ts` | `documentBase(pathname)`: the page's directory without its trailing slash, the `base` `App` passes to the client. |
 | `documentBase.test.ts` | The root, a file at the root, the Ingress prefix with and without `index.html`, and leading slashes collapsed so no base starts with `//` (which would send the token to another host). |
 | `fakeClient.ts` | `fakeClient(overrides)`: an `ApiClient` for tests and stories whose every operation fails loudly unless the scenario supplies it, so a fake keeps compiling as the client grows. Never imported by the app, which the lint enforces (#1551). |
-| `fakeClient.test.ts` | Every unlisted operation, `identityAccepted` included, rejects naming itself, `imageUrl` throws, and a supplied operation answers. |
+| `fakeClient.test.ts` | Every unlisted operation, `probeIdentity` included, rejects naming itself, `imageUrl` throws, and a supplied operation answers. |
 | `pairing.ts` | `pollForToken`: polls `claimPairing` until the token arrives, capped and backed off (#361). `MAX_TIMER_MS`: the longest delay `setTimeout` honours, the one cap on a timer set for a server-named time — the poll's waits and the admin screen's expiry timer. |
 | `pairing.test.ts` | Cadence, approval, a 404 ending the poll, expiry, 429 and failure backoff, the consecutive-failure cap, abort, and the claim ceiling, on an injected clock. |
 | `deviceToken.ts` | `readDeviceToken`, `writeDeviceToken` (true once stored, false when storage refuses), `clearDeviceToken` on `localStorage` key `media-player.device-token`. |
@@ -28,8 +28,8 @@ App ──createApiClient──► client.getMovie(id) ──fetch──► GET 
 
 `fetch` is injected, so tests and stories run against a fake with no network and no mocking library.
 `App` passes the browser's own `fetch` and wires the server's 401 to `clearDeviceToken` and to
-leaving for the pairing screen (#1330). Served under a prefix it first asks `identityAccepted`,
-and where the answer is yes it removes any stored token and sends none (#1583). `isUnpaired(error)` is exported so `ui/LoadFailure` and
+leaving for the pairing screen (#1330). Served under a prefix it first asks `probeIdentity`,
+and where the answer is `accepted` it removes any stored token and sends none (#1583). `isUnpaired(error)` is exported so `ui/LoadFailure` and
 `player/usePlayback` read "not paired" through one test — a 401 carrying `UNAUTHORIZED_CODE` — never
 from a 401 status alone (#1391). Each operation's
 return type is read from the contract's `paths[...].get.responses[200]`, so `make generate`
@@ -54,13 +54,15 @@ followed by `tsc` finds every caller a contract change breaks.
 - **Behind a proxy that names a Home Assistant user, no token is needed** (#1583,
   [ADR 0038](../../../docs/decisions/0038-acquire-device-tokens-through-the-device-grant-with-home-assistant-approvers.md)).
   The server authorises a request through Ingress by the identity the Supervisor adds, and the
-  client learns that by asking: `identityAccepted` sends one `listContinueWatching` with no
-  `Authorization` header, whatever token is stored, and answers true only for a JSON 200
-  that no redirect led to, so a proxy's own login or catch-all page cannot pass for the server's
-  answer. The route it asks must stay one the server wants a credential for: an open one would
+  client learns that by asking: `probeIdentity` sends one `listContinueWatching` with no
+  `Authorization` header, whatever token is stored, and has three answers (#1588): `accepted` for a
+  JSON 200, `refused` for a 401 whose `code` is `unauthorized`, and `unreachable` for anything
+  else. The first two count only if no redirect led to them, so a proxy's own login or catch-all
+  page cannot pass for the server's answer, and only `refused` sends a browser to pairing. A
+  network failure or an abort rejects, and `App` reads a failure as `unreachable`. The route it asks must stay one the server wants a credential for: an open one would
   answer 200 to every browser, and each would drop its token. It bypasses
-  `send`, so it reads no token and a refusal calls no `onUnauthorized`. `App` asks once, and only
-  when the page is served under a prefix; on the LAN port nothing is sent. From then on
+  `send`, so it reads no token and a refusal calls no `onUnauthorized`. `App` asks once, and again
+  when the viewer presses Try again, and only when the page is served under a prefix; on the LAN port nothing is sent. Once it is `accepted`,
   `tokenOptional` answers true, and `send` lets a request go out with no header when no token is
   held. A held token is still sent, and the server's own 401 to a token-less request still calls
   `onUnauthorized`, which is how an identity the server stops accepting leads back to pairing.

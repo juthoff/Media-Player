@@ -130,6 +130,18 @@ export type ClaimResult =
   | { status: "approved"; token: components["schemas"]["DeviceToken"] }
   | { status: "pending"; pending: components["schemas"]["PairingPending"] };
 
+/**
+ * What {@link ApiClient.probeIdentity} learned about a request with no token:
+ *
+ * - `accepted`: the server answered it, so this browser needs no device token.
+ * - `refused`: the server itself answered 401 with {@link UNAUTHORIZED_CODE},
+ *   so this browser has to pair.
+ * - `unreachable`: something answered, but not the server's yes or no (a
+ *   proxy's 401 or login page, a 5xx while the add-on restarts, #1588), so
+ *   asking again later may tell.
+ */
+export type IdentityAnswer = "accepted" | "refused" | "unreachable";
+
 /** What {@link createApiClient} needs from its host. */
 export interface ApiClientOptions {
   /** The fetch implementation; injected so tests and stories need no network. */
@@ -148,7 +160,7 @@ export interface ApiClientOptions {
   /**
    * Whether a request may go out with no device token, read afresh for every
    * request: true once the server has shown, through
-   * {@link ApiClient.identityAccepted}, that it authorises this browser by the
+   * {@link ApiClient.probeIdentity}, that it authorises this browser by the
    * Home Assistant identity its proxy adds (ADR 0038). While it answers true
    * and no token is held, a request is sent without an `Authorization` header
    * in place of being refused locally; a held token is still sent. Defaults to
@@ -181,13 +193,12 @@ export interface ApiClient {
    * `onUnauthorized`, so asking can neither leak a token nor unpair anything.
    *
    * @param signal - Aborts the request.
-   * @returns True for a JSON 200. False for every other answer: the server's
-   *   own 401, a proxy's, a 5xx, a 200 reached only through a redirect or
-   *   that is not JSON. Only the server's 200 to the request itself says the
-   *   identity is accepted. A network failure or an abort is no answer and
-   *   rejects as `fetch` does.
+   * @returns `accepted` for a JSON 200 and `refused` for the server's own 401,
+   *   neither reached through a redirect; `unreachable` for every other
+   *   answer. A network failure or an abort is no answer and rejects as
+   *   `fetch` does.
    */
-  identityAccepted(signal?: AbortSignal): Promise<boolean>;
+  probeIdentity(signal?: AbortSignal): Promise<IdentityAnswer>;
   /**
    * `getMovie`: one movie's metadata. A 404 means the id is not in the index.
    *
@@ -343,7 +354,7 @@ export interface ApiClient {
 }
 
 /**
- * The `listContinueWatching` route, which `identityAccepted` probes: a
+ * The `listContinueWatching` route, which `probeIdentity` probes: a
  * device-authorised `GET` with a small JSON answer. Checked against the
  * contract's JSON `GET`s so a rename or a reshaped operation fails `tsc`.
  *
@@ -667,11 +678,19 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
   return {
     // Bypasses `send` on purpose: the question is what the server makes of a
     // request with no token, so none is read and a refusal unpairs nothing.
-    identityAccepted: async (signal) => {
+    probeIdentity: async (signal) => {
       const response = await options.fetch(base + PROBE_PATH, {
         headers: { Accept: "application/json" },
         signal,
       });
+      // Only the server's own 401 is a refusal; a proxy's carries no such
+      // code (#1331), and pairing must not follow from it (#1588). Reading
+      // the code uses the body up, so there is nothing left to release.
+      if (response.status === 401 && !response.redirected) {
+        return (await errorCode(response)) === UNAUTHORIZED_CODE
+          ? "refused"
+          : "unreachable";
+      }
       // Only the server's own 200 counts. One reached through a redirect (a
       // proxy's login page, say) or one that is not JSON (a proxy's catch-all
       // page) is not its answer to this request, and taking it for one would
@@ -684,7 +703,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       // held open until the response is garbage collected. A release that
       // fails changes nothing about the answer.
       await response.body?.cancel().catch(() => undefined);
-      return accepted;
+      return accepted ? "accepted" : "unreachable";
     },
     getMovie: (id, signal) => get("/api/v1/movies/{id}", { id }, signal),
     getEpisode: (id, signal) => get("/api/v1/episodes/{id}", { id }, signal),

@@ -50,6 +50,10 @@ from outside the app must use.
 | `Notice.stories.test.tsx` | Renders every story and checks its tone, role and button. |
 | `LoadFailure.tsx` | `LoadFailure({ error, what, onRetry })` (#1337): the one wording of a failed load — not paired after the server's own 401 (code `unauthorized`), otherwise, a proxy's 401 included (#1331), "The library/title could not be loaded." with Try again. Used by `../library/LibraryGate` and the detail; each keeps its own persistent loading status (#1321, #1385). |
 | `LoadFailure.test.tsx` | The server's 401 notice without an action, and the headline per `what` with Try again for any other error and for a 401 without the `unauthorized` code. |
+| `UnreachableCard.tsx` | `UnreachableCard({ onRetry })` (#1588): the card `App` shows on `AuthPage` when it could not ask the server whether the Home Assistant identity is accepted — a heading, what to do as an `alert`, and Try again. An `auth-card`, not a `Notice`, whose padding makes room for a top bar that `AuthPage` does not have. |
+| `UnreachableCard.test.tsx` | The heading, the alert's text, the one button, and its click. |
+| `UnreachableCard.stories.tsx` | The card on a bare auth page. |
+| `UnreachableCard.stories.test.tsx` | Renders the story and checks its heading and button. |
 | `useAfterFirstFrame.ts` | `useAfterFirstFrame()` (#1321, #1322): `false` until the animation frame after a component's first paint, then `true`, so a persistent live region (`../library/LibraryGate`, `../browse/SearchPage`) is drawn empty before it ever holds text. |
 | `useAfterFirstFrame.test.ts` | False until the frame and true after it, one frame asked for across rerenders, and the frame cancelled on an early unmount. |
 | `fixtureFrame.ts` | `fixtureFrame(hue, accentHue)`: a stand-in frame as an inline SVG `data:` URL, for stories only. |

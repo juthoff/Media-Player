@@ -191,24 +191,27 @@
  *     another `code` (`session_expired`) or the `unknown` code a body without
  *     one maps to (a proxy's 401, #1331), for a 403 carrying
  *     `UNAUTHORIZED_CODE`, and for a plain `Error`, a string and `undefined`.
- * 57. `identityAccepted` asks without a token whether the request's own
+ * 57. `probeIdentity` asks without a token whether the request's own
  *     identity is enough (#1583): at the root and under an Ingress `base`, the
  *     number of fetch calls (one), the fetched URL (`base` +
  *     `/api/v1/continue-watching`), the method (`GET`), the `Accept` header,
  *     the absence of an `Authorization` header although `getToken` holds a
  *     token, the number of calls to `getToken` and `onUnauthorized` (zero),
- *     and the resolved value (`true` on a 200).
- * 58. `identityAccepted` resolves `false` on any other answer: for the
- *     server's own 401 `unauthorized`, a proxy's HTML 401, a JSON 401 with no
- *     code, a 500, a 204 (a 2xx that is not 200), a 200 whose `redirected`
- *     is true (reached only through a redirect, a proxy's login page say), a
- *     200 that is an HTML page (a proxy's catch-all) and a 200 that declares
- *     no content type, the resolved value and the number of calls to
+ *     and the resolved value (`accepted` on a 200).
+ * 58. `probeIdentity` tells the server's own refusal from no usable answer
+ *     (#1588): `refused` for the server's own 401 `unauthorized` alone, and
+ *     `unreachable` for a proxy's HTML 401, a JSON 401 with no code or with
+ *     another one, a 401 `unauthorized` whose `redirected` is true, a 403
+ *     carrying `unauthorized`, a 500, a 502, a 204 (a 2xx that is not 200), a
+ *     200 whose `redirected` is true (reached only through a redirect, a
+ *     proxy's login page say), a 200 that is an HTML page (a proxy's
+ *     catch-all) and a 200 that declares no content type: the resolved value,
+ *     the number of fetch calls (one) and of calls to `getToken` and
  *     `onUnauthorized` (zero).
- * 59. `identityAccepted` lets a transport failure through and forwards the
+ * 59. `probeIdentity` lets a transport failure through and forwards the
  *     caller's signal: the rejection is the very `TypeError` or `AbortError`
- *     `fetch` rejected with, not an `ApiError`, with zero calls to
- *     `onUnauthorized`; the `signal` of the fetch init.
+ *     `fetch` rejected with, not an `ApiError`, with zero calls to `getToken`
+ *     and `onUnauthorized`; the `signal` of the fetch init.
  * 60. `tokenOptional` lets a request go without a token (#1583): with it
  *     answering true and no token held, for `getMovie`, `createStreamUrl`,
  *     `listContinueWatching`, `getSubtitle` and `upsertProgress`, the number
@@ -229,14 +232,14 @@
  *     and when it turns from false to true between two requests, the number
  *     of fetch calls after each (zero, then one) and the second request's
  *     missing `Authorization` header.
- * 63. `identityAccepted` reads only the status and releases the body: the
- *     response's `bodyUsed` after a JSON 200 and after the server's own 401;
- *     with a body whose `cancel` rejects, the number of calls to that
- *     `cancel` (one) and the resolved value (`true`, unchanged by the failed
- *     release); for a JSON 200 with no body at all, the resolved value
- *     (`true`); and for a 200 declared as `Application/JSON; charset=utf-8`,
- *     the resolved value (`true`: the media type is matched without regard
- *     to case or parameters).
+ * 63. `probeIdentity` leaves no body open: the response's `bodyUsed` after a
+ *     JSON 200, the server's own 401, a 401 reached through a redirect and a
+ *     502; with a body whose `cancel` rejects, the number of calls to that
+ *     `cancel` (one) and the resolved value (`accepted`, unchanged by the
+ *     failed release); for a JSON 200 with no body at all, the resolved value
+ *     (`accepted`); and for a 200 declared as `Application/JSON;
+ *     charset=utf-8`, the resolved value (`accepted`: the media type is
+ *     matched without regard to case or parameters).
  *
  * Out of scope: the response body's shape (the server is trusted to answer per
  * the contract; the generated types describe it), and retries, which the
@@ -2588,7 +2591,7 @@ describe("isUnpaired", () => {
   });
 });
 
-/** The path `identityAccepted` probes: `listContinueWatching`'s, the cheapest authorised read. */
+/** The path `probeIdentity` fetches: `listContinueWatching`'s, the cheapest authorised read. */
 const PROBE_PATH = "/api/v1/continue-watching";
 
 /**
@@ -2605,19 +2608,32 @@ function proxyHtml401(): Response {
 }
 
 /**
- * Builds a 200 the browser reached only by following a redirect, as when a
- * proxy sends the request to its login page. A `Response` built by hand never
- * reports one, so its `redirected` is overridden to read true.
+ * Marks a response as one the browser reached only by following a redirect,
+ * as when a proxy sends the request to its login page. A `Response` built by
+ * hand never reports one, so its `redirected` is overridden to read true.
  *
- * @returns The response, with a JSON body and `redirected` true.
+ * @param response - The response to mark.
+ * @returns The same response, with `redirected` true.
  */
-function redirected200(): Response {
-  const response = jsonResponse(200, { items: [], total: 0 });
+function redirected(response: Response): Response {
   Object.defineProperty(response, "redirected", { value: true });
   return response;
 }
 
-describe("createApiClient identityAccepted (#1583)", () => {
+/**
+ * Builds the server's own refusal of a request that carries no usable identity.
+ *
+ * @param status - The HTTP status; 401, as the server answers, by default.
+ * @returns The response, whose JSON `code` is `unauthorized`.
+ */
+function unauthorizedAnswer(status = 401): Response {
+  return jsonResponse(status, {
+    code: "unauthorized",
+    message: SERVER_MESSAGE,
+  });
+}
+
+describe("createApiClient probeIdentity (#1583, #1588)", () => {
   it.each([
     { label: "at the root", base: undefined, url: PROBE_PATH },
     {
@@ -2626,7 +2642,7 @@ describe("createApiClient identityAccepted (#1583)", () => {
       url: `${INGRESS_BASE}${PROBE_PATH}`,
     },
   ])(
-    "sends one GET for continue watching $label with no token, never reading it, and resolves true on a 200",
+    "sends one GET for continue watching $label with no token, never reading it, and resolves accepted on a 200",
     async ({ base, url }) => {
       // Asserts: fetch call count, fetched URL, method, Accept header, no Authorization, getToken and onUnauthorized call counts, resolved value.
       const fetchMock = vi.fn<typeof fetch>(async () =>
@@ -2641,9 +2657,9 @@ describe("createApiClient identityAccepted (#1583)", () => {
         onUnauthorized,
       });
 
-      const accepted = await client.identityAccepted();
+      const answer = await client.probeIdentity();
 
-      expect(accepted).toBe(true);
+      expect(answer).toBe("accepted");
       expect(fetchMock).toHaveBeenCalledTimes(1);
       const request = seenRequest(fetchMock, 0);
       expect(request.url).toBe(url);
@@ -2658,26 +2674,62 @@ describe("createApiClient identityAccepted (#1583)", () => {
   it.each([
     {
       label: "the server's own 401 unauthorized",
-      answer: () =>
-        jsonResponse(401, { code: "unauthorized", message: SERVER_MESSAGE }),
+      expected: "refused",
+      answer: () => unauthorizedAnswer(),
     },
-    { label: "a proxy's HTML 401", answer: proxyHtml401 },
+    {
+      label: "a proxy's HTML 401",
+      expected: "unreachable",
+      answer: proxyHtml401,
+    },
     {
       label: "a JSON 401 with no code",
+      expected: "unreachable",
       answer: () => jsonResponse(401, { message: "Unauthorized" }),
     },
     {
+      label: "a JSON 401 with another code",
+      expected: "unreachable",
+      answer: () => jsonResponse(401, { code: "session_expired" }),
+    },
+    {
+      label: "a 401 unauthorized reached through a redirect",
+      expected: "unreachable",
+      answer: () => redirected(unauthorizedAnswer()),
+    },
+    {
+      label: "a 403 carrying unauthorized",
+      expected: "unreachable",
+      answer: () => unauthorizedAnswer(403),
+    },
+    {
       label: "a 500",
+      expected: "unreachable",
       answer: () =>
         jsonResponse(500, { code: "internal", message: SERVER_MESSAGE }),
     },
     {
+      label: "a proxy's HTML 502",
+      expected: "unreachable",
+      answer: () =>
+        new Response("<html><body>502 Bad Gateway</body></html>", {
+          status: 502,
+          headers: { "Content-Type": "text/html" },
+        }),
+    },
+    {
       label: "a 204",
+      expected: "unreachable",
       answer: () => new Response(null, { status: 204 }),
     },
-    { label: "a 200 reached through a redirect", answer: redirected200 },
+    {
+      label: "a 200 reached through a redirect",
+      expected: "unreachable",
+      answer: () => redirected(jsonResponse(200, CONTINUE_LIST)),
+    },
     {
       label: "a 200 that is an HTML page",
+      expected: "unreachable",
       answer: () =>
         new Response("<html><body>Welcome</body></html>", {
           status: 200,
@@ -2686,24 +2738,27 @@ describe("createApiClient identityAccepted (#1583)", () => {
     },
     {
       label: "a 200 that declares no content type",
+      expected: "unreachable",
       answer: () => new Response(null, { status: 200 }),
     },
   ])(
-    "resolves false on $label without calling onUnauthorized",
-    async ({ answer }) => {
-      // Asserts: resolved value, fetch call count, onUnauthorized call count.
+    "resolves $expected on $label without reading the token or calling onUnauthorized",
+    async ({ answer, expected }) => {
+      // Asserts: resolved value, fetch call count, getToken and onUnauthorized call counts.
       const fetchMock = vi.fn<typeof fetch>(async () => answer());
+      const getToken = vi.fn(() => TOKEN);
       const onUnauthorized = vi.fn();
       const client = createApiClient({
         fetch: fetchMock,
-        getToken: () => null,
+        getToken,
         onUnauthorized,
       });
 
-      const accepted = await client.identityAccepted();
+      const identity = await client.probeIdentity();
 
-      expect(accepted).toBe(false);
+      expect(identity).toBe(expected);
       expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(getToken).not.toHaveBeenCalled();
       expect(onUnauthorized).not.toHaveBeenCalled();
     },
   );
@@ -2720,21 +2775,23 @@ describe("createApiClient identityAccepted (#1583)", () => {
   ])(
     "lets $label through as the same object, not an ApiError",
     async ({ make }) => {
-      // Asserts: the rejection is the identical object fetch rejected with; not an ApiError; onUnauthorized call count.
+      // Asserts: the rejection is the identical object fetch rejected with; not an ApiError; getToken and onUnauthorized call counts.
       const failure = make();
+      const getToken = vi.fn(() => TOKEN);
       const onUnauthorized = vi.fn();
       const client = createApiClient({
         fetch: async () => {
           throw failure;
         },
-        getToken: () => null,
+        getToken,
         onUnauthorized,
       });
 
-      const error = await rejectionOf(client.identityAccepted());
+      const error = await rejectionOf(client.probeIdentity());
 
       expect(error).toBe(failure);
       expect(error).not.toBeInstanceOf(ApiError);
+      expect(getToken).not.toHaveBeenCalled();
       expect(onUnauthorized).not.toHaveBeenCalled();
     },
   );
@@ -2747,32 +2804,33 @@ describe("createApiClient identityAccepted (#1583)", () => {
     const client = createApiClient({ fetch: fetchMock, getToken: () => null });
     const controller = new AbortController();
 
-    await client.identityAccepted(controller.signal);
+    await client.probeIdentity(controller.signal);
 
     expect(seenRequest(fetchMock, 0).signal).toBe(controller.signal);
   });
 
   it.each([
-    { label: "a 200", status: 200 },
-    { label: "the server's own 401", status: 401 },
-  ])("releases the unread body of $label", async ({ status }) => {
+    { label: "a 200", answer: () => jsonResponse(200, CONTINUE_LIST) },
+    { label: "the server's own 401", answer: () => unauthorizedAnswer() },
+    {
+      label: "a 401 reached through a redirect",
+      answer: () => redirected(unauthorizedAnswer()),
+    },
+    { label: "a 502", answer: () => jsonResponse(502, { message: "bad" }) },
+  ])("leaves no body open on $label", async ({ answer }) => {
     // Asserts: the response's bodyUsed after the call settles.
-    const response = jsonResponse(status, {
-      code: "unauthorized",
-      items: [],
-      total: 0,
-    });
+    const response = answer();
     const client = createApiClient({
       fetch: async () => response,
       getToken: () => null,
     });
 
-    await client.identityAccepted();
+    await client.probeIdentity();
 
     expect(response.bodyUsed).toBe(true);
   });
 
-  it("still resolves true on a 200 whose body refuses to be released", async () => {
+  it("still resolves accepted on a 200 whose body refuses to be released", async () => {
     // Asserts: the number of calls to the body's cancel; the resolved value.
     const cancel = vi.fn(() => Promise.reject(new Error("release failed")));
     const client = createApiClient({
@@ -2784,13 +2842,13 @@ describe("createApiClient identityAccepted (#1583)", () => {
       getToken: () => null,
     });
 
-    const accepted = await client.identityAccepted();
+    const answer = await client.probeIdentity();
 
     expect(cancel).toHaveBeenCalledTimes(1);
-    expect(accepted).toBe(true);
+    expect(answer).toBe("accepted");
   });
 
-  it("resolves true on a JSON 200 with no body at all", async () => {
+  it("resolves accepted on a JSON 200 with no body at all", async () => {
     // Asserts: the resolved value.
     const client = createApiClient({
       fetch: async () =>
@@ -2801,10 +2859,10 @@ describe("createApiClient identityAccepted (#1583)", () => {
       getToken: () => null,
     });
 
-    await expect(client.identityAccepted()).resolves.toBe(true);
+    await expect(client.probeIdentity()).resolves.toBe("accepted");
   });
 
-  it("resolves true on a 200 whose JSON content type is cased differently and carries a charset", async () => {
+  it("resolves accepted on a 200 whose JSON content type is cased differently and carries a charset", async () => {
     // Asserts: the resolved value.
     const client = createApiClient({
       fetch: async () =>
@@ -2815,7 +2873,7 @@ describe("createApiClient identityAccepted (#1583)", () => {
       getToken: () => null,
     });
 
-    await expect(client.identityAccepted()).resolves.toBe(true);
+    await expect(client.probeIdentity()).resolves.toBe("accepted");
   });
 });
 

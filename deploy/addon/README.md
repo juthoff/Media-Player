@@ -595,7 +595,9 @@ that carries no token. Answered 200, it opens the library without the pairing sc
 `media-player.device-token` an earlier version left in Home Assistant's `localStorage`, and writes
 none. If the panel's requests reach the server from any address but the Supervisor's,
 `172.30.32.2`, that request answers 401 and the panel pairs like a browser on the LAN port, token
-included. The `trusted_proxies` option has no part in that. A browser on host port 8080 is never
+included. The `trusted_proxies` option has no part in that. When nothing of the server's comes back,
+as while the add-on restarts, a panel with no token says so and offers to try again rather than to
+pair ([#1588](https://github.com/juthoff/Media-Player/issues/1588)). A browser on host port 8080 is never
 asked and pairs as before. Not yet checked on the
 Pi: the record above predates this change.
 
