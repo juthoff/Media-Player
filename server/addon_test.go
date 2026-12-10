@@ -167,6 +167,12 @@
 //     without make, with logging stand-ins for ssh, scp and go first on PATH —
 //     checks: the exit is non-zero, the combined output names HOST and the
 //     target, and no stand-in is called (#1073)
+//  12. make addon-image, on its own and through addon-publish's sub-make,
+//     skipped without make — checks: the recipe `make -n` prints has exactly
+//     one line starting with `docker build`; its `--platform`, in either
+//     spelling, is exactly linux/arm64, since the base is multi-arch (#1434)
+//     and that flag alone selects arm64 on an amd64 runner; and its context
+//     operand ends in /bin/addon (#1582)
 package server_test
 
 import (
@@ -2044,6 +2050,56 @@ func TestAddonPushRejectsFlagCombos(t *testing.T) {
 			}
 			if len(calls) != 0 {
 				t.Errorf("push.sh %s called %q, want nothing run before the usage error", args, calls)
+			}
+		})
+	}
+}
+
+// TestAddonImageTargetBuildsArm64 pins scenario 12: the add-on image is built
+// for linux/arm64 whatever host builds it, both by `make addon-image` and by
+// the sub-make of addon-publish, the by-hand release (#1582).
+func TestAddonImageTargetBuildsArm64(t *testing.T) {
+	t.Parallel()
+
+	version, _ := publishReleaseRef(t)
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// args are the arguments of the dry run, the target last.
+		args []string
+	}{
+		{name: "addon-image", args: []string{"DOCKER=docker", "addon-image"}},
+		// make -n still runs a $(MAKE) line, so the sub-make's build line is
+		// printed too.
+		{name: "addon-publish", args: []string{"DOCKER=docker", "TAG=v" + version, "addon-publish"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			// Attributes checked: the number of docker build lines, that line's
+			// --platform value and its last field
+			out := makeDryRun(t, tt.args...)
+			var builds []string
+			for line := range strings.Lines(out) {
+				if lineFieldsPrefix(line, "docker", "build") {
+					builds = append(builds, strings.TrimSpace(line))
+				}
+			}
+			if len(builds) != 1 {
+				t.Fatalf("make -n %s printed %d `docker build` lines (%q), want exactly one, the add-on image:\n%s",
+					strings.Join(tt.args, " "), len(builds), builds, out)
+			}
+			fields := strings.Fields(builds[0])
+			if got := platformFlag(fields); got != "linux/arm64" {
+				t.Errorf("%q builds --platform %q, want exactly linux/arm64; the base is multi-arch and the release "+
+					"workflow runs on amd64, so an amd64 base with an arm64 binary would be published under the "+
+					"aarch64 tag and fail to start on the Pi (#1582)", builds[0], got)
+			}
+			if context := strings.TrimSuffix(fields[len(fields)-1], "/"); !strings.HasSuffix(context, "/bin/addon") {
+				t.Errorf("%q builds context %q, want $(BIN_DIR)/addon, which addon-context assembles",
+					builds[0], context)
 			}
 		})
 	}

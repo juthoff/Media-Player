@@ -425,6 +425,21 @@ func TestImageBuildLinuxAmd64CrossCompiles(t *testing.T) {
 		"-o …/mediaserver-linux-amd64:\n%s", out)
 }
 
+// platformFlag returns the value of the --platform flag among a docker command
+// line's fields, in either spelling (`--platform=x` or `--platform x`), or ""
+// if there is none. The last one wins.
+func platformFlag(fields []string) string {
+	platforms := ""
+	for i, field := range fields {
+		if value, ok := strings.CutPrefix(field, "--platform="); ok {
+			platforms = value
+		} else if field == "--platform" && i+1 < len(fields) {
+			platforms = fields[i+1]
+		}
+	}
+	return platforms
+}
+
 // TestImageTargetBuildsBothPlatforms pins scenario 4: `make image` builds one
 // multi-platform image from the assembled context with buildx.
 func TestImageTargetBuildsBothPlatforms(t *testing.T) {
@@ -436,14 +451,7 @@ func TestImageTargetBuildsBothPlatforms(t *testing.T) {
 		if !lineFieldsPrefix(line, "docker", "buildx", "build") {
 			continue
 		}
-		platforms := ""
-		for i, field := range fields {
-			if value, ok := strings.CutPrefix(field, "--platform="); ok {
-				platforms = value
-			} else if field == "--platform" && i+1 < len(fields) {
-				platforms = fields[i+1]
-			}
-		}
+		platforms := platformFlag(fields)
 		if platforms != "linux/arm64,linux/amd64" {
 			t.Errorf("%q builds --platform %q, want exactly linux/arm64,linux/amd64", strings.TrimSpace(line), platforms)
 		}

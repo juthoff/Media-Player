@@ -269,6 +269,12 @@ the Pi accepted it ([#731](https://github.com/juthoff/Media-Player/issues/731)),
 and Docker Engine 23 and later use BuildKit for `docker build` by default. Under the legacy builder
 the build fails on that flag rather than producing an image with the wrong modes.
 
+**`make addon-image` pins `--platform linux/arm64`.** The base is multi-arch and the release
+workflow runs on amd64, so without the flag it would publish an amd64 base holding the arm64 binary
+under the aarch64 tag. `server/addon_test.go` fails if the flag goes
+([#1582](https://github.com/juthoff/Media-Player/issues/1582)). The Supervisor's build on the Pi
+needs no flag.
+
 **The ffmpeg build is Debian trixie's own, dynamically linked.** The base is
 `ghcr.io/home-assistant/base-debian:trixie`, Home Assistant's multi-arch name for it, pinned by its
 index digest, and `ffmpeg` comes from `apt` (7.1). There were three candidates: Debian, the Alpine

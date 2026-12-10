@@ -251,7 +251,9 @@ addon-manifest:
 # the image and why. Not part of `test`: it needs Docker with BuildKit (COPY
 # --chmod), and its RUN steps execute arm64 binaries, so a non-arm64 host needs
 # QEMU binfmt emulation even to build it. CI's addon-image job runs it on every
-# push, beside `test`.
+# push, beside `test`. The base is multi-arch, so --platform is all that selects
+# its arm64 half on an amd64 runner; TestAddonImageTargetBuildsArm64 in
+# server/addon_test.go fails without it (#1582).
 ## addon-image: build the Home Assistant add-on image (needs Docker)
 addon-image: addon-context
 	$(DOCKER) build --platform linux/arm64 -t $(ADDON_LOCAL_IMAGE) $(BIN_DIR)/addon
