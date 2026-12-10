@@ -250,8 +250,7 @@ func TestOpenRoutesMatchContract(t *testing.T) {
 	handler := newHandler(t, api.Options{})
 	server := make(map[string]bool)
 	for _, pattern := range generatedRoutes(t) {
-		method, target := requestFor(pattern)
-		if rec := doAs(t, handler, method, target, ""); rec.Code != http.StatusUnauthorized {
+		if rec := doUncredentialled(t, handler, pattern); rec.Code != http.StatusUnauthorized {
 			server[pattern] = true
 		}
 	}

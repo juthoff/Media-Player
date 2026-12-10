@@ -162,6 +162,27 @@ func requestFor(pattern string) (method, target string) {
 	return method, target
 }
 
+// doUncredentialled sends the request requestFor builds for pattern with no
+// Authorization header, which is how the route walks ask whether a route is
+// open.
+//
+// A POST carries an empty JSON object. The pairing routes refuse a request with
+// no body before they look at its credential (#1565), so a bodiless POST to
+// approvePairing or previewPairing answers 400 and would read as a route that
+// needs no credential. With a body the middleware has nothing to refuse but the
+// missing credential, and no route is let through because of it: the check
+// under test runs before any handler reads a body.
+func doUncredentialled(t *testing.T, handler http.Handler, pattern string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	method, target := requestFor(pattern)
+	body := ""
+	if method == http.MethodPost {
+		body = `{}`
+	}
+	return sendAs(t, handler, method, target, body, "")
+}
+
 // capturingLogger returns a logger writing JSON into a buffer the caller can
 // read, for the two scenarios that assert on what was recorded rather than only
 // on what was answered.
@@ -222,8 +243,7 @@ func TestAuthentication(t *testing.T) {
 				// Attributes checked: the status code for a request with no credential.
 				t.Parallel()
 
-				method, target := requestFor(pattern)
-				rec := doAs(t, handler, method, target, "")
+				rec := doUncredentialled(t, handler, pattern)
 
 				if openRoutes[pattern] {
 					if rec.Code == http.StatusUnauthorized {

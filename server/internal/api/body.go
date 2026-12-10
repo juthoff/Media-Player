@@ -43,6 +43,11 @@ var errNotJSON = errors.New("api: request body is not declared application/json"
 // sentence.
 const notJSONMessage = "request body must be sent as application/json"
 
+// emptyBodyMessage is what a request with no body is told when a route that
+// requires one refuses it before any handler, which would otherwise supply its
+// own sentence.
+const emptyBodyMessage = "a request body is required"
+
 // readBody decodes a JSON request body into what into points at.
 //
 // It refuses three things nothing else checks, because the generated server is

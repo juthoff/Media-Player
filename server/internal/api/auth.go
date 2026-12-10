@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 
@@ -179,7 +180,22 @@ func (s *Server) authenticate(mux *http.ServeMux) http.Handler {
 			// opening an attempt (#359). Not counting them costs the bound nothing:
 			// a request refused here never reaches a code or a token to guess at.
 			// Only the header is read, so the limit still runs before the body is.
-			if r.ContentLength != 0 && !isJSONMediaType(r.Header.Get("Content-Type")) {
+			//
+			// No body at all is refused first, and for the same reason: every
+			// route here requires one, and a cross-origin page can post nothing,
+			// under no declared type, without a preflight just as it can post
+			// text/plain (#1565). io.EOF is what readBody reports for that body, so
+			// the log line is the one the handler's own refusal would have left.
+			//
+			// A chunked body announces no length, so one that turns out empty under
+			// a JSON type is still counted and refused by the handler: telling would
+			// mean reading the body ahead of the limit, and a page cannot send that
+			// type cross-origin without the preflight the server never answers.
+			if r.ContentLength == 0 {
+				s.rejectBody(w, r, io.EOF, emptyBodyMessage)
+				return
+			}
+			if !isJSONMediaType(r.Header.Get("Content-Type")) {
 				s.rejectBody(w, r, errNotJSON, notJSONMessage)
 				return
 			}

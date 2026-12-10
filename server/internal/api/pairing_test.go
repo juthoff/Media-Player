@@ -187,6 +187,19 @@
 //     forwarded for a second client, against an attempt the same peer opened
 //     forwarded for the first (200: both are the peer's own address)
 //
+// Empty pairing requests — TestPairingHandlers, issue #1565. The empty-body
+// twins of scenarios 25 to 28: a POST with no body is refused before the rate
+// limit counts it, as one declared as text is:
+//  40. empty pairing requests spend none of the address's budget — checks, per
+//     route (startPairing, claimPairing, and approvePairing and previewPairing
+//     with the admin token) and per declared type (none, and JSON): the status
+//     code and Error.Code of one more empty POST from one address than its rate
+//     limit allows, and the status code of the JSON request from that address
+//     after them
+//  41. an empty approval is refused for its body before its credential is
+//     checked — checks: the status code and Error.Code of an empty
+//     approvePairing carrying a wrong admin token
+//
 // Out of scope:
 //   - Which credential each route requires, and what the refusals look like.
 //     auth_test.go's subject.
@@ -1336,6 +1349,116 @@ func TestPairingHandlers(t *testing.T) {
 			t.Errorf("a JSON claim after the refused one = %d, want %d (body: %s) — the refusal "+
 				"must not have spent the attempt", pending.Code, http.StatusAccepted, pending.Body)
 		}
+	})
+
+	t.Run("empty pairing requests spend none of the address's budget", func(t *testing.T) {
+		t.Parallel()
+
+		// The empty-body twin of the text/plain scenarios above (#1565). A POST
+		// with no body carries no Content-Type to refuse it by, so it used to slip
+		// past that check, be counted, and only then be refused by the handler:
+		// twenty of them, which any page can send, held the address at 429 on
+		// every pairing route, the admin's approval included.
+		routes := []struct {
+			name string
+			// target is the route posted to.
+			target string
+			// headers is the credential the caller presents: the admin token on
+			// the two administration routes, so that what refuses the empty
+			// request is its body rather than its credential, and nothing on the
+			// two open ones.
+			headers map[string]string
+			// followUp is a well-formed JSON body for the same route, sent after
+			// the empty ones from the same address.
+			followUp string
+			// wantFollowUp is the status that body answers with when nothing has
+			// been counted: a pairing opened, or an unknown code looked up.
+			wantFollowUp int
+		}{
+			{
+				name:         "startPairing",
+				target:       "/api/v1/pairing",
+				headers:      map[string]string{},
+				followUp:     `{"deviceName":"Kitchen tablet"}`,
+				wantFollowUp: http.StatusCreated,
+			},
+			{
+				name:         "claimPairing",
+				target:       "/api/v1/pairing/claim",
+				headers:      map[string]string{},
+				followUp:     `{"deviceCode":"8Qm2vTn6xYc0LpJhR3sWbA7dKfZg1EuN"}`,
+				wantFollowUp: http.StatusNotFound,
+			},
+			{
+				name:         "approvePairing with the admin token",
+				target:       "/api/v1/admin/pairing/approve",
+				headers:      map[string]string{"Authorization": "Bearer " + testAdminToken},
+				followUp:     `{"userCode":"ZZZZ-ZZZZ"}`,
+				wantFollowUp: http.StatusNotFound,
+			},
+			{
+				name:         "previewPairing with the admin token",
+				target:       "/api/v1/admin/pairing/preview",
+				headers:      map[string]string{"Authorization": "Bearer " + testAdminToken},
+				followUp:     `{"userCode":"ZZZZ-ZZZZ"}`,
+				wantFollowUp: http.StatusNotFound,
+			},
+		}
+		contentTypes := []struct {
+			name string
+			// contentType is what the empty request declares; empty sends no
+			// Content-Type header at all.
+			contentType string
+		}{
+			{name: "with no declared type", contentType: ""},
+			{name: "declared as JSON", contentType: jsonContentType},
+		}
+
+		for _, route := range routes {
+			for _, declared := range contentTypes {
+				t.Run(route.name+", "+declared.name, func(t *testing.T) {
+					// Attributes checked: the status code and Error.Code of each empty
+					// request, and the status code of the JSON request from the same
+					// address after them.
+					t.Parallel()
+
+					// The clock is held still so that the window cannot roll over
+					// partway through and let the request past the burst in by luck.
+					now := time.Now()
+					handler := newHandler(t, api.Options{Now: func() time.Time { return now }})
+					const address = "198.51.100.9:40000"
+
+					// One past the burst: counted, the last of these would be a 429.
+					for i := range pairingBurst + 1 {
+						rec := sendWithHeaders(t, handler, http.MethodPost, route.target, "",
+							declared.contentType, address, route.headers)
+						assertRefusedBody(t, rec, "empty POST "+route.target+" "+strconv.Itoa(i+1))
+					}
+
+					rec := sendWithHeaders(t, handler, http.MethodPost, route.target, route.followUp,
+						jsonContentType, address, route.headers)
+					if rec.Code != route.wantFollowUp {
+						t.Fatalf("a JSON POST %s after %d empty ones = %d, want %d (body: %s) — a "+
+							"request refused for having no body must not be counted against its address",
+							route.target, pairingBurst+1, rec.Code, route.wantFollowUp, rec.Body)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("an empty approval is refused for its body before its credential is checked", func(t *testing.T) {
+		// Attributes checked: the status code and Error.Code.
+		t.Parallel()
+
+		// The order the text/plain refusal already has: a body the handler would
+		// never read is refused ahead of the credential, so a request that could
+		// not have approved anything is not answered as a guess at the admin token.
+		handler := newHandler(t, api.Options{})
+
+		rec := sendWithHeaders(t, handler, http.MethodPost, "/api/v1/admin/pairing/approve", "", "",
+			"198.51.100.9:40000", map[string]string{"Authorization": "Bearer not-the-admin-token"})
+		assertRefusedBody(t, rec, "an empty POST /api/v1/admin/pairing/approve with a wrong admin token")
 	})
 
 	t.Run("a pairing the index cannot record hands out no codes", func(t *testing.T) {
