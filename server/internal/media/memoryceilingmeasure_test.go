@@ -88,6 +88,7 @@ func TestMeasureMemoryCeiling(t *testing.T) {
 		t.Skipf("skipping: set %s=1 to measure the RLIMIT_AS ceilings of this ffmpeg build", measureCeilingEnv)
 	}
 	realffmpeg.RequireLinuxX264(t)
+	skipIfRaceBuild(t)
 
 	probeFloor := searchCeiling(func(limit uint64) bool {
 		_, err := media.New(media.Options{Logger: discardLogger(), MemoryLimit: limit})

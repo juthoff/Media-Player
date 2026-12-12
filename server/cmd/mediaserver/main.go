@@ -504,6 +504,12 @@ func run(
 	if ui == nil {
 		logger.Warn("this binary was built without the web client; build it with `make build`")
 	}
+	// A race build runs every media child without its address-space ceiling
+	// (internal/memlimit, #17). That is right for `make test-race` and wrong
+	// anywhere else, so it is said once, at startup.
+	if memlimit.RaceBuild {
+		logger.Warn("this is a race-instrumented build: media children run without their address-space ceiling; build with `make build`")
+	}
 
 	// Listening explicitly rather than through ListenAndServe means a port
 	// already in use is an error returned from here, before anything has

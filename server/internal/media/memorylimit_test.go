@@ -78,7 +78,9 @@
 //     not settable on darwin at all (see internal/memlimit's package
 //     comment) — unlike that scenario, this one needs no real ffprobe or
 //     ffmpeg on PATH, only a linux kernel to enforce the limit, since it runs
-//     against the fake.
+//     against the fake. The nonzero half is skipped under -race, where the
+//     trampoline applies no ceiling (memlimit.RaceBuild, #17); the unset half
+//     still runs.
 //  8. scenario 4's counterpart for NewThumbnailer/Extract — a limit ffmpeg
 //     cannot even start under is caught at construction, wrapping
 //     media.ErrExtractMemoryCeilingUnusable.
@@ -99,11 +101,11 @@
 //     exits 1. Checks, under MemoryLimit 64 MiB: errors.Is(err,
 //     media.ErrProbeMemoryCeiling) true, errors.As(err, *media.ProbeError)
 //     false, err.Error() naming neither the root nor the file, and exactly one
-//     ceiling WARN record, carrying limitMiB=64 (other WARN records, such as a
-//     -race trampoline's runtime noise, are not counted). Checks the two
-//     neighbours that must
-//     stay ordinary refusals: the same ENOMEM document with MemoryLimit 0 is
-//     still a *media.ProbeError with Code -12, and an explained refusal with
+//     ceiling WARN record, carrying limitMiB=64 (other WARN records, such as
+//     a diagnostic the child printed, are not counted). Checks the two
+//     neighbours that must stay ordinary refusals: the same ENOMEM document
+//     with MemoryLimit 0 is still a *media.ProbeError with Code -12, and an
+//     explained refusal with
 //     another code (AVERROR_INVALIDDATA) under 64 MiB is still a
 //     *media.ProbeError with that code; neither matches
 //     ErrProbeMemoryCeiling, and neither logs a limitMiB attribute.
@@ -126,6 +128,10 @@
 //     ProbeMemoryLimit an error of one of scenario 11's two correct shapes,
 //     never an explained *media.ProbeError. Linux-only, like scenario 4;
 //     skipped at the first file the build admits (ffmpeg 5.1 and CI's 6.1).
+//
+// Scenarios 4, 7's nonzero half, 8, 11 and 12 assert that the ceiling really
+// bounds a child, so they skip under -race (skipIfRaceBuild): a race build's
+// trampoline applies none (memlimit.RaceBuild, #17). `make test` runs them.
 //
 // Out of scope:
 //   - Proving RLIMIT_AS actually bounds a real decode's memory, as opposed to
@@ -152,6 +158,7 @@ import (
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/media"
+	"github.com/juthoff/Media-Player/server/internal/memlimit"
 	"github.com/juthoff/Media-Player/server/internal/realffmpeg"
 )
 
@@ -363,13 +370,11 @@ func TestMemoryCeilingRefusalIsNotTheFilesFault(t *testing.T) {
 			if msg := err.Error(); strings.Contains(msg, root) || strings.Contains(msg, rel) {
 				t.Errorf("Probe() error = %q, want it to name neither %q nor %q: it reaches clients", msg, root, rel)
 			}
-			// Only the ceiling's own record is counted. A -race build of the
-			// trampoline (this test binary) can print the Go runtime's
-			// "fatal error: runtime: cannot allocate memory" from a background
-			// thread after lowering RLIMIT_AS and before its execve replaces it;
-			// the fake still runs, and Probe rightly logs that stderr line as
-			// ffprobe's own diagnostic. That record says nothing about the
-			// ceiling, so it neither satisfies nor fails this check.
+			// Only the ceiling's own record is counted: any other WARN, such as
+			// a line the child printed to stderr that Probe logs as ffprobe's
+			// own diagnostic, says nothing about the ceiling. (A race build's
+			// trampoline used to print the runtime's "cannot allocate memory"
+			// here; since #17 it applies no ceiling at all.)
 			var ceilingWarnings []string
 			for _, line := range warnings {
 				if strings.Contains(line, ceilingWarning) {
@@ -403,6 +408,7 @@ func TestIntegrationMemoryCeilingRefusalIsNotTheFilesFault(t *testing.T) {
 	// err is media.ErrProbeMemoryCeiling or a *media.ProbeError with
 	// Unexplained() true, never an explained *media.ProbeError.
 	t.Parallel()
+	skipIfRaceBuild(t)
 	realffmpeg.RequireLinuxX264(t)
 
 	// Between the start-up floor (240-256 MiB) and what the fixture's header
@@ -438,6 +444,7 @@ func TestIntegrationManyStreamProbeRefusalIsNotTheFilesFault(t *testing.T) {
 	// media.ProbeMemoryLimit, that err is media.ErrProbeMemoryCeiling or a
 	// *media.ProbeError with Unexplained() true.
 	t.Parallel()
+	skipIfRaceBuild(t)
 	realffmpeg.RequireLinuxX264(t)
 
 	unlimited, err := media.New(media.Options{Logger: discardLogger()})
@@ -552,6 +559,7 @@ func TestMemoryLimitTrampolineAppliesRealUlimit(t *testing.T) {
 
 	t.Run("nonzero MemoryLimit bounds the child's own ulimit", func(t *testing.T) {
 		t.Parallel()
+		skipIfRaceBuild(t)
 
 		// 128 MiB divides evenly by the 1 KiB blocks ulimit -v reports in, so
 		// the expected reading is exact rather than merely bounded above, as
@@ -605,6 +613,18 @@ func requireLinux(t *testing.T) {
 
 	if runtime.GOOS != "linux" {
 		t.Skip("skipping: the memory-limit trampoline only enforces on linux")
+	}
+}
+
+// skipIfRaceBuild skips the calling test under -race. A race build's
+// trampoline applies no RLIMIT_AS ceiling (memlimit.RaceBuild, #17), so a
+// scenario asserting that the ceiling really bounds a child cannot hold there;
+// `make test` runs it.
+func skipIfRaceBuild(t *testing.T) {
+	t.Helper()
+
+	if memlimit.RaceBuild {
+		t.Skip("skipping: a race build's trampoline applies no address-space ceiling (#17); make test runs this")
 	}
 }
 
@@ -748,6 +768,7 @@ func TestIntegrationMemoryLimitRefusesCleanly(t *testing.T) {
 	// ErrProbeMemoryCeilingUnusable.
 	t.Parallel()
 	realffmpeg.RequireLinux(t)
+	skipIfRaceBuild(t)
 
 	// Well below the shared-library floor a real ffprobe build needs just to
 	// start: measured at 240 MiB on the add-on's ffmpeg 5.1 and 256 MiB on
@@ -774,6 +795,7 @@ func TestIntegrationExtractMemoryLimitRefusesCleanly(t *testing.T) {
 	// ErrExtractMemoryCeilingUnusable.
 	t.Parallel()
 	realffmpeg.RequireLinux(t)
+	skipIfRaceBuild(t)
 
 	const tooSmall = 8 << 20
 	_, err := media.NewThumbnailer(media.ThumbnailOptions{Logger: discardLogger(), MemoryLimit: tooSmall})
