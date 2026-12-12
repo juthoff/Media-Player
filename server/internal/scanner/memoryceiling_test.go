@@ -41,6 +41,7 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
+	"github.com/juthoff/Media-Player/server/internal/memlimit"
 	"github.com/juthoff/Media-Player/server/internal/realffmpeg"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
@@ -58,6 +59,9 @@ func TestMemoryCeilingRefusalKeepsAnIndexedTitle(t *testing.T) {
 	// report entries' Path and Reason.
 	t.Parallel()
 	realffmpeg.RequireLinuxX264(t)
+	if memlimit.RaceBuild {
+		t.Skip("skipping: a race build's trampoline applies no address-space ceiling (#17); make test runs this")
+	}
 
 	// Between ffprobe's start-up floor (240-256 MiB) and what this fixture's
 	// header read needs (392-448 MiB), as internal/media's

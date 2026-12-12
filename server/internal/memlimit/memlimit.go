@@ -109,6 +109,22 @@
 // resolves to inside a test, so proving the mechanism against a real ffprobe
 // needs the test binary to answer the sentinel the same way mediaserver does.
 //
+// # Race builds run without the address-space ceiling
+//
+// Inside a test the trampoline is the test binary itself, so under
+// `go test -race` it is race-instrumented. Dispatch allocates nothing between
+// lowering RLIMIT_AS and the execve, but the race runtime sometimes fails an
+// allocation of its own in that window (which one is not pinned down: the
+// instrumentation, a background worker), dying as `fatal error: runtime:
+// cannot allocate memory` before the target ever starts: one run in 150 of the self-check scenarios on linux/arm64, and a
+// different internal/media, scanner or cmd/mediaserver test failing
+// `make test-race` in CI each time (#17). So when RaceBuild is set, Dispatch
+// skips that one Setrlimit and still does everything else: the task budget,
+// the RLIMIT_NPROC cap, no_new_privs and the raw execve. The tests that
+// assert the ceiling really bounds ffprobe or ffmpeg skip under -race and run
+// in `make test`. The shipped binary is never race-built; mediaserver warns at
+// startup if one is.
+//
 // # Two gaps against syscall.Exec, accepted rather than open
 //
 // Dispatch's linux path (below) ends in a raw execve rather than a call to
@@ -535,7 +551,11 @@ func Dispatch(args []string) {
 		// of exactly the kind this package's own comment says may arrive later.
 		// setClampedLimit reads the current limit first and clamps
 		// (clampRequestedLimit) rather than assume nothing tighter is set.
-		if setClampedLimit(syscall.RLIMIT_AS, limitBytes) != nil {
+		//
+		// A race build skips the ceiling (#17): its runtime cannot survive
+		// the window below under it. See the package comment's "Race builds
+		// run without the address-space ceiling".
+		if !RaceBuild && setClampedLimit(syscall.RLIMIT_AS, limitBytes) != nil {
 			os.Exit(exitSetrlimitFailed)
 		}
 		// From here on, nothing may run that could allocate: raw execve
