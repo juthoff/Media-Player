@@ -299,7 +299,8 @@ cap moved no figure.
 ([#216](https://github.com/juthoff/Media-Player/issues/216)), most recently on the base
 `sha256:a7e1db1748f4b3c2d5c01d680f5f85ab32bfd3a0d320d1a9647e6a74e049ed9e` (`ffmpeg`
 7.1.6-0+deb13u1), under Docker Desktop on four cores on 2026-12-08
-([#1434](https://github.com/juthoff/Media-Player/issues/1434)). Its `ffprobe` needs 240 MiB of
+([#1434](https://github.com/juthoff/Media-Player/issues/1434)), and on the Pi itself on 2026-12-12
+with the same figures ("Measured on the Pi" below). Its `ffprobe` needs 240 MiB of
 address space just to load its shared libraries, its `ffmpeg` 312 MiB. A film with eight audio and
 eight subtitle tracks needs 256 MiB to probe and 336 MiB to extract from. The costliest probe
 measured is a Matroska carrying 50 MiB of attached fonts, at 400 MiB. The costliest extraction is
@@ -361,46 +362,45 @@ the add-on has to be running. Keep the last command on one line, with `env` insi
 variable gets lost, for example to a broken line continuation, the harness only reports `skipping`.
 That runs against the shipped libraries, on the Pi's kernel and its four cores. The server keeps
 running beside it, so start the run while no scan is going. Encoding the fixtures takes much longer
-on the Pi than on a laptop, hence the longer timeout; the run below took 17 minutes. Afterwards,
+on the Pi than on a laptop, hence the longer timeout; the run below took 21 minutes. Afterwards,
 `docker exec <container> rm /tmp/media.test` removes the binary, and a Rebuild of the add-on
 discards everything the run left behind. Turn the SSH add-on's protection mode back on.
 
-**Measured on the Pi, 2026-11-28, on the previous bookworm base** (installed add-on, four cores,
-base `sha256:77e9ecf7505ad48fefec20a7adae323479cd1544de7bdf74441f267aaed3d776`, `ffmpeg` 5.1,
-[#1056](https://github.com/juthoff/Media-Player/issues/1056)). The trixie base has not been
-measured on the Pi yet ([#1555](https://github.com/juthoff/Media-Player/issues/1555)); until it is,
-the Docker Desktop figures above are the ones the limits rest on. Under Docker Desktop on trixie
-each resident size below came out within 7 MiB of the Pi's. The figures match the run on the
-previous base, `sha256:d4b28f55cbd80f6547f95c288cec6106fc7642894905f71928627ee92acf16d0`, on
-2026-11-25, to the MiB (one resident figure moved by 1 MiB), and every address-space figure quoted
-here matched the Docker Desktop run on that base:
-`ffprobe` and `ffmpeg` start under 240 MiB; the realistic film needs 248 MiB to probe and 288 MiB to
-extract from; the Matroska with 50 MiB of fonts needs 392 MiB to probe; the three-hour film needs
-400 MiB to extract from. The 64-stream attacks need 304 MiB to probe and 368 MiB to extract from,
-and the costliest admitted HEVC pictures 320 MiB (8-bit 4096x2160) and 312 MiB (10-bit 2784x1566)
-to extract from. The one difference is the three-hour film's probe: 248 MiB on the Pi, 240 MiB under
-Docker Desktop, far below either limit. Every fixture passes at both shipped limits.
+**Measured on the Pi, 2026-12-12, on the trixie base** (installed add-on, four cores, base
+`sha256:a7e1db1748f4b3c2d5c01d680f5f85ab32bfd3a0d320d1a9647e6a74e049ed9e`, `ffmpeg` 7.1, each child
+with one malloc arena, [#10](https://github.com/juthoff/Media-Player/issues/10)). Every
+address-space figure matches the Docker Desktop run on this base above, to the MiB. `ffprobe`
+starts under 240 MiB, `ffmpeg` under 312 MiB. The realistic film needs 256 MiB to probe and 336 MiB
+to extract from, and the Matroska with 50 MiB of fonts needs 400 MiB to probe. The three-hour film
+needs 248 MiB to probe and 448 MiB to extract from. The costliest admitted HEVC pictures need
+360 MiB (8-bit 4096x2160) and 352 MiB (10-bit 2784x1566) to extract from. Every real fixture passes
+at both shipped limits. The 64-stream attacks need 600 to 624 MiB to probe and 624 MiB to extract
+from, so `ProbeMemoryLimit` refuses all three at the probe, as `ffprobe ran out of the memory its
+ceiling allows`.
 
 The resident sizes behind those ceilings, each child run unbounded:
 
 | Fixture | `ffprobe` peak RSS | `ffmpeg` extraction peak RSS | `ffmpeg` WebVTT conversion peak RSS |
 |---|---|---|---|
-| realistic film, 8 audio + 8 subtitles | 58 MiB | 68 MiB | 58 MiB |
-| three-hour film, 8 audio | 167 MiB | 167 MiB | no text subtitle stream |
-| Matroska, 50 MiB attachments | 217 MiB | refused (not MP4 family) | no text subtitle stream |
-| attack, 64 stream-copied 4K streams | 419 MiB | 419 MiB | no text subtitle stream |
-| attack, 64 distinct 4K streams, 2 or 24 frames | 439 MiB | 439 MiB | no text subtitle stream |
-| HEVC 8-bit 4096x2160 | 53 MiB | 92 MiB | no text subtitle stream |
-| HEVC 10-bit 2784x1566 | 53 MiB | 83 MiB | no text subtitle stream |
+| realistic film, 8 audio + 8 subtitles | 63 MiB | 68 MiB | 62 MiB |
+| three-hour film, 8 audio | 169 MiB | 169 MiB | no text subtitle stream |
+| Matroska, 50 MiB attachments | 220 MiB | refused (not MP4 family) | no text subtitle stream |
+| attack, 64 stream-copied 4K streams | 421 MiB | 421 MiB | no text subtitle stream |
+| attack, 64 distinct 4K streams, 2 or 24 frames | 442 MiB | 442 MiB | no text subtitle stream |
+| HEVC 8-bit 4096x2160 | 55 MiB | 95 MiB | no text subtitle stream |
+| HEVC 10-bit 2784x1566 | 55 MiB | 87 MiB | no text subtitle stream |
 
-Under Docker Desktop on the same base, the three-hour film peaked higher, at 174 MiB to probe and
-175 MiB to extract from; every other resident figure was within 1 MiB of the Pi's.
+Each is within 5 MiB of the run on the previous bookworm base (2026-11-28, `ffmpeg` 5.1, base
+`sha256:77e9ecf7505ad48fefec20a7adae323479cd1544de7bdf74441f267aaed3d776`,
+[#1056](https://github.com/juthoff/Media-Player/issues/1056)): trixie moved the address space
+`ffmpeg` reserves, not the memory it uses.
 
-So the worst one child ever held resident was 439 MiB, from the attack files, and an ordinary film
+So the worst one child ever held resident was 442 MiB, from the attack files, and an ordinary film
 stays under 170 MiB. The scanner probes two files at once but extracts from one at a time
 (`server/internal/scanner/doc.go`), so ordinary films never come near the Pi's 1 GB. The risk #742
 named, the OOM killer picking the server or Home Assistant core, remains for one case only: two
-crafted 64-stream files probed side by side, at about 880 MiB resident together.
+crafted 64-stream files probed side by side. Unbounded, they would hold about 880 MiB together.
+Under `ProbeMemoryLimit` each probe now runs out of its 512 MiB and fails before it finishes.
 
 The rules that turn the report into the two constants are in their doc comments:
 `ProbeMemoryLimit` in `server/internal/media/ffprobe.go` and `ExtractMemoryLimit` in
