@@ -2,8 +2,8 @@
 
 ## Status
 
-Accepted 2026-11-01, for [#600](https://github.com/juthoff/Media-Player/issues/600), part of
-[#597](https://github.com/juthoff/Media-Player/issues/597). Extends
+Accepted 2026-11-01, for [#600](https://github.com/juthoff/Media-Player-archive/issues/600), part of
+[#597](https://github.com/juthoff/Media-Player-archive/issues/597). Extends
 [0021](0021-embedded-tags-take-precedence.md), which stands: genres are one more field taken from
 the file's embedded tag first and its sidecar second, on 0021's terms. Supersedes
 [0016](0016-metadata-comes-from-sidecars-not-the-network.md) in part: 0016 made the plot the only
@@ -16,7 +16,7 @@ elements, which are stored for it, while the rollup below still wins whenever it
 
 ## Context
 
-Since [#598](https://github.com/juthoff/Media-Player/issues/598) the probe has stored a file's
+Since [#598](https://github.com/juthoff/Media-Player-archive/issues/598) the probe has stored a file's
 `©gen` atom on `media_file.tag_genre`, and nothing indexed it. The household wants to browse and
 filter by genre, and the share already holds genres in two places. Taggers write `©gen` into the
 file. Kodi and Jellyfin scrapers write one `<genre>` element per genre into the `.nfo` beside it.

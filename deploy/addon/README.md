@@ -7,33 +7,33 @@ everything else in [`../`](../README.md) is development convenience.
 **Status: the add-on installs and runs under a real Supervisor, and serves the PWA through Ingress
 there.** `make addon-image` builds the
 image locally, CI builds it on every push, and it has been run once under Docker
-([#713](https://github.com/juthoff/Media-Player/issues/713)). The build passed its `cc_dec`/`lavfi`
+([#713](https://github.com/juthoff/Media-Player-archive/issues/713)). The build passed its `cc_dec`/`lavfi`
 check, the server started from a sample `options.json` with every `ffmpeg` and `ffprobe` startup
 self-check passing, `/healthz` answered 200, and the signing key and the generated config were both
 mode `0600`.
 
 On 2026-11-15 it was installed as a local add-on on a Raspberry Pi under the Home Assistant
-Supervisor ([#731](https://github.com/juthoff/Media-Player/issues/731)):
+Supervisor ([#731](https://github.com/juthoff/Media-Player-archive/issues/731)):
 
 - It starts with `init: false`: the base image's s6-overlay is PID 1 and runs `run.sh`.
 - The Supervisor accepts an empty `admin_token` for schema `password`, so the option stays required.
   The server starts and warns that no device can pair.
 - The watchdog probes `/healthz` every two minutes and gets 200, so it never restarts the add-on.
   Its `[HOST]` is the container's IP literal, which ADR 0017's Host check accepts without an
-  `allowed_hosts` entry ([#591](https://github.com/juthoff/Media-Player/issues/591)).
+  `allowed_hosts` entry ([#591](https://github.com/juthoff/Media-Player-archive/issues/591)).
 - On a first start the server reports `/data` at `0755` and `index.db`, `-wal` and `-shm` at `0640`,
   then narrows them. `/data` is how the Supervisor creates it. `0640` is SQLite's `0644` less the
   server's own `0027` umask, not a property of the mount, so it happens everywhere. A restart finds
-  nothing to narrow. Since [#737](https://github.com/juthoff/Media-Player/issues/737) the server
+  nothing to narrow. Since [#737](https://github.com/juthoff/Media-Player-archive/issues/737) the server
   creates `index.db` at `0600` before SQLite opens it, so a first start reports only `/data`.
 
 On 2026-11-17 it was checked under Ingress on the same Pi
-([#764](https://github.com/juthoff/Media-Player/issues/764)), with a Synology NAS mounted as network
+([#764](https://github.com/juthoff/Media-Player-archive/issues/764)), with a Synology NAS mounted as network
 storage and 89 films indexed:
 
 - Opened from the sidebar, the PWA loads, and every request through the Ingress proxy answers 200.
   No 421 appears, so the proxy's `Host` passes ADR 0017's check with `allowed_hosts` left empty
-  ([#591](https://github.com/juthoff/Media-Player/issues/591)).
+  ([#591](https://github.com/juthoff/Media-Player-archive/issues/591)).
 - The proxy passes `Authorization` through: `listMovies` with a device token answers 200, and a film
   plays from `#/play/movie/{id}`.
 - The `trusted_proxies` and `trusted_hops` defaults attribute each client correctly. A pairing was
@@ -47,9 +47,9 @@ storage and 89 films indexed:
   kept (see "Install on the Pi").
 
 On 2026-12-08 the identity Home Assistant forwards through Ingress was checked on the same Pi
-([#1294](https://github.com/juthoff/Media-Player/issues/1294)), under Home Assistant OS 18.5,
+([#1294](https://github.com/juthoff/Media-Player-archive/issues/1294)), under Home Assistant OS 18.5,
 Supervisor 2026.12.0 and Core 2026.12.0, for the device-grant decision of
-[#1293](https://github.com/juthoff/Media-Player/issues/1293). The requests were captured inside the
+[#1293](https://github.com/juthoff/Media-Player-archive/issues/1293). The requests were captured inside the
 add-on's own network namespace, so what is recorded here is what the server receives (see "Watching
 what reaches the add-on" below):
 
@@ -82,12 +82,12 @@ what reaches the add-on" below):
 
 The add-on reaches a Supervisor as a local add-on: `make addon-context` assembles the add-on folder,
 and `push.sh` copies it over (see "Install on the Pi"). The Supervisor builds the image from that
-folder ([#714](https://github.com/juthoff/Media-Player/issues/714)). A release is published too: a
+folder ([#714](https://github.com/juthoff/Media-Player-archive/issues/714)). A release is published too: a
 `v<version>` tag pushes the image to ghcr.io, and `config.yaml`'s `image:` names it, so a host
 given the manifest alone pulls the image instead of building it
-([#776](https://github.com/juthoff/Media-Player/issues/776); see "Publishing a release"). The
+([#776](https://github.com/juthoff/Media-Player-archive/issues/776); see "Publishing a release"). The
 add-on is reached on host port 8080, and from the Home Assistant sidebar through Ingress on the same
-port ([#762](https://github.com/juthoff/Media-Player/issues/762)). The Ingress proxy strips its
+port ([#762](https://github.com/juthoff/Media-Player-archive/issues/762)). The Ingress proxy strips its
 `/api/hassio_ingress/<token>` prefix, and the web client puts it back in front of every URL it
 builds ([ADR 0032](../../docs/decisions/0032-resolve-client-urls-against-the-page-directory.md)).
 
@@ -128,7 +128,7 @@ directory the Supervisor persists; the listen address is `:8080`; the identity p
 is omitted from the generated file, so the server's own default applies. A blank `log.level`, for
 example, would stop the server from starting. Every other server setting is an option, except three
 that are deliberately not offered. The parity table under "Design" lists each one
-([#44](https://github.com/juthoff/Media-Player/issues/44)).
+([#44](https://github.com/juthoff/Media-Player-archive/issues/44)).
 
 The image is a `COPY` rather than a build, because `make build-linux-arm64` has already produced a
 static `arm64` binary with no cgo and with the PWA embedded. `ffmpeg` is the only runtime dependency
@@ -144,7 +144,7 @@ local folder, from whatever is checked out. **A release install** pulls the publ
 step 1 below) builds nothing. It copies `deploy/addon/config.yaml` alone, `image:` line included,
 to `/addons/mediaplayer`, then removes the `Dockerfile`, `run.sh`, `options-to-config.jq` and
 `mediaserver-linux-arm64` a development push left there, which a pulled image never uses
-([#956](https://github.com/juthoff/Media-Player/issues/956)). Then **Check for updates** and install
+([#956](https://github.com/juthoff/Media-Player-archive/issues/956)). Then **Check for updates** and install
 or **Update**. The Supervisor then pulls
 `ghcr.io/juthoff/aarch64-addon-mediaplayer:<version>` instead of building. That needs the
 `version` in that manifest to have been published (see "Publishing a release").
@@ -167,14 +167,14 @@ schema, ports, Ingress) needs a higher `version` there as well, then **Check for
 against the copy it already holds. On the Pi, `trusted_proxies` and `trusted_hops` never appeared
 in the form of an install that predated them. The bump from 0.2.0 to 0.2.1 was then offered as an
 Update, and it kept every saved option
-([#764](https://github.com/juthoff/Media-Player/issues/764)). Uninstalling and installing again also
+([#764](https://github.com/juthoff/Media-Player-archive/issues/764)). Uninstalling and installing again also
 reads the manifest afresh, but it deletes `/data`, and with it the index, the cached frames, the
 signing key and every paired device.
 
 The same `version` is what the server says it is. The Makefile reads it when it links the binary and
 stamps `<version>+<short commit>` (with `-dirty` for uncommitted tracked changes) into it, so
 `mediaserver --version` and `getServerInfo` name the add-on release and the exact commit
-([#91](https://github.com/juthoff/Media-Player/issues/91)). A bump in `config.yaml` therefore shows up
+([#91](https://github.com/juthoff/Media-Player-archive/issues/91)). A bump in `config.yaml` therefore shows up
 in both after the next build.
 
 The folder on the host is flat: `config.yaml`, `Dockerfile`, `run.sh`, `options-to-config.jq` and
@@ -229,7 +229,7 @@ less its `image:` line, and the `arm64` binary. `make addon-image` builds from t
 directory, and no `.dockerignore` is needed, because the context holds nothing else.
 `server/addon_test.go` refuses a `COPY` source with a `/` and a non-binary source missing from this
 directory. CI builds the image from this same folder on every push, through the `addon-image` job
-([#715](https://github.com/juthoff/Media-Player/issues/715)). The manifest loses its `image:` line
+([#715](https://github.com/juthoff/Media-Player-archive/issues/715)). The manifest loses its `image:` line
 there (`make addon-manifest`) because with `image:` set the Supervisor pulls and never builds, so a
 pushed folder would run the last release instead of the binary beside it.
 
@@ -239,16 +239,16 @@ and push the tag. [`publish-addon.yml`](../../.github/workflows/publish-addon.ym
 that holds the ghcr.io token and runs no build code. That job verifies and loads the image, logs in
 and runs `make addon-tag-push TAG=v<version>`, which retags it and pushes it as
 `ghcr.io/juthoff/aarch64-addon-mediaplayer:<version>`
-([#776](https://github.com/juthoff/Media-Player/issues/776),
-[#954](https://github.com/juthoff/Media-Player/issues/954),
-[#1051](https://github.com/juthoff/Media-Player/issues/1051)). By hand, after a `docker login ghcr.io`,
+([#776](https://github.com/juthoff/Media-Player-archive/issues/776),
+[#954](https://github.com/juthoff/Media-Player-archive/issues/954),
+[#1051](https://github.com/juthoff/Media-Player-archive/issues/1051)). By hand, after a `docker login ghcr.io`,
 `make addon-publish TAG=v<version>` does both halves. The Supervisor fills `{arch}` in
 `image:` and pulls the tag `version`, so the git tag, the image tag and the manifest must agree, and
 both targets refuse a tag that is not exactly `v` plus the manifest's `version` before they build,
 tag or push anything.
 
 Two more checks keep a tag from replacing what hosts already run
-([#955](https://github.com/juthoff/Media-Player/issues/955)). The workflow's build job checks out the
+([#955](https://github.com/juthoff/Media-Player-archive/issues/955)). The workflow's build job checks out the
 full history and, before it builds, refuses a tagged commit that is not an ancestor of `origin/main`.
 `make addon-tag-push` refuses a version whose image `docker manifest inspect` already finds in the
 registry, so a release that went wrong is fixed by bumping `version`, never by moving the tag. Only a
@@ -265,14 +265,14 @@ it without credentials. Later pushes keep that visibility. The image holds nothi
 admin token, the signing key and the options all live under `/data`, never in the image.
 
 **The build needs BuildKit.** `COPY --chmod` exists only under BuildKit. The Supervisor's build on
-the Pi accepted it ([#731](https://github.com/juthoff/Media-Player/issues/731)), and Docker Desktop
+the Pi accepted it ([#731](https://github.com/juthoff/Media-Player-archive/issues/731)), and Docker Desktop
 and Docker Engine 23 and later use BuildKit for `docker build` by default. Under the legacy builder
 the build fails on that flag rather than producing an image with the wrong modes.
 
 **`make addon-image` pins `--platform linux/arm64`.** The base is multi-arch and the release
 workflow runs on amd64, so without the flag it would publish an amd64 base holding the arm64 binary
 under the aarch64 tag. `server/addon_test.go` fails if the flag goes
-([#1582](https://github.com/juthoff/Media-Player/issues/1582)). The Supervisor's build on the Pi
+([#1582](https://github.com/juthoff/Media-Player-archive/issues/1582)). The Supervisor's build on the Pi
 needs no flag.
 
 **The ffmpeg build is Debian trixie's own, dynamically linked.** The base is
@@ -280,13 +280,13 @@ needs no flag.
 index digest, and `ffmpeg` comes from `apt` (7.1). There were three candidates: Debian, the Alpine
 base with musl, and a pinned third-party static build. Debian won because #212's `RLIMIT_AS`
 measurements were taken on it (on bookworm, until the move to trixie in
-[#1434](https://github.com/juthoff/Media-Player/issues/1434), when bookworm's security support
+[#1434](https://github.com/juthoff/Media-Player-archive/issues/1434), when bookworm's security support
 passed to the LTS team). Its libraries also sit in the standard paths, and they have to: the
 memlimit trampoline starts `ffprobe` and `ffmpeg` with nothing in their environment but
 `MALLOC_ARENA_MAX=1` (below), so `LD_LIBRARY_PATH` is never available to them.
 
 **Each child gets one malloc arena.** The trampoline sets `MALLOC_ARENA_MAX=1` for every `ffprobe`
-and `ffmpeg` it starts ([#1555](https://github.com/juthoff/Media-Player/issues/1555)). glibc gives
+and `ffmpeg` it starts ([#1555](https://github.com/juthoff/Media-Player-archive/issues/1555)). glibc gives
 each thread that allocates at the same time as another an arena of its own, and each arena reserves
 up to 64 MiB of address space however little it holds. `RLIMIT_AS` counts those reservations.
 `ffmpeg` 7 runs the demuxer, decoder, filters and muxer on threads of their own, so without the cap
@@ -296,10 +296,10 @@ frame needed 616 MiB without the cap and 360 MiB with it, at 95 MiB resident eit
 cap moved no figure.
 
 `ProbeMemoryLimit` (512 MiB) and `ExtractMemoryLimit` (640 MiB) were measured against this image
-([#216](https://github.com/juthoff/Media-Player/issues/216)), most recently on the base
+([#216](https://github.com/juthoff/Media-Player-archive/issues/216)), most recently on the base
 `sha256:a7e1db1748f4b3c2d5c01d680f5f85ab32bfd3a0d320d1a9647e6a74e049ed9e` (`ffmpeg`
 7.1.6-0+deb13u1), under Docker Desktop on four cores on 2026-12-08
-([#1434](https://github.com/juthoff/Media-Player/issues/1434)), and on the Pi itself on 2026-12-12
+([#1434](https://github.com/juthoff/Media-Player-archive/issues/1434)), and on the Pi itself on 2026-12-12
 with the same figures ("Measured on the Pi" below). Its `ffprobe` needs 240 MiB of
 address space just to load its shared libraries, its `ffmpeg` 312 MiB. A film with eight audio and
 eight subtitle tracks needs 256 MiB to probe and 336 MiB to extract from. The costliest probe
@@ -312,7 +312,7 @@ probe, where on bookworm they probed under it (304 MiB). `server/addon_test.go` 
 `Dockerfile` pins a digest this README does not name, so a bump cannot skip the measurement.
 
 **The base is pinned, `ffmpeg` floats.** The `FROM` names the base by digest
-([#716](https://github.com/juthoff/Media-Player/issues/716)), so the image the limits above were
+([#716](https://github.com/juthoff/Media-Player-archive/issues/716)), so the image the limits above were
 measured against is the image every build starts from; `server/addon_test.go` holds the exact line.
 `ffmpeg` carries no `apt` version on purpose. Debian keeps only the current trixie build in its
 archive and drops the superseded one at each security update or point release, so an exact
@@ -338,10 +338,10 @@ docker run --rm --cpuset-cpus 0-3 --entrypoint <dir>/media.test -e MEDIAPLAYER_M
 
 Each fixture's report line also carries the peak resident set of an unbounded `ffprobe` and of the
 unbounded `ffmpeg` extraction `Extract` runs, so the two address-space ceilings have a resident-size
-figure beside them against the Pi's 1 GB ([#742](https://github.com/juthoff/Media-Player/issues/742)).
+figure beside them against the Pi's 1 GB ([#742](https://github.com/juthoff/Media-Player-archive/issues/742)).
 For a fixture with a text subtitle stream (the realistic film), a further line reports the peak
 resident set of the third child, the unbounded `ffmpeg` WebVTT conversion of its first embedded
-subtitle track ([#951](https://github.com/juthoff/Media-Player/issues/951)), the last column of the
+subtitle track ([#951](https://github.com/juthoff/Media-Player-archive/issues/951)), the last column of the
 table below.
 
 **Measuring on the Pi itself.** Docker Desktop's kernel is only a stand-in: page size, overcommit
@@ -392,7 +392,7 @@ The resident sizes behind those ceilings, each child run unbounded:
 
 Each is within 5 MiB of the run on the previous bookworm base (2026-11-28, `ffmpeg` 5.1, base
 `sha256:77e9ecf7505ad48fefec20a7adae323479cd1544de7bdf74441f267aaed3d776`,
-[#1056](https://github.com/juthoff/Media-Player/issues/1056)): trixie moved the address space
+[#1056](https://github.com/juthoff/Media-Player-archive/issues/1056)): trixie moved the address space
 `ffmpeg` reserves, not the memory it uses.
 
 So the worst one child ever held resident was 442 MiB, from the attack files, and an ordinary film
@@ -409,10 +409,10 @@ The rules that turn the report into the two constants are in their doc comments:
 **Sizing an address-space limit: no lower than 1 GiB.** The add-on sets no limit on the server
 itself, and the Supervisor offers none. An operator who adds one, with a systemd unit's `LimitAS=`
 or `ulimit -v` before exec, cannot go below the floor `mediaserver` needs just to start
-([#217](https://github.com/juthoff/Media-Player/issues/217)). These figures were measured in this
+([#217](https://github.com/juthoff/Media-Player-archive/issues/217)). These figures were measured in this
 image on four cores, under Docker Desktop's arm64 kernel, on 2026-11-16, and measured again on the
 base `sha256:77e9ecf7505ad48fefec20a7adae323479cd1544de7bdf74441f267aaed3d776` on 2026-11-28
-([#1056](https://github.com/juthoff/Media-Player/issues/1056)): the same 736 MiB boot and 744 MiB
+([#1056](https://github.com/juthoff/Media-Player-archive/issues/1056)): the same 736 MiB boot and 744 MiB
 serve floors, with the serve run at 768 MiB failing as the second bullet describes:
 
 - **Boot: 736 MiB.** Below that, the Go runtime aborts before `main` with `failed to reserve page
@@ -430,7 +430,7 @@ serve floors, with the serve run at 768 MiB failing as the second bullet describ
   Go on purpose. [ADR 0035](../../docs/decisions/0035-keep-the-memlimit-trampoline-in-go.md)
   explains why a non-Go one isn't worth what it would save.
 - **Near the floor, a boot fails in no fixed way.** Within about 64 MiB above the boot floor, a few
-  boots in a hundred die ([#755](https://github.com/juthoff/Media-Player/issues/755)). Some die
+  boots in a hundred die ([#755](https://github.com/juthoff/Media-Player-archive/issues/755)). Some die
   with the runtime's honest `fatal error: out of memory`. Others fault on an instruction of the
   binary's own code (`SIGSEGV`, fault address equal to `pc`), or misread its read-only data:
   `invalid type descriptor`, a malformed language tag in `x/text`, a JSON marshal of a fixed
@@ -453,7 +453,7 @@ reservations, not use.
 What the Pi's physical memory pays is resident memory: the server's ~20 MiB plus the children in
 flight, at most two probes (`defaultProbeConcurrency`) or one extraction
 (`defaultThumbnailConcurrency`), since a scan probes before it extracts. A realistic film stays
-far below the Pi's 1 GiB. [#212](https://github.com/juthoff/Media-Player/issues/212)'s adversarial 64-stream file is the outlier: `ffprobe` 5.1 holds
+far below the Pi's 1 GiB. [#212](https://github.com/juthoff/Media-Player-archive/issues/212)'s adversarial 64-stream file is the outlier: `ffprobe` 5.1 holds
 439 MiB resident for it, so two such probes at once come close to a 1 GiB Pi's whole memory. An
 address-space limit on the server does not change that, because each child is bounded by its own
 ceiling.
@@ -465,17 +465,17 @@ Measure again whenever the Go toolchain or the base image changes. The harness i
 **The image refuses an `ffmpeg` the server cannot use.** The build fails unless `ffmpeg` lists the
 `cc_dec` decoder and the `lavfi` input. Without `cc_dec`, EIA-608 captions convert to nothing
 ([ADR 0028](../../docs/decisions/0028-convert-eia-608-closed-captions-to-webvtt.md),
-[#677](https://github.com/juthoff/Media-Player/issues/677)). The startup self-checks generate their
+[#677](https://github.com/juthoff/Media-Player-archive/issues/677)). The startup self-checks generate their
 test frame through `lavfi`.
 
 **The binary is never setuid or setgid.** The memlimit trampoline execs whatever path it is
 given, so a privileged bit would make it a primitive for anyone who can run it. The Dockerfile
 copies it with mode `0755`, `server/addon_test.go` refuses any special bit, and no wrapper may pass
 an unprivileged caller's arguments through
-([#219](https://github.com/juthoff/Media-Player/issues/219)).
+([#219](https://github.com/juthoff/Media-Player-archive/issues/219)).
 
 **No file in the image is setuid or setgid.** The memlimit trampoline sets `no_new_privs` on every
-child it starts ([#959](https://github.com/juthoff/Media-Player/issues/959)), but a child started
+child it starts ([#959](https://github.com/juthoff/Media-Player-archive/issues/959)), but a child started
 without it, when the trampoline is degraded, has no such bit. The pinned base ships `su`, `mount`,
 `umount`, `passwd`, `chsh`, `chfn`, `gpasswd`, `newgrp` and s6's `s6-overlay-suexec` setuid-root.
 An exploited `ffprobe` could exec any of them, so a bug in one would be a way back to root. The
@@ -483,14 +483,14 @@ last `RUN` clears every such bit image-wide, then fails the build if any file st
 `/6000`. The server already runs as root and needs none of these bits. s6's `suexec` needs its bit
 only when a container starts as non-root, and the Supervisor starts this one as root. The step
 stays the last `RUN`, so a later package install cannot bring a bit back, and
-`server/addon_test.go` pins both of those properties ([#778](https://github.com/juthoff/Media-Player/issues/778)).
+`server/addon_test.go` pins both of those properties ([#778](https://github.com/juthoff/Media-Player-archive/issues/778)).
 
 **`ffprobe` and `ffmpeg` run as `mediachild`, the server as root.** They are the only processes that
 parse files nobody in this repository wrote, so they run as uid and gid `2001`, with no
 supplementary groups. A decoder exploit in a crafted file then cannot read `options.json` or
 `stream-signing.key`, which belong to root under `/data`
 ([ADR 0033](../../docs/decisions/0033-run-media-children-as-an-unprivileged-uid.md),
-[#717](https://github.com/juthoff/Media-Player/issues/717)). The server stays root, so `/data`
+[#717](https://github.com/juthoff/Media-Player-archive/issues/717)). The server stays root, so `/data`
 and its ownership checks are unchanged. The memlimit trampoline drops with the child, and the
 startup self-checks run as `mediachild` too, so an image where the switch cannot happen refuses to
 boot.
@@ -507,7 +507,7 @@ of its own. `internal/media` finds `ffprobe` and `ffmpeg` with `exec.LookPath`, 
 `PATH` the server inherits decides which program it runs as root, and which one it then drops to
 `mediachild`. The base image and s6 hand down a `PATH` this repository doesn't control, so `run.sh`
 replaces it with `/usr/bin:/bin` before running anything
-([#345](https://github.com/juthoff/Media-Player/issues/345)). Both directories are root-owned in
+([#345](https://github.com/juthoff/Media-Player-archive/issues/345)). Both directories are root-owned in
 the image, so nothing running as `mediachild` can place a binary the lookup would find first.
 Debian's `ffmpeg`, `ffprobe` and `jq` all install to `/usr/bin`. The lookup happens once, at
 startup. After that every child, the memlimit trampoline included, is started by its absolute
@@ -523,7 +523,7 @@ process listing still shows argv.
 
 **The options schema mirrors `server/internal/config`, by checklist.** The schema is a second
 declaration of the server's configuration shape, in a different language. No test compares the two
-([#44](https://github.com/juthoff/Media-Player/issues/44) chose a documented checklist over a
+([#44](https://github.com/juthoff/Media-Player-archive/issues/44) chose a documented checklist over a
 reflection test or a generator), so this table is the contract. Every key the server's YAML loader
 accepts has a row:
 
@@ -536,7 +536,7 @@ accepts has a row:
 | `http.allowedHosts` | `allowed_hosts` | list of strings |
 | `http.trustedProxies` | `trusted_proxies` | list of strings, defaults to the Supervisor |
 | `http.trustedHops` | `trusted_hops` | list of strings, defaults to Core |
-| `http.identityProxies` | fixed | `172.30.32.2`, the Supervisor: the one peer whose `X-Remote-User-*` headers are believed, never something an operator can widen ([#1584](https://github.com/juthoff/Media-Player/issues/1584)) |
+| `http.identityProxies` | fixed | `172.30.32.2`, the Supervisor: the one peer whose `X-Remote-User-*` headers are believed, never something an operator can widen ([#1584](https://github.com/juthoff/Media-Player-archive/issues/1584)) |
 | `data.dir` | fixed | `/data`, the directory the Supervisor persists |
 | `log.level` | `log_level` | `list(debug\|info\|warn\|error)?` |
 | `log.format` | `log_format` | `list(text\|json)?` |
@@ -551,7 +551,7 @@ accepts has a row:
 | `runtime.childUidCount` | fixed | `4`: each concurrent child leases one uid from 2001–2004, all sharing gid 2001 |
 | `libraries[].name`, `.type`, `.path` | `libraries[]` | one entry per root |
 | `libraries[].bareSeasonFolders` | `libraries[].bare_season_folders` | `bool?`; written only when true |
-| `libraries[].numberingOverrides` | **not offered** | decided not to offer ([#918](https://github.com/juthoff/Media-Player/issues/918)): run the server outside the add-on to use them |
+| `libraries[].numberingOverrides` | **not offered** | decided not to offer ([#918](https://github.com/juthoff/Media-Player-archive/issues/918)): run the server outside the add-on to use them |
 
 An optional option left unset, or empty, is omitted from the generated file, so the server's own
 default applies. A whole-number option is the exception to "empty": the Supervisor writes no value
@@ -577,12 +577,12 @@ are lists of strings, which `options-to-config.jq` writes to `http.trustedProxie
 - `trusted_proxies` defaults to `172.30.32.2`, the Supervisor.
 - `trusted_hops` defaults to `172.30.32.1`, Core, whose address the Supervisor appends to the
   header. Under Supervisor 2026.12.0 the header held only the browser's address
-  ([#1294](https://github.com/juthoff/Media-Player/issues/1294)), so the entry had nothing to skip
+  ([#1294](https://github.com/juthoff/Media-Player-archive/issues/1294)), so the entry had nothing to skip
   there; it stays harmless either way.
 
 Core goes only under `trusted_hops`, because `.1` is the bridge gateway that every host-network
 process connects from. Any of them could forge the header if it were a trusted peer
-([#765](https://github.com/juthoff/Media-Player/issues/765)). An install whose saved options list
+([#765](https://github.com/juthoff/Media-Player-archive/issues/765)). An install whose saved options list
 `172.30.32.1` under `trusted_proxies` should move it to `trusted_hops`.
 
 Neither list may be the whole `172.30.32.0/23` network, because every other add-on's container has
@@ -592,8 +592,8 @@ address a pairing claim is bound to see one address for the whole household
 ([ADR 0029](../../docs/decisions/0029-attribute-pairing-through-an-explicitly-trusted-proxy.md)).
 
 **The sidebar needs no pairing and keeps no device token**
-([#1560](https://github.com/juthoff/Media-Player/issues/1560),
-[#1583](https://github.com/juthoff/Media-Player/issues/1583)). The server authorises every device
+([#1560](https://github.com/juthoff/Media-Player-archive/issues/1560),
+[#1583](https://github.com/juthoff/Media-Player-archive/issues/1583)). The server authorises every device
 operation through Ingress by the Home Assistant identity
 ([ADR 0039](../../docs/decisions/0039-a-home-assistant-user-has-no-device.md)). The web client,
 served under the Ingress prefix, asks the server once whether that is so, with one library request
@@ -603,7 +603,7 @@ none. If the panel's requests reach the server from any address but the Supervis
 `172.30.32.2`, that request answers 401 and the panel pairs like a browser on the LAN port, token
 included. The `trusted_proxies` option has no part in that. When nothing of the server's comes back,
 as while the add-on restarts, a panel with no token says so and offers to try again rather than to
-pair ([#1588](https://github.com/juthoff/Media-Player/issues/1588)). A browser on host port 8080 is never
+pair ([#1588](https://github.com/juthoff/Media-Player-archive/issues/1588)). A browser on host port 8080 is never
 asked and pairs as before. Not yet checked on the
 Pi: the record above predates this change.
 
@@ -616,7 +616,7 @@ with `revokeDevice` once the sidebar has been opened with the new version.
 `http.identityProxies` as the Supervisor, `172.30.32.2`, on every start
 ([ADR 0038](../../docs/decisions/0038-acquire-device-tokens-through-the-device-grant-with-home-assistant-approvers.md),
 [ADR 0040](../../docs/decisions/0040-believe-the-home-assistant-identity-only-from-proxies-listed-for-it.md),
-[#1584](https://github.com/juthoff/Media-Player/issues/1584)). Only a request whose connecting peer
+[#1584](https://github.com/juthoff/Media-Player-archive/issues/1584)). Only a request whose connecting peer
 is that address has its `X-Remote-User-Id` and `X-Remote-User-Name` believed, and such a user reads
 the library without a device token and may approve a pairing without the admin token.
 `trusted_proxies` and `trusted_hops` do not count: an entry added to either is read for
@@ -628,7 +628,7 @@ options.
 under a `Host` that
 [ADR 0017](../../docs/decisions/0017-answer-only-to-host-names-public-dns-cannot-produce.md) accepts
 without an `allowed_hosts` entry, so the add-on sets no default. This was confirmed under a real
-Supervisor ([#764](https://github.com/juthoff/Media-Player/issues/764)). Should a later Supervisor
+Supervisor ([#764](https://github.com/juthoff/Media-Player-archive/issues/764)). Should a later Supervisor
 change that, the add-on log names the cause: a `421 misdirected_request` line carries the `Host` to
 list under `allowed_hosts`. A `401` on every API request through the sidebar would instead mean the
 server no longer believes the identity headers: the Supervisor's address is no longer the

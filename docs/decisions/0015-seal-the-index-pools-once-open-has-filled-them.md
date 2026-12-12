@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted 2026-10-28, for [#125](https://github.com/juthoff/Media-Player/issues/125). Extends
+Accepted 2026-10-28, for [#125](https://github.com/juthoff/Media-Player-archive/issues/125). Extends
 [0009](0009-refuse-to-start-rather-than-boot-a-doubtful-index.md), which stands: the server still
 refuses to start over a doubtful index, and this record settles how long the check that refusal rests
 on is allowed to be the only one.

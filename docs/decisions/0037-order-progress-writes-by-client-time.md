@@ -3,8 +3,8 @@
 ## Status
 
 Accepted, 2026-12-06, for
-[#1388](https://github.com/juthoff/Media-Player/issues/1388), a follow-up of
-[#1332](https://github.com/juthoff/Media-Player/issues/1332).
+[#1388](https://github.com/juthoff/Media-Player-archive/issues/1388), a follow-up of
+[#1332](https://github.com/juthoff/Media-Player-archive/issues/1332).
 
 ## Context
 

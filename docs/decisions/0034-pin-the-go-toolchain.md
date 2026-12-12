@@ -3,7 +3,7 @@
 ## Status
 
 Accepted, 2026-11-23, for
-[#22](https://github.com/juthoff/Media-Player/issues/22).
+[#22](https://github.com/juthoff/Media-Player-archive/issues/22).
 
 ## Context
 

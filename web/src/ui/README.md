@@ -137,8 +137,8 @@ from its bottom edge and ride above the text beside it.
   explicit bidi controls from a device name and escapes lookalike paths, but it cannot strip the
   Hebrew or Arabic letters a real name holds, and those reorder neighbouring digits and neutrals
   under the Unicode Bidi Algorithm. An approval screen whose pairing code moves next to a crafted
-  name is the attack ([#370](https://github.com/juthoff/Media-Player/issues/370),
-  [#437](https://github.com/juthoff/Media-Player/issues/437)).
+  name is the attack ([#370](https://github.com/juthoff/Media-Player-archive/issues/370),
+  [#437](https://github.com/juthoff/Media-Player-archive/issues/437)).
 - **Text, never HTML.** The string is a React child, so `<b>` in a name is shown as `<b>`.
 - **The style is a React `style` prop.** It is applied through the CSSOM, which the client's
   `style-src 'self'` policy does not block, so no stylesheet is needed for it.

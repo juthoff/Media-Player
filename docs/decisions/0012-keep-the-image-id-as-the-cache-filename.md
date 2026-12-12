@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted 2026-09-08, for [#354](https://github.com/juthoff/Media-Player/issues/354).
+Accepted 2026-09-08, for [#354](https://github.com/juthoff/Media-Player-archive/issues/354).
 Extends [0010](0010-image-ids-are-the-capability.md), which stands: the id is
 still the capability, and this record settles what follows from the id also
 being the name the cached frame is stored under.
@@ -10,7 +10,7 @@ being the name the cached frame is stored under.
 ## Context
 
 A cached frame has been stored as `<image-id>.jpg` since the cache existed
-([#8](https://github.com/juthoff/Media-Player/issues/8)):
+([#8](https://github.com/juthoff/Media-Player-archive/issues/8)):
 `server/internal/scanner/thumbnail.go`'s `thumbnailPath` joins the id and the
 extension onto the cache directory, and nothing else — no table, no second
 name — records where a frame lives. `server/migrations/README.md` records that
@@ -25,7 +25,7 @@ keyed HMAC whose key no API response discloses is the whole of what stands
 between an unauthenticated LAN request and a thumbnail. The filename did not
 change when the id's meaning did, so a listing of `<data.dir>/thumbnails/`
 now yields every live capability in the library at once, with no key. The
-[#202](https://github.com/juthoff/Media-Player/issues/202) work that set the
+[#202](https://github.com/juthoff/Media-Player-archive/issues/202) work that set the
 cache's modes — a 0750 directory, 0640 frames, and `tightenThumbnailDir`
 narrowing a directory that arrived wider — was about a *writer*: someone with
 access to the cache could replace a frame under a name they could derive. It

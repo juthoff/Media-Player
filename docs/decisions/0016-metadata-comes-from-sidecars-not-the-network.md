@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted 2026-10-29, for [#583](https://github.com/juthoff/Media-Player/issues/583). Extends
+Accepted 2026-10-29, for [#583](https://github.com/juthoff/Media-Player-archive/issues/583). Extends
 [0001](0001-server-does-not-run-on-the-nas.md) and [0006](0006-lan-only-plain-http.md), which
 both stand: the share stays read-only and the server still makes no connection beyond the LAN.
 This record settles where a title's descriptive text may come from, given those two.

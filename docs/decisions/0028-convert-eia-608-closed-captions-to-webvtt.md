@@ -3,12 +3,12 @@
 ## Status
 
 Accepted 2026-11-12, for
-[#636](https://github.com/juthoff/Media-Player/issues/636). Extends
+[#636](https://github.com/juthoff/Media-Player-archive/issues/636). Extends
 [0019](0019-select-tracks-in-the-player-and-convert-subtitles-once-at-scan-time.md),
 which stands: subtitles are still converted once, at scan time, by the same
 bounded `ffmpeg` run, and its list of converted codecs gains one name.
 Corrected 2026-11-12 for
-[#676](https://github.com/juthoff/Media-Player/issues/676): the decision
+[#676](https://github.com/juthoff/Media-Player-archive/issues/676): the decision
 stands, but a statement of fact in it does not — see **Corrections** at the end.
 
 ## Context
@@ -17,7 +17,7 @@ stands, but a statement of fact in it does not — see **Corrections** at the en
 other codec as unsupported. iTunes-style files carry closed captions as a `c608`
 track, which `ffprobe` reports as a subtitle stream named `eia_608` with no
 disposition flag set
-([#633](https://github.com/juthoff/Media-Player/issues/633)). #633 marked such a
+([#633](https://github.com/juthoff/Media-Player-archive/issues/633)). #633 marked such a
 track hearing-impaired by its codec, but left the codec off the converted list
 until a real file had been shown to convert. Until then, the viewers the track is
 flagged for got nothing from it.
@@ -81,7 +81,7 @@ nothing here decides it.
 ## Corrections
 
 Corrected 2026-11-12 for
-[#676](https://github.com/juthoff/Media-Player/issues/676). The decision above
+[#676](https://github.com/juthoff/Media-Player-archive/issues/676). The decision above
 stands: `eia_608` is converted with `cc_dec`. One statement of fact in it does
 not.
 

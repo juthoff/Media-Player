@@ -2,14 +2,14 @@
 
 ## Status
 
-Accepted 2026-11-10, for [#360](https://github.com/juthoff/Media-Player/issues/360). Extends
+Accepted 2026-11-10, for [#360](https://github.com/juthoff/Media-Player-archive/issues/360). Extends
 [0006](0006-lan-only-plain-http.md). That record's 2026-09-06 correction names the binding of a
 claim to the address that opened the attempt as one of the mitigations for pairing over plain HTTP.
 This record settles how literal that address is, and 0006 still stands.
 
 ## Context
 
-[#83](https://github.com/juthoff/Media-Player/issues/83) bound a pairing attempt to the address that
+[#83](https://github.com/juthoff/Media-Player-archive/issues/83) bound a pairing attempt to the address that
 opened it. `startPairing` records `clientAddr(r)`, which is the host half of the connection's
 `RemoteAddr` with the port dropped. Once the attempt is approved, `claimPairing` hands over the token
 only to a request from the same string (`open_addr = ?` in `storage.PairingRepo.Claim`). A claim
@@ -99,7 +99,7 @@ The residual is accepted for three reasons:
   address, such as folding a prefix, mapping a family or honouring a forwarded header, changes who
   may claim an attempt, and needs a record that supersedes this one.
 - If the deployment ever sits behind a proxy that rewrites the source address
-  ([#85](https://github.com/juthoff/Media-Player/issues/85)), every claim arrives from the proxy's
+  ([#85](https://github.com/juthoff/Media-Player-archive/issues/85)), every claim arrives from the proxy's
   address. The binding would then pass every claim rather than refuse legitimate ones, which is a
   separate weakening tracked there. [0029](0029-attribute-pairing-through-an-explicitly-trusted-proxy.md)
   settles it: from a configured proxy, the client it forwards for is the address, still taken

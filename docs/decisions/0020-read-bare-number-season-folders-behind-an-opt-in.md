@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted 2026-10-31, for [#613](https://github.com/juthoff/Media-Player/issues/613). Widens the
+Accepted 2026-10-31, for [#613](https://github.com/juthoff/Media-Player-archive/issues/613). Widens the
 season-folder rule the [README](../../README.md#episode-numbering) and
 `server/internal/naming` state. That rule was never recorded here, so nothing is superseded.
 

@@ -4,12 +4,12 @@
 
 Accepted, 2026-08-14. Taken when the monorepo was scaffolded and recorded only
 in `.npmrc` and `docs/architecture.md`, never in the project README; written up
-here on 2026-08-18 for [#24](https://github.com/juthoff/Media-Player/issues/24).
+here on 2026-08-18 for [#24](https://github.com/juthoff/Media-Player-archive/issues/24).
 Follows from [0004](0004-react-pwa-instead-of-native-ios.md) and
 [0007](0007-openapi-as-the-shared-contract.md), which are why the repository
 holds TypeScript workspaces at all.
 Corrected 2026-12-07 for
-[#1440](https://github.com/juthoff/Media-Player/issues/1440): the decision
+[#1440](https://github.com/juthoff/Media-Player-archive/issues/1440): the decision
 stands, but the Node version it names does not — see **Corrections** at the end.
 
 ## Context
@@ -78,7 +78,7 @@ Node 22 or newer and npm 10 or newer are required, enforced by `engines` and
 ## Corrections
 
 Corrected 2026-12-07 for
-[#1440](https://github.com/juthoff/Media-Player/issues/1440). The decision above
+[#1440](https://github.com/juthoff/Media-Player-archive/issues/1440). The decision above
 stands: npm workspaces are still the only supported layout, with one root
 lockfile and every command run from the root. One statement of fact in it does
 not.

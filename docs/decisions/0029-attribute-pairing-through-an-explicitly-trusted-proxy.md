@@ -2,13 +2,13 @@
 
 ## Status
 
-Accepted 2026-11-12, for [#85](https://github.com/juthoff/Media-Player/issues/85). Amends
+Accepted 2026-11-12, for [#85](https://github.com/juthoff/Media-Player-archive/issues/85). Amends
 [0027](0027-bind-a-pairing-claim-to-the-literal-source-address.md) in one respect only: the address a
 pairing claim is bound to may now come from a forwarded header, when the request comes from a
 configured proxy. Everything else in 0027 stands. In particular, the address is still taken
 literally, with nothing folded.
 
-Amended 2026-11-16 by [#765](https://github.com/juthoff/Media-Player/issues/765): a second list,
+Amended 2026-11-16 by [#765](https://github.com/juthoff/Media-Player-archive/issues/765): a second list,
 `http.trustedHops`, names addresses that are skipped as hops in the header but never trusted as the
 connecting peer. See the last paragraph of the Decision.
 
@@ -26,9 +26,9 @@ Three things key on the address a pairing request is attributed to:
 
 - the pairing rate limit (`limitPairing`);
 - the per-address-group cap on open attempts, from
-  [#84](https://github.com/juthoff/Media-Player/issues/84);
+  [#84](https://github.com/juthoff/Media-Player-archive/issues/84);
 - the binding of a claim to the address that opened the attempt, from
-  [#83](https://github.com/juthoff/Media-Player/issues/83).
+  [#83](https://github.com/juthoff/Media-Player-archive/issues/83).
 
 Until now that address was always the connection's own `RemoteAddr`. The server reaches the
 household directly on the LAN ([0006](0006-lan-only-plain-http.md)), so an `X-Forwarded-For` header
@@ -109,7 +109,7 @@ effect, because no header is read.
   header. Until #765 that held for `172.30.32.1` too, so anything connecting from the host's gateway
   could forge the header. Moving `.1` to `http.trustedHops` closed that. An add-on install whose
   saved options still list `.1` under `trusted_proxies` keeps the old exposure until the entry is
-  moved ([#764](https://github.com/juthoff/Media-Player/issues/764)).
+  moved ([#764](https://github.com/juthoff/Media-Player-archive/issues/764)).
 - Skipping a hop trusts that whatever connected to the Supervisor from `.1` was Core. A
   host-namespace process holding a valid Home Assistant Ingress session can connect to the
   Supervisor itself and write the entry left of `.1`. Its header cannot be told apart from Core's.

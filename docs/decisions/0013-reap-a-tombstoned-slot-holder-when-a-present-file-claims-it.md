@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted 2026-10-28, for [#375](https://github.com/juthoff/Media-Player/issues/375).
+Accepted 2026-10-28, for [#375](https://github.com/juthoff/Media-Player-archive/issues/375).
 Extends [0011](0011-tombstone-and-reap-vanished-media-files.md), which stands: a
 vanished file is still tombstoned rather than deleted, and still reaped once the
 thirty-day window has passed. This record settles the one case in which that

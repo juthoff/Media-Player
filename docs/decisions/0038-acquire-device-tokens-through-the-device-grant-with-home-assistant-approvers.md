@@ -2,14 +2,14 @@
 
 ## Status
 
-Accepted 2026-12-08, for [#1293](https://github.com/juthoff/Media-Player/issues/1293). Extends
+Accepted 2026-12-08, for [#1293](https://github.com/juthoff/Media-Player-archive/issues/1293). Extends
 [0029](0029-attribute-pairing-through-an-explicitly-trusted-proxy.md), whose list of trusted proxies
 now also decides whether a request's Home Assistant identity is believed, and
 [0026](0026-keep-the-device-token-in-localstorage.md), which said where the web client keeps its
 token but not how a household member gets one without the admin token. Both stand.
 
 The Supervisor behaviour this rests on was observed on a real Raspberry Pi on 2026-12-08
-([#1294](https://github.com/juthoff/Media-Player/issues/1294); the record is in
+([#1294](https://github.com/juthoff/Media-Player-archive/issues/1294); the record is in
 [`deploy/addon/README.md`](../../deploy/addon/README.md)).
 
 Extended 2026-12-09 by [0039](0039-a-home-assistant-user-has-no-device.md), which settles what
@@ -68,7 +68,7 @@ approved*. No client ever holds a Home Assistant token.
 **Every Home Assistant user may approve a device**, not only administrators. Household members pair
 their own phones and tablets. `X-Remote-User-Groups` is therefore not consulted for approval. The
 add-on manifest sets `panel_admin: false` so that a non-admin can reach the panel at all; that change
-ships with the approval page ([#1296](https://github.com/juthoff/Media-Player/issues/1296)), and what
+ships with the approval page ([#1296](https://github.com/juthoff/Media-Player-archive/issues/1296)), and what
 a non-admin's Ingress requests carry under it is checked on the Pi then.
 
 **The approver is recorded.** A device approved by a Home Assistant user stores that user's id and
@@ -79,7 +79,7 @@ it.
 request body (never the path, which would put a live code into access logs) and returns the waiting
 device's name and expiry without approving anything. It answers the same `404` for an unknown and an
 expired code, and it shares the user-code rate limit with `approvePairing`. The page shows the name
-through `IsolatedText` ([#370](https://github.com/juthoff/Media-Player/issues/370)) and asks whether
+through `IsolatedText` ([#370](https://github.com/juthoff/Media-Player-archive/issues/370)) and asks whether
 this is the user's own device: the remote-phishing mitigation of RFC 8628 §5.4. There is no list of
 pending attempts: a list lets a user tap an attacker's attempt without ever comparing codes, which
 defeats the confirmation.
@@ -92,9 +92,9 @@ address as each device sees it.
 **A request through Ingress is authorised by the Home Assistant identity alone.** The sidebar then
 needs no pairing, and no device token sits in `localStorage` on Home Assistant's origin, which
 removes the exposure 0026 accepted for
-[#1271](https://github.com/juthoff/Media-Player/issues/1271). The same peer rule decides it. This is
+[#1271](https://github.com/juthoff/Media-Player-archive/issues/1271). The same peer rule decides it. This is
 built as its own change, after approval through Ingress
-([#1295](https://github.com/juthoff/Media-Player/issues/1295)) has landed. Until then, the sidebar
+([#1295](https://github.com/juthoff/Media-Player-archive/issues/1295)) has landed. Until then, the sidebar
 pairs like any other client.
 
 ## Alternatives considered and rejected

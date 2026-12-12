@@ -5,14 +5,14 @@
 Accepted, 2026-08-14. Taken during planning and first recorded in the project
 README; transcribed here in full.
 Corrected 2026-09-06 for
-[#31](https://github.com/juthoff/Media-Player/issues/31): the decision stands,
+[#31](https://github.com/juthoff/Media-Player-archive/issues/31): the decision stands,
 but two statements of fact in it do not — see **Corrections** at the end.
 Extended 2026-10-29 by [0016](0016-metadata-comes-from-sidecars-not-the-network.md), which rules
 out fetching a title's metadata from the network on the strength of this record.
 Extended 2026-10-30 by [0017](0017-answer-only-to-host-names-public-dns-cannot-produce.md), which
 enforces against DNS rebinding the boundary this record assumes.
 Corrected 2026-10-30 for
-[#373](https://github.com/juthoff/Media-Player/issues/373): a signed URL's
+[#373](https://github.com/juthoff/Media-Player-archive/issues/373): a signed URL's
 lifetime is measured on a clock that can read behind — see **Corrections**.
 Extended 2026-11-09 by [0026](0026-keep-the-device-token-in-localstorage.md), which settles where
 the web client keeps its device token, given that this record rules out secure cookies.
@@ -70,16 +70,16 @@ stream URLs are signed with an HMAC so a URL cannot be shared or guessed.
   sends no CORS headers, but that only blocks requests the browser preflights.
   So every request body must be `application/json`, which a cross-origin page
   can send only after a preflight
-  ([#359](https://github.com/juthoff/Media-Player/issues/359)). Without that
+  ([#359](https://github.com/juthoff/Media-Player-archive/issues/359)). Without that
   rule, a `text/plain` POST could open pairing attempts against the
   credential-free routes from any tab. DNS rebinding gets around both,
   because the page then counts as same-origin; that is
-  [#372](https://github.com/juthoff/Media-Player/issues/372).
+  [#372](https://github.com/juthoff/Media-Player-archive/issues/372).
 
 ## Corrections
 
 Corrected 2026-09-06 for
-[#31](https://github.com/juthoff/Media-Player/issues/31). The decision above
+[#31](https://github.com/juthoff/Media-Player-archive/issues/31). The decision above
 stands: the server is still LAN-only, plain HTTP, with device tokens and
 HMAC-signed stream URLs as the mechanism the lack of TLS forces. Two
 statements of fact in it do not hold as written.
@@ -97,7 +97,7 @@ statements of fact in it do not hold as written.
 - **"Traffic is unencrypted on the local network. Accepted: the threat model
   is a home LAN, and the content is a personal video collection."** Written
   when credential issuance was explicitly out of band — the v1 contract had
-  no pairing endpoint. [#28](https://github.com/juthoff/Media-Player/issues/28)
+  no pairing endpoint. [#28](https://github.com/juthoff/Media-Player-archive/issues/28)
   moved pairing onto the wire, which widens what an on-path observer gets:
   sniffing an `Authorization` header only clones a device already approved,
   but sniffing a pairing exchange lets an attacker enrol an *additional*
@@ -113,7 +113,7 @@ statements of fact in it do not hold as written.
   can claim from the victim's own. This record's original acceptance did not
   have that exposure in view.
 
-  [#362](https://github.com/juthoff/Media-Player/issues/362) gives back part
+  [#362](https://github.com/juthoff/Media-Player-archive/issues/362) gives back part
   of that binding, deliberately and for one kind of code only. The
   per-address-group cap cannot tell a flood from the household on a LAN that
   shares one IPv6 `/64`, so `issuePairing` lets someone holding the admin
@@ -125,7 +125,7 @@ statements of fact in it do not hold as written.
   Attempts opened through `startPairing` keep the address binding unchanged.
 
 Corrected 2026-10-30 for
-[#373](https://github.com/juthoff/Media-Player/issues/373). The round above
+[#373](https://github.com/juthoff/Media-Player-archive/issues/373). The round above
 says a signed URL "cannot outlive its signed lifetime". That holds only as
 measured by the server's clock, and the Pi has no battery-backed RTC: before
 NTP first synchronises after a boot, or after a backward step, that clock reads

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted 2026-10-28, for [#376](https://github.com/juthoff/Media-Player/issues/376).
+Accepted 2026-10-28, for [#376](https://github.com/juthoff/Media-Player-archive/issues/376).
 Extends [0011](0011-tombstone-and-reap-vanished-media-files.md), which stands: a
 vanished file is still tombstoned rather than deleted, and still reaped once the
 thirty-day window has passed. This record settles a second case in which that
@@ -131,7 +131,7 @@ its ceilings, and for every tombstone the early reap does not need.
 ## Corrections
 
 Corrected 2026-11-11 for
-[#562](https://github.com/juthoff/Media-Player/issues/562). The decision above
+[#562](https://github.com/juthoff/Media-Player-archive/issues/562). The decision above
 stands: a tombstone counts against both ceilings exactly as a live row does, and
 `loadRoot` reaps the oldest of them to fit. One statement of fact in it does not.
 

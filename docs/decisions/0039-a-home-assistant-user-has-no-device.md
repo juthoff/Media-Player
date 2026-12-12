@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted 2026-12-09, for [#1560](https://github.com/juthoff/Media-Player/issues/1560). Extends
+Accepted 2026-12-09, for [#1560](https://github.com/juthoff/Media-Player-archive/issues/1560). Extends
 [0038](0038-acquire-device-tokens-through-the-device-grant-with-home-assistant-approvers.md), which
 stands: a request through Ingress is authorised by the Home Assistant identity alone. That record
 left open what such a request is where the server names a device today, and this one settles it.
@@ -78,7 +78,7 @@ examined: a stale one does not refuse the request, and a valid one is not marked
   makes, so the token it stored is never examined: the device it paired as is not marked as seen,
   and revoking that device does not stop that browser. In `listDevices` such a device looks like
   one that has gone quiet, and is not. Ended by
-  [#1583](https://github.com/juthoff/Media-Player/issues/1583): the web client now asks the server
+  [#1583](https://github.com/juthoff/Media-Player-archive/issues/1583): the web client now asks the server
   whether it accepts the identity and, where it does, shows no pairing screen, removes the token
   an earlier version stored and sends none. A device paired through the sidebar before that stays
   in `listDevices`, unused, until an administrator revokes it.

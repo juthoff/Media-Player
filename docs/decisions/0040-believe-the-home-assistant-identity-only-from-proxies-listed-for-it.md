@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted 2026-12-09, for [#1584](https://github.com/juthoff/Media-Player/issues/1584). Extends
+Accepted 2026-12-09, for [#1584](https://github.com/juthoff/Media-Player-archive/issues/1584). Extends
 [0029](0029-attribute-pairing-through-an-explicitly-trusted-proxy.md) and
 [0038](0038-acquire-device-tokens-through-the-device-grant-with-home-assistant-approvers.md), which
 both stand. 0029's `http.trustedProxies` goes back to deciding only whose `X-Forwarded-For` is read.
@@ -14,12 +14,12 @@ quotes the older list and is read with this one.
 
 0038 let the list 0029 introduced decide a second thing. A peer in `http.trustedProxies` had its
 `X-Forwarded-For` read, and it also had its `X-Remote-User-Id` believed. Since
-[#1295](https://github.com/juthoff/Media-Player/issues/1295) that identity approves a pairing, and
-since [#1560](https://github.com/juthoff/Media-Player/issues/1560) it reads the library, mints
+[#1295](https://github.com/juthoff/Media-Player-archive/issues/1295) that identity approves a pairing, and
+since [#1560](https://github.com/juthoff/Media-Player-archive/issues/1560) it reads the library, mints
 stream URLs and writes progress with no credential at all.
 
 The two trusts are not the same trust. The Supervisor replaces the `X-Remote-User-*` headers with
-the logged-in user's own values ([#1294](https://github.com/juthoff/Media-Player/issues/1294)). An
+the logged-in user's own values ([#1294](https://github.com/juthoff/Media-Player-archive/issues/1294)). An
 ordinary reverse proxy such as nginx, Caddy, Traefik or a tunnel appends to `X-Forwarded-For` and
 passes every other request header on as the client wrote it. The README told a standalone operator
 to list such a proxy in `http.trustedProxies` so that pairing is attributed per client. Anyone who

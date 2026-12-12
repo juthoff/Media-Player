@@ -3,8 +3,8 @@
 ## Status
 
 Accepted 2026-10-31, for
-[#603](https://github.com/juthoff/Media-Player/issues/603), ahead of the rest of
-[#602](https://github.com/juthoff/Media-Player/issues/602). Extends
+[#603](https://github.com/juthoff/Media-Player-archive/issues/603), ahead of the rest of
+[#602](https://github.com/juthoff/Media-Player-archive/issues/602). Extends
 [0005](0005-direct-play-only.md), which stands: no file's video or audio is ever
 re-encoded, originals are still range-served, and only `.mp4` and `.m4v` are
 indexed. This record settles which tracks a viewer may choose among, how

@@ -2,12 +2,12 @@
 
 ## Status
 
-Accepted 2026-09-07, for [#99](https://github.com/juthoff/Media-Player/issues/99), and recorded
+Accepted 2026-09-07, for [#99](https://github.com/juthoff/Media-Player-archive/issues/99), and recorded
 then only in `server/internal/api/body.go` and in the contract's description of
 `ScanRequest.allowEmptyRoot`; its rationale was corrected on 2026-10-28 for
-[#377](https://github.com/juthoff/Media-Player/issues/377) and the behaviour pinned by tests for
-[#378](https://github.com/juthoff/Media-Player/issues/378). Written up here on 2026-10-30 for
-[#379](https://github.com/juthoff/Media-Player/issues/379), so that both of those places point at
+[#377](https://github.com/juthoff/Media-Player-archive/issues/377) and the behaviour pinned by tests for
+[#378](https://github.com/juthoff/Media-Player-archive/issues/378). Written up here on 2026-10-30 for
+[#379](https://github.com/juthoff/Media-Player-archive/issues/379), so that both of those places point at
 one argument instead of each carrying a copy of it.
 
 ## Context
@@ -61,7 +61,7 @@ this as observable behaviour on `ScanRequest`, and every other closed request bo
   first mis-cased name that was not refused, and a maintainer would take it for an oversight and
   "fix" it without the argument above.
 - **State the rule on every closed body.** Rejected for the reason this record exists: five copies
-  of one argument drift apart, and [#377](https://github.com/juthoff/Media-Player/issues/377) found
+  of one argument drift apart, and [#377](https://github.com/juthoff/Media-Player-archive/issues/377) found
   the two that existed already had. The rule is stated once, on `ScanRequest`, and the others
   point at it.
 

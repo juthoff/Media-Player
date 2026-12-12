@@ -7,7 +7,7 @@ README; transcribed here in full. Follows from
 [0003](0003-write-the-server-in-go.md) and
 [0004](0004-react-pwa-instead-of-native-ios.md).
 Corrected 2026-08-18 for
-[#37](https://github.com/juthoff/Media-Player/issues/37): the decision stands,
+[#37](https://github.com/juthoff/Media-Player-archive/issues/37): the decision stands,
 but statements of fact in it do not — see **Corrections** at the end.
 Extended by [0031](0031-serve-the-web-client-outside-the-contract.md), which
 keeps the embedded web client's static files out of the contract.
@@ -74,7 +74,7 @@ the contract change that produced them, and never hand-edited.
 ## Corrections
 
 Corrected 2026-08-18 for
-[#37](https://github.com/juthoff/Media-Player/issues/37). The decision above
+[#37](https://github.com/juthoff/Media-Player-archive/issues/37). The decision above
 stands: `contracts/openapi.yaml` is still the single source of truth and every
 client is still generated from it. Three statements of fact about the generated
 output and the guard around it were wrong when they were written — the record

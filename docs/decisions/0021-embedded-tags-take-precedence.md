@@ -2,8 +2,8 @@
 
 ## Status
 
-Accepted 2026-11-01, for [#599](https://github.com/juthoff/Media-Player/issues/599), part of
-[#597](https://github.com/juthoff/Media-Player/issues/597). Supersedes
+Accepted 2026-11-01, for [#599](https://github.com/juthoff/Media-Player-archive/issues/599), part of
+[#597](https://github.com/juthoff/Media-Player-archive/issues/597). Supersedes
 [0016](0016-metadata-comes-from-sidecars-not-the-network.md) in part: its rule that a title's
 description comes from the `.nfo` sidecar alone, its rejection of the description embedded in the
 MP4 as the primary route, and its rule that titles, years and episode numbers come from paths
@@ -20,7 +20,7 @@ genres to this record's table: `©gen` first, then the `.nfo` sidecar's `<genre>
 
 ## Context
 
-Since [#598](https://github.com/juthoff/Media-Player/issues/598) the probe decodes `format.tags` —
+Since [#598](https://github.com/juthoff/Media-Player-archive/issues/598) the probe decodes `format.tags` —
 the MP4 atoms `©nam`, `©day`, `ldes`/`desc`/`©cmt`, `tvsh`, `tvsn`, `tves` and more — and stores
 them on `media_file`. Nothing indexed from them. A title's name, year and numbers still came from
 its path, its description from a sidecar.

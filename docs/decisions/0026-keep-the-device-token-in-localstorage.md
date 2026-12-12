@@ -2,22 +2,22 @@
 
 ## Status
 
-Accepted 2026-11-09, for [#641](https://github.com/juthoff/Media-Player/issues/641). Extends
+Accepted 2026-11-09, for [#641](https://github.com/juthoff/Media-Player-archive/issues/641). Extends
 [0006](0006-lan-only-plain-http.md), whose consequence that authentication cannot lean on secure
 cookies or the Web Crypto API leaves open where a browser keeps the device token it is issued.
 
 Consequences added since acceptance, the decision unchanged: the device a refused write orphans
-([#1314](https://github.com/juthoff/Media-Player/issues/1314)), Safari's storage eviction
-([#1298](https://github.com/juthoff/Media-Player/issues/1298)), and, accepted 2026-12-05, the
+([#1314](https://github.com/juthoff/Media-Player-archive/issues/1314)), Safari's storage eviction
+([#1298](https://github.com/juthoff/Media-Player-archive/issues/1298)), and, accepted 2026-12-05, the
 Home Assistant origin the token shares under Ingress
-([#1271](https://github.com/juthoff/Media-Player/issues/1271)); the pairing screen the fourth
+([#1271](https://github.com/juthoff/Media-Player-archive/issues/1271)); the pairing screen the fourth
 consequence anticipated now exists.
 
 Extended 2026-12-08 by [0038](0038-acquire-device-tokens-through-the-device-grant-with-home-assistant-approvers.md),
 which settles how a household member acquires the token without the admin token, and under which a
 request through Ingress is authorised by the Home Assistant identity instead of a stored token. The
 web client relies on that since 2026-12-09
-([#1583](https://github.com/juthoff/Media-Player/issues/1583)): where the server accepts the
+([#1583](https://github.com/juthoff/Media-Player-archive/issues/1583)): where the server accepts the
 identity it stores no token, which narrows the last consequence below.
 
 ## Context

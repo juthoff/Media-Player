@@ -2,9 +2,9 @@
 
 ## Status
 
-Accepted, 2026-09-05. Settles [#26](https://github.com/juthoff/Media-Player/issues/26).
+Accepted, 2026-09-05. Settles [#26](https://github.com/juthoff/Media-Player-archive/issues/26).
 Extended 2026-09-08 by [0012](0012-keep-the-image-id-as-the-cache-filename.md)
-for [#354](https://github.com/juthoff/Media-Player/issues/354): the id is also
+for [#354](https://github.com/juthoff/Media-Player-archive/issues/354): the id is also
 the cached frame's filename on disk, and 0012 records why that exposure is
 accepted rather than renamed away.
 
@@ -113,7 +113,7 @@ question, addressed honestly in Consequences rather than assumed away.
   See `library.ImageID` for what that costs.
 - Producing an id without the key is infeasible, but *reaching* one a legitimate
   caller already produced is not gated on holding the key at all, the same
-  gap [#31](https://github.com/juthoff/Media-Player/issues/31) records for
+  gap [#31](https://github.com/juthoff/Media-Player-archive/issues/31) records for
   stream URLs: this server runs on plain HTTP by [0006](0006-lan-only-plain-http.md),
   so a passive observer on the LAN segment collects an id from a poster
   request the same way one could collect a stream URL, with no time bound
@@ -131,7 +131,7 @@ question, addressed honestly in Consequences rather than assumed away.
   `claimPairing` as the fifth route this API leaves reachable with no
   credential — `server/internal/api/auth.go`'s `openPatterns` and the two
   test files that mirror it by design record the full, closed set.
-- [#196](https://github.com/juthoff/Media-Player/issues/196) can now implement
+- [#196](https://github.com/juthoff/Media-Player-archive/issues/196) can now implement
   serving against a fixed contract: read the cached file for the id, answer
   `404` for one with no file, and validate the id's shape before it is ever
   joined into a path — none of that depends on how the id reached the client.
@@ -144,7 +144,7 @@ question, addressed honestly in Consequences rather than assumed away.
   having claimed the opposite before this record was written. #196 closed the
   gap with `imageIDPattern` in `server/internal/api/image.go`, first as the
   contract's `Id` pattern, and
-  [#364](https://github.com/juthoff/Media-Player/issues/364) tightened it to
+  [#364](https://github.com/juthoff/Media-Player-archive/issues/364) tightened it to
   exactly the shape `library.ImageID` mints: the contract's pattern admits
   uppercase, so an uppercased id passed it and was then served from a
   case-insensitive filesystem (APFS, an SMB share) with the lowercase frame
