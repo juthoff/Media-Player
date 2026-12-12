@@ -73,13 +73,13 @@ which compose runs the same way.
 
 **Why a second image.** The add-on's base is Home Assistant's aarch64 Debian image, pinned by
 digest because the add-on's memory limits were measured against exactly that image
-([#716](https://github.com/juthoff/Media-Player/issues/716)). Making the add-on multi-arch would
+([#716](https://github.com/juthoff/Media-Player-archive/issues/716)). Making the add-on multi-arch would
 ship it on a platform nobody measured, and the add-on only ever runs on the Pi
 ([ADR 0002](../../docs/decisions/0002-run-as-a-home-assistant-add-on.md)). This image leaves the
 add-on untouched and puts the second architecture somewhere it cannot affect the deployment.
 
 **Same Debian release, same ffmpeg.** trixie is the release under the add-on's base, so both
-images run `ffmpeg` 7.1 ([#1434](https://github.com/juthoff/Media-Player/issues/1434)). A behaviour seen in a container on a laptop is then the behaviour the Pi
+images run `ffmpeg` 7.1 ([#1434](https://github.com/juthoff/Media-Player-archive/issues/1434)). A behaviour seen in a container on a laptop is then the behaviour the Pi
 will show. `ffmpeg` floats within that release for the add-on's reason: Debian drops superseded
 versions from the archive, so an exact pin breaks the build at the next security update. The build
 refuses an `ffmpeg` without `cc_dec` or `lavfi`

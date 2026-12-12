@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted 2026-11-06, for [#608](https://github.com/juthoff/Media-Player/issues/608). Extends
+Accepted 2026-11-06, for [#608](https://github.com/juthoff/Media-Player-archive/issues/608). Extends
 [0019](0019-select-tracks-in-the-player-and-convert-subtitles-once-at-scan-time.md), which left
 open how the operation serving a cached subtitle is authorised; everything 0019 decided stands,
 including the three things it fixed whatever this record chose. Leaves

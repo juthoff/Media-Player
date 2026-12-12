@@ -3,8 +3,8 @@
 ## Status
 
 Accepted, 2026-11-25, for
-[#758](https://github.com/juthoff/Media-Player/issues/758), a follow-up of
-[#755](https://github.com/juthoff/Media-Player/issues/755).
+[#758](https://github.com/juthoff/Media-Player-archive/issues/758), a follow-up of
+[#755](https://github.com/juthoff/Media-Player-archive/issues/755).
 
 ## Context
 
@@ -84,7 +84,7 @@ from Go.
 
 ## Corrections
 
-- 2026-12-08 ([#1434](https://github.com/juthoff/Media-Player/issues/1434)):
+- 2026-12-08 ([#1434](https://github.com/juthoff/Media-Player-archive/issues/1434)):
   both images moved from Debian bookworm to trixie. `util-linux` is still an
   essential package there (2.41.5), so the `prlimit` alternative above still
   adds no dependency, and the reasons it was rejected are unchanged.

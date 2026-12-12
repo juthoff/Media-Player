@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted 2026-10-30, for [#372](https://github.com/juthoff/Media-Player/issues/372). Extends
+Accepted 2026-10-30, for [#372](https://github.com/juthoff/Media-Player-archive/issues/372). Extends
 [0006](0006-lan-only-plain-http.md), which stands: the server is still LAN-only over plain HTTP.
 This record settles how the server holds that boundary against a browser inside it.
 
@@ -12,7 +12,7 @@ This record settles how the server holds that boundary against a browser inside 
 and is reachable only by a direct connection from the home network. Its own consequences already
 note the gap in that. Any page open in a household browser can send requests to the server, and
 while the same-origin policy and the `application/json` body requirement
-([#359](https://github.com/juthoff/Media-Player/issues/359)) stop a cross-origin page from reading
+([#359](https://github.com/juthoff/Media-Player-archive/issues/359)) stop a cross-origin page from reading
 an answer or sending a body without a preflight, DNS rebinding goes around both.
 
 The attack needs nothing but a domain. A page is served from a name its owner controls; the owner
@@ -20,7 +20,7 @@ then re-points that name, with a short TTL, at the server's LAN address. The bro
 it is talking to the page's own origin, so every request the page sends to that name now reaches
 the server as same-origin, and the page reads the answers. From inside the household's browser it
 can map the route table — 401 against 404, the fingerprint
-[#88](https://github.com/juthoff/Media-Player/issues/88) accepted as a residual partly because only
+[#88](https://github.com/juthoff/Media-Player-archive/issues/88) accepted as a residual partly because only
 a host on the LAN could probe it — spend the pairing routes' rate-limit budget, and open pairing attempts that an approver then sees
 on the admin screen. Every one of those is something 0006 assumed only a LAN host could do.
 
@@ -73,7 +73,7 @@ limit.**
   same-origin: its `Origin` names the same attacker-controlled host its `Host` does, so it adds
   nothing to the check, and many requests — a navigation, a `<video>` fetch — send no `Origin` at
   all. Cross-origin simple requests are a different problem, settled by the body media-type rule
-  ([#359](https://github.com/juthoff/Media-Player/issues/359)).
+  ([#359](https://github.com/juthoff/Media-Player-archive/issues/359)).
 - **Suffix or wildcard entries** such as `*.fritz.box`. Rejected because a suffix is safe only for
   a zone the household controls end to end, which is hard to state and easy to get wrong, and the
   real case is one name for one server. The configuration refuses a leading dot or a `*` with

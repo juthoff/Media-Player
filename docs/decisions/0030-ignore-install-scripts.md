@@ -3,11 +3,11 @@
 ## Status
 
 Accepted, 2026-11-14, for
-[#19](https://github.com/juthoff/Media-Player/issues/19). Extends
+[#19](https://github.com/juthoff/Media-Player-archive/issues/19). Extends
 [0008](0008-npm-workspaces.md), which still stands and is why the setting lives
 in the root `.npmrc`.
 Corrected 2026-12-08 for
-[#1552](https://github.com/juthoff/Media-Player/issues/1552): the decision
+[#1552](https://github.com/juthoff/Media-Player-archive/issues/1552): the decision
 stands, but the inventory test does not catch every installer — see
 **Corrections** at the end.
 
@@ -96,7 +96,7 @@ a `npm rebuild` step.
 ## Corrections
 
 Corrected 2026-12-08 for
-[#1552](https://github.com/juthoff/Media-Player/issues/1552). The decision above
+[#1552](https://github.com/juthoff/Media-Player-archive/issues/1552). The decision above
 stands: no dependency's install script runs, and the allowlist is still empty.
 One statement of fact in it does not.
 

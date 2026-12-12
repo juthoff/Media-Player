@@ -3,7 +3,7 @@
 ## Status
 
 Accepted, 2026-11-14, for
-[#21](https://github.com/juthoff/Media-Player/issues/21). Extends
+[#21](https://github.com/juthoff/Media-Player-archive/issues/21). Extends
 [0007](0007-openapi-as-the-shared-contract.md), which still stands: every
 operation a client calls is defined in the contract. This record settles that
 the files of the client itself are not such an operation.

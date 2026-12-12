@@ -2,13 +2,13 @@
 
 ## Status
 
-Accepted 2026-09-07, for [#98](https://github.com/juthoff/Media-Player/issues/98).
+Accepted 2026-09-07, for [#98](https://github.com/juthoff/Media-Player-archive/issues/98).
 Extended 2026-10-28 by [0013](0013-reap-a-tombstoned-slot-holder-when-a-present-file-claims-it.md)
-for [#375](https://github.com/juthoff/Media-Player/issues/375): a tombstoned file a complete walk
+for [#375](https://github.com/juthoff/Media-Player-archive/issues/375): a tombstoned file a complete walk
 confirmed gone is reaped at once when a present file claims its episode slot, closing the
 thirty-day collision this record's Consequences describe.
 Extended 2026-10-28 by [0014](0014-reap-the-oldest-tombstones-when-a-root-is-over-its-index-ceiling.md)
-for [#376](https://github.com/juthoff/Media-Player/issues/376): a root over its index ceiling first
+for [#376](https://github.com/juthoff/Media-Player-archive/issues/376): a root over its index ceiling first
 reaps just enough of its oldest tombstones to fit, sparing any this scan's walk found present, so
 tombstones alone no longer hold a root refused for the length of the window.
 
@@ -148,7 +148,7 @@ days rather than incurred the instant a scan first notices the file is gone.
   thumbnail (owned by `movie`/`episode.image_id`, which tombstoning does not touch) is not yet
   eligible for the sweep that reclaims a thumbnail nothing points at any more. That last point is
   a genuine, if minor, behaviour change this decision does not fully close — tracked as
-  [#374](https://github.com/juthoff/Media-Player/issues/374) rather than solved here, since it
+  [#374](https://github.com/juthoff/Media-Player-archive/issues/374) rather than solved here, since it
   costs disk space rather than correctness. *Since closed:* #374 made `ImageRepo.ReferencedIDs`
   count only titles whose file is live and kept the scanner from re-sparing a tombstoned file's
   frame, so the frame — and the `getImage` id naming it — goes with the first sweep after the
@@ -169,7 +169,7 @@ days rather than incurred the instant a scan first notices the file is gone.
   still held and is reported as a conflict (the existing `ReasonEpisodeSlotHeld` machinery, not a
   crash) rather than replacing it, until the old row is reaped. Before this decision a rename
   resolved within the scan that saw both halves of it; now it can take up to the retention window.
-  Tracked as [#375](https://github.com/juthoff/Media-Player/issues/375) rather than fixed here — the
+  Tracked as [#375](https://github.com/juthoff/Media-Player-archive/issues/375) rather than fixed here — the
   contained fix (reaping a tombstoned slot-holder early when something new claims its slot, rather
   than waiting out the window) is its own piece of design, not a corollary of this decision.
 - **`maxIndexedFiles`' ceiling counts a tombstoned row the same as a live one, for the same thirty
@@ -178,14 +178,14 @@ days rather than incurred the instant a scan first notices the file is gone.
   refused every scan, including the one that would eventually reap enough of them to relieve it,
   for the length of the retention window. Ordinary churn on a large, active library can reach this,
   not only a hostile write. Tracked as
-  [#376](https://github.com/juthoff/Media-Player/issues/376) — the fix needs its own design
+  [#376](https://github.com/juthoff/Media-Player-archive/issues/376) — the fix needs its own design
   (a live-only count for the ceiling check specifically, or an emergency reap that ignores
   `mediaFileReapAfter` when the ceiling is the reason), not a corollary of this decision.
 
 ## Corrections
 
 Corrected 2026-11-11 for
-[#562](https://github.com/juthoff/Media-Player/issues/562). The decision above
+[#562](https://github.com/juthoff/Media-Player-archive/issues/562). The decision above
 stands: vanished files are tombstoned and reaped after the retention window. One
 statement of fact in it does not.
 

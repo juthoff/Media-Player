@@ -38,10 +38,10 @@ push of tag v* ─► build:   checkout (full history) ─► refuse unless an a
 
 The six `ci.yml` jobs run in parallel, so neither the race run, the image builds, the playback check
 nor the story browser tests slow the gate down. `stories` runs every Storybook story in headless
-Chromium with the a11y addon failing on any violation ([#647](https://github.com/juthoff/Media-Player/issues/647),
+Chromium with the a11y addon failing on any violation ([#647](https://github.com/juthoff/Media-Player-archive/issues/647),
 [`web/.storybook/README.md`](../../web/.storybook/README.md)); it downloads Playwright's own Chromium
 and its system libraries, since stories play no media and need no Chrome codecs.
-`playback` plays a generated clip from the development image in headless Google Chrome ([#902](https://github.com/juthoff/Media-Player/issues/902),
+`playback` plays a generated clip from the development image in headless Google Chrome ([#902](https://github.com/juthoff/Media-Player-archive/issues/902),
 [`tools/README.md`](../../tools/README.md#how-playback-checksh-works)). The runner image already ships
 Chrome and Docker Compose v2, so the job installs no browser.
 `image` builds the development image ([`deploy/image/README.md`](../../deploy/image/README.md)) for `linux/arm64` and
@@ -49,11 +49,11 @@ Chrome and Docker Compose v2, so the job installs no browser.
 the Home Assistant add-on image the way a developer does locally: the arm64 cross-build, the web
 bundle it embeds, then `docker build` of the flat add-on folder. The Dockerfile's own `RUN` steps
 include the check that refuses an `ffmpeg` without `cc_dec` or `lavfi`, so that gate runs on every
-push too ([#715](https://github.com/juthoff/Media-Player/issues/715),
+push too ([#715](https://github.com/juthoff/Media-Player-archive/issues/715),
 [`deploy/addon/README.md`](../../deploy/addon/README.md)). Because `make addon-image` reaches
 `build-linux-arm64` through `addon-context`, this job is also CI's proof that the static, cgo-free
 arm64 cross-build still works, and no separate step runs that target
-([#700](https://github.com/juthoff/Media-Player/issues/700)). `server/ci_workflow_test.go` pins
+([#700](https://github.com/juthoff/Media-Player-archive/issues/700)). `server/ci_workflow_test.go` pins
 that chain, so dropping the prerequisite fails `make test` rather than silently ending the proof.
 
 Every step before `make test` exists to make the gate actually run each part on this machine,

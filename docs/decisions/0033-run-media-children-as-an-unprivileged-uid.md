@@ -3,8 +3,8 @@
 ## Status
 
 Accepted, 2026-11-17, for
-[#717](https://github.com/juthoff/Media-Player/issues/717), a follow-up of
-[#712](https://github.com/juthoff/Media-Player/issues/712).
+[#717](https://github.com/juthoff/Media-Player-archive/issues/717), a follow-up of
+[#712](https://github.com/juthoff/Media-Player-archive/issues/712).
 
 ## Context
 
@@ -17,7 +17,7 @@ decoder exploit would run as root in the container, where it could read
 write to the index.
 
 `/data` is created by the Supervisor, owned by root. The server's data-directory
-checks ([#707](https://github.com/juthoff/Media-Player/issues/707)) accept a
+checks ([#707](https://github.com/juthoff/Media-Player-archive/issues/707)) accept a
 directory owned by root or by the server's own uid, and the signing key is
 `0600`, owned by whoever runs the server.
 

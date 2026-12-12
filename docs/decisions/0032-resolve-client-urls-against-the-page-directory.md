@@ -3,12 +3,12 @@
 ## Status
 
 Accepted, 2026-11-16, for
-[#762](https://github.com/juthoff/Media-Player/issues/762). Extends
+[#762](https://github.com/juthoff/Media-Player-archive/issues/762). Extends
 [0031](0031-serve-the-web-client-outside-the-contract.md), which assumed the
 client is always served at `/`.
 
 A consequence was added 2026-12-05 for
-[#1271](https://github.com/juthoff/Media-Player/issues/1271), the decision unchanged: under
+[#1271](https://github.com/juthoff/Media-Player-archive/issues/1271), the decision unchanged: under
 Ingress the device token shares Home Assistant's origin, an accepted risk.
 
 ## Context

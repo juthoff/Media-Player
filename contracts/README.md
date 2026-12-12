@@ -34,7 +34,7 @@ make test                      # lints this file, and the contract tests run aga
 structure: the document is valid OpenAPI and every `$ref` resolves. It fails on errors and only
 prints warnings, and it skips with a message where `npm ci` has not run. CI always runs `npm ci`, so
 the lint runs on every push and pull request
-([#32](https://github.com/juthoff/Media-Player/issues/32)). The rules below are the repository's
+([#32](https://github.com/juthoff/Media-Player-archive/issues/32)). The rules below are the repository's
 own and sit on top of the lint.
 
 Both generated trees are committed, so a clone builds without running any generator and a diff shows
@@ -124,7 +124,7 @@ Device tokens do not expire; `revokeDevice` is what ends one, and `listDevices` 
 device can be named in order to be revoked. Revocation does not reach a stream URL already signed —
 see `StreamToken` — which is why that lifetime is capped at an hour.
 
-All of this is enforced as of [#13](https://github.com/juthoff/Media-Player/issues/13).
+All of this is enforced as of [#13](https://github.com/juthoff/Media-Player-archive/issues/13).
 `server/internal/auth` runs the flow and keeps a hash of every code and every token; `server/internal/api`
 decides which credential a route needs by asking its own router which route a request will reach, so
 the five unauthenticated operations above are the five it exempts and everything else is refused by
@@ -136,7 +136,7 @@ walk found nothing under be reconciled anyway, which tombstones every title bene
 retention window passes with the files still absent, reaps them — and because an identifier is minted
 rather than derived from a path, files returning after that come back as new titles
 while the saved playback positions still name the old ones, so continue-watching for that library is
-empty for good. `full` meant both until [#65](https://github.com/juthoff/Media-Player/issues/65),
+empty for good. `full` meant both until [#65](https://github.com/juthoff/Media-Player-archive/issues/65),
 where an operator re-probing after a parser change asked for the second by accident on any day the
 NAS happened to be down. Splitting them is what makes the irreversible one deliberate, and it is why
 `allowEmptyRoot` also has to name its `libraryIds`: unscoped, the one request that empties a root is
@@ -179,7 +179,7 @@ fetched with a credential, so no shared cache may hand it on.
 **Every operation declares a `500`.** Nothing about a database fault, an unreachable mount or a bug
 is specific to the operation that tripped over it, so the one `InternalError` response hangs off all
 21 rather than off whichever ones happen to touch storage —
-[#29](https://github.com/juthoff/Media-Player/issues/29). `getHealth` included, which reads neither
+[#29](https://github.com/juthoff/Media-Player-archive/issues/29). `getHealth` included, which reads neither
 the index nor the mount: a panic in any handler is recovered and answered that way, so an operation
 that declared no `500` would be describing a guarantee the server cannot make. A new operation gets
 one too, and because the response is shared that is a single `$ref`. `server/contract_test.go`

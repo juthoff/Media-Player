@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted 2026-11-03, for [#619](https://github.com/juthoff/Media-Player/issues/619). Supersedes
+Accepted 2026-11-03, for [#619](https://github.com/juthoff/Media-Player-archive/issues/619). Supersedes
 [0023](0023-genres-are-a-list-read-from-the-tag-then-the-sidecar.md) in part, on three points: a
 series now has genres stored for it, so 0023's "a series' genres are never stored" no longer holds;
 a `tvshow.nfo`'s `<genre>` elements are now read, so its "`tvshow.nfo` and `season.nfo` genres are

@@ -8,7 +8,7 @@ README; transcribed here in full. Bounded by the hardware chosen in
 [0004](0004-react-pwa-instead-of-native-ios.md) can rely on a plain `<video>`
 element. Extended 2026-10-31 by
 [0019](0019-select-tracks-in-the-player-and-convert-subtitles-once-at-scan-time.md)
-for [#603](https://github.com/juthoff/Media-Player/issues/603): choosing among a
+for [#603](https://github.com/juthoff/Media-Player-archive/issues/603): choosing among a
 file's audio and subtitle tracks re-encodes nothing, and `ffmpeg` gains one
 scan-time use beside the thumbnail — converting each text subtitle track to
 WebVTT once and caching it on the server's disk — so the Decision's "used only

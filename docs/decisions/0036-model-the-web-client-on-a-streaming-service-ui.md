@@ -3,7 +3,7 @@
 ## Status
 
 Accepted, 2026-12-04, for
-[#1300](https://github.com/juthoff/Media-Player/issues/1300). Shapes the remaining M5 work: the library pages, the title detail, the
+[#1300](https://github.com/juthoff/Media-Player-archive/issues/1300). Shapes the remaining M5 work: the library pages, the title detail, the
 player's controls and the restyling of the pairing and admin screens. Leaves
 [0004](0004-react-pwa-instead-of-native-ios.md), [0005](0005-direct-play-only.md) and
 [0019](0019-select-tracks-in-the-player-and-convert-subtitles-once-at-scan-time.md) standing.

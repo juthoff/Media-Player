@@ -2,8 +2,8 @@
 
 ## Status
 
-Accepted 2026-11-01, for [#601](https://github.com/juthoff/Media-Player/issues/601), part of
-[#597](https://github.com/juthoff/Media-Player/issues/597). Amends
+Accepted 2026-11-01, for [#601](https://github.com/juthoff/Media-Player-archive/issues/601), part of
+[#597](https://github.com/juthoff/Media-Player-archive/issues/597). Amends
 [0021](0021-embedded-tags-take-precedence.md) in part. 0021 rejected keying a series by its
 `tvsh`; that rejection still holds for every file inside a series folder, and is lifted only for a
 TV-Show-tagged file that sits in no series folder. Everything else in 0021 stands.

@@ -3,16 +3,16 @@
 ## Status
 
 Accepted incrementally between 2026-08-19 and 2026-08-20, and written up on the last of those days
-for [#136](https://github.com/juthoff/Media-Player/issues/136). Four fixes took it:
+for [#136](https://github.com/juthoff/Media-Player-archive/issues/136). Four fixes took it:
 [`a9b54c7`](https://github.com/juthoff/Media-Player/commit/a9b54c7) refused a symbolic link at the
-index ([#117](https://github.com/juthoff/Media-Player/issues/117)),
+index ([#117](https://github.com/juthoff/Media-Player-archive/issues/117)),
 [`3ef3ff8`](https://github.com/juthoff/Media-Player/commit/3ef3ff8) widened that to anything not an
-ordinary file ([#124](https://github.com/juthoff/Media-Player/issues/124)),
+ordinary file ([#124](https://github.com/juthoff/Media-Player-archive/issues/124)),
 [`61788ee`](https://github.com/juthoff/Media-Player/commit/61788ee) added the rollback journal to
-the names it walks ([#130](https://github.com/juthoff/Media-Player/issues/130)), and
+the names it walks ([#130](https://github.com/juthoff/Media-Player-archive/issues/130)), and
 [`3265605`](https://github.com/juthoff/Media-Player/commit/3265605) added a second, different
 trigger — the mode of the directory holding them
-([#134](https://github.com/juthoff/Media-Player/issues/134)).
+([#134](https://github.com/juthoff/Media-Player-archive/issues/134)).
 
 Recorded because it stopped being one fix. A single gate is an implementation detail that belongs in
 a doc comment; two independent mechanisms reversing the same stated policy is a rule, and a rule
@@ -20,11 +20,11 @@ needs somewhere that survives a rewrite of either comment. The second landed aft
 which is why this record is scoped wider than the issue that asked for it.
 
 Corrected 2026-08-24 for
-[#170](https://github.com/juthoff/Media-Player/issues/170): the decision stands, but two statements
+[#170](https://github.com/juthoff/Media-Player-archive/issues/170): the decision stands, but two statements
 of fact about the behaviour that motivated it do not — see **Corrections** at the end.
 
 Extended 2026-10-28 by [0015](0015-seal-the-index-pools-once-open-has-filled-them.md) for
-[#125](https://github.com/juthoff/Media-Player/issues/125). This record stands; what 0015 settles is
+[#125](https://github.com/juthoff/Media-Player-archive/issues/125). This record stands; what 0015 settles is
 that the window between the check and the driver's open, which **Consequences** accepts, is `Open`
 itself rather than the life of the process.
 
@@ -132,11 +132,11 @@ protects — so this is a trade rather than a cost nobody noticed.
 ## Corrections
 
 Corrected 2026-08-24 for
-[#170](https://github.com/juthoff/Media-Player/issues/170). The decision above stands, and is better
+[#170](https://github.com/juthoff/Media-Player-archive/issues/170). The decision above stands, and is better
 supported than this record states: refusing is still the right call, and the failure it avoids is
 worse than the one described here. Two statements of fact about the pre-fix behaviour do not stand.
 They were written from a measurement taken through a test that closed the handle it was given, which
-is what actually removed the plant; [#153](https://github.com/juthoff/Media-Player/issues/153)
+is what actually removed the plant; [#153](https://github.com/juthoff/Media-Player-archive/issues/153)
 re-measured it with that `Close` suppressed.
 
 - **"A FIFO at `index.db-wal` this uid could open for writing was opened by the driver, carried
@@ -162,13 +162,13 @@ re-measured it with that `Close` suppressed.
 Left standing deliberately: everything in **Decision**, **Consequences** and the remaining rejected
 alternatives. What changed is the account of the behaviour that motivated the rule, not the rule.
 
-Corrected 2026-11-24 for [#706](https://github.com/juthoff/Media-Player/issues/706). The decision
+Corrected 2026-11-24 for [#706](https://github.com/juthoff/Media-Player-archive/issues/706). The decision
 stands; the gate now reads one more thing than **Consequences** says it does.
 
 - **"File type is all the path gate reads."** No longer true. The gate also refuses an ordinary file
   at any of the four names whose owner is neither the server's uid nor root, with
   `ErrIndexForeignOwner`. That owner can widen the file and rewrite its pages whatever mode the
-  server sets — the same reason [#138](https://github.com/juthoff/Media-Player/issues/138) refuses a
+  server sets — the same reason [#138](https://github.com/juthoff/Media-Player-archive/issues/138) refuses a
   data directory with such an owner. It falls on this side of the line for the reason **Decision**
   gives: carrying on would mean acting on an index this process cannot vouch for. The cost is the
   one already accepted here, a restart loop, now also for an index restored under the wrong uid; its
