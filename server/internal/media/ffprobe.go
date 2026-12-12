@@ -104,7 +104,8 @@ const (
 //
 // The add-on has since moved to Debian trixie's ffmpeg 7.1 (#1434), measured
 // on 2026-12-08 under Docker Desktop on four cores with the trampoline's one
-// malloc arena (#1555): start-up 240 MiB, the realistic film 256, the
+// malloc arena (#1555), and on the Pi on 2026-12-12 to the same MiB (#10):
+// start-up 240 MiB, the realistic film 256, the
 // font-heavy Matroska 400 (512 keeps a quarter of headroom over it). On 7.1
 // the aggregate attack needs 600 to 624 MiB to probe, so this ceiling now
 // refuses it, as ErrProbeMemoryCeiling, rather than bounding it at itself.

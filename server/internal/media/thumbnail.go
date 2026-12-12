@@ -226,7 +226,8 @@ const (
 // 616 MiB for the 8-bit HEVC picture. With it the costliest extraction on 7.1
 // is the three-hour film's 448 MiB, the HEVC pictures 360 and 352, the
 // sixty-four-stream file 624, and 1.25 times the costliest real need still
-// rounds up to less than this constant.
+// rounds up to less than this constant. Those are the Docker Desktop figures
+// of 2026-12-08; the Pi gave the same, to the MiB, on 2026-12-12 (#10).
 //
 // Kept as its own constant rather than shared with ProbeMemoryLimit
 // because the two are scaled by different concurrency, not by the same
