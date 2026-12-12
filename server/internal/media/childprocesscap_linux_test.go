@@ -119,7 +119,7 @@ func TestTrampolinedChildUnderAPoolUIDRunsUnderTheProcessCap(t *testing.T) {
 	// Copied by a cp subprocess, so this process never holds a write
 	// descriptor on a file it is about to exec (fakeexec's ETXTBSY note).
 	self := filepath.Join(killFakeDir(t), "media.test")
-	if out, err := exec.Command(cp, exe, self).CombinedOutput(); err != nil { //nolint:gosec // test-only: cp of this test binary into the test's own temp dir, no shell
+	if out, err := exec.Command(cp, exe, self).CombinedOutput(); err != nil {
 		t.Fatalf("copying the test binary to %s: %v: %s", self, err, out)
 	}
 	if err := os.Chmod(self, 0o755); err != nil {

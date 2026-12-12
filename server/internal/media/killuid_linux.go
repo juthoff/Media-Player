@@ -175,7 +175,7 @@ func switchAndKill(uid, gid uint32) error {
 	if _, _, errno := syscall.RawSyscall(syscall.SYS_SETRESUID, uintptr(uid), uintptr(uid), uintptr(uid)); errno != 0 {
 		return fmt.Errorf("setresuid %d: %w", uid, errno)
 	}
-	if got, _, _ := syscall.RawSyscall(syscall.SYS_GETEUID, 0, 0, 0); uint32(got) != uid {
+	if got, _, _ := syscall.RawSyscall(syscall.SYS_GETEUID, 0, 0, 0); got != uintptr(uid) {
 		return fmt.Errorf("the kill thread has euid %d after switching to %d", got, uid)
 	}
 	switch killUIDExit(int(uid), holdsThreadCapabilities(), syscall.Kill) {

@@ -243,7 +243,7 @@ func procEntryHoldsUID(name string, uid uint32) (bool, error) {
 	if _, err := strconv.Atoi(name); err != nil {
 		return false, nil
 	}
-	raw, err := os.ReadFile(filepath.Join(procRoot, name, "status"))
+	raw, err := os.ReadFile(filepath.Join(procRoot, name, "status")) //nolint:gosec // name parsed as an integer just above, so it holds no separator and cannot leave procRoot
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 		return false, nil
 	}
