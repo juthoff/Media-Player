@@ -56,7 +56,7 @@
  */
 import { ESLint } from "eslint";
 import * as prettier from "prettier";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 /**
  * repoRoot is the repository root as a filesystem path without a trailing
@@ -106,7 +106,23 @@ async function lintProbe(
   return result.messages;
 }
 
+/**
+ * eslintWarmUpTimeout is how long, in milliseconds, the one-off ESLint warm-up
+ * may take. The first lint in a process loads the flat config and its plugins
+ * and starts typescript-eslint's project service, which took 7.1 s on a cold
+ * CI runner, past Vitest's 5 s test default. Every lint after it reuses that
+ * state and takes well under a second.
+ */
+const eslintWarmUpTimeout = 60_000;
+
 describe("eslint.config.mjs", () => {
+  // Pay the cold start once, here, under its own timeout, so whichever
+  // scenario happens to run first is timed on its lint alone rather than on
+  // loading ESLint.
+  beforeAll(async () => {
+    await lintProbe("export const warmUp = 1;\n");
+  }, eslintWarmUpTimeout);
+
   /**
    * Scenario 1: react-hooks is wired in at error level, so a conditional hook
    * call fails the lint rather than only warning.

@@ -99,7 +99,9 @@
 //     exits 1. Checks, under MemoryLimit 64 MiB: errors.Is(err,
 //     media.ErrProbeMemoryCeiling) true, errors.As(err, *media.ProbeError)
 //     false, err.Error() naming neither the root nor the file, and exactly one
-//     WARN record, carrying limitMiB=64. Checks the two neighbours that must
+//     ceiling WARN record, carrying limitMiB=64 (other WARN records, such as a
+//     -race trampoline's runtime noise, are not counted). Checks the two
+//     neighbours that must
 //     stay ordinary refusals: the same ENOMEM document with MemoryLimit 0 is
 //     still a *media.ProbeError with Code -12, and an explained refusal with
 //     another code (AVERROR_INVALIDDATA) under 64 MiB is still a
@@ -259,6 +261,10 @@ func TestMemoryLimitFailedTrampolineYieldsErrExtractMemoryLimitFailed(t *testing
 // header read runs out of address space: AVERROR(ENOMEM), which is -12.
 const enomemShowError = `{"error":{"code":-12,"string":"Cannot allocate memory"}}`
 
+// ceilingWarning is the message of the WARN record Probe writes when ffprobe
+// ran out of the address space its ceiling allows (#741).
+const ceilingWarning = "ffprobe ran out of the memory its ceiling allows; the file is kept"
+
 // TestMemoryCeilingRefusalIsNotTheFilesFault covers scenario 10 (#741).
 func TestMemoryCeilingRefusalIsNotTheFilesFault(t *testing.T) {
 	// Attributes checked: errors.Is(err, media.ErrProbeMemoryCeiling),
@@ -357,9 +363,22 @@ func TestMemoryCeilingRefusalIsNotTheFilesFault(t *testing.T) {
 			if msg := err.Error(); strings.Contains(msg, root) || strings.Contains(msg, rel) {
 				t.Errorf("Probe() error = %q, want it to name neither %q nor %q: it reaches clients", msg, root, rel)
 			}
-			if len(warnings) != 1 || !strings.Contains(warnings[0], "limitMiB=64") {
-				t.Errorf("WARN records = %q, want exactly one, carrying limitMiB=64 — the log line is "+
-					"the operator's only sign the ceiling, not the file, refused the probe", warnings)
+			// Only the ceiling's own record is counted. A -race build of the
+			// trampoline (this test binary) can print the Go runtime's
+			// "fatal error: runtime: cannot allocate memory" from a background
+			// thread after lowering RLIMIT_AS and before its execve replaces it;
+			// the fake still runs, and Probe rightly logs that stderr line as
+			// ffprobe's own diagnostic. That record says nothing about the
+			// ceiling, so it neither satisfies nor fails this check.
+			var ceilingWarnings []string
+			for _, line := range warnings {
+				if strings.Contains(line, ceilingWarning) {
+					ceilingWarnings = append(ceilingWarnings, line)
+				}
+			}
+			if len(ceilingWarnings) != 1 || !strings.Contains(ceilingWarnings[0], "limitMiB=64") {
+				t.Errorf("WARN records = %q, want exactly one %q, carrying limitMiB=64 — the log line is "+
+					"the operator's only sign the ceiling, not the file, refused the probe", warnings, ceilingWarning)
 			}
 		})
 	}

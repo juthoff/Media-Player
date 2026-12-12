@@ -130,7 +130,7 @@ func waitExited(pid int) error {
 	var siginfo [16]uint64
 	for {
 		_, _, errno := syscall.Syscall6(syscall.SYS_WAITID, pPID, uintptr(pid),
-			uintptr(unsafe.Pointer(&siginfo)), syscall.WEXITED|syscall.WNOWAIT, 0, 0)
+			uintptr(unsafe.Pointer(&siginfo)), syscall.WEXITED|syscall.WNOWAIT, 0, 0) //nolint:gosec // waitid needs the address of a siginfo_t; the 128-byte buffer outlives the call and nothing reads it
 		switch errno {
 		case syscall.EINTR:
 			continue
