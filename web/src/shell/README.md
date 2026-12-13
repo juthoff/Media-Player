@@ -10,9 +10,9 @@ what sits around it.
 
 | Path | |
 |---|---|
-| `TopBar.tsx` | `TopBar({ current, query, solid, onQueryChange })`: a `<header>` with the name as a text link home, a `<nav>` named "Primary" holding Home, Series and Movies, and a Search toggle that opens a field and reports what was typed 300 ms after the last keystroke. |
+| `TopBar.tsx` | `TopBar({ current, query, solid, onQueryChange, approveLink })`: a `<header>` with the name as a text link home, a `<nav>` named "Primary" holding Home, Series and Movies, and Approve a device when `approveLink` is set (the app sets it where the Home Assistant identity let it in, #5), and a Search toggle that opens a field and reports what was typed 300 ms after the last keystroke. |
 | `TopBar.css` | The bar's look: fixed, transparent over a scrim at the top, solid with a shadow once scrolled; the current link bold and bright, the others muted. |
-| `TopBar.test.tsx` | The landmarks, the links and their order, `aria-current` per page, the solid class, opening and focusing the field, the query on the search page, the debounce, Escape closing an empty field, and no report after unmount. |
+| `TopBar.test.tsx` | The landmarks, the links and their order, `aria-current` per page, the solid class, opening and focusing the field, the query on the search page, the debounce, Escape closing an empty field, no report after unmount, and the Approve a device link only with `approveLink`. |
 | `TopBar.stories.tsx` | Transparent, Scrolled and SearchOpen. |
 | `TopBar.stories.test.tsx` | Renders every story and checks its landmark, class and field. |
 | `useScrolled.ts` | `useScrolled()`: whether `window.scrollY` is above zero, re-rendering only when that flips. |

@@ -79,5 +79,6 @@ the grouping spaces before it claims it.
 
 ## Not covered here
 
-Approving a device's own pairing attempt and listing or revoking devices have no screen yet. The
+Approving a device's own pairing attempt is the Home Assistant user's page, `#/approve`
+([`../approve/README.md`](../approve/README.md)). Listing or revoking devices has no screen yet. The
 `issuePairing` call is in [`../api/README.md`](../api/README.md).

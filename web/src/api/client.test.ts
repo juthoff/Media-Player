@@ -240,6 +240,29 @@
  *     (`accepted`); and for a 200 declared as `Application/JSON;
  *     charset=utf-8`, the resolved value (`accepted`: the media type is
  *     matched without regard to case or parameters).
+ * 64. `previewPairing` and `approvePairing` post the user code with no device
+ *     token (#5), authorised by the Home Assistant identity the Ingress proxy
+ *     adds: per operation, the number of fetch calls (one), the fetched URL
+ *     (`/api/v1/admin/pairing/preview` and `/api/v1/admin/pairing/approve`),
+ *     the request `method` (`POST`), the JSON-decoded body (`{ userCode }`),
+ *     the `Content-Type` and `Accept` request headers, the absence of an
+ *     `Authorization` header although `getToken` holds a token, and the number
+ *     of calls to `getToken` and `onUnauthorized` (zero); with no token held,
+ *     the same single fetch without `Authorization`.
+ * 65. `previewPairing` resolves a 200 with the `PairingPreview` verbatim and
+ *     `approvePairing` a 200 with the `Device` verbatim: the resolved value.
+ * 66. Both map a refusal to an `ApiError` without unpairing: per operation,
+ *     class, `status` and `code`, and a `message` not repeating the server's
+ *     text, for a 400, the server's own 401 `unauthorized`, a 403, a 404, a
+ *     409, a 500 and a 201 (not the contract's 200); a non-JSON 502 maps to
+ *     `unknown`; the number of calls to `onUnauthorized` is zero throughout.
+ * 67. Both read the wait of a 429: per operation, `retryAfterSeconds` (30) for
+ *     `Retry-After: 30`, and undefined with no header.
+ * 68. Both take the `base` prefix: per operation, the fetched URL with `base`
+ *     set to an Ingress prefix.
+ * 69. Both forward the caller's abort signal and let an abort through: per
+ *     operation, the `signal` of the fetch init, and the rejection is the very
+ *     object `fetch` rejected with, not an `ApiError`.
  *
  * Out of scope: the response body's shape (the server is trusted to answer per
  * the contract; the generated types describe it), and retries, which the
@@ -3085,4 +3108,287 @@ describe("createApiClient tokenOptional (#1583)", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(seenRequest(fetchMock, 0).headers.has("Authorization")).toBe(false);
   });
+});
+
+/** The device a user code names, as `previewPairing` answers it. */
+type PairingPreview = components["schemas"]["PairingPreview"];
+
+/** A device record, as `approvePairing` answers it. */
+type Device = components["schemas"]["Device"];
+
+/** The user code a waiting device shows, which the approval page sends. */
+const USER_CODE = "KRPD-9F4T";
+
+/** The waiting device the fake server answers `previewPairing` with. */
+const PREVIEW: PairingPreview = {
+  deviceName: "Bedroom TV",
+  expiresAt: "2026-12-13T12:10:00Z",
+};
+
+/** The approved device the fake server answers `approvePairing` with. */
+const APPROVED_DEVICE: Device = {
+  id: "device-7",
+  name: "Bedroom TV",
+  pairedAt: null,
+};
+
+/**
+ * One of the approval page's two operations, described so each test can run
+ * against both: its name, the path it posts to, the answer a 200 carries,
+ * and how to call it on a client.
+ */
+interface ApprovalOperation {
+  /** The operation's name, for the test titles. */
+  name: "previewPairing" | "approvePairing";
+  /** The same-origin contract path it posts to, without a base. */
+  path: string;
+  /** What the fake server answers a 200 with. */
+  answer: PairingPreview | Device;
+  /**
+   * Calls the operation on `client` with {@link USER_CODE}.
+   *
+   * @param client - The client under test.
+   * @param signal - The abort signal to pass, if any.
+   * @returns What the operation settles to.
+   */
+  call: (
+    client: ReturnType<typeof createApiClient>,
+    signal?: AbortSignal,
+  ) => Promise<unknown>;
+}
+
+/** Both of the approval page's operations (#5). */
+const APPROVAL_OPERATIONS: ApprovalOperation[] = [
+  {
+    name: "previewPairing",
+    path: "/api/v1/admin/pairing/preview",
+    answer: PREVIEW,
+    call: (client, signal) => client.previewPairing(USER_CODE, signal),
+  },
+  {
+    name: "approvePairing",
+    path: "/api/v1/admin/pairing/approve",
+    answer: APPROVED_DEVICE,
+    call: (client, signal) => client.approvePairing(USER_CODE, signal),
+  },
+];
+
+describe("createApiClient previewPairing and approvePairing (#5)", () => {
+  it.each(APPROVAL_OPERATIONS)(
+    "$name posts the user code as JSON with no Authorization header although a device token is held, never reading it",
+    async (operation) => {
+      // Asserts: fetch call count, fetched URL, method, decoded body, Content-Type, Accept, no Authorization, getToken and onUnauthorized call counts.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(200, operation.answer),
+      );
+      const getToken = vi.fn(() => TOKEN);
+      const onUnauthorized = vi.fn();
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken,
+        onUnauthorized,
+      });
+
+      await operation.call(client);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const request = seenRequest(fetchMock, 0);
+      expect(request.url).toBe(operation.path);
+      expect(request.method).toBe("POST");
+      expect(jsonBody(request.body)).toEqual({ userCode: USER_CODE });
+      expect(request.headers.get("Content-Type")).toBe("application/json");
+      expect(request.headers.get("Accept")).toBe("application/json");
+      expect(request.headers.has("Authorization")).toBe(false);
+      expect(getToken).not.toHaveBeenCalled();
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(APPROVAL_OPERATIONS)(
+    "$name sends the request when this browser holds no device token",
+    async (operation) => {
+      // Asserts: fetch call count, no Authorization, onUnauthorized call count.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(200, operation.answer),
+      );
+      const onUnauthorized = vi.fn();
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => null,
+        onUnauthorized,
+      });
+
+      await operation.call(client);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(seenRequest(fetchMock, 0).headers.has("Authorization")).toBe(
+        false,
+      );
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(APPROVAL_OPERATIONS)(
+    "$name resolves a 200 with its answer verbatim",
+    async (operation) => {
+      // Asserts: the resolved value equals the body.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(200, operation.answer),
+      );
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => TOKEN,
+      });
+
+      await expect(operation.call(client)).resolves.toEqual(operation.answer);
+    },
+  );
+
+  it.each(
+    APPROVAL_OPERATIONS.flatMap((operation) =>
+      [
+        { status: 400, code: "invalid_request" },
+        { status: 401, code: "unauthorized" },
+        { status: 403, code: "forbidden" },
+        { status: 404, code: "not_found" },
+        { status: 409, code: "conflict" },
+        { status: 500, code: "internal" },
+        // Only the contract's 200 is an answer; another 2xx is not.
+        { status: 201, code: "unexpected" },
+      ].map((answer) => ({ ...answer, operation, name: operation.name })),
+    ),
+  )(
+    "$name rejects a $status with an ApiError carrying the status and code without calling onUnauthorized",
+    async ({ operation, status, code }) => {
+      // Asserts: error class, status, code, message not repeating the server text, onUnauthorized call count.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(status, { code, message: SERVER_MESSAGE }),
+      );
+      const onUnauthorized = vi.fn();
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => TOKEN,
+        onUnauthorized,
+      });
+
+      const error = await rejectionOf(operation.call(client));
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(status);
+      expect((error as ApiError).code).toBe(code);
+      expect((error as ApiError).message).not.toContain(SERVER_MESSAGE);
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(APPROVAL_OPERATIONS)(
+    "$name maps an error response with a non-JSON body to the code unknown",
+    async (operation) => {
+      // Asserts: error class, status 502, code unknown.
+      const fetchMock = vi.fn<typeof fetch>(
+        async () => new Response("<html>Bad Gateway</html>", { status: 502 }),
+      );
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => TOKEN,
+      });
+
+      const error = await rejectionOf(operation.call(client));
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(502);
+      expect((error as ApiError).code).toBe("unknown");
+    },
+  );
+
+  it.each(APPROVAL_OPERATIONS)(
+    "$name reads a 429's Retry-After into retryAfterSeconds, and leaves it undefined without one",
+    async (operation) => {
+      // Asserts: status and retryAfterSeconds of the rejection with Retry-After 30, then without the header.
+      const responses = [tooManyRequests("30"), tooManyRequests(undefined)];
+      const fetchMock = vi.fn<typeof fetch>(async () => {
+        const next = responses.shift();
+        if (next === undefined) {
+          throw new Error("expected only two requests");
+        }
+        return next;
+      });
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => TOKEN,
+      });
+
+      const limited = await rejectionOf(operation.call(client));
+      const unnamed = await rejectionOf(operation.call(client));
+
+      expect(limited).toBeInstanceOf(ApiError);
+      expect((limited as ApiError).status).toBe(429);
+      expect((limited as ApiError).retryAfterSeconds).toBe(30);
+      expect(unnamed).toBeInstanceOf(ApiError);
+      expect((unnamed as ApiError).retryAfterSeconds).toBeUndefined();
+    },
+  );
+
+  it.each(APPROVAL_OPERATIONS)(
+    "$name prefixes its path with the base",
+    async (operation) => {
+      // Asserts: fetched URL.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(200, operation.answer),
+      );
+      const client = createApiClient({
+        base: INGRESS_BASE,
+        fetch: fetchMock,
+        getToken: () => null,
+      });
+
+      await operation.call(client);
+
+      expect(seenRequest(fetchMock, 0).url).toBe(
+        `${INGRESS_BASE}${operation.path}`,
+      );
+    },
+  );
+
+  it.each(APPROVAL_OPERATIONS)(
+    "$name forwards the caller's abort signal to fetch",
+    async (operation) => {
+      // Asserts: the signal of the fetch init is the caller's signal.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(200, operation.answer),
+      );
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => TOKEN,
+      });
+      const controller = new AbortController();
+
+      await operation.call(client, controller.signal);
+
+      expect(seenRequest(fetchMock, 0).signal).toBe(controller.signal);
+    },
+  );
+
+  it.each(APPROVAL_OPERATIONS)(
+    "$name lets fetch's abort error through as the same object, not an ApiError",
+    async (operation) => {
+      // Asserts: the rejection is the identical object fetch rejected with; not an ApiError.
+      const failure = new DOMException(
+        "The operation was aborted.",
+        "AbortError",
+      );
+      const fetchMock = vi.fn<typeof fetch>(async () => {
+        throw failure;
+      });
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => TOKEN,
+      });
+
+      const error = await rejectionOf(operation.call(client));
+
+      expect(error).toBe(failure);
+      expect(error).not.toBeInstanceOf(ApiError);
+    },
+  );
 });

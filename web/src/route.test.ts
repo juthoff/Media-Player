@@ -63,6 +63,10 @@
  * 21. A play hash whose query holds a line break is no play route, so the
  *     query is never read into the id: the route returned, `home`, for
  *     `#/play/movie/42?a\nb`.
+ * 22. Exactly `#/approve` is the approval page (#5): the route returned
+ *     (`{ page: "approve" }`), the hash `routeHash` builds for it, and the
+ *     round trip; a code in the path (`#/approve/ABCD1234`), a trailing slash
+ *     and a query are home, so no user code ever rides in the URL.
  *
  * Out of scope: listening for `hashchange`, which is the caller's job.
  */
@@ -401,6 +405,29 @@ describe("where a search's query comes from", () => {
   ])("reads $hash as a search for $query", ({ hash, query }) => {
     // Asserts: the returned route's page and query.
     expect(parseRoute(hash)).toEqual({ page: "search", query });
+  });
+});
+
+describe("the approval page's hash (#5)", () => {
+  it("reads exactly #/approve as the approval page", () => {
+    // Asserts: the returned route.
+    expect(parseRoute("#/approve")).toEqual({ page: "approve" });
+  });
+
+  it.each(["#/approve/ABCD1234", "#/approve/", "#/approve?x"])(
+    "reads %j, which could carry a code, as home",
+    (hash) => {
+      // Asserts: the returned route.
+      expect(parseRoute(hash)).toEqual(HOME);
+    },
+  );
+
+  it("builds #/approve and round-trips it through parseRoute", () => {
+    // Asserts: the returned hash string; parseRoute(routeHash(route)) deep-equals route.
+    const route: Route = { page: "approve" };
+
+    expect(routeHash(route)).toBe("#/approve");
+    expect(parseRoute(routeHash(route))).toEqual(route);
   });
 });
 

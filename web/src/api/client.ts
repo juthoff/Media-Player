@@ -340,6 +340,37 @@ export interface ApiClient {
     signal?: AbortSignal,
   ): Promise<components["schemas"]["IssuedPairing"]>;
   /**
+   * `previewPairing`: names the device a user code would approve, so a
+   * household member can check it before approving (ADR 0038, #5). It sends
+   * no `Authorization` header: behind Home Assistant Ingress the proxy's
+   * `X-Remote-User-Id` authorises it, and this browser's device token is
+   * never offered for an admin operation. A 401 or 403 therefore says the
+   * page was not opened from Home Assistant and does not call
+   * `onUnauthorized`. A 429 carries `retryAfterSeconds`.
+   *
+   * @param userCode - The code the waiting device shows, as typed; the server
+   *   removes spaces and dashes and upper-cases it.
+   * @param signal - Aborts the request.
+   */
+  previewPairing(
+    userCode: string,
+    signal?: AbortSignal,
+  ): Promise<components["schemas"]["PairingPreview"]>;
+  /**
+   * `approvePairing`: approves the device waiting with `userCode`, which then
+   * receives its token on its next claim. Authorised like `previewPairing`,
+   * by the Home Assistant identity alone: no `Authorization` header, and a
+   * 401 or 403 does not call `onUnauthorized`. A 429 carries
+   * `retryAfterSeconds`.
+   *
+   * @param userCode - The code the waiting device shows, as typed.
+   * @param signal - Aborts the request.
+   */
+  approvePairing(
+    userCode: string,
+    signal?: AbortSignal,
+  ): Promise<components["schemas"]["Device"]>;
+  /**
    * The `getImage` URL of a title's cached frame, for an `<img src>`. Makes no
    * request and reads no token: `getImage` is unauthenticated because an
    * `<img>` cannot send a header, and the id itself is the capability (ADR
@@ -421,6 +452,18 @@ const ISSUE_PATH = "/api/v1/admin/pairing" satisfies keyof paths;
 
 /** The `issuePairing` operation as the generated types declare it. */
 type IssueOperation = paths[typeof ISSUE_PATH]["post"];
+
+/** The `previewPairing` route; checked against the contract's `paths` so a rename fails `tsc`. */
+const PREVIEW_PATH = "/api/v1/admin/pairing/preview" satisfies keyof paths;
+
+/** The `previewPairing` operation as the generated types declare it. */
+type PreviewOperation = paths[typeof PREVIEW_PATH]["post"];
+
+/** The `approvePairing` route; checked against the contract's `paths` so a rename fails `tsc`. */
+const APPROVE_PATH = "/api/v1/admin/pairing/approve" satisfies keyof paths;
+
+/** The `approvePairing` operation as the generated types declare it. */
+type ApproveOperation = paths[typeof APPROVE_PATH]["post"];
 
 /** A `Retry-After` value in delta-seconds: digits only, as RFC 9110 writes it. */
 const DELTA_SECONDS = /^\d+$/;
@@ -783,6 +826,27 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
         throw await apiError(response);
       }
       return (await response.json()) as IssueOperation["responses"][201]["content"]["application/json"];
+    },
+    previewPairing: async (userCode, signal) => {
+      const body: PreviewOperation["requestBody"]["content"]["application/json"] =
+        { userCode };
+      // No bearer: the Ingress proxy's identity authorises it (ADR 0038), and
+      // a refusal judges where the page was opened, not this device's token.
+      const response = await postJson(PREVIEW_PATH, body, signal);
+      if (response.status !== 200) {
+        throw await apiError(response);
+      }
+      return (await response.json()) as PreviewOperation["responses"][200]["content"]["application/json"];
+    },
+    approvePairing: async (userCode, signal) => {
+      const body: ApproveOperation["requestBody"]["content"]["application/json"] =
+        { userCode };
+      // No bearer, as for previewPairing.
+      const response = await postJson(APPROVE_PATH, body, signal);
+      if (response.status !== 200) {
+        throw await apiError(response);
+      }
+      return (await response.json()) as ApproveOperation["responses"][200]["content"]["application/json"];
     },
     imageUrl: (id) => base + fillPath(IMAGE_PATH, { id }),
   };

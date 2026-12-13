@@ -212,6 +212,23 @@
  *     then, once that first one meets each failure while the second is
  *     pending, the `status` role's text (`Loading…`) and the absence of the
  *     card's heading and of `Device name`.
+ * 39. `#/approve` shows the approval page outside the device-token gate and
+ *     without the top bar (#5), unpaired and paired alike at the root: the
+ *     region named `Approve a device`, the textbox named `User code`, the
+ *     absence of the button `Pair this device`, the number of `Primary`
+ *     navigation landmarks and of `<video>` elements (zero), and the number of
+ *     `fetch` calls (zero).
+ * 40. Under Ingress with the identity accepted, a code is approved through
+ *     the page with no token: after Continue, the text `Pair Bedroom TV?` and
+ *     no `Primary` navigation; after Approve, the text `The device will
+ *     connect in a few seconds.`; the one `previewPairing` and one
+ *     `approvePairing` request, each by URL (prefixed), `Authorization`
+ *     header (none) and JSON body (`{ userCode }`, trimmed).
+ * 41. The top bar links `Approve a device` to `#/approve` only when the Home
+ *     Assistant identity let the app in (#5): the number of such links and
+ *     the `href` once the probe is answered 200; zero with a token at the
+ *     root; and, under Ingress with a token while the probe is pending, zero,
+ *     then one once it is answered 200.
  *
  * At the root (`/`) nothing is probed: scenario 7 pins zero `fetch` calls
  * with no token and scenario 2 exactly the three listings with one.
@@ -235,6 +252,7 @@ import { afterEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { App } from "./App";
 import { HOME_SCREEN_HINT } from "./pairing/standalone";
 import { deferred, flush, nth } from "./testing/async";
+import { byWholeText } from "./testing/dom";
 import { jsonResponse, urlOf } from "./testing/fixtures";
 
 /**
@@ -2071,6 +2089,171 @@ describe("App", () => {
       expect(
         screen.queryByRole("complementary", { name: "Add to Home Screen" }),
       ).toBeNull();
+    });
+  });
+
+  describe("the approval page (#5)", () => {
+    /** The user code a household member types on the approval page. */
+    const TYPED_USER_CODE = "KRPD-9F4T";
+
+    /** The name the stubbed server's `previewPairing` reports for the waiting device. */
+    const WAITING_DEVICE = "Bedroom TV";
+
+    /** The hash of the approval page. */
+    const APPROVE_HASH = "#/approve";
+
+    /**
+     * {@link fakeServer} that also answers the approval page's two calls under
+     * the Ingress prefix: `previewPairing` with {@link WAITING_DEVICE}, and
+     * `approvePairing` with that device's record.
+     */
+    const approvalServer: typeof fetch = async (input, init) => {
+      const url = urlOf(input);
+      if (url === `${INGRESS_PREFIX}/api/v1/admin/pairing/preview`) {
+        return jsonResponse(200, {
+          deviceName: WAITING_DEVICE,
+          expiresAt: new Date(Date.now() + 600_000).toISOString(),
+        });
+      }
+      if (url === `${INGRESS_PREFIX}/api/v1/admin/pairing/approve`) {
+        return jsonResponse(200, {
+          id: "device-approved-1",
+          name: WAITING_DEVICE,
+          pairedAt: null,
+        });
+      }
+      return fakeServer(input, init);
+    };
+
+    /**
+     * The `fetch` calls a mock saw to one URL, as the URL, the request's
+     * `Authorization` header and its JSON-decoded body.
+     *
+     * @param fetchMock - The mock the app was given.
+     * @param url - The URL to keep.
+     * @returns One entry per call to `url`.
+     */
+    function callsTo(
+      fetchMock: ReturnType<typeof vi.fn<typeof fetch>>,
+      url: string,
+    ): { authorization: string | null; body: unknown }[] {
+      return fetchMock.mock.calls
+        .filter(([input]) => urlOf(input) === url)
+        .map(([, init]) => ({
+          authorization: new Headers(init?.headers).get("Authorization"),
+          body:
+            typeof init?.body === "string"
+              ? (JSON.parse(init.body) as unknown)
+              : undefined,
+        }));
+    }
+
+    it.each([
+      { label: "an unpaired browser", seeded: null },
+      { label: "a paired browser", seeded: SEEDED_TOKEN },
+    ])(
+      "shows the approval page on #/approve for $label, outside the pairing gate and without the top bar",
+      ({ seeded }) => {
+        // Asserts: region named Approve a device; User code textbox; absence of Pair this device; Primary nav count; video count; fetch call count.
+        const fetchMock = vi.fn<typeof fetch>(fakeServer);
+        vi.stubGlobal("fetch", fetchMock);
+        if (seeded !== null) {
+          localStorage.setItem(DEVICE_TOKEN_KEY, seeded);
+        }
+        window.location.hash = APPROVE_HASH;
+
+        const { container } = render(<App />);
+
+        expect(
+          screen.getByRole("region", { name: "Approve a device" }),
+        ).not.toBeNull();
+        expect(
+          screen.getByRole("textbox", { name: "User code" }),
+        ).not.toBeNull();
+        expect(
+          screen.queryByRole("button", { name: "Pair this device" }),
+        ).toBeNull();
+        expect(
+          screen.queryAllByRole("navigation", { name: "Primary" }).length,
+        ).toBe(0);
+        expect(container.querySelectorAll("video").length).toBe(0);
+        expect(fetchMock).not.toHaveBeenCalled();
+      },
+    );
+
+    it("approves a code through the Home Assistant identity under Ingress, sending no token", async () => {
+      // Asserts: Primary nav count; the preview and approve requests' URL, Authorization and body; the Pair question; the approved text.
+      const { fetchMock } = renderUnderIngress(approvalServer, {
+        hash: APPROVE_HASH,
+      });
+
+      fireEvent.change(screen.getByRole("textbox", { name: "User code" }), {
+        target: { value: ` ${TYPED_USER_CODE} ` },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+      expect(
+        await screen.findByText(byWholeText(`Pair ${WAITING_DEVICE}?`)),
+      ).not.toBeNull();
+      expect(
+        screen.queryAllByRole("navigation", { name: "Primary" }).length,
+      ).toBe(0);
+
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+
+      expect(
+        await screen.findByText(/The device will connect in a few seconds\./),
+      ).not.toBeNull();
+      expect(
+        callsTo(fetchMock, `${INGRESS_PREFIX}/api/v1/admin/pairing/preview`),
+      ).toEqual([{ authorization: null, body: { userCode: TYPED_USER_CODE } }]);
+      expect(
+        callsTo(fetchMock, `${INGRESS_PREFIX}/api/v1/admin/pairing/approve`),
+      ).toEqual([{ authorization: null, body: { userCode: TYPED_USER_CODE } }]);
+    });
+
+    it("links Approve a device from the top bar when the Home Assistant identity let the app in", async () => {
+      // Asserts: the number of links named Approve a device and its href, once the library has loaded.
+      renderUnderIngress(fakeServer);
+
+      await screen.findByText("Your library is empty.");
+
+      const links = screen.getAllByRole("link", { name: "Approve a device" });
+      expect(links.length).toBe(1);
+      expect(links[0]?.getAttribute("href")).toBe(APPROVE_HASH);
+    });
+
+    it("offers no Approve a device link in the top bar of a browser paired with a token", async () => {
+      // Asserts: the number of links named Approve a device, once the library has loaded.
+      vi.stubGlobal("fetch", vi.fn<typeof fetch>(fakeServer));
+      localStorage.setItem(DEVICE_TOKEN_KEY, SEEDED_TOKEN);
+
+      render(<App />);
+      await screen.findByText("Your library is empty.");
+
+      expect(
+        screen.queryAllByRole("link", { name: "Approve a device" }).length,
+      ).toBe(0);
+    });
+
+    it("links Approve a device only once the probe has answered for the identity, not while a token lets the app in", async () => {
+      // Asserts: the number of links named Approve a device while the probe is pending (token access) and after it is answered 200.
+      const { server, release } = heldProbeServer();
+      renderUnderIngress(server, { token: SEEDED_TOKEN });
+      expect(
+        screen.getAllByRole("navigation", { name: "Primary" }).length,
+      ).toBe(1);
+      expect(
+        screen.queryAllByRole("link", { name: "Approve a device" }).length,
+      ).toBe(0);
+
+      await release();
+
+      await waitFor(() =>
+        expect(
+          screen.queryAllByRole("link", { name: "Approve a device" }).length,
+        ).toBe(1),
+      );
     });
   });
 });

@@ -3,6 +3,7 @@ import "./App.css";
 import { type ReactElement, useEffect, useState } from "react";
 
 import { AdminPairingPage } from "./admin/AdminPairingPage";
+import { ApprovePage } from "./approve/ApprovePage";
 import {
   type ApiClient,
   createApiClient,
@@ -159,6 +160,9 @@ export interface AppProps {
  * `#/admin/pairing` opens the operator's screen for issuing pairing codes
  * (#1007), paired or not: it authorises with the admin token the operator
  * types, never with the device token, so it sits outside the gate.
+ * `#/approve` (#5), where a Home Assistant user approves a waiting device,
+ * sits outside it too: the proxy's identity authorises it, not a token. The
+ * top bar links it only where that identity let this browser in.
  *
  * In Safari outside a Home Screen web app, which may clear the stored token
  * after a week without a visit (ADR 0026), the pairing card and every library
@@ -281,10 +285,19 @@ export function App({ suggestHomeScreen }: AppProps = {}): ReactElement {
     setPageShown(true);
   }
   const scrolled = useScrolled();
+  // INVARIANT: these two screens return before the access gate below; the
+  // pairing screen links #/approve for a browser that is not yet paired.
   if (route.page === "admin-pairing") {
     return (
       <AuthPage>
         <AdminPairingPage client={client} />
+      </AuthPage>
+    );
+  }
+  if (route.page === "approve") {
+    return (
+      <AuthPage>
+        <ApprovePage client={client} />
       </AuthPage>
     );
   }
@@ -356,6 +369,8 @@ export function App({ suggestHomeScreen }: AppProps = {}): ReactElement {
           // Transparent only at the top of home, where the hero sits under it.
           solid={scrolled || page.page !== "home"}
           onQueryChange={showSearch}
+          // Only the Home Assistant identity can approve (ADR 0038).
+          approveLink={access === "identity"}
         />
         {/* The hint is about Safari forgetting a stored token, so it is for
             a browser that keeps one. */}

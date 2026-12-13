@@ -1,7 +1,7 @@
 /**
  * Helpers for tests that read the rendered document: a grid's items and their
- * count, the text of the isolates untrusted strings are drawn in, and whether
- * a form's submit was prevented.
+ * count, the text of the isolates untrusted strings are drawn in, a matcher
+ * for a sentence an isolate splits, and whether a form's submit was prevented.
  *
  * Nothing in the app imports this file, so it never reaches the bundle.
  */
@@ -58,6 +58,30 @@ export function isolatedTexts(container: HTMLElement): (string | null)[] {
   return Array.from(container.querySelectorAll('bdi[dir="auto"]')).map(
     (bdi) => bdi.textContent,
   );
+}
+
+/**
+ * A Testing Library text matcher for an element whose whole `textContent` is
+ * `text`, isolates included, where the default matcher reads only an
+ * element's own text nodes and so misses a sentence an `IsolatedText` splits.
+ * Only the innermost such element matches, not every ancestor that holds the
+ * same text and nothing more.
+ *
+ * @param text - The exact text, e.g. `Pair Bedroom TV?`.
+ * @returns The matcher to pass to `getByText` and its siblings.
+ *
+ * @example
+ * ```ts
+ * screen.getByText(byWholeText("Pair Bedroom TV?"));
+ * ```
+ */
+export function byWholeText(
+  text: string,
+): (content: string, element: Element | null) => boolean {
+  return (_content, element) =>
+    element !== null &&
+    element.textContent === text &&
+    !Array.from(element.children).some((child) => child.textContent === text);
 }
 
 /**

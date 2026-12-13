@@ -33,11 +33,18 @@ export interface TopBarProps {
   solid: boolean;
   /** Receives the field's text once typing has paused for {@link SEARCH_DEBOUNCE_MS}. */
   onQueryChange: (query: string) => void;
+  /**
+   * Whether to link the approval page, `#/approve` (#5): true where the
+   * server let this browser in by its Home Assistant identity, the only place
+   * an approval from this page can succeed. False when omitted.
+   */
+  approveLink?: boolean;
 }
 
 /**
  * The fixed bar above every library page (ADR 0036): the app's name as text,
- * Home, Series and Movies, and a search toggle that opens a field.
+ * Home, Series and Movies, Approve a device when `approveLink` says so (#5),
+ * and a search toggle that opens a field.
  *
  * It holds no route state: the caller says which page is current and what
  * was searched for, and turns a reported query into navigation. Only the
@@ -59,6 +66,7 @@ export function TopBar({
   query,
   solid,
   onQueryChange,
+  approveLink = false,
 }: TopBarProps): ReactElement {
   const onSearchPage = current === "search";
   const [expanded, setExpanded] = useState(false);
@@ -152,6 +160,13 @@ export function TopBar({
               </a>
             </li>
           ))}
+          {approveLink && (
+            <li>
+              <a className="topbar__link" href={routeHash({ page: "approve" })}>
+                Approve a device
+              </a>
+            </li>
+          )}
         </ul>
       </nav>
       <div

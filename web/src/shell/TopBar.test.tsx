@@ -40,6 +40,9 @@
  * 15. The Search button of an open field puts the caret back in it and leaves
  *     it open: `document.activeElement`, the number of `searchbox` roles and
  *     the button's `aria-expanded` after a click.
+ * 16. The approval page is linked only when the bar is told to (#5): with
+ *     `approveLink` true, the `href` of the one link named `Approve a device`
+ *     (`#/approve`); with it false or absent, the number of such links (zero).
  *
  * Timers are Vitest's fake `setTimeout`/`clearTimeout` where a scenario
  * needs them, restored after each test.
@@ -358,4 +361,28 @@ describe("TopBar", () => {
     expect(screen.queryAllByRole("searchbox").length).toBe(1);
     expect(searchButton().getAttribute("aria-expanded")).toBe("true");
   });
+
+  it("links Approve a device to #/approve when approveLink is true", () => {
+    // Asserts: the number of links named Approve a device; its href.
+    renderTopBar({ approveLink: true });
+
+    const links = screen.getAllByRole("link", { name: "Approve a device" });
+    expect(links.length).toBe(1);
+    expect(links[0]?.getAttribute("href")).toBe("#/approve");
+  });
+
+  it.each([
+    { label: "false", overrides: { approveLink: false } },
+    { label: "absent", overrides: {} },
+  ])(
+    "offers no Approve a device link when approveLink is $label",
+    ({ overrides }) => {
+      // Asserts: the number of links named Approve a device.
+      renderTopBar(overrides);
+
+      expect(
+        screen.queryAllByRole("link", { name: "Approve a device" }).length,
+      ).toBe(0);
+    },
+  );
 });

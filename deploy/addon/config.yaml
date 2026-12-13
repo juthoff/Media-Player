@@ -11,7 +11,7 @@ name: Media Player
 # Bump on every change to this manifest. The Supervisor reads it at install and update only: Rebuild
 # rebuilds the image against the copy it already holds, so a new option, schema entry or the
 # Ingress keys stay invisible until a higher version offers Update (#764).
-version: "0.3.1"
+version: "0.3.2"
 # The published image (#776): the Supervisor puts its arch (aarch64) in for {arch} and pulls the
 # tag `version`, which .github/workflows/publish-addon.yml pushes when `v<version>` is tagged. The
 # local add-on folder `make addon-context` assembles drops this line, so `make addon-push` still has
@@ -39,6 +39,9 @@ ingress: true
 # Not HA's default 8099: Ingress must reach the same container port as http.addr (:8080, fixed
 # in options-to-config.jq).
 ingress_port: 8080
+# Every Home Assistant user, not only administrators, reaches the panel: any of them may approve a
+# waiting device from it at #/approve, authorised by the X-Remote-User-Id Ingress adds (ADR 0038, #5).
+panel_admin: false
 # Library roots live on Home Assistant network storage mounts under /media or /share. Read-only:
 # the server indexes and serves, and never writes to the NAS.
 map:

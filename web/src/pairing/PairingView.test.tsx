@@ -96,6 +96,9 @@
  *     an `alert` nor a `status`, so it is not announced as news.
  * 28. Without `homeScreenHint`, or with it false, no state shows the hint
  *     (#1298): per state, the absence of the hint text.
+ * 29. Naming offers the approval page to a household member holding this
+ *     screen who wants to approve another device (#5): the number of links
+ *     named `Approve a device` (one) and its `href` (`#/approve`).
  *
  * Out of scope: how the states follow one another and the API calls behind
  * them (the pairing hook that drives this view), whether this browser should
@@ -898,6 +901,15 @@ describe("PairingView", () => {
         expect(screen.queryByText(HOME_SCREEN_HINT)).toBeNull();
       },
     );
+  });
+
+  it("offers a link to approve another device while naming this one", () => {
+    // Asserts: the number of links named Approve a device; its href.
+    renderView(naming());
+
+    const links = screen.getAllByRole("link", { name: "Approve a device" });
+    expect(links.length).toBe(1);
+    expect(links[0]?.getAttribute("href")).toBe("#/approve");
   });
 
   it.each(EVERY_STATE)(
