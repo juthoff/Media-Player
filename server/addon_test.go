@@ -19,7 +19,9 @@
 //  1. Manifest — checks: `arch` is exactly [aarch64]; `ports` maps `8080/tcp`
 //     to 8080; `ingress` is true and `ingress_port` is 8080, so Home
 //     Assistant's Ingress proxy reaches the same listener the published port
-//     does (#762); `init` is present and false;
+//     does (#762); `init` is present and false; `panel_admin` is present and
+//     false, so the sidebar entry, and with it the approval page, is shown to
+//     every Home Assistant user of the household, not only administrators (#5);
 //     every `map` entry is read-only and the list holds media:ro and share:ro;
 //     no `backup_exclude` entry names stream-signing.key; `watchdog` is a
 //     string containing `[PORT:8080]` and ending in `/healthz`; `watchdog`
@@ -330,6 +332,14 @@ func TestAddonManifestDeclaresThePiDeployment(t *testing.T) {
 		value, ok := manifest["init"]
 		if !ok || value != false {
 			t.Errorf("init = %v (present: %v), want false; run.sh is the container's own entrypoint", value, ok)
+		}
+	})
+
+	t.Run("panel_admin is false", func(t *testing.T) {
+		value, ok := manifest["panel_admin"]
+		if !ok || value != false {
+			t.Errorf("panel_admin = %v (present: %v), want false; every household member approves "+
+				"devices from the sidebar, not only Home Assistant administrators (#5)", value, ok)
 		}
 	})
 

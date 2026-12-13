@@ -1,19 +1,26 @@
 # Admin screens
 
 The operator's side of the web client: screens that act with the admin token rather than a device
-token. Today that is one screen, at `#/admin/pairing`, which issues a pairing code for a device that
-cannot wait for an approval, for example while a flood on the household's shared address holds
-every `startPairing` slot (#362, #555).
+token. There are two, each linking the other: `#/admin/pairing` issues a pairing code for a device
+that cannot wait for an approval, for example while a flood on the household's shared address holds
+every `startPairing` slot (#362, #555), and `#/admin/scan` rescans every library and shows the run
+until it ends (#11).
 
 ## What's in here
 
 | Path | |
 |---|---|
 | `AdminPairingView.tsx` | `AdminPairingView({ state, onAdminTokenChange, onDeviceNameChange, onIssue, onCopy, onDone })`: the stateless screen, a form or an issued code (#1007), drawn as the themed card of `ui/authScreen.css` (#1312). `groupsOfFour(code)` splits a code for reading. |
-| `AdminPairingView.test.tsx` | The password and name fields, submitting and its guards, each error, the grouped code, the expiry `<time>`, the isolated name, Copy and Done, the always-present copy status, focus moving only on a status change, and nothing stored or fetched. |
+| `AdminPairingView.test.tsx` | The password and name fields, submitting and its guards, each error, the grouped code, the expiry `<time>`, the isolated name, Copy and Done, the always-present copy status, focus moving only on a status change, the Rescan library link in every state, and nothing stored or fetched. |
 | `AdminPairingView.stories.tsx` | One story per state, both Copy outcomes and a right-to-left name. |
 | `AdminPairingView.stories.test.tsx` | Renders every story and checks what each one promises. |
 | `AdminPairingPage.tsx` | `AdminPairingPage({ client, clipboard?, now? })`: the container that calls `issuePairing`, drops the code at its expiry (re-checked when the tab becomes visible) and copies it, and forgets the admin token on Done. |
+| `AdminScanView.tsx` | `AdminScanView({ state, onAdminTokenChange, onStart, onDone })`: the stateless rescan screen (#11): the token form, the running scan's counts in a status, and the result, each library's counts with its name isolated, the unmatched total, or the server's isolated reason for a failure. |
+| `AdminScanView.test.tsx` | The region and the link to pairing, the password field and its absent `value` attribute, starting and its guards, both form errors, running with and without counts, completed and failed with their lists and isolates, Done, focus moving only on a status change, and nothing stored or fetched. |
+| `AdminScanView.stories.tsx` | One story per state: the form, starting, both errors, running with and without counts, completed (also with a right-to-left name), and failed with and without a reason. |
+| `AdminScanView.stories.test.tsx` | Renders every story and checks what each one promises. |
+| `AdminScanPage.tsx` | `AdminScanPage({ client, pollMs? })`: the container that calls `startScan`, takes a 409 `scan_in_progress` as a scan already running, polls `getScanStatus` `pollMs` (1000 ms) after each answer until the run ends, and forgets the admin token on Done. |
+| `AdminScanPage.test.tsx` | Starting once, the 202 and the 409, each refusal's wording, the poll's timing and one-at-a-time rule, running counts, completed and failed ending the poll, transient poll failures, a 401 while polling, Done clearing the token, the focus, abort and timer clearing on unmount, and the token in neither the URL, storage, the console nor the page's HTML. |
 | `isPast.ts` | `isPast(expiresAt, now)`: whether a code's expiry is reached on this browser's clock, true for an unparseable one; the one test the issue step and the visibility recheck share (#1395). |
 | `isPast.test.ts` | Before, at and after the expiry, and an unparseable `expiresAt`. |
 | `AdminPairingPage.test.tsx` | Issuing once, each error and its wording, Copy with and without a clipboard, expiry on an injected clock and on the tab becoming visible again, Done clearing the token, the focus after Issue, Done and expiry, Copy announced through one status node, abort and listener removal on unmount, and neither credential in the URL, storage, the console or the page once a code is shown. |
@@ -25,6 +32,17 @@ form ──Issue code──► form (issuing) ──issuePairing──► issued
                             ├─ 401/403 ──► form, "not accepted"       │   (timer, or tab visible again)
                             └─ anything else ──► form, "try again"    └─ Done ──► form, token cleared
 ```
+
+```
+form ──Rescan library──► form (starting) ──startScan──► running ──getScanStatus every pollMs──► completed / failed ──Done──► form, token cleared
+                               ├─ 409 scan_in_progress ──► running        ├─ network, 5xx ──► running, asked again
+                               ├─ 401/403 ──► form, "not accepted"        └─ 401/403 ──► form, "not accepted"
+                               └─ anything else ──► form, "try again"
+```
+
+`App` renders `AdminScanPage` on exactly `#/admin/scan`, outside the gate like the pairing screen.
+`LibraryProvider` is mounted only around the library pages, so going back to the library after a
+scan loads the listings afresh and new titles show without a reload.
 
 `App` renders `AdminPairingPage` whenever the hash is exactly `#/admin/pairing`, paired or not:
 the screen authorises with the admin token the operator types, through `ApiClient.issuePairing`
@@ -72,6 +90,21 @@ the grouping spaces before it claims it.
   already tracks; one inserted with its text is missed by some screen readers. It is not hidden
   while empty (`display: none` would take it out of the accessibility tree), so its line is
   reserved and the card does not shift when the message arrives.
+- **The scan screen's token field has no `value` prop.** On the pairing screen the attribute is
+  removed after every commit, but React writes it again after a change event, so for a moment after
+  each keystroke the token is in the page's HTML. The scan screen gives React no `value` to copy:
+  it sets the field's live `value` property from the state after each commit instead, so the
+  attribute is never written.
+- **A scan is followed, not fire-and-forget.** The next status request goes `pollMs` after the
+  previous answer, never on a fixed beat, so a slow server never has two outstanding. A network
+  error or a 5xx while polling says nothing about the scan, so it is shown as still running and
+  asked again; only a refused admin token stops the poll, or an `idle` answer: the server keeps the
+  scan's state in memory only, so `idle` after a start means a restart lost the run, which ends as
+  "Scan failed." with Done rather than a poll that never ends. A 409 `scan_in_progress` at the start is
+  someone else's scan, which the operator watches end just the same. Every library is scanned,
+  incrementally: choosing libraries, a full re-probe and `allowEmptyRoot` are out of scope (#11).
+- **The server's reason for a failed scan is shown isolated.** It can quote a library's configured
+  name or path, so it goes through `IsolatedText`, like each library's name.
 - **No QR code.** It would need a dependency, and the code is short enough to read out.
 - **Stateless view, container owns the lifetime**, as in [`../pairing/`](../pairing/README.md).
   The view's one ref of its own records where it last put the focus; nothing it draws depends on
@@ -79,5 +112,6 @@ the grouping spaces before it claims it.
 
 ## Not covered here
 
-Approving a device's own pairing attempt and listing or revoking devices have no screen yet. The
+Approving a device's own pairing attempt is the Home Assistant user's page, `#/approve`
+([`../approve/README.md`](../approve/README.md)). Listing or revoking devices has no screen yet. The
 `issuePairing` call is in [`../api/README.md`](../api/README.md).

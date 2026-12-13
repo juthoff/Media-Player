@@ -96,6 +96,13 @@
  *     an `alert` nor a `status`, so it is not announced as news.
  * 28. Without `homeScreenHint`, or with it false, no state shows the hint
  *     (#1298): per state, the absence of the hint text.
+ * 29. Naming offers the approval page to a household member holding this
+ *     screen who wants to approve another device (#5): the number of links
+ *     named `Approve a device` (one) and its `href` (`#/approve`).
+ * 30. Waiting says where the code is entered (#6, ADR 0038): an element whose
+ *     whole text is `To pair <name>, open Media Player in Home Assistant,
+ *     choose Approve a device and enter this code:`, for a Latin and a Hebrew
+ *     name, and the absence of the old `on the server` wording.
  *
  * Out of scope: how the states follow one another and the API calls behind
  * them (the pairing hook that drives this view), whether this browser should
@@ -113,7 +120,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 
-import { isolatedTexts, watchSubmits } from "../testing/dom";
+import { byWholeText, isolatedTexts, watchSubmits } from "../testing/dom";
 import { PairingView, type PairingViewState } from "./PairingView";
 
 /** The pairing code a waiting view shows in these tests. */
@@ -745,6 +752,30 @@ describe("PairingView", () => {
       expect(isolatedTexts(container)).toContain("<b>x</b>");
     });
 
+    it.each([
+      { label: "a Latin name", deviceName: "Living room iPad" },
+      { label: "a Hebrew name", deviceName: HEBREW_NAME },
+    ])(
+      "says where to approve $label: Media Player in Home Assistant, Approve a device",
+      ({ deviceName }) => {
+        // Asserts: an element whose whole text is the instruction around the name; absence of the old on-the-server wording.
+        const { container } = renderView({
+          status: "waiting",
+          deviceName,
+          userCode: USER_CODE,
+        });
+
+        expect(
+          screen.getByText(
+            byWholeText(
+              `To pair ${deviceName}, open Media Player in Home Assistant, choose Approve a device and enter this code:`,
+            ),
+          ),
+        ).not.toBeNull();
+        expect(container.textContent).not.toContain("on the server");
+      },
+    );
+
     it("offers no Start over while waiting", () => {
       // Asserts: absence of the button named Start over.
       renderView({
@@ -898,6 +929,15 @@ describe("PairingView", () => {
         expect(screen.queryByText(HOME_SCREEN_HINT)).toBeNull();
       },
     );
+  });
+
+  it("offers a link to approve another device while naming this one", () => {
+    // Asserts: the number of links named Approve a device; its href.
+    renderView(naming());
+
+    const links = screen.getAllByRole("link", { name: "Approve a device" });
+    expect(links.length).toBe(1);
+    expect(links[0]?.getAttribute("href")).toBe("#/approve");
   });
 
   it.each(EVERY_STATE)(

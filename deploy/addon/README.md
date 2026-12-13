@@ -68,8 +68,12 @@ what reaches the add-on" below):
   address, never from `172.30.32.x`. A server that honours them only from the trusted proxy is
   therefore not fooled by a LAN client.
 - **A non-admin user cannot reach the panel** while `panel_admin` keeps its default, `true`: the
-  sidebar has no entry, and the panel URL sends them to the login page. `panel_admin: false` was not
-  tried; whether it is needed depends on who may approve a device, which #1293 decides.
+  sidebar has no entry, and the panel URL sends them to the login page. ADR 0038 lets every Home
+  Assistant user approve a waiting device, so the manifest now sets `panel_admin: false` (#5, add-on
+  `0.3.2`). With it, a non-admin user is expected to see the Media Player entry in the sidebar, open
+  the same app an administrator does, reach "Approve a device" (`#/approve`) from the top bar, and
+  send Ingress requests that carry their own `X-Remote-User-Id`. That has not yet been observed on
+  the Pi; the check is tracked as a follow-up of #5.
 - **The panel URL is `http://<home assistant>:8123/local_mediaplayer`**, with no `/hassio/ingress/`
   and no Ingress token in it. Under this Supervisor the container is named `app_local_mediaplayer`.
 - **A fragment on the panel URL never reaches the add-on's page.** Opened in a browser already

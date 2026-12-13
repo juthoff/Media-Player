@@ -65,6 +65,20 @@ function decodeId(segment: string): string | null {
  */
 const ADMIN_PAIRING_ROUTE = "#/admin/pairing";
 
+/**
+ * The hash of the operator's rescan screen (#11), matched exactly with no
+ * parameters, like {@link ADMIN_PAIRING_ROUTE}: the admin token it takes may
+ * never travel in the URL.
+ */
+const ADMIN_SCAN_ROUTE = "#/admin/scan";
+
+/**
+ * The hash of the screen where a Home Assistant user approves a waiting
+ * device (#5), matched exactly: the user types the code, since a fragment on
+ * the panel URL never reaches the add-on's page, so no code rides in the URL.
+ */
+const APPROVE_ROUTE = "#/approve";
+
 /** A page the top bar links to, and what a title's detail is drawn over. */
 export type PageRoute =
   | { page: "home" }
@@ -107,7 +121,9 @@ export type Route =
        */
       start?: PlayStart;
     }
-  | { page: "admin-pairing" };
+  | { page: "admin-pairing" }
+  | { page: "admin-scan" }
+  | { page: "approve" };
 
 /** Where a play route asks playback to start. */
 export type PlayStart = "resume" | "begin";
@@ -148,6 +164,12 @@ export function parseRoute(hash: string): Route {
   }
   if (hash === ADMIN_PAIRING_ROUTE) {
     return { page: "admin-pairing" };
+  }
+  if (hash === ADMIN_SCAN_ROUTE) {
+    return { page: "admin-scan" };
+  }
+  if (hash === APPROVE_ROUTE) {
+    return { page: "approve" };
   }
   const search = SEARCH_ROUTE.exec(hash);
   if (search !== null) {
@@ -205,5 +227,9 @@ export function routeHash(route: Route): string {
     }
     case "admin-pairing":
       return ADMIN_PAIRING_ROUTE;
+    case "admin-scan":
+      return ADMIN_SCAN_ROUTE;
+    case "approve":
+      return APPROVE_ROUTE;
   }
 }

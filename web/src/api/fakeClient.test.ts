@@ -7,8 +7,10 @@
  *    itself: per operation — the movie, episode, stream and subtitle reads,
  *    the three pairing calls, the library listings and `getSeries` added
  *    for the home page (#1305), `upsertProgress` (#1309), and
- *    `probeIdentity`, the token-less Ingress probe (#1583) — the
- *    rejection's class and `message`.
+ *    `probeIdentity`, the token-less Ingress probe (#1583), and
+ *    `previewPairing` and `approvePairing`, the approval page's two calls
+ *    (#5), and `startScan` and `getScanStatus`, the rescan screen's two
+ *    calls (#11) — the rejection's class and `message`.
  * 2. `imageUrl` throws, naming itself and the id: the thrown error's class
  *    and `message`.
  * 3. A supplied operation replaces the failing default: the value
@@ -35,6 +37,10 @@ const ASYNC_OPERATIONS = [
   "getSeries",
   "upsertProgress",
   "probeIdentity",
+  "previewPairing",
+  "approvePairing",
+  "startScan",
+  "getScanStatus",
 ] as const;
 
 /**

@@ -340,6 +340,65 @@ export interface ApiClient {
     signal?: AbortSignal,
   ): Promise<components["schemas"]["IssuedPairing"]>;
   /**
+   * `previewPairing`: names the device a user code would approve, so a
+   * household member can check it before approving (ADR 0038, #5). It sends
+   * no `Authorization` header: behind Home Assistant Ingress the proxy's
+   * `X-Remote-User-Id` authorises it, and this browser's device token is
+   * never offered for an admin operation. A 401 or 403 therefore says the
+   * page was not opened from Home Assistant and does not call
+   * `onUnauthorized`. A 429 carries `retryAfterSeconds`.
+   *
+   * @param userCode - The code the waiting device shows, as typed; the server
+   *   removes spaces and dashes and upper-cases it.
+   * @param signal - Aborts the request.
+   */
+  previewPairing(
+    userCode: string,
+    signal?: AbortSignal,
+  ): Promise<components["schemas"]["PairingPreview"]>;
+  /**
+   * `approvePairing`: approves the device waiting with `userCode`, which then
+   * receives its token on its next claim. Authorised like `previewPairing`,
+   * by the Home Assistant identity alone: no `Authorization` header, and a
+   * 401 or 403 does not call `onUnauthorized`. A 429 carries
+   * `retryAfterSeconds`.
+   *
+   * @param userCode - The code the waiting device shows, as typed.
+   * @param signal - Aborts the request.
+   */
+  approvePairing(
+    userCode: string,
+    signal?: AbortSignal,
+  ): Promise<components["schemas"]["Device"]>;
+  /**
+   * `startScan`: starts a scan of every library (#11), with no `full`
+   * re-probe and no `allowEmptyRoot`. Authorised like `issuePairing`: the
+   * bearer is `adminToken`, never the device token, and a 401 or 403 does not
+   * call `onUnauthorized`. A scan already running answers 409 with the code
+   * `scan_in_progress`.
+   *
+   * @param adminToken - The server's admin token, as the operator typed it; an
+   *   empty one is refused with a 401 `ApiError` before any request.
+   * @param signal - Aborts the request.
+   * @returns The scan's state as the `202` reports it.
+   */
+  startScan(
+    adminToken: string,
+    signal?: AbortSignal,
+  ): Promise<components["schemas"]["ScanStatus"]>;
+  /**
+   * `getScanStatus`: the state of the scan in flight, or of the last one, for
+   * polling after `startScan`. Authorised by `adminToken` like `startScan`.
+   *
+   * @param adminToken - The server's admin token; an empty one is refused
+   *   with a 401 `ApiError` before any request.
+   * @param signal - Aborts the request.
+   */
+  getScanStatus(
+    adminToken: string,
+    signal?: AbortSignal,
+  ): Promise<components["schemas"]["ScanStatus"]>;
+  /**
    * The `getImage` URL of a title's cached frame, for an `<img src>`. Makes no
    * request and reads no token: `getImage` is unauthenticated because an
    * `<img>` cannot send a header, and the id itself is the capability (ADR
@@ -421,6 +480,30 @@ const ISSUE_PATH = "/api/v1/admin/pairing" satisfies keyof paths;
 
 /** The `issuePairing` operation as the generated types declare it. */
 type IssueOperation = paths[typeof ISSUE_PATH]["post"];
+
+/** The `previewPairing` route; checked against the contract's `paths` so a rename fails `tsc`. */
+const PREVIEW_PATH = "/api/v1/admin/pairing/preview" satisfies keyof paths;
+
+/** The `previewPairing` operation as the generated types declare it. */
+type PreviewOperation = paths[typeof PREVIEW_PATH]["post"];
+
+/** The `approvePairing` route; checked against the contract's `paths` so a rename fails `tsc`. */
+const APPROVE_PATH = "/api/v1/admin/pairing/approve" satisfies keyof paths;
+
+/** The `approvePairing` operation as the generated types declare it. */
+type ApproveOperation = paths[typeof APPROVE_PATH]["post"];
+
+/** The `startScan` route; checked against the contract's `paths` so a rename fails `tsc`. */
+const SCAN_PATH = "/api/v1/admin/scan" satisfies keyof paths;
+
+/** The `startScan` operation as the generated types declare it. */
+type ScanOperation = paths[typeof SCAN_PATH]["post"];
+
+/** The `getScanStatus` route; checked against the contract's `paths` so a rename fails `tsc`. */
+const SCAN_STATUS_PATH = "/api/v1/admin/scan/status" satisfies keyof paths;
+
+/** The `getScanStatus` operation as the generated types declare it. */
+type ScanStatusOperation = paths[typeof SCAN_STATUS_PATH]["get"];
 
 /** A `Retry-After` value in delta-seconds: digits only, as RFC 9110 writes it. */
 const DELTA_SECONDS = /^\d+$/;
@@ -783,6 +866,64 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
         throw await apiError(response);
       }
       return (await response.json()) as IssueOperation["responses"][201]["content"]["application/json"];
+    },
+    previewPairing: async (userCode, signal) => {
+      const body: PreviewOperation["requestBody"]["content"]["application/json"] =
+        { userCode };
+      // No bearer: the Ingress proxy's identity authorises it (ADR 0038), and
+      // a refusal judges where the page was opened, not this device's token.
+      const response = await postJson(PREVIEW_PATH, body, signal);
+      if (response.status !== 200) {
+        throw await apiError(response);
+      }
+      return (await response.json()) as PreviewOperation["responses"][200]["content"]["application/json"];
+    },
+    approvePairing: async (userCode, signal) => {
+      const body: ApproveOperation["requestBody"]["content"]["application/json"] =
+        { userCode };
+      // No bearer, as for previewPairing.
+      const response = await postJson(APPROVE_PATH, body, signal);
+      if (response.status !== 200) {
+        throw await apiError(response);
+      }
+      return (await response.json()) as ApproveOperation["responses"][200]["content"]["application/json"];
+    },
+    startScan: async (adminToken, signal) => {
+      // Refused here, as issuePairing does: an empty bearer can only earn a 401.
+      if (adminToken === "") {
+        throw new ApiError(401, UNAUTHORIZED_CODE);
+      }
+      // Every library, incremental: the operator's one control (#11). Partial
+      // because openapi-typescript marks `full` and `allowEmptyRoot` required
+      // for having defaults; the contract makes both optional (false when
+      // left out), and `allowEmptyRoot` without `libraryIds` is a 400.
+      const body: Partial<
+        NonNullable<ScanOperation["requestBody"]>["content"]["application/json"]
+      > = {};
+      const response = await postJson(SCAN_PATH, body, signal, adminToken);
+      if (response.status !== 202) {
+        // A 401 or 403 judges the admin token: no onUnauthorized, as for issuePairing.
+        throw await apiError(response);
+      }
+      return (await response.json()) as ScanOperation["responses"][202]["content"]["application/json"];
+    },
+    getScanStatus: async (adminToken, signal) => {
+      if (adminToken === "") {
+        throw new ApiError(401, UNAUTHORIZED_CODE);
+      }
+      // Bypasses `send`, as startScan does: the admin token, never the device
+      // token, so getToken is not read and a 401 calls no onUnauthorized.
+      const response = await options.fetch(base + SCAN_STATUS_PATH, {
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${adminToken}`,
+        },
+        signal,
+      });
+      if (response.status !== 200) {
+        throw await apiError(response);
+      }
+      return (await response.json()) as ScanStatusOperation["responses"][200]["content"]["application/json"];
     },
     imageUrl: (id) => base + fillPath(IMAGE_PATH, { id }),
   };

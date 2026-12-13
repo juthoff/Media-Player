@@ -12,6 +12,7 @@ import {
 } from "react";
 
 import { MAX_DEVICE_NAME_LENGTH } from "../pairing/deviceName";
+import { routeHash } from "../route";
 import { IsolatedText } from "../ui/IsolatedText";
 
 /**
@@ -102,6 +103,8 @@ export function groupsOfFour(code: string): string {
  * `Admin token` field when the form returns (Done or expiry). The first
  * render moves nothing, so opening the page does not jump the focus.
  *
+ * Every state links the other admin screen, `#/admin/scan` (#11).
+ *
  * @example
  * ```tsx
  * <AdminPairingView
@@ -140,6 +143,9 @@ export function AdminPairingView(props: AdminPairingViewProps): ReactElement {
       ) : (
         <IssuedCode {...props} state={props.state} focusTarget={code} />
       )}
+      <p className="auth-card__meta">
+        <a href={routeHash({ page: "admin-scan" })}>Rescan library</a>
+      </p>
     </section>
   );
 }

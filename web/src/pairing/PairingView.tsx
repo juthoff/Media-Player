@@ -3,6 +3,7 @@ import "../ui/authScreen.css";
 
 import { type ReactElement, type SubmitEvent, useId } from "react";
 
+import { routeHash } from "../route";
 import { IsolatedText } from "../ui/IsolatedText";
 import { MAX_DEVICE_NAME_LENGTH } from "./deviceName";
 import { HOME_SCREEN_HINT } from "./standalone";
@@ -150,6 +151,9 @@ const UNSAVED_DETAIL =
  * and monospaced, three pulsing dots while it waits (decoration, hidden from
  * assistive technology), and an "or" between the two ways to pair.
  *
+ * The naming state also links the approval page, `#/approve` (#5), for a
+ * household member holding this screen who means to approve another device.
+ *
  * With `homeScreenHint`, every state ends with a suggestion to add Media
  * Player to the Home Screen (#1298). It is plain text, not a live region:
  * advice that stays the same through every state is not news to announce.
@@ -220,15 +224,23 @@ function body({
               {ALREADY_RUNNING}
             </p>
           )}
+          <p className="auth-card__meta">
+            Another device is waiting?{" "}
+            <a href={routeHash({ page: "approve" })}>Approve a device</a>
+          </p>
         </>
       );
     }
     case "waiting":
       return (
         <>
+          {/* Names the place to approve rather than linking it (ADR 0038, #6):
+              a fragment on the panel URL never reaches this page, and the
+              server cannot know Home Assistant's address as this device sees
+              it. The admin screen stays possible and is not mentioned. */}
           <p>
-            Approve <IsolatedText text={state.deviceName} /> on the server with
-            this code:
+            To pair <IsolatedText text={state.deviceName} />, open Media Player
+            in Home Assistant, choose Approve a device and enter this code:
           </p>
           <p>
             <code className="auth-card__code">{state.userCode}</code>
@@ -276,7 +288,7 @@ function body({
  * @param seconds - The delay from the `429`, in whole seconds.
  * @returns The sentence, or undefined.
  */
-function retryHint(seconds: number | undefined): string | undefined {
+export function retryHint(seconds: number | undefined): string | undefined {
   if (seconds === undefined || seconds <= 0) {
     return undefined;
   }

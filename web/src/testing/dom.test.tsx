@@ -1,7 +1,8 @@
 /**
  * Tests for the DOM test helpers: `itemCount`, a grid's direct items,
  * `isolatedTexts`, the text of every isolate an untrusted string is drawn
- * in, and `watchSubmits`, which records whether each submit was prevented.
+ * in, `byWholeText`, which matches a sentence an isolate splits, and
+ * `watchSubmits`, which records whether each submit was prevented.
  *
  * Scenarios and the attributes each one checks:
  * 1. `itemCount` counts a list's direct `li` children: the count for a list
@@ -28,14 +29,25 @@
  *     elements themselves: their identity and text for a list with a nested
  *     list and a `template` among them; an empty array for an empty list
  *     (#1551).
+ * 12. `byWholeText` finds a sentence an isolate splits, by its innermost
+ *     element only (#5): the element `getByText` returns for `Pair Bedroom
+ *     TV?` drawn as text around an `IsolatedText` inside a `section`, the
+ *     number of matches (one, the paragraph, not the section holding only
+ *     it), and the number of matches for a partial sentence (zero).
  *
  * Out of scope: the tests that use these helpers, each in its own directory.
  */
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { IsolatedText } from "../ui/IsolatedText";
-import { gridItems, isolatedTexts, itemCount, watchSubmits } from "./dom";
+import {
+  byWholeText,
+  gridItems,
+  isolatedTexts,
+  itemCount,
+  watchSubmits,
+} from "./dom";
 
 afterEach(() => {
   // Vitest globals are off, so Testing Library cannot register its auto-cleanup;
@@ -171,6 +183,27 @@ describe("isolatedTexts", () => {
     const { container } = render(<bdi dir="auto">only the container</bdi>);
 
     expect(isolatedTexts(only(container, "bdi"))).toEqual([]);
+  });
+});
+
+describe("byWholeText", () => {
+  it("finds a sentence an isolate splits by its innermost element, and nothing for part of it", () => {
+    // Asserts: the matched element; the number of matches for the whole and for a partial sentence.
+    const { container } = render(
+      <section>
+        <p id="question">
+          Pair <IsolatedText text="Bedroom TV" />?
+        </p>
+      </section>,
+    );
+
+    expect(screen.getByText(byWholeText("Pair Bedroom TV?"))).toBe(
+      only(container, "#question"),
+    );
+    expect(screen.queryAllByText(byWholeText("Pair Bedroom TV?")).length).toBe(
+      1,
+    );
+    expect(screen.queryAllByText(byWholeText("Pair Bedroom")).length).toBe(0);
   });
 });
 
