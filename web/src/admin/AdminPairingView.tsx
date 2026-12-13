@@ -135,6 +135,22 @@ export function AdminPairingView(props: AdminPairingViewProps): ReactElement {
     focusedFor.current = status;
     (status === "issued" ? code : tokenField).current?.focus();
   }, [status]);
+  /** The token the form must show, or null when no form is shown. */
+  const shownToken =
+    props.state.status === "form" ? props.state.adminToken : null;
+  // The token field is given no `value` prop: React would copy a controlled
+  // value into the `value` attribute, and it writes it again after each
+  // change event, past any effect that removed it, so the admin token would
+  // be in the page's HTML (#23). Only the live `value` property is set, to
+  // what the state holds, after every commit; typing already leaves the two
+  // equal. Here rather than in IssueForm, which holds the ref only as a prop:
+  // `react-hooks/immutability` refuses a write through it there.
+  useLayoutEffect(() => {
+    const field = tokenField.current;
+    if (field !== null && shownToken !== null && field.value !== shownToken) {
+      field.value = shownToken;
+    }
+  });
   return (
     <section className="auth-card" aria-labelledby="admin-pairing-heading">
       <h2 id="admin-pairing-heading">Issue a pairing code</h2>
@@ -184,12 +200,6 @@ function IssueForm({
   const errorId = useId();
   /** A refused token is the token field's fault, so the error describes it. */
   const tokenRefused = state.error === "unauthorized";
-  // React copies a controlled input's value into its `value` attribute, which
-  // would put the admin token in the page's HTML for anything that reads the
-  // DOM. Removed after every commit; the field's live value is unaffected.
-  useLayoutEffect(() => {
-    tokenField.current?.removeAttribute("value");
-  });
   /**
    * Issues instead of navigating. Checked again here because a form can be
    * submitted with its button disabled (Enter in a field, a script).
@@ -207,7 +217,7 @@ function IssueForm({
         <input
           ref={tokenField}
           type="password"
-          value={state.adminToken}
+          // No `value` prop: AdminPairingView sets the live value (#23).
           readOnly={state.issuing}
           // Not "off": password managers ignore that and offer to save it.
           autoComplete="new-password"

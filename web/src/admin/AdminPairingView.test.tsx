@@ -11,7 +11,9 @@
  *    (`new-password`, which password managers honour) and `value`, with no
  *    `value` attribute and the token absent from the form's HTML; the textbox named `Device name`, its `value` and
  *    `maxLength` (64); the button named `Issue code`, its `disabled` flag, and
- *    that all three share one non-null `form`.
+ *    that all three share one non-null `form`; after a rerender with another
+ *    token, then an empty one, the field's `value` follows the state and it
+ *    still has no `value` attribute (#23).
  * 3. Typing reports the field's new value: `onAdminTokenChange` and
  *    `onDeviceNameChange` call counts and arguments, and `onIssue`'s call count.
  * 4. Clicking `Issue code` issues once without navigating: `onIssue` call count
@@ -286,6 +288,20 @@ describe("AdminPairingView", () => {
       expect(issueButton().disabled).toBe(false);
       expect(nameField().form).toBe(issueForm());
       expect(issueButton().form).toBe(issueForm());
+    });
+
+    it("shows the token a rerender gives it, and an empty one, without a value attribute", () => {
+      // Asserts: Admin token value and value attribute after a rerender with another token, then with an empty one; the form's HTML.
+      const { rerender } = renderView(form());
+
+      rerender(form({ adminToken: "admin-other" }));
+      expect(tokenField().value).toBe("admin-other");
+      expect(tokenField().getAttribute("value")).toBeNull();
+      expect(issueForm().outerHTML).not.toContain("admin-other");
+
+      rerender(form({ adminToken: "" }));
+      expect(tokenField().value).toBe("");
+      expect(tokenField().getAttribute("value")).toBeNull();
     });
 
     it.each([

@@ -23,7 +23,7 @@ until it ends (#11).
 | `AdminScanPage.test.tsx` | Starting once, the 202 and the 409, each refusal's wording, the poll's timing and one-at-a-time rule, running counts, completed and failed ending the poll, transient poll failures, a 401 while polling, Done clearing the token, the focus, abort and timer clearing on unmount, and the token in neither the URL, storage, the console nor the page's HTML. |
 | `isPast.ts` | `isPast(expiresAt, now)`: whether a code's expiry is reached on this browser's clock, true for an unparseable one; the one test the issue step and the visibility recheck share (#1395). |
 | `isPast.test.ts` | Before, at and after the expiry, and an unparseable `expiresAt`. |
-| `AdminPairingPage.test.tsx` | Issuing once, each error and its wording, Copy with and without a clipboard, expiry on an injected clock and on the tab becoming visible again, Done clearing the token, the focus after Issue, Done and expiry, Copy announced through one status node, abort and listener removal on unmount, and neither credential in the URL, storage, the console or the page once a code is shown. |
+| `AdminPairingPage.test.tsx` | Issuing once, each error and its wording, Copy with and without a clipboard, expiry on an injected clock and on the tab becoming visible again, Done clearing the token, the focus after Issue, Done and expiry, Copy announced through one status node, abort and listener removal on unmount, neither credential in the URL, storage, the console or the page once a code is shown, and the token out of the page's HTML straight after typing and after a refusal. |
 
 ## How it works
 
@@ -55,14 +55,14 @@ the grouping spaces before it claims it.
 - **Credentials live in component state only.** The admin token and the code are never put in the
   URL, storage or a log, and both go when the page unmounts. The route takes no parameters for that
   reason. The token field is a password field marked `new-password`, which password managers
-  honour where they ignore `off`. React copies a controlled input's value into its `value`
-  attribute, so the view removes that attribute after every render and the token is never in the
-  page's HTML. Once a code is shown the form is unmounted, so the token is not in the page at all.
+  honour where they ignore `off`. The field has no `value` prop (see below), so the token is never
+  in the page's HTML. Once a code is shown the form is unmounted, so the token is not in the page
+  at all.
 - **Done forgets the admin token** (#1291). The token stays in the page's state while a code is
   shown, and through an error or an expired code, so the operator can try again without retyping
   it. Done means the operator is finished, so it clears the token as well as the code: the form
   returns with an empty `Admin token` field and the next code needs the token typed again. The
-  view's field is controlled by that state and the form is unmounted while a code is shown, so
+  view's field is set from that state and the form is unmounted while a code is shown, so
   nothing else holds it. No idle timeout was added: the page holds the token only while it is open.
 - **The code goes at its expiry.** A timer set for `expiresAt` (on an injectable clock) puts the
   form back with "expired", so a stale code is never on screen to be read out; its delay is capped
@@ -90,11 +90,11 @@ the grouping spaces before it claims it.
   already tracks; one inserted with its text is missed by some screen readers. It is not hidden
   while empty (`display: none` would take it out of the accessibility tree), so its line is
   reserved and the card does not shift when the message arrives.
-- **The scan screen's token field has no `value` prop.** On the pairing screen the attribute is
-  removed after every commit, but React writes it again after a change event, so for a moment after
-  each keystroke the token is in the page's HTML. The scan screen gives React no `value` to copy:
-  it sets the field's live `value` property from the state after each commit instead, so the
-  attribute is never written.
+- **Neither admin token field has a `value` prop** (#11, #23). React copies a controlled input's
+  value into its `value` attribute, and writes it again after each change event, past any effect
+  that removed it, so for a moment after each keystroke the token would be in the page's HTML.
+  Both views give React no `value` to copy: each sets its field's live `value` property from the
+  state after every commit instead, so the attribute is never written.
 - **A scan is followed, not fire-and-forget.** The next status request goes `pollMs` after the
   previous answer, never on a fixed beat, so a slow server never has two outstanding. A network
   error or a 5xx while polling says nothing about the scan, so it is shown as still running and

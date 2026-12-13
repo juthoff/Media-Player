@@ -77,6 +77,13 @@
  *     code on `visible`; and unmounting removes the `visibilitychange`
  *     listener (the handler given to `document.removeEventListener` is the
  *     one given to `addEventListener`).
+ * 15. The typed admin token never reaches the page's HTML (#23): the token's
+ *     absence from `document.body.innerHTML` straight after a `change` on the
+ *     `Admin token` field, and after a refused issue (401) re-renders the form
+ *     with the token kept, where the field's `value` is still the token; and
+ *     after the code expires and the form is mounted again with the token
+ *     kept, the field's `value` is the token, it has no `value` attribute,
+ *     and the token is absent from `document.body.innerHTML`.
  *
  * Out of scope: HTTP and the empty-token refusal (`api/client.test.ts`), how
  * each state is drawn (`AdminPairingView.test.tsx`), and routing to the page
@@ -829,6 +836,45 @@ describe("AdminPairingPage", () => {
       expect(screen.getByRole("alert").textContent).toBe(UNAUTHORIZED);
       expectNotPersisted(ADMIN_TOKEN);
       noSecretLogged(ADMIN_TOKEN);
+    });
+
+    it("keeps the typed token out of the page's HTML straight after it is typed", () => {
+      // Asserts: the token absent from document.body.innerHTML right after the change event.
+      renderPage();
+
+      fireEvent.change(tokenField(), { target: { value: ADMIN_TOKEN } });
+
+      expect(document.body.innerHTML).not.toContain(ADMIN_TOKEN);
+    });
+
+    it("keeps the token out of the page's HTML, but in the field, after a refused issue", async () => {
+      // Asserts: alert textContent; the token absent from document.body.innerHTML; Admin token value.
+      const { fake } = renderPage();
+
+      typeAndIssue();
+      await act(async () => {
+        nth(fake.issues, 0).reject(new ApiError(401, "unauthorized"));
+      });
+
+      expect(screen.getByRole("alert").textContent).toBe(UNAUTHORIZED);
+      expect(document.body.innerHTML).not.toContain(ADMIN_TOKEN);
+      expect(tokenField().value).toBe(ADMIN_TOKEN);
+    });
+
+    it("keeps the token out of the page's HTML, but in the remounted field, after the code expires", async () => {
+      // Asserts: alert textContent; Admin token value and value attribute; the token absent from document.body.innerHTML.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { fake } = renderPage();
+      await issue(fake);
+
+      act(() => {
+        vi.advanceTimersByTime(LIFETIME_MS);
+      });
+
+      expect(screen.getByRole("alert").textContent).toBe(EXPIRED);
+      expect(tokenField().value).toBe(ADMIN_TOKEN);
+      expect(tokenField().getAttribute("value")).toBeNull();
+      expect(document.body.innerHTML).not.toContain(ADMIN_TOKEN);
     });
   });
 });
