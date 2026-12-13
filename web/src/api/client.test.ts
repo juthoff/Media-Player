@@ -263,6 +263,36 @@
  * 69. Both forward the caller's abort signal and let an abort through: per
  *     operation, the `signal` of the fetch init, and the rejection is the very
  *     object `fetch` rejected with, not an `ApiError`.
+ * 70. `startScan` posts an empty scan request behind the admin token (#11):
+ *     the number of fetch calls (one), the fetched URL (`/api/v1/admin/scan`),
+ *     the `method` (`POST`), the JSON-decoded body (`{}`: every library,
+ *     incremental), the `Content-Type` and `Accept` headers, the
+ *     `Authorization` header (`Bearer <admin token>`, not the held device
+ *     token), and the number of calls to `getToken` and `onUnauthorized`
+ *     (zero). `getScanStatus` gets the status the same way: the fetched URL
+ *     (`/api/v1/admin/scan/status`), the `method` (`GET`, or fetch's default),
+ *     the `Accept` and `Authorization` headers, and the same zero counts. Both
+ *     send the admin token when no device token is held.
+ * 71. `startScan` resolves a 202 and `getScanStatus` a 200 with the
+ *     `ScanStatus` verbatim: the resolved value.
+ * 72. Both map a refusal to an `ApiError` without unpairing: per operation,
+ *     class, `status` and `code`, and a `message` not repeating the server's
+ *     text, for a 400, the server's own 401 `unauthorized`, a 403, a 409
+ *     `scan_in_progress`, a 421, a 500 and the other 2xx (`startScan`'s 200,
+ *     `getScanStatus`'s 202); a non-JSON 502 maps to `unknown`; the number of
+ *     calls to `onUnauthorized` and to `getToken` is zero throughout.
+ * 73. Both refuse an empty admin token locally: the rejection's class,
+ *     `status` (401) and `code` (`unauthorized`), and the number of calls to
+ *     `fetch`, `getToken` and `onUnauthorized` (zero).
+ * 74. Both keep the admin token out of the URL, web storage and the console:
+ *     the fetched URLs, every stored key and value, the `Storage.setItem`
+ *     calls, and the number of `console` calls, over an answered and a
+ *     refused request.
+ * 75. Both take the `base` prefix: the fetched URL with `base` set to an
+ *     Ingress prefix.
+ * 76. Both forward the caller's abort signal and let an abort through: the
+ *     `signal` of the fetch init, and the rejection is the very object `fetch`
+ *     rejected with, not an `ApiError`.
  *
  * Out of scope: the response body's shape (the server is trusted to answer per
  * the contract; the generated types describe it), and retries, which the
@@ -3386,6 +3416,399 @@ describe("createApiClient previewPairing and approvePairing (#5)", () => {
       });
 
       const error = await rejectionOf(operation.call(client));
+
+      expect(error).toBe(failure);
+      expect(error).not.toBeInstanceOf(ApiError);
+    },
+  );
+});
+
+/** The state of a scan, as `startScan` and `getScanStatus` answer it. */
+type ScanStatus = components["schemas"]["ScanStatus"];
+
+/** The scan the fake server reports as just started. */
+const SCAN_RUNNING: ScanStatus = {
+  state: "running",
+  startedAt: "2026-12-13T19:00:00Z",
+  finishedAt: null,
+  currentLibraryId: "lib-1",
+  filesSeen: 0,
+  filesAdded: 0,
+  filesUpdated: 0,
+  filesRemoved: 0,
+  unmatchedCount: 0,
+  error: null,
+};
+
+/** The scan the fake server reports as finished. */
+const SCAN_COMPLETED: ScanStatus = {
+  state: "completed",
+  startedAt: "2026-12-13T19:00:00Z",
+  finishedAt: "2026-12-13T19:04:30Z",
+  filesSeen: 412,
+  filesAdded: 3,
+  filesUpdated: 1,
+  filesRemoved: 0,
+  unmatchedCount: 2,
+  report: {
+    libraries: [
+      {
+        libraryId: "lib-1",
+        name: "Movies",
+        type: "movie",
+        filesSeen: 412,
+        filesAdded: 3,
+        filesUpdated: 1,
+        filesRemoved: 0,
+      },
+    ],
+    unmatched: [],
+    truncated: false,
+  },
+  error: null,
+};
+
+/**
+ * One of the rescan screen's two operations (#11), described so each test can
+ * run against both: its name, its path, the method and success status the
+ * contract gives it, the other 2xx it must refuse, the answer it resolves,
+ * and how to call it on a client.
+ */
+interface ScanOperation {
+  /** The operation's name, for the test titles. */
+  name: "startScan" | "getScanStatus";
+  /** The same-origin contract path, without a base. */
+  path: string;
+  /** The HTTP method the contract gives it. */
+  method: "POST" | "GET";
+  /** The one status the contract answers it with on success. */
+  okStatus: number;
+  /** A 2xx the contract does not answer it with, which is no answer. */
+  otherOkStatus: number;
+  /** What the fake server answers a success with. */
+  answer: ScanStatus;
+  /**
+   * Calls the operation on `client`.
+   *
+   * @param client - The client under test.
+   * @param adminToken - The admin token to authorise with.
+   * @param signal - The abort signal to pass, if any.
+   * @returns What the operation settles to.
+   */
+  call: (
+    client: ReturnType<typeof createApiClient>,
+    adminToken: string,
+    signal?: AbortSignal,
+  ) => Promise<unknown>;
+}
+
+/** Both of the rescan screen's operations (#11). */
+const SCAN_OPERATIONS: ScanOperation[] = [
+  {
+    name: "startScan",
+    path: "/api/v1/admin/scan",
+    method: "POST",
+    okStatus: 202,
+    otherOkStatus: 200,
+    answer: SCAN_RUNNING,
+    call: (client, adminToken, signal) => client.startScan(adminToken, signal),
+  },
+  {
+    name: "getScanStatus",
+    path: "/api/v1/admin/scan/status",
+    method: "GET",
+    okStatus: 200,
+    otherOkStatus: 202,
+    answer: SCAN_COMPLETED,
+    call: (client, adminToken, signal) =>
+      client.getScanStatus(adminToken, signal),
+  },
+];
+
+describe("createApiClient startScan and getScanStatus (#11)", () => {
+  afterEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("startScan posts an empty scan request as JSON behind the admin token, never reading the device token", async () => {
+    // Asserts: fetch call count, fetched URL, method, decoded body, Content-Type, Accept, Authorization is the admin token, getToken and onUnauthorized call counts.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(202, SCAN_RUNNING),
+    );
+    const getToken = vi.fn(() => TOKEN);
+    const onUnauthorized = vi.fn();
+    const client = createApiClient({
+      fetch: fetchMock,
+      getToken,
+      onUnauthorized,
+    });
+
+    await client.startScan(ADMIN_TOKEN);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const request = seenRequest(fetchMock, 0);
+    expect(request.url).toBe("/api/v1/admin/scan");
+    expect(request.method).toBe("POST");
+    expect(jsonBody(request.body)).toEqual({});
+    expect(request.headers.get("Content-Type")).toBe("application/json");
+    expect(request.headers.get("Accept")).toBe("application/json");
+    expect(request.headers.get("Authorization")).toBe(`Bearer ${ADMIN_TOKEN}`);
+    expect(getToken).not.toHaveBeenCalled();
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it("getScanStatus gets the status behind the admin token, never reading the device token", async () => {
+    // Asserts: fetch call count, fetched URL, method (GET or fetch's default), Accept, Authorization is the admin token, getToken and onUnauthorized call counts.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(200, SCAN_COMPLETED),
+    );
+    const getToken = vi.fn(() => TOKEN);
+    const onUnauthorized = vi.fn();
+    const client = createApiClient({
+      fetch: fetchMock,
+      getToken,
+      onUnauthorized,
+    });
+
+    await client.getScanStatus(ADMIN_TOKEN);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const request = seenRequest(fetchMock, 0);
+    expect(request.url).toBe("/api/v1/admin/scan/status");
+    expect(request.method ?? "GET").toBe("GET");
+    expect(request.headers.get("Accept")).toBe("application/json");
+    expect(request.headers.get("Authorization")).toBe(`Bearer ${ADMIN_TOKEN}`);
+    expect(getToken).not.toHaveBeenCalled();
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it.each(SCAN_OPERATIONS)(
+    "$name sends the admin token when this browser holds no device token",
+    async (operation) => {
+      // Asserts: fetch call count, Authorization is the admin token, onUnauthorized call count.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(operation.okStatus, operation.answer),
+      );
+      const onUnauthorized = vi.fn();
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => null,
+        onUnauthorized,
+      });
+
+      await operation.call(client, ADMIN_TOKEN);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(seenRequest(fetchMock, 0).headers.get("Authorization")).toBe(
+        `Bearer ${ADMIN_TOKEN}`,
+      );
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(SCAN_OPERATIONS)(
+    "$name resolves its success status with the ScanStatus verbatim",
+    async (operation) => {
+      // Asserts: the resolved value equals the body.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(operation.okStatus, operation.answer),
+      );
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => TOKEN,
+      });
+
+      await expect(operation.call(client, ADMIN_TOKEN)).resolves.toEqual(
+        operation.answer,
+      );
+    },
+  );
+
+  it.each(
+    SCAN_OPERATIONS.flatMap((operation) =>
+      [
+        { status: 400, code: "invalid_request" },
+        { status: 401, code: "unauthorized" },
+        { status: 403, code: "forbidden" },
+        { status: 409, code: "scan_in_progress" },
+        { status: 421, code: "misdirected_request" },
+        { status: 500, code: "internal" },
+        { status: operation.otherOkStatus, code: "unexpected" },
+      ].map((answer) => ({ ...answer, operation, name: operation.name })),
+    ),
+  )(
+    "$name rejects a $status with an ApiError carrying the status and code without unpairing or reading the device token",
+    async ({ operation, status, code }) => {
+      // Asserts: error class, status, code, message not repeating the server text, onUnauthorized and getToken call counts.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(status, { code, message: SERVER_MESSAGE }),
+      );
+      const getToken = vi.fn(() => TOKEN);
+      const onUnauthorized = vi.fn();
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken,
+        onUnauthorized,
+      });
+
+      const error = await rejectionOf(operation.call(client, ADMIN_TOKEN));
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(status);
+      expect((error as ApiError).code).toBe(code);
+      expect((error as ApiError).message).not.toContain(SERVER_MESSAGE);
+      expect(onUnauthorized).not.toHaveBeenCalled();
+      expect(getToken).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(SCAN_OPERATIONS)(
+    "$name maps an error response with a non-JSON body to the code unknown",
+    async (operation) => {
+      // Asserts: error class, status 502, code unknown.
+      const fetchMock = vi.fn<typeof fetch>(
+        async () => new Response("<html>Bad Gateway</html>", { status: 502 }),
+      );
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => TOKEN,
+      });
+
+      const error = await rejectionOf(operation.call(client, ADMIN_TOKEN));
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(502);
+      expect((error as ApiError).code).toBe("unknown");
+    },
+  );
+
+  it.each(SCAN_OPERATIONS)(
+    "$name refuses an empty admin token as unauthorized without fetching, reading the device token or unpairing",
+    async (operation) => {
+      // Asserts: error class, status 401, code unauthorized; fetch, getToken and onUnauthorized call counts are zero.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(operation.okStatus, operation.answer),
+      );
+      const getToken = vi.fn(() => TOKEN);
+      const onUnauthorized = vi.fn();
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken,
+        onUnauthorized,
+      });
+
+      const error = await rejectionOf(operation.call(client, ""));
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(401);
+      expect((error as ApiError).code).toBe("unauthorized");
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(getToken).not.toHaveBeenCalled();
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(SCAN_OPERATIONS)(
+    "$name keeps the admin token out of the URL, web storage and the console on answered and refused requests",
+    async (operation) => {
+      // Asserts: fetched URLs, stored localStorage/sessionStorage keys and values, Storage.setItem calls, total console calls.
+      const consoleSpies = CONSOLE_METHODS.map((method) =>
+        vi.spyOn(console, method).mockImplementation(() => undefined),
+      );
+      const setItem = vi.spyOn(Storage.prototype, "setItem");
+      const responses = [
+        jsonResponse(operation.okStatus, operation.answer),
+        jsonResponse(401, { code: "unauthorized", message: SERVER_MESSAGE }),
+      ];
+      const fetchMock = vi.fn<typeof fetch>(async () => {
+        const next = responses.shift();
+        if (next === undefined) {
+          throw new Error("expected only two requests");
+        }
+        return next;
+      });
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => TOKEN,
+        onUnauthorized: () => undefined,
+      });
+
+      await operation.call(client, ADMIN_TOKEN);
+      await rejectionOf(operation.call(client, ADMIN_TOKEN));
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(seenRequest(fetchMock, 0).url).not.toContain(ADMIN_TOKEN);
+      expect(seenRequest(fetchMock, 1).url).not.toContain(ADMIN_TOKEN);
+      expect(
+        storedValues().filter((value) => value.includes(ADMIN_TOKEN)),
+      ).toEqual([]);
+      expect(
+        setItem.mock.calls.filter((args) =>
+          args.some((arg) => String(arg).includes(ADMIN_TOKEN)),
+        ),
+      ).toEqual([]);
+      expect(consoleSpies.flatMap((spy) => spy.mock.calls)).toEqual([]);
+    },
+  );
+
+  it.each(SCAN_OPERATIONS)(
+    "$name prefixes its path with the base",
+    async (operation) => {
+      // Asserts: fetched URL.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(operation.okStatus, operation.answer),
+      );
+      const client = createApiClient({
+        base: INGRESS_BASE,
+        fetch: fetchMock,
+        getToken: () => null,
+      });
+
+      await operation.call(client, ADMIN_TOKEN);
+
+      expect(seenRequest(fetchMock, 0).url).toBe(
+        `${INGRESS_BASE}${operation.path}`,
+      );
+    },
+  );
+
+  it.each(SCAN_OPERATIONS)(
+    "$name forwards the caller's abort signal to fetch",
+    async (operation) => {
+      // Asserts: the signal of the fetch init is the caller's signal.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(operation.okStatus, operation.answer),
+      );
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => TOKEN,
+      });
+      const controller = new AbortController();
+
+      await operation.call(client, ADMIN_TOKEN, controller.signal);
+
+      expect(seenRequest(fetchMock, 0).signal).toBe(controller.signal);
+    },
+  );
+
+  it.each(SCAN_OPERATIONS)(
+    "$name lets fetch's abort error through as the same object, not an ApiError",
+    async (operation) => {
+      // Asserts: the rejection is the identical object fetch rejected with; not an ApiError.
+      const failure = new DOMException(
+        "The operation was aborted.",
+        "AbortError",
+      );
+      const fetchMock = vi.fn<typeof fetch>(async () => {
+        throw failure;
+      });
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => TOKEN,
+      });
+
+      const error = await rejectionOf(operation.call(client, ADMIN_TOKEN));
 
       expect(error).toBe(failure);
       expect(error).not.toBeInstanceOf(ApiError);

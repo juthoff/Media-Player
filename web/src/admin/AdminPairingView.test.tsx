@@ -49,6 +49,8 @@
  *     rerender from form to issued focuses the `<code>` element, one from
  *     issued to form the `Admin token` field, and a rerender within the form
  *     (an error arriving) leaves the focus where it was.
+ * 16. Every state links to the rescan screen (#11): the link named
+ *     `Rescan library` and its `href` (`#/admin/scan`).
  *
  * Out of scope: how the states follow one another and the API call behind
  * them (`AdminPairingPage.test.tsx`), the format of the `<time>` element's own
@@ -542,6 +544,20 @@ describe("AdminPairingView", () => {
       expect(document.activeElement).toBe(nameField());
     });
   });
+
+  it.each(EVERY_STATE)(
+    "links Rescan library to the rescan screen in the $status state",
+    (state) => {
+      // Asserts: the link named Rescan library and its href.
+      renderView(state);
+
+      expect(
+        screen
+          .getByRole("link", { name: "Rescan library" })
+          .getAttribute("href"),
+      ).toBe("#/admin/scan");
+    },
+  );
 
   it.each(EVERY_STATE)(
     "persists nothing and fetches nothing in the $status state",

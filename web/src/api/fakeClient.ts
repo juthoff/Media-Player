@@ -45,6 +45,8 @@ export function fakeClient(overrides: Partial<ApiClient> = {}): ApiClient {
     issuePairing: unexpected("issuePairing"),
     previewPairing: unexpected("previewPairing"),
     approvePairing: unexpected("approvePairing"),
+    startScan: unexpected("startScan"),
+    getScanStatus: unexpected("getScanStatus"),
     imageUrl: (id) => {
       throw new Error(`unexpected call to imageUrl(${id})`);
     },

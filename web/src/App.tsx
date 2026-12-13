@@ -3,6 +3,7 @@ import "./App.css";
 import { type ReactElement, useEffect, useState } from "react";
 
 import { AdminPairingPage } from "./admin/AdminPairingPage";
+import { AdminScanPage } from "./admin/AdminScanPage";
 import { ApprovePage } from "./approve/ApprovePage";
 import {
   type ApiClient,
@@ -159,7 +160,8 @@ export interface AppProps {
  *
  * `#/admin/pairing` opens the operator's screen for issuing pairing codes
  * (#1007), paired or not: it authorises with the admin token the operator
- * types, never with the device token, so it sits outside the gate.
+ * types, never with the device token, so it sits outside the gate, and so
+ * does `#/admin/scan` (#11), which rescans the library with that token.
  * `#/approve` (#5), where a Home Assistant user approves a waiting device,
  * sits outside it too: the proxy's identity authorises it, not a token. The
  * top bar links it only where that identity let this browser in.
@@ -285,12 +287,21 @@ export function App({ suggestHomeScreen }: AppProps = {}): ReactElement {
     setPageShown(true);
   }
   const scrolled = useScrolled();
-  // INVARIANT: these two screens return before the access gate below; the
-  // pairing screen links #/approve for a browser that is not yet paired.
+  // INVARIANT: these three screens return before the access gate below; the
+  // pairing screen links #/approve for a browser that is not yet paired, and
+  // the admin screens authorise with the admin token, not the device's.
   if (route.page === "admin-pairing") {
     return (
       <AuthPage>
         <AdminPairingPage client={client} />
+      </AuthPage>
+    );
+  }
+  if (route.page === "admin-scan") {
+    // Leaving it remounts LibraryProvider, so new titles show without a reload.
+    return (
+      <AuthPage>
+        <AdminScanPage client={client} />
       </AuthPage>
     );
   }
