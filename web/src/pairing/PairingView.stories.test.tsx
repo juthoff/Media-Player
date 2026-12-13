@@ -7,8 +7,10 @@
  *    the composed stories.
  * 2. Every story renders: per story, that `render` does not throw and the
  *    container has at least one child element.
- * 3. `Waiting` shows its pairing code: the element found by the exact text of
- *    the story's own `args.state.userCode`.
+ * 3. `Waiting` shows its pairing code and where to enter it (#6): the element
+ *    found by the exact text of the story's own `args.state.userCode`, and an
+ *    element whose whole text is `To pair <name>, open Media Player in Home
+ *    Assistant, choose Approve a device and enter this code:`.
  * 4. `WaitingRtlName` shows a right-to-left name in an isolate: a
  *    `bdi[dir="auto"]` whose `textContent` holds a Hebrew or Arabic letter.
  * 5. `Refused`, `Expired`, `GaveUp`, `Failed`, `FailedRetryAfter` and
@@ -47,6 +49,7 @@ import { composeStories } from "@storybook/react-vite";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { byWholeText } from "../testing/dom";
 import * as stories from "./PairingView.stories";
 
 /** Every story of `PairingView.stories`, composed with its meta and the default project annotations. */
@@ -152,6 +155,13 @@ describe("PairingView stories", () => {
     render(<composed.Waiting />);
 
     expect(screen.getByText(state.userCode).textContent).toBe(state.userCode);
+    expect(
+      screen.getByText(
+        byWholeText(
+          `To pair ${state.deviceName}, open Media Player in Home Assistant, choose Approve a device and enter this code:`,
+        ),
+      ),
+    ).not.toBeNull();
   });
 
   it("renders WaitingRtlName with a right-to-left name in an isolate", () => {

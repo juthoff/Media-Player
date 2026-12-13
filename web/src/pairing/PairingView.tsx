@@ -234,9 +234,13 @@ function body({
     case "waiting":
       return (
         <>
+          {/* Names the place to approve rather than linking it (ADR 0038, #6):
+              a fragment on the panel URL never reaches this page, and the
+              server cannot know Home Assistant's address as this device sees
+              it. The admin screen stays possible and is not mentioned. */}
           <p>
-            Approve <IsolatedText text={state.deviceName} /> on the server with
-            this code:
+            To pair <IsolatedText text={state.deviceName} />, open Media Player
+            in Home Assistant, choose Approve a device and enter this code:
           </p>
           <p>
             <code className="auth-card__code">{state.userCode}</code>

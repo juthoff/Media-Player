@@ -9,7 +9,7 @@ administrator issued for it. A browser without a token sees this instead of the 
 | Path | |
 |---|---|
 | `PairingView.tsx` | `PairingView({ state, homeScreenHint, onDeviceNameChange, onPair, onStartOver, onIssuedCodeChange, onClaimCode })`: the stateless screen, one rendering per `PairingViewState` (#1004), with the issued-code form (#1008) and the optional Add to Home Screen hint (#1298), and, on the naming screen, a link to the approval page `#/approve` (#5), drawn as the themed card of `ui/authScreen.css` (#1312). |
-| `PairingView.test.tsx` | The name field and its limits, submitting, the issued-code field, its button and its two errors with the rate limit's wait, the already-running notice, the user code and the isolated name, each end state's own message and its "Start over", the retry delay, the unsaved state's advice and its orphaned-device sentence, paired, the Home Screen hint in every state or none, the Approve a device link, and nothing stored or fetched. |
+| `PairingView.test.tsx` | The name field and its limits, submitting, the issued-code field, its button and its two errors with the rate limit's wait, the already-running notice, the user code, the isolated name and where to enter the code, each end state's own message and its "Start over", the retry delay, the unsaved state's advice and its orphaned-device sentence, paired, the Home Screen hint in every state or none, the Approve a device link, and nothing stored or fetched. |
 | `PairingView.stories.tsx` | One story per state, including a typed, a checking, a rejected and a rate-limited issued code, a press refused because another view is pairing, and naming with the Home Screen hint. |
 | `PairingView.stories.test.tsx` | Renders every story and checks what each one promises. |
 | `PairingPage.tsx` | `PairingPage({ client, onPaired, suggestHomeScreen })`: the container that runs one attempt, `startPairing` → `pollForToken` (#1005) or `claimPairing` with an issued code (#1008), then `writeDeviceToken` → `onPaired()`, or `unsaved` when the browser refuses the token (#1288), one per tab; it decides the Home Screen hint once, from the browser unless told (#1298). |
@@ -133,6 +133,12 @@ pairing works as anywhere else.
 - **The name is the user's to choose.** It is what the approver sees, so the field is prefilled
   with a guess and capped at the contract's 64 characters; a blank name cannot be submitted. On the
   waiting screen it is rendered through [`IsolatedText`](../ui/README.md).
+- **The waiting screen names where to approve, it does not link there** (#6, ADR 0038). It says to
+  open Media Player in Home Assistant, choose Approve a device ([`../approve/`](../approve/README.md))
+  and enter the code, which stays shown in full so it can be compared on the approval page. A link
+  could not work: a fragment on the Home Assistant panel URL never reaches the add-on's page, and
+  the server cannot know Home Assistant's address as this device sees it. The admin screen remains
+  a way to pair and is not mentioned here.
 
 ## Not covered here
 
