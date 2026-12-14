@@ -117,7 +117,9 @@ function errorMessage(
  *
  * It owns the focus: when the status changes the pressed control is gone, so
  * the focus moves to the confirmation question, to the result, or back to the
- * `User code` field. The first render, and an error arriving, move nothing.
+ * `User code` field. The first render, and an error arriving, move nothing,
+ * except an approval that fails and keeps the confirmation: Approve was
+ * disabled while it ran, so the focus goes back to it.
  *
  * @example
  * ```tsx
@@ -152,10 +154,25 @@ export function ApproveView(props: ApproveViewProps): ReactElement {
     ];
     target.current?.focus();
   }, [status]);
+  const approveButton = useRef<HTMLButtonElement>(null);
+  /** Whether the confirmation was waiting on an approval at the last commit. */
+  const wasApproving = useRef(false);
+  const approving = props.state.status === "confirm" && props.state.busy;
+  const approvalError =
+    props.state.status === "confirm" ? props.state.error : undefined;
+  // An approval that fails but keeps the confirmation (#26) changes no
+  // status, so the effect above moves nothing; the browser dropped the focus
+  // when Approve was disabled, so it is put back there, ready to try again.
+  useEffect(() => {
+    if (wasApproving.current && !approving && approvalError !== undefined) {
+      approveButton.current?.focus();
+    }
+    wasApproving.current = approving;
+  }, [approving, approvalError]);
   return (
     <section className="auth-card" aria-labelledby="approve-heading">
       <h2 id="approve-heading">Approve a device</h2>
-      {body(props, { codeField, question, result })}
+      {body(props, { codeField, question, result, approveButton })}
     </section>
   );
 }
@@ -168,6 +185,8 @@ interface FocusTargets {
   question: RefObject<HTMLParagraphElement | null>;
   /** The outcome, in approved. */
   result: RefObject<HTMLDivElement | null>;
+  /** The Approve button, in confirm, after an approval that failed. */
+  approveButton: RefObject<HTMLButtonElement | null>;
 }
 
 /**
@@ -186,7 +205,7 @@ function body(
     onCancel,
     onDone,
   }: ApproveViewProps,
-  { codeField, question, result }: FocusTargets,
+  { codeField, question, result, approveButton }: FocusTargets,
 ): ReactElement {
   switch (state.status) {
     case "entry": {
@@ -245,6 +264,7 @@ function body(
           </p>
           <div className="auth-card__actions">
             <button
+              ref={approveButton}
               type="button"
               className="button button--primary"
               disabled={state.busy}

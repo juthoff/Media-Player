@@ -17,6 +17,18 @@ export interface ApprovePageProps {
 const EMPTY: ApproveViewState = { status: "entry", userCode: "", busy: false };
 
 /**
+ * The approval failures that leave the confirmation in place (#26): a network
+ * error or server failure, a rate limit and a misdirected request say nothing
+ * about the code, so the same code may still be approved. Every other failure
+ * is about the code itself and returns to the code field.
+ */
+const KEEPS_CONFIRMATION: ReadonlySet<ApproveError> = new Set<ApproveError>([
+  "failed",
+  "rateLimited",
+  "misdirected",
+]);
+
+/**
  * The view error a failed lookup or approval leads to, with the server's wait
  * for a rate limit. Only the status is read: an error's message is never shown.
  *
@@ -157,13 +169,23 @@ export function ApprovePage({ client }: ApprovePageProps): ReactElement {
     void run(
       (signal) => client.approvePairing(userCode, signal),
       (device) => setState({ status: "approved", deviceName: device.name }),
-      (error) =>
-        setState({
-          status: "entry",
-          userCode,
-          busy: false,
-          ...toViewError(error),
-        }),
+      (error) => {
+        const failure = toViewError(error);
+        // A failure that says nothing about the code keeps the confirmation,
+        // so Approve can be pressed again without retyping and rechecking it.
+        setState(
+          KEEPS_CONFIRMATION.has(failure.error)
+            ? {
+                status: "confirm",
+                userCode,
+                deviceName,
+                expiresAt,
+                busy: false,
+                ...failure,
+              }
+            : { status: "entry", userCode, busy: false, ...failure },
+        );
+      },
     );
   };
 

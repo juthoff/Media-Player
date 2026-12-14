@@ -11,7 +11,7 @@
  * 3. `Empty`, `Entry` and `Checking` gate Continue: the `disabled` flag of
  *    the button named `Continue` (true, false, true).
  * 4. `Invalid`, `Unknown`, `Already`, `RateLimited`, `NotAllowed`,
- *    `Misdirected` and `Failed` each show
+ *    `Misdirected`, `Failed` and `ConfirmRateLimited` each show
  *    their own error: the `alert` role's `textContent`.
  * 5. `Confirm` asks about its own device: an element whose whole text is
  *    `Pair <the story's deviceName>?`, and the button named `Approve`
@@ -45,6 +45,7 @@ const EXPECTED_STORIES = [
   "Approving",
   "Checking",
   "Confirm",
+  "ConfirmRateLimited",
   "ConfirmRtlName",
   "Empty",
   "Entry",
@@ -81,7 +82,7 @@ afterEach(() => {
 });
 
 describe("ApproveView stories", () => {
-  it("declares exactly the fourteen expected stories", () => {
+  it("declares exactly the fifteen expected stories", () => {
     // Asserts: the sorted names of the composed stories.
     expect(Object.keys(composed).sort()).toEqual(EXPECTED_STORIES);
   });
@@ -138,6 +139,10 @@ describe("ApproveView stories", () => {
         "The server does not answer under this address. Open Media Player from its usual address.",
     },
     { name: "Failed", message: "Could not reach the server. Try again." },
+    {
+      name: "ConfirmRateLimited",
+      message: "Too many attempts. Try again in 30 seconds.",
+    },
   ] as const)(
     "renders $name with its error in an alert",
     ({ name, message }) => {
