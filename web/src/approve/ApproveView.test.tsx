@@ -57,7 +57,9 @@
  *     text is `Pair <name>?`, with `tabIndex` -1; from confirm to approved
  *     it is an element holding `The device will connect in a few seconds.`,
  *     with `tabIndex` -1; from confirm or approved back to entry it is the
- *     `User code` field; an error arriving in entry leaves it where it was.
+ *     `User code` field; an error arriving in entry leaves it where it was;
+ *     a busy confirmation coming back with an error puts it on `Approve`
+ *     (#26), and coming back without one moves nothing.
  * 14. The view is stateless: per state, after rendering and pressing every
  *     button, `localStorage.length`, `sessionStorage.length` and the number
  *     of calls to a stubbed `fetch` are all 0.
@@ -548,6 +550,26 @@ describe("ApproveView", () => {
       rerender(entry({ error: "unknown" }));
 
       expect(document.activeElement).toBe(continueButton());
+    });
+
+    it("puts the focus on Approve when a busy confirmation comes back with an error", () => {
+      // Asserts: document.activeElement is the Approve button after the rerender (#26).
+      const { rerender } = renderView(confirm({ busy: true }));
+
+      rerender(confirm({ busy: false, error: "failed" }));
+
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Approve" }),
+      );
+    });
+
+    it("leaves the focus alone when a busy confirmation clears without an error", () => {
+      // Asserts: document.activeElement is document.body after the rerender.
+      const { rerender } = renderView(confirm({ busy: true }));
+
+      rerender(confirm({ busy: false }));
+
+      expect(document.activeElement).toBe(document.body);
     });
   });
 

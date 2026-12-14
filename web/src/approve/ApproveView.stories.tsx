@@ -125,6 +125,13 @@ export const Failed: Story = {
 /** The device the code names, its expiry, Approve and Cancel. */
 export const Confirm: Story = { args: { state: CONFIRM } };
 
+/** An approval hit the rate limit: the confirmation stays, Approve ready again. */
+export const ConfirmRateLimited: Story = {
+  args: {
+    state: { ...CONFIRM, error: "rateLimited", retryAfterSeconds: 30 },
+  },
+};
+
 /** A Hebrew device name, isolated so the question around it keeps its order. */
 export const ConfirmRtlName: Story = {
   args: { state: { ...CONFIRM, deviceName: "חדר שינה TV" } },

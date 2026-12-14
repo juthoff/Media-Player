@@ -40,12 +40,18 @@
  *    code` field's `value`, and `Continue`'s `disabled` flag (false). A 400
  *    says the code is not valid, a 421 that the server does not answer under
  *    this address (#25).
- * 8. A failed approval returns to entry with its error: per answer (400,
- *    404, 409, 429 with `Retry-After`, 403, 500), the `alert` role's
- *    `textContent`, the `User code` field's `value`, and the absence of
- *    `Approve`. A 421 on approval says the server does not answer under this
- *    address: the `alert` role's `textContent` only, since where the page
- *    lands then is #26's to settle.
+ * 8. An approval the code itself rules out returns to entry with its error:
+ *    per answer (400, 404, 409, 401, 403), the `alert` role's `textContent`,
+ *    the `User code` field's `value`, and the absence of `Approve`. A
+ *    transient one keeps the confirmation (#26): per answer (500, a network
+ *    `TypeError`, 429 with and without `Retry-After`, 421), the element whose
+ *    whole text is `Pair <deviceName>?`, the `alert` role's `textContent`,
+ *    `Approve`'s and `Cancel`'s `disabled` flags (false), and the absence of
+ *    the `User code` field. Approve then sends the same code again:
+ *    `approvePairing`'s call count and second code, then the text `The device
+ *    will connect in a few seconds.`. Cancel from such a confirmation returns
+ *    to entry without the error: the `User code` field's `value`, and the
+ *    absence of the `alert` and of `Approve`.
  * 9. An error's own message is never shown: the `alert`'s `textContent` and
  *    the document's `textContent`, which lacks the `TypeError`'s message.
  * 10. Editing the code clears an error: the absence of the `alert` after a
@@ -439,19 +445,14 @@ describe("ApprovePage", () => {
         shown: ERRORS.already,
       },
       {
-        label: "a 429 with Retry-After",
-        reason: new ApiError(429, "rate_limited", 30),
-        shown: ERRORS.rateLimitedFor30,
+        label: "a 401",
+        reason: new ApiError(401, "unauthorized"),
+        shown: ERRORS.notAllowed,
       },
       {
         label: "a 403",
         reason: new ApiError(403, "forbidden"),
         shown: ERRORS.notAllowed,
-      },
-      {
-        label: "a 500",
-        reason: new ApiError(500, "internal"),
-        shown: ERRORS.failed,
       },
     ])(
       "returns to entry saying $shown when the approval fails with $label",
@@ -471,17 +472,93 @@ describe("ApprovePage", () => {
       },
     );
 
-    it("says the server does not answer under this address when the approval fails with a 421", async () => {
-      // Asserts: alert textContent. Where the page lands after it is left to #26.
-      const { fake } = renderPage();
-      await reachConfirm(fake);
+    it.each([
+      {
+        label: "a 500",
+        reason: new ApiError(500, "internal"),
+        shown: ERRORS.failed,
+      },
+      {
+        label: "a network TypeError",
+        reason: new TypeError("Failed to fetch"),
+        shown: ERRORS.failed,
+      },
+      {
+        label: "a 429 with Retry-After",
+        reason: new ApiError(429, "rate_limited", 30),
+        shown: ERRORS.rateLimitedFor30,
+      },
+      {
+        label: "a 429 without Retry-After",
+        reason: new ApiError(429, "rate_limited"),
+        shown: ERRORS.rateLimited,
+      },
+      {
+        label: "a 421",
+        reason: new ApiError(421, "misdirected_request"),
+        shown: ERRORS.misdirected,
+      },
+    ])(
+      "stays on the confirmation saying $shown when the approval fails with $label, with Approve and Cancel enabled again",
+      async ({ reason, shown }) => {
+        // Asserts: the question still shown; alert textContent; Approve and Cancel disabled flags; absence of User code.
+        const { fake } = renderPage();
+        await reachConfirm(fake);
 
+        fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+        await act(async () => {
+          nth(fake.approvals, 0).reject(reason);
+        });
+
+        expect(screen.getByText(byWholeText(QUESTION))).not.toBeNull();
+        expect(screen.getByRole("alert").textContent).toBe(shown);
+        expect(
+          screen.getByRole<HTMLButtonElement>("button", { name: "Approve" })
+            .disabled,
+        ).toBe(false);
+        expect(
+          screen.getByRole<HTMLButtonElement>("button", { name: "Cancel" })
+            .disabled,
+        ).toBe(false);
+        expect(screen.queryByRole("textbox", { name: "User code" })).toBeNull();
+      },
+    );
+
+    it("approves the same code again when Approve is pressed after a failed approval, and shows approved when it lands", async () => {
+      // Asserts: approvePairing call count and second call's code; the will-connect text after the answer.
+      const { fake } = renderPage();
+      await reachConfirm(fake, ` ${USER_CODE}  `);
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
       await act(async () => {
-        nth(fake.approvals, 0).reject(new ApiError(421, "misdirected_request"));
+        nth(fake.approvals, 0).reject(new TypeError("Failed to fetch"));
       });
 
-      expect(screen.getByRole("alert").textContent).toBe(ERRORS.misdirected);
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+
+      expect(fake.approvePairing).toHaveBeenCalledTimes(2);
+      expect(fake.approvePairing.mock.calls[1]?.[0]).toBe(USER_CODE);
+
+      await act(async () => {
+        nth(fake.approvals, 1).resolve(DEVICE);
+      });
+
+      expect(screen.getByText(byWholeText(WILL_CONNECT))).not.toBeNull();
+    });
+
+    it("returns to entry without the error on Cancel from a confirmation that shows one", async () => {
+      // Asserts: User code value; absence of the alert; absence of Approve.
+      const { fake } = renderPage();
+      await reachConfirm(fake);
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await act(async () => {
+        nth(fake.approvals, 0).reject(new ApiError(500, "internal"));
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+      expect(codeField().value).toBe(USER_CODE);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
     });
 
     it("never shows an error's own message", async () => {
