@@ -264,6 +264,19 @@
  *     player's entry with the title's too: `window.location.hash` (the
  *     title's), `history.length` (unchanged) and the number of `back` calls
  *     (zero).
+ * 48. A reload on the player keeps both ways back (#31): played from a
+ *     title's detail opened over Movies, then reloaded, Back still goes back
+ *     (one `back` call); once that back is played out to the detail's entry
+ *     with the state the browser kept for it, the level-1 heading `Movies` is
+ *     beneath the dialog, and Close goes back too (two `back` calls).
+ * 49. A play entry's state that holds no canonical non-play route hash as
+ *     the origin (no route, another spelling of the title's hash, another
+ *     play route, a number) is ignored: Back replaces the entry with the
+ *     title's (`window.location.hash`) and never goes back (`back` calls).
+ * 50. A title entry's state that holds no canonical page hash as the page
+ *     beneath (no route, a title's hash, a number) is ignored: Close
+ *     replaces the entry with home's (`window.location.hash`) and never goes
+ *     back (`back` calls).
  *
  * At the root (`/`) nothing is probed: scenario 7 pins zero `fetch` calls
  * with no token and scenario 2 exactly the three listings with one.
@@ -1450,6 +1463,100 @@ describe("App", () => {
       expect(window.history.length).toBe(entries);
       expect(back).not.toHaveBeenCalled();
     });
+
+    it("still goes back to the detail and then to its page after a reload on the player (#31)", async () => {
+      // Asserts: history.back call count after Back; after the back is played out, the Movies h1 beneath the dialog; the back call count after Close.
+      const back = vi
+        .spyOn(window.history, "back")
+        .mockImplementation(() => undefined);
+      const { unmount } = renderPaired("#/movies");
+      navigate(TITLE_HASH);
+      await screen.findByRole("dialog", { name: "Night and the City" });
+      // What the browser keeps for the detail's entry, to restore on Back.
+      const detailState: unknown = window.history.state;
+      navigate(PLAY_42_HASH);
+      await screen.findByRole("link", { name: "Back" });
+
+      // A reload on the player: a fresh App over the same entry and its state.
+      unmount();
+      render(<App />);
+      fireEvent.click(await screen.findByRole("link", { name: "Back" }));
+      // jsdom follows an unprevented link in a queued task: let it run here.
+      await flush();
+
+      expect(back).toHaveBeenCalledTimes(1);
+
+      // The stubbed back, played out as the browser would: to the detail's
+      // entry, with the state the browser kept for it.
+      act(() => {
+        window.location.hash = TITLE_HASH;
+        window.history.replaceState(detailState, "");
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+      });
+      const dialog = await screen.findByRole("dialog", {
+        name: "Night and the City",
+      });
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Movies", hidden: true }),
+      ).toBeDefined();
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+
+      expect(back).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      { label: "a string that names no route", origin: "elsewhere" },
+      {
+        label: "the title's hash in another spelling",
+        origin: "#/title/movie/%34%32",
+      },
+      { label: "another play route", origin: "#/play/movie/7" },
+      { label: "a number", origin: 42 },
+    ])(
+      "ignores a play entry's state holding $label as the origin (#31)",
+      async ({ origin }) => {
+        // Asserts: location.hash; history.back call count.
+        const back = vi
+          .spyOn(window.history, "back")
+          .mockImplementation(() => undefined);
+        window.location.hash = PLAY_42_HASH;
+        window.history.replaceState({ playerOrigin: origin }, "");
+        renderPaired(PLAY_42_HASH);
+
+        fireEvent.click(await screen.findByRole("link", { name: "Back" }));
+        // jsdom follows an unprevented link in a queued task: let it run here.
+        await flush();
+
+        expect(window.location.hash).toBe(TITLE_HASH);
+        expect(back).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      { label: "a string that names no route", beneath: "elsewhere" },
+      { label: "a title's hash", beneath: TITLE_HASH },
+      { label: "a number", beneath: 7 },
+    ])(
+      "ignores a title entry's state holding $label as the page beneath (#31)",
+      async ({ beneath }) => {
+        // Asserts: location.hash after Close; history.back call count.
+        const back = vi
+          .spyOn(window.history, "back")
+          .mockImplementation(() => undefined);
+        window.location.hash = TITLE_HASH;
+        window.history.replaceState({ pageBeneath: beneath }, "");
+        renderPaired(TITLE_HASH);
+        const dialog = await screen.findByRole("dialog", {
+          name: "Night and the City",
+        });
+
+        fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+
+        expect(window.location.hash).toBe("#/");
+        expect(back).not.toHaveBeenCalled();
+      },
+    );
   });
 
   describe("resuming playback (#1309)", () => {

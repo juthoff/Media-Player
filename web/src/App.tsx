@@ -125,6 +125,69 @@ function useHash(): string {
   return hash;
 }
 
+/**
+ * What the app keeps in a history entry's `state`, so a reload, which loses
+ * every component's state, still knows the ways back (#31):
+ *
+ * - `playerOrigin`, on a play entry: the route the player was opened from.
+ * - `pageBeneath`, on a title's entry: the page its detail was drawn over,
+ *   from which the detail's entry was pushed.
+ *
+ * Both hold a route hash, as {@link routeHash} builds it.
+ */
+interface EntryState {
+  /** The route hash the player was opened from. */
+  playerOrigin?: string;
+  /** The page hash a title's detail was drawn over. */
+  pageBeneath?: string;
+}
+
+/**
+ * Reads one of the app's keys out of the current history entry's state,
+ * which any script on the page could have written: only a string that
+ * parses to a route of the expected kind is taken.
+ *
+ * @param key - Which key to read.
+ * @param accept - Whether the parsed route is one the key may hold.
+ * @returns The hash, or null when the entry holds none that fits.
+ */
+function readEntryState(
+  key: keyof EntryState,
+  accept: (route: Route) => boolean,
+): string | null {
+  const state: unknown = window.history.state;
+  if (typeof state !== "object" || state === null || !(key in state)) {
+    return null;
+  }
+  const value: unknown = (state as Record<string, unknown>)[key];
+  if (typeof value !== "string") {
+    return null;
+  }
+  // parseRoute reads any unknown string as home, so the hash must also be the
+  // one routeHash builds for what it parsed to: a made-up string is no route.
+  const route = parseRoute(value);
+  return routeHash(route) === value && accept(route) ? value : null;
+}
+
+/**
+ * Adds one of the app's keys to the current history entry's state, keeping
+ * whatever else it holds and the entry's URL. Written only when it differs,
+ * so a re-render writes nothing.
+ *
+ * @param key - Which key to write.
+ * @param value - The route hash to keep.
+ */
+function writeEntryState(key: keyof EntryState, value: string): void {
+  const state: unknown = window.history.state;
+  const current =
+    typeof state === "object" && state !== null
+      ? (state as Record<string, unknown>)
+      : {};
+  if (current[key] !== value) {
+    window.history.replaceState({ ...current, [key]: value }, "");
+  }
+}
+
 /** Props for {@link App}. */
 export interface AppProps {
   /**
@@ -165,7 +228,9 @@ export interface AppProps {
  * entry from another page and replacing it while already on the search page.
  * Leaving the player for a title's detail goes back when the player was
  * opened from that detail and replaces the player's entry otherwise, so the
- * detail's Close never lands on the player again.
+ * detail's Close never lands on the player again. Where the player was
+ * opened from, and which page a detail was drawn over, are also kept in the
+ * history entry's `state`, so both ways back survive a reload (#31).
  *
  * `#/admin/pairing` opens the operator's screen for issuing pairing codes
  * (#1007), paired or not: it authorises with the admin token the operator
@@ -281,7 +346,8 @@ export function App({ suggestHomeScreen }: AppProps = {}): ReactElement {
     writeHomeScreenHintDismissed();
     setHintDismissed(true);
   };
-  const route = parseRoute(useHash());
+  const hash = useHash();
+  const route = parseRoute(hash);
   // The page a title's detail is drawn over: the last page route shown, or
   // home when a title link was opened directly. Adjusted during render, so the
   // page and the detail never disagree for a frame.
@@ -295,15 +361,47 @@ export function App({ suggestHomeScreen }: AppProps = {}): ReactElement {
   if (isPageRoute(route) && !pageShown) {
     setPageShown(true);
   }
+  // A title's entry that a reload or a Back landed on still says which page
+  // its detail was drawn over (#31): then that page is beneath it again, and
+  // Close goes back to it rather than replacing the entry.
+  if (route.page === "title" && !pageShown) {
+    const beneath = readEntryState("pageBeneath", isPageRoute);
+    const beneathRoute = beneath === null ? null : parseRoute(beneath);
+    if (beneathRoute !== null && isPageRoute(beneathRoute)) {
+      setPageShown(true);
+      setLastPage(beneathRoute);
+    }
+  }
   // The route the player was opened from: the last route shown that is not a
   // play route, or null when the tab opened straight onto the player. Kept
   // across a run of episodes, which replace one another's entry, so it is the
-  // entry right before the player's. Null also after a reload on the player:
-  // Back then replaces, leaving two detail entries side by side.
-  const [playerOrigin, setPlayerOrigin] = useState<string | null>(null);
+  // entry right before the player's. After a reload on the player it is read
+  // back from the play entry's state (#31), so Back still goes back.
+  const [playerOrigin, setPlayerOrigin] = useState<string | null>(() =>
+    route.page === "play"
+      ? readEntryState("playerOrigin", (origin) => origin.page !== "play")
+      : null,
+  );
   if (route.page !== "play" && routeHash(route) !== playerOrigin) {
     setPlayerOrigin(routeHash(route));
   }
+  // What the current entry must remember for a reload (#31): a play entry its
+  // origin, a title's entry pushed from a page that page.
+  let keepKey: keyof EntryState | undefined;
+  let keepValue: string | undefined;
+  if (route.page === "play" && playerOrigin !== null) {
+    keepKey = "playerOrigin";
+    keepValue = playerOrigin;
+  } else if (route.page === "title" && pageShown) {
+    keepKey = "pageBeneath";
+    keepValue = routeHash(lastPage);
+  }
+  useEffect(() => {
+    if (keepKey !== undefined && keepValue !== undefined) {
+      writeEntryState(keepKey, keepValue);
+    }
+    // hash too: a new entry with the same value (the next episode) needs it.
+  }, [hash, keepKey, keepValue]);
   const scrolled = useScrolled();
   // INVARIANT: these three screens return before the access gate below; the
   // pairing screen links #/approve for a browser that is not yet paired, and
