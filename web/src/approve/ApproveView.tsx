@@ -13,13 +13,22 @@ import { retryHint } from "../pairing/PairingView";
 import { IsolatedText } from "../ui/IsolatedText";
 
 /**
- * Why the last lookup or approval did not go through: `unknown` (404, the
- * code is unknown or has expired), `already` (409, already approved or
- * claimed), `rateLimited` (429), `notAllowed` (401 or 403: the page was not
- * opened through Home Assistant) or `failed` (anything else).
+ * Why the last lookup or approval did not go through: `invalid` (400, not a
+ * well-formed user code), `unknown` (404, the code is unknown or has
+ * expired), `already` (409, already approved or claimed, or matching more
+ * than one waiting device), `rateLimited` (429), `notAllowed` (401 or 403:
+ * the page was not opened through Home Assistant), `misdirected` (421, the
+ * request reached the server under an address it does not answer for) or
+ * `failed` (anything else).
  */
 export type ApproveError =
-  "unknown" | "already" | "rateLimited" | "notAllowed" | "failed";
+  | "invalid"
+  | "unknown"
+  | "already"
+  | "rateLimited"
+  | "notAllowed"
+  | "misdirected"
+  | "failed";
 
 /**
  * What the approval page shows (#5). `entry` takes the user code the waiting
@@ -69,10 +78,14 @@ export interface ApproveViewProps {
  * shown, since nothing the server or a proxy wrote belongs on this page.
  */
 const ERRORS: Record<ApproveError, string> = {
+  invalid: "That is not a valid code. Check it and try again.",
   unknown: "The code is unknown or has expired.",
-  already: "This device is already approved.",
+  already:
+    "That code was already used, or matches more than one waiting device. Ask the device for a new code.",
   rateLimited: "Too many attempts.",
   notAllowed: "Not allowed. Open Media Player from the Home Assistant sidebar.",
+  misdirected:
+    "The server does not answer under this address. Open Media Player from its usual address.",
   failed: "Could not reach the server. Try again.",
 };
 

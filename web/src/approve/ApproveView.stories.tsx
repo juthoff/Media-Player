@@ -85,12 +85,17 @@ export const Entry: Story = {};
 /** `previewPairing` in flight: Continue is disabled. */
 export const Checking: Story = { args: { state: { ...ENTRY, busy: true } } };
 
+/** The server refused the code as malformed (400). */
+export const Invalid: Story = {
+  args: { state: { ...ENTRY, error: "invalid" } },
+};
+
 /** No device is waiting under the code, or it expired. */
 export const Unknown: Story = {
   args: { state: { ...ENTRY, error: "unknown" } },
 };
 
-/** The device under the code is already approved. */
+/** The code was already used, or matches more than one waiting device. */
 export const Already: Story = {
   args: { state: { ...ENTRY, error: "already" } },
 };
@@ -105,6 +110,11 @@ export const RateLimited: Story = {
 /** The server did not accept the Home Assistant identity. */
 export const NotAllowed: Story = {
   args: { state: { ...ENTRY, error: "notAllowed" } },
+};
+
+/** The server does not answer under the address the page was reached by (421). */
+export const Misdirected: Story = {
+  args: { state: { ...ENTRY, error: "misdirected" } },
 };
 
 /** Anything else went wrong. */

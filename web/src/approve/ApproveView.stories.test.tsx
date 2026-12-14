@@ -10,7 +10,8 @@
  *    container has at least one child element.
  * 3. `Empty`, `Entry` and `Checking` gate Continue: the `disabled` flag of
  *    the button named `Continue` (true, false, true).
- * 4. `Unknown`, `Already`, `RateLimited`, `NotAllowed` and `Failed` each show
+ * 4. `Invalid`, `Unknown`, `Already`, `RateLimited`, `NotAllowed`,
+ *    `Misdirected` and `Failed` each show
  *    their own error: the `alert` role's `textContent`.
  * 5. `Confirm` asks about its own device: an element whose whole text is
  *    `Pair <the story's deviceName>?`, and the button named `Approve`
@@ -48,6 +49,8 @@ const EXPECTED_STORIES = [
   "Empty",
   "Entry",
   "Failed",
+  "Invalid",
+  "Misdirected",
   "NotAllowed",
   "RateLimited",
   "Unknown",
@@ -78,7 +81,7 @@ afterEach(() => {
 });
 
 describe("ApproveView stories", () => {
-  it("declares exactly the twelve expected stories", () => {
+  it("declares exactly the fourteen expected stories", () => {
     // Asserts: the sorted names of the composed stories.
     expect(Object.keys(composed).sort()).toEqual(EXPECTED_STORIES);
   });
@@ -110,8 +113,16 @@ describe("ApproveView stories", () => {
   );
 
   it.each([
+    {
+      name: "Invalid",
+      message: "That is not a valid code. Check it and try again.",
+    },
     { name: "Unknown", message: "The code is unknown or has expired." },
-    { name: "Already", message: "This device is already approved." },
+    {
+      name: "Already",
+      message:
+        "That code was already used, or matches more than one waiting device. Ask the device for a new code.",
+    },
     {
       name: "RateLimited",
       message: "Too many attempts. Try again in 30 seconds.",
@@ -120,6 +131,11 @@ describe("ApproveView stories", () => {
       name: "NotAllowed",
       message:
         "Not allowed. Open Media Player from the Home Assistant sidebar.",
+    },
+    {
+      name: "Misdirected",
+      message:
+        "The server does not answer under this address. Open Media Player from its usual address.",
     },
     { name: "Failed", message: "Could not reach the server. Try again." },
   ] as const)(
