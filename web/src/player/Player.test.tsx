@@ -341,6 +341,35 @@
  *     `Play now` and from the overlay's Next episode inside the window alike:
  *     after each, `location.hash` (`next.href`) and `history.length`
  *     (unchanged).
+ *
+ * Full screen as playback starts on a phone or tablet (#30): with
+ * `fullscreenOnPlay`, the first press of the overlay's `Play` on a paused
+ * video also asks for full screen, in that same press:
+ * 95. With element full screen offered, the stage goes full screen and the
+ *     video plays: the number of calls to `requestFullscreen`, the element
+ *     called on (the root), and the number of calls to `play`.
+ * 96. On an iPhone, where only the video can go full screen, Safari's own
+ *     player takes over and the video plays: the number of calls to
+ *     `webkitEnterFullscreen`, the element called on (the video), and the
+ *     number of calls to `play`.
+ * 97. Only once in the player's life: after pause and play again, and after
+ *     leaving full screen and pressing play, the number of calls to
+ *     `requestFullscreen` (still 1) and to `play`.
+ * 98. Not when already in full screen: with the root as
+ *     `document.fullscreenElement`, the number of calls to
+ *     `requestFullscreen` (none) and to `play`.
+ * 99. Never with `fullscreenOnPlay` false, in either kind of browser: the
+ *     number of calls to `requestFullscreen` and `webkitEnterFullscreen`
+ *     (none) and to `play`.
+ * 100. A refused request is swallowed and playback still starts: no unhandled
+ *      rejection, the number of calls to `requestFullscreen` and to `play`.
+ * 101. Without the prop, the device decides: with `matchMedia` reporting
+ *      `(pointer: coarse)` the number of calls to `requestFullscreen` (1);
+ *      with a fine pointer and with no `matchMedia` (none).
+ * 102. On an iPhone whose Safari refuses its player (it throws before the
+ *      metadata is in), the first play still plays: the click does not
+ *      throw, and the numbers of `play` and `webkitEnterFullscreen` calls
+ *      (one each).
  */
 import type { components } from "@media-player/api-client";
 import {
@@ -1893,6 +1922,196 @@ describe("Player full screen", () => {
     expect(
       screen.queryByRole("button", { name: "Exit full screen" }),
     ).toBeNull();
+  });
+});
+
+/**
+ * Makes Safari's own player for the video the only full screen on offer, as
+ * on an iPhone.
+ *
+ * @returns The `webkitEnterFullscreen` mock; `mock.contexts` holds the element
+ *   it was called on.
+ */
+function stubVideoFullscreen() {
+  const enter = vi.fn();
+  Object.defineProperty(HTMLVideoElement.prototype, "webkitEnterFullscreen", {
+    value: enter,
+    writable: true,
+    configurable: true,
+  });
+  return enter;
+}
+
+/**
+ * Gives `window` a `matchMedia` whose every query answers `matches`; the
+ * `afterEach` of the "Player full screen on play" block removes it.
+ *
+ * @param matches - What the query reports.
+ */
+function stubMatchMedia(matches: boolean): void {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: vi.fn((query: string) => ({ matches, media: query })),
+  });
+}
+
+describe("Player full screen on play", () => {
+  afterEach(() => {
+    Reflect.deleteProperty(window, "matchMedia");
+  });
+
+  it("puts the stage in full screen as the first play starts the video", () => {
+    // Asserts: requestFullscreen's call count and the element called on; play's call count.
+    const request = stubRequestFullscreen();
+    stubDocumentFullscreen();
+    const { play } = stubPlayback();
+    const { root } = renderPlayer({ fullscreenOnPlay: true });
+
+    fireEvent.click(button("Play"));
+
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.contexts[0]).toBe(root);
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it("hands the video to Safari's own player on the first play on an iPhone", () => {
+    // Asserts: webkitEnterFullscreen's call count and the element called on; play's call count.
+    const enter = stubVideoFullscreen();
+    const { play } = stubPlayback();
+    const { video } = renderPlayer({ fullscreenOnPlay: true });
+
+    fireEvent.click(button("Play"));
+
+    expect(enter).toHaveBeenCalledTimes(1);
+    expect(enter.mock.contexts[0]).toBe(video);
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it("still plays when Safari refuses its player before the metadata is in", () => {
+    // Asserts: no throw from the click; play's and webkitEnterFullscreen's call counts.
+    const enter = stubVideoFullscreen();
+    enter.mockImplementation(() => {
+      // What Safari throws when the video has no metadata yet.
+      throw new DOMException("not ready", "InvalidStateError");
+    });
+    const { play } = stubPlayback();
+    renderPlayer({ fullscreenOnPlay: true });
+
+    expect(() => fireEvent.click(button("Play"))).not.toThrow();
+
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(enter).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks only once, not after a pause nor after leaving full screen", () => {
+    // Asserts: requestFullscreen's call count after each later play; play's call count.
+    const request = stubRequestFullscreen();
+    const { setFullscreenElement } = stubDocumentFullscreen();
+    const { play } = stubPlayback();
+    const { video, root } = renderPlayer({ fullscreenOnPlay: true });
+
+    fireEvent.click(button("Play"));
+    expect(request).toHaveBeenCalledTimes(1);
+    setFullscreenElement(root);
+    setPlaying(video, true);
+
+    fireEvent.click(button("Pause"));
+    setPlaying(video, false);
+    fireEvent.click(button("Play"));
+    expect(request).toHaveBeenCalledTimes(1);
+
+    setPlaying(video, true);
+    setFullscreenElement(null);
+    fireEvent.click(button("Pause"));
+    setPlaying(video, false);
+    fireEvent.click(button("Play"));
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(play).toHaveBeenCalledTimes(3);
+  });
+
+  it("asks for nothing when the stage is already in full screen", () => {
+    // Asserts: requestFullscreen's call count (none); play's call count.
+    const request = stubRequestFullscreen();
+    const { setFullscreenElement } = stubDocumentFullscreen();
+    const { play } = stubPlayback();
+    const { root } = renderPlayer({ fullscreenOnPlay: true });
+    setFullscreenElement(root);
+
+    fireEvent.click(button("Play"));
+
+    expect(request).not.toHaveBeenCalled();
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { browserKind: "element full screen", element: true },
+    { browserKind: "only Safari's player", element: false },
+  ])(
+    "never asks with fullscreenOnPlay false, with $browserKind",
+    ({ element }) => {
+      // Asserts: requestFullscreen's and webkitEnterFullscreen's call counts (none); play's call count.
+      const request = element ? stubRequestFullscreen() : vi.fn();
+      const enter = element ? vi.fn() : stubVideoFullscreen();
+      stubDocumentFullscreen();
+      const { play } = stubPlayback();
+      renderPlayer({ fullscreenOnPlay: false });
+
+      fireEvent.click(button("Play"));
+
+      expect(request).not.toHaveBeenCalled();
+      expect(enter).not.toHaveBeenCalled();
+      expect(play).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("swallows a refused request and still plays", async () => {
+    // Asserts: no unhandled rejection; requestFullscreen's and play's call counts.
+    const request = stubRequestFullscreen();
+    request.mockImplementation(() =>
+      Promise.reject(new TypeError("fullscreen refused")),
+    );
+    stubDocumentFullscreen();
+    const { play } = stubPlayback();
+    renderPlayer({ fullscreenOnPlay: true });
+
+    fireEvent.click(button("Play"));
+    await flush();
+
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks by default where the primary pointer is coarse", () => {
+    // Asserts: requestFullscreen's call count with matchMedia matching (pointer: coarse) and no prop.
+    stubMatchMedia(true);
+    const request = stubRequestFullscreen();
+    stubDocumentFullscreen();
+    stubPlayback();
+    renderPlayer();
+
+    fireEvent.click(button("Play"));
+
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { pointer: "a fine pointer", hasMatchMedia: true },
+    { pointer: "no matchMedia", hasMatchMedia: false },
+  ])("does not ask by default with $pointer", ({ hasMatchMedia }) => {
+    // Asserts: requestFullscreen's call count (none) and play's (1) with no prop.
+    if (hasMatchMedia) {
+      stubMatchMedia(false);
+    }
+    const request = stubRequestFullscreen();
+    stubDocumentFullscreen();
+    const { play } = stubPlayback();
+    renderPlayer();
+
+    fireEvent.click(button("Play"));
+
+    expect(request).not.toHaveBeenCalled();
+    expect(play).toHaveBeenCalledTimes(1);
   });
 });
 

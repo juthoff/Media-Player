@@ -157,3 +157,6 @@ export const ScanFailed: Story = {
 export const ScanFailedWithoutReason: Story = {
   args: { state: { status: "failed", error: null, libraries: [] } },
 };
+
+/** The server stayed unreachable through several polls, so the page stopped asking (#27). */
+export const Lost: Story = { args: { state: { status: "lost" } } };

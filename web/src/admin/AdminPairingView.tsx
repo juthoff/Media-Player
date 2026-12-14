@@ -7,13 +7,13 @@ import {
   type SubmitEvent,
   useEffect,
   useId,
-  useLayoutEffect,
   useRef,
 } from "react";
 
 import { MAX_DEVICE_NAME_LENGTH } from "../pairing/deviceName";
 import { routeHash } from "../route";
 import { IsolatedText } from "../ui/IsolatedText";
+import { useUncontrolledToken } from "./useUncontrolledToken";
 
 /**
  * What the admin pairing screen shows. `form` asks for the admin token and the
@@ -119,8 +119,13 @@ export function groupsOfFour(code: string): string {
  */
 export function AdminPairingView(props: AdminPairingViewProps): ReactElement {
   const status = props.state.status;
-  /** The admin-token field, while the form is shown. */
-  const tokenField = useRef<HTMLInputElement>(null);
+  /**
+   * The admin-token field, while the form is shown; kept out of the HTML by
+   * {@link useUncontrolledToken}, as on the scan screen.
+   */
+  const tokenField = useUncontrolledToken(
+    props.state.status === "form" ? props.state.adminToken : null,
+  );
   /** The issued code, while it is shown. */
   const code = useRef<HTMLElement>(null);
   /**
@@ -134,23 +139,8 @@ export function AdminPairingView(props: AdminPairingViewProps): ReactElement {
     }
     focusedFor.current = status;
     (status === "issued" ? code : tokenField).current?.focus();
-  }, [status]);
-  /** The token the form must show, or null when no form is shown. */
-  const shownToken =
-    props.state.status === "form" ? props.state.adminToken : null;
-  // The token field is given no `value` prop: React would copy a controlled
-  // value into the `value` attribute, and it writes it again after each
-  // change event, past any effect that removed it, so the admin token would
-  // be in the page's HTML (#23). Only the live `value` property is set, to
-  // what the state holds, after every commit; typing already leaves the two
-  // equal. Here rather than in IssueForm, which holds the ref only as a prop:
-  // `react-hooks/immutability` refuses a write through it there.
-  useLayoutEffect(() => {
-    const field = tokenField.current;
-    if (field !== null && shownToken !== null && field.value !== shownToken) {
-      field.value = shownToken;
-    }
-  });
+    // tokenField is the hook's ref, the same object every render.
+  }, [status, tokenField]);
   return (
     <section className="auth-card" aria-labelledby="admin-pairing-heading">
       <h2 id="admin-pairing-heading">Issue a pairing code</h2>
@@ -217,7 +207,7 @@ function IssueForm({
         <input
           ref={tokenField}
           type="password"
-          // No `value` prop: AdminPairingView sets the live value (#23).
+          // No `value` prop: useUncontrolledToken sets the live value (#23).
           readOnly={state.issuing}
           // Not "off": password managers ignore that and offer to save it.
           autoComplete="new-password"

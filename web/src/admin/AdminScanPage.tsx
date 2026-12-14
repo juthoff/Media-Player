@@ -14,6 +14,15 @@ type ScanStatus = components["schemas"]["ScanStatus"];
 /** How long to wait after each status answer before asking again, by default. */
 const DEFAULT_POLL_MS = 1000;
 
+/** The longest wait between two polls while they keep failing (#27). */
+const MAX_BACKOFF_MS = 30_000;
+
+/**
+ * How many polls in a row may fail before the page stops asking and says it
+ * lost contact (#27). With the default `pollMs` that is about a minute.
+ */
+const MAX_FAILED_POLLS = 6;
+
 /** What {@link AdminScanPage} needs. */
 export interface AdminScanPageProps {
   /** The operations that start a scan and report on it; in the app, the shared client. */
@@ -100,8 +109,10 @@ function phaseOf(status: ScanStatus): Phase {
  * running, which is shown and followed like a scan just started. While it
  * runs, `getScanStatus` is asked `pollMs` after each answer, one request at
  * a time, until the run completes or fails. A poll that fails for any other
- * reason than the token is taken as passing and asked again; a 401 or 403
- * returns to the form.
+ * reason than the token is taken as passing and asked again, each failure in
+ * a row doubling the wait up to {@link MAX_BACKOFF_MS}; after
+ * {@link MAX_FAILED_POLLS} in a row the page stops asking and says it lost
+ * contact (#27). A 401 or 403 returns to the form.
  *
  * The admin token lives in this component's state only: never in the URL,
  * storage or a log, gone on Done and when the page unmounts. Unmounting also
@@ -124,6 +135,8 @@ export function AdminScanPage({
   const request = useRef<AbortController | null>(null);
   /** The timer that sends the next poll. */
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** How many polls in a row have failed for a reason other than the token. */
+  const failedPolls = useRef(0);
 
   // Aborts the request and stops the poll on unmount. Nothing starts here, so
   // StrictMode's simulated remount has nothing to cut short.
@@ -175,23 +188,25 @@ export function AdminScanPage({
    * @param next - The phase the answer leads to.
    */
   const follow = (token: string, next: Phase): void => {
+    failedPolls.current = 0;
     setPhase(next);
     if (next.status === "running") {
-      schedule(token);
+      schedule(token, pollMs);
     }
   };
 
   /**
-   * Sets the next poll `pollMs` from now. Called only once an answer is in,
+   * Sets the next poll `delay` from now. Called only once an answer is in,
    * so polls never overlap.
    *
    * @param token - The admin token the scan was started with.
+   * @param delay - How long to wait, in milliseconds.
    */
-  const schedule = (token: string): void => {
+  const schedule = (token: string, delay: number): void => {
     timer.current = setTimeout(() => {
       timer.current = undefined;
       void poll(token);
-    }, pollMs);
+    }, delay);
   };
 
   /**
@@ -209,12 +224,23 @@ export function AdminScanPage({
       }
     } catch (error) {
       if (isRefusal(error)) {
+        failedPolls.current = 0;
         setPhase(REFUSED);
         return;
       }
       // A dropped connection or a passing server error says nothing about
-      // the scan: keep showing the counts already known and ask again.
-      schedule(token);
+      // the scan: keep showing the counts already known and ask again, each
+      // time twice as late, until the server has stayed away too long (#27).
+      failedPolls.current += 1;
+      if (failedPolls.current >= MAX_FAILED_POLLS) {
+        failedPolls.current = 0;
+        setPhase({ status: "lost" });
+        return;
+      }
+      schedule(
+        token,
+        Math.min(pollMs * 2 ** failedPolls.current, MAX_BACKOFF_MS),
+      );
     }
   };
 

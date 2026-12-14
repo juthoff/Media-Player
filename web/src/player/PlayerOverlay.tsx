@@ -24,7 +24,7 @@ import {
   VolumeIcon,
 } from "../ui/icons";
 import { IsolatedText } from "../ui/IsolatedText";
-import { isModifiedClick } from "./isModifiedClick";
+import { takeOverClick } from "./isModifiedClick";
 import { SEEK_STEP_SECONDS } from "./playerKeys";
 import type { PlaybackContext } from "./usePlayback";
 
@@ -235,9 +235,8 @@ export function PlayerOverlay({
    * @param event - The link's click.
    */
   function handleNext(event: MouseEvent<HTMLAnchorElement>): void {
-    if (onNext !== undefined && !isModifiedClick(event)) {
-      event.preventDefault();
-      onNext();
+    if (onNext !== undefined) {
+      takeOverClick(event, onNext);
     }
   }
 
@@ -248,9 +247,8 @@ export function PlayerOverlay({
    * @param event - The link's click.
    */
   function handleBack(event: MouseEvent<HTMLAnchorElement>): void {
-    if (onBack !== undefined && !isModifiedClick(event)) {
-      event.preventDefault();
-      onBack();
+    if (onBack !== undefined) {
+      takeOverClick(event, onBack);
     }
   }
 

@@ -51,8 +51,9 @@
  *    `Scan failed.`, the `Done` button, the call count after five more
  *    `pollMs` and `vi.getTimerCount()` (0).
  * 10. A poll that fails for a network error, a 500 or a 502 is transient: the
- *     `status` role still reads `Scanning…`, there is no `alert`, and one
- *     `pollMs` later `getScanStatus` is called again.
+ *     `status` role still reads `Scanning…`, there is no `alert`, and
+ *     `getScanStatus` is called again `2 × pollMs` later, not 1 ms before
+ *     (#27).
  * 11. A 401 or 403 while polling ends it at the form: the `alert` role's
  *     `textContent` (`The admin token was not accepted.`), the token field's
  *     `value` (kept), and `getScanStatus`'s call count after five more
@@ -75,6 +76,21 @@
  *     nor any `console` call's arguments, after typing, starting, polling,
  *     completing and a refusal; nor in `document.body.innerHTML` while the
  *     form is shown, while running and once completed.
+ * 16. Consecutive failed polls back off (#27): with a `pollMs` of 1000, the
+ *     n-th consecutive failure delays the next poll `pollMs × 2^n`, capped at
+ *     30 000 ms: `getScanStatus`'s call count 1 ms before and at 2 s, 4 s,
+ *     8 s, 16 s and 30 s after each failure.
+ * 17. A running answer resets the back-off (#27): after a failure and then a
+ *     running answer, `getScanStatus`'s call count 1 ms before and at
+ *     `pollMs`; a later failure waits `2 × pollMs` again; five more failures
+ *     back off 2 s to 30 s and still poll, with no lost-contact text.
+ * 18. Six consecutive failed polls end the poll as lost contact (#27): the
+ *     text `Lost contact with the server. The scan may still be running;
+ *     check again later.`, the `Done` button, the absence of the `status`
+ *     role, `getScanStatus`'s call count after the timers run on (6), and
+ *     `vi.getTimerCount()` (0). Done there returns to an empty form: the
+ *     absence of the lost-contact text, the `Admin token` field's `value`
+ *     (empty) and `Rescan library`'s `disabled` flag.
  *
  * Out of scope: HTTP and the empty-token refusal (`api/client.test.ts`), how
  * each state is drawn (`AdminScanView.test.tsx`), routing to the page and
@@ -106,6 +122,19 @@ const ADMIN_TOKEN = "secret-scan-admin-fixture";
 
 /** The poll interval the page is given in these tests, in milliseconds. */
 const POLL_MS = 250;
+
+/** The poll interval the back-off tests give the page, in milliseconds: the default's value. */
+const BACKOFF_POLL_MS = 1000;
+
+/**
+ * The wait before the next poll after the 1st to 5th consecutive failure,
+ * for {@link BACKOFF_POLL_MS}: doubling from 2 s, the last capped at 30 s.
+ */
+const BACKOFF_DELAYS = [2000, 4000, 8000, 16000, 30000];
+
+/** What the page says once it has given up on the server. */
+const LOST =
+  "Lost contact with the server. The scan may still be running; check again later.";
 
 /** The message a refused admin token shows. */
 const UNAUTHORIZED = "The admin token was not accepted.";
@@ -657,7 +686,7 @@ describe("AdminScanPage", () => {
     ])(
       "keeps polling after $label, as a passing failure",
       async ({ reason }) => {
-        // Asserts: status textContent; absence of an alert; getScanStatus call count one pollMs later.
+        // Asserts: status textContent; absence of an alert; getScanStatus call count 1 ms before and at 2 × pollMs later.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         const { fake } = renderPage();
         await start(fake);
@@ -667,10 +696,86 @@ describe("AdminScanPage", () => {
 
         expect(screen.getByRole("status").textContent).toContain("Scanning…");
         expect(screen.queryByRole("alert")).toBeNull();
-        advance(POLL_MS);
+        advance(2 * POLL_MS - 1);
+        expect(fake.getScanStatus).toHaveBeenCalledTimes(1);
+        advance(1);
         expect(fake.getScanStatus).toHaveBeenCalledTimes(2);
       },
     );
+
+    it("backs off after each consecutive failed poll: 2 s, 4 s, 8 s, 16 s, then 30 s", async () => {
+      // Asserts: getScanStatus call count 1 ms before and at each back-off delay after each failure.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { fake } = renderPage(BACKOFF_POLL_MS);
+      await start(fake);
+      advance(BACKOFF_POLL_MS);
+
+      for (const [index, delay] of BACKOFF_DELAYS.entries()) {
+        await failPoll(fake, index, new TypeError("Failed to fetch"));
+        advance(delay - 1);
+        expect(fake.getScanStatus, `before ${delay} ms`).toHaveBeenCalledTimes(
+          index + 1,
+        );
+        advance(1);
+        expect(fake.getScanStatus, `at ${delay} ms`).toHaveBeenCalledTimes(
+          index + 2,
+        );
+      }
+    });
+
+    it("goes back to pollMs after a running answer, and doubles from 2 × pollMs again on the next failure", async () => {
+      // Asserts: getScanStatus call count around pollMs after the running answer, around each back-off delay after five more failures; absence of the lost-contact text.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { fake } = renderPage(BACKOFF_POLL_MS);
+      await start(fake);
+      advance(BACKOFF_POLL_MS);
+      await failPoll(fake, 0, new ApiError(503, "unavailable"));
+      advance(2 * BACKOFF_POLL_MS);
+      expect(fake.getScanStatus).toHaveBeenCalledTimes(2);
+
+      await answerPoll(fake, 1, PROGRESS);
+      advance(BACKOFF_POLL_MS - 1);
+      expect(fake.getScanStatus).toHaveBeenCalledTimes(2);
+      advance(1);
+      expect(fake.getScanStatus).toHaveBeenCalledTimes(3);
+
+      // Five failures after the reset: the back-off starts over at 2 s, and
+      // the failure before the reset does not count toward losing contact.
+      for (const [step, delay] of BACKOFF_DELAYS.entries()) {
+        const index = step + 2;
+        await failPoll(fake, index, new ApiError(503, "unavailable"));
+        advance(delay - 1);
+        expect(fake.getScanStatus, `before ${delay} ms`).toHaveBeenCalledTimes(
+          index + 1,
+        );
+        advance(1);
+        expect(fake.getScanStatus, `at ${delay} ms`).toHaveBeenCalledTimes(
+          index + 2,
+        );
+      }
+      expect(screen.queryByText(LOST)).toBeNull();
+    });
+
+    it("stops polling and says contact was lost after six consecutive failed polls", async () => {
+      // Asserts: the lost-contact text; the Done button; absence of the status role; getScanStatus call count after the timers run on; timer count.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { fake } = renderPage(BACKOFF_POLL_MS);
+      await start(fake);
+      advance(BACKOFF_POLL_MS);
+      for (const [index, delay] of BACKOFF_DELAYS.entries()) {
+        await failPoll(fake, index, new TypeError("Failed to fetch"));
+        advance(delay);
+      }
+
+      await failPoll(fake, 5, new TypeError("Failed to fetch"));
+
+      expect(screen.getByText(LOST)).not.toBeNull();
+      expect(screen.getByRole("button", { name: "Done" })).not.toBeNull();
+      expect(screen.queryByRole("status")).toBeNull();
+      advance(30000 * 10);
+      expect(fake.getScanStatus).toHaveBeenCalledTimes(6);
+      expect(vi.getTimerCount()).toBe(0);
+    });
 
     it.each([
       { label: "a 401", reason: new ApiError(401, "unauthorized") },
@@ -716,6 +821,25 @@ describe("AdminScanPage", () => {
       typeAndStart("admin-retyped");
       expect(fake.startScan).toHaveBeenCalledTimes(2);
       expect(fake.startScan.mock.calls[1]?.[0]).toBe("admin-retyped");
+    });
+
+    it("returns to an empty form from lost contact", async () => {
+      // Asserts: absence of the lost-contact text; Admin token value; Rescan library disabled flag.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { fake } = renderPage(BACKOFF_POLL_MS);
+      await start(fake);
+      advance(BACKOFF_POLL_MS);
+      for (const [index, delay] of BACKOFF_DELAYS.entries()) {
+        await failPoll(fake, index, new TypeError("Failed to fetch"));
+        advance(delay);
+      }
+      await failPoll(fake, 5, new TypeError("Failed to fetch"));
+
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+
+      expect(screen.queryByText(LOST)).toBeNull();
+      expect(tokenField().value).toBe("");
+      expect(startButton().disabled).toBe(true);
     });
   });
 

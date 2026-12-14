@@ -42,8 +42,9 @@
  *     (the error), the list named `Libraries` and its items' text; with a
  *     null error, `Scan failed.` and no isolate; with no libraries, no list
  *     named `Libraries`.
- * 12. Completed and failed offer Done, reporting once: `onDone`'s call count
- *     before and after a click, and the absence of the `Admin token` field.
+ * 12. Completed, failed and lost offer Done, reporting once: `onDone`'s call
+ *     count before and after a click, and the absence of the `Admin token`
+ *     field.
  * 13. The view is stateless: per state, after rendering and pressing every
  *     button, `localStorage.length`, `sessionStorage.length` and the number of
  *     calls to a stubbed `fetch` are all 0.
@@ -54,6 +55,11 @@
  *     reading `Scan failed.`, and from completed to form the `Admin token`
  *     field; a rerender within the form (an error arriving) and within
  *     running (new counts) leaves the focus where it was.
+ * 15. Lost says contact with the server was lost (#27): the text `Lost
+ *     contact with the server. The scan may still be running; check again
+ *     later.`, the absence of the `status` role and the `Admin token` field,
+ *     and the buttons' names (`Done` alone); a rerender from running to lost
+ *     focuses the element reading that sentence.
  *
  * Out of scope: how the states follow one another and the API calls behind
  * them (`AdminScanPage.test.tsx`), and the Storybook stories
@@ -126,6 +132,13 @@ const LIBRARY_ROWS = [
 
 /** The server's reason a scan failed. */
 const SCAN_ERROR = "library root unreachable: Series (2)";
+
+/** What the view says once the page has given up on the server. */
+const LOST_TEXT =
+  "Lost contact with the server. The scan may still be running; check again later.";
+
+/** The lost state: the poll gave up after repeated failures (#27). */
+const LOST: AdminScanViewState = { status: "lost" };
 
 /**
  * Builds a form state with a usable token and nothing in flight, changed by
@@ -204,6 +217,7 @@ const EVERY_STATE: AdminScanViewState[] = [
   completed(),
   failed(),
   failed({ error: null, libraries: [] }),
+  LOST,
 ];
 
 /** The three callbacks a render was given, each a mock to count calls on. */
@@ -493,9 +507,24 @@ describe("AdminScanView", () => {
     });
   });
 
+  describe("lost", () => {
+    it("says contact with the server was lost, with Done alone and no form", () => {
+      // Asserts: the lost-contact text; absence of the status role and of the Admin token field; the buttons' names.
+      renderView(LOST);
+
+      expect(screen.getByText(LOST_TEXT)).not.toBeNull();
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(screen.queryByLabelText("Admin token")).toBeNull();
+      expect(
+        screen.queryAllByRole("button").map((button) => button.textContent),
+      ).toEqual(["Done"]);
+    });
+  });
+
   it.each([
     { label: "completed", state: completed() },
     { label: "failed", state: failed() },
+    { label: "lost", state: LOST },
   ])(
     "offers Done once $label, reporting once when clicked, and no form",
     ({ state }) => {
@@ -543,6 +572,15 @@ describe("AdminScanView", () => {
       rerender(failed());
 
       expect(document.activeElement).toBe(screen.getByText("Scan failed."));
+    });
+
+    it("focuses the lost-contact sentence when a running scan loses contact", () => {
+      // Asserts: document.activeElement after the rerender.
+      const { rerender } = renderView(running());
+
+      rerender(LOST);
+
+      expect(document.activeElement).toBe(screen.getByText(LOST_TEXT));
     });
 
     it("leaves the focus alone when the form only gains an error", () => {

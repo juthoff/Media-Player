@@ -8,7 +8,8 @@ import {
   useState,
 } from "react";
 
-import { routeHash } from "../route";
+import { replaceRoute, routeHash } from "../route";
+import { isTouchDevice } from "./touchDevice";
 import { AudioMenu } from "./AudioMenu";
 import { isNonEmpty } from "./languageMatch";
 import { mediaControls } from "./mediaControls";
@@ -132,18 +133,13 @@ export interface PlayerProps {
    * player's own history entry is replaced by `href`: leaving never pushes.
    */
   onLeave?: ((href: string) => void) | undefined;
-}
-
-/**
- * Replaces the current history entry with `href`, the player's way of moving
- * on: to its Back route when no `onLeave` is given, and to the next episode,
- * so a run of episodes keeps one entry and Back from the last one still finds
- * the title's detail right before it.
- *
- * @param href - A route hash, e.g. `#/title/movie/42`.
- */
-function replaceRoute(href: string): void {
-  window.location.replace(href);
+  /**
+   * Whether the first play in this player enters full screen (#30): on a
+   * phone or tablet the in-app view fills the screen anyway, so playback goes
+   * straight to full screen, and the full-screen button brings it back.
+   * Defaults to {@link isTouchDevice}; tests and stories pass it.
+   */
+  fullscreenOnPlay?: boolean;
 }
 
 /**
@@ -170,7 +166,8 @@ export const UP_NEXT_LEAD_SECONDS = 20;
  * three seconds without input while playing, and the keyboard drives
  * everything (`playerKeys`). A mouse click on the video plays or pauses; a
  * touch or pen tap only shows or hides the controls (#1327). On an iPhone, full screen hands the video to
- * Safari's own player, which brings its own controls.
+ * Safari's own player, which brings its own controls. On a phone or tablet
+ * (`fullscreenOnPlay`), the first play also enters full screen (#30).
  *
  * Given `subtitles`, it mounts the chosen track's already-fetched Blob URL as
  * a `<track>`; choosing and fetching are the caller's (`useSubtitle`). Given
@@ -232,6 +229,7 @@ export function Player({
   onSample,
   next,
   onLeave = replaceRoute,
+  fullscreenOnPlay,
 }: PlayerProps): ReactElement {
   const stage = useRef<HTMLDivElement>(null);
   const video = useRef<WebkitVideo>(null);
@@ -298,8 +296,47 @@ export function Player({
   };
 
   // The commands the controls and the keys give the <video> (`mediaControls`).
-  const { togglePlay, seekTo, skip, setVolume, nudgeVolume, toggleMute } =
-    mediaControls(video, setAnnouncement);
+  const {
+    togglePlay: toggleMediaPlay,
+    seekTo,
+    skip,
+    setVolume,
+    nudgeVolume,
+    toggleMute,
+  } = mediaControls(video, setAnnouncement);
+
+  // Read once: whether this player's first play enters full screen (#30).
+  const [enterFullscreenOnPlay] = useState(
+    () => fullscreenOnPlay ?? isTouchDevice(),
+  );
+  // Whether that first play has happened: leaving full screen afterwards is
+  // the viewer's choice, never undone by the next play.
+  const askedFullscreen = useRef(false);
+
+  /**
+   * Plays or pauses, as every control and shortcut does. The first play on a
+   * touch device also enters full screen, inside the same press, since a
+   * browser grants full screen only to a user gesture; a refusal is ignored.
+   * Playback starts first: Safari's `webkitEnterFullscreen` throws while the
+   * video has no metadata yet, and that must not stop the play.
+   */
+  function togglePlay(): void {
+    const firstPlay =
+      enterFullscreenOnPlay &&
+      !askedFullscreen.current &&
+      video.current?.paused === true;
+    toggleMediaPlay();
+    if (firstPlay) {
+      askedFullscreen.current = true;
+      if (!fullscreen) {
+        try {
+          toggleFullscreen();
+        } catch {
+          // Safari's player refused the video; the in-app view plays on.
+        }
+      }
+    }
+  }
 
   /**
    * Passes a menu choice on, remembering it for C.

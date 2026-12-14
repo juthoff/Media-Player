@@ -71,12 +71,27 @@
  *     (`{ page: "admin-scan" }`), the hash `routeHash` builds for it, and the
  *     round trip; a trailing slash, a query, an extra segment and the route in
  *     upper case are home, so nothing the screen handles rides in the URL.
+ * 24. `replaceRoute` navigates in place (#32): `location.hash` becomes the
+ *     given hash while `history.length` stays the same.
  *
  * Out of scope: listening for `hashchange`, which is the caller's job.
  */
 import { describe, expect, it } from "vitest";
 
-import { parseRoute, type Route, routeHash } from "./route";
+import { parseRoute, replaceRoute, type Route, routeHash } from "./route";
+
+describe("replaceRoute (#32)", () => {
+  it("shows the hash without adding a history entry", () => {
+    // Asserts: location.hash after the call, and history.length unchanged.
+    window.location.hash = "#/movies";
+    const entries = window.history.length;
+
+    replaceRoute("#/series");
+
+    expect(window.location.hash).toBe("#/series");
+    expect(window.history.length).toBe(entries);
+  });
+});
 
 /** The route every hash the app does not recognise falls back to. */
 const HOME: Route = { page: "home" };
