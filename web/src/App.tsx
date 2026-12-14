@@ -157,6 +157,9 @@ export interface AppProps {
  *
  * Searching from the bar navigates to `#/search?q=`, pushing one history
  * entry from another page and replacing it while already on the search page.
+ * Leaving the player for a title's detail goes back when the player was
+ * opened from that detail and replaces the player's entry otherwise, so the
+ * detail's Close never lands on the player again.
  *
  * `#/admin/pairing` opens the operator's screen for issuing pairing codes
  * (#1007), paired or not: it authorises with the admin token the operator
@@ -286,6 +289,15 @@ export function App({ suggestHomeScreen }: AppProps = {}): ReactElement {
   if (isPageRoute(route) && !pageShown) {
     setPageShown(true);
   }
+  // The route the player was opened from: the last route shown that is not a
+  // play route, or null when the tab opened straight onto the player. Kept
+  // across a run of episodes, which replace one another's entry, so it is the
+  // entry right before the player's. Null also after a reload on the player:
+  // Back then replaces, leaving two detail entries side by side.
+  const [playerOrigin, setPlayerOrigin] = useState<string | null>(null);
+  if (route.page !== "play" && routeHash(route) !== playerOrigin) {
+    setPlayerOrigin(routeHash(route));
+  }
   const scrolled = useScrolled();
   // INVARIANT: these three screens return before the access gate below; the
   // pairing screen links #/approve for a browser that is not yet paired, and
@@ -341,6 +353,22 @@ export function App({ suggestHomeScreen }: AppProps = {}): ReactElement {
   }
   if (route.page === "play") {
     const { item } = route;
+    /**
+     * Leaves the player for its Back route, the title's detail. Pushing that
+     * route would put the detail after the player, and the detail's Close,
+     * which goes back, would land on the player again. So when the player was
+     * opened from that very route, Back is the way out; otherwise the
+     * player's entry is replaced by it.
+     *
+     * @param href - The player's Back route.
+     */
+    const leavePlayer = (href: string): void => {
+      if (playerOrigin === href) {
+        window.history.back();
+      } else {
+        window.location.replace(href);
+      }
+    };
     return (
       <main className="app-player">
         {/* Keyed by the item, so a new title mounts a fresh page rather than
@@ -351,6 +379,7 @@ export function App({ suggestHomeScreen }: AppProps = {}): ReactElement {
           client={client}
           item={item}
           start={route.start}
+          onLeave={leavePlayer}
         />
       </main>
     );
