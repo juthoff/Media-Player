@@ -37,7 +37,8 @@ export interface LibraryCounts {
  * `running` shows the counts so far, once the server reports them.
  * `completed` lists each library's counts and the unmatched total; `failed`
  * gives the server's reason, when it named one, and the libraries the run
- * did reconcile.
+ * did reconcile. `lost` says the page gave up asking after the server stayed
+ * unreachable through several polls (#27); the scan itself may go on.
  *
  * Only `form` carries the admin token: the screen draws what it is given, so
  * the token is not in the page while a scan runs or its result is shown.
@@ -57,7 +58,8 @@ export type AdminScanViewState =
       filesRemoved?: number;
     }
   | { status: "completed"; libraries: LibraryCounts[]; unmatchedCount: number }
-  | { status: "failed"; error: string | null; libraries: LibraryCounts[] };
+  | { status: "failed"; error: string | null; libraries: LibraryCounts[] }
+  | { status: "lost" };
 
 /** What {@link AdminScanView} renders and whom it tells about the operator's actions. */
 export interface AdminScanViewProps {
@@ -133,6 +135,7 @@ export function AdminScanView(props: AdminScanViewProps): ReactElement {
       running: progress,
       completed: outcome,
       failed: outcome,
+      lost: outcome,
     }[status];
     target.current?.focus();
     // tokenField is the hook's ref, the same object every render.
@@ -179,6 +182,15 @@ export function AdminScanView(props: AdminScanViewProps): ReactElement {
             </p>
           )}
           <LibraryList libraries={state.libraries} />
+          <DoneButton onDone={onDone} />
+        </>
+      )}
+      {state.status === "lost" && (
+        <>
+          <p ref={outcome} tabIndex={-1}>
+            Lost contact with the server. The scan may still be running; check
+            again later.
+          </p>
           <DoneButton onDone={onDone} />
         </>
       )}

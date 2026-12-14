@@ -17,10 +17,10 @@ until it ends (#11).
 | `AdminPairingPage.tsx` | `AdminPairingPage({ client, clipboard?, now? })`: the container that calls `issuePairing`, drops the code at its expiry (re-checked when the tab becomes visible) and copies it, and forgets the admin token on Done. |
 | `AdminScanView.tsx` | `AdminScanView({ state, onAdminTokenChange, onStart, onDone })`: the stateless rescan screen (#11): the token form, the running scan's counts in a status, and the result, each library's counts with its name isolated, the unmatched total, or the server's isolated reason for a failure. |
 | `AdminScanView.test.tsx` | The region and the link to pairing, the password field and its absent `value` attribute, starting and its guards, both form errors, running with and without counts, completed and failed with their lists and isolates, Done, focus moving only on a status change, and nothing stored or fetched. |
-| `AdminScanView.stories.tsx` | One story per state: the form, starting, both errors, running with and without counts, completed (also with a right-to-left name), and failed with and without a reason. |
+| `AdminScanView.stories.tsx` | One story per state: the form, starting, both errors, running with and without counts, completed (also with a right-to-left name), failed with and without a reason, and lost contact. |
 | `AdminScanView.stories.test.tsx` | Renders every story and checks what each one promises. |
-| `AdminScanPage.tsx` | `AdminScanPage({ client, pollMs? })`: the container that calls `startScan`, takes a 409 `scan_in_progress` as a scan already running, polls `getScanStatus` `pollMs` (1000 ms) after each answer until the run ends, and forgets the admin token on Done. |
-| `AdminScanPage.test.tsx` | Starting once, the 202 and the 409, each refusal's wording, the poll's timing and one-at-a-time rule, running counts, completed and failed ending the poll, transient poll failures, a 401 while polling, Done clearing the token, the focus, abort and timer clearing on unmount, and the token in neither the URL, storage, the console nor the page's HTML. |
+| `AdminScanPage.tsx` | `AdminScanPage({ client, pollMs? })`: the container that calls `startScan`, takes a 409 `scan_in_progress` as a scan already running, polls `getScanStatus` `pollMs` (1000 ms) after each answer until the run ends, backing off while polls fail and giving up after six in a row (#27), and forgets the admin token on Done. |
+| `AdminScanPage.test.tsx` | Starting once, the 202 and the 409, each refusal's wording, the poll's timing and one-at-a-time rule, running counts, completed and failed ending the poll, transient poll failures and their back-off, its reset and lost contact after six, a 401 while polling, Done clearing the token, the focus, abort and timer clearing on unmount, and the token in neither the URL, storage, the console nor the page's HTML. |
 | `isPast.ts` | `isPast(expiresAt, now)`: whether a code's expiry is reached on this browser's clock, true for an unparseable one; the one test the issue step and the visibility recheck share (#1395). |
 | `isPast.test.ts` | Before, at and after the expiry, and an unparseable `expiresAt`. |
 | `useUncontrolledToken.ts` | `useUncontrolledToken(token)`: the ref both views give their `Admin token` field. After every commit it sets the field's live `value` to `token` (null leaves it alone), never the `value` attribute, so the token stays out of the page's HTML (#23, #28). |
@@ -37,9 +37,9 @@ form ──Issue code──► form (issuing) ──issuePairing──► issued
 
 ```
 form ──Rescan library──► form (starting) ──startScan──► running ──getScanStatus every pollMs──► completed / failed ──Done──► form, token cleared
-                               ├─ 409 scan_in_progress ──► running        ├─ network, 5xx ──► running, asked again
-                               ├─ 401/403 ──► form, "not accepted"        └─ 401/403 ──► form, "not accepted"
-                               └─ anything else ──► form, "try again"
+                               ├─ 409 scan_in_progress ──► running        ├─ network, 5xx ──► running, asked again, each wait doubled (≤ 30 s)
+                               ├─ 401/403 ──► form, "not accepted"        ├─ sixth failure in a row ──► lost ──Done──► form, token cleared
+                               └─ anything else ──► form, "try again"     └─ 401/403 ──► form, "not accepted"
 ```
 
 `App` renders `AdminScanPage` on exactly `#/admin/scan`, outside the gate like the pairing screen.
@@ -102,7 +102,11 @@ the grouping spaces before it claims it.
 - **A scan is followed, not fire-and-forget.** The next status request goes `pollMs` after the
   previous answer, never on a fixed beat, so a slow server never has two outstanding. A network
   error or a 5xx while polling says nothing about the scan, so it is shown as still running and
-  asked again; only a refused admin token stops the poll, or an `idle` answer: the server keeps the
+  asked again, but each failure in a row doubles the wait (2 s, 4 s, 8 s, 16 s, then 30 s at most
+  with the default `pollMs`), and after six in a row the page stops asking and says "Lost contact
+  with the server." with Done (#27): a tab left open on a server that is down would otherwise
+  send an admin-authorised request every second, with no way out. A good answer resets the count.
+  A refused admin token also stops the poll, and so does an `idle` answer: the server keeps the
   scan's state in memory only, so `idle` after a start means a restart lost the run, which ends as
   "Scan failed." with Done rather than a poll that never ends. A 409 `scan_in_progress` at the start is
   someone else's scan, which the operator watches end just the same. Every library is scanned,

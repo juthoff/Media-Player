@@ -24,7 +24,10 @@
  * 9. `ScanFailed` quotes the server's reason and `ScanFailedWithoutReason`
  *    does not: the text `Scan failed.` in both, and the number of isolates
  *    (at least one, then zero).
- * 10. Rendering any story and pressing its buttons persists nothing and
+ * 10. `Lost` says contact with the server was lost (#27): the text `Lost
+ *     contact with the server. The scan may still be running; check again
+ *     later.` and the button named `Done`.
+ * 11. Rendering any story and pressing its buttons persists nothing and
  *     fetches nothing: per story, `localStorage.length`,
  *     `sessionStorage.length` and the number of calls to a stubbed `fetch`.
  *
@@ -47,6 +50,7 @@ const EXPECTED_STORIES = [
   "Completed",
   "CompletedRtlName",
   "Form",
+  "Lost",
   "Running",
   "RunningWithoutCounts",
   "ScanFailed",
@@ -82,7 +86,7 @@ afterEach(() => {
 });
 
 describe("AdminScanView stories", () => {
-  it("declares exactly Completed, CompletedRtlName, Form, Running, RunningWithoutCounts, ScanFailed, ScanFailedWithoutReason, Starting, Unauthorized and Unreachable", () => {
+  it("declares exactly Completed, CompletedRtlName, Form, Lost, Running, RunningWithoutCounts, ScanFailed, ScanFailedWithoutReason, Starting, Unauthorized and Unreachable", () => {
     // Asserts: the sorted names of the composed stories.
     expect(Object.keys(composed).sort()).toEqual(EXPECTED_STORIES);
   });
@@ -176,6 +180,18 @@ describe("AdminScanView stories", () => {
 
     expect(screen.getByText("Scan failed.")).not.toBeNull();
     expect(isolatedTexts(container)).toEqual([]);
+  });
+
+  it("renders Lost with the lost-contact sentence and Done", () => {
+    // Asserts: the lost-contact text; the button named Done.
+    render(<composed.Lost />);
+
+    expect(
+      screen.getByText(
+        "Lost contact with the server. The scan may still be running; check again later.",
+      ),
+    ).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Done" })).not.toBeNull();
   });
 
   it("persists nothing and fetches nothing when any story renders and its buttons are pressed", () => {
