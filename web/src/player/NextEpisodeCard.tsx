@@ -11,7 +11,7 @@ import {
 
 import { PlayIcon } from "../ui/icons";
 import { IsolatedText } from "../ui/IsolatedText";
-import { isModifiedClick } from "./isModifiedClick";
+import { takeOverClick } from "./isModifiedClick";
 import type { NextUp } from "./nextEpisode";
 
 /** How long the card counts down before it plays the next episode, in seconds. */
@@ -131,14 +131,12 @@ export function NextEpisodeCard({
    * @param event - The link's click.
    */
   function playNow(event: MouseEvent<HTMLAnchorElement>): void {
-    if (isModifiedClick(event)) {
-      return;
-    }
-    event.preventDefault();
-    if (!played.current) {
-      played.current = true;
-      onPlay();
-    }
+    takeOverClick(event, () => {
+      if (!played.current) {
+        played.current = true;
+        onPlay();
+      }
+    });
   }
 
   return (

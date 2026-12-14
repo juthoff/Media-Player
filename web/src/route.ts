@@ -195,6 +195,24 @@ export function parseRoute(hash: string): Route {
 }
 
 /**
+ * Shows the screen `href` names in place of the current one: the current
+ * history entry is replaced, never a new one pushed, so Back skips the screen
+ * being left (#32). Used wherever going on must not leave a way back: leaving
+ * the player, the next episode, closing a detail opened directly, and typing
+ * on the search page.
+ *
+ * @param href - The hash to show, as {@link routeHash} builds it.
+ *
+ * @example
+ * ```ts
+ * replaceRoute(routeHash({ page: "home" }));
+ * ```
+ */
+export function replaceRoute(href: string): void {
+  window.location.replace(href);
+}
+
+/**
  * Builds the hash that {@link parseRoute} reads back as `route`, so links are
  * never assembled by hand.
  *

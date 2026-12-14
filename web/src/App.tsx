@@ -20,7 +20,13 @@ import { LibraryProvider } from "./library/LibraryProvider";
 import { PairingPage } from "./pairing/PairingPage";
 import { decideHomeScreenHint } from "./pairing/standalone";
 import { PlayerPage } from "./player/PlayerPage";
-import { type PageRoute, parseRoute, type Route, routeHash } from "./route";
+import {
+  type PageRoute,
+  parseRoute,
+  replaceRoute,
+  type Route,
+  routeHash,
+} from "./route";
 import { HomeScreenBanner } from "./shell/HomeScreenBanner";
 import {
   readHomeScreenHintDismissed,
@@ -366,7 +372,7 @@ export function App({ suggestHomeScreen }: AppProps = {}): ReactElement {
       if (playerOrigin === href) {
         window.history.back();
       } else {
-        window.location.replace(href);
+        replaceRoute(href);
       }
     };
     return (
@@ -392,7 +398,7 @@ export function App({ suggestHomeScreen }: AppProps = {}): ReactElement {
       // keeps the history a viewer's own Back button expects.
       window.history.back();
     } else {
-      window.location.replace(routeHash(lastPage));
+      replaceRoute(routeHash(lastPage));
     }
   };
   return (
@@ -463,7 +469,7 @@ function isPageRoute(route: Route): route is PageRoute {
 function showSearch(query: string): void {
   const next = routeHash({ page: "search", query });
   if (parseRoute(window.location.hash).page === "search") {
-    window.location.replace(next);
+    replaceRoute(next);
   } else {
     window.location.hash = next;
   }

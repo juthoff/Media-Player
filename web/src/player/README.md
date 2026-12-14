@@ -17,8 +17,8 @@ title. The keyboard drives all of it.
 | `PlayerOverlay.tsx` | `PlayerOverlay(props)`: the stateless controls — Back (a click goes to `onBack` instead, given one), the title line (`Series · S2:E4 · Episode`), play or pause and the ten-second skips, the scrubber with its buffered range and time as text, elapsed and remaining, mute and volume, Next episode (given `nextHref`; a click goes to `onNext` instead, given one), full screen, and the Audio & subtitles panel. |
 | `PlayerOverlay.css` | The gradient top and bottom bars, the centre buttons, the drawn track under an invisible range input, the panel card, the fade when idle, and the narrow layout. |
 | `PlayerOverlay.test.tsx` | Every control's name, value, value text and callback, the heading's parts and isolation, the clamped widths, the panel's wiring, Next episode's click going to `onNext` given one and left to the link without, Back's to `onBack` likewise, a Cmd, Ctrl, Shift or Alt click on either left to the link regardless, and statelessness. |
-| `isModifiedClick.ts` | `isModifiedClick(event)`: whether a link click carries Cmd, Ctrl, Shift or Alt, which asks the browser for a new tab or window, so `PlayerOverlay`'s Back and Next episode and `NextEpisodeCard`'s Play now leave it to the link. |
-| `isModifiedClick.test.ts` | A real link's click with each of Cmd, Ctrl, Shift and Alt held, and with none. |
+| `isModifiedClick.ts` | `isModifiedClick(event)`: whether a link click carries Cmd, Ctrl, Shift or Alt, which asks the browser for a new tab or window. `takeOverClick(event, handler)`: the one place a link's click is taken over (#32), running `handler` in place of the navigation on a plain click and leaving a modified one to the link; `PlayerOverlay`'s Back and Next episode and `NextEpisodeCard`'s Play now go through it. |
+| `isModifiedClick.test.ts` | A real link's click with each of Cmd, Ctrl, Shift and Alt held, and with none, through `isModifiedClick` and through `takeOverClick` (handler run, default prevented). |
 | `PlayerOverlay.stories.tsx` | `Visible`, `Hidden`, `Paused`, `PanelOpen` and `Episode`, over a stand-in frame. |
 | `PlayerOverlay.stories.test.tsx` | Renders every story: the story names, each state, nothing stored. |
 | `nextEpisode.ts` | `NextUp`, what the player offers to play next, and `toNextUp(episode, imageUrl)`: that offer for an episode — title, `S2:E4`, play route and frame. Which episode comes next is `nextEpisode`, in `../library/episodeChain.ts`. |
@@ -166,7 +166,7 @@ element's length still gates sampling: no update goes out before it is known.
 
 ```
 episode ready ──context.seriesId──► useNextEpisode ──getSeries──► library/episodeChain nextEpisode() ──► toNextUp() ──► NextUp ──► <Player next>
-<Player> 20 s before the end, or at ended ──► <NextEpisodeCard> ──10 s, or Play now──► onSample(ended) ──► location.replace(next.href)
+<Player> 20 s before the end, or at ended ──► <NextEpisodeCard> ──10 s, or Play now──► onSample(ended) ──► replaceRoute(next.href)
 ```
 
 For an episode, the page looks up its series and offers the episode after it: as Next episode in

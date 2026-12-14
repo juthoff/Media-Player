@@ -8,7 +8,7 @@ import {
   useState,
 } from "react";
 
-import { routeHash } from "../route";
+import { replaceRoute, routeHash } from "../route";
 import { AudioMenu } from "./AudioMenu";
 import { isNonEmpty } from "./languageMatch";
 import { mediaControls } from "./mediaControls";
@@ -132,18 +132,6 @@ export interface PlayerProps {
    * player's own history entry is replaced by `href`: leaving never pushes.
    */
   onLeave?: ((href: string) => void) | undefined;
-}
-
-/**
- * Replaces the current history entry with `href`, the player's way of moving
- * on: to its Back route when no `onLeave` is given, and to the next episode,
- * so a run of episodes keeps one entry and Back from the last one still finds
- * the title's detail right before it.
- *
- * @param href - A route hash, e.g. `#/title/movie/42`.
- */
-function replaceRoute(href: string): void {
-  window.location.replace(href);
 }
 
 /**
