@@ -42,6 +42,10 @@
  *     the region (absent from the accessibility tree), the hidden region's
  *     `hidden` attribute, the number after 4 s, `onPlay`'s call count once it
  *     runs out, and the `hidden` attribute after a rerender without it.
+ * 15. A Cmd, Ctrl, Shift or Alt click on `Play now` is left to the browser,
+ *     so it can open a new tab or window: for each modifier, the `fireEvent`
+ *     return value (true: default not prevented) and `onPlay`'s call count
+ *     (zero).
  *
  * Out of scope: when the player shows the card and what playing means there
  * (`Player.test.tsx`), and the look (checked by eye in the workshop).
@@ -56,6 +60,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { flush } from "../testing/async";
 import {
   NEXT_EPISODE_COUNTDOWN_SECONDS,
   NextEpisodeCard,
@@ -392,5 +397,34 @@ describe("NextEpisodeCard", () => {
     rerender(<NextEpisodeCard {...props} hidden />);
     advance(6_000);
     expect(props.onPlay).toHaveBeenCalledTimes(1);
+  });
+
+  describe("leaves a modified click on Play now to the browser", () => {
+    afterEach(() => {
+      // An unprevented link click navigates; drop it so no test inherits it.
+      window.location.hash = "";
+    });
+
+    it.each([
+      { key: "Cmd", init: { metaKey: true } },
+      { key: "Ctrl", init: { ctrlKey: true } },
+      { key: "Shift", init: { shiftKey: true } },
+      { key: "Alt", init: { altKey: true } },
+    ])("leaves a $key click to the link", async ({ init }) => {
+      // Asserts: the fireEvent return value (true: default not prevented); onPlay's call count (0).
+      const { props } = renderCard({ running: false });
+
+      const notPrevented = fireEvent.click(
+        within(card()).getByRole("link", { name: "Play now" }),
+        init,
+      );
+      // jsdom follows the unprevented link in a queued task, and flush needs
+      // real timers to let it run here.
+      vi.useRealTimers();
+      await flush();
+
+      expect(notPrevented).toBe(true);
+      expect(props.onPlay).not.toHaveBeenCalled();
+    });
   });
 });

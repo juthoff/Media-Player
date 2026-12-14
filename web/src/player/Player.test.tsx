@@ -250,11 +250,12 @@
  *     once: the link's `href` (`next.href`), the `fireEvent` return value
  *     (false: the link's own navigation is prevented), the `ended` samples
  *     (one, at the position) and `location.hash` after the click.
- * 81. Outside the window it is a plain link that records nothing: the link's
- *     `href`, the `fireEvent` return value (true: the browser follows the
- *     link), the `ended` samples (none) and `location.hash` after the click
- *     (unchanged, since jsdom does not follow a synthetic click and the player
- *     navigates nothing itself).
+ * 81. Outside the window it records nothing and replaces the player's history
+ *     entry with the next episode's, so Back from it does not return to this
+ *     one: the link's `href`, the `fireEvent` return value (false: the
+ *     player navigates, not the link), the `ended` samples (none),
+ *     `location.hash` after the click (`next.href`) and `history.length`
+ *     (unchanged).
  * 82. The window is the card's due window whether or not the card shows: with
  *     the card dismissed and with it hidden under the open panel, the
  *     `fireEvent` return value and the `ended` samples after the click.
@@ -322,6 +323,24 @@
  *        Mute click and `player-overlay--hidden` after the bare click on the
  *        bar (the control's click alone cleared the stale press, #1396;
  *        before, that Mute click hid the controls).
+ *
+ * Leaving the player without a history loop: Back and Escape hand the Back
+ * route to `onLeave`, which decides how to get there, and without it replace
+ * the player's history entry, as the hand-over does:
+ * 91. Given `onLeave`, Escape with nothing open calls it with the Back route
+ *     and navigates nothing itself: `onLeave`'s calls and argument, the
+ *     `fireEvent` return value, and `location.hash` (unchanged).
+ * 92. Given `onLeave`, a click on `Back` calls it with the Back route instead
+ *     of following the link: the link's `href`, the `fireEvent` return value
+ *     (false), `onLeave`'s calls and argument, and `location.hash`
+ *     (unchanged).
+ * 93. Without `onLeave`, a click on `Back` and Escape each replace the
+ *     player's entry with the Back route: after each, `location.hash` (the
+ *     Back route) and `history.length` (unchanged).
+ * 94. The hand-over replaces the player's entry with the next episode's, from
+ *     `Play now` and from the overlay's Next episode inside the window alike:
+ *     after each, `location.hash` (`next.href`) and `history.length`
+ *     (unchanged).
  */
 import type { components } from "@media-player/api-client";
 import {
@@ -334,6 +353,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { flush } from "../testing/async";
 // Type-only, so this file still loads, and its other tests still run, before
 // that module exists.
 import type { NextUp } from "./nextEpisode";
@@ -3028,22 +3048,23 @@ describe("Player next episode", () => {
     expect(window.location.hash).toBe(NEXT.href);
   });
 
-  it("leaves the overlay's Next episode a plain link outside the Up next window", () => {
-    // Asserts: the link's href; the fireEvent return value; the ended samples; location.hash after the click.
+  it("replaces the entry with the next episode from the overlay's Next episode outside the Up next window, recording nothing", () => {
+    // Asserts: the link's href; the fireEvent return value; the ended samples; location.hash and history.length after the click.
     window.location.hash = PLAY_HASH;
     const onSample = vi.fn<(sample: PlaybackSample) => void>();
     const { video } = renderWithNext({ onSample });
     moveTo(video, 600);
     const link = screen.getByRole("link", { name: "Next episode" });
     expect(link.getAttribute("href")).toBe(NEXT.href);
+    const entries = window.history.length;
 
-    // Not prevented: the browser follows the link itself. jsdom does not
-    // follow a synthetic click, so the hash staying put shows the player did
-    // not navigate on its own.
-    expect(fireEvent.click(link)).toBe(true);
+    // Prevented: the player navigates, replacing its entry, where the link
+    // would push one that Back then returns through.
+    expect(fireEvent.click(link)).toBe(false);
 
     expect(endedSamples(onSample)).toEqual([]);
-    expect(window.location.hash).toBe(PLAY_HASH);
+    expect(window.location.hash).toBe(NEXT.href);
+    expect(window.history.length).toBe(entries);
   });
 
   it("hands over from the overlay inside the window with the card dismissed or under the panel", () => {
@@ -3080,6 +3101,28 @@ describe("Player next episode", () => {
       sampleAt("ended", SAMPLE_DURATION - 15),
     ]);
   });
+
+  it.each([
+    { label: "Play now", name: "Play now" },
+    {
+      label: "the overlay's Next episode inside the window",
+      name: "Next episode",
+    },
+  ])(
+    "replaces the player's entry with the next episode on a hand-over from $label",
+    ({ name }) => {
+      // Asserts: location.hash and history.length after the click.
+      window.location.hash = PLAY_HASH;
+      const { video } = renderWithNext();
+      moveTo(video, SAMPLE_DURATION - 10);
+      const entries = window.history.length;
+
+      fireEvent.click(screen.getByRole("link", { name }));
+
+      expect(window.location.hash).toBe(NEXT.href);
+      expect(window.history.length).toBe(entries);
+    },
+  );
 });
 
 describe("Player edge paths", () => {
@@ -3162,6 +3205,61 @@ describe("Player edge paths", () => {
       focusable.remove();
     }
     expect(play).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Player leaving without a history loop", () => {
+  it("hands the Back route to onLeave on Escape with nothing open, navigating nothing itself", () => {
+    // Asserts: onLeave's calls and argument; the fireEvent return value; location.hash (unchanged).
+    window.location.hash = PLAY_HASH;
+    const onLeave = vi.fn<(href: string) => void>();
+    renderPlayer({ onLeave });
+
+    expect(press("Escape")).toBe(false);
+
+    expect(onLeave).toHaveBeenCalledTimes(1);
+    expect(onLeave).toHaveBeenCalledWith("#/title/movie/42");
+    expect(window.location.hash).toBe(PLAY_HASH);
+  });
+
+  it("hands the Back route to onLeave on a Back click instead of following the link", async () => {
+    // Asserts: the Back link's href; the fireEvent return value; onLeave's calls and argument; location.hash (unchanged).
+    window.location.hash = PLAY_HASH;
+    const onLeave = vi.fn<(href: string) => void>();
+    renderPlayer({ onLeave });
+    const link = screen.getByRole("link", { name: "Back" });
+    expect(link.getAttribute("href")).toBe("#/title/movie/42");
+
+    const followed = fireEvent.click(link);
+    // jsdom follows an unprevented link in a queued task: let it run here.
+    await flush();
+
+    expect(followed).toBe(false);
+    expect(onLeave).toHaveBeenCalledTimes(1);
+    expect(onLeave).toHaveBeenCalledWith("#/title/movie/42");
+    expect(window.location.hash).toBe(PLAY_HASH);
+  });
+
+  it("replaces the player's entry with the Back route on a Back click and on Escape without onLeave", async () => {
+    // Asserts: location.hash and history.length after the Back click, then after Escape.
+    window.location.hash = PLAY_HASH;
+    renderPlayer();
+    const clickEntries = window.history.length;
+
+    fireEvent.click(screen.getByRole("link", { name: "Back" }));
+    // jsdom follows an unprevented link in a queued task: let it run here.
+    await flush();
+
+    expect(window.location.hash).toBe("#/title/movie/42");
+    expect(window.history.length).toBe(clickEntries);
+
+    window.location.hash = PLAY_HASH;
+    const escapeEntries = window.history.length;
+
+    press("Escape");
+
+    expect(window.location.hash).toBe("#/title/movie/42");
+    expect(window.history.length).toBe(escapeEntries);
   });
 });
 

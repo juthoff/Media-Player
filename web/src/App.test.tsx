@@ -248,6 +248,23 @@
  *     this browser: the `alert` role's text and the stored value under
  *     `DEVICE_TOKEN_KEY` (unchanged).
  *
+ * Leaving the player without a history loop, with `history.back` stubbed:
+ * 45. Played from a title's detail, the player's Back goes back to that
+ *     detail's entry, and its Close then goes back to home: after the click on
+ *     the link named `Back`, the number of `back` calls (one) and
+ *     `window.location.hash` (still the play route's); once that back is
+ *     played out as a `hashchange` to the title, after a click on Close the
+ *     number of `back` calls (two) and the level-1 heading `Home` beneath
+ *     the dialog.
+ * 46. A play route opened directly has no detail entry to go back to, so Back
+ *     replaces the player's entry with the title's: `window.location.hash`
+ *     (the title's), `history.length` (unchanged) and the number of `back`
+ *     calls (zero).
+ * 47. Played straight from home (Continue watching), Back replaces the
+ *     player's entry with the title's too: `window.location.hash` (the
+ *     title's), `history.length` (unchanged) and the number of `back` calls
+ *     (zero).
+ *
  * At the root (`/`) nothing is probed: scenario 7 pins zero `fetch` calls
  * with no token and scenario 2 exactly the three listings with one.
  *
@@ -1359,6 +1376,79 @@ describe("App", () => {
 
       await waitFor(() => expect(back).toHaveBeenCalledTimes(1));
       expect(window.location.hash).toBe(TITLE_HASH);
+    });
+  });
+
+  describe("leaving the player without a history loop", () => {
+    /** The hash that plays movie `42`, whose Back route is {@link TITLE_HASH}. */
+    const PLAY_42_HASH = "#/play/movie/42";
+
+    it("goes back to the detail from the player's Back, and from the detail's Close back to home", async () => {
+      // Asserts: history.back call count and location.hash after Back; after the back is played out and Close is clicked, the back call count and the Home h1 beneath the dialog.
+      const back = vi
+        .spyOn(window.history, "back")
+        .mockImplementation(() => undefined);
+      renderPaired("#/");
+      navigate(TITLE_HASH);
+      await screen.findByRole("dialog", { name: "Night and the City" });
+      navigate(PLAY_42_HASH);
+      const link = await screen.findByRole("link", { name: "Back" });
+
+      fireEvent.click(link);
+      // jsdom follows an unprevented link in a queued task: let it run here.
+      await flush();
+
+      expect(back).toHaveBeenCalledTimes(1);
+      expect(window.location.hash).toBe(PLAY_42_HASH);
+
+      // The stubbed back, played out as the browser would: to the detail's entry.
+      navigate(TITLE_HASH);
+      const dialog = await screen.findByRole("dialog", {
+        name: "Night and the City",
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+
+      expect(back).toHaveBeenCalledTimes(2);
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Home", hidden: true }),
+      ).toBeDefined();
+    });
+
+    it("replaces a directly opened play route with the title's on Back", async () => {
+      // Asserts: location.hash; history.length; history.back call count.
+      const back = vi
+        .spyOn(window.history, "back")
+        .mockImplementation(() => undefined);
+      renderPaired(PLAY_42_HASH);
+      const link = await screen.findByRole("link", { name: "Back" });
+      const entries = window.history.length;
+
+      fireEvent.click(link);
+      // jsdom follows an unprevented link in a queued task: let it run here.
+      await flush();
+
+      expect(window.location.hash).toBe(TITLE_HASH);
+      expect(window.history.length).toBe(entries);
+      expect(back).not.toHaveBeenCalled();
+    });
+
+    it("replaces a play route opened from home with the title's on Back", async () => {
+      // Asserts: location.hash; history.length; history.back call count.
+      const back = vi
+        .spyOn(window.history, "back")
+        .mockImplementation(() => undefined);
+      renderPaired("#/");
+      navigate(PLAY_42_HASH);
+      const link = await screen.findByRole("link", { name: "Back" });
+      const entries = window.history.length;
+
+      fireEvent.click(link);
+      // jsdom follows an unprevented link in a queued task: let it run here.
+      await flush();
+
+      expect(window.location.hash).toBe(TITLE_HASH);
+      expect(window.history.length).toBe(entries);
+      expect(back).not.toHaveBeenCalled();
     });
   });
 

@@ -81,6 +81,17 @@
  *     nothing: the `error` events the window reports (none), which is where
  *     React reports a throw from an event handler.
  *
+ * Leaving the player without a history loop:
+ * 24. Given `onBack`, a click on `Back` goes to it instead of the link's own
+ *     navigation, and without it the link navigates as any link does: the
+ *     link's `href` either way, the `fireEvent` return value (false: default
+ *     prevented) and `onBack`'s call count.
+ * 25. A Cmd, Ctrl, Shift or Alt click on `Back` or `Next episode` is left to
+ *     the browser even with `onBack` or `onNext` given, so it can open a new
+ *     tab or window: for each link and each modifier, the `fireEvent` return
+ *     value (true: default not prevented) and the callback's call count
+ *     (zero).
+ *
  * Out of scope: what the callbacks do to the video, auto-hide timing and the
  * keyboard (`Player.test.tsx`), the look (checked by eye in Storybook), and
  * the clock format itself (`ui/format.test.ts`).
@@ -95,6 +106,7 @@ import {
 import type { ComponentProps, MouseEvent, PointerEvent } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { flush } from "../testing/async";
 import { PlayerOverlay } from "./PlayerOverlay";
 import type { PlaybackContext } from "./usePlayback";
 
@@ -487,6 +499,78 @@ describe("PlayerOverlay", () => {
     const plain = screen.getByRole("link", { name: "Next episode" });
     expect(plain.getAttribute("href")).toBe("#/play/episode/e-22");
     expect(fireEvent.click(plain)).toBe(true);
+  });
+
+  it("hands a Back click to onBack instead of navigating, and leaves it a plain link without one", () => {
+    // Asserts: the Back link's href with and without onBack; the fireEvent return value (false: default prevented) and onBack's call count.
+    const onBack = vi.fn<() => void>();
+    renderOverlay({ onBack });
+    const link = screen.getByRole("link", { name: "Back" });
+    expect(link.getAttribute("href")).toBe("#/title/movie/42");
+
+    expect(fireEvent.click(link)).toBe(false);
+    expect(onBack).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    renderOverlay();
+    const plain = screen.getByRole("link", { name: "Back" });
+    expect(plain.getAttribute("href")).toBe("#/title/movie/42");
+    expect(fireEvent.click(plain)).toBe(true);
+  });
+
+  describe("leaves a modified click to the browser", () => {
+    afterEach(() => {
+      // An unprevented link click navigates; drop it so no test inherits it.
+      window.location.hash = "";
+    });
+
+    it.each([
+      { key: "Cmd", init: { metaKey: true } },
+      { key: "Ctrl", init: { ctrlKey: true } },
+      { key: "Shift", init: { shiftKey: true } },
+      { key: "Alt", init: { altKey: true } },
+    ])(
+      "leaves a $key click on Back to the link despite onBack",
+      async ({ init }) => {
+        // Asserts: the fireEvent return value (true: default not prevented); onBack's call count (0).
+        const onBack = vi.fn<() => void>();
+        renderOverlay({ onBack });
+
+        const notPrevented = fireEvent.click(
+          screen.getByRole("link", { name: "Back" }),
+          init,
+        );
+        // jsdom follows the unprevented link in a queued task; let it run here.
+        await flush();
+
+        expect(notPrevented).toBe(true);
+        expect(onBack).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      { key: "Cmd", init: { metaKey: true } },
+      { key: "Ctrl", init: { ctrlKey: true } },
+      { key: "Shift", init: { shiftKey: true } },
+      { key: "Alt", init: { altKey: true } },
+    ])(
+      "leaves a $key click on Next episode to the link despite onNext",
+      async ({ init }) => {
+        // Asserts: the fireEvent return value (true: default not prevented); onNext's call count (0).
+        const onNext = vi.fn<() => void>();
+        renderOverlay({ nextHref: "#/play/episode/e-22", onNext });
+
+        const notPrevented = fireEvent.click(
+          screen.getByRole("link", { name: "Next episode" }),
+          init,
+        );
+        // jsdom follows the unprevented link in a queued task; let it run here.
+        await flush();
+
+        expect(notPrevented).toBe(true);
+        expect(onNext).not.toHaveBeenCalled();
+      },
+    );
   });
 });
 

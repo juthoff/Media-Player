@@ -124,6 +124,26 @@ export interface PlayerProps {
    * overlay, and by the Up next card near the end. Without it, neither.
    */
   next?: NextUp | undefined;
+  /**
+   * Leaves the player for `href`, its Back route: on Back and on the Escape
+   * that has nothing else to close. The app goes back through the history
+   * when the entry before the player is that route, so the title's detail can
+   * close to the page beneath it rather than to the player. Without it, the
+   * player's own history entry is replaced by `href`: leaving never pushes.
+   */
+  onLeave?: ((href: string) => void) | undefined;
+}
+
+/**
+ * Replaces the current history entry with `href`, the player's way of moving
+ * on: to its Back route when no `onLeave` is given, and to the next episode,
+ * so a run of episodes keeps one entry and Back from the last one still finds
+ * the title's detail right before it.
+ *
+ * @param href - A route hash, e.g. `#/title/movie/42`.
+ */
+function replaceRoute(href: string): void {
+  window.location.replace(href);
 }
 
 /**
@@ -170,8 +190,11 @@ export const UP_NEXT_LEAD_SECONDS = 20;
  * the next; a dismissed card stays away for this title. While the Audio &
  * subtitles panel is open the card is hidden, its countdown running on.
  * Within that window (the card due, dismissed or hidden alike) the overlay's
- * Next episode hands over the same way; before it, the link only navigates,
- * so a title skipped mid-film keeps its place as in progress (#1335).
+ * Next episode hands over the same way; before it, the link only moves on,
+ * so a title skipped mid-film keeps its place as in progress (#1335). Either
+ * way the next episode replaces this one's history entry rather than pushing
+ * one, and leaving goes through `onLeave`, so the entry before the player is
+ * still the page Back leads to.
  *
  * Accessibility: every control is a named button, link or slider; actions
  * are announced through one polite status that is always in the page; the
@@ -208,6 +231,7 @@ export function Player({
   audio,
   onSample,
   next,
+  onLeave = replaceRoute,
 }: PlayerProps): ReactElement {
   const stage = useRef<HTMLDivElement>(null);
   const video = useRef<WebkitVideo>(null);
@@ -229,7 +253,7 @@ export function Player({
     media.duration - media.currentTime <= UP_NEXT_LEAD_SECONDS;
   // The Up next window: when the card is due, whether or not it was dismissed
   // or is hidden under the panel. Inside it, the overlay's Next episode hands
-  // over as Play now does (#1335); outside it, the link only navigates.
+  // over as Play now does (#1335); outside it, it only moves on.
   const upNextDue = next !== undefined && (ended || nearEnd);
   const upNextShown = upNextDue && !upNextDismissed;
   // Announced once, as it first appears: adjusted during render, not in an
@@ -339,8 +363,13 @@ export function Player({
       dismissUpNext();
     } else if (!leaveFullscreen()) {
       // Not in full screen, so there was none to leave: leave the player.
-      window.location.hash = heading.backHref;
+      leave();
     }
+  }
+
+  /** Leaves the player for its Back route, as Back and the last Escape do. */
+  function leave(): void {
+    onLeave(heading.backHref);
   }
 
   // The shortcuts (`usePlayerKeys`): its two keydown effects run here, and
@@ -413,7 +442,18 @@ export function Player({
     // Sets the recorder's finished mark first, so the `unmount` sample this
     // player sends as the route change replaces it carries `completed` too.
     emitSample("ended", video.current);
-    window.location.hash = next.href;
+    replaceRoute(next.href);
+  }
+
+  /**
+   * The overlay's Next episode before the Up next window (#1335): moves on
+   * without recording this episode as finished, so it keeps its place as in
+   * progress, and, like the hand-over, replaces the player's entry.
+   */
+  function skipToNext(): void {
+    if (next !== undefined) {
+      replaceRoute(next.href);
+    }
   }
 
   /**
@@ -558,7 +598,10 @@ export function Player({
           </>
         }
         nextHref={next?.href}
-        onNext={upNextDue ? handOver : undefined}
+        onNext={
+          next === undefined ? undefined : upNextDue ? handOver : skipToNext
+        }
+        onBack={leave}
         onEmptyBarPointerDown={handleEmptyBarPointerDown}
         onForgetBarPress={forgetBarPress}
         onEmptyBarClick={handleEmptyBarClick}

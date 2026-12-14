@@ -24,6 +24,7 @@ import {
   VolumeIcon,
 } from "../ui/icons";
 import { IsolatedText } from "../ui/IsolatedText";
+import { isModifiedClick } from "./isModifiedClick";
 import { SEEK_STEP_SECONDS } from "./playerKeys";
 import type { PlaybackContext } from "./usePlayback";
 
@@ -77,6 +78,12 @@ export interface PlayerOverlayProps {
    * link does. The `href` stays either way, for a middle-click or a new tab.
    */
   onNext?: (() => void) | undefined;
+  /**
+   * Takes over a click on Back instead of the link's own navigation, which
+   * would push the title's detail on top of the player's history entry; without
+   * it the link navigates as any link does. The `href` stays either way.
+   */
+  onBack?: (() => void) | undefined;
   /**
    * A press on the empty part of the top or bottom bar (#1389): the bar's
    * own gradient or a wrapper around its controls. `Player` notes it for the
@@ -181,6 +188,7 @@ export function PlayerOverlay({
   panel,
   nextHref,
   onNext,
+  onBack,
   onEmptyBarPointerDown,
   onForgetBarPress,
   onEmptyBarClick,
@@ -227,9 +235,22 @@ export function PlayerOverlay({
    * @param event - The link's click.
    */
   function handleNext(event: MouseEvent<HTMLAnchorElement>): void {
-    if (onNext !== undefined) {
+    if (onNext !== undefined && !isModifiedClick(event)) {
       event.preventDefault();
       onNext();
+    }
+  }
+
+  /**
+   * Hands a Back click to `onBack`, given one, in place of the link's
+   * navigation; without it the click is left to the browser.
+   *
+   * @param event - The link's click.
+   */
+  function handleBack(event: MouseEvent<HTMLAnchorElement>): void {
+    if (onBack !== undefined && !isModifiedClick(event)) {
+      event.preventDefault();
+      onBack();
     }
   }
 
@@ -247,6 +268,7 @@ export function PlayerOverlay({
         <a
           className="player-overlay__back round-button"
           href={heading.backHref}
+          onClick={handleBack}
           aria-label="Back"
         >
           <ArrowLeftIcon />

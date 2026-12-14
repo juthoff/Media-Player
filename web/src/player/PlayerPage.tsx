@@ -61,6 +61,8 @@ export interface PlayerViewProps {
   onSample?: (sample: PlaybackSample) => void;
   /** The episode after this one, offered by the player while it is shown. */
   next?: NextUp | undefined;
+  /** Leaves the player for its Back route; passed to the player while it is shown. */
+  onLeave?: ((href: string) => void) | undefined;
 }
 
 /**
@@ -83,6 +85,7 @@ export function PlayerView({
   audio,
   onSample,
   next,
+  onLeave,
 }: PlayerViewProps): ReactElement {
   switch (state.status) {
     case "loading":
@@ -108,6 +111,7 @@ export function PlayerView({
             audio={audio}
             onSample={onSample}
             next={next}
+            onLeave={onLeave}
           />
           {!ready && <p role="status">Reconnecting…</p>}
         </>
@@ -124,6 +128,11 @@ export interface PlayerPageProps {
   item: PlaybackItem;
   /** `begin` to start over; `resume` or nothing to resume where the viewer left off. */
   start?: PlayStart | undefined;
+  /**
+   * Leaves the player for its Back route (the title's detail); without it the
+   * player replaces its own history entry with that route.
+   */
+  onLeave?: ((href: string) => void) | undefined;
 }
 
 /**
@@ -148,6 +157,7 @@ export function PlayerPage({
   client,
   item,
   start,
+  onLeave,
 }: PlayerPageProps): ReactElement {
   const { state, onMediaError, onMediaLoaded } = usePlayback(
     client,
@@ -185,6 +195,7 @@ export function PlayerPage({
       }}
       onSample={record}
       next={next ?? undefined}
+      onLeave={onLeave}
     />
   );
 }
