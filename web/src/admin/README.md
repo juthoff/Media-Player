@@ -23,6 +23,8 @@ until it ends (#11).
 | `AdminScanPage.test.tsx` | Starting once, the 202 and the 409, each refusal's wording, the poll's timing and one-at-a-time rule, running counts, completed and failed ending the poll, transient poll failures, a 401 while polling, Done clearing the token, the focus, abort and timer clearing on unmount, and the token in neither the URL, storage, the console nor the page's HTML. |
 | `isPast.ts` | `isPast(expiresAt, now)`: whether a code's expiry is reached on this browser's clock, true for an unparseable one; the one test the issue step and the visibility recheck share (#1395). |
 | `isPast.test.ts` | Before, at and after the expiry, and an unparseable `expiresAt`. |
+| `useUncontrolledToken.ts` | `useUncontrolledToken(token)`: the ref both views give their `Admin token` field. After every commit it sets the field's live `value` to `token` (null leaves it alone), never the `value` attribute, so the token stays out of the page's HTML (#23, #28). |
+| `useUncontrolledToken.test.tsx` | The token in the live value and not the attribute, a changed token, null leaving the field alone, a remounted field synced again, and the ref reaching the field. |
 | `AdminPairingPage.test.tsx` | Issuing once, each error and its wording, Copy with and without a clipboard, expiry on an injected clock and on the tab becoming visible again, Done clearing the token, the focus after Issue, Done and expiry, Copy announced through one status node, abort and listener removal on unmount, neither credential in the URL, storage, the console or the page once a code is shown, and the token out of the page's HTML straight after typing and after a refusal. |
 
 ## How it works
@@ -93,8 +95,10 @@ the grouping spaces before it claims it.
 - **Neither admin token field has a `value` prop** (#11, #23). React copies a controlled input's
   value into its `value` attribute, and writes it again after each change event, past any effect
   that removed it, so for a moment after each keystroke the token would be in the page's HTML.
-  Both views give React no `value` to copy: each sets its field's live `value` property from the
-  state after every commit instead, so the attribute is never written.
+  Both views give React no `value` to copy: their field's ref comes from `useUncontrolledToken`
+  (#28), which sets the live `value` property from the state after every commit instead, so the
+  attribute is never written and the rule lives in one place. The hook owns the ref, since a write
+  through a ref received as a prop is what `react-hooks/immutability` refuses.
 - **A scan is followed, not fire-and-forget.** The next status request goes `pollMs` after the
   previous answer, never on a fixed beat, so a slow server never has two outstanding. A network
   error or a 5xx while polling says nothing about the scan, so it is shown as still running and

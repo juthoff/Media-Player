@@ -7,12 +7,12 @@ import {
   type SubmitEvent,
   useEffect,
   useId,
-  useLayoutEffect,
   useRef,
 } from "react";
 
 import { routeHash } from "../route";
 import { IsolatedText } from "../ui/IsolatedText";
+import { useUncontrolledToken } from "./useUncontrolledToken";
 
 /** One library's part in a finished scan, as the report lists it. */
 export interface LibraryCounts {
@@ -107,8 +107,13 @@ const FORM_ERRORS = {
 export function AdminScanView(props: AdminScanViewProps): ReactElement {
   /** Which screen is shown; the focus moves when it changes. */
   const status = props.state.status;
-  /** The `Admin token` field, where the focus lands on the form. */
-  const tokenField = useRef<HTMLInputElement>(null);
+  /**
+   * The `Admin token` field, where the focus lands on the form; kept out of
+   * the HTML by {@link useUncontrolledToken}, as on the pairing screen.
+   */
+  const tokenField = useUncontrolledToken(
+    props.state.status === "form" ? props.state.adminToken : null,
+  );
   /** The running status line, where the focus lands while a scan runs. */
   const progress = useRef<HTMLParagraphElement>(null);
   /** The result line, where the focus lands on a completed or failed scan. */
@@ -130,21 +135,9 @@ export function AdminScanView(props: AdminScanViewProps): ReactElement {
       failed: outcome,
     }[status];
     target.current?.focus();
-  }, [status]);
+    // tokenField is the hook's ref, the same object every render.
+  }, [status, tokenField]);
   const { state, onAdminTokenChange, onStart, onDone } = props;
-  /** The token the form must show, or null when no form is shown. */
-  const shownToken = state.status === "form" ? state.adminToken : null;
-  // The token field is given no `value` prop: React would copy a controlled
-  // value into the `value` attribute, and it writes it again after each
-  // change event, past any effect that removed it, so the admin token would
-  // be in the page's HTML. Only the live `value` property is set, to what the
-  // state holds, after every commit; typing already leaves the two equal.
-  useLayoutEffect(() => {
-    const field = tokenField.current;
-    if (field !== null && shownToken !== null && field.value !== shownToken) {
-      field.value = shownToken;
-    }
-  });
   return (
     <section className="auth-card" aria-labelledby="admin-scan-heading">
       <h2 id="admin-scan-heading">Rescan library</h2>
