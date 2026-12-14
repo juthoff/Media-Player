@@ -46,9 +46,11 @@ calls go through the shared client ([`../api/README.md`](../api/README.md)) with
   server answers 401 or 403, which the page words as "open Media Player from the Home Assistant
   sidebar" and which never unpairs this browser. The admin token keeps its own screen,
   `#/admin/pairing`.
-- **Errors are fixed words**, one per answer the contract gives the two operations: unknown or
-  expired (404), already approved (409), too many attempts with the server's wait (429), not
-  allowed (401, 403), and try again for anything else. An error's own message is never shown.
+- **Errors are fixed words**, one per answer the contract gives the two operations: not a valid
+  code (400), unknown or expired (404), already used or matching more than one waiting device
+  (409), too many attempts with the server's wait (429), not allowed (401, 403), a server that
+  does not answer under this address (421), and try again for anything else. An error's own
+  message is never shown.
   A failed approval returns to the code field with its error.
 - **One request at a time.** A second press while one is in flight does nothing, and unmounting
   aborts whatever is, so a late answer never redraws the page.

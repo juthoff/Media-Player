@@ -35,13 +35,17 @@
  *    `approvePairing` resolves, the text `The device will connect in a few
  *    seconds.` and the `User code` field still absent.
  * 7. Each failed lookup shows its fixed words and keeps the code: per answer
- *    (404, 409, 429 with and without `Retry-After`, 401, 403, 400, 500, a
- *    network `TypeError`), the `alert` role's `textContent`, the `User code`
- *    field's `value`, and `Continue`'s `disabled` flag (false).
- * 8. A failed approval returns to entry with its error: per answer (404,
- *    409, 429 with `Retry-After`, 403, 500), the `alert` role's
+ *    (400, 404, 409, 421, 429 with and without `Retry-After`, 401, 403, 500,
+ *    a network `TypeError`), the `alert` role's `textContent`, the `User
+ *    code` field's `value`, and `Continue`'s `disabled` flag (false). A 400
+ *    says the code is not valid, a 421 that the server does not answer under
+ *    this address (#25).
+ * 8. A failed approval returns to entry with its error: per answer (400,
+ *    404, 409, 429 with `Retry-After`, 403, 500), the `alert` role's
  *    `textContent`, the `User code` field's `value`, and the absence of
- *    `Approve`.
+ *    `Approve`. A 421 on approval says the server does not answer under this
+ *    address: the `alert` role's `textContent` only, since where the page
+ *    lands then is #26's to settle.
  * 9. An error's own message is never shown: the `alert`'s `textContent` and
  *    the document's `textContent`, which lacks the `TypeError`'s message.
  * 10. Editing the code clears an error: the absence of the `alert` after a
@@ -98,11 +102,15 @@ const WILL_CONNECT = "The device will connect in a few seconds.";
 
 /** The fixed words each error shows. */
 const ERRORS = {
+  invalid: "That is not a valid code. Check it and try again.",
   unknown: "The code is unknown or has expired.",
-  already: "This device is already approved.",
+  already:
+    "That code was already used, or matches more than one waiting device. Ask the device for a new code.",
   rateLimited: "Too many attempts.",
   rateLimitedFor30: "Too many attempts. Try again in 30 seconds.",
   notAllowed: "Not allowed. Open Media Player from the Home Assistant sidebar.",
+  misdirected:
+    "The server does not answer under this address. Open Media Player from its usual address.",
   failed: "Could not reach the server. Try again.",
 } as const;
 
@@ -380,7 +388,12 @@ describe("ApprovePage", () => {
       {
         label: "a 400",
         reason: new ApiError(400, "invalid_request"),
-        shown: ERRORS.failed,
+        shown: ERRORS.invalid,
+      },
+      {
+        label: "a 421",
+        reason: new ApiError(421, "misdirected_request"),
+        shown: ERRORS.misdirected,
       },
       {
         label: "a 500",
@@ -410,6 +423,11 @@ describe("ApprovePage", () => {
     );
 
     it.each([
+      {
+        label: "a 400",
+        reason: new ApiError(400, "invalid_request"),
+        shown: ERRORS.invalid,
+      },
       {
         label: "a 404",
         reason: new ApiError(404, "not_found"),
@@ -452,6 +470,19 @@ describe("ApprovePage", () => {
         expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
       },
     );
+
+    it("says the server does not answer under this address when the approval fails with a 421", async () => {
+      // Asserts: alert textContent. Where the page lands after it is left to #26.
+      const { fake } = renderPage();
+      await reachConfirm(fake);
+
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await act(async () => {
+        nth(fake.approvals, 0).reject(new ApiError(421, "misdirected_request"));
+      });
+
+      expect(screen.getByRole("alert").textContent).toBe(ERRORS.misdirected);
+    });
 
     it("never shows an error's own message", async () => {
       // Asserts: alert textContent; document textContent lacks the TypeError's message.

@@ -31,6 +31,8 @@ function toViewError(error: unknown): {
     return { error: "failed" };
   }
   switch (error.status) {
+    case 400:
+      return { error: "invalid" };
     case 404:
       return { error: "unknown" };
     case 409:
@@ -43,6 +45,8 @@ function toViewError(error: unknown): {
     case 401:
     case 403:
       return { error: "notAllowed" };
+    case 421:
+      return { error: "misdirected" };
     default:
       return { error: "failed" };
   }

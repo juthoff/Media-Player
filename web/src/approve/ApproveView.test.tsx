@@ -24,6 +24,11 @@
  * 6. Each error shows its own fixed words in an alert and none of the
  *    others, in entry and in confirm alike: the `alert` role's `textContent`
  *    and the absence of every other message; with no error, no `alert`.
+ *    Among them (#25): `invalid` says `That is not a valid code. Check it and
+ *    try again.`, `already` says `That code was already used, or matches more
+ *    than one waiting device. Ask the device for a new code.`, and
+ *    `misdirected` says `The server does not answer under this address. Open
+ *    Media Player from its usual address.`
  * 7. A rate limit says how long to wait when the server said so: the
  *    `alert`'s `textContent` for `retryAfterSeconds` 30 (`Try again in 30
  *    seconds.`), 1 (`Try again in 1 second.`), 0 and none (the bare
@@ -88,19 +93,25 @@ const WILL_CONNECT = "The device will connect in a few seconds.";
 
 /** The fixed words each error shows; never the error's own message. */
 const ERRORS = {
+  invalid: "That is not a valid code. Check it and try again.",
   unknown: "The code is unknown or has expired.",
-  already: "This device is already approved.",
+  already:
+    "That code was already used, or matches more than one waiting device. Ask the device for a new code.",
   rateLimited: "Too many attempts.",
   notAllowed: "Not allowed. Open Media Player from the Home Assistant sidebar.",
+  misdirected:
+    "The server does not answer under this address. Open Media Player from its usual address.",
   failed: "Could not reach the server. Try again.",
 } as const;
 
 /** Every error a state can carry, in the order their messages are checked. */
 const ERROR_KINDS = [
+  "invalid",
   "unknown",
   "already",
   "rateLimited",
   "notAllowed",
+  "misdirected",
   "failed",
 ] as const;
 
