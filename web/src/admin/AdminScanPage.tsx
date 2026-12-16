@@ -84,6 +84,11 @@ function phaseOf(status: ScanStatus): Phase {
         status: "completed",
         libraries,
         unmatchedCount: status.unmatchedCount ?? 0,
+        // Only the fields the view draws: seenAt is not shown.
+        unmatched: (status.report?.unmatched ?? []).map(
+          ({ path, reason, libraryId }) => ({ path, reason, libraryId }),
+        ),
+        unmatchedTruncated: status.report?.truncated ?? false,
       };
     case "failed":
       return { status: "failed", error: status.error ?? null, libraries };

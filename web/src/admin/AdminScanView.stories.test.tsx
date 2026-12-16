@@ -34,6 +34,15 @@
  *     (#45) and `Completed`, `ScanFailed` and `Lost` do not: the
  *     `progressbar` role named `Scan progress` and the absence of its `value`
  *     attribute; the absence of any `progressbar` role.
+ * 13. `CompletedWithUnmatched` and `CompletedTruncated` offer their unmatched
+ *     files in a closed disclosure: the number of `details` elements (1), its
+ *     `open` flag (false), its `summary`'s `textContent` (`Show unmatched
+ *     files`), and the number of items in the list named `Unmatched files`
+ *     (3); `CompletedWithUnmatched` draws its markup path literally (an
+ *     isolate holding `<b>x</b>`, no `<b>` element) and reads `No path given`
+ *     for its empty path; `CompletedTruncated` has an element whose whole text
+ *     is `Showing the first 3 of 640.`. `Completed` and `CompletedRtlName`
+ *     render no `details` element.
  *
  * Out of scope: message wording beyond the checks above and callback
  * behaviour (`AdminScanView.test.tsx`), and the Storybook UI and its addons,
@@ -43,7 +52,7 @@ import { composeStories } from "@storybook/react-vite";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { isolatedTexts } from "../testing/dom";
+import { byWholeText, isolatedTexts } from "../testing/dom";
 import * as stories from "./AdminScanView.stories";
 
 /** Every story of `AdminScanView.stories`, composed with its meta and the default project annotations. */
@@ -53,6 +62,8 @@ const composed = composeStories(stories);
 const EXPECTED_STORIES = [
   "Completed",
   "CompletedRtlName",
+  "CompletedTruncated",
+  "CompletedWithUnmatched",
   "Form",
   "Lost",
   "Running",
@@ -90,7 +101,7 @@ afterEach(() => {
 });
 
 describe("AdminScanView stories", () => {
-  it("declares exactly Completed, CompletedRtlName, Form, Lost, Running, RunningWithoutCounts, ScanFailed, ScanFailedWithoutReason, Starting, Unauthorized and Unreachable", () => {
+  it("declares exactly Completed, CompletedRtlName, CompletedTruncated, CompletedWithUnmatched, Form, Lost, Running, RunningWithoutCounts, ScanFailed, ScanFailedWithoutReason, Starting, Unauthorized and Unreachable", () => {
     // Asserts: the sorted names of the composed stories.
     expect(Object.keys(composed).sort()).toEqual(EXPECTED_STORIES);
   });
@@ -218,6 +229,62 @@ describe("AdminScanView stories", () => {
       render(<Story />);
 
       expect(screen.queryByRole("progressbar")).toBeNull();
+    },
+  );
+
+  it.each(["CompletedWithUnmatched", "CompletedTruncated"] as const)(
+    "renders %s with its unmatched files in a closed Show unmatched files disclosure",
+    (name) => {
+      // Asserts: details count; its open flag; summary textContent; item count of the Unmatched files list.
+      const Story = composed[name];
+      const { container } = render(<Story />);
+
+      const details = container.querySelectorAll("details");
+      expect(details.length).toBe(1);
+      expect(details[0]?.open).toBe(false);
+      expect(details[0]?.querySelector("summary")?.textContent).toBe(
+        "Show unmatched files",
+      );
+      // A closed details' content may count as hidden; that is not under test.
+      expect(
+        screen
+          .getByRole("list", { name: "Unmatched files", hidden: true })
+          .querySelectorAll("li").length,
+      ).toBe(3);
+    },
+  );
+
+  it("renders CompletedWithUnmatched with a markup path drawn literally and No path given for the empty path", () => {
+    // Asserts: an isolate's text holds <b>x</b>; the count of <b> elements; the text No path given in the list.
+    const { container } = render(<composed.CompletedWithUnmatched />);
+
+    expect(
+      isolatedTexts(container).some((text) => text?.includes("<b>x</b>")),
+    ).toBe(true);
+    expect(container.querySelectorAll("b").length).toBe(0);
+    expect(
+      screen.getByRole("list", { name: "Unmatched files", hidden: true })
+        .textContent,
+    ).toContain("No path given");
+  });
+
+  it("renders CompletedTruncated saying it shows the first 3 of 640", () => {
+    // Asserts: the element whose whole text is Showing the first 3 of 640.
+    render(<composed.CompletedTruncated />);
+
+    expect(
+      screen.getByText(byWholeText("Showing the first 3 of 640.")),
+    ).not.toBeNull();
+  });
+
+  it.each(["Completed", "CompletedRtlName"] as const)(
+    "renders %s with no unmatched files disclosure",
+    (name) => {
+      // Asserts: count of details elements.
+      const Story = composed[name];
+      const { container } = render(<Story />);
+
+      expect(container.querySelectorAll("details").length).toBe(0);
     },
   );
 
