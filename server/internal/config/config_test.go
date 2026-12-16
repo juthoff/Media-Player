@@ -71,6 +71,16 @@
 //     prefix, in order, for a bare IPv4 address beside a network, a bare IPv6
 //     address, a masked network, an IPv4-mapped address and network, and nil,
 //     with TrustedProxies and TrustedHops set to something else
+//  18. Scan.DailyAt reads the scheduled scan's time of day (#44) — checks, per
+//     Scan.Schedule: both results of DailyAt, for 03:00, 04:30, 4:30 and
+//     00:00 (on, with the Daily) and for off, the empty string and an
+//     unparseable 25:00 (off)
+//
+// Scenario 1 also checks Scan.Schedule defaults to "03:00", nightly (#44).
+// Scenario 7 carries the scan-schedule rows (#44): 25:00, 3pm and 03:00:00
+// are each one problem naming scan.schedule and quoting the value, and off,
+// the empty string, 23:59 and 4:30 are accepted; scenario 8 adds a
+// scan.schedule problem to the ones it joins.
 //
 // Scenario 7 carries the trusted-proxy rows (#85): the four accepted shapes
 // and the IPv4-mapped ones down to /96, and per bad entry — not an address, a
@@ -120,6 +130,7 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/config"
 	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/schedule"
 	"github.com/juthoff/Media-Player/server/internal/streaming"
 )
 
@@ -257,6 +268,13 @@ func TestConfig(t *testing.T) {
 		if got, want := strings.Join(cfg.Scan.Extensions, ","), ".mp4,.m4v"; got != want {
 			t.Errorf("Scan.Extensions = %v, want [%s] — this server never transcodes, so the "+
 				"list is the set of containers it can play directly", cfg.Scan.Extensions, want)
+		}
+		// Nightly by default (#44): a library that changes on the NAS shows up
+		// by the next morning without anyone posting to the admin scan route,
+		// at an hour nobody is watching.
+		if got, want := cfg.Scan.Schedule, "03:00"; got != want {
+			t.Errorf("Scan.Schedule = %q, want %q — the library is rescanned nightly unless an "+
+				"operator turns it off", got, want)
 		}
 		// No default is the point: a signing key with a known value is not a
 		// signing key.
@@ -788,6 +806,48 @@ func TestConfig(t *testing.T) {
 				wantProblems: 1,
 				want:         []string{"scan.extensions[1]", ".mov", "thumbnails"},
 				unwanted:     []string{"scan.extensions[0]"},
+			},
+			{
+				// #44: a schedule nothing can parse is refused rather than read as
+				// "off", which would silently stop the nightly rescan.
+				name:         "a scan schedule past the last hour of the day",
+				mutate:       func(c *config.Config) { c.Scan.Schedule = "25:00" },
+				wantProblems: 1,
+				want:         []string{"scan.schedule", `"25:00"`},
+				unwanted:     []string{"scan.extensions"},
+			},
+			{
+				name:         "a scan schedule on a twelve-hour clock",
+				mutate:       func(c *config.Config) { c.Scan.Schedule = "3pm" },
+				wantProblems: 1,
+				want:         []string{"scan.schedule", `"3pm"`},
+			},
+			{
+				name:         "a scan schedule with seconds",
+				mutate:       func(c *config.Config) { c.Scan.Schedule = "03:00:00" },
+				wantProblems: 1,
+				want:         []string{"scan.schedule", `"03:00:00"`},
+			},
+			{
+				name:         "a scan schedule turned off",
+				mutate:       func(c *config.Config) { c.Scan.Schedule = "off" },
+				wantProblems: 0,
+			},
+			{
+				// The YAML file's other way of saying off.
+				name:         "an empty scan schedule",
+				mutate:       func(c *config.Config) { c.Scan.Schedule = "" },
+				wantProblems: 0,
+			},
+			{
+				name:         "a scan schedule at the last minute of the day",
+				mutate:       func(c *config.Config) { c.Scan.Schedule = "23:59" },
+				wantProblems: 0,
+			},
+			{
+				name:         "a scan schedule with a one-digit hour",
+				mutate:       func(c *config.Config) { c.Scan.Schedule = "4:30" },
+				wantProblems: 0,
 			},
 			{
 				name:         "an empty allowed host, which no request could ever name",
@@ -1593,7 +1653,7 @@ func TestConfig(t *testing.T) {
 
 	t.Run("Validate reports every problem at once", func(t *testing.T) {
 		// Attributes checked: the number of problems in the joined error, and that
-		// all six expected substrings appear in the single returned error.
+		// all seven expected substrings appear in the single returned error.
 		t.Parallel()
 
 		// This configuration is edited through an add-on form and read back on a
@@ -1604,6 +1664,7 @@ func TestConfig(t *testing.T) {
 		cfg.HTTP.Addr = ""
 		cfg.Log.Format = "xml"
 		cfg.Scan.Extensions = []string{"mp4"}
+		cfg.Scan.Schedule = "25:00"
 		cfg.Libraries = []config.Library{
 			movieRoot("", "relative/path"),
 			{Name: "Shows", Type: "documentary", Path: "/media/shows"},
@@ -1618,6 +1679,7 @@ func TestConfig(t *testing.T) {
 			"http.addr",
 			"log.format",
 			"scan.extensions[0]",
+			"scan.schedule",
 			"libraries[0].name",
 			"libraries[0].path",
 			"libraries[1].type",
@@ -1661,6 +1723,48 @@ func TestConfig(t *testing.T) {
 				"contract states it as an hour", got, want)
 		}
 	})
+}
+
+// TestScanDailyAt checks the daily time Scan.DailyAt reads out of
+// Scan.Schedule, and that "off", the empty string and a value it cannot parse
+// turn the scheduled scan off (#44). See the file header, scenario 18.
+func TestScanDailyAt(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		// name is the subtest's name.
+		name string
+		// value is Scan.Schedule.
+		value string
+		// want is the Daily DailyAt must return when wantOn is true.
+		want schedule.Daily
+		// wantOn is DailyAt's second result.
+		wantOn bool
+	}{
+		{name: "the nightly default", value: "03:00", want: schedule.Daily{Hour: 3, Minute: 0}, wantOn: true},
+		{name: "a configured time", value: "04:30", want: schedule.Daily{Hour: 4, Minute: 30}, wantOn: true},
+		{name: "a one-digit hour", value: "4:30", want: schedule.Daily{Hour: 4, Minute: 30}, wantOn: true},
+		{name: "midnight", value: "00:00", want: schedule.Daily{Hour: 0, Minute: 0}, wantOn: true},
+		{name: "off", value: "off", wantOn: false},
+		{name: "the empty string", value: "", wantOn: false},
+		// Validate refuses this before DailyAt is ever reached; DailyAt reports
+		// what it cannot parse as off rather than a zero Daily that would fire
+		// at midnight.
+		{name: "an unparseable time, hour 25", value: "25:00", wantOn: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: both results of DailyAt.
+			t.Parallel()
+
+			got, on := config.Scan{Schedule: tc.value}.DailyAt()
+			if on != tc.wantOn {
+				t.Fatalf("Scan{Schedule: %q}.DailyAt() reports %t, want %t", tc.value, on, tc.wantOn)
+			}
+			if on && got != tc.want {
+				t.Errorf("Scan{Schedule: %q}.DailyAt() = %+v, want %+v", tc.value, got, tc.want)
+			}
+		})
+	}
 }
 
 // prefixStrings renders each prefix with its String method, so a list of
