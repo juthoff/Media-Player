@@ -15,10 +15,10 @@ until it ends (#11).
 | `AdminPairingView.stories.tsx` | One story per state, both Copy outcomes and a right-to-left name. |
 | `AdminPairingView.stories.test.tsx` | Renders every story and checks what each one promises. |
 | `AdminPairingPage.tsx` | `AdminPairingPage({ client, clipboard?, now? })`: the container that calls `issuePairing`, drops the code at its expiry (re-checked when the tab becomes visible) and copies it, and forgets the admin token on Done. |
-| `AdminScanView.tsx` | `AdminScanView({ state, onAdminTokenChange, onStart, onDone })`: the stateless rescan screen (#11): the token form, the running scan's counts in a status, and the result, each library's counts with its name isolated, the unmatched total, or the server's isolated reason for a failure. |
-| `AdminScanView.test.tsx` | The region and the link to pairing, the password field and its absent `value` attribute, starting and its guards, both form errors, running with and without counts, completed and failed with their lists and isolates, Done, focus moving only on a status change, and nothing stored or fetched. |
+| `AdminScanView.tsx` | `AdminScanView({ state, onAdminTokenChange, onStart, onDone })`: the stateless rescan screen (#11): the token form, the running scan's counts in a status with an indeterminate progress bar beside it (#45), and the result, each library's counts with its name isolated, the unmatched total, or the server's isolated reason for a failure. |
+| `AdminScanView.test.tsx` | The region and the link to pairing, the password field and its absent `value` attribute, starting and its guards, both form errors, running with and without counts and its progress bar (indeterminate, outside the status, absent in every other state), completed and failed with their lists and isolates, Done, focus moving only on a status change, and nothing stored or fetched. |
 | `AdminScanView.stories.tsx` | One story per state: the form, starting, both errors, running with and without counts, completed (also with a right-to-left name), failed with and without a reason, and lost contact. |
-| `AdminScanView.stories.test.tsx` | Renders every story and checks what each one promises. |
+| `AdminScanView.stories.test.tsx` | Renders every story and checks what each one promises, the progress bar in both running stories and in no finished one included. |
 | `AdminScanPage.tsx` | `AdminScanPage({ client, pollMs? })`: the container that calls `startScan`, takes a 409 `scan_in_progress` as a scan already running, polls `getScanStatus` `pollMs` (1000 ms) after each answer until the run ends, backing off while polls fail and giving up after six in a row (#27), and forgets the admin token on Done. |
 | `AdminScanPage.test.tsx` | Starting once, the 202 and the 409, each refusal's wording, the poll's timing and one-at-a-time rule, running counts, completed and failed ending the poll, transient poll failures and their back-off, its reset and lost contact after six, a 401 while polling, Done clearing the token, the focus, abort and timer clearing on unmount, and the token in neither the URL, storage, the console nor the page's HTML. |
 | `isPast.ts` | `isPast(expiresAt, now)`: whether a code's expiry is reached on this browser's clock, true for an unparseable one; the one test the issue step and the visibility recheck share (#1395). |
@@ -114,6 +114,17 @@ the grouping spaces before it claims it.
   any other, and one that comes due while a scan started here is running is skipped, not queued.
   Every library is scanned,
   incrementally: choosing libraries, a full re-probe and `allowEmptyRoot` are out of scope (#11).
+- **The progress bar is indeterminate** (#45). `ScanStatus` reports counts so far and the library
+  being walked, but no total, so there is nothing for a bar to fill towards. A determinate bar
+  would need the contract to carry one (the number of libraries and the index of the current one,
+  or a library's file total once its walk has listed it), so it was left out to keep this a
+  frontend-only change. While `running`, a native `<progress>` with no `value`, labelled "Scan
+  progress", shows from the first render, before any counts arrive, so the page never looks idle
+  on a phone. It sits beside the `role="status"` line, not inside it. It never changes, so it
+  announces nothing, and the status line remains what a screen reader hears on each poll. Its
+  sliding segment (`.auth-card__progress` in `ui/authScreen.css`) stands still, partly filled,
+  under `prefers-reduced-motion`. It goes with the running state, so completion, failure and lost
+  contact replace it with their result.
 - **The server's reason for a failed scan is shown isolated.** It can quote a library's configured
   name or path, so it goes through `IsolatedText`, like each library's name.
 - **No QR code.** It would need a dependency, and the code is short enough to read out.
