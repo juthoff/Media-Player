@@ -57,8 +57,9 @@ one and would run the words after it.
 The server is published on `127.0.0.1:8080` only, because a bare `8080:8080` publishes on every
 interface of the laptop, past its host firewall. To reach it from a phone on a LAN you trust, drop
 the `127.0.0.1:` from the `ports` entry. It scans the library once at startup, because
-`mediaserver.compose.yaml` sets `scan.onStartup` (#899); a file added later needs a rescan, which
-the [walkthrough below](#playing-a-title-from-a-browser) shows. The option is off in the server's
+`mediaserver.compose.yaml` sets `scan.onStartup` (#899). A file added later shows up after the
+nightly rescan at `03:00` (`scan.schedule`, #44), or at once after a manual rescan, which the
+[walkthrough below](#playing-a-title-from-a-browser) shows. `scan.onStartup` is off in the server's
 defaults and not offered by the add-on, where every Supervisor restart would re-walk the NAS.
 
 **The library must be readable by uid 2001.** The server runs as root so that it can run every

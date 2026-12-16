@@ -6,6 +6,7 @@
 # scan.onStartup indexes the library as the server comes up, so `docker compose up` needs no
 # manual POST to /api/v1/admin/scan before there is anything to play (#899). It is off by default
 # in the server and is not offered by the add-on, where a restart would re-walk the NAS each time.
+# scan.schedule is left out, so the server's nightly 03:00 rescan picks up files added later (#44).
 scan:
   onStartup: true
 libraries:

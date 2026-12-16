@@ -39,6 +39,12 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+	// The tz database, built in, for the scan schedule's local time (#44). The
+	// binary is static and the add-on's image is not promised to ship
+	// /usr/share/zoneinfo, and without either the TZ the Supervisor sets
+	// resolves to UTC and "03:00" runs at the wrong hour. The system database
+	// still wins where there is one; this is the fallback, about 450 KB.
+	_ "time/tzdata"
 
 	"github.com/juthoff/Media-Player/server/internal/api"
 	"github.com/juthoff/Media-Player/server/internal/auth"
@@ -49,6 +55,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/memlimit"
 	"github.com/juthoff/Media-Player/server/internal/naming"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
+	"github.com/juthoff/Media-Player/server/internal/schedule"
 	"github.com/juthoff/Media-Player/server/internal/storage"
 	"github.com/juthoff/Media-Player/server/internal/streaming"
 	"github.com/juthoff/Media-Player/server/internal/webui"
@@ -591,6 +598,15 @@ func run(
 	if cfg.Scan.OnStartup {
 		startStartupScan(ctx, scan, logger)
 	}
+	// Armed before the listening line so its "scheduled a daily library scan"
+	// line is out before ready (#512), and its stop deferred here, after the
+	// scanner's Shutdown was deferred above, so it runs first: the schedule
+	// has stopped admitting scans before the scanner is drained, and it stops
+	// on every return from run, not only on a signal (#44).
+	if at, ok := cfg.Scan.DailyAt(); ok {
+		stopSchedule := startScanSchedule(ctx, at, schedule.System, scan, logger)
+		defer stopSchedule()
+	}
 
 	// Logged before ready is called, so whoever ready tells the address to can
 	// read every startup line, this one included, without waiting for it (#512).
@@ -649,6 +665,63 @@ func startStartupScan(ctx context.Context, scan *scanner.Scanner, logger *slog.L
 		return
 	}
 	logger.InfoContext(ctx, "started the startup scan")
+}
+
+// scanStarter is the part of *scanner.Scanner the scan schedule uses, an
+// interface so a test can answer Start without an index behind it.
+type scanStarter interface {
+	// Start admits a scan, or refuses it; see scanner.Scanner.Start.
+	Start(ctx context.Context, req scanner.Request) (scanner.Status, error)
+}
+
+// startScanSchedule rescans every root daily at at, by clock's reading, until
+// ctx is done or the returned stop is called (#44). It logs the time it
+// scheduled and the first run before it returns, runs schedule.Run on a
+// goroutine of its own, and admits each run through scheduledScan.
+//
+// stop cancels the schedule and waits for its goroutine to return, so once it
+// has returned no further scan is admitted; it is safe to call more than once.
+// A run whose scan is still going when stop is called is the scanner's own to
+// drain — stop waits only for the admission, which never blocks on the scan.
+func startScanSchedule(ctx context.Context, at schedule.Daily, clock schedule.Clock, scan scanStarter,
+	logger *slog.Logger) (stop func()) {
+	logger.InfoContext(ctx, "scheduled a daily library scan",
+		"at", at.String(), "next", at.Next(clock.Now()))
+
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		schedule.Run(ctx, at, clock, func(ctx context.Context) { scheduledScan(ctx, scan, logger) })
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+// scheduledScan admits one scheduled scan: an incremental scan of every root,
+// the one an empty startLibraryScan body starts, so the empty-root refusal
+// still protects an unmounted share. A scan already running — an operator's,
+// or the startup scan — is reported and the run skipped, never queued: the
+// next night's comes round anyway, and a queued one would walk the share again
+// right after a scan that just did. A refusal because ctx ended meanwhile, the
+// server shutting down as the run came due, is not logged at all. Any other
+// refusal is a warning, as it is for the startup scan, and the schedule
+// carries on.
+func scheduledScan(ctx context.Context, scan scanStarter, logger *slog.Logger) {
+	_, err := scan.Start(ctx, scanner.Request{})
+	switch {
+	case errors.Is(err, scanner.ErrScanInProgress):
+		logger.InfoContext(ctx, "skipped the scheduled scan; a scan is already running")
+	case err != nil && ctx.Err() != nil:
+		// The server began shutting down between the timer firing and the
+		// admission; nothing went wrong, so nothing is said.
+	case err != nil:
+		logger.WarnContext(ctx, "the scheduled scan was not started", "error", err)
+	default:
+		logger.InfoContext(ctx, "started the scheduled scan")
+	}
 }
 
 // newLogger builds the logger from the configured level and format, writing

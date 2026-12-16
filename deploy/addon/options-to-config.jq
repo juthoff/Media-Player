@@ -67,3 +67,7 @@ def section(key): if length > 0 then {(key): .} else {} end;
     + setstr("lifetime"; .stream_lifetime)
     + setstr("idleTimeout"; .stream_idle_timeout))
     | section("streaming"))
+# Empty is omitted like every string option, which matters more here than anywhere: in the server's
+# file an empty scan.schedule turns the nightly rescan off, so a field left blank must mean the
+# server's 03:00, and turning it off takes the word off (#44).
++ (setstr("schedule"; .scan_schedule) | section("scan"))

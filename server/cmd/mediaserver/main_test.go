@@ -126,13 +126,26 @@
 //     with the real ffmpeg and skips without ffmpeg, ffprobe or libx264
 //  26. a boot that did not opt in starts no scan (#899) — checks: that the
 //     scan status is idle once ready fires, that no line names a startup
-//     scan, and run's return value
+//     scan, and run's return value. Boots with scan.schedule off, so the
+//     nightly rescan (#44) cannot move the status at 03:00
 //  27. the Home Assistant identity is believed only from a configured identity
 //     proxy (#1584) — for the loopback peer listed under http.identityProxies,
 //     and for the same peer listed only under http.trustedProxies, checks: the
 //     status of GET /api/v1/movies carrying only X-Remote-User-Id, the decoded
 //     MovieList where that status is 200, the status of the same request with
 //     no identity header, and run's return value
+//  28. a boot announces the daily rescan it scheduled (#44) — for the default,
+//     scan.schedule in the file and MEDIAPLAYER_SCAN_SCHEDULE over the file,
+//     checks: that a line saying a daily library scan was scheduled is logged
+//     at INFO with the expected at attribute (03:00, 04:30, 22:15), that it
+//     comes before the listening line, and run's return value
+//  29. a schedule turned off announces nothing and scans nothing (#44) — for
+//     scan.schedule off in the file and MEDIAPLAYER_SCAN_SCHEDULE=off, checks:
+//     that the scan status is idle once ready fires, that no schedule line is
+//     logged, and run's return value
+//  30. a schedule no clock can read stops the boot (#44) — checks: that run,
+//     given MEDIAPLAYER_SCAN_SCHEDULE=25:00, returns an error naming
+//     scan.schedule and never calls ready
 //
 // Scenarios 5 and 6 lean on a split internal/api makes and this file does not
 // restate lightly: a token that verifies but names a title the index does not
@@ -683,6 +696,16 @@ var seededFilmBytes = []byte("not a film, just bytes on the mount")
 // much as to this package, and renaming it has to be a deliberate act on both
 // sides.
 const scanOnStartupEnv = "MEDIAPLAYER_SCAN_ON_STARTUP"
+
+// scanScheduleEnv is the variable that sets the daily rescan's time (#44).
+// Written out rather than borrowed from config.EnvScanSchedule, for
+// scanOnStartupEnv's reason.
+const scanScheduleEnv = "MEDIAPLAYER_SCAN_SCHEDULE"
+
+// scheduleOffYAML is the scan: block that turns the nightly rescan off (#44),
+// for a scenario that asserts the scan status stays idle: without it, a run
+// at 03:00 would see the default schedule's scan.
+const scheduleOffYAML = "scan:\n  schedule: \"off\"\n"
 
 // scanTestAdminToken is the admin credential the startup-scan scenarios read
 // the scan status with. Thirty-two characters, so warnAboutConfiguration has
@@ -2252,9 +2275,11 @@ func TestRun(t *testing.T) {
 		t.Parallel()
 
 		// The guard on the other direction: scanning at every boot by default
-		// would walk a whole NAS on each add-on restart.
+		// would walk a whole NAS on each add-on restart. The nightly schedule
+		// is turned off (#44), so a run of this test at 03:00 cannot see the
+		// scheduled scan instead.
 		ctx, cancel := context.WithCancel(t.Context())
-		server := startServer(t, ctx, scanTestBootArgs(t, t.TempDir(), "")...)
+		server := startServer(t, ctx, scanTestBootArgs(t, t.TempDir(), scheduleOffYAML)...)
 
 		if got := scanStatus(t, server.addr, scanTestAdminToken).State; got != gen.Idle {
 			t.Errorf("ScanStatus.State right after ready = %q, want %q — nothing opted this boot "+
@@ -2268,6 +2293,134 @@ func TestRun(t *testing.T) {
 		cancel()
 		if err := <-server.done; err != nil {
 			t.Errorf("run() = %v, want nil", err)
+		}
+	})
+
+	t.Run("a boot announces the daily rescan it scheduled", func(t *testing.T) {
+		t.Parallel()
+
+		// Every source of the setting, and the default nobody set: the line is
+		// what tells an operator reading the add-on log when the library will
+		// next be rescanned (#44).
+		tests := []struct {
+			// name is the subtest's name.
+			name string
+			// yaml is appended to the configuration document.
+			yaml string
+			// env is the environment run sees.
+			env map[string]string
+			// wantAt is the at attribute the line must carry.
+			wantAt string
+		}{
+			{name: "nightly at 03:00 by default", wantAt: "03:00"},
+			{name: "from scan.schedule in the file", yaml: "scan:\n  schedule: \"04:30\"\n", wantAt: "04:30"},
+			{
+				name:   "from MEDIAPLAYER_SCAN_SCHEDULE over the file",
+				yaml:   "scan:\n  schedule: \"04:30\"\n",
+				env:    map[string]string{scanScheduleEnv: "22:15"},
+				wantAt: "22:15",
+			},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the level, message and at attribute of the
+				// line announcing the schedule, that it was logged before the
+				// listening line, and run's return value.
+				t.Parallel()
+
+				ctx, cancel := context.WithCancel(t.Context())
+				server := startServerWithEnv(t, ctx, func(name string) (string, bool) {
+					v, ok := tc.env[name]
+					return v, ok
+				}, scanTestBootArgs(t, t.TempDir(), tc.yaml)...)
+
+				line := server.waitForLog(t, "scheduled a daily library scan")
+				if !strings.Contains(line, "level=INFO") {
+					t.Errorf("the schedule was announced as %s, want an INFO line", line)
+				}
+				if !strings.Contains(line, "at="+tc.wantAt) && !strings.Contains(line, `at="`+tc.wantAt+`"`) {
+					t.Errorf("the schedule was announced as %s, want at=%s", line, tc.wantAt)
+				}
+				// Before ready, like every startup line (#512): whoever ready
+				// tells the server is up can read when it will next scan.
+				log := server.stderr.String()
+				if strings.Index(log, "scheduled a daily library scan") > strings.Index(log, "msg=listening") {
+					t.Errorf("the schedule was announced after the listening line, want it among the "+
+						"startup lines before it: %s", log)
+				}
+
+				cancel()
+				if err := <-server.done; err != nil {
+					t.Errorf("run() = %v, want nil", err)
+				}
+			})
+		}
+	})
+
+	t.Run("a schedule turned off announces nothing and scans nothing", func(t *testing.T) {
+		// Attributes checked: ScanStatus.State right after ready, the absence
+		// of a line announcing a schedule, and run's return value.
+		t.Parallel()
+
+		for _, tc := range []struct {
+			// name is the subtest's name.
+			name string
+			// yaml is appended to the configuration document.
+			yaml string
+			// env is the environment run sees.
+			env map[string]string
+		}{
+			{name: "by scan.schedule in the file", yaml: scheduleOffYAML},
+			{name: "by MEDIAPLAYER_SCAN_SCHEDULE", env: map[string]string{scanScheduleEnv: "off"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: as the parent's.
+				t.Parallel()
+
+				ctx, cancel := context.WithCancel(t.Context())
+				server := startServerWithEnv(t, ctx, func(name string) (string, bool) {
+					v, ok := tc.env[name]
+					return v, ok
+				}, scanTestBootArgs(t, t.TempDir(), tc.yaml)...)
+
+				if got := scanStatus(t, server.addr, scanTestAdminToken).State; got != gen.Idle {
+					t.Errorf("ScanStatus.State right after ready = %q, want %q", got, gen.Idle)
+				}
+				if log := server.stderr.String(); strings.Contains(log, "scheduled a daily library scan") {
+					t.Errorf("the log is %s, want no schedule announced when it is turned off", log)
+				}
+
+				cancel()
+				if err := <-server.done; err != nil {
+					t.Errorf("run() = %v, want nil", err)
+				}
+			})
+		}
+	})
+
+	t.Run("a schedule no clock can read stops the boot before it listens", func(t *testing.T) {
+		// Attributes checked: run's returned error, and that ready was never
+		// called.
+		t.Parallel()
+
+		// Refused rather than read as off: an operator who typed a time meant a
+		// scan. run is called directly, since startServer fails the test on a
+		// boot that never listens.
+		lookupEnv := func(name string) (string, bool) {
+			if name == scanScheduleEnv {
+				return "25:00", true
+			}
+			return "", false
+		}
+		var stdout, stderr syncBuffer
+		readied := false
+		err := run(t.Context(), scanTestBootArgs(t, t.TempDir(), ""), lookupEnv, &stdout, &stderr,
+			func(net.Addr) { readied = true })
+		if err == nil || !strings.Contains(err.Error(), "scan.schedule") {
+			t.Errorf("run() = %v, want an error naming scan.schedule", err)
+		}
+		if readied {
+			t.Error("ready was called; a configuration Load refuses must stop the boot before it listens")
 		}
 	})
 

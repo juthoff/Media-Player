@@ -133,6 +133,13 @@ const (
 	// strconv.ParseBool, so true, false, 1 and 0 work; a value that is blank
 	// once trimmed falls through to the file, and anything else fails the boot.
 	EnvScanOnStartup = "MEDIAPLAYER_SCAN_ON_STARTUP"
+	// EnvScanSchedule overrides scan.schedule. No flag counterpart, for
+	// EnvRuntimeMemoryLimitMiB's reason. A value that is blank once trimmed
+	// falls through to the file or the nightly default, like every parsed
+	// variable here, so turning the schedule off from the environment takes
+	// the word "off". Anything else is Config.Validate's to accept or refuse,
+	// so the error names scan.schedule whichever source set it.
+	EnvScanSchedule = "MEDIAPLAYER_SCAN_SCHEDULE"
 )
 
 // ErrVersionRequested is returned by Load when --version was passed. It is a
@@ -197,6 +204,9 @@ type file struct {
 		Extensions *[]string `yaml:"extensions"`
 		// OnStartup overrides Scan.OnStartup.
 		OnStartup *bool `yaml:"onStartup"`
+		// Schedule overrides Scan.Schedule. Unlike a blank variable, an empty
+		// string here is a value: it turns the scheduled scan off, as "off" does.
+		Schedule *string `yaml:"schedule"`
 	} `yaml:"scan"`
 	// Streaming is the streaming: block, nil when the document has none.
 	Streaming *struct {
@@ -452,6 +462,7 @@ func applyFile(cfg *Config, path string) error {
 	if doc.Scan != nil {
 		copyIfSet(&cfg.Scan.Extensions, doc.Scan.Extensions)
 		copyIfSet(&cfg.Scan.OnStartup, doc.Scan.OnStartup)
+		copyIfSet(&cfg.Scan.Schedule, doc.Scan.Schedule)
 	}
 	if doc.Streaming != nil {
 		if doc.Streaming.SigningKey != nil {
@@ -651,13 +662,14 @@ func splitListEnv(v string) []string {
 
 // applyEnv applies the environment variables that are present. An unset
 // variable is left alone rather than read as an empty string, so exporting
-// nothing is the same as saying nothing. The nine parsed variables —
-// EnvRuntimeMemoryLimitMiB, the three connection caps, the child uid and gid,
-// the two streaming durations and EnvScanOnStartup — go further, treating one
-// that is exported but blank the same as one that was never exported at all;
-// see EnvRuntimeMemoryLimitMiB's doc comment for why, which the other eight
-// follow. EnvHTTPAllowedHosts, EnvHTTPTrustedProxies, EnvHTTPTrustedHops and
-// EnvHTTPIdentityProxies do the same for a list that splits into no entries.
+// nothing is the same as saying nothing. The parsed variables —
+// EnvRuntimeMemoryLimitMiB, the three connection caps, the child uid, gid and
+// uid count, the two streaming durations, EnvScanOnStartup and EnvScanSchedule
+// — go further, treating one that is exported but blank the same as one that
+// was never exported at all; see EnvRuntimeMemoryLimitMiB's doc comment for
+// why, which the others follow. EnvHTTPAllowedHosts, EnvHTTPTrustedProxies,
+// EnvHTTPTrustedHops and EnvHTTPIdentityProxies do the same for a list that
+// splits into no entries.
 func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
 	if v, ok := lookupEnv(EnvHTTPAddr); ok {
 		cfg.HTTP.Addr = v
@@ -766,6 +778,11 @@ func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
 				return fmt.Errorf("%s: %q is not a boolean (true, false, 1 or 0)", EnvScanOnStartup, v)
 			}
 			cfg.Scan.OnStartup = onStartup
+		}
+	}
+	if v, ok := lookupEnv(EnvScanSchedule); ok {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			cfg.Scan.Schedule = trimmed
 		}
 	}
 	return nil

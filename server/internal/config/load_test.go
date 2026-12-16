@@ -234,6 +234,17 @@
 //     to the file by an empty, a whitespace-only and a commas-only variable;
 //     that a malformed entry from the variable or the file is refused naming
 //     http.identityProxies[i]; and that there is no flag
+//  53. the scan schedule resolves from the file and the environment (#44) —
+//     checks: config.EnvScanSchedule is MEDIAPLAYER_SCAN_SCHEDULE;
+//     Scan.Schedule and both results of Scan.DailyAt with nothing set
+//     (03:00), from scan.schedule quoted and unquoted, beside extensions and
+//     onStartup, turned off by off (quoted, unquoted, in capitals) and by the
+//     empty string, and trimmed; from the variable, over the file in both
+//     directions, trimmed, off in any case; blank variables falling through
+//     to the file and the default; with Scan.Extensions and Scan.OnStartup
+//     untouched beside it; and per refusal, that a file value or variable no
+//     clock reads is refused naming scan.schedule and quoting the value, that
+//     there is no flag, and that Load returned no configuration
 //
 // Out of scope:
 //   - The individual validation rules; config_test.go tables them against
@@ -269,6 +280,7 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/config"
 	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/schedule"
 	"github.com/juthoff/Media-Player/server/internal/streaming"
 )
 
@@ -3467,6 +3479,314 @@ libraries:
 					if want == "{path}" {
 						want = path
 					}
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("Load() = %v, want it to contain %q", err, want)
+					}
+				}
+				if cfg.HTTP.Addr != "" {
+					t.Errorf("Load() returned %+v alongside the error, want the zero Config", cfg)
+				}
+			})
+		}
+	})
+
+	t.Run("the scan schedule resolves from the file and the environment", func(t *testing.T) {
+		t.Parallel()
+
+		// at0200YAML sets the schedule alone in a scan: block, so a loader that
+		// rebuilt the block from the new key would reset Scan.Extensions and
+		// Scan.OnStartup — which every row below checks.
+		const at0200YAML = "scan:\n  schedule: \"02:00\"\n"
+		// defaultExtensions is Scan.Extensions as Defaults declares it, joined.
+		const defaultExtensions = ".mp4,.m4v"
+
+		t.Run("the environment variable is named on the scan section's pattern", func(t *testing.T) {
+			// Attributes checked: the value of config.EnvScanSchedule.
+			t.Parallel()
+
+			if got, want := config.EnvScanSchedule, "MEDIAPLAYER_SCAN_SCHEDULE"; got != want {
+				t.Errorf("config.EnvScanSchedule = %q, want %q", got, want)
+			}
+		})
+
+		tests := []struct {
+			// name is the subtest's name.
+			name string
+			// yaml is the document to load, or empty for no file.
+			yaml string
+			// env is the environment Load sees.
+			env map[string]string
+			// wantSchedule is the resolved Scan.Schedule.
+			wantSchedule string
+			// wantDaily is what Scan.DailyAt returns when wantOn is true.
+			wantDaily schedule.Daily
+			// wantOn is Scan.DailyAt's second result.
+			wantOn bool
+			// wantExtensions is the resolved Scan.Extensions, joined with commas.
+			wantExtensions string
+			// wantOnStartup is the resolved Scan.OnStartup.
+			wantOnStartup bool
+		}{
+			{
+				// Nightly unless someone says otherwise (#44).
+				name:           "nothing set rescans nightly at 03:00",
+				wantSchedule:   "03:00",
+				wantDaily:      schedule.Daily{Hour: 3, Minute: 0},
+				wantOn:         true,
+				wantExtensions: defaultExtensions,
+			},
+			{
+				name:           "the file sets a time without touching the rest of the block",
+				yaml:           "scan:\n  schedule: \"04:30\"\n",
+				wantSchedule:   "04:30",
+				wantDaily:      schedule.Daily{Hour: 4, Minute: 30},
+				wantOn:         true,
+				wantExtensions: defaultExtensions,
+			},
+			{
+				// An operator writes a time unquoted; YAML must not read it as
+				// anything but the text it is.
+				name:           "the file sets a time unquoted",
+				yaml:           "scan:\n  schedule: 04:30\n",
+				wantSchedule:   "04:30",
+				wantDaily:      schedule.Daily{Hour: 4, Minute: 30},
+				wantOn:         true,
+				wantExtensions: defaultExtensions,
+			},
+			{
+				name:           "the file sets it beside the extensions and the startup scan",
+				yaml:           "scan:\n  extensions:\n    - .mp4\n  onStartup: true\n  schedule: \"22:15\"\n",
+				wantSchedule:   "22:15",
+				wantDaily:      schedule.Daily{Hour: 22, Minute: 15},
+				wantOn:         true,
+				wantExtensions: ".mp4",
+				wantOnStartup:  true,
+			},
+			{
+				name:           "the file turns it off",
+				yaml:           "scan:\n  schedule: \"off\"\n",
+				wantSchedule:   "off",
+				wantExtensions: defaultExtensions,
+			},
+			{
+				// YAML 1.1 reads a bare off as a boolean; into this string it
+				// has to stay the word an operator wrote.
+				name:           "the file turns it off unquoted",
+				yaml:           "scan:\n  schedule: off\n",
+				wantSchedule:   "off",
+				wantExtensions: defaultExtensions,
+			},
+			{
+				name:           "the file turns it off in capitals",
+				yaml:           "scan:\n  schedule: \"OFF\"\n",
+				wantSchedule:   "off",
+				wantExtensions: defaultExtensions,
+			},
+			{
+				// The file's other way of saying off: unlike the variable, a
+				// key set to "" was written on purpose.
+				name:           "the file turns it off with an empty string",
+				yaml:           "scan:\n  schedule: \"\"\n",
+				wantSchedule:   "",
+				wantExtensions: defaultExtensions,
+			},
+			{
+				name:           "the file's value is trimmed",
+				yaml:           "scan:\n  schedule: \" 04:30 \"\n",
+				wantSchedule:   "04:30",
+				wantDaily:      schedule.Daily{Hour: 4, Minute: 30},
+				wantOn:         true,
+				wantExtensions: defaultExtensions,
+			},
+			{
+				name:           "the environment sets a time",
+				env:            map[string]string{config.EnvScanSchedule: "04:30"},
+				wantSchedule:   "04:30",
+				wantDaily:      schedule.Daily{Hour: 4, Minute: 30},
+				wantOn:         true,
+				wantExtensions: defaultExtensions,
+			},
+			{
+				name:           "the environment beats the file",
+				yaml:           at0200YAML,
+				env:            map[string]string{config.EnvScanSchedule: "04:30"},
+				wantSchedule:   "04:30",
+				wantDaily:      schedule.Daily{Hour: 4, Minute: 30},
+				wantOn:         true,
+				wantExtensions: defaultExtensions,
+			},
+			{
+				name:           "the environment beats a file that said off",
+				yaml:           "scan:\n  schedule: \"off\"\n",
+				env:            map[string]string{config.EnvScanSchedule: "04:30"},
+				wantSchedule:   "04:30",
+				wantDaily:      schedule.Daily{Hour: 4, Minute: 30},
+				wantOn:         true,
+				wantExtensions: defaultExtensions,
+			},
+			{
+				// A value copied with a trailing newline must still parse.
+				name:           "whitespace around the variable is trimmed",
+				env:            map[string]string{config.EnvScanSchedule: " 04:30\n"},
+				wantSchedule:   "04:30",
+				wantDaily:      schedule.Daily{Hour: 4, Minute: 30},
+				wantOn:         true,
+				wantExtensions: defaultExtensions,
+			},
+			{
+				name:           "the environment turns off the file's time",
+				yaml:           at0200YAML,
+				env:            map[string]string{config.EnvScanSchedule: "off"},
+				wantSchedule:   "off",
+				wantExtensions: defaultExtensions,
+			},
+			{
+				name:           "the environment turns off the default, padded",
+				env:            map[string]string{config.EnvScanSchedule: " off "},
+				wantSchedule:   "off",
+				wantExtensions: defaultExtensions,
+			},
+			{
+				name:           "the environment reads off in any case",
+				yaml:           at0200YAML,
+				env:            map[string]string{config.EnvScanSchedule: "OFF"},
+				wantSchedule:   "off",
+				wantExtensions: defaultExtensions,
+			},
+			{
+				name:           "the environment reads Off in mixed case",
+				env:            map[string]string{config.EnvScanSchedule: "Off"},
+				wantSchedule:   "off",
+				wantExtensions: defaultExtensions,
+			},
+			{
+				// An empty add-on form field must not boot-loop the server, nor
+				// switch off what the file asked for.
+				name:           "an empty variable falls through to the file",
+				yaml:           at0200YAML,
+				env:            map[string]string{config.EnvScanSchedule: ""},
+				wantSchedule:   "02:00",
+				wantDaily:      schedule.Daily{Hour: 2, Minute: 0},
+				wantOn:         true,
+				wantExtensions: defaultExtensions,
+			},
+			{
+				name:           "a whitespace-only variable falls through to the file",
+				yaml:           at0200YAML,
+				env:            map[string]string{config.EnvScanSchedule: "  \t"},
+				wantSchedule:   "02:00",
+				wantDaily:      schedule.Daily{Hour: 2, Minute: 0},
+				wantOn:         true,
+				wantExtensions: defaultExtensions,
+			},
+			{
+				name:           "a blank variable with no file falls through to the default",
+				env:            map[string]string{config.EnvScanSchedule: "   "},
+				wantSchedule:   "03:00",
+				wantDaily:      schedule.Daily{Hour: 3, Minute: 0},
+				wantOn:         true,
+				wantExtensions: defaultExtensions,
+			},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: Scan.Schedule, both results of
+				// Scan.DailyAt, and Scan.Extensions and Scan.OnStartup beside
+				// them.
+				t.Parallel()
+
+				var args []string
+				if tc.yaml != "" {
+					args = []string{"--config", writeConfigFile(t, tc.yaml)}
+				}
+				cfg, err := config.Load(args, envOf(tc.env), io.Discard)
+				if err != nil {
+					t.Fatalf("Load() = %v, want nil", err)
+				}
+				if got := cfg.Scan.Schedule; got != tc.wantSchedule {
+					t.Errorf("Scan.Schedule = %q, want %q", got, tc.wantSchedule)
+				}
+				daily, on := cfg.Scan.DailyAt()
+				if on != tc.wantOn {
+					t.Errorf("Scan.DailyAt() reports %t, want %t", on, tc.wantOn)
+				}
+				if on && tc.wantOn && daily != tc.wantDaily {
+					t.Errorf("Scan.DailyAt() = %+v, want %+v", daily, tc.wantDaily)
+				}
+				if got := strings.Join(cfg.Scan.Extensions, ","); got != tc.wantExtensions {
+					t.Errorf("Scan.Extensions = %v, want [%s] — scan.schedule must not disturb "+
+						"the list beside it", cfg.Scan.Extensions, tc.wantExtensions)
+				}
+				if got := cfg.Scan.OnStartup; got != tc.wantOnStartup {
+					t.Errorf("Scan.OnStartup = %t, want %t — scan.schedule must not disturb "+
+						"the option beside it", got, tc.wantOnStartup)
+				}
+			})
+		}
+
+		refusals := []struct {
+			// name is the subtest's name.
+			name string
+			// args is the command line, beyond any --config the yaml adds.
+			args []string
+			// yaml is the document to load, or empty for no file.
+			yaml string
+			// env is the environment Load sees.
+			env map[string]string
+			// want are substrings the error must carry.
+			want []string
+		}{
+			{
+				// Refused rather than read as off: an operator who typed a time
+				// meant a scan, and silently booting without one would hide it.
+				name: "a file value past the last hour",
+				yaml: "scan:\n  schedule: \"25:00\"\n",
+				want: []string{"scan.schedule", `"25:00"`},
+			},
+			{
+				name: "a file value on a twelve-hour clock",
+				yaml: "scan:\n  schedule: \"3pm\"\n",
+				want: []string{"scan.schedule", `"3pm"`},
+			},
+			{
+				name: "a variable on a twelve-hour clock",
+				env:  map[string]string{config.EnvScanSchedule: "3pm"},
+				want: []string{"scan.schedule", `"3pm"`},
+			},
+			{
+				name: "a variable past the last hour",
+				env:  map[string]string{config.EnvScanSchedule: "25:00"},
+				want: []string{"scan.schedule", `"25:00"`},
+			},
+			{
+				// No off-like spelling but off itself: "no" or "false" might as
+				// well be a typo for a time.
+				name: "a variable reading false",
+				env:  map[string]string{config.EnvScanSchedule: "false"},
+				want: []string{"scan.schedule", `"false"`},
+			},
+			{
+				// Set once per install, not per invocation, like the startup scan.
+				name: "a flag, which does not exist",
+				args: []string{"--scan-schedule", "04:30"},
+				want: []string{"scan-schedule"},
+			},
+		}
+		for _, tc := range refusals {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: that Load's error carries every substring
+				// in want, and that it returned no configuration.
+				t.Parallel()
+
+				args := tc.args
+				if tc.yaml != "" {
+					args = append([]string{"--config", writeConfigFile(t, tc.yaml)}, args...)
+				}
+				cfg, err := config.Load(args, envOf(tc.env), io.Discard)
+				if err == nil {
+					t.Fatalf("Load() = %+v, nil; want the scan schedule refused", cfg)
+				}
+				for _, want := range tc.want {
 					if !strings.Contains(err.Error(), want) {
 						t.Errorf("Load() = %v, want it to contain %q", err, want)
 					}
