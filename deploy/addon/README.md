@@ -546,6 +546,7 @@ accepts has a row:
 | `log.format` | `log_format` | `list(text\|json)?` |
 | `scan.extensions` | **not offered** | only `.mp4` and `.m4v` pass validation, so the form would have nothing to choose |
 | `scan.onStartup` | **not offered** | the Supervisor restarts a server that exits, and each restart would re-walk the NAS; the first scan stays an explicit `POST /api/v1/admin/scan` (#899) |
+| `scan.schedule` | `scan_schedule` | `match(^(off\|([01]?[0-9]\|2[0-3]):[0-5][0-9])$)?`: the daily rescan, `HH:MM` in Home Assistant's time zone (the Supervisor sets `TZ`), or `off`; unset or empty is omitted and the server rescans at `03:00`, since an empty `scan.schedule` in the server's file would turn it off. Offered where `scan.onStartup` is not because a restart does not re-run it ([#44](https://github.com/juthoff/Media-Player/issues/44)) |
 | `streaming.signingKey` | `signing_key` | `password?`; unset, the server generates one into `/data` |
 | `streaming.lifetime` | `stream_lifetime` | `str?`, a Go duration such as `5m`, at most `1h` |
 | `streaming.idleTimeout` | `stream_idle_timeout` | as above |

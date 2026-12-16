@@ -11,7 +11,7 @@ name: Media Player
 # Bump on every change to this manifest. The Supervisor reads it at install and update only: Rebuild
 # rebuilds the image against the copy it already holds, so a new option, schema entry or the
 # Ingress keys stay invisible until a higher version offers Update (#764).
-version: "0.3.2"
+version: "0.3.3"
 # The published image (#776): the Supervisor puts its arch (aarch64) in for {arch} and pulls the
 # tag `version`, which .github/workflows/publish-addon.yml pushes when `v<version>` is tagged. The
 # local add-on folder `make addon-context` assembles drops this line, so `make addon-push` still has
@@ -95,3 +95,6 @@ schema:
   # 0, like leaving it unset, sets no limit. A soft Go heap ceiling (debug.SetMemoryLimit), not an
   # address-space cap.
   memory_limit_mib: int(0,)?
+  # The daily rescan, HH:MM in Home Assistant's time zone, or off. Unset, the server rescans at 03:00
+  # (#44).
+  scan_schedule: match(^(off|([01]?[0-9]|2[0-3]):[0-5][0-9])$)?

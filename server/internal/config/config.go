@@ -14,6 +14,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/hostname"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/naming"
+	"github.com/juthoff/Media-Player/server/internal/schedule"
 	"github.com/juthoff/Media-Player/server/internal/textsafe"
 )
 
@@ -471,6 +472,41 @@ type Scan struct {
 	// that on every restart. The dev compose setup turns it on; the add-on does
 	// not offer it (deploy/addon/README.md).
 	OnStartup bool
+
+	// Schedule is the time of day, as 24-hour "HH:MM" in the server's local
+	// time zone, at which every root is rescanned without anyone asking (#44):
+	// the same incremental scan an empty startLibraryScan body starts, so a
+	// file copied onto the share shows up by the next morning. internal/schedule's
+	// package doc gives why it is a time of day rather than a cron expression, and
+	// what happens on the two days a year the clocks change.
+	//
+	// It defaults to "03:00", nightly, unlike OnStartup: a scheduled run is
+	// one walk a day however often the supervisor restarts the server, and
+	// over a library nothing has touched it probes nothing and regenerates no
+	// thumbnail. "off", or an empty value in the file, turns it off. A blank
+	// MEDIAPLAYER_SCAN_SCHEDULE does not, for the reason a blank variable
+	// never does here (see the package doc), so a variable says "off".
+	//
+	// A run that comes due while another scan is running is skipped, never
+	// queued; cmd/mediaserver logs the skip. Validate refuses anything
+	// schedule.ParseDaily refuses, so a typo fails the boot instead of quietly
+	// turning the rescan off. Read it through DailyAt.
+	Schedule string
+}
+
+// scheduleOff is the Scan.Schedule value that turns the scheduled scan off,
+// besides the empty string. normalize lowercases it, so "OFF" and "Off" are
+// the same value.
+const scheduleOff = "off"
+
+// DailyAt returns the time of day Schedule names and true, or false when the
+// scheduled scan is off. It assumes Validate has passed, as
+// HTTP.TrustedProxyPrefixes does, and reports a value it cannot parse as off;
+// Validate is where such a value is refused. "off" and the empty string are
+// two such values, so they need no case of their own.
+func (s Scan) DailyAt() (schedule.Daily, bool) {
+	at, err := schedule.ParseDaily(s.Schedule)
+	return at, err == nil
 }
 
 // Streaming is how media URLs are secured.
@@ -802,6 +838,8 @@ func Defaults() Config {
 			// The two containers this server plays directly. Anything else
 			// would need transcoding, which it does not do.
 			Extensions: []string{".mp4", ".m4v"},
+			// Nightly, at an hour nobody is watching; see Scan.Schedule.
+			Schedule: "03:00",
 		},
 	}
 }
@@ -914,6 +952,13 @@ func (c Config) Validate() error {
 				"scan.extensions[%d]: %q would index and stream but this server can only "+
 					"generate thumbnails for %s — see media.ExtractableContainer", i, ext,
 				joinExtensions(library.IndexedContainers())))
+		}
+	}
+	// Compared exactly: normalize, which Load runs first, has already trimmed
+	// the value and folded any spelling of off to scheduleOff.
+	if s := c.Scan.Schedule; s != "" && s != scheduleOff {
+		if _, err := schedule.ParseDaily(s); err != nil {
+			problems = append(problems, fmt.Errorf("scan.schedule: %w, or off", err))
 		}
 	}
 	switch {
@@ -1226,6 +1271,13 @@ func (c *Config) normalize() {
 	c.HTTP.AllowedHosts = slices.Clone(c.HTTP.AllowedHosts)
 	for i, host := range c.HTTP.AllowedHosts {
 		c.HTTP.AllowedHosts[i] = hostname.Normalize(string([]rune(strings.TrimSpace(host))))
+	}
+	// Trimmed so a space typed around the time is not a refusal, and "off"
+	// folded to lowercase in any spelling. The time itself is left as written:
+	// schedule.ParseDaily takes digits and a colon, which have no case.
+	c.Scan.Schedule = strings.TrimSpace(c.Scan.Schedule)
+	if strings.EqualFold(c.Scan.Schedule, scheduleOff) {
+		c.Scan.Schedule = scheduleOff
 	}
 	c.HTTP.TrustedProxies = trimmedClone(c.HTTP.TrustedProxies)
 	c.HTTP.TrustedHops = trimmedClone(c.HTTP.TrustedHops)

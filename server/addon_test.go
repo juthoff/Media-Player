@@ -42,15 +42,18 @@
 //     `schema.max_connections_per_address`,
 //     `schema.max_connections_per_address_group` and `schema.memory_limit_mib`
 //     are `int(0,)?`, `schema.stream_lifetime` and `schema.stream_idle_timeout`
-//     are `str?`, `schema.signing_key` is `password?` and
-//     `schema.libraries[0].bare_season_folders` is `bool?`; no
+//     are `str?`, `schema.signing_key` is `password?`,
+//     `schema.scan_schedule` is
+//     `match(^(off|([01]?[0-9]|2[0-3]):[0-5][0-9])$)?` (#44, the daily
+//     rescan) and `schema.libraries[0].bare_season_folders` is `bool?`; no
 //     `numbering_overrides` key is declared at the top level of `schema` or in
 //     any `schema.libraries` entry, since overrides are deliberately not
 //     offered (#918); the `options`
 //     defaults are an empty
 //     libraries list, an empty admin_token, an empty allowed_hosts list, a
 //     log_level that is absent or a valid level, none of the nine #44 keys
-//     (absent is the server's default), a trusted_proxies list of
+//     nor scan_schedule (absent is the server's default), a trusted_proxies
+//     list of
 //     exactly the Ingress proxy, 172.30.32.2, and a trusted_hops list of exactly
 //     the bridge gateway, 172.30.32.1 (#765), with no entry in either a CIDR
 //     prefix, so the default never trusts the whole hassio network (#762);
@@ -70,13 +73,17 @@
 //     options reach Log.Format, HTTP.MaxConnections,
 //     HTTP.MaxConnectionsPerAddress, HTTP.MaxConnectionsPerAddressGroup,
 //     Streaming.Lifetime, Streaming.IdleTimeout, Runtime.MemoryLimitMiB,
-//     Streaming.SigningKey and Libraries[i].BareSeasonFolders; a cap or memory
+//     Streaming.SigningKey and Libraries[i].BareSeasonFolders; scan_schedule
+//     reaches Scan.Schedule as scan.schedule, "04:30" and "off" alike, and
+//     Scan.Schedule is the server's 03:00 wherever it is unset, empty or
+//     null; a cap or memory
 //     limit of 0 is written (it means "no cap"), while an empty or null string
-//     option and a null number are omitted, and libraries[i].bareSeasonFolders
+//     option and a null number are omitted, scan_schedule included (an empty
+//     scan.schedule in the file would mean off), and libraries[i].bareSeasonFolders
 //     is written only when true; a section with only some options set
 //     (log_format without log_level, stream_idle_timeout alone, beside a set
 //     admin_token) carries just those, and a section with none set (admin,
-//     log, streaming) is left out whole; and for
+//     log, streaming, scan) is left out whole; and for
 //     every case Runtime.ChildUID and Runtime.ChildGID are 2001, the
 //     mediachild account's ids, whatever the options say (#717), and
 //     Runtime.ChildUIDCount is 4, the range of child uids (#1153); and for
@@ -219,6 +226,8 @@ var addonDefaultedOptions = []string{
 	"stream_idle_timeout",
 	"memory_limit_mib",
 	"signing_key",
+	// scan_schedule absent is the server's nightly 03:00 (#44).
+	"scan_schedule",
 	// bare_season_folders is per library, so it has no top-level default to
 	// leave out; the empty libraries default covers it.
 }
@@ -576,6 +585,14 @@ func TestAddonSchemaMatchesOptions(t *testing.T) {
 		{name: "stream_idle_timeout is an optional string", key: "stream_idle_timeout", want: "str?"},
 		{name: "memory_limit_mib is an optional non-negative int", key: "memory_limit_mib", want: "int(0,)?"},
 		{name: "signing_key is an optional password", key: "signing_key", want: "password?"},
+		// #44: the daily rescan's time, or off. The form refuses anything
+		// else, so a typo is caught on the form instead of in a boot that
+		// Load refuses and the Supervisor restarts.
+		{
+			name: "scan_schedule is an optional time of day or off",
+			key:  "scan_schedule",
+			want: "match(^(off|([01]?[0-9]|2[0-3]):[0-5][0-9])$)?",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -768,6 +785,9 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 		// wantSigningKey is the loaded Streaming.SigningKey, revealed; empty
 		// means none is configured and the server generates one (#44).
 		wantSigningKey string
+		// wantSchedule is the loaded Scan.Schedule; empty means the server's
+		// default, nightly at 03:00 (#44).
+		wantSchedule string
 		// carries are dotted paths the translated document must hold: a
 		// value the loaded Config cannot tell apart from an omitted one, or
 		// the one key a partly set section must still write.
@@ -795,7 +815,8 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 				"stream_lifetime": "10m",
 				"stream_idle_timeout": "5m",
 				"memory_limit_mib": 900,
-				"signing_key": "a-signing-key-of-at-least-thirty-two-bytes"
+				"signing_key": "a-signing-key-of-at-least-thirty-two-bytes",
+				"scan_schedule": "04:30"
 			}`,
 			wantLibraries: []config.Library{
 				{Name: "Filme", Type: library.TypeMovie, Path: "/media/Filme"},
@@ -814,6 +835,26 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 			wantIdleTimeout:        5 * time.Minute,
 			wantMemoryLimitMiB:     900,
 			wantSigningKey:         "a-signing-key-of-at-least-thirty-two-bytes",
+			wantSchedule:           "04:30",
+			carries:                []string{"scan.schedule"},
+		},
+		{
+			// #44: off is a value, not an empty option — it turns the nightly
+			// rescan off — so it must reach the server.
+			name: "scan_schedule off reaches the server",
+			options: `{
+				"libraries": [{"name": "Filme", "type": "movie", "path": "/media/Filme"}],
+				"admin_token": "",
+				"allowed_hosts": [],
+				"trusted_proxies": [],
+				"scan_schedule": "off"
+			}`,
+			wantLibraries: []config.Library{
+				{Name: "Filme", Type: library.TypeMovie, Path: "/media/Filme"},
+			},
+			wantLevel:    slog.LevelInfo,
+			wantSchedule: "off",
+			carries:      []string{"scan.schedule"},
 		},
 		{
 			// #44: 0 is a value, not an empty option — the caps read it as "no
@@ -849,13 +890,17 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 				"log_format": "",
 				"stream_lifetime": "",
 				"stream_idle_timeout": "",
-				"signing_key": ""
+				"signing_key": "",
+				"scan_schedule": ""
 			}`,
 			wantLibraries: []config.Library{
 				{Name: "Serien", Type: library.TypeSeries, Path: "/share/Serien"},
 			},
 			wantLevel: slog.LevelInfo,
-			omits:     []string{"log.format", "streaming.lifetime", "streaming.idleTimeout", "streaming.signingKey"},
+			// scan.schedule above all: in the file, "" means off, so an empty
+			// form field written through would silently stop the nightly scan.
+			omits: []string{"log.format", "streaming.lifetime", "streaming.idleTimeout", "streaming.signingKey",
+				"scan.schedule"},
 		},
 		{
 			name: "null newer options are the defaults",
@@ -871,7 +916,8 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 				"stream_lifetime": null,
 				"stream_idle_timeout": null,
 				"memory_limit_mib": null,
-				"signing_key": null
+				"signing_key": null,
+				"scan_schedule": null
 			}`,
 			wantLibraries: []config.Library{
 				{Name: "Serien", Type: library.TypeSeries, Path: "/share/Serien"},
@@ -879,7 +925,7 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 			wantLevel: slog.LevelInfo,
 			omits: []string{"log.format", "http.maxConnections", "http.maxConnectionsPerAddress",
 				"http.maxConnectionsPerAddressGroup", "streaming.lifetime", "streaming.idleTimeout",
-				"runtime.memoryLimitMiB", "streaming.signingKey"},
+				"runtime.memoryLimitMiB", "streaming.signingKey", "scan.schedule"},
 		},
 		{
 			name: "minimal options leave the defaults",
@@ -895,7 +941,7 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 			},
 			wantLevel: slog.LevelInfo,
 			// An empty section is left out whole, not written as {}.
-			omits: []string{"admin", "log", "streaming", "http.allowedHosts", "http.trustedProxies",
+			omits: []string{"admin", "log", "streaming", "scan", "http.allowedHosts", "http.trustedProxies",
 				"http.trustedHops",
 				"log.level", "log.format", "http.maxConnections", "http.maxConnectionsPerAddress",
 				"http.maxConnectionsPerAddressGroup", "streaming.lifetime", "streaming.idleTimeout",
@@ -1142,6 +1188,11 @@ func TestAddonOptionsTranslateToServerConfig(t *testing.T) {
 			if got := cfg.Streaming.SigningKey.Reveal(); got != tt.wantSigningKey {
 				t.Errorf("Streaming.SigningKey: got %d bytes, want the %d-byte signing_key option",
 					len(got), len(tt.wantSigningKey))
+			}
+			// #44: the scan_schedule option lands as scan.schedule.
+			wantSchedule := cmp.Or(tt.wantSchedule, defaults.Scan.Schedule)
+			if cfg.Scan.Schedule != wantSchedule {
+				t.Errorf("Scan.Schedule = %q, want %q\n%s", cfg.Scan.Schedule, wantSchedule, raw)
 			}
 			// #717: whatever the options say, the add-on's children run as the
 			// mediachild account the Dockerfile creates. Not an option: an
