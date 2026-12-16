@@ -136,7 +136,8 @@ export interface PlayerProps {
   /**
    * Whether the first play in this player enters full screen (#30): on a
    * phone or tablet the in-app view fills the screen anyway, so playback goes
-   * straight to full screen, and the full-screen button brings it back.
+   * straight to full screen, and leaving full screen (the button, Escape or
+   * the platform's own control) leaves the player, as Back does.
    * Defaults to {@link isTouchDevice}; tests and stories pass it.
    */
   fullscreenOnPlay?: boolean;
@@ -167,7 +168,8 @@ export const UP_NEXT_LEAD_SECONDS = 20;
  * everything (`playerKeys`). A mouse click on the video plays or pauses; a
  * touch or pen tap only shows or hides the controls (#1327). On an iPhone, full screen hands the video to
  * Safari's own player, which brings its own controls. On a phone or tablet
- * (`fullscreenOnPlay`), the first play also enters full screen (#30).
+ * (`fullscreenOnPlay`), the first play also enters full screen, and full
+ * screen ending leaves the player (#30).
  *
  * Given `subtitles`, it mounts the chosen track's already-fetched Blob URL as
  * a `<track>`; choosing and fetching are the caller's (`useSubtitle`). Given
@@ -238,6 +240,9 @@ export function Player({
   const [announcement, setAnnouncement] = useState("");
   // The subtitle track last chosen in this player, for C to turn back on.
   const lastSubtitle = useRef<number | null>(null);
+  // Whether this player has routed away (Back, Escape, the next episode), so
+  // the full-screen exit that follows does not leave again (#30).
+  const routedAway = useRef(false);
 
   // Up next (#1310): the card shows near the end of a long enough file, or at
   // the end of any, until the viewer dismisses it for this title.
@@ -278,9 +283,10 @@ export function Player({
     }
   }, [subtitles?.selected]);
 
-  // Full screen (`useFullscreen`): its `fullscreenchange` effect runs here.
+  // Full screen (`useFullscreen`): its listener effect runs here. On a phone
+  // or tablet, full screen ending leaves the player (#30).
   const { fullscreen, canFullscreen, toggleFullscreen, leaveFullscreen } =
-    useFullscreen(stage, video);
+    useFullscreen(stage, video, leaveOnFullscreenExit);
 
   const hasAudioMenu = aligned && (audio?.tracks.length ?? 0) >= 2;
   const hasPanel = (subtitles?.tracks.length ?? 0) > 0 || hasAudioMenu;
@@ -392,6 +398,8 @@ export function Player({
    * Escape, one layer per press (#1324): closes the panel (which brings back
    * an Up next card hidden under it), else dismisses a showing Up next card
    * as its own button does, else leaves full screen, else leaves the player.
+   * On a phone or tablet, leaving full screen leaves the player as well
+   * (`leaveOnFullscreenExit`, #30).
    */
   function escape(): void {
     if (panelShown) {
@@ -406,7 +414,27 @@ export function Player({
 
   /** Leaves the player for its Back route, as Back and the last Escape do. */
   function leave(): void {
+    routedAway.current = true;
     onLeave(heading.backHref);
+  }
+
+  /**
+   * On a phone or tablet, full screen ending closes the player (#30), as the
+   * first play entered it: the in-app view there is nothing to go back to.
+   * Not once the video has ended, since Safari closes its own player then
+   * and the Up next card must still show. Not once the player has already
+   * routed away either: the route change takes the stage out of full screen,
+   * and that late exit must not leave a second time (a second
+   * `history.back()`, or away from the next episode).
+   */
+  function leaveOnFullscreenExit(): void {
+    if (
+      enterFullscreenOnPlay &&
+      !routedAway.current &&
+      video.current?.ended !== true
+    ) {
+      leave();
+    }
   }
 
   // The shortcuts (`usePlayerKeys`): its two keydown effects run here, and
@@ -479,6 +507,7 @@ export function Player({
     // Sets the recorder's finished mark first, so the `unmount` sample this
     // player sends as the route change replaces it carries `completed` too.
     emitSample("ended", video.current);
+    routedAway.current = true;
     replaceRoute(next.href);
   }
 
@@ -489,6 +518,7 @@ export function Player({
    */
   function skipToNext(): void {
     if (next !== undefined) {
+      routedAway.current = true;
       replaceRoute(next.href);
     }
   }
