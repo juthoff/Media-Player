@@ -241,7 +241,8 @@ export function Player({
   // The subtitle track last chosen in this player, for C to turn back on.
   const lastSubtitle = useRef<number | null>(null);
   // Whether this player has routed away (Back, Escape, the next episode), so
-  // the full-screen exit that follows does not leave again (#30).
+  // the full-screen exit that follows does not leave again (#30). Set only by
+  // `routeAway`, together with the navigation (#42).
   const routedAway = useRef(false);
 
   // Up next (#1310): the card shows near the end of a long enough file, or at
@@ -414,8 +415,30 @@ export function Player({
 
   /** Leaves the player for its Back route, as Back and the last Escape do. */
   function leave(): void {
+    routeAway(heading.backHref, onLeave);
+  }
+
+  /**
+   * The one way out of the player (#42): marks it as routed away, then
+   * navigates, so the late full-screen exit the route change causes never
+   * leaves a second time (see {@link leaveOnFullscreenExit}). Every route
+   * away from the player goes through here.
+   *
+   * @param href - Where to go.
+   * @param go - How to get there; the replace-route step unless the caller
+   *   was given another (`onLeave`).
+   *
+   * @example
+   * ```ts
+   * routeAway(next.href); // the next episode, replacing this entry
+   * ```
+   */
+  function routeAway(
+    href: string,
+    go: (href: string) => void = replaceRoute,
+  ): void {
     routedAway.current = true;
-    onLeave(heading.backHref);
+    go(href);
   }
 
   /**
@@ -507,8 +530,7 @@ export function Player({
     // Sets the recorder's finished mark first, so the `unmount` sample this
     // player sends as the route change replaces it carries `completed` too.
     emitSample("ended", video.current);
-    routedAway.current = true;
-    replaceRoute(next.href);
+    routeAway(next.href);
   }
 
   /**
@@ -518,8 +540,7 @@ export function Player({
    */
   function skipToNext(): void {
     if (next !== undefined) {
-      routedAway.current = true;
-      replaceRoute(next.href);
+      routeAway(next.href);
     }
   }
 
