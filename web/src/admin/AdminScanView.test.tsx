@@ -84,10 +84,16 @@
  * 21. Completed with no unmatched entries shows no disclosure: the absence of
  *     any `details` element and of a list named `Unmatched files`, and the
  *     text `Unmatched files: 2`.
+ * 22. An entry whose reason the server sends gets a "How to fix" line as
+ *     plain text: inside its `li`, the element whose whole text is `How to
+ *     fix: ` plus `unmatchedHint(reason)`, and the item's isolates' text still
+ *     `[name, path, reason]`; an entry with a reason the server never sends
+ *     has no `How to fix` in its `li`'s `textContent`.
  *
  * Out of scope: how the states follow one another and the API calls behind
- * them (`AdminScanPage.test.tsx`), and the Storybook stories
- * (`AdminScanView.stories.test.tsx`).
+ * them (`AdminScanPage.test.tsx`), the Storybook stories
+ * (`AdminScanView.stories.test.tsx`), and which hint each reason gets
+ * (`unmatchedHints.test.ts`).
  */
 import {
   cleanup,
@@ -104,6 +110,7 @@ import {
   type AdminScanViewState,
   type UnmatchedEntry,
 } from "./AdminScanView";
+import { unmatchedHint } from "./unmatchedHints";
 
 /** The admin token typed into the form in these tests; a fixture, never a real one. */
 const ADMIN_TOKEN = "admin-scan-fixture-token";
@@ -225,14 +232,20 @@ function completed(overrides: Partial<CompletedState> = {}): CompletedState {
   };
 }
 
-/** An episode the Series library (`lib-2`) could not place. */
+/**
+ * An episode the Series library (`lib-2`) could not place, for a reason the
+ * server sends, so it has a hint.
+ */
 const EPISODE_ENTRY: UnmatchedEntry = {
   path: "Show/Episode 01.mkv",
   reason: "no season folder above the file",
   libraryId: "lib-2",
 };
 
-/** A file with no `libraryId`, so no library name is shown for it. */
+/**
+ * A file with no `libraryId`, so no library name is shown for it, for a
+ * reason the server never sends, so it has no hint.
+ */
 const ORPHAN_ENTRY: UnmatchedEntry = {
   path: "loose/clip.mkv",
   reason: "not a recognised title",
@@ -703,6 +716,37 @@ describe("AdminScanView", () => {
 
       disclosure(container);
       expect(container.textContent).not.toContain(TRUNCATION_PREFIX);
+    });
+
+    it("adds a plain-text How to fix line to an entry whose reason the server sends", () => {
+      // Asserts: inside the item, the element whose whole text is How to fix: plus the hint; the item's isolates' text.
+      const { container } = renderView(
+        completed({ unmatched: [EPISODE_ENTRY] }),
+      );
+      const hint = unmatchedHint(EPISODE_ENTRY.reason);
+
+      const [item] = unmatchedItems(container);
+      expect(hint).toBeDefined();
+      expect(
+        within(item as HTMLElement).getByText(
+          byWholeText(`How to fix: ${hint ?? ""}`),
+        ),
+      ).not.toBeNull();
+      expect(isolatedTexts(item as HTMLElement)).toEqual([
+        "Series",
+        EPISODE_ENTRY.path,
+        EPISODE_ENTRY.reason,
+      ]);
+    });
+
+    it("adds no How to fix line to an entry whose reason the server never sends", () => {
+      // Asserts: the item's textContent holds no How to fix.
+      const { container } = renderView(
+        completed({ unmatched: [ORPHAN_ENTRY] }),
+      );
+
+      const [item] = unmatchedItems(container);
+      expect(item?.textContent).not.toContain("How to fix");
     });
 
     it("shows no disclosure and no unmatched list when no entries are listed, keeping the total", () => {

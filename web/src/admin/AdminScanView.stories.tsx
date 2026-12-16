@@ -153,9 +153,11 @@ export const CompletedRtlName: Story = {
 };
 
 /**
- * Three entries a scan could not place: an episode in the Series library, a
- * whole-root condition with no path, and a path holding markup that must
- * show literally.
+ * Three entries a scan could not place, each with a reason text the server
+ * really sends, so each shows its "How to fix" hint: an episode in the Series
+ * library with no season folder, a whole-root condition with no path (the
+ * walk stopping early), and an episode the library plays withheld beside a
+ * lookalike, its path holding markup that must show literally.
  */
 const UNMATCHED: UnmatchedEntry[] = [
   {
@@ -165,13 +167,15 @@ const UNMATCHED: UnmatchedEntry[] = [
   },
   {
     path: "",
-    reason: "library root is empty",
+    reason:
+      "the scan stopped early because this library holds more files than one scan will process",
     libraryId: "lib-1",
   },
   {
-    path: "Movies/<b>x</b>.mkv",
-    reason: "not a recognised title",
-    libraryId: "lib-1",
+    path: "Show/Season 01/01 - <b>x</b>.mkv",
+    reason:
+      "more than one file in this season claims this episode number, and at least two of their names look the same or differ only by extension, leading zeros or punctuation around the title, or one of their titles mixes writing systems not normally used together; this file is one the library currently plays",
+    libraryId: "lib-2",
   },
 ];
 

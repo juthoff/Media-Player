@@ -12,6 +12,7 @@ import {
 
 import { routeHash } from "../route";
 import { IsolatedText } from "../ui/IsolatedText";
+import { unmatchedHint } from "./unmatchedHints";
 import { useUncontrolledToken } from "./useUncontrolledToken";
 
 /** One library's part in a finished scan, as the report lists it. */
@@ -359,7 +360,8 @@ interface UnmatchedListProps {
  * The unmatched entries behind a native disclosure, closed at first so a
  * long list (the server sends up to 500) does not push Done off the card.
  * Each item gives the library's name when the report names that library, the
- * path (`No path given` when the report names none) and the reason;
+ * path (`No path given` when the report names none), the reason, and, for a
+ * reason {@link unmatchedHint} knows, a `How to fix:` line;
  * server text is drawn through {@link IsolatedText}. Nothing when there are
  * no entries.
  *
@@ -397,6 +399,7 @@ function UnmatchedList({
             entry.libraryId === undefined
               ? undefined
               : names.get(entry.libraryId);
+          const hint = unmatchedHint(entry.reason);
           return (
             // The index is the key: a path is not unique even within one
             // library (the server cuts it at 1024 characters; see
@@ -421,6 +424,12 @@ function UnmatchedList({
               <span className="auth-card__unmatched-reason">
                 <IsolatedText text={entry.reason} />
               </span>
+              {hint !== undefined && (
+                // Our own words, so plain text rather than an isolate.
+                <span className="auth-card__unmatched-hint">
+                  How to fix: {hint}
+                </span>
+              )}
             </li>
           );
         })}

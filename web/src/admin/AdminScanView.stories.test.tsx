@@ -43,6 +43,10 @@
  *     for its empty path; `CompletedTruncated` has an element whose whole text
  *     is `Showing the first 3 of 640.`. `Completed` and `CompletedRtlName`
  *     render no `details` element.
+ * 14. `CompletedWithUnmatched` uses reason texts the server really sends and
+ *     shows their hints: the isolates' text holds `no season folder above
+ *     the file`, the walk-truncated text and the Indexed confusable-episode
+ *     text; at least one element's whole text starts with `How to fix: `.
  *
  * Out of scope: message wording beyond the checks above and callback
  * behaviour (`AdminScanView.test.tsx`), and the Storybook UI and its addons,
@@ -79,6 +83,39 @@ const EXPECTED_STORIES = [
 const RTL_LETTER = new RegExp(
   "[" + String.fromCodePoint(0x0590) + "-" + String.fromCodePoint(0x06ff) + "]",
 );
+
+/**
+ * The reason texts `CompletedWithUnmatched` must carry, each byte-identical to
+ * a constant the server sends (`server/internal/naming/reasons.go` and
+ * `server/internal/scanner/reasons.go`), so each has a hint.
+ */
+const SERVER_REASONS = [
+  "no season folder above the file",
+  "the scan stopped early because this library holds more files than one scan will process",
+  "more than one file in this season claims this episode number, and at least two of their names look the same or differ only by extension, leading zeros or punctuation around the title, or one of their titles mixes writing systems not normally used together; this file is one the library currently plays",
+];
+
+/** What a hint's line starts with. */
+const HINT_PREFIX = "How to fix: ";
+
+/**
+ * A Testing Library text matcher for an element whose whole `textContent`
+ * starts with `prefix`, isolates included. Only the innermost such element
+ * matches, not every ancestor whose text starts the same way.
+ *
+ * @param prefix - The text the element's whole text must start with.
+ * @returns The matcher to pass to `getByText` and its siblings.
+ */
+function startsWholeText(
+  prefix: string,
+): (content: string, element: Element | null) => boolean {
+  return (_content, element) =>
+    element !== null &&
+    (element.textContent ?? "").startsWith(prefix) &&
+    !Array.from(element.children).some((child) =>
+      (child.textContent ?? "").startsWith(prefix),
+    );
+}
 
 /**
  * Returns the submit button by its accessible name.
@@ -266,6 +303,18 @@ describe("AdminScanView stories", () => {
       screen.getByRole("list", { name: "Unmatched files", hidden: true })
         .textContent,
     ).toContain("No path given");
+  });
+
+  it("renders CompletedWithUnmatched with real server reasons and a How to fix line", () => {
+    // Asserts: the isolates' text holds each of SERVER_REASONS; the count of elements whose whole text starts with How to fix: .
+    const { container } = render(<composed.CompletedWithUnmatched />);
+
+    expect(isolatedTexts(container)).toEqual(
+      expect.arrayContaining(SERVER_REASONS),
+    );
+    expect(
+      screen.queryAllByText(startsWholeText(HINT_PREFIX)).length,
+    ).toBeGreaterThan(0);
   });
 
   it("renders CompletedTruncated saying it shows the first 3 of 640", () => {

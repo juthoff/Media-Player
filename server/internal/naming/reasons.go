@@ -7,7 +7,10 @@ package naming
 // live together for the same reason internal/media keeps its playability
 // reasons in one file: changing one leaves rows written by an older build
 // reading differently, so the set is easier to hold to if it is visible at
-// once.
+// once. The web client also keys its "How to fix" hints on these exact texts
+// (web/src/admin/unmatchedHints.ts), and its test reads this file: a reworded
+// or new reason needs a hint there too, and each Reason declaration must stay
+// one plain double-quoted literal for that test to parse it.
 //
 // Two of them are byte-identical to strings this repository already ships —
 // ReasonNoSeasonFolder is the example in contracts/openapi.yaml, and
