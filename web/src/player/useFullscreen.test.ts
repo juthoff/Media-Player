@@ -38,6 +38,18 @@
  * 12. Leaving for Escape says whether there was full screen to leave: the
  *     result and `exitFullscreen`'s call count, in and out of full screen.
  *
+ * Leaving full screen is reported to `onExit` (#30):
+ * 13. A `fullscreenchange` that takes the stage out of full screen calls
+ *     `onExit` once; one from none to none, or to another element while the
+ *     stage never held it, does not: `onExit`'s call count after each.
+ * 14. Safari's player closing, the video's `webkitendfullscreen`, calls
+ *     `onExit`: its call count.
+ * 15. Unmounting removes both listeners: the `fullscreenchange` listener
+ *     passed to the document's `removeEventListener` and the
+ *     `webkitendfullscreen` one passed to the video's are the ones added.
+ * 16. The latest `onExit` is the one called: after a rerender with a new
+ *     callback, the old one's and the new one's call counts.
+ *
  * Out of scope: the full-screen button's name and Escape's layers
  * (`Player.test.tsx`), and how a real browser and Safari's player behave,
  * which is checked by eye.
@@ -126,24 +138,31 @@ interface Props {
   stage: RefObject<HTMLElement | null>;
   /** The player's `<video>`. */
   video: RefObject<WebkitVideo | null>;
+  /** Told when full screen is left, if given. */
+  onExit?: () => void;
 }
 
 /**
  * Renders `useFullscreen` on a detached stage and video, or on empty refs.
  *
  * @param elements - Whether the refs hold an element; both do by default.
+ * @param onExit - The hook's `onExit`, if any.
  * @returns The `renderHook` result, the stage, the video and the props
  *   rendered with, for a rerender with the same refs.
  */
-function renderFullscreen(elements: { stage?: boolean; video?: boolean } = {}) {
+function renderFullscreen(
+  elements: { stage?: boolean; video?: boolean } = {},
+  onExit?: () => void,
+) {
   const stage = document.createElement("div");
   const video = document.createElement("video");
   const props: Props = {
     stage: { current: elements.stage === false ? null : stage },
     video: { current: elements.video === false ? null : video },
+    onExit,
   };
   const rendered = renderHook(
-    (refs: Props) => useFullscreen(refs.stage, refs.video),
+    (refs: Props) => useFullscreen(refs.stage, refs.video, refs.onExit),
     { initialProps: props },
   );
   return { ...rendered, stage, video, props };
@@ -392,5 +411,99 @@ describe("useFullscreen leaveFullscreen", () => {
 
     expect(left).toBe(true);
     expect(exit).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("useFullscreen onExit", () => {
+  it("is called once when the stage leaves full screen", () => {
+    // Asserts: onExit's call count after the stage enters and after it leaves.
+    const { setFullscreenElement } = browser({ element: true, video: false });
+    const onExit = vi.fn<() => void>();
+    const { stage } = renderFullscreen({}, onExit);
+
+    setFullscreenElement(stage);
+    expect(onExit).not.toHaveBeenCalled();
+
+    setFullscreenElement(null);
+    expect(onExit).toHaveBeenCalledTimes(1);
+  });
+
+  it("is not called by a change from none to none", () => {
+    // Asserts: onExit's call count (none).
+    const { setFullscreenElement } = browser({ element: true, video: false });
+    const onExit = vi.fn<() => void>();
+    renderFullscreen({}, onExit);
+
+    setFullscreenElement(null);
+
+    expect(onExit).not.toHaveBeenCalled();
+  });
+
+  it("is not called when another element takes and leaves full screen", () => {
+    // Asserts: onExit's call count (none) after another element enters and after it leaves.
+    const { setFullscreenElement } = browser({ element: true, video: false });
+    const onExit = vi.fn<() => void>();
+    renderFullscreen({}, onExit);
+
+    setFullscreenElement(document.createElement("div"));
+    setFullscreenElement(null);
+
+    expect(onExit).not.toHaveBeenCalled();
+  });
+
+  it("is called when Safari's player for the video closes", () => {
+    // Asserts: onExit's call count after webkitendfullscreen on the video.
+    browser({ element: false, video: true });
+    const onExit = vi.fn<() => void>();
+    const { video } = renderFullscreen({}, onExit);
+
+    fireEvent(video, new Event("webkitendfullscreen"));
+
+    expect(onExit).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops listening for both kinds of exit when it unmounts", () => {
+    // Asserts: the fullscreenchange and webkitendfullscreen listeners removed are the ones added, on the document and the video.
+    browser({ element: true, video: true });
+    const add = vi.spyOn(EventTarget.prototype, "addEventListener");
+    const remove = vi.spyOn(EventTarget.prototype, "removeEventListener");
+    const { unmount, video } = renderFullscreen({}, vi.fn<() => void>());
+    /** The listener for `type` first added on `target`, if any. */
+    const addedOn = (target: EventTarget, type: string): unknown =>
+      add.mock.calls.find(
+        ([added], call) => added === type && add.mock.contexts[call] === target,
+      )?.[1];
+    const change = addedOn(document, "fullscreenchange");
+    const end = addedOn(video, "webkitendfullscreen");
+    expect(change).toBeDefined();
+    expect(end).toBeDefined();
+
+    unmount();
+
+    /** Whether `listener` for `type` was removed from `target`. */
+    const removedOn = (target: EventTarget, type: string, listener: unknown) =>
+      remove.mock.calls.some(
+        ([removed, handler], call) =>
+          removed === type &&
+          handler === listener &&
+          remove.mock.contexts[call] === target,
+      );
+    expect(removedOn(document, "fullscreenchange", change)).toBe(true);
+    expect(removedOn(video, "webkitendfullscreen", end)).toBe(true);
+  });
+
+  it("calls the latest onExit after a rerender", () => {
+    // Asserts: the first and the second onExit's call counts after the stage leaves full screen.
+    const { setFullscreenElement } = browser({ element: true, video: false });
+    const first = vi.fn<() => void>();
+    const second = vi.fn<() => void>();
+    const { stage, rerender, props } = renderFullscreen({}, first);
+
+    rerender({ ...props, onExit: second });
+    setFullscreenElement(stage);
+    setFullscreenElement(null);
+
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledTimes(1);
   });
 });
