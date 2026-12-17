@@ -419,6 +419,15 @@
  *      `webkitEnterFullscreen` after the load (one, none, none) and after
  *      pressing Play (two, and one call of the browser's kind).
  *
+ * A video stuck waiting for data (#56), on fake timers; when a stall is
+ * reported is `useStallWatch.test.ts`'s, what it leads to `usePlayback`'s:
+ * 116. A `waiting` while playing that lasts `STALL_RENEW_MS` reaches
+ *      `onError` as a stall at the element's position: `onError`'s call count
+ *      a millisecond before, then its calls and arguments (`currentTime`,
+ *      `{ playing: true, stalled: true }`).
+ * 117. The stall goes to the `onError` of the latest render: each of two
+ *      mocks' calls after a rerender mid-stall.
+ *
  * Since the first load plays, every test that fires `loadedmetadata` stubs
  * `play`, which jsdom does not implement.
  */
@@ -442,6 +451,7 @@ import type { PlaybackContext } from "./usePlayback";
 // Type-only, so this file still loads, and its other tests still run, before
 // that module exists.
 import type { PlaybackSample } from "./useProgressRecorder";
+import { STALL_RENEW_MS } from "./useStallWatch";
 
 /** One subtitle track as `mediaInfo.subtitleTracks` lists it. */
 type SubtitleTrack = components["schemas"]["SubtitleTrack"];
@@ -4184,4 +4194,68 @@ describe("Player autoplay on open", () => {
       expect(enter).toHaveBeenCalledTimes(element ? 0 : 1);
     },
   );
+});
+
+describe("Player stalls (#56)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /**
+   * Moves the fake clock on inside `act`.
+   *
+   * @param ms - How far.
+   */
+  function advance(ms: number): void {
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+  }
+
+  it("hands a video left waiting while playing to onError as a stall at its position", () => {
+    // Asserts: onError's call count just before STALL_RENEW_MS, then its calls and arguments at it.
+    const onError = vi.fn();
+    const { video } = renderPlayer({ onError });
+    setPlaying(video, true);
+    stubMedia(video, { currentTime: 1234.5 });
+
+    fireEvent(video, new Event("waiting"));
+    advance(STALL_RENEW_MS - 1);
+    expect(onError).not.toHaveBeenCalled();
+    advance(1);
+
+    expect(onError.mock.calls).toEqual([
+      [1234.5, { playing: true, stalled: true }],
+    ]);
+  });
+
+  it("hands the stall to the latest onError after a rerender", () => {
+    // Asserts: each onError mock's calls once the stall is reported.
+    const first = vi.fn();
+    const second = vi.fn();
+    const { video, rerender } = renderPlayer({ onError: first });
+    setPlaying(video, true);
+    stubMedia(video, { currentTime: 60 });
+
+    fireEvent(video, new Event("waiting"));
+    advance(4000);
+    rerender(
+      <Player
+        title="The Third Man"
+        streamUrl={STREAM_URL}
+        context={MOVIE_CONTEXT}
+        onError={second}
+      />,
+    );
+    advance(STALL_RENEW_MS - 4000);
+
+    expect(first).not.toHaveBeenCalled();
+    expect(second.mock.calls).toEqual([[60, { playing: true, stalled: true }]]);
+  });
 });

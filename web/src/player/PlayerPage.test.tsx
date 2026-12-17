@@ -90,6 +90,14 @@
  *     `loadedmetadata` (one), and after a media error while paused, the
  *     renewed URL in the video's `src` and its `loadedmetadata` (still one).
  *
+ * Playback that stalls on an expired URL (#56):
+ * 26. A video that fires `waiting` while playing on an expired URL, and
+ *     stays stalled for `STALL_RENEW_MS` (8 s), gets a renewed URL and plays
+ *     again: the video's `src` a moment before and after the grace period,
+ *     the number of `createStreamUrl` calls, and after the renewed URL's
+ *     `loadedmetadata` its `currentTime` (the stall position) and the number
+ *     of calls to `play` (two).
+ *
  * Since the first load plays, every test that fires `loadedmetadata` stubs
  * `play`, which jsdom does not implement.
  *
@@ -127,6 +135,7 @@ import type {
 // Type-only, so this file still loads, and its other tests still run, before
 // that module exists.
 import type { PlaybackSample } from "./useProgressRecorder";
+import { STALL_RENEW_MS } from "./useStallWatch";
 
 /** A movie as `getMovie` answers it. */
 type Movie = components["schemas"]["Movie"];
@@ -684,6 +693,64 @@ describe("PlayerPage", () => {
     fireEvent.loadedMetadata(onlyVideo(container));
 
     expect(play).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("PlayerPage stalls (#56)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /**
+   * Moves the fake clock on and lets the requests it starts settle.
+   *
+   * @param ms - How far.
+   */
+  async function advance(ms: number): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  }
+
+  it("renews an expired URL and plays on when the video stays stalled for the grace period", async () => {
+    // Asserts: src before and after the grace period; createStreamUrl call
+    // count; currentTime and play call count after the renewed loadedmetadata.
+    const play = stubPlay();
+    const { client, createStreamUrl } = resolvingClient();
+    const { container } = render(<PlayerPage client={client} item={ITEM} />);
+    await waitFor(() => expect(videoSrc(container)).toBe(FIRST_URL));
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+        "Date",
+      ],
+    });
+    // A minute past the first URL's expiresAt (2026-08-14T22:15:00Z).
+    vi.setSystemTime(Date.parse("2026-08-14T22:16:00Z"));
+    const video = onlyVideo(container);
+    stubVideo(video, { currentTime: 0, duration: 5400, paused: true });
+    fireEvent.loadedMetadata(video);
+    stubVideo(video, { paused: false });
+    fireEvent.play(video);
+    fireEvent.playing(video);
+
+    // The server dropped the stream; the next range request meets a 403 and
+    // this browser only waits, without an error event.
+    stubVideo(video, { currentTime: 1234.5 });
+    fireEvent(video, new Event("waiting"));
+    await advance(STALL_RENEW_MS - 1);
+    expect(videoSrc(container)).toBe(FIRST_URL);
+    await advance(1);
+
+    expect(videoSrc(container)).toBe(SECOND_URL);
+    expect(createStreamUrl).toHaveBeenCalledTimes(2);
+    stubVideo(video, { currentTime: 0 });
+    fireEvent.loadedMetadata(onlyVideo(container));
+    expect(video.currentTime).toBe(1234.5);
+    expect(play).toHaveBeenCalledTimes(2);
   });
 });
 

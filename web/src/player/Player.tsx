@@ -34,6 +34,7 @@ import { usePlayerKeys } from "./usePlayerKeys";
 import { usePressIntent } from "./usePressIntent";
 import type { PlaybackSample } from "./useProgressRecorder";
 import { useProgressSampler } from "./useProgressSampler";
+import { useStallWatch } from "./useStallWatch";
 
 /**
  * The subtitle menu's state and the chosen track's loaded file, as
@@ -205,10 +206,11 @@ export const UP_NEXT_LEAD_SECONDS = 20;
  * A subtitle file that fails to load is announced as a `status`, and playback
  * carries on without it.
  *
- * Six hooks carry a concern each: `useAudioSwitch` the browser's audio
+ * Seven hooks carry a concern each: `useAudioSwitch` the browser's audio
  * track, `useFullscreen` full screen, `useAutoHide` the idle fade,
  * `usePressIntent` what a click on the video or an empty bar means,
- * `usePlayerKeys` the shortcuts, `useProgressSampler` when to sample. A hook's
+ * `usePlayerKeys` the shortcuts, `useProgressSampler` when to sample,
+ * `useStallWatch` a video stuck waiting for data (#56). A hook's
  * effects run at the position of its call, so the order of the calls in the
  * body is the order of the player's effects. The commands on the element
  * (play, seek, volume, mute) are `mediaControls`, and the state mirrored from
@@ -489,6 +491,12 @@ export function Player({
     media.playing,
     onSample,
   );
+
+  // A video left waiting for data while meant to play (#56), reported as a
+  // stall; usePlayback renews on it only once the URL has expired.
+  useStallWatch(video, (currentTime) => {
+    onError?.(currentTime, { playing: true, stalled: true });
+  });
 
   /**
    * Mirrors a pause and records the position.

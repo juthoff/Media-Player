@@ -104,6 +104,34 @@
  *     `state` equals `error` / `failed` for such a 401 from the first stream
  *     URL request and from a renewal.
  *
+ * Stalls and the URL's expiry (#56), on a clock fixed with
+ * `vi.setSystemTime` and stream answers with explicit `expiresAt` values:
+ * 35. A stall on a URL that has not expired is ignored: `state` equals the
+ *     unchanged `ready` and the number of `createStreamUrl` calls stays 1.
+ * 36. A stall on an expired URL renews like an error: `state` while renewing
+ *     (old URL, `startAt` the stall position) and once renewed (new URL,
+ *     `startAt`, `resume` true); the number of `createStreamUrl` calls.
+ * 37. An error at the previous renewal's position on an expired renewed URL,
+ *     after `onMediaLoaded`, renews again rather than failing: `state` while
+ *     renewing and once renewed, and the number of `createStreamUrl` calls.
+ * 38. The same error on an unexpired renewed URL still fails (a pin of the
+ *     same-position guard, scenario 13): `state` equals `error` / `failed`
+ *     and the number of `createStreamUrl` calls stays 2.
+ * 38a. With every URL already expired on arrival (a device clock far ahead
+ *     of the server's), the same error within a minute of the previous
+ *     renewal still fails, and a minute after it renews: `state` and the
+ *     number of `createStreamUrl` calls for each.
+ * 39. The expiry that counts is the renewed URL's, not the first one's: for a
+ *     long-lived first URL renewed to a short-lived one, and the reverse, the
+ *     `state` and number of `createStreamUrl` calls after a stall once only
+ *     the short-lived one would have expired.
+ * 40. An `expiresAt` that does not parse counts as expired: `state` is
+ *     `renewing` after a stall and the number of `createStreamUrl` calls is 2.
+ * 41. A new item's stall is judged by the new item's URL, not the previous
+ *     item's: for an expired previous URL and an unexpired new one, and the
+ *     reverse, `state.status`, `state.streamUrl` (the new item's) and the
+ *     number of `createStreamUrl` calls after a stall on the new item.
+ *
  * Every full-state `toEqual` above also expects `audioTracks: []`, the
  * fixtures' empty list, `runtimeSeconds` 5460.5, the fixtures' probed
  * runtime, and the movie's `context`.
@@ -124,6 +152,7 @@ import { apiError } from "../testing/fixtures";
 import {
   type PlaybackContext,
   type PlaybackItem,
+  type PlaybackState,
   usePlayback,
 } from "./usePlayback";
 
@@ -360,7 +389,36 @@ function renderPlayback(fake: FakeClient, item: PlaybackItem) {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
+
+/** The moment the expiry scenarios start at; the fixtures' `expiresAt` lies 15 minutes later. */
+const CLOCK_START = "2026-08-14T22:00:00Z";
+
+/**
+ * Fakes only `Date` and sets the clock, so `Date.now()` answers `iso` while
+ * promises and React's scheduling keep running for real.
+ *
+ * @param iso - The moment to set, as an ISO 8601 string.
+ */
+function setClock(iso: string): void {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.parse(iso));
+}
+
+/**
+ * Builds a stream URL answer that expires at a given moment.
+ *
+ * @param url - The signed URL to answer with.
+ * @param expiresAt - The answer's `expiresAt`, as sent; need not parse.
+ * @returns A `StreamUrl` carrying both.
+ */
+function streamUntil(url: string, expiresAt: string): StreamUrl {
+  return { url, expiresAt };
+}
+
+/** What `Player` hands `onMediaError` when `useStallWatch` fires: a stall while playing. */
+const STALL = { stalled: true, playing: true };
 
 describe("usePlayback", () => {
   it("starts loading and asks for the movie and its stream URL in parallel, each with a signal", () => {
@@ -741,6 +799,9 @@ describe("usePlayback", () => {
 
   it("fails when the renewed URL errors again within a second of the previous renewal's position", async () => {
     // Asserts: state equals error/failed; createStreamUrl call count stays 2.
+    // The guard holds only while the failing URL is unexpired (#56), so the
+    // clock is set before the fixtures' expiresAt rather than left real.
+    setClock(CLOCK_START);
     const fake = fakeClient();
     const { result } = await renderReady(fake);
     act(() => {
@@ -1398,4 +1459,302 @@ describe("usePlayback start position", () => {
       });
     },
   );
+});
+
+/** {@link MOVIE} ready on {@link FIRST_URL}, from the start: the state a stall on it leaves alone. */
+const READY_ON_FIRST: PlaybackState = {
+  status: "ready",
+  title: "The Third Man",
+  streamUrl: FIRST_URL,
+  startAt: 0,
+  resume: false,
+  subtitleTracks: [],
+  audioTracks: [],
+  runtimeSeconds: 5460.5,
+  context: MOVIE_CONTEXT,
+};
+
+/**
+ * Renders the hook for {@link MOVIE_ITEM} and settles the first load with
+ * {@link MOVIE} and {@link FIRST_URL} expiring at `expiresAt`.
+ *
+ * @param fake - The fake client to render against.
+ * @param expiresAt - The first answer's `expiresAt`.
+ * @returns The `renderHook` result, in state `ready`.
+ */
+async function renderReadyUntil(
+  fake: FakeClient,
+  expiresAt: string,
+): Promise<ReturnType<typeof renderPlayback>> {
+  const rendered = renderPlayback(fake, MOVIE_ITEM);
+  await act(async () => {
+    nth(fake.metadata, 0).resolve(MOVIE);
+    nth(fake.streams, 0).resolve(streamUntil(FIRST_URL, expiresAt));
+  });
+  return rendered;
+}
+
+/**
+ * Renews the ready URL once through a media error at `position`, answers
+ * with {@link SECOND_URL} expiring at `expiresAt`, and confirms its metadata
+ * loaded, so only the expiry and position rules can still refuse.
+ *
+ * @param fake - The fake client the hook renders against.
+ * @param result - The hook's `renderHook` result.
+ * @param position - Where the error happens, in seconds.
+ * @param expiresAt - The renewal answer's `expiresAt`.
+ */
+async function renewOnceUntil(
+  fake: FakeClient,
+  result: Awaited<ReturnType<typeof renderReadyUntil>>["result"],
+  position: number,
+  expiresAt: string,
+): Promise<void> {
+  act(() => {
+    result.current.onMediaError(position);
+  });
+  await act(async () => {
+    nth(fake.streams, 1).resolve(streamUntil(SECOND_URL, expiresAt));
+  });
+  act(() => {
+    result.current.onMediaLoaded();
+  });
+}
+
+describe("usePlayback stalls and expiry (#56)", () => {
+  it("ignores a stall while the URL has not expired", async () => {
+    // Asserts: state equals the unchanged ready state; createStreamUrl call count stays 1.
+    setClock(CLOCK_START);
+    const fake = fakeClient();
+    const { result } = await renderReadyUntil(fake, "2026-08-14T22:05:00Z");
+
+    act(() => {
+      result.current.onMediaError(300, STALL);
+    });
+
+    expect(result.current.state).toEqual(READY_ON_FIRST);
+    expect(fake.createStreamUrl).toHaveBeenCalledTimes(1);
+  });
+
+  it("renews from the stall position and resumes once the URL has expired", async () => {
+    // Asserts: state while renewing and once renewed; createStreamUrl call count.
+    setClock(CLOCK_START);
+    const fake = fakeClient();
+    const { result } = await renderReadyUntil(fake, "2026-08-14T22:05:00Z");
+    vi.setSystemTime(Date.parse("2026-08-14T22:05:00.001Z"));
+
+    act(() => {
+      result.current.onMediaError(300, STALL);
+    });
+
+    expect(result.current.state).toEqual({
+      status: "renewing",
+      title: "The Third Man",
+      streamUrl: FIRST_URL,
+      startAt: 300,
+      subtitleTracks: [],
+      audioTracks: [],
+      runtimeSeconds: 5460.5,
+      context: MOVIE_CONTEXT,
+    });
+    expect(fake.createStreamUrl).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      nth(fake.streams, 1).resolve(
+        streamUntil(SECOND_URL, "2026-08-14T22:10:00Z"),
+      );
+    });
+
+    expect(result.current.state).toEqual({
+      ...READY_ON_FIRST,
+      streamUrl: SECOND_URL,
+      startAt: 300,
+      resume: true,
+    });
+  });
+
+  it("renews again at the previous renewal's position once the renewed URL has expired", async () => {
+    // Asserts: state while renewing and once renewed; createStreamUrl call count reaches 3.
+    setClock(CLOCK_START);
+    const fake = fakeClient();
+    const { result } = await renderReadyUntil(fake, "2026-08-14T22:05:00Z");
+    await renewOnceUntil(fake, result, 300, "2026-08-14T22:10:00Z");
+    vi.setSystemTime(Date.parse("2026-08-14T22:11:00Z"));
+
+    // A browser that stalled until the URL expired reports where it stopped.
+    act(() => {
+      result.current.onMediaError(300.4);
+    });
+
+    expect(result.current.state).toEqual({
+      status: "renewing",
+      title: "The Third Man",
+      streamUrl: SECOND_URL,
+      startAt: 300.4,
+      subtitleTracks: [],
+      audioTracks: [],
+      runtimeSeconds: 5460.5,
+      context: MOVIE_CONTEXT,
+    });
+    expect(fake.createStreamUrl).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      nth(fake.streams, 2).resolve(
+        streamUntil(THIRD_URL, "2026-08-14T22:16:00Z"),
+      );
+    });
+
+    expect(result.current.state).toEqual({
+      ...READY_ON_FIRST,
+      streamUrl: THIRD_URL,
+      startAt: 300.4,
+      resume: true,
+    });
+  });
+
+  it("still fails at the previous renewal's position while the renewed URL has not expired", async () => {
+    // Asserts: state equals error/failed; createStreamUrl call count stays 2.
+    setClock(CLOCK_START);
+    const fake = fakeClient();
+    const { result } = await renderReadyUntil(fake, "2026-08-14T22:05:00Z");
+    await renewOnceUntil(fake, result, 300, "2026-08-14T23:00:00Z");
+    vi.setSystemTime(Date.parse("2026-08-14T22:11:00Z"));
+
+    act(() => {
+      result.current.onMediaError(300.4);
+    });
+
+    expect(result.current.state).toEqual({ status: "error", kind: "failed" });
+    expect(fake.createStreamUrl).toHaveBeenCalledTimes(2);
+  });
+
+  it("still fails at the previous renewal's position within a minute of it, though every URL looks expired", async () => {
+    // Asserts: state equals error/failed; createStreamUrl call count stays 2.
+    // A device clock far ahead of the server's makes every URL look expired
+    // on arrival; the local minute since the last renewal keeps a file that
+    // fails at one spot from looping on fresh URLs.
+    setClock(CLOCK_START);
+    const fake = fakeClient();
+    const { result } = await renderReadyUntil(fake, "2026-08-14T21:00:00Z");
+    await renewOnceUntil(fake, result, 300, "2026-08-14T21:00:00Z");
+    vi.setSystemTime(Date.parse("2026-08-14T22:00:59Z"));
+
+    act(() => {
+      result.current.onMediaError(300.4);
+    });
+
+    expect(result.current.state).toEqual({ status: "error", kind: "failed" });
+    expect(fake.createStreamUrl).toHaveBeenCalledTimes(2);
+  });
+
+  it("renews at the previous renewal's position a minute after it when the URL has expired", async () => {
+    // Asserts: state is renewing; createStreamUrl call count reaches 3.
+    setClock(CLOCK_START);
+    const fake = fakeClient();
+    const { result } = await renderReadyUntil(fake, "2026-08-14T21:00:00Z");
+    await renewOnceUntil(fake, result, 300, "2026-08-14T21:00:00Z");
+    vi.setSystemTime(Date.parse("2026-08-14T22:01:00Z"));
+
+    act(() => {
+      result.current.onMediaError(300.4);
+    });
+
+    expect(result.current.state).toMatchObject({ status: "renewing" });
+    expect(fake.createStreamUrl).toHaveBeenCalledTimes(3);
+  });
+
+  it("ignores a stall once a short-lived first URL was renewed to a long-lived one", async () => {
+    // Asserts: state still ready on the renewed URL; createStreamUrl call count stays 2.
+    setClock(CLOCK_START);
+    const fake = fakeClient();
+    const { result } = await renderReadyUntil(fake, "2026-08-14T22:05:00Z");
+    await renewOnceUntil(fake, result, 100, "2026-08-14T23:00:00Z");
+    // Past the first URL's expiry, well before the renewed one's.
+    vi.setSystemTime(Date.parse("2026-08-14T22:11:00Z"));
+
+    act(() => {
+      result.current.onMediaError(400, STALL);
+    });
+
+    expect(result.current.state).toEqual({
+      ...READY_ON_FIRST,
+      streamUrl: SECOND_URL,
+      startAt: 100,
+      resume: true,
+    });
+    expect(fake.createStreamUrl).toHaveBeenCalledTimes(2);
+  });
+
+  it("renews on a stall once a long-lived first URL was renewed to a short-lived one that expired", async () => {
+    // Asserts: state renewing from the stall position; createStreamUrl call count reaches 3.
+    setClock(CLOCK_START);
+    const fake = fakeClient();
+    const { result } = await renderReadyUntil(fake, "2026-08-14T23:00:00Z");
+    await renewOnceUntil(fake, result, 100, "2026-08-14T22:05:00Z");
+    // Past the renewed URL's expiry, well before the first one's.
+    vi.setSystemTime(Date.parse("2026-08-14T22:11:00Z"));
+
+    act(() => {
+      result.current.onMediaError(400, STALL);
+    });
+
+    const { state } = result.current;
+    expect(state.status).toBe("renewing");
+    expect(state.status === "renewing" ? state.startAt : undefined).toBe(400);
+    expect(fake.createStreamUrl).toHaveBeenCalledTimes(3);
+  });
+
+  it("counts an expiresAt that does not parse as expired, so a stall renews", async () => {
+    // Asserts: state.status and startAt after the stall; createStreamUrl call count reaches 2.
+    setClock(CLOCK_START);
+    const fake = fakeClient();
+    const { result } = await renderReadyUntil(fake, "not a date");
+
+    act(() => {
+      result.current.onMediaError(300, STALL);
+    });
+
+    const { state } = result.current;
+    expect(state.status).toBe("renewing");
+    expect(state.status === "renewing" ? state.startAt : undefined).toBe(300);
+    expect(fake.createStreamUrl).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    {
+      label:
+        "ignores a stall on a new item whose URL has not expired, though the previous item's had",
+      firstExpiresAt: "2026-08-14T21:00:00Z",
+      nextExpiresAt: "2026-08-14T23:00:00Z",
+      status: "ready",
+      calls: 2,
+    },
+    {
+      label:
+        "renews on a stall on a new item whose URL has expired, though the previous item's had not",
+      firstExpiresAt: "2026-08-14T23:00:00Z",
+      nextExpiresAt: "2026-08-14T21:00:00Z",
+      status: "renewing",
+      calls: 3,
+    },
+  ])("$label", async ({ firstExpiresAt, nextExpiresAt, status, calls }) => {
+    // Asserts: state.status, state.streamUrl and createStreamUrl call count after a stall on the new item.
+    setClock(CLOCK_START);
+    const fake = fakeClient();
+    const { result, rerender } = await renderReadyUntil(fake, firstExpiresAt);
+
+    rerender({ current: { type: "movie", id: "43" } });
+    await act(async () => {
+      nth(fake.metadata, 1).resolve(OTHER_MOVIE);
+      nth(fake.streams, 1).resolve(streamUntil(SECOND_URL, nextExpiresAt));
+    });
+    act(() => {
+      result.current.onMediaError(300, STALL);
+    });
+
+    const { state } = result.current;
+    expect(state.status).toBe(status);
+    expect("streamUrl" in state ? state.streamUrl : undefined).toBe(SECOND_URL);
+    expect(fake.createStreamUrl).toHaveBeenCalledTimes(calls);
+  });
 });
