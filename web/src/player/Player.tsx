@@ -103,7 +103,10 @@ export interface PlayerProps {
   onLoaded?: () => void;
   /** Seconds to seek to once metadata loads; 0 (the default) plays from the start. */
   startAt?: number;
-  /** Whether to start playing once metadata loads, as after a renewal mid-playback. */
+  /**
+   * Whether a later metadata load, a renewed URL, starts playing again, as
+   * after a renewal mid-playback. The first load always plays (#53).
+   */
   resume?: boolean;
   /** The subtitle menu and the loaded track; without it, neither is shown. */
   subtitles?: PlayerSubtitles;
@@ -156,9 +159,10 @@ export const UP_NEXT_LEAD_SECONDS = 20;
  * The server never transcodes (ADR 0005), so the client hands the signed URL
  * to a `<video>` and lets the browser issue its own range requests. Obtaining
  * and renewing the URL is the caller's job (`usePlayback`); this component
- * makes no network call of its own. It reports the element's errors through
- * `onError` and, given a `startAt` and `resume`, picks up where a failed URL
- * left off.
+ * makes no network call of its own. A title plays as it opens, from `startAt`,
+ * once its metadata loads; a refused autoplay leaves it paused under its
+ * controls (#53). It reports the element's errors through `onError` and,
+ * given a `startAt` and `resume`, picks up where a failed URL left off.
  *
  * The `<video>` has no native controls: {@link PlayerOverlay} draws Back and
  * the title line, play and the ten-second skips, the scrubber, volume, full
@@ -573,10 +577,15 @@ export function Player({
     if (startAt > 0) {
       element.currentTime = startAt;
     }
-    if (resume) {
+    // The first load plays a title as it opens (#53); a later one, a renewed
+    // URL, plays only if the video was playing. Played on the element, not
+    // through `togglePlay`, so it never asks for full screen (#30): a browser
+    // grants that only to a press.
+    if (resume || !loaded) {
       // A refused autoplay leaves the video paused under its controls; the
       // viewer presses play. Nothing to report, and nothing may be logged here.
-      element.play().catch(() => undefined);
+      // `?.`: older Safari, and jsdom, return no promise, as in `mediaControls`.
+      element.play()?.catch(() => undefined);
     }
     markLoaded();
     setLoaded(true);

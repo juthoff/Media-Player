@@ -17,8 +17,9 @@
  * 5. Loaded metadata on a renewed URL seeks and resumes: the video's
  *    `currentTime`, the number of calls to `play` and the `currentTime` it saw,
  *    and the number of calls to `onLoaded`, made after `play`.
- * 6. Loaded metadata on a fresh URL neither seeks nor plays: `currentTime`, the
- *    number of calls to `play`, and the number of calls to `onLoaded`.
+ * 6. The first loaded metadata without resume plays at once but does not seek
+ *    (#53): `currentTime` (still 0), the number of calls to `play` (one), and
+ *    the number of calls to `onLoaded`, made after `play`.
  * 7. A refused `play()` is swallowed quietly: the number of calls to `play`,
  *    `onLoaded`, and every `console` method (Vitest fails the run on an
  *    unhandled rejection, so a leaked rejection fails this test too).
@@ -398,6 +399,28 @@
  * 111. The Up next card's `Play now` in full screen hands over the same way
  *      and the late exit does not leave either: `location.hash` (`next.href`)
  *      and `onLeave`'s call count (none) after the click and after the exit.
+ *
+ * Autoplay when a title opens (#53): the first `loadedmetadata` of a player
+ * plays by itself, resume or not; a later one (a renewed URL on the same
+ * `<video>`) plays only with `resume`:
+ * 112. The first load with `startAt` and no `resume` seeks, then plays: the
+ *      video's `currentTime`, the number of calls to `play` and the
+ *      `currentTime` it saw.
+ * 113. A refused autoplay is swallowed and leaves the overlay's Play to the
+ *      viewer: no unhandled rejection, the calls to every `console` method
+ *      (none), the button named `Play` while paused, and the number of calls
+ *      to `play` after the load (one) and after pressing Play (two).
+ * 114. A renewed URL's load plays again only with `resume`: the number of
+ *      calls to `play` after the first load (one), after a renewal without
+ *      `resume` (still one), and after one with it (two).
+ * 115. With `fullscreenOnPlay`, autoplay never asks for full screen, but the
+ *      first pressed Play still does (#30), in either kind of browser: the
+ *      number of calls to `play`, `requestFullscreen` and
+ *      `webkitEnterFullscreen` after the load (one, none, none) and after
+ *      pressing Play (two, and one call of the browser's kind).
+ *
+ * Since the first load plays, every test that fires `loadedmetadata` stubs
+ * `play`, which jsdom does not implement.
  */
 import type { components } from "@media-player/api-client";
 import {
@@ -637,8 +660,8 @@ describe("Player", () => {
     expect(playOrder).toBeLessThan(loadedOrder);
   });
 
-  it("neither seeks nor plays on a fresh URL but still reports it loaded", () => {
-    // Asserts: video.currentTime unchanged; play call count zero; onLoaded call count.
+  it("plays a title as it opens without seeking, then reports it loaded", () => {
+    // Asserts: video.currentTime unchanged; play call count one; onLoaded call count and order after play.
     const play = vi
       .spyOn(HTMLMediaElement.prototype, "play")
       .mockImplementation(() => Promise.resolve());
@@ -652,8 +675,13 @@ describe("Player", () => {
     fireEvent.loadedMetadata(video);
 
     expect(video.currentTime).toBe(0);
-    expect(play).not.toHaveBeenCalled();
+    expect(play).toHaveBeenCalledTimes(1);
     expect(onLoaded).toHaveBeenCalledTimes(1);
+    const playOrder =
+      play.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY;
+    const loadedOrder =
+      onLoaded.mock.invocationCallOrder[0] ?? Number.NEGATIVE_INFINITY;
+    expect(playOrder).toBeLessThan(loadedOrder);
   });
 
   it("swallows a refused play() without an unhandled rejection or a console message", async () => {
@@ -1075,6 +1103,11 @@ function audioMenu(): HTMLSelectElement | null {
 }
 
 describe("Player audio", () => {
+  beforeEach(() => {
+    // The first loadedmetadata plays (#53), and jsdom implements no play().
+    stubPlayback();
+  });
+
   it("shows no Audio menu without the audio prop, even once metadata loads", () => {
     // Asserts: the combobox named Audio is absent.
     const { container } = render(
@@ -1231,6 +1264,11 @@ describe("Player audio", () => {
 });
 
 describe("Player audio after metadata has loaded", () => {
+  beforeEach(() => {
+    // The first loadedmetadata plays (#53), and jsdom implements no play().
+    stubPlayback();
+  });
+
   it("hides the Audio menu once the tracks no longer line up with the browser's list", () => {
     // Asserts: the combobox named Audio before and after a rerender with three tracks.
     const { container, rerender } = render(
@@ -1340,6 +1378,11 @@ function eventedBrowserList(length: number): {
 }
 
 describe("Player audio switched in the native controls", () => {
+  beforeEach(() => {
+    // The first loadedmetadata plays (#53), and jsdom implements no play().
+    stubPlayback();
+  });
+
   it("reports a track Safari's own picker switched to as the viewer's choice", () => {
     // Asserts: onSelect call count and argument after the list's change event.
     const onSelect = vi.fn();
@@ -1797,6 +1840,8 @@ describe("Player overlay", () => {
 
   it("follows the media events", () => {
     // Asserts: Play/Pause button; elapsed; Seek max and remaining; buffered width; Volume valuetext and Mute/Unmute.
+    // The loadedmetadata below plays (#53), and jsdom implements no play().
+    stubPlayback();
     const { video, root } = renderPlayer();
     expect(button("Play")).toBeDefined();
 
@@ -2253,6 +2298,8 @@ describe("Player leaving full screen on a phone or tablet", () => {
     // Asserts: location.hash and onLeave's call count after the click, then after the browser's late fullscreenchange to none.
     stubRequestFullscreen();
     const { setFullscreenElement } = stubDocumentFullscreen();
+    // The loadedmetadata below plays (#53), and jsdom implements no play().
+    stubPlayback();
     window.location.hash = PLAY_HASH;
     const onLeave = vi.fn<(href: string) => void>();
     const { root, video } = renderPlayer({
@@ -2279,6 +2326,8 @@ describe("Player leaving full screen on a phone or tablet", () => {
     // Asserts: location.hash and onLeave's call count after the click, then after the browser's late fullscreenchange to none.
     stubRequestFullscreen();
     const { setFullscreenElement } = stubDocumentFullscreen();
+    // The loadedmetadata below plays (#53), and jsdom implements no play().
+    stubPlayback();
     window.location.hash = PLAY_HASH;
     const onLeave = vi.fn<(href: string) => void>();
     const { root, video } = renderPlayer({
@@ -2671,6 +2720,11 @@ describe("Player announcements", () => {
 });
 
 describe("Player panel", () => {
+  beforeEach(() => {
+    // The first loadedmetadata plays (#53), and jsdom implements no play().
+    stubPlayback();
+  });
+
   it("offers the panel with subtitle tracks, and not without any", () => {
     // Asserts: the button named Audio & subtitles with one track, with none, and with an empty list.
     renderPlayer({ subtitles: cKeySubtitles(1, vi.fn()) });
@@ -2783,6 +2837,8 @@ describe("Player progress samples", () => {
     vi.useFakeTimers({
       toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
     });
+    // The first loadedmetadata plays (#53), and jsdom implements no play().
+    stubPlayback();
   });
 
   afterEach(() => {
@@ -3005,6 +3061,8 @@ describe("Player next episode", () => {
       value: "visible",
       configurable: true,
     });
+    // The first loadedmetadata plays (#53), and jsdom implements no play().
+    stubPlayback();
   });
 
   afterEach(() => {
@@ -4010,4 +4068,120 @@ describe("Player click and tap on the video", () => {
     fireEvent.click(bottom);
     expect(overlayHidden(root)).toBe(false);
   });
+});
+
+describe("Player autoplay on open", () => {
+  it("seeks to startAt and then plays as a title opens without resume", () => {
+    // Asserts: video.currentTime; play call count and the currentTime it saw.
+    const seenAtPlay: number[] = [];
+    const play = vi
+      .spyOn(HTMLMediaElement.prototype, "play")
+      .mockImplementation(function (this: HTMLMediaElement) {
+        seenAtPlay.push(this.currentTime);
+        return Promise.resolve();
+      });
+    const { container } = render(
+      <Player title="Film" streamUrl={STREAM_URL} startAt={25} />,
+    );
+    const video = onlyVideo(container);
+    stubCurrentTime(video, 0);
+
+    fireEvent.loadedMetadata(video);
+
+    expect(video.currentTime).toBe(25);
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(seenAtPlay).toEqual([25]);
+  });
+
+  it("swallows a refused autoplay quietly and leaves Play to the viewer", async () => {
+    // Asserts: no console calls of any method; play call count after the load and after pressing Play; the Play button while paused.
+    const spies = CONSOLE_METHODS.map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => undefined),
+    );
+    const play = vi
+      .spyOn(HTMLMediaElement.prototype, "play")
+      .mockImplementation(() =>
+        Promise.reject(new DOMException("autoplay refused", "NotAllowedError")),
+      );
+    const { video } = renderPlayer();
+
+    fireEvent.loadedMetadata(video);
+    // Lets the rejection's handlers run; a leaked one fails the run.
+    await flush();
+
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
+    // Still paused, so the control still offers Play, not Pause.
+    expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
+
+    fireEvent.click(button("Play"));
+    await flush();
+
+    expect(play).toHaveBeenCalledTimes(2);
+  });
+
+  it("plays a renewed URL's load again only when asked to resume", () => {
+    // Asserts: play call count after the first load, a renewal without resume, and one with resume.
+    const { play } = stubPlayback();
+    const { container, rerender } = render(
+      <Player title="Film" streamUrl={STREAM_URL} />,
+    );
+    const video = onlyVideo(container);
+    stubCurrentTime(video, 0);
+
+    fireEvent.loadedMetadata(video);
+    expect(play).toHaveBeenCalledTimes(1);
+
+    // Renewed after an error while paused: the page asks for no resume.
+    rerender(
+      <Player
+        title="Film"
+        streamUrl="/stream/renewed.sig"
+        startAt={12}
+        resume={false}
+      />,
+    );
+    fireEvent.loadedMetadata(video);
+    expect(play).toHaveBeenCalledTimes(1);
+
+    // Renewed after an error while playing: the page asks to resume.
+    rerender(
+      <Player
+        title="Film"
+        streamUrl="/stream/renewed-again.sig"
+        startAt={12}
+        resume
+      />,
+    );
+    fireEvent.loadedMetadata(video);
+    expect(play).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { browserKind: "element full screen", element: true },
+    { browserKind: "only Safari's player", element: false },
+  ])(
+    "asks for no full screen as it autoplays, but the first pressed Play still does, with $browserKind",
+    ({ element }) => {
+      // Asserts: play's, requestFullscreen's and webkitEnterFullscreen's call counts after the load and after pressing Play.
+      const request = element ? stubRequestFullscreen() : vi.fn();
+      const enter = element ? vi.fn() : stubVideoFullscreen();
+      stubDocumentFullscreen();
+      const { play } = stubPlayback();
+      const { video } = renderPlayer({ fullscreenOnPlay: true });
+
+      fireEvent.loadedMetadata(video);
+
+      expect(play).toHaveBeenCalledTimes(1);
+      expect(request).not.toHaveBeenCalled();
+      expect(enter).not.toHaveBeenCalled();
+
+      // A refused or not yet started autoplay leaves the video paused.
+      fireEvent.click(button("Play"));
+
+      expect(play).toHaveBeenCalledTimes(2);
+      expect(request).toHaveBeenCalledTimes(element ? 1 : 0);
+      expect(enter).toHaveBeenCalledTimes(element ? 0 : 1);
+    },
+  );
 });

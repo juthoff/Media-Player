@@ -31,7 +31,7 @@
  */
 import { composeStories } from "@storybook/react-vite";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { FIXTURE_STREAM_URL } from "./Player.stories";
 import * as stories from "./PlayerPage.stories";
@@ -61,6 +61,7 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   sessionStorage.clear();
+  vi.restoreAllMocks();
 });
 
 /**
@@ -177,6 +178,9 @@ describe("PlayerPage stories", () => {
       })),
       configurable: true,
     });
+
+    // The first load plays (#53), and jsdom does not implement play().
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
 
     fireEvent.loadedMetadata(video);
     fireEvent.click(screen.getByRole("button", { name: "Audio & subtitles" }));
