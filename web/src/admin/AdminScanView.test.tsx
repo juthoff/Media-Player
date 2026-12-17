@@ -60,6 +60,11 @@
  *     later.`, the absence of the `status` role and the `Admin token` field,
  *     and the buttons' names (`Done` alone); a rerender from running to lost
  *     focuses the element reading that sentence.
+ * 16. Running shows an indeterminate progress bar beside its status line
+ *     (#45), with and without counts: the `progressbar` role named `Scan
+ *     progress`, its `tagName` (`PROGRESS`), the absence of its `value`
+ *     attribute, and that the `status` element does not contain it; form,
+ *     completed, failed and lost show no `progressbar` role.
  *
  * Out of scope: how the states follow one another and the API calls behind
  * them (`AdminScanPage.test.tsx`), and the Storybook stories
@@ -455,6 +460,34 @@ describe("AdminScanView", () => {
         "Found 412 files, 3 added, 1 updated, 0 removed.",
       );
     });
+  });
+
+  describe("progress bar", () => {
+    it.each([
+      { label: "before any count is known", state: { status: "running" } },
+      { label: "with counts", state: running() },
+    ] satisfies { label: string; state: AdminScanViewState }[])(
+      "shows an indeterminate Scan progress bar outside the status while running $label",
+      ({ state }) => {
+        // Asserts: progressbar named Scan progress; its tagName; absence of its value attribute; the status does not contain it.
+        renderView(state);
+
+        const bar = screen.getByRole("progressbar", { name: "Scan progress" });
+        expect(bar.tagName).toBe("PROGRESS");
+        expect(bar.hasAttribute("value")).toBe(false);
+        expect(screen.getByRole("status").contains(bar)).toBe(false);
+      },
+    );
+
+    it.each(EVERY_STATE.filter((state) => state.status !== "running"))(
+      "shows no progress bar in the $status state",
+      (state) => {
+        // Asserts: absence of the progressbar role.
+        renderView(state);
+
+        expect(screen.queryByRole("progressbar")).toBeNull();
+      },
+    );
   });
 
   describe("completed", () => {

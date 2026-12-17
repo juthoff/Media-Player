@@ -34,7 +34,8 @@ export interface LibraryCounts {
  * What the rescan screen shows (#11). `form` asks for the admin token,
  * `starting` while `startScan` is in flight, with the last attempt's error:
  * `unauthorized` (the server refused the token) or `failed` (anything else).
- * `running` shows the counts so far, once the server reports them.
+ * `running` shows an indeterminate progress bar at once and the counts so
+ * far once the server reports them (#45).
  * `completed` lists each library's counts and the unmatched total; `failed`
  * gives the server's reason, when it named one, and the libraries the run
  * did reconcile. `lost` says the page gave up asking after the server stayed
@@ -153,11 +154,22 @@ export function AdminScanView(props: AdminScanViewProps): ReactElement {
         />
       )}
       {state.status === "running" && (
-        <p ref={progress} tabIndex={-1} role="status">
-          Scanning…
-          {state.filesSeen !== undefined &&
-            ` Found ${state.filesSeen} files, ${state.filesAdded ?? 0} added, ${state.filesUpdated ?? 0} updated, ${state.filesRemoved ?? 0} removed.`}
-        </p>
+        <>
+          <p ref={progress} tabIndex={-1} role="status">
+            Scanning…
+            {state.filesSeen !== undefined &&
+              ` Found ${state.filesSeen} files, ${state.filesAdded ?? 0} added, ${state.filesUpdated ?? 0} updated, ${state.filesRemoved ?? 0} removed.`}
+          </p>
+          {/*
+            Indeterminate (no value): ScanStatus reports counts so far but no
+            total to fill towards (#45). Outside the status, so only the
+            status line is announced on each poll.
+          */}
+          <progress
+            className="auth-card__progress"
+            aria-label="Scan progress"
+          />
+        </>
       )}
       {state.status === "completed" && (
         <>

@@ -30,6 +30,10 @@
  * 11. Rendering any story and pressing its buttons persists nothing and
  *     fetches nothing: per story, `localStorage.length`,
  *     `sessionStorage.length` and the number of calls to a stubbed `fetch`.
+ * 12. `Running` and `RunningWithoutCounts` show the indeterminate progress bar
+ *     (#45) and `Completed`, `ScanFailed` and `Lost` do not: the
+ *     `progressbar` role named `Scan progress` and the absence of its `value`
+ *     attribute; the absence of any `progressbar` role.
  *
  * Out of scope: message wording beyond the checks above and callback
  * behaviour (`AdminScanView.test.tsx`), and the Storybook UI and its addons,
@@ -193,6 +197,29 @@ describe("AdminScanView stories", () => {
     ).not.toBeNull();
     expect(screen.getByRole("button", { name: "Done" })).not.toBeNull();
   });
+
+  it.each(["Running", "RunningWithoutCounts"] as const)(
+    "renders %s with an indeterminate Scan progress bar",
+    (name) => {
+      // Asserts: progressbar named Scan progress; absence of its value attribute.
+      const Story = composed[name];
+      render(<Story />);
+
+      const bar = screen.getByRole("progressbar", { name: "Scan progress" });
+      expect(bar.hasAttribute("value")).toBe(false);
+    },
+  );
+
+  it.each(["Completed", "ScanFailed", "Lost"] as const)(
+    "renders %s with no progress bar",
+    (name) => {
+      // Asserts: absence of the progressbar role.
+      const Story = composed[name];
+      render(<Story />);
+
+      expect(screen.queryByRole("progressbar")).toBeNull();
+    },
+  );
 
   it("persists nothing and fetches nothing when any story renders and its buttons are pressed", () => {
     // Asserts: per story, localStorage.length, sessionStorage.length and stubbed fetch call count.
