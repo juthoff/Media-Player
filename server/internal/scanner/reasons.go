@@ -9,7 +9,13 @@ import "unicode/utf8"
 // thing: they are persisted in unmatched_file.reason and served to clients as
 // UnmatchedFile.reason, which makes them API text rather than diagnostics.
 // Changing one leaves rows written by an older build reading differently, so
-// the set is kept visible at once.
+// the set is kept visible at once. The web client also keys its "How to fix"
+// hints on these exact texts (web/src/admin/unmatchedHints.ts), and its test
+// reads this file: a reworded or new reason needs a hint there too, and each
+// Reason declaration must stay one plain double-quoted literal for that test
+// to parse it. The client recognises each …Indexed text as its base reason
+// plus "; this file is one the library currently plays", so that shape is
+// load-bearing too.
 //
 // None of them contains a path, a folder name, an extension, or anything else
 // copied off the mount. UnmatchedFile.Path is where a name goes, and a name on a

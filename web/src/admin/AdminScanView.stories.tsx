@@ -2,8 +2,9 @@
  * Storybook stories for {@link AdminScanView}, one per state of the
  * operator's rescan screen (#11): the form ready to start, starting, its two
  * errors, a scan running with and without counts, a completed scan (with a
- * left-to-right and a right-to-left library name), and a failed one with and
- * without the server's reason.
+ * left-to-right and a right-to-left library name, with its unmatched files
+ * listed, and with that list truncated), and a failed one with and without
+ * the server's reason.
  *
  * The view is stateless, so every story is a fixture state; typing and the
  * buttons log actions but change nothing, and nothing is stored or fetched.
@@ -24,6 +25,7 @@ import {
   type AdminScanViewState,
   AdminScanView,
   type LibraryCounts,
+  type UnmatchedEntry,
 } from "./AdminScanView";
 
 /**
@@ -127,7 +129,13 @@ export const Running: Story = {
 /** The scan finished: each library's counts and the unmatched total. */
 export const Completed: Story = {
   args: {
-    state: { status: "completed", libraries: LIBRARIES, unmatchedCount: 2 },
+    state: {
+      status: "completed",
+      libraries: LIBRARIES,
+      unmatchedCount: 2,
+      unmatched: [],
+      unmatchedTruncated: false,
+    },
   },
 };
 
@@ -138,6 +146,61 @@ export const CompletedRtlName: Story = {
       status: "completed",
       libraries: [{ ...MOVIES, name: "סרטים" }],
       unmatchedCount: 0,
+      unmatched: [],
+      unmatchedTruncated: false,
+    },
+  },
+};
+
+/**
+ * Three entries a scan could not place, each with a reason text the server
+ * really sends, so each shows its "How to fix" hint: an episode in the Series
+ * library with no season folder, a whole-root condition with no path (the
+ * walk stopping early), and an episode the library plays withheld beside a
+ * lookalike, its path holding markup that must show literally.
+ */
+const UNMATCHED: UnmatchedEntry[] = [
+  {
+    path: "Show/Episode 01.mkv",
+    reason: "no season folder above the file",
+    libraryId: "lib-2",
+  },
+  {
+    path: "",
+    reason:
+      "the scan stopped early because this library holds more files than one scan will process",
+    libraryId: "lib-1",
+  },
+  {
+    path: "Show/Season 01/01 - <b>x</b>.mkv",
+    reason:
+      "more than one file in this season claims this episode number, and at least two of their names look the same or differ only by extension, leading zeros or punctuation around the title, or one of their titles mixes writing systems not normally used together; this file is one the library currently plays",
+    libraryId: "lib-2",
+  },
+];
+
+/** The scan finished with files it could not place, listed in a closed disclosure. */
+export const CompletedWithUnmatched: Story = {
+  args: {
+    state: {
+      status: "completed",
+      libraries: LIBRARIES,
+      unmatchedCount: UNMATCHED.length,
+      unmatched: UNMATCHED,
+      unmatchedTruncated: false,
+    },
+  },
+};
+
+/** The server cut the unmatched list short: it shows the first of many more. */
+export const CompletedTruncated: Story = {
+  args: {
+    state: {
+      status: "completed",
+      libraries: LIBRARIES,
+      unmatchedCount: 640,
+      unmatched: UNMATCHED,
+      unmatchedTruncated: true,
     },
   },
 };

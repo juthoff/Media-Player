@@ -65,16 +65,52 @@
  *     progress`, its `tagName` (`PROGRESS`), the absence of its `value`
  *     attribute, and that the `status` element does not contain it; form,
  *     completed, failed and lost show no `progressbar` role.
+ * 17. Completed with unmatched files offers them in a closed native
+ *     disclosure: the number of `details` elements (1), its `open` flag
+ *     (false), its `summary`'s `textContent` (`Show unmatched files`), the
+ *     list named `Unmatched files` inside it, and its `li` count and order
+ *     (each item's isolates); the `Unmatched files: N` line is still shown.
+ * 18. Each unmatched item draws its path and reason in isolates, after its
+ *     library's name when `libraryId` names a library in `libraries`: the
+ *     item's isolates' text (`[name, path, reason]`, or `[path, reason]` for
+ *     an unknown or missing `libraryId`); markup in a path or reason is
+ *     literal: the isolates' text and the number of `<b>` elements (0).
+ * 19. An empty path reads `No path given`, as plain text: the item's
+ *     `textContent` holds `No path given` and its isolates' text is the
+ *     library name and the reason alone.
+ * 20. A truncated list says how much it shows: inside the `details`, the
+ *     element whose whole text is `Showing the first 2 of 640.`; untruncated,
+ *     the container's `textContent` holds no `Showing the first`.
+ * 21. Completed with no unmatched entries shows no disclosure: the absence of
+ *     any `details` element and of a list named `Unmatched files`, and the
+ *     text `Unmatched files: 2`.
+ * 22. An entry whose reason the server sends gets a "How to fix" line as
+ *     plain text: inside its `li`, the element whose whole text is `How to
+ *     fix: ` plus `unmatchedHint(reason)`, and the item's isolates' text still
+ *     `[name, path, reason]`; an entry with a reason the server never sends
+ *     has no `How to fix` in its `li`'s `textContent`.
  *
  * Out of scope: how the states follow one another and the API calls behind
- * them (`AdminScanPage.test.tsx`), and the Storybook stories
- * (`AdminScanView.stories.test.tsx`).
+ * them (`AdminScanPage.test.tsx`), the Storybook stories
+ * (`AdminScanView.stories.test.tsx`), and which hint each reason gets
+ * (`unmatchedHints.test.ts`).
  */
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import { byWholeText, isolatedTexts, watchSubmits } from "../testing/dom";
-import { AdminScanView, type AdminScanViewState } from "./AdminScanView";
+import {
+  AdminScanView,
+  type AdminScanViewState,
+  type UnmatchedEntry,
+} from "./AdminScanView";
+import { unmatchedHint } from "./unmatchedHints";
 
 /** The admin token typed into the form in these tests; a fixture, never a real one. */
 const ADMIN_TOKEN = "admin-scan-fixture-token";
@@ -179,8 +215,8 @@ function running(overrides: Partial<RunningState> = {}): RunningState {
 }
 
 /**
- * Builds a completed state for {@link LIBRARIES} with two unmatched files,
- * changed by `overrides`.
+ * Builds a completed state for {@link LIBRARIES} with two unmatched files
+ * counted but none listed, changed by `overrides`.
  *
  * @param overrides - The fields that differ from those defaults.
  * @returns The state.
@@ -190,8 +226,64 @@ function completed(overrides: Partial<CompletedState> = {}): CompletedState {
     status: "completed",
     libraries: LIBRARIES,
     unmatchedCount: 2,
+    unmatched: [],
+    unmatchedTruncated: false,
     ...overrides,
   };
+}
+
+/**
+ * An episode the Series library (`lib-2`) could not place, for a reason the
+ * server sends, so it has a hint.
+ */
+const EPISODE_ENTRY: UnmatchedEntry = {
+  path: "Show/Episode 01.mkv",
+  reason: "no season folder above the file",
+  libraryId: "lib-2",
+};
+
+/**
+ * A file with no `libraryId`, so no library name is shown for it, for a
+ * reason the server never sends, so it has no hint.
+ */
+const ORPHAN_ENTRY: UnmatchedEntry = {
+  path: "loose/clip.mkv",
+  reason: "not a recognised title",
+};
+
+/** The text a truncated list's note starts with. */
+const TRUNCATION_PREFIX = "Showing the first";
+
+/**
+ * Returns the one `details` element in `container`, failing the test when
+ * there is not exactly one.
+ *
+ * @param container - The render's container.
+ * @returns The disclosure.
+ */
+function disclosure(container: HTMLElement): HTMLDetailsElement {
+  const all = container.querySelectorAll("details");
+  expect(all.length).toBe(1);
+  return all[0] as HTMLDetailsElement;
+}
+
+/**
+ * The direct items of the list named `Unmatched files` inside `scope`. The
+ * list sits in a closed `details`, so hidden elements are included in the
+ * query: whether jsdom counts a closed disclosure's content as hidden is not
+ * what these tests are about.
+ *
+ * @param scope - The element to search.
+ * @returns Its `li` children, in order.
+ */
+function unmatchedItems(scope: HTMLElement): HTMLElement[] {
+  const list = within(scope).getByRole("list", {
+    name: "Unmatched files",
+    hidden: true,
+  });
+  return Array.from(list.children).filter(
+    (child): child is HTMLElement => child.tagName === "LI",
+  );
 }
 
 /**
@@ -518,6 +610,157 @@ describe("AdminScanView", () => {
         expect(container.querySelectorAll("b").length).toBe(0);
       },
     );
+  });
+
+  describe("unmatched files", () => {
+    it("offers the unmatched files in a closed Show unmatched files disclosure, one item per entry in order", () => {
+      // Asserts: details count; details open flag; summary textContent; the Unmatched files list inside the details; its li count and order; the text Unmatched files: 2.
+      const { container } = renderView(
+        completed({ unmatched: [EPISODE_ENTRY, ORPHAN_ENTRY] }),
+      );
+
+      const details = disclosure(container);
+      expect(details.open).toBe(false);
+      expect(details.querySelector("summary")?.textContent).toBe(
+        "Show unmatched files",
+      );
+      const items = unmatchedItems(details);
+      expect(items.map((item) => isolatedTexts(item))).toEqual([
+        ["Series", EPISODE_ENTRY.path, EPISODE_ENTRY.reason],
+        [ORPHAN_ENTRY.path, ORPHAN_ENTRY.reason],
+      ]);
+      expect(
+        screen.getByText(byWholeText("Unmatched files: 2")),
+      ).not.toBeNull();
+    });
+
+    it.each([
+      { label: "a libraryId no library has", libraryId: "lib-unknown" },
+      { label: "no libraryId", libraryId: undefined },
+    ])(
+      "shows only the path and reason in isolates for $label",
+      ({ libraryId }) => {
+        // Asserts: the item's isolates' text.
+        const { container } = renderView(
+          completed({ unmatched: [{ ...EPISODE_ENTRY, libraryId }] }),
+        );
+
+        const [item] = unmatchedItems(container);
+        expect(isolatedTexts(item as HTMLElement)).toEqual([
+          EPISODE_ENTRY.path,
+          EPISODE_ENTRY.reason,
+        ]);
+      },
+    );
+
+    it("draws markup in a path and a reason literally in their isolates", () => {
+      // Asserts: the item's isolates' text; the count of <b> elements.
+      const { container } = renderView(
+        completed({
+          unmatched: [{ path: "<b>x</b>.mkv", reason: "<b>y</b>" }],
+        }),
+      );
+
+      const [item] = unmatchedItems(container);
+      expect(isolatedTexts(item as HTMLElement)).toEqual([
+        "<b>x</b>.mkv",
+        "<b>y</b>",
+      ]);
+      expect(container.querySelectorAll("b").length).toBe(0);
+    });
+
+    it("reads No path given, as plain text, for an entry with an empty path", () => {
+      // Asserts: the item's textContent holds No path given; the item's isolates' text (library name and reason only).
+      const { container } = renderView(
+        completed({
+          unmatched: [
+            {
+              path: "",
+              reason: "library root is empty",
+              libraryId: "lib-1",
+            },
+          ],
+        }),
+      );
+
+      const [item] = unmatchedItems(container);
+      expect(item?.textContent).toContain("No path given");
+      expect(isolatedTexts(item as HTMLElement)).toEqual([
+        "Movies",
+        "library root is empty",
+      ]);
+    });
+
+    it("says it shows the first entries of the total when the list was truncated", () => {
+      // Asserts: inside the details, the element whose whole text is Showing the first 2 of 640.
+      const { container } = renderView(
+        completed({
+          unmatchedCount: 640,
+          unmatched: [EPISODE_ENTRY, ORPHAN_ENTRY],
+          unmatchedTruncated: true,
+        }),
+      );
+
+      expect(
+        within(disclosure(container)).getByText(
+          byWholeText("Showing the first 2 of 640."),
+        ),
+      ).not.toBeNull();
+    });
+
+    it("says nothing about truncation when the list is whole", () => {
+      // Asserts: the details exist; the container's textContent holds no Showing the first.
+      const { container } = renderView(
+        completed({ unmatched: [EPISODE_ENTRY, ORPHAN_ENTRY] }),
+      );
+
+      disclosure(container);
+      expect(container.textContent).not.toContain(TRUNCATION_PREFIX);
+    });
+
+    it("adds a plain-text How to fix line to an entry whose reason the server sends", () => {
+      // Asserts: inside the item, the element whose whole text is How to fix: plus the hint; the item's isolates' text.
+      const { container } = renderView(
+        completed({ unmatched: [EPISODE_ENTRY] }),
+      );
+      const hint = unmatchedHint(EPISODE_ENTRY.reason);
+
+      const [item] = unmatchedItems(container);
+      expect(hint).toBeDefined();
+      expect(
+        within(item as HTMLElement).getByText(
+          byWholeText(`How to fix: ${hint ?? ""}`),
+        ),
+      ).not.toBeNull();
+      expect(isolatedTexts(item as HTMLElement)).toEqual([
+        "Series",
+        EPISODE_ENTRY.path,
+        EPISODE_ENTRY.reason,
+      ]);
+    });
+
+    it("adds no How to fix line to an entry whose reason the server never sends", () => {
+      // Asserts: the item's textContent holds no How to fix.
+      const { container } = renderView(
+        completed({ unmatched: [ORPHAN_ENTRY] }),
+      );
+
+      const [item] = unmatchedItems(container);
+      expect(item?.textContent).not.toContain("How to fix");
+    });
+
+    it("shows no disclosure and no unmatched list when no entries are listed, keeping the total", () => {
+      // Asserts: count of details elements; absence of the Unmatched files list; the text Unmatched files: 2.
+      const { container } = renderView(completed());
+
+      expect(container.querySelectorAll("details").length).toBe(0);
+      expect(
+        screen.queryByRole("list", { name: "Unmatched files", hidden: true }),
+      ).toBeNull();
+      expect(
+        screen.getByText(byWholeText("Unmatched files: 2")),
+      ).not.toBeNull();
+    });
   });
 
   describe("failed", () => {

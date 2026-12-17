@@ -15,14 +15,16 @@ until it ends (#11).
 | `AdminPairingView.stories.tsx` | One story per state, both Copy outcomes and a right-to-left name. |
 | `AdminPairingView.stories.test.tsx` | Renders every story and checks what each one promises. |
 | `AdminPairingPage.tsx` | `AdminPairingPage({ client, clipboard?, now? })`: the container that calls `issuePairing`, drops the code at its expiry (re-checked when the tab becomes visible) and copies it, and forgets the admin token on Done. |
-| `AdminScanView.tsx` | `AdminScanView({ state, onAdminTokenChange, onStart, onDone })`: the stateless rescan screen (#11): the token form, the running scan's counts in a status with an indeterminate progress bar beside it (#45), and the result, each library's counts with its name isolated, the unmatched total, or the server's isolated reason for a failure. |
-| `AdminScanView.test.tsx` | The region and the link to pairing, the password field and its absent `value` attribute, starting and its guards, both form errors, running with and without counts and its progress bar (indeterminate, outside the status, absent in every other state), completed and failed with their lists and isolates, Done, focus moving only on a status change, and nothing stored or fetched. |
-| `AdminScanView.stories.tsx` | One story per state: the form, starting, both errors, running with and without counts, completed (also with a right-to-left name), failed with and without a reason, and lost contact. |
+| `AdminScanView.tsx` | `AdminScanView({ state, onAdminTokenChange, onStart, onDone })`: the stateless rescan screen (#11): the token form, the running scan's counts in a status with an indeterminate progress bar beside it (#45), and the result, each library's counts with its name isolated, the unmatched total and the unmatched files behind a closed disclosure, each with a `How to fix:` hint when its reason is known, or the server's isolated reason for a failure. |
+| `AdminScanView.test.tsx` | The region and the link to pairing, the password field and its absent `value` attribute, starting and its guards, both form errors, running with and without counts and its progress bar (indeterminate, outside the status, absent in every other state), completed and failed with their lists and isolates, the unmatched files' disclosure (order, library name, `No path given`, markup drawn literally, the truncation line, none when empty, a plain-text `How to fix:` line only for a known reason), Done, focus moving only on a status change, and nothing stored or fetched. |
+| `AdminScanView.stories.tsx` | One story per state: the form, starting, both errors, running with and without counts, completed (also with a right-to-left name, with unmatched files, and with a truncated list of them), failed with and without a reason, and lost contact. |
 | `AdminScanView.stories.test.tsx` | Renders every story and checks what each one promises, the progress bar in both running stories and in no finished one included. |
 | `AdminScanPage.tsx` | `AdminScanPage({ client, pollMs? })`: the container that calls `startScan`, takes a 409 `scan_in_progress` as a scan already running, polls `getScanStatus` `pollMs` (1000 ms) after each answer until the run ends, backing off while polls fail and giving up after six in a row (#27), and forgets the admin token on Done. |
-| `AdminScanPage.test.tsx` | Starting once, the 202 and the 409, each refusal's wording, the poll's timing and one-at-a-time rule, running counts, completed and failed ending the poll, transient poll failures and their back-off, its reset and lost contact after six, a 401 while polling, Done clearing the token, the focus, abort and timer clearing on unmount, and the token in neither the URL, storage, the console nor the page's HTML. |
+| `AdminScanPage.test.tsx` | Starting once, the 202 and the 409, each refusal's wording, the poll's timing and one-at-a-time rule, running counts, completed and failed ending the poll, a completed report's unmatched files reaching the view, transient poll failures and their back-off, its reset and lost contact after six, a 401 while polling, Done clearing the token, the focus, abort and timer clearing on unmount, and the token in neither the URL, storage, the console nor the page's HTML. |
 | `isPast.ts` | `isPast(expiresAt, now)`: whether a code's expiry is reached on this browser's clock, true for an unparseable one; the one test the issue step and the visibility recheck share (#1395). |
 | `isPast.test.ts` | Before, at and after the expiry, and an unparseable `expiresAt`. |
+| `unmatchedHints.ts` | `unmatchedHint(reason)`: the `How to fix` hint for a scan's unmatched reason, matched on the server's exact text (then a lookalike reason's `INDEXED_SUFFIX`, then `FFPROBE_PREFIX`); undefined for a reason it does not know. |
+| `unmatchedHints.test.ts` | A hint for every `Reason…` constant read out of the two Go `reasons.go` files (the drift guard, which also counts them and checks the ffprobe prefix in `media/errors.go`), the keep-this-copy hint for each Indexed variant, the ffprobe prefix, exact matching only, and the season-folder hint's wording. Runs in the Node environment, since it reads files. |
 | `useUncontrolledToken.ts` | `useUncontrolledToken(token)`: the ref both views give their `Admin token` field. After every commit it sets the field's live `value` to `token` (null leaves it alone), never the `value` attribute, so the token stays out of the page's HTML (#23, #28). |
 | `useUncontrolledToken.test.tsx` | The token in the live value and not the attribute, a changed token, null leaving the field alone, a remounted field synced again, and the ref reaching the field. |
 | `AdminPairingPage.test.tsx` | Issuing once, each error and its wording, Copy with and without a clipboard, expiry on an injected clock and on the tab becoming visible again, Done clearing the token, the focus after Issue, Done and expiry, Copy announced through one status node, abort and listener removal on unmount, neither credential in the URL, storage, the console or the page once a code is shown, and the token out of the page's HTML straight after typing and after a refusal. |
@@ -125,6 +127,32 @@ the grouping spaces before it claims it.
   sliding segment (`.auth-card__progress` in `ui/authScreen.css`) stands still, partly filled,
   under `prefers-reduced-motion`. It goes with the running state, so completion, failure and lost
   contact replace it with their result.
+- **A completed scan names its unmatched files.** The report already carries them
+  (`ScanReport.unmatched`, up to 500, with `truncated` when the server cut the list), so this
+  needed no contract change. They sit behind a native `<details>` ("Show unmatched files"), which
+  starts closed: a library with hundreds of extras would otherwise push Done far down the card, and
+  the disclosure needs no state in a view that holds none. Each item gives the library's name
+  (looked up from the report's own libraries, left out for an id it does not list), the path, and
+  the reason on a muted line below. Path, reason and name are all drawn through `IsolatedText`,
+  because whoever writes to the share picks the file names. An empty path reads "No path given":
+  the server sends one both for a condition of a whole root and for a path outside its root that
+  nothing safe could name, so the label claims neither and the reason says which. The list keeps the
+  report's order, which ranks security-relevant reasons first, so it is never sorted. When the list
+  was cut, a line says "Showing the first N of M.", with M taken from the uncapped `unmatchedCount`.
+  `seenAt` is not shown. The failed state does not
+  list its unmatched files.
+- **Each unmatched reason says how to fix it, from the client.** The server's reason says what went
+  wrong in its own terms, "no season folder above the file", and not what to do about it. Under it,
+  `unmatchedHints.ts` adds a plain-text "How to fix:" line, for example that a season folder must
+  be named like `Season 1` or `Staffel 1` (a `1st Season` folder is not read) or the file must carry
+  a season tag. The contract calls `reason` prose, not an enumeration, so the table is matched on
+  the exact text with a quiet miss: a reason it does not know shows alone, and nothing breaks.
+  Server-side reason codes would be sturdier, but would need a contract change. Instead, the
+  table's test reads `server/internal/naming/reasons.go` and `server/internal/scanner/reasons.go`
+  and fails when any `Reason…` constant has no hint, and both files say so in their headers, so a
+  reworded reason cannot drop its hint unnoticed. A lookalike reason's `…Indexed` variant (the copy
+  the library plays) gets "keep this one" instead of its base hint. ffprobe's own refusals, the one
+  reason built at run time, are matched by their fixed prefix.
 - **The server's reason for a failed scan is shown isolated.** It can quote a library's configured
   name or path, so it goes through `IsolatedText`, like each library's name.
 - **No QR code.** It would need a dependency, and the code is short enough to read out.

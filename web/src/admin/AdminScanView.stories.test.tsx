@@ -34,6 +34,19 @@
  *     (#45) and `Completed`, `ScanFailed` and `Lost` do not: the
  *     `progressbar` role named `Scan progress` and the absence of its `value`
  *     attribute; the absence of any `progressbar` role.
+ * 13. `CompletedWithUnmatched` and `CompletedTruncated` offer their unmatched
+ *     files in a closed disclosure: the number of `details` elements (1), its
+ *     `open` flag (false), its `summary`'s `textContent` (`Show unmatched
+ *     files`), and the number of items in the list named `Unmatched files`
+ *     (3); `CompletedWithUnmatched` draws its markup path literally (an
+ *     isolate holding `<b>x</b>`, no `<b>` element) and reads `No path given`
+ *     for its empty path; `CompletedTruncated` has an element whose whole text
+ *     is `Showing the first 3 of 640.`. `Completed` and `CompletedRtlName`
+ *     render no `details` element.
+ * 14. `CompletedWithUnmatched` uses reason texts the server really sends and
+ *     shows their hints: the isolates' text holds `no season folder above
+ *     the file`, the walk-truncated text and the Indexed confusable-episode
+ *     text; at least one element's whole text starts with `How to fix: `.
  *
  * Out of scope: message wording beyond the checks above and callback
  * behaviour (`AdminScanView.test.tsx`), and the Storybook UI and its addons,
@@ -43,7 +56,7 @@ import { composeStories } from "@storybook/react-vite";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { isolatedTexts } from "../testing/dom";
+import { byWholeText, isolatedTexts } from "../testing/dom";
 import * as stories from "./AdminScanView.stories";
 
 /** Every story of `AdminScanView.stories`, composed with its meta and the default project annotations. */
@@ -53,6 +66,8 @@ const composed = composeStories(stories);
 const EXPECTED_STORIES = [
   "Completed",
   "CompletedRtlName",
+  "CompletedTruncated",
+  "CompletedWithUnmatched",
   "Form",
   "Lost",
   "Running",
@@ -68,6 +83,39 @@ const EXPECTED_STORIES = [
 const RTL_LETTER = new RegExp(
   "[" + String.fromCodePoint(0x0590) + "-" + String.fromCodePoint(0x06ff) + "]",
 );
+
+/**
+ * The reason texts `CompletedWithUnmatched` must carry, each byte-identical to
+ * a constant the server sends (`server/internal/naming/reasons.go` and
+ * `server/internal/scanner/reasons.go`), so each has a hint.
+ */
+const SERVER_REASONS = [
+  "no season folder above the file",
+  "the scan stopped early because this library holds more files than one scan will process",
+  "more than one file in this season claims this episode number, and at least two of their names look the same or differ only by extension, leading zeros or punctuation around the title, or one of their titles mixes writing systems not normally used together; this file is one the library currently plays",
+];
+
+/** What a hint's line starts with. */
+const HINT_PREFIX = "How to fix: ";
+
+/**
+ * A Testing Library text matcher for an element whose whole `textContent`
+ * starts with `prefix`, isolates included. Only the innermost such element
+ * matches, not every ancestor whose text starts the same way.
+ *
+ * @param prefix - The text the element's whole text must start with.
+ * @returns The matcher to pass to `getByText` and its siblings.
+ */
+function startsWholeText(
+  prefix: string,
+): (content: string, element: Element | null) => boolean {
+  return (_content, element) =>
+    element !== null &&
+    (element.textContent ?? "").startsWith(prefix) &&
+    !Array.from(element.children).some((child) =>
+      (child.textContent ?? "").startsWith(prefix),
+    );
+}
 
 /**
  * Returns the submit button by its accessible name.
@@ -90,7 +138,7 @@ afterEach(() => {
 });
 
 describe("AdminScanView stories", () => {
-  it("declares exactly Completed, CompletedRtlName, Form, Lost, Running, RunningWithoutCounts, ScanFailed, ScanFailedWithoutReason, Starting, Unauthorized and Unreachable", () => {
+  it("declares exactly Completed, CompletedRtlName, CompletedTruncated, CompletedWithUnmatched, Form, Lost, Running, RunningWithoutCounts, ScanFailed, ScanFailedWithoutReason, Starting, Unauthorized and Unreachable", () => {
     // Asserts: the sorted names of the composed stories.
     expect(Object.keys(composed).sort()).toEqual(EXPECTED_STORIES);
   });
@@ -218,6 +266,74 @@ describe("AdminScanView stories", () => {
       render(<Story />);
 
       expect(screen.queryByRole("progressbar")).toBeNull();
+    },
+  );
+
+  it.each(["CompletedWithUnmatched", "CompletedTruncated"] as const)(
+    "renders %s with its unmatched files in a closed Show unmatched files disclosure",
+    (name) => {
+      // Asserts: details count; its open flag; summary textContent; item count of the Unmatched files list.
+      const Story = composed[name];
+      const { container } = render(<Story />);
+
+      const details = container.querySelectorAll("details");
+      expect(details.length).toBe(1);
+      expect(details[0]?.open).toBe(false);
+      expect(details[0]?.querySelector("summary")?.textContent).toBe(
+        "Show unmatched files",
+      );
+      // A closed details' content may count as hidden; that is not under test.
+      expect(
+        screen
+          .getByRole("list", { name: "Unmatched files", hidden: true })
+          .querySelectorAll("li").length,
+      ).toBe(3);
+    },
+  );
+
+  it("renders CompletedWithUnmatched with a markup path drawn literally and No path given for the empty path", () => {
+    // Asserts: an isolate's text holds <b>x</b>; the count of <b> elements; the text No path given in the list.
+    const { container } = render(<composed.CompletedWithUnmatched />);
+
+    expect(
+      isolatedTexts(container).some((text) => text?.includes("<b>x</b>")),
+    ).toBe(true);
+    expect(container.querySelectorAll("b").length).toBe(0);
+    expect(
+      screen.getByRole("list", { name: "Unmatched files", hidden: true })
+        .textContent,
+    ).toContain("No path given");
+  });
+
+  it("renders CompletedWithUnmatched with real server reasons and a How to fix line", () => {
+    // Asserts: the isolates' text holds each of SERVER_REASONS; the count of elements whose whole text starts with How to fix: .
+    const { container } = render(<composed.CompletedWithUnmatched />);
+
+    expect(isolatedTexts(container)).toEqual(
+      expect.arrayContaining(SERVER_REASONS),
+    );
+    expect(
+      screen.queryAllByText(startsWholeText(HINT_PREFIX)).length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("renders CompletedTruncated saying it shows the first 3 of 640", () => {
+    // Asserts: the element whose whole text is Showing the first 3 of 640.
+    render(<composed.CompletedTruncated />);
+
+    expect(
+      screen.getByText(byWholeText("Showing the first 3 of 640.")),
+    ).not.toBeNull();
+  });
+
+  it.each(["Completed", "CompletedRtlName"] as const)(
+    "renders %s with no unmatched files disclosure",
+    (name) => {
+      // Asserts: count of details elements.
+      const Story = composed[name];
+      const { container } = render(<Story />);
+
+      expect(container.querySelectorAll("details").length).toBe(0);
     },
   );
 

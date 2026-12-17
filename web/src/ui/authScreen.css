@@ -207,6 +207,41 @@
 }
 
 /*
+ * A finished scan's unmatched files, behind a closed disclosure. The list
+ * scrolls inside the card rather than growing it (up to 500 entries), and a
+ * long path wraps anywhere instead of widening the card.
+ */
+.auth-card__unmatched > summary {
+  color: var(--color-accent);
+  cursor: pointer;
+}
+
+.auth-card__unmatched > ul {
+  max-height: 20rem;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  font-size: var(--font-size-sm);
+}
+
+.auth-card__unmatched > ul > li + li {
+  margin-top: var(--space-2);
+}
+
+/* The reason on its own muted line under the path. */
+.auth-card__unmatched-reason {
+  display: block;
+  color: var(--color-text-muted);
+}
+
+/* The client's fix-it hint under the reason, set off by an accent rule. */
+.auth-card__unmatched-hint {
+  display: block;
+  margin-top: var(--space-1);
+  padding-left: var(--space-2);
+  border-left: 2px solid var(--color-accent);
+}
+
+/*
  * A running scan's bar (#45): indeterminate, since the scan reports no total,
  * so an accent segment slides along the track. Drawn on the element itself
  * with the platform bar made transparent, so WebKit, Blink and Gecko agree.
