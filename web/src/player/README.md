@@ -11,9 +11,9 @@ title. The keyboard drives all of it.
 
 | Path | |
 |---|---|
-| `Player.tsx` | `Player({ title, context?, streamUrl, onError?, onLoaded?, startAt?, resume?, subtitles?, audio?, onSample?, next?, onLeave?, fullscreenOnPlay? })`: the full-viewport stage, a `<video>` without native controls on the signed URL and the `PlayerOverlay` over it, fed from the element's events; the controls, the keyboard shortcuts, auto-hide, full screen (Safari's own player on an iPhone, entered by the first play on a phone or tablet, where leaving it leaves the player), a click on the video (mouse: play/pause; touch: show or hide the controls), one polite announcer, media errors, playing a title as it opens (#53) and resuming at `startAt`; with `subtitles`, one `<track>` on the loaded Blob URL; with `audio`, the chosen `audioTracks` entry enabled, and the audio menu offered when the browser's list lines up; with `onSample`, the progress samples; with `next`, the Next episode link and the Up next card from `UP_NEXT_LEAD_SECONDS` (20) before the end, either of which replaces the player's history entry; Back and the last Escape hand the Back route to `onLeave`, or replace the entry with it without one. It composes `useAudioSwitch`, `useFullscreen`, `useAutoHide`, `usePressIntent`, `usePlayerKeys` and `useProgressSampler`, takes its element commands from `mediaControls` and its mirrored state from `mediaStateOf`, and re-exports the type `PlayerAudio`, defined in `useAudioSwitch.ts`. |
+| `Player.tsx` | `Player({ title, context?, streamUrl, onError?, onLoaded?, startAt?, resume?, subtitles?, audio?, onSample?, next?, onLeave?, fullscreenOnPlay? })`: the full-viewport stage, a `<video>` without native controls on the signed URL and the `PlayerOverlay` over it, fed from the element's events; the controls, the keyboard shortcuts, auto-hide, full screen (Safari's own player on an iPhone, entered by the first play on a phone or tablet, where leaving it leaves the player), a click on the video (mouse: play/pause; touch: show or hide the controls), one polite announcer, media errors, playing a title as it opens (#53) and resuming at `startAt`; with `subtitles`, one `<track>` on the loaded Blob URL; with `audio`, the chosen `audioTracks` entry enabled, and the audio menu offered when the browser's list lines up; with `onSample`, the progress samples; with `next`, the Next episode link and the Up next card from `UP_NEXT_LEAD_SECONDS` (20) before the end, either of which replaces the player's history entry; Back and the last Escape hand the Back route to `onLeave`, or replace the entry with it without one. It composes `useAudioSwitch`, `useFullscreen`, `useAutoHide`, `usePressIntent`, `usePlayerKeys`, `useProgressSampler` and `useStallWatch`, takes its element commands from `mediaControls` and its mirrored state from `mediaStateOf`, and re-exports the type `PlayerAudio`, defined in `useAudioSwitch.ts`. |
 | `Player.css` | The black stage filling the viewport, the letterboxed video, the idle cursor, and the subtitle-failure notice. |
-| `Player.test.tsx` | The `<video>` attributes, the title rendered as text, the URL never logged or stored, the error, seek and resume hooks, a title playing as it opens and a refused autoplay kept quiet, with no full screen asked for, the subtitle `<track>` and menu, the audio menu against a stubbed `audioTracks`, the overlay fed from media events, every control, full screen in each kind of browser, entered by the first play and its end leaving the player on a phone or tablet, every shortcut and where it is ignored, auto-hide with fake timers, a mouse click on the video toggling play and a touch or pen tap only showing or hiding the controls, the announcer, when the panel exists, the progress samples, and the Next episode link, the Up next card's timing, countdown, hand-over, dismissal and announcement, the card hidden under the open panel and counting on, the overlay's Next episode handing over only inside the Up next window, and Escape peeling the panel, the card, full screen and the player one per press, and leaving through `onLeave` or, without it, by replacing the entry, as the next episode always does. |
+| `Player.test.tsx` | The `<video>` attributes, the title rendered as text, the URL never logged or stored, the error, seek and resume hooks, a stall handed to the latest `onError` as `stalled` after `STALL_RENEW_MS` (#56), a title playing as it opens and a refused autoplay kept quiet, with no full screen asked for, the subtitle `<track>` and menu, the audio menu against a stubbed `audioTracks`, the overlay fed from media events, every control, full screen in each kind of browser, entered by the first play and its end leaving the player on a phone or tablet, every shortcut and where it is ignored, auto-hide with fake timers, a mouse click on the video toggling play and a touch or pen tap only showing or hiding the controls, the announcer, when the panel exists, the progress samples, and the Next episode link, the Up next card's timing, countdown, hand-over, dismissal and announcement, the card hidden under the open panel and counting on, the overlay's Next episode handing over only inside the Up next window, and Escape peeling the panel, the card, full screen and the player one per press, and leaving through `onLeave` or, without it, by replacing the entry, as the next episode always does. |
 | `PlayerOverlay.tsx` | `PlayerOverlay(props)`: the stateless controls — Back (a click goes to `onBack` instead, given one), the title line (`Series · S2:E4 · Episode`), play or pause and the ten-second skips, the scrubber with its buffered range and time as text, elapsed and remaining, mute and volume, Next episode (given `nextHref`; a click goes to `onNext` instead, given one), full screen, and the Audio & subtitles panel. |
 | `PlayerOverlay.css` | The gradient top and bottom bars, the centre buttons, the drawn track under an invisible range input, the panel card, the fade when idle, and the narrow layout. |
 | `PlayerOverlay.test.tsx` | Every control's name, value, value text and callback, the heading's parts and isolation, the clamped widths, the panel's wiring, Next episode's click going to `onNext` given one and left to the link without, Back's to `onBack` likewise, a Cmd, Ctrl, Shift or Alt click on either left to the link regardless, and statelessness. |
@@ -74,14 +74,16 @@ title. The keyboard drives all of it.
 | `useSubtitle.test.ts` | The hook against a deferred fake client and stubbed `URL.createObjectURL`: choice, preference, Blob, revoke, abort, failure, unmount. |
 | `Player.stories.tsx` | The workshop stories `Default`, `LongTitle` and `UntrustedTitle`, all on the fixture `FIXTURE_STREAM_URL`. |
 | `Player.stories.test.tsx` | Renders every story: one `<video>` on the story's URL, fixture URLs only, markup shown as text, nothing stored. |
-| `usePlayback.ts` | `usePlayback(client, item, start?)`: loads the title and a stream URL in parallel, starts at the title's saved position unless it is finished or `start` is `begin`, renews the URL after a media error, and maps failures to `unpaired` (only the server's own 401, code `unauthorized`; a proxy's 401 is `failed`, #1331), `not-found`, `not-playable` or `failed`. A loaded state carries the overlay's `context`: the name, an episode's series and `S2:E4`, and the Back route to the title's detail; and `runtimeSeconds`, the probed `mediaInfo.durationSeconds`. Re-exports the type `PlaybackItem`, defined in `../route.ts` beside the play route that carries it, for every player module. |
-| `usePlayback.test.ts` | The state machine against a fake client: parallel load, the start position, the probed runtime, renewal, the one-renewal cap, error mapping (a proxy's 401 is `failed`, not `unpaired`), abort on unmount and on an item change. |
+| `usePlayback.ts` | `usePlayback(client, item, start?)`: loads the title and a stream URL in parallel, starts at the title's saved position unless it is finished or `start` is `begin`, renews the URL after a media error or a stall on an expired URL (#56), and maps failures to `unpaired` (only the server's own 401, code `unauthorized`; a proxy's 401 is `failed`, #1331), `not-found`, `not-playable` or `failed`. A loaded state carries the overlay's `context`: the name, an episode's series and `S2:E4`, and the Back route to the title's detail; and `runtimeSeconds`, the probed `mediaInfo.durationSeconds`. Re-exports the type `PlaybackItem`, defined in `../route.ts` beside the play route that carries it, for every player module. |
+| `usePlayback.test.ts` | The state machine against a fake client: parallel load, the start position, the probed runtime, renewal, the one-renewal cap, error mapping (a proxy's 401 is `failed`, not `unpaired`), abort on unmount and on an item change; and, on a fixed clock (#56), a stall ignored before `expiresAt` and renewed after, the same-position guard giving way for an expired URL only a minute after the last renewal, the renewed and the new item's expiry counting, and an unparseable one as expired. |
 | `useProgressSampler.ts` | `useProgressSampler(video, playing, onSample)`: when the player samples (#1309) — an `interval` sample every `PROGRESS_INTERVAL_MS` while playing, `hidden` as the tab is hidden or the page unloaded, `unmount` as the player is left — and `emitSample(reason, element)` for the samples `Player` takes after a media event. Nothing is reported before `markLoaded()`, and `onSample` is read through a ref, so a re-render restarts no timer. |
 | `useProgressSampler.test.ts` | The hook on a detached `<video>` with fake timers: the interval and its restart, nothing before metadata, each reason, an unknown length as 0, no `onSample`, a new `onSample` without a restart, the hidden and `pagehide` samples, one `unmount` sample from the element found at mount, no timer or listener left, and a stable `emitSample`. |
+| `useStallWatch.ts` | `useStallWatch(video, onStall)` (#56): one listening effect that reports the position of a `<video>` left waiting for data (`waiting` or `stalled` while not paused) for `STALL_RENEW_MS` (8 s), once per stall; `playing`, `pause`, `ended`, a `timeupdate` that moved, `emptied` and `loadstart` disarm it. `Player` hands a stall to `onError` with `stalled`. |
+| `useStallWatch.test.ts` | The hook on a detached `<video>` with fake timers: the grace period, one call, no restart on a second `waiting`, each disarming event, a `timeupdate` that did not move, nothing while paused, `stalled` like `waiting`, unmount, and the latest `onStall`. |
 | `useProgressRecorder.ts` | `useProgressRecorder(client, item, runtimeSeconds?)`: turns the player's `PlaybackSample`s into `upsertProgress` calls (#1309), clamped to the shorter of the element's length and the probed runtime (#1333), `completed` only at the end, one ordinary request at a time with only the latest kept and aborted after `PROGRESS_TIMEOUT_MS` (10 s), and the hidden and unmount samples sent at once with `keepalive`, aborting the ordinary request on its way (#1332). Failures and aborts are dropped. |
 | `useProgressRecorder.test.ts` | Each reason's request, clamping to the element's length and to the probed runtime, the samples not worth sending, the single-in-flight rule, keepalive overtaking, failures that neither retry nor escape, a new item, and, on fake timers, the timeout and the keepalive abort. |
 | `PlayerPage.tsx` | `PlayerView({ state, subtitles?, audio?, onSample?, next?, onLeave? })`, the stateless rendering of each state, and `PlayerPage({ client, item, start?, onLeave? })`, which feeds it from `usePlayback`, `useSubtitle` and `useAudio` and records progress through `useProgressRecorder`. |
-| `PlayerPage.test.tsx` | Each state's markup, the media callbacks, and the page end to end: load, play as it opens, renew (not playing again after a pause), a default subtitle shown and turned off, a remembered audio language enabled, resume and start over, a progress PUT that never carries the stream URL and fails quietly, the ended PUT clamped to the probed runtime, and no URL in storage or the console. |
+| `PlayerPage.test.tsx` | Each state's markup, the media callbacks, and the page end to end: load, play as it opens, renew (not playing again after a pause), a video stalled on an expired URL renewed and played on (#56), a default subtitle shown and turned off, a remembered audio language enabled, resume and start over, a progress PUT that never carries the stream URL and fails quietly, the ended PUT clamped to the probed runtime, and no URL in storage or the console. |
 | `PlayerPage.stories.tsx` | One story per state: `Loading`, `Playing`, `PlayingWithSubtitles`, `PlayingWithAudio`, `Renewing`, `FetchError`, `NotPlayable`, `Unpaired`, from fixture states. |
 | `PlayerPage.stories.test.tsx` | Renders every story: the story names, fixture URLs only, each state's markup, nothing stored. |
 
@@ -91,14 +93,16 @@ title. The keyboard drives all of it.
 PlayerPage ──usePlayback──► getMovie|getEpisode ┐
                         └─► createStreamUrl ────┴─► ready ──► <Player streamUrl> ──► <video src> ──range──► streamMedia
                                     ▲                                                    │
-                                    └──────── renewing ◄── onMediaError(currentTime) ◄───┘ (403 after expiry)
+                                    └──────── renewing ◄── onMediaError(currentTime) ◄───┘ (403 after expiry:
+                                                                                          error, or 8 s stalled)
 ```
 
 `usePlayback` fetches the title and a signed URL and hands them to `PlayerView`, which renders
 `Player`. The browser then issues its own range requests against `/stream/<token>`. When one of
-those meets the 403 of an expired URL, the page sees only the `<video>` `error` event. `Player`
-reports it with the position playback reached, and `usePlayback` fetches a fresh URL and resumes
-from there.
+those meets the 403 of an expired URL, the page sees either the `<video>` `error` event or, in
+some browsers, nothing but a video waiting for data (#56). `Player` reports either with the
+position playback reached, the second through `useStallWatch` once it has waited eight seconds,
+and `usePlayback` fetches a fresh URL and resumes from there.
 
 ```
 ready.subtitleTracks ──► useSubtitle ──initialSubtitle(tracks, readSubtitlePreference())──► selected
@@ -247,12 +251,13 @@ before it routes on (from the overlay's link only within the Up next window), an
 - **Whether the audio menu shows is derived, not stored** (#1272). `useAudioSwitch` reads the
   element's list on every `loadedmetadata` and derives `aligned` in render; the menu shows while
   that list is as long as the server's. The switching stays in an effect, which sets no state.
-- **`Player` composes six hooks, and the order of their calls is the order of its effects.**
+- **`Player` composes seven hooks, and the order of their calls is the order of its effects.**
   React runs a custom hook's effects at the position of its call. So `useAudioSwitch` comes first
   (enable the chosen track, then listen for the browser's own switch), then the player's own
   subtitle-memory effect, `useFullscreen`'s `fullscreenchange` listener, `useAutoHide`'s
-  countdown, `usePlayerKeys`' two keydown effects, and `useProgressSampler` last (keep the latest
-  `onSample`, the interval, then the hidden and unmount samples). Moving a call moves its effects.
+  countdown, `usePlayerKeys`' two keydown effects, `useProgressSampler` (keep the latest
+  `onSample`, the interval, then the hidden and unmount samples), and `useStallWatch` last (keep
+  the latest `onStall`, then listen). Moving a call moves its effects.
   `usePressIntent` has no effect; it is called once `visible`, `hide` and `togglePlay` exist.
 - **What has no effect is not a hook** (#1553). The element commands (`mediaControls`) and the
   mirrored state (`mediaStateOf`) hold no state of their own and run nothing after render, so they
@@ -279,13 +284,26 @@ before it routes on (from the overlay's link only within the Up next window), an
   element, not through the controls' play, so it never asks for full screen, which a browser grants
   only to a press; on a phone or tablet the first pressed play still enters it (#30). How it
   behaves on each device is checked by eye.
-- **Renewal follows the error, not the clock.** Playback already in progress outlives the URL's
+- **Renewal follows the element, not the clock.** Playback already in progress outlives the URL's
   `expiresAt` (the contract), so swapping `src` on a timer would interrupt a film for nothing. A
   media error triggers one renewal, which resumes playback only if the video was playing. Three
   guards end in `failed` instead, so a file that will not play cannot loop on fresh URLs: a decode
   error (`MediaError` code 3), a second error before the renewed URL's metadata loads, and an error
   within a second of the previous renewal's position. `PlayerView` renders the same tree while
   renewing, so the `<video>` element survives the swap.
+- **A stall on an expired URL renews too** (#56). The server drops a stream that made no progress
+  for two minutes (a browser that buffered far ahead, a pause), and the URL lives five, so the
+  browser's next range request often meets a 403. Some browsers, Safari among them, answer that
+  with `waiting` or `stalled` and never fire `error`, which left playback stopped for good.
+  `useStallWatch` reports a video that has waited eight seconds while meant to play, and
+  `usePlayback` renews on it only once the URL is past its `expiresAt`: a stall on a URL the server
+  still accepts is a slow network, which a fresh URL cannot help. For the same reason the
+  same-position guard gives way once the URL has expired: an expired URL explains its own failure,
+  wherever playback stood. Expiry is judged by this device's clock against the server's
+  `expiresAt`, so a device clock running well behind the server's delays a stall renewal by the
+  difference, and one running well ahead makes every URL look expired. So that case cannot loop a
+  file that fails at one spot on fresh URLs, the guard gives way only once a minute has passed on
+  the device's own clock since the last renewal: elapsed local time does not depend on skew.
 - **`PlayerView` is stateless** so the workshop shows every state from fixture data with no client
   and no request; `PlayerPage` is the thin container that adds `usePlayback`.
 - **`playsInline`** keeps iOS Safari from forcing fullscreen on play, and **`preload="metadata"`**

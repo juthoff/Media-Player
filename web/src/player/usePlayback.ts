@@ -56,6 +56,15 @@ const MEDIA_ERR_DECODE = 3;
  */
 const SAME_POSITION_SECONDS = 1;
 
+/**
+ * How long, in milliseconds by this device's clock, must pass since the last
+ * renewal before an expired URL may renew again at that renewal's position
+ * (#56). Elapsed local time does not depend on how far the device's clock is
+ * off the server's, so a skewed clock, which makes every URL look expired,
+ * still renews a file that fails at one spot at most once a minute.
+ */
+const EXPIRED_RENEWAL_GAP_MS = 60_000;
+
 // The title to play is defined beside the play route that carries it
 // (`../route`); re-exported for the player's modules, which import their
 // playback types from here.
@@ -145,6 +154,12 @@ export interface MediaFailure {
   code?: number | undefined;
   /** Whether the element was playing (not paused) when it failed; defaults to true. */
   playing?: boolean | undefined;
+  /**
+   * True when this is no `error` event but a stall: the element waited for
+   * data for `STALL_RENEW_MS` while meant to play (#56). Renews only an
+   * expired URL.
+   */
+  stalled?: boolean | undefined;
 }
 
 /** What {@link usePlayback} returns. */
@@ -191,38 +206,65 @@ function episodeTitle(episode: components["schemas"]["Episode"]): string {
   return `${episode.seriesTitle}: ${episode.title}`;
 }
 
+/** A signed stream URL and the moment it stops being accepted. */
+interface SignedStream {
+  /** The signed URL to play. */
+  url: string;
+  /** `expiresAt` in epoch milliseconds; NaN when it did not parse. */
+  expiresAtMs: number;
+}
+
 /**
- * Takes the URL out of a `createStreamUrl` answer, refusing one that is not a
- * non-empty string, so an off-contract answer ends in `failed` rather than a
- * `<video src>` of `undefined`.
+ * Takes the URL and its expiry out of a `createStreamUrl` answer, refusing a
+ * URL that is not a non-empty string, so an off-contract answer ends in
+ * `failed` rather than a `<video src>` of `undefined`.
  *
  * @param stream - The decoded answer.
- * @returns The signed URL.
+ * @returns The signed URL and its expiry; an unparseable `expiresAt` is NaN.
  * @throws {TypeError} When the answer carries no usable `url`.
  */
-function playableUrl(stream: components["schemas"]["StreamUrl"]): string {
+function playableStream(
+  stream: components["schemas"]["StreamUrl"],
+): SignedStream {
   const { url }: { url: unknown } = stream;
   if (typeof url !== "string" || url === "") {
     throw new TypeError("createStreamUrl answered without a url");
   }
-  return url;
+  return { url, expiresAtMs: Date.parse(stream.expiresAt) };
+}
+
+/**
+ * Whether a URL is past its expiry, by this device's clock. NaN, an expiry
+ * that did not parse, counts as expired, so a stall on it still renews.
+ *
+ * @param expiresAtMs - The URL's expiry in epoch milliseconds.
+ * @returns True once the server no longer accepts the URL.
+ */
+function isExpired(expiresAtMs: number): boolean {
+  return !(Date.now() < expiresAtMs);
 }
 
 /**
  * Loads a title's metadata and a signed stream URL, and renews the URL when
  * the media element gives up on it.
  *
- * Renewal is driven by the element's `error` event, not by a timer on
- * `expiresAt`: playback already under way outlives the URL's expiry, and only
- * a later range request (a seek, a stall) meets the 403 — which reaches the
- * page only as a media error. A renewal resumes from where playback stopped,
- * and starts playing again only if the element was playing when it failed.
+ * Renewal is driven by the element, not by a timer on `expiresAt`: playback
+ * already under way outlives the URL's expiry, and only a later range request
+ * (a seek, a reconnect after the server dropped an idle stream) meets the 403.
+ * That reaches the page as a media error or, in some browsers, only as a
+ * stall (#56): `onMediaError` with `stalled`, which renews only once the URL
+ * is past its `expiresAt` by this device's clock. A renewal resumes from
+ * where playback stopped, and starts playing again only if the element was
+ * playing when it failed.
  *
  * A broken file cannot loop on fresh URLs. Three guards end in `failed`
  * instead of renewing:
  * - a decode error, which no URL can fix;
  * - a second error before `loadedmetadata` confirms the renewed URL;
- * - an error at the same position as the previous renewal.
+ * - an error at the same position as the previous renewal, unless the URL
+ *   has expired and a minute has passed on this device's clock since that
+ *   renewal (an expired URL explains its failure; the minute bounds a loop
+ *   when a skewed device clock makes every URL look expired).
  *
  * Requests are aborted on unmount and when `item` changes; late answers are
  * dropped. When one of the first two requests fails, the other is aborted.
@@ -273,8 +315,12 @@ export function usePlayback(
   const renewedSinceLoad = useRef(false);
   // The position the last renewal resumed at, so a failure that recurs there stops.
   const lastRenewalAt = useRef<number | null>(null);
+  // When, by this device's clock, the last renewal started (#56).
+  const lastRenewalTime = useRef(0);
   // The current item's controller; a renewal shares it, so both die together.
   const controllerRef = useRef<AbortController | null>(null);
+  // The expiry of the URL in the ready state, in epoch milliseconds (#56).
+  const expiresAtRef = useRef(Number.NaN);
 
   /**
    * Sets the state, for the current item, and its ref together.
@@ -295,6 +341,8 @@ export function usePlayback(
     controllerRef.current = controller;
     renewedSinceLoad.current = false;
     lastRenewalAt.current = null;
+    // lastRenewalTime needs no reset: with no previous position the guard it relaxes cannot fire.
+    expiresAtRef.current = Number.NaN;
     // The rendered state is already `loading` for a new item (derived above);
     // only the handlers' ref still holds the previous item's.
     stateRef.current = { status: "loading" };
@@ -337,7 +385,7 @@ export function usePlayback(
           }));
     Promise.all([
       loaded,
-      client.createStreamUrl(type, id, signal).then(playableUrl),
+      client.createStreamUrl(type, id, signal).then(playableStream),
     ]).then(
       ([
         {
@@ -348,9 +396,10 @@ export function usePlayback(
           audioTracks,
           runtimeSeconds,
         },
-        streamUrl,
+        { url: streamUrl, expiresAtMs },
       ]) => {
         if (!signal.aborted) {
+          expiresAtRef.current = expiresAtMs;
           update({
             status: "ready",
             title,
@@ -395,8 +444,20 @@ export function usePlayback(
       ) {
         return;
       }
+      const expired = isExpired(expiresAtRef.current);
+      // A stall on a URL the server still accepts is a slow network, which a
+      // fresh URL cannot speed up; on an expired one it is the 403 (#56).
+      if (failure.stalled === true && !expired) {
+        return;
+      }
       const previous = lastRenewalAt.current;
+      // The same-position guard yields to an expired URL, but at most once per
+      // EXPIRED_RENEWAL_GAP_MS, so a skewed clock cannot loop a broken spot.
+      const now = Date.now();
+      const excusedByExpiry =
+        expired && now - lastRenewalTime.current >= EXPIRED_RENEWAL_GAP_MS;
       const samePosition =
+        !excusedByExpiry &&
         previous !== null &&
         Math.abs(currentTime - previous) < SAME_POSITION_SECONDS;
       if (
@@ -409,6 +470,7 @@ export function usePlayback(
       }
       renewedSinceLoad.current = true;
       lastRenewalAt.current = currentTime;
+      lastRenewalTime.current = now;
       const resume = failure.playing ?? true;
       const {
         title,
@@ -431,10 +493,11 @@ export function usePlayback(
       });
       client
         .createStreamUrl(type, id, signal)
-        .then(playableUrl)
+        .then(playableStream)
         .then(
-          (renewedUrl) => {
+          ({ url: renewedUrl, expiresAtMs }) => {
             if (!signal.aborted) {
+              expiresAtRef.current = expiresAtMs;
               update({
                 status: "ready",
                 title,
