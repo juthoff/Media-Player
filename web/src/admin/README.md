@@ -109,7 +109,10 @@ the grouping spaces before it claims it.
   A refused admin token also stops the poll, and so does an `idle` answer: the server keeps the
   scan's state in memory only, so `idle` after a start means a restart lost the run, which ends as
   "Scan failed." with Done rather than a poll that never ends. A 409 `scan_in_progress` at the start is
-  someone else's scan, which the operator watches end just the same. Every library is scanned,
+  someone else's scan, which the operator watches end just the same, and that includes the
+  server's own nightly rescan (`scan.schedule`, #44): a scheduled run shows on `#/admin/scan` like
+  any other, and one that comes due while a scan started here is running is skipped, not queued.
+  Every library is scanned,
   incrementally: choosing libraries, a full re-probe and `allowEmptyRoot` are out of scope (#11).
 - **The server's reason for a failed scan is shown isolated.** It can quote a library's configured
   name or path, so it goes through `IsolatedText`, like each library's name.

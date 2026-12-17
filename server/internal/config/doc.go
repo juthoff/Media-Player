@@ -77,6 +77,8 @@
 //	                                                                  by default
 //	MEDIAPLAYER_SCAN_ON_STARTUP                         (no flag)     scan every root at boot,
 //	                                                                  false by default
+//	MEDIAPLAYER_SCAN_SCHEDULE                           (no flag)     daily rescan time, HH:MM local,
+//	                                                                  03:00 by default, off to disable
 //
 // The variable names are derived mechanically from the YAML paths they mirror,
 // so translating one into the other needs no lookup table. That matters because
@@ -86,12 +88,13 @@
 // Adding a setting here means working through the parity checklist in
 // deploy/addon/README.md, which lists every key and its add-on option (#44).
 //
-// Fourteen settings have no flag, for two different reasons. Neither credential
+// Many settings have no flag, for two different reasons. Neither credential
 // has one because a flag is visible in the process list to every user on the
 // machine, and both of these are secrets. The runtime memory limit, the three
 // connection caps, the two streaming durations, the allowed hosts, the trusted
-// proxies, the trusted hops, the child uid and gid and the startup scan have no
-// flag for an unrelated reason: each is a
+// proxies, the trusted hops, the identity proxies, the child uid, gid and uid
+// count, the startup scan and the scan schedule have no flag for an unrelated
+// reason: each is a
 // once-per-deployment value, a tuning or a fact about the network the server
 // sits on, not something worth overriding for a single invocation the way a
 // listen address or a log level can be.
@@ -162,6 +165,11 @@
 // once trimmed falls through to the file or to false, and only a value
 // strconv.ParseBool refuses fails the boot. The add-on does not export it, but
 // a compose file's empty `VAR:` line does.
+//
+// MEDIAPLAYER_SCAN_SCHEDULE follows suit: blank once trimmed falls through to
+// the file or to the nightly 03:00, so the variable turns the schedule off only
+// by saying "off". In the file an empty scan.schedule does turn it off — a key
+// written there was written on purpose, where a form field left empty was not.
 //
 // A configuration file that was asked for and is not there is always an error,
 // though. Silently starting with defaults because a path was mistyped is how a
