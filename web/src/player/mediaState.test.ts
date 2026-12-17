@@ -10,7 +10,8 @@
  *
  * Scenarios and the attributes each one checks:
  * 1. Before anything is reported the overlay draws a paused, unmuted video at
- *    full volume and no length: every field of `INITIAL_MEDIA`.
+ *    full volume, no length and not waiting for data: every field of
+ *    `INITIAL_MEDIA`, `waiting` false among them (#61).
  * 2. Nothing buffered ends at 0: `bufferedEnd`'s result for an empty
  *    `buffered`, and for an element with none at all.
  * 3. The range holding the position wins over the last one: the result for a
@@ -23,9 +24,13 @@
  * 6. One range is read as both the holding and the last one: the result for a
  *    position inside it and one outside it.
  * 7. `mediaStateOf` mirrors the element: every field for a playing element
- *    and `playing` for a paused one.
+ *    not waiting, and `playing` for a paused one.
  * 8. An unknown or endless length or position reads as 0: `duration` for
  *    NaN and Infinity, `currentTime` for NaN.
+ * 9. Whether the video waits for data is not on the element, so
+ *    `mediaStateOf` takes it from `Player` and hands it back (#61): `waiting`
+ *    for a flag of true and of false, and every field for a playing element
+ *    that waits.
  *
  * Out of scope: `seconds` itself (`mediaSeconds.test.ts`), and which media
  * events `Player` reads the state after and how the overlay draws it
@@ -110,8 +115,8 @@ const THREE_RANGES = timeRanges([
 ]);
 
 describe("INITIAL_MEDIA", () => {
-  it("is a paused, unmuted video at full volume with no position, length or buffer", () => {
-    // Asserts: every field of INITIAL_MEDIA.
+  it("is a paused, unmuted video at full volume with no position, length or buffer, not waiting", () => {
+    // Asserts: every field of INITIAL_MEDIA, waiting among them.
     expect(INITIAL_MEDIA).toEqual({
       playing: false,
       currentTime: 0,
@@ -119,6 +124,7 @@ describe("INITIAL_MEDIA", () => {
       bufferedEnd: 0,
       volume: 1,
       muted: false,
+      waiting: false,
     });
   });
 });
@@ -194,19 +200,20 @@ describe("mediaStateOf", () => {
       buffered: THREE_RANGES,
     });
 
-    expect(mediaStateOf(video)).toEqual({
+    expect(mediaStateOf(video, false)).toEqual({
       playing: true,
       currentTime: 25,
       duration: 5400,
       bufferedEnd: 30,
       volume: 0.4,
       muted: true,
+      waiting: false,
     });
   });
 
   it("reads a paused element as not playing", () => {
     // Asserts: playing.
-    expect(mediaStateOf(element({ paused: true })).playing).toBe(false);
+    expect(mediaStateOf(element({ paused: true }), false).playing).toBe(false);
   });
 
   it.each([
@@ -214,13 +221,45 @@ describe("mediaStateOf", () => {
     { label: "an endless", duration: Number.POSITIVE_INFINITY },
   ])("reads $label length as 0", ({ duration }) => {
     // Asserts: duration.
-    expect(mediaStateOf(element({ duration })).duration).toBe(0);
+    expect(mediaStateOf(element({ duration }), false).duration).toBe(0);
   });
 
   it("reads an unknown position as 0", () => {
     // Asserts: currentTime.
-    expect(mediaStateOf(element({ currentTime: Number.NaN })).currentTime).toBe(
-      0,
-    );
+    expect(
+      mediaStateOf(element({ currentTime: Number.NaN }), false).currentTime,
+    ).toBe(0);
+  });
+
+  it.each([{ waiting: true }, { waiting: false }])(
+    "hands back a waiting flag of $waiting as waiting",
+    ({ waiting }) => {
+      // Asserts: waiting.
+      expect(mediaStateOf(element({ paused: false }), waiting).waiting).toBe(
+        waiting,
+      );
+    },
+  );
+
+  it("mirrors a playing element that waits for data as still playing", () => {
+    // Asserts: every field of the result.
+    const video = element({
+      paused: false,
+      currentTime: 25,
+      duration: 5400,
+      volume: 0.4,
+      muted: false,
+      buffered: THREE_RANGES,
+    });
+
+    expect(mediaStateOf(video, true)).toEqual({
+      playing: true,
+      currentTime: 25,
+      duration: 5400,
+      bufferedEnd: 30,
+      volume: 0.4,
+      muted: false,
+      waiting: true,
+    });
   });
 });

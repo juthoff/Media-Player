@@ -44,6 +44,11 @@ export interface PlayerOverlayProps {
   volume: number;
   /** Whether the sound is muted. */
   muted: boolean;
+  /**
+   * Whether the video is held up, waiting for data or for a renewed stream
+   * URL (#61): draws the spinner, whether or not the controls are shown.
+   */
+  buffering: boolean;
   /** Whether the player fills the screen. */
   fullscreen: boolean;
   /** Whether this browser can make it fill the screen. */
@@ -147,7 +152,9 @@ function percent(part: number, whole: number): string {
  * middle, and along the bottom the scrubber with its buffered range, the
  * elapsed and remaining time, mute and volume, Next episode (given
  * `nextHref`; a click goes to `onNext` instead, given one), the Audio &
- * subtitles panel and full screen.
+ * subtitles panel and full screen. While `buffering`, a spinner ring turns
+ * in the centre, around the play button when the controls are shown and
+ * alone when they have faded (#61).
  *
  * Stateless: `Player` owns the media state, the auto-hide timer and the
  * keyboard. Hidden controls only fade out and stay in the DOM and the tab
@@ -156,6 +163,8 @@ function percent(part: number, whole: number): string {
  * Accessibility: every control is a named button, link or range input; the
  * scrubber's value is read as time (`1:05 of 1:30:00`) and the volume's as a
  * percentage. The title line is the player's `<h2>`, its server text isolated.
+ * The spinner is decorative and hidden from assistive technology; `Player`
+ * announces a wait that lasts through its status.
  *
  * @param props - The media state and the callbacks.
  * @returns The overlay.
@@ -173,6 +182,7 @@ export function PlayerOverlay({
   bufferedEnd,
   volume,
   muted,
+  buffering,
   fullscreen,
   canFullscreen,
   visible,
@@ -255,169 +265,179 @@ export function PlayerOverlay({
   const length = duration > 0 ? duration : 0;
   const shownVolume = muted ? 0 : volume;
   return (
-    <div
-      className={
-        visible ? "player-overlay" : "player-overlay player-overlay--hidden"
-      }
-    >
-      {/* A new kind of interactive child in either bar must match
+    <>
+      {/* Beside the controls, not among them: they fade when idle, and a
+          viewer who touches nothing must still see that the video is held up.
+          Decorative; `Player` announces a wait that lasts. With no role or
+          name, its class name is how the tests here and of `Player` and
+          `PlayerPage` find it: a rename goes through them too. */}
+      {buffering && (
+        <div className="player-overlay__buffering" aria-hidden="true" />
+      )}
+      <div
+        className={
+          visible ? "player-overlay" : "player-overlay player-overlay--hidden"
+        }
+      >
+        {/* A new kind of interactive child in either bar must match
           BAR_CONTENT above, or a touch tap on it hides the controls. */}
-      <div className="player-overlay__top" {...barHandlers}>
-        <a
-          className="player-overlay__back round-button"
-          href={heading.backHref}
-          onClick={handleBack}
-          aria-label="Back"
-        >
-          <ArrowLeftIcon />
-        </a>
-        <h2 className="player-overlay__title">
-          {heading.seriesTitle !== null && (
-            <>
-              <IsolatedText text={heading.seriesTitle} />
-              {" · "}
-            </>
-          )}
-          {heading.episodeLabel !== null && (
-            <>
-              <span className="player-overlay__label">
-                {heading.episodeLabel}
-              </span>
-              {" · "}
-            </>
-          )}
-          <IsolatedText text={heading.name} />
-        </h2>
-      </div>
-
-      <div className="player-overlay__centre">
-        <button
-          type="button"
-          className="player-overlay__skip"
-          aria-label={`Back ${SEEK_STEP_SECONDS} seconds`}
-          onClick={() => onSkip(-SEEK_STEP_SECONDS)}
-        >
-          <SkipBackIcon />
-        </button>
-        <button
-          type="button"
-          className="player-overlay__play"
-          aria-label={playing ? "Pause" : "Play"}
-          onClick={onTogglePlay}
-        >
-          {playing ? <PauseIcon /> : <PlayIcon />}
-        </button>
-        <button
-          type="button"
-          className="player-overlay__skip"
-          aria-label={`Forward ${SEEK_STEP_SECONDS} seconds`}
-          onClick={() => onSkip(SEEK_STEP_SECONDS)}
-        >
-          <SkipForwardIcon />
-        </button>
-      </div>
-
-      <div className="player-overlay__bottom" {...barHandlers}>
-        {panelOpen && hasPanel && (
-          <div
-            id={panelId}
-            className="player-overlay__panel"
-            role="group"
-            aria-label="Audio & subtitles"
+        <div className="player-overlay__top" {...barHandlers}>
+          <a
+            className="player-overlay__back round-button"
+            href={heading.backHref}
+            onClick={handleBack}
+            aria-label="Back"
           >
-            {panel}
-          </div>
-        )}
-        <div className="player-overlay__timeline">
-          <span className="player-overlay__elapsed">
-            {formatClock(currentTime)}
-          </span>
-          <div className="player-overlay__scrubber">
-            <div className="player-overlay__track" aria-hidden="true">
-              <div
-                className="player-overlay__buffered"
-                // Widths, not colours: the CSSOM style prop the CSP admits.
-                style={{ width: percent(bufferedEnd, length) }}
-              />
-              <div
-                className="player-overlay__played"
-                style={{ width: percent(currentTime, length) }}
+            <ArrowLeftIcon />
+          </a>
+          <h2 className="player-overlay__title">
+            {heading.seriesTitle !== null && (
+              <>
+                <IsolatedText text={heading.seriesTitle} />
+                {" · "}
+              </>
+            )}
+            {heading.episodeLabel !== null && (
+              <>
+                <span className="player-overlay__label">
+                  {heading.episodeLabel}
+                </span>
+                {" · "}
+              </>
+            )}
+            <IsolatedText text={heading.name} />
+          </h2>
+        </div>
+
+        <div className="player-overlay__centre">
+          <button
+            type="button"
+            className="player-overlay__skip"
+            aria-label={`Back ${SEEK_STEP_SECONDS} seconds`}
+            onClick={() => onSkip(-SEEK_STEP_SECONDS)}
+          >
+            <SkipBackIcon />
+          </button>
+          <button
+            type="button"
+            className="player-overlay__play"
+            aria-label={playing ? "Pause" : "Play"}
+            onClick={onTogglePlay}
+          >
+            {playing ? <PauseIcon /> : <PlayIcon />}
+          </button>
+          <button
+            type="button"
+            className="player-overlay__skip"
+            aria-label={`Forward ${SEEK_STEP_SECONDS} seconds`}
+            onClick={() => onSkip(SEEK_STEP_SECONDS)}
+          >
+            <SkipForwardIcon />
+          </button>
+        </div>
+
+        <div className="player-overlay__bottom" {...barHandlers}>
+          {panelOpen && hasPanel && (
+            <div
+              id={panelId}
+              className="player-overlay__panel"
+              role="group"
+              aria-label="Audio & subtitles"
+            >
+              {panel}
+            </div>
+          )}
+          <div className="player-overlay__timeline">
+            <span className="player-overlay__elapsed">
+              {formatClock(currentTime)}
+            </span>
+            <div className="player-overlay__scrubber">
+              <div className="player-overlay__track" aria-hidden="true">
+                <div
+                  className="player-overlay__buffered"
+                  // Widths, not colours: the CSSOM style prop the CSP admits.
+                  style={{ width: percent(bufferedEnd, length) }}
+                />
+                <div
+                  className="player-overlay__played"
+                  style={{ width: percent(currentTime, length) }}
+                />
+              </div>
+              <input
+                type="range"
+                className="player-overlay__seek"
+                aria-label="Seek"
+                min={0}
+                max={length}
+                step="any"
+                value={Math.min(currentTime, length)}
+                aria-valuetext={`${formatClock(currentTime)} of ${formatClock(length)}`}
+                onChange={(event) => onSeek(Number(event.target.value))}
               />
             </div>
-            <input
-              type="range"
-              className="player-overlay__seek"
-              aria-label="Seek"
-              min={0}
-              max={length}
-              step="any"
-              value={Math.min(currentTime, length)}
-              aria-valuetext={`${formatClock(currentTime)} of ${formatClock(length)}`}
-              onChange={(event) => onSeek(Number(event.target.value))}
-            />
+            <span className="player-overlay__remaining">
+              -{formatClock(Math.max(0, length - currentTime))}
+            </span>
           </div>
-          <span className="player-overlay__remaining">
-            -{formatClock(Math.max(0, length - currentTime))}
-          </span>
-        </div>
-        <div className="player-overlay__controls">
-          <div className="player-overlay__volume">
-            <button
-              type="button"
-              className="player-overlay__icon-button"
-              aria-label={muted ? "Unmute" : "Mute"}
-              onClick={onToggleMute}
-            >
-              {muted || volume === 0 ? <MutedIcon /> : <VolumeIcon />}
-            </button>
-            <input
-              type="range"
-              className="player-overlay__volume-slider"
-              aria-label="Volume"
-              min={0}
-              max={1}
-              step={0.05}
-              value={shownVolume}
-              aria-valuetext={`${Math.round(shownVolume * 100)}%`}
-              onChange={(event) => onVolume(Number(event.target.value))}
-            />
-          </div>
-          <div className="player-overlay__end">
-            {nextHref !== undefined && (
-              <a
-                className="player-overlay__icon-button"
-                href={nextHref}
-                aria-label="Next episode"
-                onClick={handleNext}
-              >
-                <NextEpisodeIcon />
-              </a>
-            )}
-            {hasPanel && (
+          <div className="player-overlay__controls">
+            <div className="player-overlay__volume">
               <button
                 type="button"
                 className="player-overlay__icon-button"
-                aria-label="Audio & subtitles"
-                aria-expanded={panelOpen}
-                aria-controls={panelOpen ? panelId : undefined}
-                onClick={onTogglePanel}
+                aria-label={muted ? "Unmute" : "Mute"}
+                onClick={onToggleMute}
               >
-                <SubtitlesIcon />
+                {muted || volume === 0 ? <MutedIcon /> : <VolumeIcon />}
               </button>
-            )}
-            {canFullscreen && (
-              <button
-                type="button"
-                className="player-overlay__icon-button"
-                aria-label={fullscreen ? "Exit full screen" : "Full screen"}
-                onClick={onToggleFullscreen}
-              >
-                {fullscreen ? <ExitFullscreenIcon /> : <FullscreenIcon />}
-              </button>
-            )}
+              <input
+                type="range"
+                className="player-overlay__volume-slider"
+                aria-label="Volume"
+                min={0}
+                max={1}
+                step={0.05}
+                value={shownVolume}
+                aria-valuetext={`${Math.round(shownVolume * 100)}%`}
+                onChange={(event) => onVolume(Number(event.target.value))}
+              />
+            </div>
+            <div className="player-overlay__end">
+              {nextHref !== undefined && (
+                <a
+                  className="player-overlay__icon-button"
+                  href={nextHref}
+                  aria-label="Next episode"
+                  onClick={handleNext}
+                >
+                  <NextEpisodeIcon />
+                </a>
+              )}
+              {hasPanel && (
+                <button
+                  type="button"
+                  className="player-overlay__icon-button"
+                  aria-label="Audio & subtitles"
+                  aria-expanded={panelOpen}
+                  aria-controls={panelOpen ? panelId : undefined}
+                  onClick={onTogglePanel}
+                >
+                  <SubtitlesIcon />
+                </button>
+              )}
+              {canFullscreen && (
+                <button
+                  type="button"
+                  className="player-overlay__icon-button"
+                  aria-label={fullscreen ? "Exit full screen" : "Full screen"}
+                  onClick={onToggleFullscreen}
+                >
+                  {fullscreen ? <ExitFullscreenIcon /> : <FullscreenIcon />}
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>
-    </div>
+    </>
   );
 }

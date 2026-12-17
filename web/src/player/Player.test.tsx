@@ -428,6 +428,57 @@
  * 117. The stall goes to the `onError` of the latest render: each of two
  *      mocks' calls after a rerender mid-stall.
  *
+ * A buffering indicator while the video waits for data (#61), on fake
+ * timers; the spinner is the overlay's `.player-overlay__buffering`:
+ * 118. A `waiting` while playing shows the spinner, and one while paused
+ *      does not: the number of spinners after `waiting` on a paused element
+ *      (none), then after `play` and `waiting` on a playing one (one).
+ * 119. Each of `playing`, `pause`, `ended` and `emptied` ends the wait: the
+ *      number of spinners after `waiting` (one) and after the event (none).
+ * 120. A `timeupdate` that moves and a `progress` during a wait keep it
+ *      shown: the number of spinners after each.
+ * 121. `reconnecting` shows the spinner with no `waiting`, and without it
+ *      there is none: the number of spinners with `reconnecting` and
+ *      without.
+ * 122. A wait is announced through the player's one status only once it has
+ *      lasted `BUFFERING_ANNOUNCE_MS` (2000 ms): the constant's value, the
+ *      announcer's text a millisecond before (empty) and at it
+ *      (`Buffering…`).
+ * 123. A wait that ends sooner is never announced: the number of spinners
+ *      mid-wait (one), and the announcer's text a millisecond before the
+ *      delay, and well after it once `playing` ended the wait (empty).
+ * 124. A wait announced, then ended by `playing`, `pause`, `ended` or
+ *      `emptied`, leaves the status empty: the announcer's text after the
+ *      delay (`Buffering…`) and after the event (empty).
+ * 125. A second long wait is announced again: the announcer's text after the
+ *      first wait ends (empty), a millisecond before the second one's delay
+ *      (empty) and at it (`Buffering…`).
+ * 126. `reconnecting` alone never announces a wait: the number of spinners
+ *      (one) and the announcer's text three delays later (empty).
+ * 127. A media `error` ends an announced wait and is still reported: the
+ *      number of spinners after it (none), the announcer's text before it
+ *      (`Buffering…`) and after it (empty), and `onError`'s calls and
+ *      arguments (`currentTime`, `{ code: undefined, playing: true }`).
+ * 128. A media `error` before the delay ends the wait unannounced: the
+ *      number of spinners after it (none) and the announcer's text a delay
+ *      later (empty).
+ * 129. A second `waiting` during a wait does not restart the delay: the
+ *      announcer's text a millisecond before the first `waiting`'s delay
+ *      (empty) and at it (`Buffering…`).
+ * 130. Unmounting mid-wait leaves no timer behind: `vi.getTimerCount()`
+ *      after unmounting (0), the detached announcer's text a delay later
+ *      (empty), and the calls to `console.error` (none).
+ * 131. Only `Buffering…` is taken back as a wait ends: the announcer's text
+ *      after the delay (`Buffering…`), after Mute during the wait (`Muted`)
+ *      and after `playing` (still `Muted`).
+ * 132. A wait while `reconnecting` draws one spinner, which stays after
+ *      `playing` while `reconnecting` does and goes once it is false: the
+ *      number of spinners after `waiting`, after `playing`, and after a
+ *      rerender without `reconnecting`.
+ * 133. A `play` during a wait keeps the spinner, and the wait is still
+ *      announced: the number of spinners after `play` (one) and the
+ *      announcer's text at the delay (`Buffering…`).
+ *
  * Since the first load plays, every test that fires `loadedmetadata` stubs
  * `play`, which jsdom does not implement.
  */
@@ -446,7 +497,7 @@ import { flush } from "../testing/async";
 // Type-only, so this file still loads, and its other tests still run, before
 // that module exists.
 import type { NextUp } from "./nextEpisode";
-import { Player, type PlayerProps } from "./Player";
+import { BUFFERING_ANNOUNCE_MS, Player, type PlayerProps } from "./Player";
 import type { PlaybackContext } from "./usePlayback";
 // Type-only, so this file still loads, and its other tests still run, before
 // that module exists.
@@ -4257,5 +4308,309 @@ describe("Player stalls (#56)", () => {
 
     expect(first).not.toHaveBeenCalled();
     expect(second.mock.calls).toEqual([[60, { playing: true, stalled: true }]]);
+  });
+});
+
+describe("Player buffering (#61)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /**
+   * Moves the fake clock on inside `act`.
+   *
+   * @param ms - How far.
+   */
+  function advance(ms: number): void {
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+  }
+
+  /**
+   * The number of buffering spinners in the player.
+   *
+   * @param root - The player's root.
+   * @returns How many `.player-overlay__buffering` elements it holds.
+   */
+  function spinners(root: HTMLElement): number {
+    return root.querySelectorAll(".player-overlay__buffering").length;
+  }
+
+  /**
+   * Fires `waiting` on the video, as a browser does when it runs out of data.
+   *
+   * @param video - The element under test.
+   */
+  function wait(video: HTMLVideoElement): void {
+    fireEvent(video, new Event("waiting"));
+  }
+
+  /**
+   * The events that end a wait, each with the element state a browser
+   * leaves behind it.
+   */
+  const WAIT_ENDINGS: { type: string; state: MediaValues }[] = [
+    { type: "playing", state: { paused: false } },
+    { type: "pause", state: { paused: true } },
+    { type: "ended", state: { paused: true, ended: true } },
+    { type: "emptied", state: { paused: true } },
+  ];
+
+  /**
+   * Gives the video the state an ending event leaves, then fires it.
+   *
+   * @param video - The element under test.
+   * @param ending - One of {@link WAIT_ENDINGS}.
+   */
+  function endWait(
+    video: HTMLVideoElement,
+    ending: { type: string; state: MediaValues },
+  ): void {
+    stubMedia(video, ending.state);
+    fireEvent(video, new Event(ending.type));
+  }
+
+  it("shows the spinner for a waiting while playing, and not for one while paused", () => {
+    // Asserts: the number of spinners after waiting while paused (0), then after play and waiting (1).
+    const { video, root } = renderPlayer();
+
+    wait(video);
+    expect(spinners(root)).toBe(0);
+
+    setPlaying(video, true);
+    wait(video);
+
+    expect(spinners(root)).toBe(1);
+  });
+
+  it.each(WAIT_ENDINGS)("hides the spinner on $type", (ending) => {
+    // Asserts: the number of spinners after waiting (1) and after the ending event (0).
+    const { video, root } = renderPlayer();
+    setPlaying(video, true);
+    wait(video);
+    expect(spinners(root)).toBe(1);
+
+    endWait(video, ending);
+
+    expect(spinners(root)).toBe(0);
+  });
+
+  it("keeps the spinner through a timeupdate and a progress during the wait", () => {
+    // Asserts: the number of spinners after a timeupdate that moved and after a progress.
+    const { video, root } = renderPlayer();
+    setPlaying(video, true);
+    wait(video);
+
+    stubMedia(video, { currentTime: 0.25 });
+    fireEvent.timeUpdate(video);
+    expect(spinners(root)).toBe(1);
+
+    fireEvent.progress(video);
+    expect(spinners(root)).toBe(1);
+  });
+
+  it("shows the spinner while reconnecting with no waiting, and none without", () => {
+    // Asserts: the number of spinners with reconnecting (1) and without it (0).
+    const reconnecting = renderPlayer({ reconnecting: true });
+    expect(spinners(reconnecting.root)).toBe(1);
+    cleanup();
+
+    const { root } = renderPlayer();
+
+    expect(spinners(root)).toBe(0);
+  });
+
+  it("announces Buffering… only once a wait has lasted BUFFERING_ANNOUNCE_MS", () => {
+    // Asserts: BUFFERING_ANNOUNCE_MS (2000); the announcer's text a millisecond before it ("") and at it ("Buffering…").
+    expect(BUFFERING_ANNOUNCE_MS).toBe(2000);
+    const { video, root } = renderPlayer();
+    setPlaying(video, true);
+
+    wait(video);
+    advance(BUFFERING_ANNOUNCE_MS - 1);
+    expect(announcer(root).textContent).toBe("");
+    advance(1);
+
+    expect(announcer(root).textContent).toBe("Buffering…");
+  });
+
+  it("never announces a wait that ends before BUFFERING_ANNOUNCE_MS", () => {
+    // Asserts: the number of spinners mid-wait (1); the announcer's text a millisecond before the delay and long after playing ended the wait ("").
+    const { video, root } = renderPlayer();
+    setPlaying(video, true);
+
+    wait(video);
+    advance(BUFFERING_ANNOUNCE_MS - 1);
+    expect(spinners(root)).toBe(1);
+    expect(announcer(root).textContent).toBe("");
+    endWait(video, { type: "playing", state: { paused: false } });
+    advance(BUFFERING_ANNOUNCE_MS * 2);
+
+    expect(announcer(root).textContent).toBe("");
+  });
+
+  it.each(WAIT_ENDINGS)(
+    "clears an announced Buffering… when $type ends the wait",
+    (ending) => {
+      // Asserts: the announcer's text after the delay ("Buffering…") and after the ending event ("").
+      const { video, root } = renderPlayer();
+      setPlaying(video, true);
+      wait(video);
+      advance(BUFFERING_ANNOUNCE_MS);
+      expect(announcer(root).textContent).toBe("Buffering…");
+
+      endWait(video, ending);
+
+      expect(announcer(root).textContent).toBe("");
+    },
+  );
+
+  it("announces a second long wait again", () => {
+    // Asserts: the announcer's text after the first wait ends (""), a millisecond before the second's delay ("") and at it ("Buffering…").
+    const { video, root } = renderPlayer();
+    setPlaying(video, true);
+    wait(video);
+    advance(BUFFERING_ANNOUNCE_MS);
+    expect(announcer(root).textContent).toBe("Buffering…");
+    endWait(video, { type: "playing", state: { paused: false } });
+    expect(announcer(root).textContent).toBe("");
+
+    wait(video);
+    advance(BUFFERING_ANNOUNCE_MS - 1);
+    expect(announcer(root).textContent).toBe("");
+    advance(1);
+
+    expect(announcer(root).textContent).toBe("Buffering…");
+  });
+
+  it("never announces Buffering… for reconnecting alone", () => {
+    // Asserts: the number of spinners (1); the announcer's text three delays later ("").
+    const { root } = renderPlayer({ reconnecting: true });
+    expect(spinners(root)).toBe(1);
+
+    advance(BUFFERING_ANNOUNCE_MS * 3);
+
+    expect(announcer(root).textContent).toBe("");
+  });
+
+  it("ends an announced wait on a media error, which still reaches onError", () => {
+    // Asserts: the announcer's text before the error ("Buffering…") and after it (""); the number of spinners after it (0); onError's calls and arguments.
+    const onError = vi.fn();
+    const { video, root } = renderPlayer({ onError });
+    setPlaying(video, true);
+    stubMedia(video, { currentTime: 321 });
+    wait(video);
+    advance(BUFFERING_ANNOUNCE_MS);
+    expect(announcer(root).textContent).toBe("Buffering…");
+
+    fireEvent.error(video);
+
+    expect(spinners(root)).toBe(0);
+    expect(announcer(root).textContent).toBe("");
+    expect(onError.mock.calls).toEqual([
+      [321, { code: undefined, playing: true }],
+    ]);
+  });
+
+  it("ends a wait on a media error before it is announced, and never announces it", () => {
+    // Asserts: the number of spinners after the error (0); the announcer's text a delay later ("").
+    const { video, root } = renderPlayer();
+    setPlaying(video, true);
+    wait(video);
+    advance(BUFFERING_ANNOUNCE_MS - 1);
+
+    fireEvent.error(video);
+    expect(spinners(root)).toBe(0);
+    advance(BUFFERING_ANNOUNCE_MS);
+
+    expect(announcer(root).textContent).toBe("");
+  });
+
+  it("does not restart the delay on a second waiting during a wait", () => {
+    // Asserts: the announcer's text a millisecond before the first waiting's delay ("") and at it ("Buffering…").
+    const { video, root } = renderPlayer();
+    setPlaying(video, true);
+
+    wait(video);
+    advance(BUFFERING_ANNOUNCE_MS - 1);
+    wait(video);
+    expect(announcer(root).textContent).toBe("");
+    advance(1);
+
+    expect(announcer(root).textContent).toBe("Buffering…");
+  });
+
+  it("leaves no timer behind and announces nothing when unmounted mid-wait", () => {
+    // Asserts: vi.getTimerCount() after unmount (0); the detached announcer's text a delay later (""); console.error's calls (none).
+    const error = vi.spyOn(console, "error");
+    const { video, root, unmount } = renderPlayer();
+    const status = announcer(root);
+    setPlaying(video, true);
+    wait(video);
+    advance(BUFFERING_ANNOUNCE_MS - 1);
+
+    unmount();
+
+    expect(vi.getTimerCount()).toBe(0);
+    advance(BUFFERING_ANNOUNCE_MS);
+    expect(status.textContent).toBe("");
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it("keeps another announcement made during a wait when the wait ends", () => {
+    // Asserts: the announcer's text after the delay ("Buffering…"), after Mute ("Muted") and after playing ("Muted").
+    const { video, root } = renderPlayer();
+    setPlaying(video, true);
+    wait(video);
+    advance(BUFFERING_ANNOUNCE_MS);
+    expect(announcer(root).textContent).toBe("Buffering…");
+
+    fireEvent.click(button("Mute"));
+    fireEvent.volumeChange(video);
+    expect(announcer(root).textContent).toBe("Muted");
+    endWait(video, { type: "playing", state: { paused: false } });
+
+    expect(announcer(root).textContent).toBe("Muted");
+  });
+
+  it("draws one spinner for a wait while reconnecting, kept after playing until reconnecting ends", () => {
+    // Asserts: the number of spinners after waiting (1), after playing (1) and after a rerender without reconnecting (0).
+    const { video, root, rerender } = renderPlayer({ reconnecting: true });
+    setPlaying(video, true);
+
+    wait(video);
+    expect(spinners(root)).toBe(1);
+    endWait(video, { type: "playing", state: { paused: false } });
+    expect(spinners(root)).toBe(1);
+    rerender(
+      <Player
+        title="The Third Man"
+        streamUrl={STREAM_URL}
+        context={MOVIE_CONTEXT}
+        reconnecting={false}
+      />,
+    );
+
+    expect(spinners(root)).toBe(0);
+  });
+
+  it("keeps the spinner through a play during the wait, and still announces it", () => {
+    // Asserts: the number of spinners after play (1); the announcer's text at the delay ("Buffering…").
+    const { video, root } = renderPlayer();
+    setPlaying(video, true);
+    wait(video);
+
+    setPlaying(video, true);
+    expect(spinners(root)).toBe(1);
+    advance(BUFFERING_ANNOUNCE_MS);
+
+    expect(announcer(root).textContent).toBe("Buffering…");
   });
 });

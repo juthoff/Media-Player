@@ -112,6 +112,9 @@ export function PlayerView({
             onSample={onSample}
             next={next}
             onLeave={onLeave}
+            // The same spinner as a wait for data (#61); the status below
+            // is what a screen reader hears.
+            reconnecting={!ready}
           />
           {!ready && <p role="status">Reconnecting…</p>}
         </>

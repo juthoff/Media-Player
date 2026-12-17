@@ -92,6 +92,19 @@
  *     value (true: default not prevented) and the callback's call count
  *     (zero).
  *
+ * Buffering (#61):
+ * 26. While buffering, one decorative spinner sits beside the controls'
+ *     root, not inside it, and without buffering there is none: the number
+ *     of `.player-overlay__buffering` elements with `buffering` false and
+ *     true, its `aria-hidden`, whether `div.player-overlay` contains it, and
+ *     that both share a parent.
+ * 27. The spinner shows while the controls are hidden: with `visible` false,
+ *     the root's `player-overlay--hidden` class, the number of spinners and
+ *     whether the hidden root contains it.
+ * 28. The spinner takes nothing from Play and Pause: with `buffering`, the
+ *     spinner, the button named `Pause` while playing and `Play` while
+ *     paused, and `onTogglePlay`'s call count after each press.
+ *
  * Out of scope: what the callbacks do to the video, auto-hide timing and the
  * keyboard (`Player.test.tsx`), the look (checked by eye in Storybook), and
  * the clock format itself (`ui/format.test.ts`).
@@ -141,8 +154,8 @@ afterEach(() => {
 
 /**
  * Renders the overlay paused, an hour and a half long, one minute five in,
- * at half volume, with full screen and a closed panel available, over
- * `overrides`.
+ * at half volume, not buffering, with full screen and a closed panel
+ * available, over `overrides`.
  *
  * @param overrides - The props a test changes.
  * @returns The `render` result and every callback mock.
@@ -170,6 +183,7 @@ function renderOverlay(overrides: Partial<OverlayProps> = {}) {
     visible: true,
     panelOpen: false,
     hasPanel: true,
+    buffering: false,
     panel: <p>Panel body</p>,
     ...callbacks,
     ...overrides,
@@ -571,6 +585,50 @@ describe("PlayerOverlay", () => {
         expect(onNext).not.toHaveBeenCalled();
       },
     );
+  });
+});
+
+describe("PlayerOverlay buffering (#61)", () => {
+  /** The class of the buffering spinner. */
+  const SPINNER = ".player-overlay__buffering";
+
+  it("draws one decorative spinner beside the controls while buffering, and none otherwise", () => {
+    // Asserts: the spinner count without and with buffering; its aria-hidden; whether div.player-overlay contains it; their shared parent.
+    const idle = renderOverlay({ buffering: false });
+    expect(idle.container.querySelectorAll(SPINNER).length).toBe(0);
+    cleanup();
+
+    const { container } = renderOverlay({ buffering: true });
+
+    const spinner = only(container, SPINNER);
+    expect(spinner.getAttribute("aria-hidden")).toBe("true");
+    const overlay = only(container, "div.player-overlay");
+    expect(overlay.contains(spinner)).toBe(false);
+    expect(spinner.parentElement).toBe(overlay.parentElement);
+  });
+
+  it("keeps the spinner in sight while the controls are hidden", () => {
+    // Asserts: the root's player-overlay--hidden class; the spinner count; whether the hidden root contains it.
+    const { container } = renderOverlay({ buffering: true, visible: false });
+
+    const overlay = only(container, "div.player-overlay");
+    expect(overlay.classList.contains("player-overlay--hidden")).toBe(true);
+    const spinner = only(container, SPINNER);
+    expect(overlay.contains(spinner)).toBe(false);
+  });
+
+  it("leaves Play and Pause their names and presses while buffering", () => {
+    // Asserts: the spinner; the button named Pause while playing and Play while paused; onTogglePlay's call count after each press.
+    const playing = renderOverlay({ buffering: true, playing: true });
+    only(playing.container, SPINNER);
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    expect(playing.onTogglePlay).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    const paused = renderOverlay({ buffering: true, playing: false });
+    only(paused.container, SPINNER);
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    expect(paused.onTogglePlay).toHaveBeenCalledTimes(1);
   });
 });
 

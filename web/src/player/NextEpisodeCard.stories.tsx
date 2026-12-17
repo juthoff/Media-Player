@@ -105,6 +105,7 @@ export const HiddenUnderPanel: Story = {
         duration={3125}
         bufferedEnd={3125}
         volume={0.8}
+        buffering={false}
         muted={false}
         fullscreen={false}
         canFullscreen
