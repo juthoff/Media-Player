@@ -48,6 +48,10 @@
 //     checks: the status code of getImage and getSubtitle for a hidden frame
 //     and a hidden subtitle on a server over the same index and caches with
 //     the dropped roots configured
+//  10. continue-watching leaves out the next episode of a series under a
+//     dropped root (#54) — checks: the identifiers listContinueWatching returns
+//     and its Total with one series root configured, and the identifiers with
+//     both
 //
 // Out of scope:
 //   - Playback of a hidden title, which internal/streaming refuses on its own
@@ -423,6 +427,54 @@ func TestDeconfiguredLibraryIsHidden(t *testing.T) {
 				t.Errorf("the position in hidden %s %q is gone (%v); hiding a title must not delete it",
 					hidden.kind, hidden.id, err)
 			}
+		}
+	})
+
+	t.Run("continue-watching leaves out the next episode of a series under a dropped root", func(t *testing.T) {
+		// Attributes checked: the identifiers listContinueWatching returns and
+		// its Total with only the kept root configured, and the identifiers once
+		// both roots are.
+		t.Parallel()
+
+		db := openIndex(t)
+		serien := seedRoot(t, db, "Serien", library.TypeSeries)
+		oldSeries := seedRoot(t, db, "Altserien", library.TypeSeries)
+
+		// One series under each root, its first episode finished, so each moves
+		// on to its second — which streaming would refuse under the dropped one.
+		nextAfterFinished := func(root library.Library, title string) library.Episode {
+			series := seedSeries(t, db, root, title)
+			season := seedSeason(t, db, series, 1, library.NumberingSeasonRelative)
+			first := seedEpisode(t, db, root, season, library.Episode{EpisodeNumber: 1, Title: "Folge 1"})
+			next := seedEpisode(t, db, root, season, library.Episode{EpisodeNumber: 2, Title: "Folge 2"})
+			seedProgress(t, db, library.ItemEpisode, first.ID, defaultRuntime, true)
+			return next
+		}
+		visibleNext := nextAfterFinished(serien, "Dark")
+		hiddenNext := nextAfterFinished(oldSeries, "Derrick")
+
+		handler := newHandler(t, api.Options{DB: db, LibraryIDs: []string{serien.ID}})
+		var watching gen.ContinueWatchingList
+		decodeJSON(t, do(t, handler, http.MethodGet, "/api/v1/continue-watching"), &watching)
+		if got, want := watchingIDs(watching), []string{visibleNext.ID}; !slices.Equal(got, want) {
+			t.Errorf("listContinueWatching returned %v, want only %v — %q is under a root this boot "+
+				"was not configured with", got, want, hiddenNext.ID)
+		}
+		if watching.Total != 1 {
+			t.Errorf("ContinueWatchingList.Total = %d, want 1", watching.Total)
+		}
+
+		// The same index with both roots configured lists both, so the one left
+		// out above was left out for its root and not for want of a next episode.
+		restored := newHandler(t, api.Options{DB: db, LibraryIDs: []string{serien.ID, oldSeries.ID}})
+		var both gen.ContinueWatchingList
+		decodeJSON(t, do(t, restored, http.MethodGet, "/api/v1/continue-watching"), &both)
+		got := watchingIDs(both)
+		slices.Sort(got)
+		want := []string{visibleNext.ID, hiddenNext.ID}
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("with both roots configured listContinueWatching returned %v, want %v", got, want)
 		}
 	})
 

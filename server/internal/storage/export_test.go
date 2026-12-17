@@ -26,6 +26,12 @@
 // list and scan function the shipped reads share, so a scenario that goes
 // through one of these still exercises shipped code.
 //
+// Two writes no shipped code makes are here for the continue-watching
+// scenarios (#54): ProgressRepo.SetUpdatedAt, which stamps a position's order
+// key with a time the scenario chooses instead of sleeping through the second
+// updated_at is stored to, and UserRepo.Insert, which adds the second profile
+// a scenario about whose positions count needs.
+//
 // The one-row upserts and the lookup by path are not here: they live once, in
 // internal/storage/storagetest, built on the exported batch calls, and this
 // package's external tests import them from there like every other package's
@@ -202,6 +208,43 @@ func (r *ProgressRepo) ListUnfinished(ctx context.Context, userID string, limit 
 		return nil, fmt.Errorf("listing continue-watching: %w", translate(err))
 	}
 	return all, nil
+}
+
+// SetUpdatedAt moves one recorded position's updated_at — the key
+// continue-watching is ordered by — to at, stored through formatTime as Upsert
+// stores it. Nothing else on the row changes, and setting a position that is
+// not recorded is not an error.
+//
+// Upsert always stamps the server's present, to the second, so without this a
+// scenario ordering positions has to sleep a second between writes; with it, a
+// scenario states the order it means as times.
+func (r *ProgressRepo) SetUpdatedAt(ctx context.Context, userID string, itemType library.ItemType, itemID string, at time.Time) error {
+	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx,
+			`UPDATE progress SET updated_at = ? WHERE user_id = ? AND item_type = ? AND item_id = ?`,
+			formatTime(at), userID, string(itemType), itemID)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("stamping a playback position: %w", err)
+	}
+	return nil
+}
+
+// Insert writes a second profile, for a scenario about whose positions a
+// listing reads. The server never creates one — the first migration inserts the
+// only profile it uses — so this write lives with the tests that need it.
+func (r *UserRepo) Insert(ctx context.Context, id, name string) error {
+	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx,
+			`INSERT INTO user (id, name, created_at) VALUES (?, ?, ?)`,
+			id, name, formatTime(time.Now()))
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("writing a profile: %w", err)
+	}
+	return nil
 }
 
 // User is a row of the user table: a profile that playback progress belongs
