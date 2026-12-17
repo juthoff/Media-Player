@@ -435,8 +435,9 @@
  *      (none), then after `play` and `waiting` on a playing one (one).
  * 119. Each of `playing`, `pause`, `ended` and `emptied` ends the wait: the
  *      number of spinners after `waiting` (one) and after the event (none).
- * 120. A `timeupdate` that moves and a `progress` during a wait keep it
- *      shown: the number of spinners after each.
+ * 120. A `timeupdate` at the same position and a `progress` during a wait
+ *      keep it shown, and a `timeupdate` after the position moved ends it
+ *      (#63): the number of spinners after each.
  * 121. `reconnecting` shows the spinner with no `waiting`, and without it
  *      there is none: the number of spinners with `reconnecting` and
  *      without.
@@ -478,6 +479,26 @@
  * 133. A `play` during a wait keeps the spinner, and the wait is still
  *      announced: the number of spinners after `play` (one) and the
  *      announcer's text at the delay (`Buffering…`).
+ *
+ * Whether the video waits is decided by `useStallWatch` alone (#63), so the
+ * spinner ends where the stall timer does, and `stalled` arms the timer
+ * without drawing it:
+ * 134. A wait announced, then ended by a `timeupdate` after the position
+ *      moved, leaves the status empty: the announcer's text after the delay
+ *      (`Buffering…`) and after the `timeupdate` (empty).
+ * 135. A `loadstart` during a wait, a new `src` starting to load, ends it:
+ *      the number of spinners after `waiting` (one) and after `loadstart`
+ *      (none).
+ * 136. A `stalled` while playing draws no spinner, since it also fires on a
+ *      network idle while the buffer still plays: the number of spinners
+ *      after it (none).
+ * 137. A media `error` during a wait ends the stall watch too: `onError`'s
+ *      calls and arguments `STALL_RENEW_MS` later (only the error's own,
+ *      `{ code: undefined, playing: true }`, no stall).
+ * 138. `emptied`, `playing` and `waiting` still mirror the element's play
+ *      state, with no `pause` or `play` beside them (`emptied` pauses the
+ *      element silently): the button named `Play` or `Pause` before and
+ *      after each.
  *
  * Since the first load plays, every test that fires `loadedmetadata` stubs
  * `play`, which jsdom does not implement.
@@ -4402,18 +4423,21 @@ describe("Player buffering (#61)", () => {
     expect(spinners(root)).toBe(0);
   });
 
-  it("keeps the spinner through a timeupdate and a progress during the wait", () => {
-    // Asserts: the number of spinners after a timeupdate that moved and after a progress.
+  it("keeps the spinner through a timeupdate at the same position and a progress, and hides it once the position moved", () => {
+    // Asserts: the number of spinners after a timeupdate at the same position (1), after a progress (1) and after a timeupdate that moved (0).
     const { video, root } = renderPlayer();
     setPlaying(video, true);
     wait(video);
 
-    stubMedia(video, { currentTime: 0.25 });
     fireEvent.timeUpdate(video);
     expect(spinners(root)).toBe(1);
-
     fireEvent.progress(video);
     expect(spinners(root)).toBe(1);
+
+    stubMedia(video, { currentTime: 0.25 });
+    fireEvent.timeUpdate(video);
+
+    expect(spinners(root)).toBe(0);
   });
 
   it("shows the spinner while reconnecting with no waiting, and none without", () => {
@@ -4613,4 +4637,76 @@ describe("Player buffering (#61)", () => {
 
     expect(announcer(root).textContent).toBe("Buffering…");
   });
+
+  it("clears an announced Buffering… when a timeupdate after the position moved ends the wait", () => {
+    // Asserts: the announcer's text after the delay ("Buffering…") and after the timeupdate that moved ("").
+    const { video, root } = renderPlayer();
+    setPlaying(video, true);
+    wait(video);
+    advance(BUFFERING_ANNOUNCE_MS);
+    expect(announcer(root).textContent).toBe("Buffering…");
+
+    stubMedia(video, { currentTime: 0.25 });
+    fireEvent.timeUpdate(video);
+
+    expect(announcer(root).textContent).toBe("");
+  });
+
+  it("hides the spinner on a loadstart during the wait", () => {
+    // Asserts: the number of spinners after waiting (1) and after loadstart (0).
+    const { video, root } = renderPlayer();
+    setPlaying(video, true);
+    wait(video);
+    expect(spinners(root)).toBe(1);
+
+    fireEvent.loadStart(video);
+
+    expect(spinners(root)).toBe(0);
+  });
+
+  it("shows no spinner for a stalled while playing", () => {
+    // Asserts: the number of spinners after stalled (0).
+    const { video, root } = renderPlayer();
+    setPlaying(video, true);
+
+    fireEvent(video, new Event("stalled"));
+
+    expect(spinners(root)).toBe(0);
+  });
+
+  it("hands no stall to onError after a media error during a wait", () => {
+    // Asserts: onError's calls and arguments STALL_RENEW_MS after the error (the error's own only).
+    const onError = vi.fn();
+    const { video } = renderPlayer({ onError });
+    setPlaying(video, true);
+    stubMedia(video, { currentTime: 321 });
+    wait(video);
+    advance(BUFFERING_ANNOUNCE_MS);
+
+    fireEvent.error(video);
+    advance(STALL_RENEW_MS);
+
+    expect(onError.mock.calls).toEqual([
+      [321, { code: undefined, playing: true }],
+    ]);
+  });
+
+  it.each([
+    { type: "emptied", pausedBefore: false, pausedAfter: true },
+    { type: "playing", pausedBefore: true, pausedAfter: false },
+    { type: "waiting", pausedBefore: true, pausedAfter: false },
+  ])(
+    "mirrors the play state on $type alone",
+    ({ type, pausedBefore, pausedAfter }) => {
+      // Asserts: the button named Play or Pause before the event and after it.
+      const { video } = renderPlayer();
+      setPlaying(video, !pausedBefore);
+      expect(button(pausedBefore ? "Play" : "Pause")).toBeDefined();
+
+      stubMedia(video, { paused: pausedAfter });
+      fireEvent(video, new Event(type));
+
+      expect(button(pausedAfter ? "Play" : "Pause")).toBeDefined();
+    },
+  );
 });
