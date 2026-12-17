@@ -91,6 +91,17 @@
  *     `vi.getTimerCount()` (0). Done there returns to an empty form: the
  *     absence of the lost-contact text, the `Admin token` field's `value`
  *     (empty) and `Rescan library`'s `disabled` flag.
+ * 19. A completed answer lists its unmatched files: with `report.unmatched`
+ *     holding one entry with a `libraryId` and one without (both with
+ *     `seenAt`) and `report.truncated` true, the `summary` reading `Show
+ *     unmatched files`, each item's isolates' text in the list named
+ *     `Unmatched files` (`[library name, path, reason]`, then `[path,
+ *     reason]`), the absence of `seenAt` from the list's `textContent`, and
+ *     the element whose whole text is `Showing the first 2 of 7.`. A completed
+ *     answer with no `report` shows no `details` element and still the text
+ *     `Unmatched files: 3`. A completed answer whose `report.truncated` is
+ *     false says nothing about truncation: the `details` count (1) and the
+ *     absence of `Showing the first` from the container's `textContent`.
  *
  * Out of scope: HTTP and the empty-token refusal (`api/client.test.ts`), how
  * each state is drawn (`AdminScanView.test.tsx`), routing to the page and
@@ -116,6 +127,9 @@ type ScanStatus = components["schemas"]["ScanStatus"];
 
 /** One library's counts in a finished scan's report. */
 type LibraryScanSummary = components["schemas"]["LibraryScanSummary"];
+
+/** One entry a finished scan could not place. */
+type UnmatchedFile = components["schemas"]["UnmatchedFile"];
 
 /** The admin token the operator types in most tests; a fixture, never a real one. */
 const ADMIN_TOKEN = "secret-scan-admin-fixture";
@@ -206,6 +220,30 @@ const COMPLETED: ScanStatus = {
   unmatchedCount: 7,
   report: { libraries: SUMMARIES, unmatched: [], truncated: false },
   error: null,
+};
+
+/** When the server saw each {@link UNMATCHED_FILES} entry; never shown. */
+const SEEN_AT = "2026-12-13T19:02:00Z";
+
+/** Two entries a scan could not place: one in the Series library, one in none. */
+const UNMATCHED_FILES: UnmatchedFile[] = [
+  {
+    path: "Show/Episode 01.mkv",
+    reason: "no season folder above the file",
+    libraryId: "lib-2",
+    seenAt: SEEN_AT,
+  },
+  {
+    path: "loose/clip.mkv",
+    reason: "not a recognised title",
+    seenAt: SEEN_AT,
+  },
+];
+
+/** The scan finished with its unmatched list cut short, as a poll reports it. */
+const COMPLETED_WITH_UNMATCHED: ScanStatus = {
+  ...COMPLETED,
+  report: { libraries: SUMMARIES, unmatched: UNMATCHED_FILES, truncated: true },
 };
 
 /** The server's reason a scan failed. */
@@ -623,6 +661,78 @@ describe("AdminScanPage", () => {
       advance(POLL_MS * 5);
       expect(fake.getScanStatus).toHaveBeenCalledTimes(1);
       expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("lists the unmatched files a completed answer reports, with their library's name, and says the list was cut short", async () => {
+      // Asserts: summary textContent; each Unmatched files item's isolates' text; seenAt absent from the list; the text Showing the first 2 of 7.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { fake, container } = renderPage();
+      await start(fake);
+      advance(POLL_MS);
+
+      await answerPoll(fake, 0, COMPLETED_WITH_UNMATCHED);
+
+      expect(container.querySelector("summary")?.textContent).toBe(
+        "Show unmatched files",
+      );
+      // A closed details' content may count as hidden; that is not under test.
+      const list = screen.getByRole("list", {
+        name: "Unmatched files",
+        hidden: true,
+      });
+      expect(
+        Array.from(list.children)
+          .filter((child): child is HTMLElement => child.tagName === "LI")
+          .map((item) => isolatedTexts(item)),
+      ).toEqual([
+        ["Series", "Show/Episode 01.mkv", "no season folder above the file"],
+        ["loose/clip.mkv", "not a recognised title"],
+      ]);
+      expect(list.textContent).not.toContain(SEEN_AT);
+      expect(
+        screen.getByText(byWholeText("Showing the first 2 of 7.")),
+      ).not.toBeNull();
+    });
+
+    it("shows no unmatched files disclosure when a completed answer carries no report", async () => {
+      // Asserts: count of details elements; the text Unmatched files: 3.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { fake, container } = renderPage();
+      await start(fake);
+      advance(POLL_MS);
+
+      await answerPoll(fake, 0, {
+        state: "completed",
+        startedAt: COMPLETED.startedAt,
+        finishedAt: COMPLETED.finishedAt,
+        unmatchedCount: 3,
+        error: null,
+      });
+
+      expect(container.querySelectorAll("details").length).toBe(0);
+      expect(
+        screen.getByText(byWholeText("Unmatched files: 3")),
+      ).not.toBeNull();
+    });
+
+    it("says nothing about truncation when a completed answer's report was not truncated", async () => {
+      // Asserts: count of details elements; the container's textContent holds no Showing the first.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { fake, container } = renderPage();
+      await start(fake);
+      advance(POLL_MS);
+
+      await answerPoll(fake, 0, {
+        ...COMPLETED_WITH_UNMATCHED,
+        report: {
+          libraries: SUMMARIES,
+          unmatched: UNMATCHED_FILES,
+          truncated: false,
+        },
+      });
+
+      expect(container.querySelectorAll("details").length).toBe(1);
+      expect(container.textContent).not.toContain("Showing the first");
     });
 
     it("stops polling and shows the server's reason and what was reconciled once the scan fails", async () => {

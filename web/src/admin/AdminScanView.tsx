@@ -31,12 +31,31 @@ export interface LibraryCounts {
 }
 
 /**
+ * One entry of a finished scan's unmatched list: a file, folder or whole-root
+ * condition the scan could not place, as `ScanReport.unmatched` reports it.
+ */
+export interface UnmatchedEntry {
+  /**
+   * Where it was found, relative to its library root; untrusted, drawn
+   * isolated. Empty for a condition of a whole root, and for a path outside
+   * its root that the server would not name.
+   */
+  path: string;
+  /** Why the scan could not place it, as display prose; drawn isolated. */
+  reason: string;
+  /** The library it was found in; absent when the scan could not tell. */
+  libraryId?: string | undefined;
+}
+
+/**
  * What the rescan screen shows (#11). `form` asks for the admin token,
  * `starting` while `startScan` is in flight, with the last attempt's error:
  * `unauthorized` (the server refused the token) or `failed` (anything else).
  * `running` shows an indeterminate progress bar at once and the counts so
  * far once the server reports them (#45).
- * `completed` lists each library's counts and the unmatched total; `failed`
+ * `completed` lists each library's counts and the unmatched total, with the
+ * unmatched entries the report carries behind a closed disclosure, and says
+ * when the server cut that list short (`unmatchedTruncated`); `failed`
  * gives the server's reason, when it named one, and the libraries the run
  * did reconcile. `lost` says the page gave up asking after the server stayed
  * unreachable through several polls (#27); the scan itself may go on.
@@ -58,7 +77,13 @@ export type AdminScanViewState =
       filesUpdated?: number;
       filesRemoved?: number;
     }
-  | { status: "completed"; libraries: LibraryCounts[]; unmatchedCount: number }
+  | {
+      status: "completed";
+      libraries: LibraryCounts[];
+      unmatchedCount: number;
+      unmatched: UnmatchedEntry[];
+      unmatchedTruncated: boolean;
+    }
   | { status: "failed"; error: string | null; libraries: LibraryCounts[] }
   | { status: "lost" };
 
@@ -180,6 +205,12 @@ export function AdminScanView(props: AdminScanViewProps): ReactElement {
           <p className="auth-card__meta">
             Unmatched files: {state.unmatchedCount}
           </p>
+          <UnmatchedList
+            entries={state.unmatched}
+            truncated={state.unmatchedTruncated}
+            total={state.unmatchedCount}
+            libraries={state.libraries}
+          />
           <DoneButton onDone={onDone} />
         </>
       )}
@@ -309,6 +340,92 @@ function LibraryList({
         </li>
       ))}
     </ul>
+  );
+}
+
+/** What {@link UnmatchedList} needs. */
+interface UnmatchedListProps {
+  /** The entries the report listed, in its order. */
+  entries: UnmatchedEntry[];
+  /** Whether the server cut the list at its cap. */
+  truncated: boolean;
+  /** The uncapped total, said beside a truncated list. */
+  total: number;
+  /** The report's libraries, which name each entry's `libraryId`. */
+  libraries: LibraryCounts[];
+}
+
+/**
+ * The unmatched entries behind a native disclosure, closed at first so a
+ * long list (the server sends up to 500) does not push Done off the card.
+ * Each item gives the library's name when the report names that library, the
+ * path (`No path given` when the report names none) and the reason;
+ * server text is drawn through {@link IsolatedText}. Nothing when there are
+ * no entries.
+ *
+ * @param props - See {@link UnmatchedListProps}.
+ * @returns The disclosure, or null.
+ */
+function UnmatchedList({
+  entries,
+  truncated,
+  total,
+  libraries,
+}: UnmatchedListProps): ReactElement | null {
+  if (entries.length === 0) {
+    return null;
+  }
+  const names = new Map(
+    libraries.map((library) => [library.libraryId, library.name]),
+  );
+  return (
+    <details className="auth-card__unmatched">
+      <summary>Show unmatched files</summary>
+      {truncated && (
+        <p className="auth-card__meta">
+          Showing the first {entries.length} of {total}.
+        </p>
+      )}
+      {/*
+        INVARIANT: kept in the report's order, which ranks security-relevant
+        reasons first (ScanReport.unmatched in contracts/openapi.yaml);
+        sorting would bury them, and "the first" above means that order.
+      */}
+      <ul aria-label="Unmatched files">
+        {entries.map((entry, index) => {
+          const name =
+            entry.libraryId === undefined
+              ? undefined
+              : names.get(entry.libraryId);
+          return (
+            // The index is the key: a path is not unique even within one
+            // library (the server cuts it at 1024 characters; see
+            // UnmatchedFile.path in contracts/openapi.yaml), and the list
+            // is drawn once per result, never reordered.
+            <li key={index}>
+              {name !== undefined && (
+                <>
+                  <IsolatedText text={name} />:{" "}
+                </>
+              )}
+              {/*
+                Empty for a whole-root condition and for a path outside its
+                root that nothing safe could name, so the label claims
+                neither; the reason below says which.
+              */}
+              {entry.path === "" ? (
+                "No path given"
+              ) : (
+                <IsolatedText text={entry.path} />
+              )}
+              <span className="auth-card__unmatched-reason">
+                <IsolatedText text={entry.reason} />
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </details>
   );
 }
 
