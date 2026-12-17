@@ -84,6 +84,15 @@
  *     number of `PUT`s after `ended` and the JSON body (`positionSeconds` the
  *     probed runtime, `completed` true).
  *
+ * Autoplay when a title opens (#53):
+ * 25. The page plays a title as it opens, and not again on a renewal while
+ *     paused: the number of calls to `play` after the first URL's
+ *     `loadedmetadata` (one), and after a media error while paused, the
+ *     renewed URL in the video's `src` and its `loadedmetadata` (still one).
+ *
+ * Since the first load plays, every test that fires `loadedmetadata` stubs
+ * `play`, which jsdom does not implement.
+ *
  * The track menus live in the player's `Audio & subtitles` panel (#1308), so
  * scenarios 11 to 14 open it before looking for a menu.
  *
@@ -273,6 +282,18 @@ function resolvingClient(): {
 }
 
 /**
+ * Replaces `play`, which jsdom does not implement, with one that resolves.
+ * The player calls it on a title's first `loadedmetadata` (#53).
+ *
+ * @returns The spy.
+ */
+function stubPlay() {
+  return vi
+    .spyOn(HTMLMediaElement.prototype, "play")
+    .mockImplementation(() => Promise.resolve());
+}
+
+/**
  * Whether one console argument carries either stream URL anywhere inside it.
  * Objects are serialised first so a URL nested in a logged object is found.
  *
@@ -378,6 +399,7 @@ describe("PlayerView", () => {
 
   it("passes media errors and loaded metadata to its callbacks", () => {
     // Asserts: onMediaError call count and argument; onMediaLoaded call count.
+    stubPlay();
     const onMediaError = vi.fn();
     const onMediaLoaded = vi.fn();
     const { container } = render(
@@ -639,6 +661,30 @@ describe("PlayerPage", () => {
       .filter((args) => args.some((arg) => mentionsStreamUrl(arg)));
     expect(leakingCalls).toEqual([]);
   });
+
+  it("plays a title as it opens, and not again when a renewal follows an error while paused", async () => {
+    // Asserts: play call count after the first loadedmetadata, then the renewed src and play call count after its loadedmetadata.
+    const play = stubPlay();
+    const { client } = resolvingClient();
+
+    const { container } = render(<PlayerPage client={client} item={ITEM} />);
+    await waitFor(() => expect(videoSrc(container)).toBe(FIRST_URL));
+    const video = onlyVideo(container);
+    stubVideo(video, { currentTime: 0, paused: true });
+
+    fireEvent.loadedMetadata(video);
+    expect(play).toHaveBeenCalledTimes(1);
+
+    // The autoplay was refused or the viewer paused: the error comes while paused.
+    stubVideo(video, { currentTime: 42 });
+    act(() => {
+      fireEvent.error(video);
+    });
+    await waitFor(() => expect(videoSrc(container)).toBe(SECOND_URL));
+    fireEvent.loadedMetadata(onlyVideo(container));
+
+    expect(play).toHaveBeenCalledTimes(1);
+  });
 });
 
 /** The subtitle tracks of {@link SUBTITLED_MOVIE}: one selectable default English track. */
@@ -830,6 +876,7 @@ describe("PlayerPage audio", () => {
   it("plays the remembered audio language once metadata loads and remembers a new choice", async () => {
     // Asserts: each browser track's enabled flag and the Audio combobox's value; the stored preference after choosing English.
     localStorage.setItem(AUDIO_PREFERENCE_KEY, "de");
+    stubPlay();
     const client = fakeClient({
       getMovie: vi.fn<ApiClient["getMovie"]>().mockResolvedValue(DUBBED_MOVIE),
       createStreamUrl: vi
@@ -891,6 +938,7 @@ function stubVideo(
 describe("PlayerView progress samples", () => {
   it("hands onSample to the player while ready and while renewing", () => {
     // Asserts: onSample's samples after a pause while ready and a seeked while renewing.
+    stubPlay();
     const onSample = vi.fn<(sample: PlaybackSample) => void>();
     const ready: PlaybackState = {
       status: "ready",
@@ -1008,6 +1056,7 @@ describe("PlayerPage progress", () => {
     currentTime: number,
     duration = 5400,
   ) {
+    stubPlay();
     const client = createApiClient({
       fetch: fetchMock,
       getToken: () => PAGE_TOKEN,
@@ -1117,6 +1166,7 @@ describe("PlayerPage start", () => {
     "seeks to $currentTime on loadedmetadata with $label",
     async ({ start, currentTime }) => {
       // Asserts: the video's currentTime after loadedmetadata.
+      stubPlay();
       const client = fakeClient({
         getMovie: vi
           .fn<ApiClient["getMovie"]>()

@@ -1600,6 +1600,8 @@ describe("App", () => {
         writable: true,
         configurable: true,
       });
+      // The first load plays (#53), and jsdom does not implement play().
+      vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
       fireEvent.loadedMetadata(video);
       return video.currentTime;
     }
