@@ -10,8 +10,9 @@
  *    `streamUrl` against `FIXTURE_STREAM_URL`.
  * 3. Each story renders its state: `Loading` — the `status` text and no
  *    video; `Playing` — one video whose `src` is `FIXTURE_STREAM_URL`;
- *    `Renewing` — one video whose `src` is its own `streamUrl` and a `status`
- *    containing `Reconnecting…`; `FetchError`, `NotPlayable`, `Unpaired` —
+ *    `Renewing` — one video whose `src` is its own `streamUrl`, a `status`
+ *    containing `Reconnecting…` and one `.player-overlay__buffering` spinner
+ *    (#61), and `Playing` none; `FetchError`, `NotPlayable`, `Unpaired` —
  *    the `alert` text of the `failed`, `not-playable` and `unpaired` kinds and
  *    no video.
  * 4. Rendering any story persists nothing: per story, `localStorage.length`
@@ -121,6 +122,21 @@ describe("PlayerPage stories", () => {
     expect(
       screen.getAllByRole("status").map((status) => status.textContent),
     ).toContain("Reconnecting…");
+  });
+
+  it("renders Renewing with the buffering spinner, and Playing without", () => {
+    // Asserts: the number of .player-overlay__buffering elements in Renewing (1) and in Playing (0).
+    const renewing = render(<composed.Renewing />);
+    expect(
+      renewing.container.querySelectorAll(".player-overlay__buffering").length,
+    ).toBe(1);
+    cleanup();
+
+    const { container } = render(<composed.Playing />);
+
+    expect(
+      container.querySelectorAll(".player-overlay__buffering").length,
+    ).toBe(0);
   });
 
   it.each([

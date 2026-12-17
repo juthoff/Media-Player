@@ -98,6 +98,12 @@
  *     `loadedmetadata` its `currentTime` (the stall position) and the number
  *     of calls to `play` (two).
  *
+ * A buffering indicator (#61):
+ * 27. `PlayerView` shows the player's buffering spinner beside
+ *     `Reconnecting…` while renewing, and none while ready: the number of
+ *     `.player-overlay__buffering` elements in each state, and the text of one
+ *     of the `status` roles while renewing.
+ *
  * Since the first load plays, every test that fires `loadedmetadata` stubs
  * `play`, which jsdom does not implement.
  *
@@ -391,6 +397,49 @@ describe("PlayerView", () => {
 
     expect(onlyVideo(container).getAttribute("src")).toBe(FIRST_URL);
     expect(statusTexts()).toContain("Reconnecting…");
+  });
+
+  it("shows the buffering spinner beside Reconnecting… while renewing, and none when ready", () => {
+    // Asserts: the number of .player-overlay__buffering elements while renewing (1) and ready (0); a status role's text while renewing.
+    const renewing = render(
+      <PlayerView
+        state={{
+          status: "renewing",
+          title: "The Third Man",
+          streamUrl: FIRST_URL,
+          startAt: 12,
+          subtitleTracks: [],
+          audioTracks: [],
+          runtimeSeconds: 5460.5,
+          context: MOVIE_CONTEXT,
+        }}
+      />,
+    );
+    expect(statusTexts()).toContain("Reconnecting…");
+    expect(
+      renewing.container.querySelectorAll(".player-overlay__buffering").length,
+    ).toBe(1);
+    cleanup();
+
+    const { container } = render(
+      <PlayerView
+        state={{
+          status: "ready",
+          title: "The Third Man",
+          streamUrl: FIRST_URL,
+          startAt: 0,
+          resume: false,
+          subtitleTracks: [],
+          audioTracks: [],
+          runtimeSeconds: 5460.5,
+          context: MOVIE_CONTEXT,
+        }}
+      />,
+    );
+
+    expect(
+      container.querySelectorAll(".player-overlay__buffering").length,
+    ).toBe(0);
   });
 
   it.each(Object.entries(ERROR_MESSAGES) as [PlaybackErrorKind, string][])(

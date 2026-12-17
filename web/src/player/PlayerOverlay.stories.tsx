@@ -1,9 +1,9 @@
 /**
  * Storybook stories for {@link PlayerOverlay}: playing with the controls
- * shown, the same faded out, paused, with the Audio & subtitles panel open,
- * and an episode's three-part title line. Drawn over a stand-in frame, since
- * the overlay is stateless and plays nothing. `PlayerOverlay.stories.test.tsx`
- * renders each story.
+ * shown, the same faded out, buffering, paused, with the Audio & subtitles
+ * panel open, and an episode's three-part title line. Drawn over a stand-in
+ * frame, since the overlay is stateless and plays nothing.
+ * `PlayerOverlay.stories.test.tsx` renders each story.
  *
  * @example
  * ```sh
@@ -57,6 +57,7 @@ const meta = {
     bufferedEnd: 1900,
     volume: 0.8,
     muted: false,
+    buffering: false,
     fullscreen: false,
     canFullscreen: true,
     visible: true,
@@ -82,6 +83,12 @@ export const Visible: Story = {};
 
 /** Playing, three seconds without input: the controls have faded. */
 export const Hidden: Story = { args: { visible: false } };
+
+/**
+ * Waiting for data or a renewed URL (#61), the controls faded: the spinner
+ * alone. Switch `visible` on in the controls to see it around Pause.
+ */
+export const Buffering: Story = { args: { buffering: true, visible: false } };
 
 /** Paused: the controls stay. */
 export const Paused: Story = { args: { playing: false } };

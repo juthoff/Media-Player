@@ -145,7 +145,24 @@ export interface PlayerProps {
    * Defaults to {@link isTouchDevice}; tests and stories pass it.
    */
   fullscreenOnPlay?: boolean;
+  /**
+   * Whether the stream URL is being renewed (#61): the overlay then shows the
+   * buffering spinner, as it does while the video waits for data. It is not
+   * announced here; the caller says so itself (`PlayerView`).
+   */
+  reconnecting?: boolean;
 }
+
+/**
+ * How long, in milliseconds, the video may wait for data before the wait is
+ * announced (#61). The spinner shows at once; a screen reader hears of a wait
+ * only once it has lasted longer than a moment, so a short rebuffer or a seek
+ * stays quiet.
+ */
+export const BUFFERING_ANNOUNCE_MS = 2000;
+
+/** What the player's polite status says once a wait has lasted (#61). */
+const BUFFERING_ANNOUNCEMENT = "Buffering…";
 
 /**
  * How long before the end the Up next card appears, in seconds. A shorter
@@ -238,6 +255,7 @@ export function Player({
   next,
   onLeave = replaceRoute,
   fullscreenOnPlay,
+  reconnecting = false,
 }: PlayerProps): ReactElement {
   const stage = useRef<HTMLDivElement>(null);
   const video = useRef<WebkitVideo>(null);
@@ -498,23 +516,64 @@ export function Player({
     onError?.(currentTime, { playing: true, stalled: true });
   });
 
+  // A wait for data is announced only once it has lasted (#61); the spinner
+  // itself follows `media.waiting` at once. When the wait ends, the text is
+  // taken back if it is still what the status says, so the next long wait
+  // changes the status again and is heard.
+  useEffect(() => {
+    if (!media.waiting) {
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      setAnnouncement(BUFFERING_ANNOUNCEMENT);
+    }, BUFFERING_ANNOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      setAnnouncement((current) =>
+        current === BUFFERING_ANNOUNCEMENT ? "" : current,
+      );
+    };
+  }, [media.waiting]);
+
   /**
-   * Mirrors a pause and records the position.
+   * Mirrors a pause, which ends a wait for data, and records the position.
    *
    * @param event - The element's `pause` event.
    */
   function handlePause(event: SyntheticEvent<HTMLVideoElement>): void {
-    sync(event);
+    sync(event, false);
     emitSample("pause", event.currentTarget);
   }
 
   /**
-   * Mirrors the end of the title and records it as finished.
+   * Mirrors the element running out of data (#61). Only a video meant to
+   * play is waiting: a seek while paused may fire the event too, and nothing
+   * is held up then.
+   *
+   * @param event - The element's `waiting` event.
+   */
+  function handleWaiting(event: SyntheticEvent<HTMLVideoElement>): void {
+    sync(event, !event.currentTarget.paused);
+  }
+
+  /**
+   * Mirrors the end of a wait for data: playback moving again (`playing`) or
+   * the source being dropped (`emptied`).
+   *
+   * @param event - The element's `playing` or `emptied` event.
+   */
+  function handleWaitOver(event: SyntheticEvent<HTMLVideoElement>): void {
+    sync(event, false);
+  }
+
+  /**
+   * Mirrors the end of the title, which ends a wait for data, and records it
+   * as finished.
    *
    * @param event - The element's `ended` event.
    */
   function handleEnded(event: SyntheticEvent<HTMLVideoElement>): void {
-    sync(event);
+    sync(event, false);
     setEnded(true);
     emitSample("ended", event.currentTarget);
   }
@@ -560,9 +619,16 @@ export function Player({
    * Mirrors the element's state after one of its events.
    *
    * @param event - A media event.
+   * @param waiting - Whether the event leaves the element waiting for data;
+   *   without it, as before the event, since most events say nothing of it.
    */
-  function sync(event: SyntheticEvent<HTMLVideoElement>): void {
-    setMedia(mediaStateOf(event.currentTarget));
+  function sync(
+    event: SyntheticEvent<HTMLVideoElement>,
+    waiting?: boolean,
+  ): void {
+    // Read now: React clears `currentTarget` before the updater below runs.
+    const element = event.currentTarget;
+    setMedia((before) => mediaStateOf(element, waiting ?? before.waiting));
   }
 
   // The chosen track's metadata, for the <track>'s srclang and label.
@@ -603,11 +669,14 @@ export function Player({
 
   /**
    * Reports a media error with what the caller needs to decide on a renewal.
+   * An error ends a wait for data too (#61): `waiting` then `error` fires no
+   * `playing`, and an error that is not renewed would leave the spinner on.
    *
    * @param event - The element's `error` event.
    */
   function handleError(event: SyntheticEvent<HTMLVideoElement>): void {
     const element = event.currentTarget;
+    sync(event, false);
     onError?.(element.currentTime, {
       code: element.error?.code,
       playing: !element.paused,
@@ -637,6 +706,11 @@ export function Player({
         onPlay={handlePlay}
         onPause={handlePause}
         onEnded={handleEnded}
+        // INVARIANT: `useStallWatch` listens for the same wait on its own (its
+        // ARMING/DISARMING lists); an event that ends a wait belongs in both.
+        onWaiting={handleWaiting}
+        onPlaying={handleWaitOver}
+        onEmptied={handleWaitOver}
         onSeeked={(event) => {
           // Seeking back from the end leaves it: the card must not count on.
           setEnded(event.currentTarget.ended);
@@ -671,6 +745,7 @@ export function Player({
         bufferedEnd={media.bufferedEnd}
         volume={media.volume}
         muted={media.muted}
+        buffering={media.waiting || reconnecting}
         fullscreen={fullscreen}
         canFullscreen={canFullscreen}
         visible={visible}

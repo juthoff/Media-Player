@@ -4,12 +4,13 @@
  *
  * Scenarios and the attributes each one checks:
  * 1. The module declares exactly the expected stories: the sorted names of
- *    the composed stories are `Episode`, `Hidden`, `PanelOpen`, `Paused` and
- *    `Visible`.
+ *    the composed stories are `Buffering`, `Episode`, `Hidden`, `PanelOpen`,
+ *    `Paused` and `Visible`.
  * 2. `Visible` is a playing movie with its controls shown: the overlay's
  *    `player-overlay--hidden` class, the button named `Pause`, the level-2
- *    heading's text (no ` · ` separator), and no group named
- *    `Audio & subtitles`.
+ *    heading's text (no ` · ` separator), no group named
+ *    `Audio & subtitles`, and no `.player-overlay__buffering` spinner (the
+ *    meta does not buffer).
  * 3. `Hidden` is a playing movie with its controls hidden: the overlay's
  *    `player-overlay--hidden` class and the button named `Pause`.
  * 4. `Paused` shows its controls on a paused video: the overlay's
@@ -22,6 +23,9 @@
  *    `bdi` elements in it.
  * 7. Rendering any story persists nothing: per story, `localStorage.length`
  *    and `sessionStorage.length`.
+ * 8. `Buffering` shows the spinner over hidden controls (#61): the overlay's
+ *    `player-overlay--hidden` class and the number of
+ *    `.player-overlay__buffering` elements.
  *
  * Out of scope: the look (checked by eye in the workshop), and the overlay's
  * behaviour (`PlayerOverlay.test.tsx`).
@@ -37,6 +41,7 @@ const composed = composeStories(stories);
 
 /** The story names the module is specified to export, sorted. */
 const EXPECTED_STORIES = [
+  "Buffering",
   "Episode",
   "Hidden",
   "PanelOpen",
@@ -49,6 +54,9 @@ const PANEL = "Audio & subtitles";
 
 /** What separates the parts of an episode's heading. */
 const SEPARATOR = " · ";
+
+/** The class of the buffering spinner. */
+const SPINNER = ".player-overlay__buffering";
 
 afterEach(() => {
   // Vitest globals are off, so Testing Library cannot register its auto-cleanup;
@@ -74,13 +82,13 @@ function isHidden(container: HTMLElement): boolean {
 }
 
 describe("PlayerOverlay stories", () => {
-  it("declares exactly Episode, Hidden, PanelOpen, Paused and Visible", () => {
+  it("declares exactly Buffering, Episode, Hidden, PanelOpen, Paused and Visible", () => {
     // Asserts: the sorted names of the composed stories.
     expect(Object.keys(composed).sort()).toEqual(EXPECTED_STORIES);
   });
 
   it("renders Visible as a playing movie with its controls shown", () => {
-    // Asserts: hidden class; Pause button; h2 text without a separator; no panel group.
+    // Asserts: hidden class; Pause button; h2 text without a separator; no panel group; no spinner.
     const { container } = render(<composed.Visible />);
 
     expect(isHidden(container)).toBe(false);
@@ -89,6 +97,15 @@ describe("PlayerOverlay stories", () => {
     expect(heading).not.toBe("");
     expect(heading).not.toContain(SEPARATOR);
     expect(screen.queryByRole("group", { name: PANEL })).toBeNull();
+    expect(container.querySelectorAll(SPINNER).length).toBe(0);
+  });
+
+  it("renders Buffering as the spinner over hidden controls", () => {
+    // Asserts: hidden class; the number of spinners.
+    const { container } = render(<composed.Buffering />);
+
+    expect(isHidden(container)).toBe(true);
+    expect(container.querySelectorAll(SPINNER).length).toBe(1);
   });
 
   it("renders Hidden as a playing movie with its controls hidden", () => {

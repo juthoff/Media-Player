@@ -14,6 +14,12 @@ export interface MediaState {
   volume: number;
   /** Whether it is muted. */
   muted: boolean;
+  /**
+   * Whether it ran out of data while meant to play (#61). The element has no
+   * property for it: it is known only from its `waiting` event and the events
+   * that end a wait.
+   */
+  waiting: boolean;
 }
 
 /** The media state before the element has reported anything. */
@@ -24,6 +30,7 @@ export const INITIAL_MEDIA: MediaState = {
   bufferedEnd: 0,
   volume: 1,
   muted: false,
+  waiting: false,
 };
 
 /**
@@ -56,15 +63,23 @@ export function bufferedEnd(video: HTMLVideoElement): number {
  * Unknown and endless lengths and positions read as 0 (`seconds`).
  *
  * @param video - The element.
+ * @param waiting - Whether it is waiting for data, which the element itself
+ *   cannot say: the caller knows it from the event it is handling, or from
+ *   the state before it.
  * @returns Its media state.
  *
  * @example
  * ```ts
- * setMedia(mediaStateOf(event.currentTarget));
+ * const element = event.currentTarget; // cleared before the updater runs
+ * setMedia((before) => mediaStateOf(element, before.waiting));
  * ```
  */
-export function mediaStateOf(video: HTMLVideoElement): MediaState {
+export function mediaStateOf(
+  video: HTMLVideoElement,
+  waiting: boolean,
+): MediaState {
   return {
+    waiting,
     playing: !video.paused,
     currentTime: seconds(video.currentTime),
     duration: seconds(video.duration),
