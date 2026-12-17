@@ -228,8 +228,63 @@ function recentTitles(titles: readonly LibraryTitle[]): LibraryTitle[] {
 }
 
 /**
+ * The series an item to carry on with stands for (#54): an episode's
+ * `seriesId`, and none for a movie or an episode that names no series.
+ *
+ * The contract makes the id optional, never null. Null is read as absent all
+ * the same, since the fields beside it (`seriesTitle`, `seasonNumber`) are
+ * null for a movie and a server may come to send this one alike; that is
+ * the one place the type is widened for it.
+ *
+ * @param item - The item, as `listContinueWatching` lists it.
+ * @returns The series' id, or undefined.
+ *
+ * @example
+ * ```ts
+ * seriesIdOf(episodeOfMorse); // "s-1"
+ * seriesIdOf(aMovie); // undefined
+ * ```
+ */
+export function seriesIdOf(item: ContinueWatchingItem): string | undefined {
+  const seriesId: string | null | undefined = item.seriesId;
+  return item.itemType === "episode" && seriesId !== null
+    ? seriesId
+    : undefined;
+}
+
+/**
+ * The titles to carry on with, a series once (#54, ADR 0041): of a series'
+ * episodes the first listed is kept, which is the most recent, since the
+ * listing is newest first. Movies pass through, and so does an episode that
+ * names no series, which nothing can be grouped by.
+ *
+ * The listing itself stays whole for its other readers (the detail page's
+ * primary button, the billboard), which want every episode in progress.
+ *
+ * @param items - The listing, most recent first.
+ * @returns The row's items, in the listing's order; a new array.
+ */
+function onePerSeries(
+  items: readonly ContinueWatchingItem[],
+): ContinueWatchingItem[] {
+  const seen = new Set<string>();
+  return items.filter((item) => {
+    const seriesId = seriesIdOf(item);
+    if (seriesId === undefined) {
+      return true;
+    }
+    if (seen.has(seriesId)) {
+      return false;
+    }
+    seen.add(seriesId);
+    return true;
+  });
+}
+
+/**
  * Builds the home page's rows from the three listings (ADR 0036, #1305):
- * Continue watching, then Recently added — the newest {@link RECENT_TITLES}
+ * Continue watching, a series once at its most recent episode (#54), then
+ * Recently added — the newest {@link RECENT_TITLES}
  * titles by `addedAt`, movies and series mixed (#1313) — then one row per
  * genre carried by at least {@link MIN_GENRE_TITLES} titles — movies and
  * series mixed, the largest genres first and at most {@link MAX_GENRE_ROWS} —
@@ -254,7 +309,7 @@ export function buildRows(data: LibraryData): HomeRow[] {
       kind: "continue",
       id: "continue",
       heading: "Continue watching",
-      items: [...data.continueWatching],
+      items: onePerSeries(data.continueWatching),
     });
   }
   const titles = libraryTitles(data);

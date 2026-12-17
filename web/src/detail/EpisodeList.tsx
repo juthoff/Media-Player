@@ -4,6 +4,7 @@ import { type ReactElement, useId, useState } from "react";
 import type { ApiClient } from "../api/client";
 import { boundImageUrl, frameUrl } from "../library/cards";
 import { useLibrary } from "../library/LibraryProvider";
+import { resumePosition } from "../library/resumePosition";
 import { orderedSeasons } from "../library/seasonOrder";
 import { openInFullscreen } from "../openInFullscreen";
 import { routeHash } from "../route";
@@ -118,9 +119,12 @@ export function EpisodeList({
   if (season === undefined) {
     return null;
   }
+  // Only an entry with a position: the listing also holds the episode a series
+  // moved on to, at 0 (#54, ADR 0041), which says nothing about how far that
+  // episode got and must not hide its own progress, a finished one included.
   const progressById = new Map(
     continueWatching
-      .filter((item) => item.itemType === "episode")
+      .filter((item) => item.itemType === "episode" && resumePosition(item) > 0)
       .map((item) => [item.itemId, item]),
   );
 

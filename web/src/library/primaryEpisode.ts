@@ -68,7 +68,10 @@ function newest(played: readonly Played[]): Played | undefined {
  *    the newest `updatedAt` wins, and the listing's order breaks a tie.
  *    Where an episode has both, the newer of the two records stands for it
  *    (#1432) — own progress finished since, or back at 0, leaves it out of
- *    this rule — and a tie keeps the entry;
+ *    this rule — and a tie keeps the entry. The rule yields to 2 when an
+ *    episode was finished after that position was written and an episode
+ *    follows it (#54): the series has moved on, as the continue-watching
+ *    listing does (ADR 0041), so the row and this button agree;
  * 2. otherwise the episode after the one most recently finished (its
  *    `progress.completed`), by the `nextEpisode` rule of `episodeChain`, so it
  *    is the episode the player's Up next would have offered: the next by
@@ -82,7 +85,8 @@ function newest(played: readonly Played[]): Played | undefined {
  * In 2, episodes after it that were finished too (watched out of order) are
  * walked past along the same chain to the first unfinished one (#1386); when
  * every later one is finished, the pick is the one directly after, to be
- * played from the start.
+ * played from the start. An episode picked by 2 that is in progress itself
+ * carries that position, and is resumed.
  *
  * "First" is by number (`orderedSeasons`, the order `nextEpisode` follows
  * too), never the answer's own order; the returned season is that ordered
@@ -187,15 +191,25 @@ export function primaryEpisode(
   };
 
   const resume = newest(watching);
-  if (resume !== undefined) {
-    return { ...resume.found, progress: resume.record };
-  }
-
   const last = newest(finished);
   const next =
     last === undefined ? undefined : unfinishedAfter(last.found.episode.id);
+  // Rule 1 stands unless an episode was finished since and something follows
+  // it: the series has then moved on, as the continue-watching listing does
+  // (ADR 0041), and the row and this button offer the same episode.
+  if (
+    resume !== undefined &&
+    (last === undefined || next === undefined || resume.at >= last.at)
+  ) {
+    return { ...resume.found, progress: resume.record };
+  }
   if (next !== undefined) {
-    return { ...next, progress: null };
+    // The episode moved on to may be in progress itself, older than the
+    // finish; it is then resumed, not started over.
+    const own = watching.find(
+      (played) => played.found.episode.id === next.episode.id,
+    );
+    return { ...next, progress: own?.record ?? null };
   }
 
   const season =

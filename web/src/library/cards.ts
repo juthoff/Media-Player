@@ -4,7 +4,7 @@ import type { ApiClient } from "../api/client";
 import { routeHash } from "../route";
 import { episodeLabel } from "../ui/format";
 import type { TitleRowItem } from "../ui/TitleRow";
-import type { LibraryTitle } from "./buildRows";
+import { type LibraryTitle, seriesIdOf } from "./buildRows";
 
 /** A title in progress as `listContinueWatching` lists it. */
 type ContinueWatchingItem = components["schemas"]["ContinueWatchingItem"];
@@ -92,10 +92,12 @@ export function titleCardItem(
 }
 
 /**
- * The card of one title in progress (#1305): a click resumes it in the
- * player, and a bar shows how far it got. An episode is shown under its
- * series' name with its `S2:E4` label; it has no More info, since the
- * listing does not name its series' id.
+ * The card of one title to carry on with (#1305): a click resumes it in the
+ * player, and a bar shows how far it got. An episode stands for its series
+ * (#54, ADR 0041): it is shown under the series' name with its `S2:E4` label,
+ * on its season's cover where the listing carries one and the episode's own
+ * frame otherwise, and More info opens the series' detail. An episode the
+ * listing moved on to stands at 0, with an empty bar.
  *
  * @param item - The title in progress.
  * @param imageUrl - The client's URL builder for its frame.
@@ -115,6 +117,7 @@ export function continueCardItem(
     item: { type: item.itemType, id: item.itemId },
   });
   const isEpisode = item.itemType === "episode";
+  const seriesId = seriesIdOf(item);
   const label =
     isEpisode &&
     item.seasonNumber !== undefined &&
@@ -130,13 +133,19 @@ export function continueCardItem(
     href: play,
     playHref: play,
     infoHref: isEpisode
-      ? undefined
+      ? seriesId === undefined
+        ? undefined
+        : routeHash({ page: "title", type: "series", id: seriesId })
       : routeHash({ page: "title", type: "movie", id: item.itemId }),
     placeholderSeed: item.itemId,
     progress:
       item.durationSeconds > 0
         ? item.positionSeconds / item.durationSeconds
         : 0,
-    imageUrl: frameUrl(item.imageId, imageUrl),
+    // A cover the client refuses yields to the episode's own frame, like one
+    // the listing does not carry.
+    imageUrl:
+      (isEpisode ? frameUrl(item.seasonImageId, imageUrl) : undefined) ??
+      frameUrl(item.imageId, imageUrl),
   };
 }
