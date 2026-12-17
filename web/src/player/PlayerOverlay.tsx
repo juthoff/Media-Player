@@ -24,7 +24,7 @@ import {
   VolumeIcon,
 } from "../ui/icons";
 import { IsolatedText } from "../ui/IsolatedText";
-import { takeOverClick } from "./isModifiedClick";
+import { takeOverClick } from "../ui/isModifiedClick";
 import { SEEK_STEP_SECONDS } from "./playerKeys";
 import type { PlaybackContext } from "./usePlayback";
 

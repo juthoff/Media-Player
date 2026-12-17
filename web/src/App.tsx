@@ -402,6 +402,27 @@ export function App({ suggestHomeScreen }: AppProps = {}): ReactElement {
     }
     // hash too: a new entry with the same value (the next episode) needs it.
   }, [hash, keepKey, keepValue]);
+  // Full screen belongs to the player (#57): the tap that opens a title may
+  // put the document element in it before the player exists, and it lasts
+  // through a run of episodes. So it is ended here, when the player stops
+  // being what is shown, however that came about: the route left play, or a
+  // 401 brought the pairing screen up over a play route. Neither the library
+  // nor a sign-in screen ever stays in it. Not in the player's unmount: each
+  // episode mounts a new player (keyed by item below), which must stay in it.
+  const playerShown =
+    route.page === "play" && (access === "token" || access === "identity");
+  useEffect(() => {
+    if (
+      !playerShown &&
+      document.fullscreenElement != null &&
+      typeof document.exitFullscreen === "function"
+    ) {
+      // A refusal is ignored; `?.`: an older browser returns no promise.
+      (document.exitFullscreen() as Promise<void> | undefined)?.catch(
+        () => undefined,
+      );
+    }
+  }, [playerShown]);
   const scrolled = useScrolled();
   // INVARIANT: these three screens return before the access gate below; the
   // pairing screen links #/approve for a browser that is not yet paired, and

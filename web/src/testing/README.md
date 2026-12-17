@@ -15,6 +15,8 @@ this reaches the bundle.
 | `dom.test.tsx` | Direct items only, the elements themselves in order, and none for an empty list; isolates in document order with markup as text, other `bdi`s skipped; a sentence an isolate splits found whole, its innermost element only, and nothing for a partial match; a prevented and an unprevented submit in order, and nothing recorded once the test has finished. |
 | `fixtures.ts` | `deepFreeze(value)`: the value frozen all the way down, so a function that mutates its input throws. `fakeImageUrl(id)`: `/img/<id>`, a stand-in for `ApiClient.imageUrl`. `jsonResponse(status, body)`: a JSON answer as the server gives it. `apiError(status, code)`: the `ApiError` the real client makes of such an answer. `urlOf(input)`: the URL a fake `fetch` was called with, from a string, a `URL` or a `Request`. |
 | `fixtures.test.ts` | Every level frozen and a write throwing, primitives untouched; the image URL unencoded; the response's status, `Content-Type` and body, equal to one built by hand; the error's class, status, code and message, and the failure for a status the client accepts; the URL of each `fetch` input form. |
+| `fullscreen.ts` | `stubDevice("touch" \| "desktop")`: the browser reports an Android tablet (a coarse pointer, `Linux aarch64`, five touch points) or a Mac (a fine pointer, `MacIntel`, none). `stubElementFullscreen()`: a resolving `requestFullscreen` on every element and `exitFullscreen` on the document, returned as mocks, with `setFullscreenElement(element)`, which sets `document.fullscreenElement` and fires `fullscreenchange` (#57). Each stand-in is put back once the test finishes. |
+| `fullscreen.test.ts` | Each device's pointer, platform and touch points; full screen offered and out of it to start, the element a request was called on, one `fullscreenchange` per change; every stand-in gone in the next test. |
 | `library.ts` | `movieSummary(id, title, genres?, imageId?)` and `seriesSummary(…)`: a title as a listing lists it, in `lib-1` or `lib-2`, added on 1 August 2026, with genres and a frame only when given. `listingClient({ movies, series, continueWatching, getMovie })`: a `fakeClient` whose three listings answer those items at once and whose frames are `data:` URLs, returned with its `listMovies` mock for a test to re-program; `getMovie` answers only when supplied. `pendingClient()`: a `fakeClient` whose three listings never answer. |
 | `library.test.ts` | Each summary whole and in key order, genres and frame left out when not given and an empty genre list kept; each listing's items and count, empty when not given; the returned `listMovies` being the client's own and re-programmable; the frame URL encoded; `getMovie` failing unless supplied; the pending listings outlasting a timer, and every other operation failing as `fakeClient`'s. |
 
@@ -27,13 +29,15 @@ browse/BrowsePage.stories.test.tsx ──► testing/async.ts     flush
                                    └─► testing/dom.ts       itemCount
 browse/BrowsePage.test.tsx ──import──► testing/library.ts   movieSummary, seriesSummary
                                                             listingClient, pendingClient ──► api/fakeClient
+detail/TitleDetail.test.tsx ─import──► testing/fullscreen.ts stubDevice, stubElementFullscreen
 ```
 
 Each line shows one importing test as an example; the other tests import the same way. A test
 imports a helper by its relative path (`../testing/async`), as it imports the code it covers.
 Vitest globals are off ([`../README.md`](../README.md)), so the helpers import what they need
 themselves: `flush` takes `act` from Testing Library, `watchSubmits` takes `onTestFinished` from
-Vitest to remove its listener, which is why it must be called while a test is running.
+Vitest to remove its listener, and `stubDevice` and `stubElementFullscreen` to put back what they
+replaced, which is why each must be called while a test is running.
 
 `flush` waits for a zero-delay timer inside `act`. It needs real timers: under
 `vi.useFakeTimers()` that timer never fires by itself.

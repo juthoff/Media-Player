@@ -148,10 +148,23 @@
  *     loading and its `textContent` is empty; the notice for the failure is
  *     drawn beside it (`.notice--info` or the `alert` role), not in it.
  *
+ * A link that opens the player asks for full screen in the tap itself on a
+ * phone or tablet (#57), with element full screen stood in by
+ * `../testing/fullscreen`:
+ * 35. On a touch device, a tap on a movie's Play, Resume or Start over, a
+ *     series' Play, Resume or Start over, or an episode's link in the list
+ *     asks once: per link, the number of calls to `requestFullscreen` (one),
+ *     the element called on (`document.documentElement`) and whether the
+ *     link still navigates (`fireEvent.click`'s return value, true).
+ * 36. On a desktop none of them does: per link, the number of calls to
+ *     `requestFullscreen` (none).
+ *
  * Out of scope: which episode is primary (`library/primaryEpisode.test.ts`),
  * the hash a link builds (`route.test.ts`), the clock and runtime text
  * (`ui/format.test.ts`), the page beneath being inert and how Close leaves
- * the route (`App.test.tsx`), and the look (checked by eye in Storybook).
+ * the route (`App.test.tsx`), when a link asks for full screen beyond its
+ * route and the device (`../openInFullscreen.test.ts`), and the look
+ * (checked by eye in Storybook).
  */
 import type { components } from "@media-player/api-client";
 import {
@@ -171,6 +184,7 @@ import { fakeClient } from "../api/fakeClient";
 import { LibraryProvider } from "../library/LibraryProvider";
 import { routeHash } from "../route";
 import { fakeImageUrl } from "../testing/fixtures";
+import { stubDevice, stubElementFullscreen } from "../testing/fullscreen";
 import { TitleDetail } from "./TitleDetail";
 
 /** A movie as `getMovie` answers it. */
@@ -611,6 +625,70 @@ async function renderLoadingMovie(): Promise<{
   await waitFor(() => expect(status.textContent).toBe("Loading…"));
   return { status, answer };
 }
+
+/** A link of the detail that opens the player, found once the detail has loaded. */
+interface PlayerLink {
+  /** What the test calls the link. */
+  link: string;
+  /** Renders the detail and resolves to the link. */
+  find: () => Promise<HTMLElement>;
+}
+
+/**
+ * Every link of the detail that opens the player: a movie's Play, Resume and
+ * Start over, a series' Play, Resume and Start over, and an episode's link
+ * in the list (`EpisodeList`).
+ */
+const PLAYER_LINKS: PlayerLink[] = [
+  {
+    link: "a movie's Play",
+    find: async () =>
+      within(await renderMovie()).getByRole("link", { name: "Play" }),
+  },
+  {
+    link: "a movie's Resume",
+    find: async () =>
+      within(
+        await renderMovie({ progress: movieProgress(1880, false) }),
+      ).getByRole("link", { name: "Resume from 31:20" }),
+  },
+  {
+    link: "a movie's Start over",
+    find: async () =>
+      within(
+        await renderMovie({ progress: movieProgress(1880, false) }),
+      ).getByRole("link", { name: "Start over" }),
+  },
+  {
+    link: "a series' Play",
+    find: async () =>
+      within(await renderSeries()).getByRole("link", { name: "Play S1:E1" }),
+  },
+  {
+    link: "a series' Resume",
+    find: async () =>
+      within(await renderSeries(SERIES, CONTINUE_E22)).findByRole("link", {
+        name: "Resume S2:E2",
+      }),
+  },
+  {
+    link: "a series' Start over",
+    find: async () => {
+      const dialog = await renderSeries(SERIES, CONTINUE_E22);
+      await within(dialog).findByRole("link", { name: "Resume S2:E2" });
+      return within(dialog).getByRole("link", { name: "Start over" });
+    },
+  },
+  {
+    link: "an episode's link",
+    find: async () => {
+      const item = episodeItems(await renderSeries())[0] as HTMLElement;
+      return within(item).getByRole("link", {
+        name: startsWithAndIncludes("E1", "The Dead of Jericho"),
+      });
+    },
+  },
+];
 
 describe("TitleDetail", () => {
   describe("the dialog", () => {
@@ -1555,5 +1633,37 @@ describe("TitleDetail", () => {
       expect(status.textContent).toBe("");
       expect(status.contains(alert)).toBe(false);
     });
+  });
+
+  describe("full screen in the tap (#57)", () => {
+    it.each(PLAYER_LINKS)(
+      "asks for the document element's full screen from $link on a touch device",
+      async ({ find }) => {
+        // Asserts: requestFullscreen's call count and the element called on; the click's default not prevented.
+        stubDevice("touch");
+        const { request } = stubElementFullscreen();
+        const link = await find();
+
+        const navigates = fireEvent.click(link);
+
+        expect(request).toHaveBeenCalledTimes(1);
+        expect(request.mock.contexts[0]).toBe(document.documentElement);
+        expect(navigates).toBe(true);
+      },
+    );
+
+    it.each(PLAYER_LINKS)(
+      "asks nothing from $link on a desktop",
+      async ({ find }) => {
+        // Asserts: requestFullscreen's call count (none).
+        stubDevice("desktop");
+        const { request } = stubElementFullscreen();
+        const link = await find();
+
+        fireEvent.click(link);
+
+        expect(request).not.toHaveBeenCalled();
+      },
+    );
   });
 });

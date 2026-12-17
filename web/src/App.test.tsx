@@ -278,6 +278,37 @@
  *     replaces the entry with home's (`window.location.hash`) and never goes
  *     back (`back` calls).
  *
+ * Leaving full screen with the player (#57): the tap that opens the player
+ * on a phone or tablet puts the document element in full screen, which
+ * outlasts the route change, so the app ends it as the route leaves the
+ * player. Element full screen is stood in by `testing/fullscreen`:
+ * 51. A route change from a play route to a title's detail or to home while
+ *     something is full screen leaves it once: the number of calls to
+ *     `exitFullscreen` (one).
+ * 52. A route change from one play route to another, the next episode's
+ *     hand-over, stays in full screen: the number of calls to
+ *     `exitFullscreen` (none).
+ * 53. Leaving the player with nothing full screen asks nothing: the number
+ *     of calls to `exitFullscreen` (none).
+ * 54. A refused exit is swallowed: no unhandled rejection, and the number of
+ *     calls to `exitFullscreen` (one).
+ * 55. A browser without `exitFullscreen` still leaves the player: the dialog
+ *     named by the title after the route change, and the errors reported to
+ *     `window` (none).
+ * 56. The player stops being shown without the route leaving play when the
+ *     server's own 401 brings the pairing screen up: with the document
+ *     element full screen, the number of calls to `exitFullscreen` while the
+ *     player's requests are pending (none), then, once they are refused, the
+ *     textbox `Device name`, `window.location.hash` (still the play route's)
+ *     and the number of calls to `exitFullscreen` (one).
+ * 57. Under Ingress, the player the Home Assistant identity let in counts as
+ *     shown as well: once the video plays, the number of calls to
+ *     `exitFullscreen` (none), and after a route change to the title's detail
+ *     (one).
+ * 58. An `exitFullscreen` that returns nothing, as an older browser's does,
+ *     still leaves the player: the dialog named by the title, the errors
+ *     reported to `window` (none) and the number of calls (one).
+ *
  * At the root (`/`) nothing is probed: scenario 7 pins zero `fetch` calls
  * with no token and scenario 2 exactly the three listings with one.
  *
@@ -295,13 +326,22 @@ import {
   within,
 } from "@testing-library/react";
 import { type ReactElement, StrictMode } from "react";
-import { afterEach, describe, expect, it, type MockInstance, vi } from "vitest";
+import {
+  afterEach,
+  describe,
+  expect,
+  it,
+  type MockInstance,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { App } from "./App";
 import { HOME_SCREEN_HINT } from "./pairing/standalone";
 import { deferred, flush, nth } from "./testing/async";
 import { byWholeText } from "./testing/dom";
 import { jsonResponse, urlOf } from "./testing/fixtures";
+import { stubElementFullscreen } from "./testing/fullscreen";
 
 /**
  * The `localStorage` key the device token lives under. Spelled out rather
@@ -1557,6 +1597,171 @@ describe("App", () => {
         expect(back).not.toHaveBeenCalled();
       },
     );
+  });
+
+  describe("leaving full screen with the player (#57)", () => {
+    /** The hash of movie `1`'s detail, the player's Back route. */
+    const TITLE_1_HASH = "#/title/movie/1";
+
+    /**
+     * Mounts the app paired on {@link PLAY_HASH} and waits for the player's
+     * Back link, so the play route is the one shown.
+     */
+    async function openPlayer(): Promise<void> {
+      renderPaired(PLAY_HASH);
+      await screen.findByRole("link", { name: "Back" });
+    }
+
+    it.each([
+      { route: "the title's detail", hash: TITLE_1_HASH },
+      { route: "home", hash: "#/" },
+    ])(
+      "leaves full screen once as the route goes from the player to $route",
+      async ({ hash }) => {
+        // Asserts: exitFullscreen's call count (one).
+        const { exit, setFullscreenElement } = stubElementFullscreen();
+        await openPlayer();
+        setFullscreenElement(document.documentElement);
+
+        navigate(hash);
+        await flush();
+
+        expect(exit).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it("stays in full screen from one play route to the next", async () => {
+      // Asserts: exitFullscreen's call count (none).
+      const { exit, setFullscreenElement } = stubElementFullscreen();
+      await openPlayer();
+      setFullscreenElement(document.documentElement);
+
+      navigate(SECOND_PLAY_HASH);
+      await flush();
+
+      expect(exit).not.toHaveBeenCalled();
+    });
+
+    it("asks nothing when the player is left with nothing full screen", async () => {
+      // Asserts: exitFullscreen's call count (none).
+      const { exit } = stubElementFullscreen();
+      await openPlayer();
+
+      navigate(TITLE_1_HASH);
+      await flush();
+
+      expect(exit).not.toHaveBeenCalled();
+    });
+
+    it("swallows a refused exit", async () => {
+      // Asserts: no unhandled rejection; exitFullscreen's call count (one).
+      const { exit, setFullscreenElement } = stubElementFullscreen();
+      exit.mockImplementation(() =>
+        Promise.reject(new TypeError("not in full screen")),
+      );
+      await openPlayer();
+      setFullscreenElement(document.documentElement);
+
+      navigate(TITLE_1_HASH);
+      // Lets the rejection's handlers run; a leaked one fails the run.
+      await flush();
+
+      expect(exit).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves the player in a browser without exitFullscreen", async () => {
+      // Asserts: the dialog named by the title after the route change; the errors reported to window (none).
+      const { setFullscreenElement } = stubElementFullscreen();
+      Reflect.deleteProperty(document, "exitFullscreen");
+      const reported: unknown[] = [];
+      /** Records an error thrown outside React's render, as `window` reports it. */
+      const onError = (event: ErrorEvent): void => {
+        reported.push(event.error);
+      };
+      window.addEventListener("error", onError);
+      onTestFinished(() => window.removeEventListener("error", onError));
+      await openPlayer();
+      setFullscreenElement(document.documentElement);
+
+      navigate(TITLE_1_HASH);
+      const dialog = await screen.findByRole("dialog", {
+        name: "The Third Man",
+      });
+
+      expect(dialog).toBeDefined();
+      expect(reported).toEqual([]);
+    });
+
+    it("leaves full screen once when the server's own 401 brings the pairing screen up over the play route", async () => {
+      // Asserts: exitFullscreen's call count while pending (none); Device name textbox; location.hash; exitFullscreen's call count after the 401 (one).
+      const { exit, setFullscreenElement } = stubElementFullscreen();
+      const refusal = deferred<void>();
+      renderPaired(PLAY_HASH, async () => {
+        await refusal.promise;
+        return jsonResponse(401, {
+          code: "unauthorized",
+          message: "bad token",
+        });
+      });
+      setFullscreenElement(document.documentElement);
+      await flush();
+      expect(exit).not.toHaveBeenCalled();
+
+      await act(async () => {
+        refusal.resolve();
+      });
+
+      expect(
+        await screen.findByRole("textbox", { name: "Device name" }),
+      ).not.toBeNull();
+      await flush();
+      expect(window.location.hash).toBe(PLAY_HASH);
+      expect(exit).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves full screen once as the route leaves a player the Home Assistant identity let in", async () => {
+      // Asserts: exitFullscreen's call count once the video plays (none) and after the route change (one).
+      const { exit, setFullscreenElement } = stubElementFullscreen();
+      const { container } = renderUnderIngress(fakeServer, { hash: PLAY_HASH });
+      await waitFor(() =>
+        expect(container.querySelector("video")?.getAttribute("src")).toBe(
+          INGRESS_PREFIX + STREAM.url,
+        ),
+      );
+      setFullscreenElement(document.documentElement);
+      await flush();
+      expect(exit).not.toHaveBeenCalled();
+
+      navigate(TITLE_1_HASH);
+      await flush();
+
+      expect(exit).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves the player when exitFullscreen returns nothing, as an older browser's does", async () => {
+      // Asserts: the dialog named by the title after the route change; the errors reported to window (none); exitFullscreen's call count (one).
+      const { exit, setFullscreenElement } = stubElementFullscreen();
+      // The lib type promises a Promise; an older browser returns undefined.
+      exit.mockReturnValue(undefined as unknown as Promise<void>);
+      const reported: unknown[] = [];
+      /** Records an error thrown outside React's render, as `window` reports it. */
+      const onError = (event: ErrorEvent): void => {
+        reported.push(event.error);
+      };
+      window.addEventListener("error", onError);
+      onTestFinished(() => window.removeEventListener("error", onError));
+      await openPlayer();
+      setFullscreenElement(document.documentElement);
+
+      navigate(TITLE_1_HASH);
+      const dialog = await screen.findByRole("dialog", {
+        name: "The Third Man",
+      });
+
+      expect(dialog).toBeDefined();
+      expect(reported).toEqual([]);
+      expect(exit).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe("resuming playback (#1309)", () => {

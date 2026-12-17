@@ -84,9 +84,25 @@
  *     accessible name (`Resume from 31:20`) and `href`, and the billboard's
  *     link of that name, its `href` and `button--primary` class.
  *
+ * A link that opens the player asks for full screen in the tap itself on a
+ * phone or tablet (#57), with element full screen stood in by
+ * `../testing/fullscreen`; each detail is left pending, so the primary
+ * button keeps the route it is drawn with:
+ * 25. On a touch device, a tap on a movie's Play asks once: the number of
+ *     calls to `requestFullscreen` (one), the element called on
+ *     (`document.documentElement`) and whether the link still navigates
+ *     (`fireEvent.click`'s return value, true).
+ * 26. A series' Play while it leads to the series' detail, and More info,
+ *     do not: the Play link's `href` (the title's route), the number of
+ *     calls to `requestFullscreen` (none) and the link still navigating.
+ * 27. On a desktop a movie's Play does not: the number of calls to
+ *     `requestFullscreen` (none).
+ *
  * Out of scope: the billboard's look (checked by eye in Storybook), how the
- * home page picks the title (`library/pickBillboard.test.ts`), and a movie's
- * route and wording on their own (`library/movieAction.test.ts`).
+ * home page picks the title (`library/pickBillboard.test.ts`), a movie's
+ * route and wording on their own (`library/movieAction.test.ts`), and when a
+ * link asks for full screen beyond its route and the device
+ * (`../openInFullscreen.test.ts`).
  */
 import type { components } from "@media-player/api-client";
 import {
@@ -108,6 +124,7 @@ import { LibraryProvider } from "../library/LibraryProvider";
 import { routeHash } from "../route";
 import { deferred, flush } from "../testing/async";
 import { fakeImageUrl } from "../testing/fixtures";
+import { stubDevice, stubElementFullscreen } from "../testing/fullscreen";
 import { Billboard } from "./Billboard";
 
 /** A movie as `getMovie` answers it. */
@@ -1077,5 +1094,81 @@ describe("Billboard movie resume (#1398)", () => {
     );
     expect(onBillboard.getAttribute("href")).toBe(href);
     expect(onBillboard.classList.contains("button--primary")).toBe(true);
+  });
+});
+
+/**
+ * Renders the billboard for `title` with its detail never answering, so the
+ * primary button keeps the route it is drawn with: a movie's Play to the
+ * player, a series' Play to the series' detail.
+ *
+ * @param title - The featured title.
+ */
+function renderPending(title: LibraryTitle): void {
+  const pending = (): Promise<never> => new Promise<never>(() => undefined);
+  render(
+    <Billboard
+      title={title}
+      continueWatching={NONE}
+      client={billboardClient({ getMovie: pending, getSeries: pending })}
+    />,
+  );
+}
+
+describe("Billboard full screen in the tap (#57)", () => {
+  it("asks for the document element's full screen from a movie's Play on a touch device", () => {
+    // Asserts: requestFullscreen's call count and the element called on; the click's default not prevented.
+    stubDevice("touch");
+    const { request } = stubElementFullscreen();
+    renderPending(MOVIE_TITLE);
+
+    const navigates = fireEvent.click(
+      screen.getByRole("link", { name: "Play" }),
+    );
+
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.contexts[0]).toBe(document.documentElement);
+    expect(navigates).toBe(true);
+  });
+
+  it("asks nothing from a series' Play to its detail on a touch device", () => {
+    // Asserts: the Play link's href (the title's route); requestFullscreen's call count (none); the click's default not prevented.
+    stubDevice("touch");
+    const { request } = stubElementFullscreen();
+    renderPending(SERIES_TITLE);
+    const play = screen.getByRole("link", { name: "Play" });
+    expect(play.getAttribute("href")).toBe(
+      routeHash({ page: "title", type: "series", id: "s-1" }),
+    );
+
+    const navigates = fireEvent.click(play);
+
+    expect(request).not.toHaveBeenCalled();
+    expect(navigates).toBe(true);
+  });
+
+  it("asks nothing from More info on a touch device", () => {
+    // Asserts: requestFullscreen's call count (none); the click's default not prevented.
+    stubDevice("touch");
+    const { request } = stubElementFullscreen();
+    renderPending(MOVIE_TITLE);
+
+    const navigates = fireEvent.click(
+      screen.getByRole("link", { name: "More info" }),
+    );
+
+    expect(request).not.toHaveBeenCalled();
+    expect(navigates).toBe(true);
+  });
+
+  it("asks nothing from a movie's Play on a desktop", () => {
+    // Asserts: requestFullscreen's call count (none).
+    stubDevice("desktop");
+    const { request } = stubElementFullscreen();
+    renderPending(MOVIE_TITLE);
+
+    fireEvent.click(screen.getByRole("link", { name: "Play" }));
+
+    expect(request).not.toHaveBeenCalled();
   });
 });

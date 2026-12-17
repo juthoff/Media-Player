@@ -59,16 +59,31 @@
  *     `imageUrl`, the image's `src` and its `title-card__image--loaded` class
  *     (absent), then present again after that image's `load` event.
  *
+ * A link that opens the player asks for full screen in the tap itself on a
+ * phone or tablet (#57), with element full screen stood in by
+ * `../testing/fullscreen`:
+ * 18. On a touch device, a tap on Play, or on the card itself where it leads
+ *     to the player, asks once: the number of calls to `requestFullscreen`
+ *     (one), the element called on (`document.documentElement`) and whether
+ *     the link still navigates (`fireEvent.click`'s return value, true).
+ * 19. A tap on More info, or on the card itself where it leads to the
+ *     title's detail, does not: the number of calls to `requestFullscreen`
+ *     (none) and the link still navigating.
+ * 20. On a desktop neither Play nor a card leading to the player asks: the
+ *     number of calls to `requestFullscreen` (none).
+ *
  * Out of scope: the card's look and its hover expansion (checked by eye in
  * Storybook and by the workshop's axe run), what happens when `imageUrl`
  * changes after an error (unspecified), the exact strings `formatRuntime`
- * and `initials` build (`format.test.ts`), and a row's roving focus, which
- * the row owns.
+ * and `initials` build (`format.test.ts`), a row's roving focus, which the
+ * row owns, and when a link asks for full screen beyond its route and the
+ * device (`../openInFullscreen.test.ts`).
  */
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { isolatedTexts } from "../testing/dom";
+import { stubDevice, stubElementFullscreen } from "../testing/fullscreen";
 import { placeholderVariant } from "./format";
 import { TitleCard, type TitleCardProps } from "./TitleCard";
 
@@ -473,5 +488,78 @@ describe("TitleCard", () => {
 
     expect(container.querySelectorAll("b").length).toBe(0);
     expect(isolatedTexts(onlyArticle(container))).toContain("<b>x</b>");
+  });
+});
+
+/** A card's link a test taps, found once the card is rendered. */
+interface CardLink {
+  /** What the test calls the link. */
+  link: string;
+  /** Renders a card and returns the link. */
+  find: () => HTMLElement;
+}
+
+/** The links of a card that open the player: Play, and the card itself when it resumes a title. */
+const PLAYER_LINKS: CardLink[] = [
+  {
+    link: "Play",
+    find: () => {
+      renderCard();
+      return screen.getByRole("link", { name: `Play ${TITLE}` });
+    },
+  },
+  {
+    link: "the card leading to the player",
+    find: () => onlyFrame(renderCard({ href: PLAY_HREF })),
+  },
+];
+
+describe("TitleCard full screen in the tap (#57)", () => {
+  it.each(PLAYER_LINKS)(
+    "asks for the document element's full screen from $link on a touch device",
+    ({ find }) => {
+      // Asserts: requestFullscreen's call count and the element called on; the click's default not prevented.
+      stubDevice("touch");
+      const { request } = stubElementFullscreen();
+
+      const navigates = fireEvent.click(find());
+
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request.mock.contexts[0]).toBe(document.documentElement);
+      expect(navigates).toBe(true);
+    },
+  );
+
+  it.each<CardLink>([
+    {
+      link: "More info",
+      find: () => {
+        renderCard({ infoHref: INFO_HREF });
+        return screen.getByRole("link", { name: `More info about ${TITLE}` });
+      },
+    },
+    {
+      link: "the card leading to the title's detail",
+      find: () => onlyFrame(renderCard()),
+    },
+  ])("asks nothing from $link on a touch device", ({ find }) => {
+    // Asserts: requestFullscreen's call count (none); the click's default not prevented.
+    stubDevice("touch");
+    const { request } = stubElementFullscreen();
+
+    const navigates = fireEvent.click(find());
+
+    expect(request).not.toHaveBeenCalled();
+    expect(navigates).toBe(true);
+  });
+
+  it.each(PLAYER_LINKS)("asks nothing from $link on a desktop", ({ find }) => {
+    // Asserts: requestFullscreen's call count (none).
+    stubDevice("desktop");
+    const { request } = stubElementFullscreen();
+
+    fireEvent.click(find());
+
+    expect(request).not.toHaveBeenCalled();
   });
 });
