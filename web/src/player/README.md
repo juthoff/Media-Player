@@ -302,8 +302,9 @@ before it routes on (from the overlay's link only within the Up next window), an
   still accepts is a slow network, which a fresh URL cannot help. For the same reason the
   same-position guard gives way once the URL has expired: an expired URL explains its own failure,
   wherever playback stood. Expiry is judged by this device's clock against the server's
-  `expiresAt`, so a device clock running well behind the server's delays a stall renewal by the
-  difference, and one running well ahead makes every URL look expired. So that case cannot loop a
+  `expiresAt` (`isPast` of `../ui/isPast.ts`, the test the admin page shares), so a device clock
+  running well behind the server's delays a stall renewal by the difference, and one running well
+  ahead makes every URL look expired. So that case cannot loop a
   file that fails at one spot on fresh URLs, the guard gives way only once a minute has passed on
   the device's own clock since the last renewal: elapsed local time does not depend on skew.
 - **Waiting for data shows** (#61). A video that runs out of data while meant to play, or whose

@@ -1,6 +1,7 @@
 /**
- * Tests for `isPast`, the one test of whether an issued code has expired on
- * this browser's clock (#1395).
+ * Tests for `isPast`, the one test of whether a server-given expiry (an
+ * issued code's, #1395; a stream URL's, #56) is reached on this browser's
+ * clock.
  *
  * Scenarios and the attributes each one checks:
  * 1. A moment still ahead is not past: the return (false) one millisecond and
@@ -10,8 +11,9 @@
  * 3. An unparseable `expiresAt` counts as past, so a code of unknown lifetime
  *    is not shown: the return (true) for `not a date` and the empty string.
  *
- * Out of scope: the page's timer and visibility recheck that call it
- * (`AdminPairingPage.test.tsx`). The function is pure.
+ * Out of scope: its callers, the admin page's timer and visibility recheck
+ * (`../admin/AdminPairingPage.test.tsx`) and the player's stall renewal
+ * (`../player/usePlayback.test.ts`). The function is pure.
  */
 import { describe, expect, it } from "vitest";
 
