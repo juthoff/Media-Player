@@ -7,6 +7,7 @@ import { type PlaybackItem, type PlayStart, routeHash } from "../route";
 import { episodeLabel } from "../ui/format";
 import { isPast } from "../ui/isPast";
 import type { AudioTrack } from "./audioChoice";
+import { repeatsLastRenewal } from "./repeatsLastRenewal";
 import type { SubtitleTrack } from "./subtitleChoice";
 
 /**
@@ -50,21 +51,6 @@ const MEDIA_ERR_ABORTED = 1;
 
 /** `MediaError.MEDIA_ERR_DECODE`: the file itself is broken; a fresh URL cannot help. */
 const MEDIA_ERR_DECODE = 3;
-
-/**
- * How close, in seconds, a renewal's position may come to the previous
- * renewal's before the two count as the same failure point.
- */
-const SAME_POSITION_SECONDS = 1;
-
-/**
- * How long, in milliseconds by this device's clock, must pass since the last
- * renewal before an expired URL may renew again at that renewal's position
- * (#56). Elapsed local time does not depend on how far the device's clock is
- * off the server's, so a skewed clock, which makes every URL look expired,
- * still renews a file that fails at one spot at most once a minute.
- */
-const EXPIRED_RENEWAL_GAP_MS = 60_000;
 
 /**
  * The expiry held while no stream URL has answered yet: unparseable, which
@@ -312,10 +298,11 @@ export function usePlayback(
   const stateRef = useRef<PlaybackState>(state);
   // True from a renewal until the renewed URL's metadata loads: the loop guard.
   const renewedSinceLoad = useRef(false);
-  // The position the last renewal resumed at, so a failure that recurs there stops.
-  const lastRenewalAt = useRef<number | null>(null);
-  // When, by this device's clock, the last renewal started (#56).
-  const lastRenewalTime = useRef(0);
+  // The media position, in seconds, the last renewal resumed at, so a failure
+  // that recurs there stops.
+  const lastRenewalPosition = useRef<number | null>(null);
+  // When, in epoch milliseconds by this device's clock, the last renewal started (#56).
+  const lastRenewalStartedMs = useRef(0);
   // The current item's controller; a renewal shares it, so both die together.
   const controllerRef = useRef<AbortController | null>(null);
   // The `expiresAt` of the URL in the ready state, as the server gave it (#56).
@@ -339,8 +326,8 @@ export function usePlayback(
     const { signal } = controller;
     controllerRef.current = controller;
     renewedSinceLoad.current = false;
-    lastRenewalAt.current = null;
-    // lastRenewalTime needs no reset: with no previous position the guard it relaxes cannot fire.
+    lastRenewalPosition.current = null;
+    // lastRenewalStartedMs needs no reset: with no previous position the guard it relaxes cannot fire.
     expiresAtRef.current = UNKNOWN_EXPIRY;
     // The rendered state is already `loading` for a new item (derived above);
     // only the handlers' ref still holds the previous item's.
@@ -451,26 +438,22 @@ export function usePlayback(
       if (failure.stalled === true && !expired) {
         return;
       }
-      const previous = lastRenewalAt.current;
-      // The same-position guard yields to an expired URL, but at most once per
-      // EXPIRED_RENEWAL_GAP_MS, so a skewed clock cannot loop a broken spot.
-      const excusedByExpiry =
-        expired && now - lastRenewalTime.current >= EXPIRED_RENEWAL_GAP_MS;
-      const samePosition =
-        !excusedByExpiry &&
-        previous !== null &&
-        Math.abs(currentTime - previous) < SAME_POSITION_SECONDS;
       if (
         renewedSinceLoad.current ||
         failure.code === MEDIA_ERR_DECODE ||
-        samePosition
+        repeatsLastRenewal(
+          currentTime,
+          lastRenewalPosition.current,
+          expired,
+          now - lastRenewalStartedMs.current,
+        )
       ) {
         update({ status: "error", kind: "failed" });
         return;
       }
       renewedSinceLoad.current = true;
-      lastRenewalAt.current = currentTime;
-      lastRenewalTime.current = now;
+      lastRenewalPosition.current = currentTime;
+      lastRenewalStartedMs.current = now;
       const resume = failure.playing ?? true;
       const {
         title,
