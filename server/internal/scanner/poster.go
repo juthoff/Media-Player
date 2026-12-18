@@ -3,6 +3,7 @@ package scanner
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path"
 	"slices"
@@ -196,6 +197,34 @@ type covers struct {
 	// rp is the pass the posters belong to: its scanner composes, its library
 	// names the root, and its produced set records every cover found or made.
 	rp *rootPass
+	// tally counts what became of the posters this scan asked about, for the
+	// one line close logs.
+	tally coverTally
+	// warnedNoCache is whether cover has already said that this root's posters
+	// cannot be composed for want of a cache directory, which holds for all of
+	// them and is said once.
+	warnedNoCache bool
+}
+
+// coverTally is what one root's posters came to in one scan, as covers.close
+// reports it (#86): a series left on its episode frame is otherwise silent
+// about why. The four outcomes count posters, each once, since settle
+// remembers a poster's answer; series and seasons count the rows a cover
+// reached.
+type coverTally struct {
+	// composed is the posters ffmpeg made a cover of this scan.
+	composed int
+	// cached is the posters whose cover the cache already held.
+	cached int
+	// refused is the posters that are not a picture this server will compose.
+	refused int
+	// kept is the posters that could not be judged this scan, whose rows keep
+	// what they held.
+	kept int
+	// series is the series rows given their own poster's cover.
+	series int
+	// seasons is the season rows given a cover, their own or their series'.
+	seasons int
 }
 
 // openCovers gathers the posters the walk collected under one root,
@@ -218,6 +247,11 @@ type covers struct {
 // A root with no poster at all gets an empty covers, on the same terms.
 func (rp *rootPass) openCovers(ctx context.Context) *covers {
 	if rp.walked.truncated || rp.walked.prunedIncomplete {
+		if len(rp.walked.posters) > 0 {
+			// Said here, since a nil covers has nothing to log through.
+			rp.scanner.logger.InfoContext(ctx, "posters were not judged in this scan",
+				"library", rp.lib.Name, "posters", len(rp.walked.posters))
+		}
 		return nil
 	}
 	if len(rp.walked.posters) == 0 {
@@ -281,12 +315,33 @@ type settledCover struct {
 	outcome coverOutcome
 }
 
-// close releases the cache directory openCovers opened. It accepts a nil
-// receiver and one with no directory.
+// close releases the cache directory openCovers opened, and logs what the
+// root's posters came to when it had any (#86). It accepts a nil receiver and
+// one with no directory.
+//
+// The line is the only place a scan says a poster was found and used: a
+// composed cover logs nothing of its own, and without it a series left on its
+// frame cannot be told from one whose poster was never seen.
 func (c *covers) close() {
-	if c != nil && c.cache != nil {
+	if c == nil {
+		return
+	}
+	if c.cache != nil {
 		_ = c.cache.Close()
 	}
+	if len(c.posters) == 0 {
+		return
+	}
+	// No context: close is deferred past the scan's own, which may be done.
+	c.rp.scanner.logger.Info("resolved posters",
+		"library", c.rp.lib.Name,
+		"posters", len(c.posters),
+		"composed", c.tally.composed,
+		"cached", c.tally.cached,
+		"refused", c.tally.refused,
+		"kept", c.tally.kept,
+		"series", c.tally.series,
+		"seasons", c.tally.seasons)
 }
 
 // resolve is what a season row's ImageID should hold: the cover of the poster
@@ -322,6 +377,7 @@ func (c *covers) resolve(ctx context.Context, series, folder string, number int,
 		}
 		switch outcome {
 		case coverReady:
+			c.tally.seasons++
 			return &id, nil
 		case coverRefused:
 			return nil, nil
@@ -361,10 +417,24 @@ func (c *covers) series(ctx context.Context, seriesFolder string, frame, stored 
 		return nil, err
 	}
 	if !found {
+		// At DEBUG, and only then counted: the folder the series is keyed by
+		// beside how many series posters the root holds is what shows a poster
+		// filed under a name the series row does not carry.
+		if logger := c.rp.scanner.logger; len(c.posters) > 0 && logger.Enabled(ctx, slog.LevelDebug) {
+			whole := 0
+			for key := range c.posters {
+				if key.whole {
+					whole++
+				}
+			}
+			logger.DebugContext(ctx, "a series has no poster of its own",
+				"library", c.rp.lib.Name, "series", seriesFolder, "seriesPosters", whole)
+		}
 		return frame, nil
 	}
 	switch outcome {
 	case coverReady:
+		c.tally.series++
 		return &id, nil
 	case coverRefused:
 		return frame, nil
@@ -391,8 +461,22 @@ func (c *covers) settle(ctx context.Context, key posterKey) (string, coverOutcom
 	if err != nil {
 		return "", coverKept, true, err
 	}
-	if ctx.Err() == nil && c.settled != nil {
+	if ctx.Err() == nil {
+		if c.settled == nil {
+			// A covers with no cache directory is built without one. It is
+			// made here so that a poster such a scan cannot compose is still
+			// warned about and counted once, however many rows ask.
+			c.settled = make(map[posterKey]settledCover)
+		}
 		c.settled[key] = settledCover{id: id, outcome: outcome}
+		switch outcome {
+		case coverRefused:
+			c.tally.refused++
+		case coverKept:
+			c.tally.kept++
+		case coverReady:
+			// Counted by cover, which knows whether it composed or found it.
+		}
 	}
 	return id, outcome, true, nil
 }
@@ -435,8 +519,22 @@ const (
 // The error is library.ImageID's for a key it refuses.
 func (c *covers) cover(ctx context.Context, poster walkedPoster) (string, coverOutcome, error) {
 	rp := c.rp
-	// No cache directory is a scan that cannot compose: see openCovers.
-	if c.cache == nil || !poster.statted || ctx.Err() != nil {
+	if ctx.Err() != nil {
+		return "", coverKept, nil
+	}
+	// No cache directory is a scan that cannot compose: see openCovers. Said
+	// once for the root, since it is true of every poster in it (#86).
+	if c.cache == nil {
+		if !c.warnedNoCache {
+			c.warnedNoCache = true
+			rp.scanner.logger.WarnContext(ctx, "posters were not composed because no thumbnail cache is available",
+				"library", rp.lib.Name)
+		}
+		return "", coverKept, nil
+	}
+	if !poster.statted {
+		rp.scanner.logger.WarnContext(ctx, "a poster could not be examined by the walk",
+			"library", rp.lib.Name, "file", poster.relPath)
 		return "", coverKept, nil
 	}
 	id, err := library.ImageID(rp.scanner.imageIDKey, media.PosterRecipe, rp.lib.ID, poster.relPath,
@@ -453,6 +551,7 @@ func (c *covers) cover(ctx context.Context, poster walkedPoster) (string, coverO
 	// never by path (#709).
 	if _, err := c.cache.Stat(name); err == nil {
 		rp.produced[id] = struct{}{}
+		c.tally.cached++
 		return id, coverReady, nil
 	}
 
@@ -480,6 +579,7 @@ func (c *covers) cover(ctx context.Context, poster walkedPoster) (string, coverO
 		return "", coverKept, nil
 	}
 	rp.produced[id] = struct{}{}
+	c.tally.composed++
 	return id, coverReady, nil
 }
 

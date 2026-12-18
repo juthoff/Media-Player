@@ -182,6 +182,21 @@
 //     removal: Series.ImageID of both series after a scan with no
 //     thumbnailer, against the remaining episode's frame and not the removed
 //     one's
+//  32. a scan logs one summary of what it made of a root's posters, and a
+//     rescan of the untouched library finds the cover in the cache — checks,
+//     for a series with its own poster.jpg and two seasons with none, after
+//     each of two scans: the number of records whose msg is
+//     posterSummaryMessage, the new one's level, and its library, composed,
+//     cached, refused, kept, series and seasons attributes (seasons on the
+//     first scan only)
+//  33. a root with no poster logs no summary, and neither does a movie root
+//     with poster-shaped files — checks, for one scan of a postered series
+//     root, a series root with none and a movie root with poster.jpg in a
+//     film's folder: the number of summary records, and the library the one
+//     there is names
+//  34. a refused series poster is counted as refused, and gives the series no
+//     cover — checks: the summary's level and its library, composed, refused
+//     and series attributes
 //
 // Out of scope:
 //   - That a truncated walk, or one that spent its pruned-byte budget, leaves
@@ -227,11 +242,18 @@
 //   - That a series poster is shown on the billboard, the detail page and the
 //     cards: each reads Series.ImageID through the same listing and lookup
 //     scenario 19 asserts; the contract and the web client do not change.
+//   - The summary's kept count and the warnings for a poster the walk could
+//     not stat and for a scan with no cache: poster_internal_test.go's
+//     scenarios 9 and 10, which reach them without a scan.
+//   - The summary's seasons attribute on a rescan and for a refused poster:
+//     whether a season whose row is not rewritten, or whose borrowed poster is
+//     refused, counts is not specified.
 package scanner_test
 
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -244,6 +266,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -2218,5 +2241,164 @@ func TestSeriesPosters(t *testing.T) {
 		}
 		checkSeriesImage(t, "Series{Babylon Berlin}", seriesImageOf(t, db, roots[0].ID, "Babylon Berlin"),
 			otherCover, "its poster is still there and a scan that cannot compose keeps the cover it has")
+	})
+}
+
+// posterSummaryMessage is the msg of the one INFO record a scan logs for a
+// root whose walk saw posters: what the pass made of them.
+const posterSummaryMessage = "resolved posters"
+
+// posterSummaries returns every record recorder holds whose msg is
+// posterSummaryMessage, at any level, decoded into maps in the order they were
+// written. A map rather than logRecord, whose fields name none of the counts.
+func posterSummaries(t *testing.T, recorder *logRecorder) []map[string]any {
+	t.Helper()
+
+	var found []map[string]any
+	for line := range strings.Lines(recorder.written()) {
+		fields := map[string]any{}
+		if err := json.Unmarshal([]byte(line), &fields); err != nil {
+			t.Fatalf("decoding the log record %q: %v", line, err)
+		}
+		if fields["msg"] == posterSummaryMessage {
+			found = append(found, fields)
+		}
+	}
+	return found
+}
+
+// checkPosterSummary fails the test unless summary is an INFO record naming
+// wantLibrary whose integer attributes hold each value in want. An attribute
+// want does not name is not looked at.
+func checkPosterSummary(t *testing.T, label string, summary map[string]any, wantLibrary string, want map[string]int) {
+	t.Helper()
+
+	if summary["level"] != "INFO" {
+		t.Errorf("%s: the %q record is at level %v, want INFO — %v", label, posterSummaryMessage,
+			summary["level"], summary)
+	}
+	if summary["library"] != wantLibrary {
+		t.Errorf("%s: the %q record names library %v, want %q — %v", label, posterSummaryMessage,
+			summary["library"], wantLibrary, summary)
+	}
+	for _, key := range slices.Sorted(maps.Keys(want)) {
+		// encoding/json decodes every JSON number into a float64.
+		got, ok := summary[key].(float64)
+		if !ok || got != float64(want[key]) {
+			t.Errorf("%s: the %q record has %s=%v, want %d — %v", label, posterSummaryMessage, key,
+				summary[key], want[key], summary)
+		}
+	}
+}
+
+// TestPosterSummary covers scenarios 32 to 34. See the file header.
+func TestPosterSummary(t *testing.T) {
+	t.Parallel()
+
+	// seriesPoster is the series' own poster in every scenario below.
+	seriesPoster := posterFile{"Dark/poster.jpg", "Dark series poster"}
+
+	t.Run("a scan logs one summary of a root's posters, and a rescan finds the cover cached", func(t *testing.T) {
+		// Attributes checked, after each of two scans: the number of summary
+		// records, and the new one's level, library, composed, cached,
+		// refused, kept and series, and seasons after the first.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		series := writeTree(t,
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"Dark/Staffel 02/01 - Anfang.mp4",
+		)
+		writePosters(t, series, seriesPoster)
+		seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s, recorder := recordingThumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the first scan", runScan(t, s, scanner.Request{}))
+		summaries := posterSummaries(t, recorder)
+		if len(summaries) != 1 {
+			t.Fatalf("the first scan logged %d %q records, want 1 — one line for the root says what "+
+				"became of its posters:\n%s", len(summaries), posterSummaryMessage, recorder.written())
+		}
+		// Both seasons have no poster of their own and fall back to the series'.
+		checkPosterSummary(t, "the first scan", summaries[0], "Serien", map[string]int{
+			"composed": 1, "cached": 0, "refused": 0, "kept": 0, "series": 1, "seasons": 2,
+		})
+
+		requireCompleted(t, "the rescan", runScan(t, s, scanner.Request{}))
+		summaries = posterSummaries(t, recorder)
+		if len(summaries) != 2 {
+			t.Fatalf("the two scans logged %d %q records, want 2 — one each:\n%s", len(summaries),
+				posterSummaryMessage, recorder.written())
+		}
+		checkPosterSummary(t, "the rescan", summaries[1], "Serien", map[string]int{
+			"composed": 0, "cached": 1, "refused": 0, "kept": 0, "series": 1,
+		})
+	})
+
+	t.Run("a root with no poster and a movie root log no summary", func(t *testing.T) {
+		// Attributes checked: the number of summary records, and the library
+		// the one there names.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		postered := writeTree(t, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+		writePosters(t, postered, seriesPoster)
+		bare := writeTree(t, "Babylon Berlin/Staffel 01/01 - Moka Efti.mp4")
+		films := writeTree(t, "Casablanca (1942)/Casablanca.mp4")
+		writePosters(t, films, posterFile{"Casablanca (1942)/poster.jpg", "Casablanca poster"})
+		seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: postered},
+			library.Library{Name: "Archiv", Type: library.TypeSeries, Path: bare},
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: films},
+		)
+		s, recorder := recordingThumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the scan", runScan(t, s, scanner.Request{}))
+
+		summaries := posterSummaries(t, recorder)
+		var named []any
+		for _, summary := range summaries {
+			named = append(named, summary["library"])
+		}
+		if len(summaries) != 1 || summaries[0]["library"] != "Serien" {
+			t.Errorf("the scan logged %q records naming %v, want one, naming %q — a root with no "+
+				"poster has nothing to summarise, and a movie root has no posters this server reads",
+				posterSummaryMessage, named, "Serien")
+		}
+	})
+
+	t.Run("a refused series poster is counted as refused", func(t *testing.T) {
+		// Attributes checked: the summary's level, library, composed, refused
+		// and series.
+		t.Parallel()
+
+		// refusedPoster is the fixture name the fake ffmpeg refuses.
+		const refusedPoster = "Dark series not an image"
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		series := writeTree(t, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+		writeUnder(t, series, seriesPoster.relPath, minimalMP4(t, refusedPoster, defaultFiller))
+		ffmpeg.refuses(t, refusedPoster)
+		seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s, recorder := recordingThumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the scan", runScan(t, s, scanner.Request{}))
+
+		summaries := posterSummaries(t, recorder)
+		if len(summaries) != 1 {
+			t.Fatalf("the scan logged %d %q records, want 1:\n%s", len(summaries), posterSummaryMessage,
+				recorder.written())
+		}
+		checkPosterSummary(t, "the scan", summaries[0], "Serien", map[string]int{
+			"composed": 0, "refused": 1, "series": 0,
+		})
 	})
 }

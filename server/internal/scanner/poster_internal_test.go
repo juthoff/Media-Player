@@ -82,6 +82,22 @@
 //     series' poster was asked for), and a covers that holds posters but no
 //     cache directory (the stored image, else the frame, while the series'
 //     poster is there; the frame over a stored image when it is not)
+//  9. a poster the walk could not stat is warned about where it is asked for,
+//     and counted as kept in the summary close logs — checks, through series
+//     and through resolve: the number of WARN records whose msg is
+//     unexaminedPosterMessage before close, and their library and file
+//     attributes; after close, the number of records whose msg is
+//     posterSummaryMessage, its level, and its library, composed, cached,
+//     refused and kept attributes
+//  10. a covers that knows posters and cannot compose them warns once for the
+//     root however many posters are asked about, and counts each as kept —
+//     checks, for two series each with its own poster: the number of WARN
+//     records whose msg is noCacheMessage before close, and its library
+//     attribute; after close, the summary's level and its library, composed,
+//     cached, refused and kept attributes
+//  11. series asked for a series folder with no poster of its own, in a root
+//     whose other series have one, logs nothing at INFO or WARN — checks: the
+//     number of records at either level before close (DEBUG is not counted)
 //
 // Out of scope:
 //   - Whether the folder a poster sits in is a season folder naming
@@ -99,16 +115,27 @@
 //     directory: that refusal is thumbnailcache_internal_test.go's scenarios 1
 //     and 8, and the covers with no cache it leads to here is the same one
 //     scenario 5's regular file reaches through MkdirAll.
+//   - The summary's series and seasons attributes in scenarios 9 and 10: what
+//     they count for a kept poster is not specified; poster_test.go pins them
+//     where a cover is composed, found in the cache, or refused.
+//   - A nil covers, a scan whose walk was truncated with posters in it: a nil
+//     receiver has no pass to log through, and staging the truncated walk
+//     black-box is thumbnail_test.go's scenario 43's cost.
 package scanner
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -1232,6 +1259,221 @@ func TestPosterOpenCovers(t *testing.T) {
 			}
 		})
 	}
+}
+
+// posterSummaryMessage is the msg of the one INFO record close logs for a root
+// whose walk saw posters: what the pass made of them.
+const posterSummaryMessage = "resolved posters"
+
+// unexaminedPosterMessage is the msg of the WARN record logged for a poster the
+// walk saw but could not stat, so has no fingerprint to name a cover by.
+const unexaminedPosterMessage = "a poster could not be examined by the walk"
+
+// noCacheMessage is the msg of the WARN record logged once a root when its
+// posters are known but no thumbnail cache is there to compose them into.
+const noCacheMessage = "posters were not composed because no thumbnail cache is available"
+
+// recordingCovers is handBuiltCovers with a logger, at DEBUG, whose records the
+// test reads back from the returned buffer. The calls are synchronous, so a
+// plain buffer is safe to read between them.
+func recordingCovers(t *testing.T, posters map[posterKey]walkedPoster, withCache bool) (*covers, *bytes.Buffer) {
+	t.Helper()
+
+	c := handBuiltCovers(t, posters, withCache)
+	var logged bytes.Buffer
+	c.rp.scanner.logger = slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	return c, &logged
+}
+
+// posterLogRecords decodes every record logged into buf and returns those
+// whose msg is msg, at any level, in the order they were written. Pass the
+// empty msg to have every record back.
+func posterLogRecords(t *testing.T, buf *bytes.Buffer, msg string) []logRecord {
+	t.Helper()
+
+	var found []logRecord
+	for line := range strings.Lines(buf.String()) {
+		fields := map[string]any{}
+		if err := json.Unmarshal([]byte(line), &fields); err != nil {
+			t.Fatalf("decoding the log line %q: %v", line, err)
+		}
+		if msg == "" || fields["msg"] == msg {
+			found = append(found, logRecord{raw: line, fields: fields})
+		}
+	}
+	return found
+}
+
+// checkSummaryCounts fails the test unless record is an INFO record naming
+// wantLibrary whose integer attributes hold each value in want. An attribute
+// want does not name is not looked at.
+func checkSummaryCounts(t *testing.T, record logRecord, wantLibrary string, want map[string]int) {
+	t.Helper()
+
+	if record.fields["level"] != slog.LevelInfo.String() {
+		t.Errorf("the %q record is at level %v, want INFO: %s", posterSummaryMessage, record.fields["level"], record.raw)
+	}
+	if record.fields["library"] != wantLibrary {
+		t.Errorf("the %q record names library %v, want %q: %s", posterSummaryMessage,
+			record.fields["library"], wantLibrary, record.raw)
+	}
+	// In order, so a failure reads the same every run.
+	for _, key := range slices.Sorted(maps.Keys(want)) {
+		// encoding/json decodes every JSON number into a float64.
+		got, ok := record.fields[key].(float64)
+		if !ok || got != float64(want[key]) {
+			t.Errorf("the %q record has %s=%v, want %d: %s", posterSummaryMessage, key,
+				record.fields[key], want[key], record.raw)
+		}
+	}
+}
+
+// TestPosterCoversLog covers scenarios 9 to 11. See the file header.
+func TestPosterCoversLog(t *testing.T) {
+	t.Parallel()
+
+	// frame is the image seriesImage borrows from an episode this scan.
+	frame := library.PrefixImage + "_episodeframeepisodeframeep"
+
+	t.Run("a poster the walk could not stat is warned about and counted as kept", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			// name is the subtest's title.
+			name string
+			// posters is the covers' poster set.
+			posters map[posterKey]walkedPoster
+			// ask is the one question put to the covers.
+			ask func(ctx context.Context, c *covers) error
+			// wantFile is the relative path the warning must name.
+			wantFile string
+		}{
+			{
+				name:    "asked for by its series",
+				posters: map[posterKey]walkedPoster{{series: "Dark", whole: true}: unstatted("Dark/poster.jpg")},
+				ask: func(ctx context.Context, c *covers) error {
+					_, err := c.series(ctx, "Dark", &frame, nil)
+					return err
+				},
+				wantFile: "Dark/poster.jpg",
+			},
+			{
+				name: "asked for by its season",
+				posters: map[posterKey]walkedPoster{
+					{series: "Dark", folder: "Staffel 01"}: unstatted("Dark/Staffel 01/poster.jpg"),
+				},
+				ask: func(ctx context.Context, c *covers) error {
+					_, err := c.resolve(ctx, "Dark", "Staffel 01", 1, nil)
+					return err
+				},
+				wantFile: "Dark/Staffel 01/poster.jpg",
+			},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the WARN records whose msg is
+				// unexaminedPosterMessage before close, by count, library and
+				// file; and the summary after close, by count, level, library,
+				// composed, cached, refused and kept.
+				t.Parallel()
+
+				c, logged := recordingCovers(t, tc.posters, true)
+				if err := tc.ask(t.Context(), c); err != nil {
+					t.Fatalf("asking for the unstatted poster = %v, want nil — cover keeps it before the "+
+						"image-id key is reached", err)
+				}
+
+				warned := posterLogRecords(t, logged, unexaminedPosterMessage)
+				if len(warned) != 1 {
+					t.Errorf("asking for a poster the walk could not stat logged %d %q records, want 1 — "+
+						"the season or series keeps what it had with no other trace of why:\n%s",
+						len(warned), unexaminedPosterMessage, logged.String())
+				}
+				for _, record := range warned {
+					if record.fields["level"] != slog.LevelWarn.String() {
+						t.Errorf("the %q record is at level %v, want WARN: %s", unexaminedPosterMessage,
+							record.fields["level"], record.raw)
+					}
+					if record.fields["library"] != "Serien" || record.fields["file"] != tc.wantFile {
+						t.Errorf("the %q record names library %v and file %v, want %q and %q: %s",
+							unexaminedPosterMessage, record.fields["library"], record.fields["file"],
+							"Serien", tc.wantFile, record.raw)
+					}
+				}
+
+				c.close()
+
+				summaries := posterLogRecords(t, logged, posterSummaryMessage)
+				if len(summaries) != 1 {
+					t.Fatalf("close logged %d %q records, want 1:\n%s", len(summaries), posterSummaryMessage,
+						logged.String())
+				}
+				checkSummaryCounts(t, summaries[0], "Serien",
+					map[string]int{"composed": 0, "cached": 0, "refused": 0, "kept": 1})
+			})
+		}
+	})
+
+	t.Run("a covers that cannot compose warns once for the root and counts each poster as kept", func(t *testing.T) {
+		// Attributes checked: the WARN records whose msg is noCacheMessage
+		// before close, by count, level and library; and the summary after
+		// close, by count, level, library, composed, cached, refused and kept.
+		t.Parallel()
+
+		c, logged := recordingCovers(t, map[posterKey]walkedPoster{
+			{series: "Dark", whole: true}:           statted("Dark/poster.jpg"),
+			{series: "Babylon Berlin", whole: true}: statted("Babylon Berlin/poster.jpg"),
+		}, false)
+		for _, series := range []string{"Dark", "Babylon Berlin"} {
+			if _, err := c.series(t.Context(), series, &frame, nil); err != nil {
+				t.Fatalf("series(%q) = %v, want nil — with no cache cover keeps the poster before the "+
+					"image-id key is reached", series, err)
+			}
+		}
+
+		warned := posterLogRecords(t, logged, noCacheMessage)
+		if len(warned) != 1 {
+			t.Errorf("asking for two posters a scan cannot compose logged %d %q records, want 1 — one "+
+				"line for the root, not one per poster:\n%s", len(warned), noCacheMessage, logged.String())
+		}
+		for _, record := range warned {
+			if record.fields["level"] != slog.LevelWarn.String() || record.fields["library"] != "Serien" {
+				t.Errorf("the %q record is at level %v naming library %v, want WARN and %q: %s",
+					noCacheMessage, record.fields["level"], record.fields["library"], "Serien", record.raw)
+			}
+		}
+
+		c.close()
+
+		summaries := posterLogRecords(t, logged, posterSummaryMessage)
+		if len(summaries) != 1 {
+			t.Fatalf("close logged %d %q records, want 1:\n%s", len(summaries), posterSummaryMessage,
+				logged.String())
+		}
+		checkSummaryCounts(t, summaries[0], "Serien",
+			map[string]int{"composed": 0, "cached": 0, "refused": 0, "kept": 2})
+	})
+
+	t.Run("a series with no poster of its own logs nothing at INFO or WARN", func(t *testing.T) {
+		// Attributes checked: the number of records at INFO or WARN before
+		// close; a DEBUG record is allowed.
+		t.Parallel()
+
+		// Statted, so a composition under the refused key would be an error.
+		c, logged := recordingCovers(t, map[posterKey]walkedPoster{
+			{series: "Babylon Berlin", whole: true}: statted("Babylon Berlin/poster.jpg"),
+		}, true)
+		if _, err := c.series(t.Context(), "Dark", &frame, nil); err != nil {
+			t.Fatalf("series(%q) = %v, want nil — another series' poster is not asked for", "Dark", err)
+		}
+
+		for _, record := range posterLogRecords(t, logged, "") {
+			if level := record.fields["level"]; level == slog.LevelInfo.String() || level == slog.LevelWarn.String() {
+				t.Errorf("asking for a series with no poster of its own logged %s, want nothing at INFO "+
+					"or WARN — a series with no poster is the ordinary case", record.raw)
+			}
+		}
+	})
 }
 
 // TestPosterRefused covers scenario 6. See the file header.

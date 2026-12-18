@@ -741,6 +741,13 @@
 // image in place of the frame a series otherwise borrows from an episode, and
 // the cover of every season of it that no poster of its own reaches.
 //
+// A root with posters logs one line when its pass ends, "resolved posters":
+// how many it saw, how many covers were composed, found cached, refused or
+// kept, and how many series and season rows a cover reached (#86). A poster
+// that cannot be judged warns with its reason. A composed cover logs nothing
+// of its own, so that line is what tells a poster that was used from one the
+// scan never saw.
+//
 // The set of live identifiers is otherwise read from the image columns of the
 // movie, series, episode and season rows and never from what the run just
 // extracted. A title whose file nobody touched,
