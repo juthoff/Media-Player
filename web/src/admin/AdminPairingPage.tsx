@@ -6,7 +6,7 @@ import {
   AdminPairingView,
   type AdminPairingViewState,
 } from "./AdminPairingView";
-import { isPast } from "./isPast";
+import { isPast } from "../ui/isPast";
 
 /** What {@link AdminPairingPage} needs. */
 export interface AdminPairingPageProps {
