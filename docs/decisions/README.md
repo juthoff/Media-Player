@@ -60,6 +60,7 @@ kind: it gathers a decision first recorded in a code comment and the contract.
 | [0039](0039-a-home-assistant-user-has-no-device.md) | A Home Assistant user authorised through Ingress has no device |
 | [0040](0040-believe-the-home-assistant-identity-only-from-proxies-listed-for-it.md) | Believe the Home Assistant identity only from proxies listed for it |
 | [0041](0041-continue-watching-offers-a-series-once-and-moves-on.md) | Continue watching offers a series once, moves on to the next episode, and borrows its cover |
+| [0042](0042-the-series-button-follows-an-episode-left-at-zero.md) | Follow an episode left at 0 on the series' button, and accept one same-second tie |
 
 ## Writing a new one
 

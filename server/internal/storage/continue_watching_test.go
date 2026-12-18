@@ -68,29 +68,32 @@
 //  27. another profile's finished episode moves nobody else on
 //  28. another profile's position in the next episode is not carried over
 //  29. a second profile moves on from its own finished episode
+//  30. a newest position unfinished at exactly 0 is listed at 0 and moves
+//     nothing on, the older half-watched episode listed after it (#77): the
+//     series is ranked by that row, so it is the card a client shows
 //
 // Scenarios — TestContinueWatchingNextEpisodeItem; every row checks ItemType,
 // ItemID, Title, SeriesTitle, SeriesID, SeasonNumber, EpisodeNumber, ImageID,
 // SeasonImageID, PositionSeconds, DurationSeconds, UpdatedAt and LibraryID of
 // the item offered:
-//  30. the next episode in the same season carries its own frame and its
+//  31. the next episode in the same season carries its own frame and its
 //     season's cover
-//  31. the first episode of the next season carries that season's cover, not
+//  32. the first episode of the next season carries that season's cover, not
 //     the finished one's
 //
 // Scenarios — TestContinueWatchingMerge, one fixture of two films, an
 // unfinished episode and two series that move on; every row checks the
 // ItemIDs listed and their order:
-//  32. NoLimit lists films, unfinished episodes and next episodes together, by
+//  33. NoLimit lists films, unfinished episodes and next episodes together, by
 //     UpdatedAt, most recent first
-//  33. a zero limit lists the same, being under the default page
-//  34. a limit of 1, 2 and 3 cuts the merged list, next episodes counted; one
+//  34. a zero limit lists the same, being under the default page
+//  35. a limit of 1, 2 and 3 cuts the merged list, next episodes counted; one
 //     at or past its length, or negative, cuts nothing
 //
 // Out of scope:
 //   - The default page of 50 against more than 50 merged items.
 //     repository_test.go's scenario 15 pins the default against unfinished
-//     titles, and scenario 34 pins that a limit applies after the merge; the
+//     titles, and scenario 35 pins that a limit applies after the merge; the
 //     product of the two needs fifty more seeded titles for no new guarantee.
 //   - ListEpisodesBySeries, which this change does not touch; repository_test.go
 //     and progress_written_at_test.go cover it.
@@ -492,7 +495,7 @@ func TestContinueWatchingSeriesFields(t *testing.T) {
 
 // TestContinueWatchingNextEpisode checks which episode a series whose newest
 // position is finished moves on to, and what it is listed with. See the file
-// header, scenarios 10 to 29.
+// header, scenarios 10 to 30.
 func TestContinueWatchingNextEpisode(t *testing.T) {
 	t.Parallel()
 
@@ -681,6 +684,23 @@ func TestContinueWatchingNextEpisode(t *testing.T) {
 			view: otherProfile,
 			want: []wantItem{{episodeSlot{1, 2}, 700, progressRuntime, 10}},
 		},
+		{
+			// The example of #77: E5 opened and left at 0 is the series' newest
+			// row, so the series is ranked by it and a client's card for the
+			// series is E5 — which the client's primary button must then agree
+			// with. The finish of E1 is older, so nothing moves on.
+			name: "a newest position unfinished at exactly 0 is listed at 0 and moves nothing on",
+			show: showSpec{episodes: []episodeSlot{{1, 1}, {1, 2}, {1, 5}}},
+			positions: []watchPosition{
+				finished(1, 1, 10),
+				started(1, 2, progressRuntime/2, 5),
+				started(1, 5, 0, 20),
+			},
+			want: []wantItem{
+				{episodeSlot{1, 5}, 0, progressRuntime, 20},
+				{episodeSlot{1, 2}, progressRuntime / 2, progressRuntime, 5},
+			},
+		},
 	}
 
 	for _, tc := range tests {
@@ -741,7 +761,7 @@ func TestContinueWatchingNextEpisode(t *testing.T) {
 }
 
 // TestContinueWatchingNextEpisodeItem checks every field of the item a series
-// moves on to. See the file header, scenarios 30 and 31.
+// moves on to. See the file header, scenarios 31 and 32.
 func TestContinueWatchingNextEpisodeItem(t *testing.T) {
 	t.Parallel()
 
@@ -838,7 +858,7 @@ func TestContinueWatchingNextEpisodeItem(t *testing.T) {
 
 // TestContinueWatchingMerge checks that next episodes are ordered among every
 // other item by UpdatedAt and counted by the limit. See the file header,
-// scenarios 32 to 34.
+// scenarios 33 to 35.
 func TestContinueWatchingMerge(t *testing.T) {
 	t.Parallel()
 

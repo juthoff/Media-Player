@@ -4,7 +4,9 @@
 
 Accepted 2026-12-17, for [#54](https://github.com/juthoff/Media-Player/issues/54). Extends
 [0036](0036-model-the-web-client-on-a-streaming-service-ui.md), which stands: the home page opens
-with a Continue watching row of 16:9 frame cards, and there is no poster art.
+with a Continue watching row of 16:9 frame cards, and there is no poster art. Extended by
+[0042](0042-the-series-button-follows-an-episode-left-at-zero.md), which settles what the series'
+button does with an episode left at 0 and accepts one same-second tie between the two rules.
 
 ## Context
 

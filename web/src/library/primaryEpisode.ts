@@ -23,8 +23,9 @@ export interface EpisodePick {
   /** The season it belongs to. */
   season: Season;
   /**
-   * Where it was left off when it is in progress: its continue-watching
-   * entry, or else its own `progress`; null otherwise.
+   * Where it was left off when it is in progress at a position the player
+   * resumes from: its continue-watching entry, or else its own `progress`;
+   * null otherwise, an episode left at 0 included.
    */
   progress: ContinueWatchingItem | Progress | null;
 }
@@ -59,16 +60,35 @@ function newest(played: readonly Played[]): Played | undefined {
 }
 
 /**
+ * The record a pick carries as its `progress`: the record itself where the
+ * player would resume from it, else null, so that an episode left at a
+ * position `resumePosition` starts over from (0, or one that is not a usable
+ * number) is offered from the start and never labelled Resume (#1394, #77).
+ *
+ * @param record - The position the pick was made by.
+ * @returns The record, or null for one the player starts over from.
+ */
+function resumable(
+  record: ContinueWatchingItem | Progress,
+): ContinueWatchingItem | Progress | null {
+  return resumePosition(record) > 0 ? record : null;
+}
+
+/**
  * Picks the episode a series' Play or Resume button starts (#1306, #1329):
  *
- * 1. the series' episode most recently played and not finished — listed in
- *    continue-watching, or carrying its own unfinished `progress` — at a
- *    position `resumePosition` would resume from (finite and past 0; #1394
- *    for its own progress, #1422 for a listed entry);
+ * 1. the series' episode most recently played and not finished — carrying
+ *    its own unfinished `progress`, at any position (#77), or listed in
+ *    continue-watching at a position `resumePosition` would resume from
+ *    (finite and past 0; #1422);
  *    the newest `updatedAt` wins, and the listing's order breaks a tie.
  *    Where an episode has both, the newer of the two records stands for it
- *    (#1432) — own progress finished since, or back at 0, leaves it out of
- *    this rule — and a tie keeps the entry. The rule yields to 2 when an
+ *    (#1432) — own progress finished since leaves it out of this rule, own
+ *    progress back at 0 stands for it at 0 — and a tie keeps the entry. An
+ *    episode left at 0 (or at a position that is no usable number) is where
+ *    the series was left all the same, as it is for the continue-watching
+ *    row, whose card it is (ADR 0042); it is offered from the start, its
+ *    `progress` null. The rule yields to 2 when an
  *    episode was finished after that position was written and an episode
  *    follows it (#54): the series has moved on, as the continue-watching
  *    listing does (ADR 0041), so the row and this button agree;
@@ -86,7 +106,8 @@ function newest(played: readonly Played[]): Played | undefined {
  * walked past along the same chain to the first unfinished one (#1386); when
  * every later one is finished, the pick is the one directly after, to be
  * played from the start. An episode picked by 2 that is in progress itself
- * carries that position, and is resumed.
+ * carries that position, and is resumed, unless that position is one the
+ * player starts over from.
  *
  * "First" is by number (`orderedSeasons`, the order `nextEpisode` follows
  * too), never the answer's own order; the returned season is that ordered
@@ -155,13 +176,10 @@ export function primaryEpisode(
       continue;
     }
     const played = { found, record: own, at: parseInstant(own.updatedAt) };
-    if (own.completed) {
-      finished.push(played);
-    } else if (resumePosition(own) > 0) {
-      // The player's own resume rule (#1394), so a position it would start
-      // over from (Infinity, negative) is never labelled Resume.
-      watching.push(played);
-    }
+    // Unfinished at any position, 0 included (#77): the server lists such a
+    // record and ranks the series by it, so it is where the series was left
+    // here too. `resumable` below decides whether it reads Resume.
+    (own.completed ? finished : watching).push(played);
   }
 
   /**
@@ -201,7 +219,7 @@ export function primaryEpisode(
     resume !== undefined &&
     (last === undefined || next === undefined || resume.at >= last.at)
   ) {
-    return { ...resume.found, progress: resume.record };
+    return { ...resume.found, progress: resumable(resume.record) };
   }
   if (next !== undefined) {
     // The episode moved on to may be in progress itself, older than the
@@ -209,7 +227,10 @@ export function primaryEpisode(
     const own = watching.find(
       (played) => played.found.episode.id === next.episode.id,
     );
-    return { ...next, progress: own?.record ?? null };
+    return {
+      ...next,
+      progress: own === undefined ? null : resumable(own.record),
+    };
   }
 
   const season =
