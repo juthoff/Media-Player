@@ -1184,7 +1184,15 @@ func (rp *rootPass) upsertSeries(
 	// A series with no row yet leaves have the zero Series, so each stored
 	// value below is nil: nothing to fall back to.
 	have, known := rp.index.series[parsed.FolderName]
-	want.ImageID = seriesImage(parsed, rp.routes.episodes, rp.index, rp.images, have.ImageID)
+	// The series' own poster, where its folder has one, ahead of the frame it
+	// would otherwise borrow from an episode (ADR 0044). Asked before any of
+	// its seasons, so one that falls back to this poster finds it composed.
+	frame := seriesImage(parsed, rp.routes.episodes, rp.index, rp.images, have.ImageID)
+	image, err := rp.covers.series(ctx, parsed.FolderName, frame, have.ImageID)
+	if err != nil {
+		return "", false, err
+	}
+	want.ImageID = image
 	want.Description = desc.resolve(parsed.FolderName, have.Description)
 	// No tag: a series has no file of its own to carry one, so this is the
 	// tvshow.nfo's list, or the stored one while it cannot be read.

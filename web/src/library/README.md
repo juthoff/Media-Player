@@ -82,7 +82,7 @@ an ordinary failure, with Try again.
   follows, at 0. `buildRows` keeps the first item of each `seriesId`, the most recent, for the row
   only: the listing stays whole for the detail's button and the billboard. `continueCardItem`
   draws that episode as its series: the series' name, the season's cover (`seasonImageId`: the
-  cover the server composed from the season's poster file, or a borrowed frame; else the episode's
+  cover the server composed from the season's poster file or the series', or a borrowed frame; else the episode's
   own), the `S2:E4` label and the bar as secondary, a click that
   plays the episode, and More info that opens the series' detail. An episode that names no series
   keeps its own card with no More info.

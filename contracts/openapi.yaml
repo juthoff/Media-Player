@@ -786,8 +786,8 @@ paths:
       description: |
         Returns the thumbnail generated for a title at scan time — a single frame
         grabbed roughly a tenth of the way through the runtime — or the cover
-        the server composed at scan time from a season's poster file
-        (`seasonImageId`). Either is a JPEG the server encoded itself; a file
+        the server composed at scan time from a series' or a season's poster
+        file (a series' `imageId`, `seasonImageId`). Either is a JPEG the server encoded itself; a file
         from the library is never served here as it is.
 
         Thumbnails are cached on the server's own SSD rather than beside the
@@ -2652,7 +2652,12 @@ components:
         imageId:
           allOf:
             - $ref: "#/components/schemas/Id"
-          description: The thumbnail to fetch from `getImage`. Omitted until a scan has generated one.
+          description: |
+            The series' image, to fetch from `getImage`: the cover the server
+            composed from the series' poster file where its folder holds one
+            (`poster`, `folder` or `cover`, as `.jpg`, `.jpeg` or `.png`), else
+            the thumbnail of one of its episodes, the earliest that has one
+            when it is first chosen. Omitted until a scan has generated either.
         genres:
           allOf:
             - $ref: "#/components/schemas/Genres"
@@ -2951,12 +2956,13 @@ components:
             The cover of an episode's season, to fetch from `getImage`: the
             cover the server composed from the season's poster file where the
             library holds one (`poster.jpg` in the season's folder, or
-            `season01-poster.jpg` in the series'), else the thumbnail of the
+            `season01-poster.jpg` in the series'), else the cover composed
+            from the series' own poster file; where none of those files is
+            there, or the nearest one is not a usable picture, the thumbnail of the
             season's earliest episode that has one, else the series' own
-            thumbnail. A composed cover is a 16:9 picture like any thumbnail,
-            so a client shows the three alike. Omitted for a movie, and until
-            a scan has generated any of them; a client then falls back to
-            `imageId`.
+            image. A composed cover is a 16:9 picture like any thumbnail, so a
+            client shows them alike. Omitted for a movie, and until a scan has
+            generated any of them; a client then falls back to `imageId`.
         positionSeconds:
           type: number
           format: double

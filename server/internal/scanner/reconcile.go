@@ -234,9 +234,10 @@ type rootPass struct {
 	// identifier, assigned from thumbnailAll's return. reconcileTitles is the
 	// first pass to read it.
 	images map[string]string
-	// covers is the root's season posters, assigned from openCovers' return.
-	// reconcileTitles is the only pass to read it, through upsertSeason. Nil
-	// when the scan cannot judge, which keeps every stored cover.
+	// covers is the root's season and series posters, assigned from
+	// openCovers' return. reconcileTitles is the only pass to read it, through
+	// upsertSeries and upsertSeason. Nil when the scan cannot say which
+	// posters exist, which keeps every stored cover.
 	covers *covers
 	// desc is what the root's sidecars said, assigned from readSidecars'
 	// return. reconcileTitles is the first pass to read it. Nil for a root

@@ -25,6 +25,8 @@ reads what is in a file, and `ffmpeg` grabs the frame a scan caches as that
 title's thumbnail, composes a season's poster file into the 16:9 cover a scan
 caches beside the frames
 ([0043](decisions/0043-read-season-posters-and-compose-them-into-covers.md), #75),
+and a series' own poster file into the series' image
+([0044](decisions/0044-read-a-series-poster-as-the-series-image.md), #86),
 and converts each text subtitle track — embedded or a
 sidecar — to the WebVTT a scan caches beside it
 ([0019](decisions/0019-select-tracks-in-the-player-and-convert-subtitles-once-at-scan-time.md),

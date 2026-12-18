@@ -78,7 +78,7 @@ type walkResult struct {
 	// pair against the stored row and opens only what changed. Nil for a root
 	// with none.
 	subtitles []walkedSubtitle
-	// posters are the season posters the walk saw in a series library, each
+	// posters are the season and series posters the walk saw in a series library, each
 	// with the size and modification time its lstat reported, for the cover
 	// pass (#75, ADR 0043). Like subtitles they are in no other list and are
 	// bounded the same way, against maxWalkedFiles and maxWalkedBytes before
