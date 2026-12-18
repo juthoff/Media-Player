@@ -40,6 +40,13 @@
  *    library…`, a frame after the render), and once it answers and the
  *    `Movies` region is drawn, the `status` found is the very same node with
  *    empty `textContent`.
+ * 10. Continue watching shows a series once, at the newer of two episodes in
+ *     progress (#54, ADR 0041): in the `Continue watching` region, the text
+ *     of the links whose name ends `% watched` (the series card,
+ *     `S1:E2 Inspector Morse`, then the movie), the `href` of the one link
+ *     named `Play Inspector Morse` (the newer episode's play route), and the
+ *     `href` of the link named `More info about Inspector Morse` (the series'
+ *     title route).
  *
  * Out of scope: how rows are built (`library/buildRows.test.ts`), the
  * billboard itself (`Billboard.test.tsx`), the cards' props
@@ -58,6 +65,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type ApiClient, ApiError } from "../api/client";
 import { LibraryProvider } from "../library/LibraryProvider";
+import { routeHash } from "../route";
 import {
   listingClient,
   movieSummary,
@@ -113,6 +121,50 @@ const CONTINUE: ContinueWatchingItem[] = [
     seriesTitle: "Inspector Morse",
     seasonNumber: 1,
     episodeNumber: 1,
+    positionSeconds: 300,
+    durationSeconds: 6000,
+    updatedAt: "2026-08-13T20:15:00Z",
+  },
+];
+
+/**
+ * Two episodes of Inspector Morse in progress, the newer first, with a movie
+ * between them: the listing names each episode's series and season cover.
+ */
+const SERIES_CONTINUE: ContinueWatchingItem[] = [
+  {
+    itemType: "episode",
+    itemId: "e-12",
+    title: "The Silent World of Nicholas Quinn",
+    seriesTitle: "Inspector Morse",
+    seriesId: "s1",
+    seasonNumber: 1,
+    episodeNumber: 2,
+    imageId: "img-e-12",
+    seasonImageId: "img-s1-season-1",
+    positionSeconds: 1500,
+    durationSeconds: 6000,
+    updatedAt: "2026-08-15T20:15:00Z",
+  },
+  {
+    itemType: "movie",
+    itemId: "m2",
+    title: "The Third Man",
+    imageId: "img-m2",
+    positionSeconds: 1000,
+    durationSeconds: 4000,
+    updatedAt: "2026-08-14T20:15:00Z",
+  },
+  {
+    itemType: "episode",
+    itemId: "e-11",
+    title: "The Dead of Jericho",
+    seriesTitle: "Inspector Morse",
+    seriesId: "s1",
+    seasonNumber: 1,
+    episodeNumber: 1,
+    imageId: "img-e-11",
+    seasonImageId: "img-s1-season-1",
     positionSeconds: 300,
     durationSeconds: 6000,
     updatedAt: "2026-08-13T20:15:00Z",
@@ -286,6 +338,40 @@ describe("HomePage", () => {
     expect(
       within(row).getAllByRole("link", { name: /, [0-9]+% watched$/ }).length,
     ).toBe(2);
+  });
+
+  it("shows a series in progress once, at its newer episode, with More info on the series", async () => {
+    // Asserts: in the Continue watching region, the text of the links named "…% watched"; the href of Play Inspector Morse; the href of More info about Inspector Morse.
+    const { client } = listingClient({
+      movies: MOVIES,
+      series: SERIES,
+      continueWatching: SERIES_CONTINUE,
+      getMovie,
+    });
+
+    renderHome(client);
+
+    const row = await screen.findByRole("region", {
+      name: "Continue watching",
+    });
+    expect(
+      within(row)
+        .getAllByRole("link", { name: /% watched$/ })
+        .map((link) => link.textContent),
+    ).toEqual([
+      "S1:E2 Inspector Morse, 25% watched",
+      "The Third Man, 25% watched",
+    ]);
+    expect(
+      within(row)
+        .getByRole("link", { name: "Play Inspector Morse" })
+        .getAttribute("href"),
+    ).toBe(routeHash({ page: "play", item: { type: "episode", id: "e-12" } }));
+    expect(
+      within(row)
+        .getByRole("link", { name: "More info about Inspector Morse" })
+        .getAttribute("href"),
+    ).toBe(routeHash({ page: "title", type: "series", id: "s1" }));
   });
 
   it("isolates a genre row's heading", async () => {

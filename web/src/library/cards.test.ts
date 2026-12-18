@@ -27,8 +27,8 @@
  *    label: `key` (`continue/episode/<id>`), `title` (the series title, or
  *    the episode's own when the series title is missing), `episodeLabel`
  *    (`S2:E4`, or undefined when either number is missing), `href` and
- *    `playHref` (the episode's play route), `infoHref` (undefined) and
- *    `progress`.
+ *    `playHref` (the episode's play route), `infoHref` (undefined, for a
+ *    listing that names no series) and `progress`.
  * 7. A zero duration is no progress rather than a division by zero: the
  *    item's `progress` (0).
  * 8. An id is percent-encoded into every link: `href`, `infoHref` and
@@ -37,6 +37,19 @@
  * 10. `boundImageUrl` hands out the client's `imageUrl` bound to the client
  *     (#1340), so a card builder can call it detached: the URL it returns
  *     for a client whose `imageUrl` reads `this`.
+ * 11. An episode whose listing names its series is the series' card (#54,
+ *     ADR 0041): `title` (the series title), `episodeLabel` (`S2:E4`), `href`
+ *     and `playHref` (the episode's play route), `infoHref` (the series'
+ *     title route), `imageUrl` (the season cover's frame) and `progress`.
+ * 12. The episode's own frame stands in for a season cover that is missing,
+ *     or that the client refuses (`..`): `imageUrl`, with the fake builder
+ *     and with the real client's `imageUrl`.
+ * 13. An episode the listing moved on to, at position 0, plays from the
+ *     start with an empty bar: `progress` (0), `href` and `playHref` (the
+ *     episode's play route, with no start).
+ * 14. A movie's card ignores a series id and a season cover should the
+ *     listing carry them: `title`, `infoHref` (the movie's title route) and
+ *     `imageUrl` (its own frame).
  *
  * Out of scope: how the card draws these props (`ui/TitleCard.test.tsx`).
  * Both functions are pure, so they have no side effects beyond the calls to
@@ -108,6 +121,13 @@ const EPISODE_IN_PROGRESS: ContinueWatchingItem = {
   positionSeconds: 3000,
   durationSeconds: 6000,
   updatedAt: "2026-08-14T20:15:00Z",
+};
+
+/** The same episode as the listing names it since #54: its series and its season's cover. */
+const SERIES_EPISODE_IN_PROGRESS: ContinueWatchingItem = {
+  ...EPISODE_IN_PROGRESS,
+  seriesId: "s-1",
+  seasonImageId: "img-season-2",
 };
 
 describe("titleCardItem", () => {
@@ -305,6 +325,86 @@ describe("continueCardItem", () => {
     expect(item.href).toBe("#/play/movie/a%2Fb");
     expect(item.playHref).toBe("#/play/movie/a%2Fb");
     expect(item.infoHref).toBe("#/title/movie/a%2Fb");
+  });
+
+  it("shows an episode of a named series as the series, on its season's cover, playing the episode, with More info on the series' detail", () => {
+    // Asserts: title, episodeLabel, href, playHref, infoHref, imageUrl, progress.
+    const play = routeHash({
+      page: "play",
+      item: { type: "episode", id: "e-24" },
+    });
+
+    const item = continueCardItem(SERIES_EPISODE_IN_PROGRESS, fakeImageUrl);
+
+    expect(item.title).toBe("Inspector Morse");
+    expect(item.episodeLabel).toBe("S2:E4");
+    expect(item.href).toBe(play);
+    expect(item.playHref).toBe(play);
+    expect(item.infoHref).toBe(
+      routeHash({ page: "title", type: "series", id: "s-1" }),
+    );
+    expect(item.imageUrl).toBe("/img/img-season-2");
+    expect(item.progress).toBe(0.5);
+  });
+
+  it("falls back to the episode's own frame when the listing carries no season cover", () => {
+    // Asserts: imageUrl.
+    const uncovered: ContinueWatchingItem = { ...SERIES_EPISODE_IN_PROGRESS };
+    delete uncovered.seasonImageId;
+
+    expect(continueCardItem(uncovered, fakeImageUrl).imageUrl).toBe(
+      "/img/img-e-24",
+    );
+  });
+
+  it("falls back to the episode's own frame when the client refuses the season cover's id", () => {
+    // Asserts: imageUrl, built with the real client's imageUrl.
+    const client = createApiClient({
+      fetch: vi.fn<typeof fetch>(),
+      getToken: () => null,
+    });
+
+    const item = continueCardItem(
+      { ...SERIES_EPISODE_IN_PROGRESS, seasonImageId: ".." },
+      client.imageUrl,
+    );
+
+    expect(item.imageUrl).toBe(client.imageUrl("img-e-24"));
+  });
+
+  it("plays an episode the listing moved on to from the start, with an empty bar", () => {
+    // Asserts: progress, href and playHref for an item at position 0.
+    const play = routeHash({
+      page: "play",
+      item: { type: "episode", id: "e-24" },
+    });
+
+    const item = continueCardItem(
+      { ...SERIES_EPISODE_IN_PROGRESS, positionSeconds: 0 },
+      fakeImageUrl,
+    );
+
+    expect(item.progress).toBe(0);
+    expect(item.href).toBe(play);
+    expect(item.playHref).toBe(play);
+  });
+
+  it("keeps a movie's own title, frame and detail even when the listing names a series and a cover", () => {
+    // Asserts: title, infoHref, imageUrl.
+    const item = continueCardItem(
+      {
+        ...MOVIE_IN_PROGRESS,
+        seriesId: "s-1",
+        seasonImageId: "img-season-2",
+      },
+      fakeImageUrl,
+    );
+
+    expect(item.title).toBe("The Third Man");
+    expect(item.infoHref).toBe(
+      routeHash({ page: "title", type: "movie", id: "m-1" }),
+    );
+    expect(item.imageUrl).toBe("/img/img-m-1");
   });
 });
 

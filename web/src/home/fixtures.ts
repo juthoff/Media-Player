@@ -91,16 +91,24 @@ export const SERIES: SeriesSummary[] = [
   },
 ];
 
-/** The fixture titles in progress: one movie, one episode. */
+/**
+ * The fixture titles in progress, most recent first, as the server lists
+ * them: an episode of Inspector Morse, a movie, then an older episode of the
+ * same series, also half watched. Both episodes name their series and their
+ * season's cover (#54), so the home page shows the series once, at its newer
+ * episode.
+ */
 export const CONTINUE_WATCHING: ContinueWatchingItem[] = [
   {
     itemType: "episode",
     itemId: "e-801",
     title: "The Wench Is Dead",
     seriesTitle: "Inspector Morse",
+    seriesId: "s-1",
     seasonNumber: 8,
     episodeNumber: 1,
     imageId: "img-e-801",
+    seasonImageId: "img-s-1-season-8",
     positionSeconds: 1900,
     durationSeconds: 6000,
     updatedAt: "2026-11-30T21:10:00Z",
@@ -113,6 +121,20 @@ export const CONTINUE_WATCHING: ContinueWatchingItem[] = [
     positionSeconds: 4200,
     durationSeconds: 6060,
     updatedAt: "2026-11-28T20:00:00Z",
+  },
+  {
+    itemType: "episode",
+    itemId: "e-603",
+    title: "Absolute Conviction",
+    seriesTitle: "Inspector Morse",
+    seriesId: "s-1",
+    seasonNumber: 6,
+    episodeNumber: 3,
+    imageId: "img-e-603",
+    seasonImageId: "img-s-1-season-6",
+    positionSeconds: 2400,
+    durationSeconds: 6000,
+    updatedAt: "2026-11-20T21:00:00Z",
   },
 ];
 

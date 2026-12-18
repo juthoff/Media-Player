@@ -159,6 +159,21 @@
  * 36. On a desktop none of them does: per link, the number of calls to
  *     `requestFullscreen` (none).
  *
+ * The episode a series moved on to (#54, ADR 0041): continue-watching also
+ * lists it, at position 0, which says nothing about how far it got. In 37 and
+ * 38 the listing also holds S2:E3 at 20%, a bar only the listing draws, so
+ * each check runs once the listing has arrived (`afterListing`):
+ * 37. A never-played episode listed at 0 after the one before it was
+ *     finished draws no watched bar: the number of `.detail__episode-progress`
+ *     bars in its item (zero), its link's name holding no `watched`, and the
+ *     finished episode's link named `…, 100% watched`.
+ * 38. An episode listed at 0 keeps its own progress, finished or not: its
+ *     fill's `width` and its link named `…, N% watched` — `100%` for one
+ *     finished at 95%, `40%` for one stopped at 40%.
+ * 39. A listed entry with a position still wins over the episode's own
+ *     progress: its link named `…, 50% watched` once the listing arrives
+ *     (its own is 40%) and its fill's `width` (`50%`).
+ *
  * Out of scope: which episode is primary (`library/primaryEpisode.test.ts`),
  * the hash a link builds (`route.test.ts`), the clock and runtime text
  * (`ui/format.test.ts`), the page beneath being inert and how Close leaves
@@ -432,6 +447,76 @@ function seriesWithProgress(positions: Progress[]): Series {
       }),
     })),
   };
+}
+
+/**
+ * Builds a continue-watching entry for an episode of series `s-7`, of 3000
+ * seconds, as `listContinueWatching` lists it.
+ *
+ * @param itemId - The episode's id.
+ * @param title - The episode's title.
+ * @param positionSeconds - Where the viewer stopped; 0 for the episode a
+ *   series moved on to (#54, ADR 0041).
+ * @param updatedAt - When it was written.
+ * @returns The entry.
+ */
+function listedEpisode(
+  itemId: string,
+  title: string,
+  positionSeconds: number,
+  updatedAt: string,
+): ContinueWatchingItem {
+  return {
+    itemType: "episode",
+    itemId,
+    title,
+    seriesTitle: "Inspector Morse",
+    seriesId: "s-7",
+    positionSeconds,
+    durationSeconds: 3000,
+    updatedAt,
+  };
+}
+
+/**
+ * S2:E3 sampled to 20%, older than every other position in the scenarios
+ * that list it: only the listing draws its bar, so seeing it means the
+ * listing has arrived and a check of another episode is not made too early.
+ */
+const SAMPLED_E23 = listedEpisode(
+  "e-23",
+  "Service of All the Dead",
+  600,
+  "2026-08-10T20:15:00Z",
+);
+
+/**
+ * Waits until S2:E3's link reads `, 20% watched` — drawn from
+ * {@link SAMPLED_E23} alone — so the continue-watching listing has arrived.
+ *
+ * @param dialog - The detail's dialog, showing season 2.
+ * @returns The Episodes list's own items, in order.
+ */
+async function afterListing(dialog: HTMLElement): Promise<HTMLElement[]> {
+  await waitFor(() =>
+    expect(
+      within(episodeItems(dialog)[2] as HTMLElement).getByRole("link", {
+        name: /, 20% watched$/,
+      }),
+    ).toBeDefined(),
+  );
+  return episodeItems(dialog);
+}
+
+/**
+ * The width of the watched bar's fill in an episode's item.
+ *
+ * @param item - The episode's list item.
+ * @returns The fill's `style.width`, or undefined when it has no bar.
+ */
+function fillWidth(item: HTMLElement): string | undefined {
+  return item.querySelector<HTMLElement>(".detail__episode-progress-fill")
+    ?.style.width;
 }
 
 afterEach(() => {
@@ -1665,5 +1750,104 @@ describe("TitleDetail", () => {
         expect(request).not.toHaveBeenCalled();
       },
     );
+  });
+
+  describe("the episode a series moved on to (#54)", () => {
+    it("draws no watched bar for a never-played episode listed at 0 after the one before was finished", async () => {
+      // Asserts: E2's progress bar count and link name; E1's link name.
+      const dialog = await renderSeries(
+        seriesWithProgress([
+          episodeProgress("e-21", 2990, true, "2026-08-14T20:15:00Z"),
+        ]),
+        [
+          listedEpisode(
+            "e-22",
+            "Last Bus to Woodstock",
+            0,
+            "2026-08-14T20:15:00Z",
+          ),
+          SAMPLED_E23,
+        ],
+      );
+      expect(seasonSelect(dialog).value).toBe("season-2");
+
+      const items = await afterListing(dialog);
+      const moved = items[1] as HTMLElement;
+      expect(moved.querySelectorAll(".detail__episode-progress").length).toBe(
+        0,
+      );
+      expect(
+        within(moved).queryAllByRole("link", { name: /watched/ }).length,
+      ).toBe(0);
+      expect(
+        within(items[0] as HTMLElement).getByRole("link", {
+          name: /, 100% watched$/,
+        }),
+      ).toBeDefined();
+    });
+
+    it.each<{ label: string; own: Progress; percent: string }>([
+      {
+        label: "a finished one",
+        own: episodeProgress("e-22", 2850, true, "2026-08-14T20:15:00Z"),
+        percent: "100%",
+      },
+      {
+        label: "one 40% of the way",
+        own: episodeProgress("e-22", 1200, false, "2026-08-14T20:15:00Z"),
+        percent: "40%",
+      },
+    ])(
+      "keeps the own progress of $label listed at 0",
+      async ({ own, percent }) => {
+        // Asserts: E2's fill width and link name.
+        const dialog = await renderSeries(seriesWithProgress([own]), [
+          listedEpisode(
+            "e-22",
+            "Last Bus to Woodstock",
+            0,
+            "2026-08-15T20:15:00Z",
+          ),
+          SAMPLED_E23,
+        ]);
+        expect(seasonSelect(dialog).value).toBe("season-2");
+
+        const moved = (await afterListing(dialog))[1] as HTMLElement;
+        expect(fillWidth(moved)).toBe(percent);
+        expect(
+          within(moved).getByRole("link", {
+            name: new RegExp(`, ${percent} watched$`),
+          }),
+        ).toBeDefined();
+      },
+    );
+
+    it("still draws a listed position over the episode's own progress", async () => {
+      // Asserts: E2's fill width and link name.
+      const dialog = await renderSeries(
+        seriesWithProgress([
+          episodeProgress("e-22", 1200, false, "2026-08-13T20:15:00Z"),
+        ]),
+        [
+          listedEpisode(
+            "e-22",
+            "Last Bus to Woodstock",
+            1500,
+            "2026-08-15T20:15:00Z",
+          ),
+        ],
+      );
+      expect(seasonSelect(dialog).value).toBe("season-2");
+
+      // Its own 40% is drawn until the listing arrives; then the entry's 50%.
+      const moved = await waitFor(() => {
+        const item = episodeItems(dialog)[1] as HTMLElement;
+        expect(
+          within(item).getByRole("link", { name: /, 50% watched$/ }),
+        ).toBeDefined();
+        return item;
+      });
+      expect(fillWidth(moved)).toBe("50%");
+    });
   });
 });

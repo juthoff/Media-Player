@@ -38,7 +38,10 @@ function never(): Promise<never> {
   return new Promise<never>(() => undefined);
 }
 
-/** Ten movies and three series with shared genres, two titles in progress. */
+/**
+ * Ten movies and three series with shared genres, two titles in progress: a
+ * movie, and a series the listing names at two episodes, shown once (#54).
+ */
 export const FullLibrary: Story = {
   render: () => (
     <LibraryProvider

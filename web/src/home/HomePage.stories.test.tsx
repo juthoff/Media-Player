@@ -26,6 +26,11 @@
  *    starts with `data:`.
  * 8. Rendering any story persists nothing: per story, once settled,
  *    `localStorage.length` and `sessionStorage.length`.
+ * 9. `FullLibrary`'s Continue watching shows its series once, at the newer
+ *    of the two episodes the fixture lists (#54): the text of the row's links
+ *    whose name ends `% watched` (the series card first, `S8:E1 Inspector
+ *    Morse`, then the movie), and the `href` of the row's link named
+ *    `More info about Inspector Morse` (the series' title route).
  *
  * Out of scope: the page's behaviour (`HomePage.test.tsx`), and the Storybook
  * UI and its addons, which run in the Storybook dev server rather than under
@@ -41,6 +46,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { routeHash } from "../route";
 import * as stories from "./HomePage.stories";
 
 /** Every story of `HomePage.stories`, composed with its meta and the default project annotations. */
@@ -104,6 +110,28 @@ describe("HomePage stories", () => {
       (row) => !FIXED_ROWS.has(row.querySelector("h2")?.textContent ?? ""),
     );
     expect(genreRows.length).toBeGreaterThan(0);
+  });
+
+  it("shows the series in progress once, at its newer episode, in FullLibrary", async () => {
+    // Asserts: the text of the Continue watching links named "…% watched"; the href of its More info about Inspector Morse link.
+    render(<composed.FullLibrary />);
+
+    const row = await screen.findByRole("region", {
+      name: "Continue watching",
+    });
+    expect(
+      within(row)
+        .getAllByRole("link", { name: /% watched$/ })
+        .map((link) => link.textContent),
+    ).toEqual([
+      "S8:E1 Inspector Morse, 32% watched",
+      "Night and the City, 69% watched",
+    ]);
+    expect(
+      within(row)
+        .getByRole("link", { name: "More info about Inspector Morse" })
+        .getAttribute("href"),
+    ).toBe(routeHash({ page: "title", type: "series", id: "s-1" }));
   });
 
   it("shows movies but no continue watching in NoContinueWatching", async () => {

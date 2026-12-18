@@ -7,9 +7,9 @@
  * 1. An empty library has no rows: the returned array.
  * 2. The rows come in a fixed order: the `kind`, `id` and `heading` of every
  *    row — continue, `recent`, the genre rows, `movies`, `series`.
- * 3. Continue watching holds the listing as given: the row's `kind`, `id`,
- *    `heading` and `items` (same order, same objects); no continue row when
- *    the listing is empty.
+ * 3. Continue watching holds a listing of movies as given: the row's `kind`,
+ *    `id`, `heading` and `items` (same order, same objects); no continue row
+ *    when the listing is empty.
  * 4. The Movies and Series rows hold every title in the given order, tagged:
  *    each row's `titles` (`type` and `summary` identity); each row is
  *    omitted when its listing is empty.
@@ -59,6 +59,25 @@
  *     headed by its first spelling, trimmed, with blank genres and titles
  *     without genres left out and a title once per genre: the keys in order,
  *     each genre's `heading` and its titles' ids; an empty map for no titles.
+ * 21. Continue watching shows a series once (#54, ADR 0041): of the items
+ *     naming one `seriesId`, only the first met — the most recent — stays,
+ *     and everything else keeps its relative order: the continue row's
+ *     `items` (order and identity) for two episodes of one series, for a
+ *     movie between two episodes of one series, and for two series
+ *     interleaved.
+ * 22. Episodes that name no series are never merged: the continue row's
+ *     `items` for two episodes whose `seriesId` is missing, and for two whose
+ *     `seriesId` is null.
+ * 23. A listing that collapses to one item still has its row: the continue
+ *     row's presence and its `items` (one, the first item) for three episodes
+ *     of one series.
+ * 24. The reduction happens in the row only: building from a deeply frozen
+ *     listing of two episodes of one series does not throw, and
+ *     `data.continueWatching` still holds both, the same objects.
+ * 25. `seriesIdOf`, the series an item stands for (#54): the return for an
+ *     episode of `s1` (`s1`); for a movie, with and without a `seriesId`
+ *     (undefined); and for an episode whose `seriesId` is missing or null
+ *     (undefined).
  *
  * Out of scope: rendering the rows (`home/HomePage.test.tsx`) and the cards'
  * props (`cards.test.ts`). The function is pure, so it has no side effects to
@@ -78,6 +97,7 @@ import {
   MAX_GENRE_ROWS,
   MIN_GENRE_TITLES,
   RECENT_TITLES,
+  seriesIdOf,
   tagTitles,
   TITLE_COLLATOR,
 } from "./buildRows";
@@ -155,6 +175,62 @@ function inProgress(id: string): ContinueWatchingItem {
     durationSeconds: 6000,
     updatedAt: "2026-08-14T20:15:00Z",
   };
+}
+
+/**
+ * Builds an episode in progress, a fifth watched.
+ *
+ * @param id - The episode's id.
+ * @param seriesId - Its series' id; omitted when undefined.
+ * @returns The continue-watching item.
+ */
+function episodeInProgress(
+  id: string,
+  seriesId?: string,
+): ContinueWatchingItem {
+  const item: ContinueWatchingItem = {
+    itemType: "episode",
+    itemId: id,
+    title: `Episode ${id}`,
+    seriesTitle: `Series ${seriesId ?? "unnamed"}`,
+    seasonNumber: 1,
+    episodeNumber: 1,
+    positionSeconds: 600,
+    durationSeconds: 3000,
+    updatedAt: "2026-08-14T20:15:00Z",
+  };
+  return seriesId === undefined ? item : { ...item, seriesId };
+}
+
+/**
+ * The `items` of the Continue watching row, failing the test when there is
+ * none.
+ *
+ * @param rows - What {@link buildRows} returned.
+ * @returns The row's items.
+ */
+function continueItems(
+  rows: readonly HomeRow[],
+): readonly ContinueWatchingItem[] {
+  const row = rows.find((candidate) => candidate.kind === "continue");
+  if (row?.kind !== "continue") {
+    throw new Error(`expected a continue row, got ${JSON.stringify(rows)}`);
+  }
+  return row.items;
+}
+
+/**
+ * Checks that `actual` holds exactly the very objects of `expected`, in order.
+ *
+ * @param actual - The items a row holds.
+ * @param expected - The items it should hold.
+ */
+function expectSameItems(
+  actual: readonly ContinueWatchingItem[],
+  expected: readonly ContinueWatchingItem[],
+): void {
+  expect(actual).toEqual(expected);
+  actual.forEach((item, index) => expect(item).toBe(expected[index]));
 }
 
 /**
@@ -530,6 +606,100 @@ describe("buildRows", () => {
       ),
     ).toEqual(["continue"]);
   });
+
+  it("keeps only the most recent episode of a series in continue watching", () => {
+    // Asserts: the continue row's items (order and identity) for two episodes of one series.
+    const newer = episodeInProgress("e-12", "s1");
+    const older = episodeInProgress("e-11", "s1");
+
+    const items = continueItems(
+      buildRows(library({ continueWatching: [newer, older] })),
+    );
+
+    expectSameItems(items, [newer]);
+  });
+
+  it("keeps a movie listed between two episodes of one series in its place", () => {
+    // Asserts: the continue row's items (order and identity) for an episode, a movie and an older episode of the same series.
+    const newer = episodeInProgress("e-12", "s1");
+    const film = inProgress("m1");
+    const older = episodeInProgress("e-11", "s1");
+
+    const items = continueItems(
+      buildRows(library({ continueWatching: [newer, film, older] })),
+    );
+
+    expectSameItems(items, [newer, film]);
+  });
+
+  it("keeps the most recent episode of each of two series, in the listing's order", () => {
+    // Asserts: the continue row's items (order and identity) for two series interleaved.
+    const morse = episodeInProgress("e-12", "s1");
+    const lewis = episodeInProgress("l-31", "s2");
+    const olderMorse = episodeInProgress("e-11", "s1");
+    const olderLewis = episodeInProgress("l-21", "s2");
+
+    const items = continueItems(
+      buildRows(
+        library({ continueWatching: [morse, lewis, olderMorse, olderLewis] }),
+      ),
+    );
+
+    expectSameItems(items, [morse, lewis]);
+  });
+
+  it.each([
+    { label: "missing", seriesId: undefined },
+    { label: "null", seriesId: null },
+  ])("keeps every episode whose series id is $label", ({ seriesId }) => {
+    // Asserts: the continue row's items (order and identity) for two episodes naming no series.
+    /**
+     * Builds an episode in progress naming no series: `seriesId` missing, or
+     * null, which the contract never sends but a client must not merge on.
+     *
+     * @param id - The episode's id.
+     * @returns The continue-watching item.
+     */
+    const unnamed = (id: string): ContinueWatchingItem =>
+      seriesId === undefined
+        ? episodeInProgress(id)
+        : ({
+            ...episodeInProgress(id),
+            seriesId,
+          } as unknown as ContinueWatchingItem);
+    const first = unnamed("e-12");
+    const second = unnamed("e-11");
+
+    const items = continueItems(
+      buildRows(library({ continueWatching: [first, second] })),
+    );
+
+    expectSameItems(items, [first, second]);
+  });
+
+  it("keeps the continue watching row when every item collapses into one", () => {
+    // Asserts: the continue row's presence and its items (one, the first) for three episodes of one series.
+    const listing = [
+      episodeInProgress("e-13", "s1"),
+      episodeInProgress("e-12", "s1"),
+      episodeInProgress("e-11", "s1"),
+    ];
+
+    const rows = buildRows(library({ continueWatching: listing }));
+
+    expect(rows.map((row) => row.id)).toEqual(["continue"]);
+    expectSameItems(continueItems(rows), listing.slice(0, 1));
+  });
+
+  it("reduces the row only, leaving the continue-watching listing whole", () => {
+    // Asserts: no throw on a deeply frozen listing; data.continueWatching's length and identity afterwards.
+    const newer = episodeInProgress("e-12", "s1");
+    const older = episodeInProgress("e-11", "s1");
+    const data = deepFreeze(library({ continueWatching: [newer, older] }));
+
+    expect(() => buildRows(data)).not.toThrow();
+    expectSameItems(data.continueWatching, [newer, older]);
+  });
 });
 
 describe("tagTitles", () => {
@@ -611,4 +781,34 @@ describe("groupByGenre", () => {
     ]);
     expect(groupByGenre([]).size).toBe(0);
   });
+});
+
+describe("seriesIdOf", () => {
+  it("names the series of an episode", () => {
+    // Asserts: the return for an episode of series s1.
+    expect(seriesIdOf(episodeInProgress("e-11", "s1"))).toBe("s1");
+  });
+
+  it("names no series for a movie, even one carrying a seriesId", () => {
+    // Asserts: the return for a movie with and without a seriesId.
+    expect(seriesIdOf(inProgress("m1"))).toBeUndefined();
+    expect(seriesIdOf({ ...inProgress("m1"), seriesId: "s1" })).toBeUndefined();
+  });
+
+  it.each([
+    { label: "missing", seriesId: undefined },
+    { label: "null", seriesId: null },
+  ])(
+    "names no series for an episode whose series id is $label",
+    ({ seriesId }) => {
+      // Asserts: the return for an episode naming no series.
+      // Null via a cast: the contract never sends it, but a client reads it as absent.
+      const item = {
+        ...episodeInProgress("e-11"),
+        seriesId,
+      } as unknown as ContinueWatchingItem;
+
+      expect(seriesIdOf(item)).toBeUndefined();
+    },
+  );
 });
