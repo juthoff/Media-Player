@@ -86,6 +86,18 @@
  *     exit: `onExit`'s call count after the late `fullscreenchange` (none)
  *     and after the one to none (one).
  *
+ * A browser whose Fullscreen API answers without a promise, as an older one
+ * does, or that has no `document.exitFullscreen`, neither breaks the button
+ * nor Escape (#76):
+ * 24. Toggling into full screen with a `requestFullscreen` that returns
+ *     nothing: what the call threw (nothing) and `requestFullscreen`'s call
+ *     count (one).
+ * 25. Toggling and leaving while full screen with an `exitFullscreen` that
+ *     returns nothing: what each call threw (nothing), `exitFullscreen`'s
+ *     call count (one each), and `leaveFullscreen`'s result (true).
+ * 26. Toggling and leaving while full screen without `exitFullscreen`: what
+ *     each call threw (nothing).
+ *
  * Out of scope: the full-screen button's name and Escape's layers
  * (`Player.test.tsx`), the link that asks for full screen in its tap
  * (`../openInFullscreen.test.ts`), and how a real browser and Safari's
@@ -699,5 +711,74 @@ describe("useFullscreen read from the document, not from past events (#57)", () 
 
     setFullscreenElement(null);
     expect(onExit).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("useFullscreen on a browser that answers without a promise or cannot exit (#76)", () => {
+  it("toggles into full screen when requestFullscreen returns nothing", () => {
+    // Asserts: what toggleFullscreen threw (nothing); requestFullscreen's call count.
+    const { request } = browser({ element: true, video: false });
+    // The lib type promises a Promise; an older browser returns undefined.
+    request.mockReturnValue(undefined as unknown as Promise<void>);
+    const { result } = renderFullscreen();
+
+    expect(() => result.current.toggleFullscreen()).not.toThrow();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("toggles out of full screen when exitFullscreen returns nothing", () => {
+    // Asserts: what toggleFullscreen threw (nothing); exitFullscreen's call count.
+    const { exit, setFullscreenElement } = browser({
+      element: true,
+      video: false,
+    });
+    // The lib type promises a Promise; an older browser returns undefined.
+    exit.mockReturnValue(undefined as unknown as Promise<void>);
+    const { result } = renderFullscreen();
+    setFullscreenElement(document.documentElement);
+
+    expect(() => result.current.toggleFullscreen()).not.toThrow();
+    expect(exit).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves full screen and says so when exitFullscreen returns nothing", () => {
+    // Asserts: what leaveFullscreen threw (nothing); its result; exitFullscreen's call count.
+    const { exit, setFullscreenElement } = browser({
+      element: true,
+      video: false,
+    });
+    // The lib type promises a Promise; an older browser returns undefined.
+    exit.mockReturnValue(undefined as unknown as Promise<void>);
+    const { result } = renderFullscreen();
+    setFullscreenElement(document.documentElement);
+    let left: boolean | undefined;
+
+    expect(() => {
+      left = result.current.leaveFullscreen();
+    }).not.toThrow();
+    expect(left).toBe(true);
+    expect(exit).toHaveBeenCalledTimes(1);
+  });
+
+  it("toggles while full screen without throwing where the document has no exitFullscreen", () => {
+    // Asserts: what toggleFullscreen threw (nothing).
+    const { setFullscreenElement } = browser({ element: true, video: false });
+    Reflect.deleteProperty(document, "exitFullscreen");
+    expect(typeof document.exitFullscreen).toBe("undefined");
+    const { result } = renderFullscreen();
+    setFullscreenElement(document.documentElement);
+
+    expect(() => result.current.toggleFullscreen()).not.toThrow();
+  });
+
+  it("leaves while full screen without throwing where the document has no exitFullscreen", () => {
+    // Asserts: what leaveFullscreen threw (nothing).
+    const { setFullscreenElement } = browser({ element: true, video: false });
+    Reflect.deleteProperty(document, "exitFullscreen");
+    expect(typeof document.exitFullscreen).toBe("undefined");
+    const { result } = renderFullscreen();
+    setFullscreenElement(document.documentElement);
+
+    expect(() => result.current.leaveFullscreen()).not.toThrow();
   });
 });
