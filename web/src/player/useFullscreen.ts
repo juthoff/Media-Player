@@ -1,5 +1,13 @@
 import { type RefObject, useEffect, useRef, useSyncExternalStore } from "react";
 
+import {
+  canRequestDocumentFullscreen,
+  exitDocumentFullscreen,
+  isAnythingFullscreen,
+  isDocumentFullscreen,
+  requestDocumentFullscreen,
+} from "../fullscreen";
+
 /** `HTMLVideoElement` with iOS Safari's own full-screen entry point. */
 export interface WebkitVideo extends HTMLVideoElement {
   /** Hands the video to Safari's native full-screen player (iPhone). */
@@ -20,19 +28,6 @@ export interface Fullscreen {
    * @returns Whether there was full screen to leave.
    */
   leaveFullscreen: () => boolean;
-}
-
-/**
- * Whether the document element is the document's full-screen element: the
- * player's full screen, whoever asked for it.
- *
- * @returns True while the player's full screen is on.
- */
-function isDocumentFullscreen(): boolean {
-  return (
-    document.fullscreenElement != null &&
-    document.fullscreenElement === document.documentElement
-  );
 }
 
 /**
@@ -129,24 +124,18 @@ export function useFullscreen(
 
   // Read at render: a browser either offers element full screen, or (iPhone)
   // only the video's own, or neither.
-  const canElementFullscreen =
-    typeof document.documentElement.requestFullscreen === "function";
+  const canElementFullscreen = canRequestDocumentFullscreen();
   const canVideoFullscreen =
     typeof (HTMLVideoElement.prototype as WebkitVideo).webkitEnterFullscreen ===
     "function";
 
-  /** Asks the document to leave full screen; a refusal is ignored. */
-  function exit(): void {
-    document.exitFullscreen().catch(() => undefined);
-  }
-
   /** Enters or leaves full screen; on an iPhone, hands over to Safari's player. */
   function toggleFullscreen(): void {
     if (canElementFullscreen) {
-      if (document.fullscreenElement != null) {
-        exit();
+      if (isAnythingFullscreen()) {
+        exitDocumentFullscreen();
       } else {
-        document.documentElement.requestFullscreen().catch(() => undefined);
+        requestDocumentFullscreen();
       }
     } else if (canVideoFullscreen) {
       video.current?.webkitEnterFullscreen?.();
@@ -159,10 +148,10 @@ export function useFullscreen(
    * @returns Whether there was full screen to leave.
    */
   function leaveFullscreen(): boolean {
-    if (document.fullscreenElement == null) {
+    if (!isAnythingFullscreen()) {
       return false;
     }
-    exit();
+    exitDocumentFullscreen();
     return true;
   }
 

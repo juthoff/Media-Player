@@ -15,6 +15,7 @@ import { documentBase } from "./api/documentBase";
 import { BrowsePage } from "./browse/BrowsePage";
 import { SearchPage } from "./browse/SearchPage";
 import { TitleDetail } from "./detail/TitleDetail";
+import { exitDocumentFullscreen, isAnythingFullscreen } from "./fullscreen";
 import { HomePage } from "./home/HomePage";
 import { LibraryProvider } from "./library/LibraryProvider";
 import { PairingPage } from "./pairing/PairingPage";
@@ -412,15 +413,8 @@ export function App({ suggestHomeScreen }: AppProps = {}): ReactElement {
   const playerShown =
     route.page === "play" && (access === "token" || access === "identity");
   useEffect(() => {
-    if (
-      !playerShown &&
-      document.fullscreenElement != null &&
-      typeof document.exitFullscreen === "function"
-    ) {
-      // A refusal is ignored; `?.`: an older browser returns no promise.
-      (document.exitFullscreen() as Promise<void> | undefined)?.catch(
-        () => undefined,
-      );
+    if (!playerShown && isAnythingFullscreen()) {
+      exitDocumentFullscreen();
     }
   }, [playerShown]);
   const scrolled = useScrolled();

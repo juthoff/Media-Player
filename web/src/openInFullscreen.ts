@@ -1,5 +1,6 @@
 import type { MouseEvent } from "react";
 
+import { isAnythingFullscreen, requestDocumentFullscreen } from "./fullscreen";
 import { parseRoute } from "./route";
 import { isTouchDevice } from "./touchDevice";
 import { isModifiedClick } from "./ui/isModifiedClick";
@@ -40,15 +41,7 @@ export function openInFullscreen(event: MouseEvent<HTMLAnchorElement>): void {
   ) {
     return;
   }
-  const root = document.documentElement;
-  if (
-    typeof root.requestFullscreen !== "function" ||
-    document.fullscreenElement != null
-  ) {
-    return;
+  if (!isAnythingFullscreen()) {
+    requestDocumentFullscreen();
   }
-  // `?.`: an older browser returns no promise.
-  (root.requestFullscreen() as Promise<void> | undefined)?.catch(
-    () => undefined,
-  );
 }
