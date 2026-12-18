@@ -1,6 +1,7 @@
 // Tests for internal/storage.ImageRepo, the one repository here that is not a
 // table's: the index has no image table, and its whole record of a cached frame
-// is the image_id column on movie, series and episode.
+// is the image_id column on movie, series and episode — and, since #75 (ADR
+// 0043), on season, which carries the cover composed from the season's poster.
 //
 // So what ReferencedIDs answers is "is this frame still spoken for", and the
 // scanner's sweep deletes every file in the thumbnail cache the answer is no
@@ -16,7 +17,8 @@
 // Package storage_test, like the rest of this package's suite. openIndex,
 // seedRoot, seedFile and seedSeason come from storage_test.go and
 // repository_test.go; the seeds below are the ones that set an image, which
-// none of those do.
+// none of those do. seedSeasonImaged is also what continue_watching_test.go's
+// seedShow writes a season with.
 //
 // Scenarios:
 //  1. every picture a title still names is returned once, and the union spans
@@ -48,11 +50,26 @@
 //     tombstoned, which still owns its frame; two titles in one root carrying
 //     the same frame, which name that root once; a frame carried under two
 //     roots, which names both; and an identifier no row carries, which names
-//     none
+//     none. Since #75, three rows for a season's cover: one carried by a
+//     season alone names its series' root, since season has no library_id of
+//     its own; one whose season's every episode is tombstoned still names it;
+//     and an identifier no season carries, beside a season carrying another,
+//     names none
 //  6. OwningLibraries against a closed index reports the pool rather than an
 //     unowned frame (#639) — checks: that the error is non-nil, that its
 //     message names the lookup step and the closed pool, and that no roots are
 //     returned alongside it
+//  7. a season speaks for its own cover while SeasonRepo.ListBySeries would
+//     still list it (#75, ADR 0043) — checks, per row: the exact membership of
+//     the set ReferencedIDs returns, that every identifier only a hidden season
+//     names is absent from it, and that every identifier a listed season names
+//     is present. Every season cover is named by no other row, so only a
+//     season arm can put it in the set. The rows: a season with a live
+//     episode; a season with no episode rows at all; a season every episode of
+//     which is tombstoned, beside a live season that keeps the series showing;
+//     a season with no cover beside one with a cover, which adds nothing and
+//     does not break the query; and a season with one live episode beside a
+//     tombstoned one, which keeps its cover
 //
 // Out of scope:
 //   - Whether the three arms are joined with UNION or with UNION ALL. The
@@ -69,11 +86,16 @@
 //   - The shape of an identifier. internal/library.ImageID mints it and
 //     id_test.go pins it; this repository stores and returns whatever string a
 //     title row carries.
+//   - A season with no episode rows under a series that is itself hidden. The
+//     season arm follows SeasonRepo.ListBySeries, which does not ask about the
+//     series, and a scan prunes a season with no episode rows at all
+//     (SeasonRepo.DeleteEmptyForLibrary), so the case is transient.
 package storage_test
 
 import (
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -115,6 +137,25 @@ func seedSeriesImaged(t *testing.T, db *storage.DB, libraryID, folderName string
 	})
 	if err != nil {
 		t.Fatalf("writing the series %q: %v", folderName, err)
+	}
+	return stored
+}
+
+// seedSeasonImaged writes a numbered season under a series carrying imageID,
+// the season's own cover (ADR 0043), which is nil for a season no poster was
+// read for. It is seedSeason with the one field seedSeason leaves unset.
+func seedSeasonImaged(t *testing.T, db *storage.DB, seriesID string, number int, imageID *string) library.Season {
+	t.Helper()
+
+	stored, err := db.Seasons().Upsert(t.Context(), library.Season{
+		SeriesID:      seriesID,
+		Number:        number,
+		FolderName:    "Staffel " + strconv.Itoa(number),
+		NumberingMode: library.NumberingSeasonRelative,
+		ImageID:       imageID,
+	})
+	if err != nil {
+		t.Fatalf("writing season %d: %v", number, err)
 	}
 	return stored
 }
@@ -427,6 +468,140 @@ func TestImagesOfTombstonedTitles(t *testing.T) {
 	}
 }
 
+// TestImagesOfSeasons checks that a season's own cover is spoken for exactly
+// while the season would still be listed (#75, ADR 0043). See the file
+// header's scenario 7.
+//
+// A season is the fourth table carrying an image_id, and ReferencedIDs is the
+// set the thumbnail sweep spares: a missing season arm deletes every composed
+// cover on the next scan that covers every root, and an arm that ignores the
+// tombstones keeps a hidden season's cover redeemable for the whole retention
+// window, as #374 settled for frames.
+func TestImagesOfSeasons(t *testing.T) {
+	t.Parallel()
+
+	// One identifier per role, each spelled at the width library.ImageID
+	// produces and named by no row but the one the role says.
+	const (
+		// seasonCover is a season's own composed cover.
+		seasonCover = "im_jjjjjjjjjjjjjjjjjjjjjjjjjj"
+		// otherSeasonCover is the cover of a second season of the same series.
+		otherSeasonCover = "im_kkkkkkkkkkkkkkkkkkkkkkkkkk"
+		// episodeFrame is an episode's own frame.
+		episodeFrame = "im_mmmmmmmmmmmmmmmmmmmmmmmmmm"
+	)
+
+	cases := []struct {
+		// name is the household-visible claim the row makes.
+		name string
+		// seed stages the index for the row under a fresh series root; the
+		// series itself never carries an image, so only a season or an episode
+		// can name one.
+		seed func(t *testing.T, db *storage.DB, shows library.Library)
+		// want is the exact set ReferencedIDs must return, in any order.
+		want []string
+		// gone are the identifiers only a hidden season names, which must be
+		// absent; stated apart from want so a failure says which one leaked.
+		gone []string
+	}{
+		{
+			name: "a season with a live episode speaks for its own cover",
+			seed: func(t *testing.T, db *storage.DB, shows library.Library) {
+				dark := seedSeriesImaged(t, db, shows.ID, "Dark", nil)
+				season := seedSeasonImaged(t, db, dark.ID, 1, new(seasonCover))
+				seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", new(episodeFrame))
+			},
+			want: []string{seasonCover, episodeFrame},
+		},
+		{
+			// ListBySeries lists a season no file has been placed under yet, so
+			// its cover is on screen and must survive the sweep.
+			name: "a season with no episode rows at all speaks for its cover",
+			seed: func(t *testing.T, db *storage.DB, shows library.Library) {
+				dark := seedSeriesImaged(t, db, shows.ID, "Dark", nil)
+				seedSeasonImaged(t, db, dark.ID, 1, new(seasonCover))
+			},
+			want: []string{seasonCover},
+		},
+		{
+			// The second season's live episode keeps the series listed, so the
+			// first season's cover goes because of its own season alone, not
+			// because the series disappeared.
+			name: "a season every episode of which is tombstoned lets go of its cover",
+			seed: func(t *testing.T, db *storage.DB, shows library.Library) {
+				dark := seedSeriesImaged(t, db, shows.ID, "Dark", nil)
+				gone := seedSeasonImaged(t, db, dark.ID, 1, new(seasonCover))
+				first := seedEpisodeImaged(t, db, shows.ID, dark.ID, gone.ID, 1, 1, "Geheimnisse", nil)
+				second := seedEpisodeImaged(t, db, shows.ID, dark.ID, gone.ID, 1, 2, "Lügen", nil)
+				tombstone(t, db, first.MediaFileID, second.MediaFileID)
+				live := seedSeasonImaged(t, db, dark.ID, 2, nil)
+				seedEpisodeImaged(t, db, shows.ID, dark.ID, live.ID, 2, 1, "Anfänge und Enden", new(episodeFrame))
+			},
+			want: []string{episodeFrame},
+			gone: []string{seasonCover},
+		},
+		{
+			// The NULL filter again: a season arm without image_id IS NOT NULL
+			// puts a NULL into the UNION, which fails the scan into a string and
+			// with it the whole sweep.
+			name: "a season with no cover adds nothing beside one that has a cover",
+			seed: func(t *testing.T, db *storage.DB, shows library.Library) {
+				dark := seedSeriesImaged(t, db, shows.ID, "Dark", nil)
+				bare := seedSeasonImaged(t, db, dark.ID, 1, nil)
+				seedEpisodeImaged(t, db, shows.ID, dark.ID, bare.ID, 1, 1, "Geheimnisse", nil)
+				covered := seedSeasonImaged(t, db, dark.ID, 2, new(otherSeasonCover))
+				seedEpisodeImaged(t, db, shows.ID, dark.ID, covered.ID, 2, 1, "Anfänge und Enden", nil)
+			},
+			want: []string{otherSeasonCover},
+		},
+		{
+			// A guard: deciding by "has a tombstoned episode" rather than "has
+			// a live one" deletes the cover of a season the household is in the
+			// middle of.
+			name: "a season with one live episode beside a tombstoned one keeps its cover",
+			seed: func(t *testing.T, db *storage.DB, shows library.Library) {
+				dark := seedSeriesImaged(t, db, shows.ID, "Dark", nil)
+				season := seedSeasonImaged(t, db, dark.ID, 1, new(seasonCover))
+				gone := seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", nil)
+				seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 2, "Lügen", new(episodeFrame))
+				tombstone(t, db, gone.MediaFileID)
+			},
+			want: []string{seasonCover, episodeFrame},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the exact membership of the set ReferencedIDs
+			// returns, that every identifier in gone is absent from it, and that
+			// every identifier in want is present.
+			t.Parallel()
+
+			db := openIndex(t)
+			shows := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+			tc.seed(t, db, shows)
+
+			got := referencedIDs(t, db)
+			for _, id := range tc.gone {
+				if slices.Contains(got, id) {
+					t.Errorf("ReferencedIDs() = %v still holds %q, which only a season hidden behind its "+
+						"episodes' tombstones names — the sweep spares it for the whole retention window "+
+						"though no household can see that season (#374)", got, id)
+				}
+			}
+			for _, id := range tc.want {
+				if !slices.Contains(got, id) {
+					t.Errorf("ReferencedIDs() = %v lacks %q, which a season the household can still see "+
+						"names — the next sweep deletes that cover", got, id)
+				}
+			}
+			if want := slices.Sorted(slices.Values(tc.want)); !slices.Equal(got, want) {
+				t.Errorf("ReferencedIDs() = %v, want exactly %v", got, want)
+			}
+		})
+	}
+}
+
 // TestImageOwningLibraries checks which roots OwningLibraries says a cached
 // frame belongs to (#639), and what it reports when the index cannot answer.
 // See the file header's scenarios 5 and 6.
@@ -513,6 +688,41 @@ func TestImageOwningLibraries(t *testing.T) {
 			seed: func(t *testing.T, db *storage.DB, films, shows library.Library) {
 				seedMovieImaged(t, db, films.ID, "Metropolis", new(frame))
 				seedSeriesImaged(t, db, shows.ID, "Dark", new(frame))
+			},
+			id:   "im_hhhhhhhhhhhhhhhhhhhhhhhhhh",
+			want: func(_, _ library.Library) []string { return nil },
+		},
+		{
+			// The series and the season's episodes carry nothing, so only a
+			// season arm can name the root — and season has no library_id of its
+			// own, so the arm has to reach it through the series (#75).
+			name: "a season's cover belongs to its series' root",
+			seed: func(t *testing.T, db *storage.DB, _, shows library.Library) {
+				dark := seedSeriesImaged(t, db, shows.ID, "Dark", nil)
+				season := seedSeasonImaged(t, db, dark.ID, 1, new(frame))
+				seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", nil)
+			},
+			want: func(_, shows library.Library) []string { return []string{shows.ID} },
+		},
+		{
+			// As for the film above: the season row is still there, and its
+			// root still decides whether the cover may be served until the reap.
+			name: "a season whose every episode is tombstoned still owns its cover",
+			seed: func(t *testing.T, db *storage.DB, _, shows library.Library) {
+				dark := seedSeriesImaged(t, db, shows.ID, "Dark", nil)
+				season := seedSeasonImaged(t, db, dark.ID, 1, new(frame))
+				gone := seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", nil)
+				tombstone(t, db, gone.MediaFileID)
+			},
+			want: func(_, shows library.Library) []string { return []string{shows.ID} },
+		},
+		{
+			// A season carries a cover, so an arm ignoring the identifier would
+			// name its root here.
+			name: "an identifier no season carries names no root, though a season carries another",
+			seed: func(t *testing.T, db *storage.DB, _, shows library.Library) {
+				dark := seedSeriesImaged(t, db, shows.ID, "Dark", nil)
+				seedSeasonImaged(t, db, dark.ID, 1, new(frame))
 			},
 			id:   "im_hhhhhhhhhhhhhhhhhhhhhhhhhh",
 			want: func(_, _ library.Library) []string { return nil },

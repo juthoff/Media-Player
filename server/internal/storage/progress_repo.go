@@ -278,21 +278,25 @@ func (r *ProgressRepo) ListContinueWatching(ctx context.Context, userID string, 
 	return mergeContinueWatching(unfinished, next, limit), nil
 }
 
-// seasonCoverColumn is the SQL expression for the cover of an episode's season
-// (ADR 0041): the frame of the season's lowest-numbered episode that has one
-// and whose file is still there, else the series' own frame. It is NULL where
-// the episode alias matched nothing, which is every movie row.
+// seasonCoverColumn is the SQL expression for the cover of an episode's season:
+// the season's own image where it has one, a cover composed from its poster
+// file (ADR 0043); else the frame of the season's lowest-numbered episode that
+// has one and whose file is still there, else the series' own frame (ADR
+// 0041). It is NULL where the episode alias matched nothing, which is every
+// movie row.
 //
-// A season has no image column, and this is why it needs none: the cover is
-// read off the episodes when a listing asks for it. The subquery runs once per
-// listed row over episode_number_unique, whose leading column is season_id.
+// Most seasons have no image of their own, and the borrowed frame is why they
+// need none: it is read off the episodes when a listing asks for it. The first
+// subquery is a primary-key lookup on season; the second runs once per listed
+// row over episode_number_unique, whose leading column is season_id.
 //
 // The two arguments are the aliases the calling query gave the episode and the
 // series, never anything from a request.
 func seasonCoverColumn(episodeAlias, seriesAlias string) string {
-	// INVARIANT: neither alias may be c or cf, the subquery's own: it would
-	// shadow the caller's and the season would be compared with itself.
+	// INVARIANT: neither alias may be cs, c or cf, the subqueries' own: it
+	// would shadow the caller's and the season would be compared with itself.
 	return `COALESCE((
+		SELECT cs.image_id FROM season cs WHERE cs.id = ` + episodeAlias + `.season_id), (
 		SELECT c.image_id
 		FROM episode c
 		JOIN media_file cf ON cf.id = c.media_file_id AND cf.deleted_at IS NULL

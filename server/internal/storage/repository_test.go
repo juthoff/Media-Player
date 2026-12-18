@@ -71,6 +71,11 @@
 //     episodes are added, and the order of ListBySeason and ListBySeries
 //  8. a season keeps its identifier when its folder is renamed — checks: the
 //     returned ID, FolderName, Title and NumberingMode
+//  269. a season's own cover round-trips, changes and clears (#75, ADR 0043)
+//     — checks, after a write with a cover, a write with another, and a write
+//     with none: Season.ImageID on the value Upsert returns and on the row
+//     ListBySeries and ListByLibraryLean each read back; and on every read,
+//     that a sibling season never given a cover reads nil
 //  9. two files claiming the same episode slot collide — checks: that the
 //     second write returns ErrConflict rather than overwriting the first
 //  46. a batch of episodes commits around the one that collides — checks: the
@@ -1621,6 +1626,85 @@ func TestRepositories(t *testing.T) {
 		// differently has to be able to say so.
 		if read.NumberingMode != library.NumberingSeasonRelative {
 			t.Errorf("Season.NumberingMode = %q, want %q", read.NumberingMode, library.NumberingSeasonRelative)
+		}
+	})
+
+	t.Run("a season's own cover round-trips, changes and clears", func(t *testing.T) {
+		// Attributes checked: Season.ImageID on the value Upsert returns, and
+		// on the rows ListBySeries and ListByLibraryLean read back, for the
+		// season written and for a sibling never given a cover.
+		t.Parallel()
+
+		// One index for the whole sequence, because the subject is what each
+		// write does to the row the one before it left: a cover that only an
+		// INSERT writes reads stale after the second write, and one that ON
+		// CONFLICT keeps when the new value is NULL reads stale after the third.
+		db := openIndex(t)
+		root := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+		dark := seedSeries(t, db, root.ID, "Dark")
+		// Never given a cover: a write that reached every season of the series,
+		// or a read that put one season's column on another, shows here.
+		sibling := seedSeason(t, db, dark.ID, 2)
+
+		writes := []struct {
+			// name is the claim the write makes.
+			name string
+			// image is the ImageID the write carries and every read must then
+			// return; nil is a season whose poster has gone.
+			image *string
+		}{
+			{"a season written with a cover reads it back", new("im_dark_season_1_first_poster")},
+			{"the same season written with another cover reads the new one", new("im_dark_season_1_new_poster")},
+			{"the same season written with no cover reads none", nil},
+		}
+
+		for _, w := range writes {
+			t.Run(w.name, func(t *testing.T) {
+				// Attributes checked: Season.ImageID from Upsert, ListBySeries and
+				// ListByLibraryLean, for season 1 and for its sibling season 2.
+				stored, err := db.Seasons().Upsert(t.Context(), library.Season{
+					SeriesID:      dark.ID,
+					Number:        1,
+					FolderName:    "Staffel 1",
+					NumberingMode: library.NumberingSeasonRelative,
+					ImageID:       w.image,
+				})
+				if err != nil {
+					t.Fatalf("Seasons().Upsert() with ImageID %v = %v, want nil", deref(w.image), err)
+				}
+				if deref(stored.ImageID) != deref(w.image) {
+					t.Errorf("Upsert() returned ImageID %v, want %v", deref(stored.ImageID), deref(w.image))
+				}
+
+				bySeries, err := db.Seasons().ListBySeries(t.Context(), dark.ID)
+				if err != nil {
+					t.Fatalf("ListBySeries() = %v, want nil", err)
+				}
+				lean, err := db.Seasons().ListByLibraryLean(t.Context(), root.ID)
+				if err != nil {
+					t.Fatalf("ListByLibraryLean() = %v, want nil", err)
+				}
+
+				// Both reads, because each scans its own column list: the API
+				// reads ListBySeries, and the scanner reads ListByLibraryLean to
+				// tell what changed since the last scan.
+				for read, seasons := range map[string][]library.Season{
+					"ListBySeries":      bySeries,
+					"ListByLibraryLean": lean,
+				} {
+					if len(seasons) != 2 || seasons[0].ID != stored.ID || seasons[1].ID != sibling.ID {
+						t.Fatalf("%s() returned %+v, want season 1 (%q) then season 2 (%q)",
+							read, seasons, stored.ID, sibling.ID)
+					}
+					if got := deref(seasons[0].ImageID); got != deref(w.image) {
+						t.Errorf("%s() reads season 1's ImageID as %v, want %v", read, got, deref(w.image))
+					}
+					if seasons[1].ImageID != nil {
+						t.Errorf("%s() reads ImageID %q for season 2, which was never given one; want nil",
+							read, *seasons[1].ImageID)
+					}
+				}
+			})
 		}
 	})
 

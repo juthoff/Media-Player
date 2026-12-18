@@ -11,13 +11,15 @@
 // Why a plan and not a result: getImage asks ImageRepo.OwningLibraries before
 // serving a cached frame, unauthenticated, with whatever id the request names.
 // Were image_id unindexed, every request with a random id would scan movie,
-// series and episode end to end, so anyone could make the server walk its
-// whole index per request (CWE-400). getSubtitle asks WebVTTRepo the same way
-// with a cached name. No result can show the difference; only the plan can.
+// series, season and episode end to end, so anyone could make the server walk
+// its whole index per request (CWE-400). getSubtitle asks WebVTTRepo the same
+// way with a cached name. No result can show the difference; only the plan can.
 //
 // Scenarios:
 //  1. image owner lookup — checks: the plan's detail text names each of
-//     movie_image_id, series_image_id and episode_image_id, and no step's
+//     movie_image_id, series_image_id, episode_image_id and season_image_id
+//     (#75, ADR 0043: a season's composed cover is the fourth carrier, and its
+//     arm probes 0021's partial index like the other three), and no step's
 //     detail contains "SCAN ".
 //  2. subtitle owner lookup — checks: the plan's detail text names each of
 //     subtitle_track_webvtt_name and sidecar_subtitle_webvtt_name, and no
@@ -36,9 +38,9 @@ import (
 )
 
 // TestOwningLibrariesQueryPlan checks that each owner lookup reaches its rows
-// through the partial indexes migration 0018 adds rather than by scanning a
-// table. See the file header for the scenario list and for why this test is
-// in-package.
+// through the partial indexes migrations 0018 and 0021 add rather than by
+// scanning a table. See the file header for the scenario list and for why this
+// test is in-package.
 func TestOwningLibrariesQueryPlan(t *testing.T) {
 	t.Parallel()
 
@@ -59,7 +61,7 @@ func TestOwningLibrariesQueryPlan(t *testing.T) {
 			name:    "image owner lookup",
 			query:   imageOwnersQuery,
 			arg:     "no-such-image-id",
-			indexes: []string{"movie_image_id", "series_image_id", "episode_image_id"},
+			indexes: []string{"movie_image_id", "series_image_id", "episode_image_id", "season_image_id"},
 			caller:  "getImage",
 		},
 		{

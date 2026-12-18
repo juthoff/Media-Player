@@ -1473,17 +1473,17 @@ func TestSeasonRepositoryFailures(t *testing.T) {
 				   (series_id, number, id, folder_name, title, numbering_mode, added_at,
 				    updated_at, overflow)`,
 				`CREATE VIEW season (id, series_id, number, folder_name, title, numbering_mode,
-				                     description, added_at, updated_at) AS
+				                     description, added_at, updated_at, image_id) AS
 				   SELECT id, series_id, number,
 				          CASE WHEN overflow < 0 THEN abs(overflow) ELSE folder_name END,
-				          title, numbering_mode, description, added_at, updated_at
+				          title, numbering_mode, description, added_at, updated_at, image_id
 				     FROM season_source`)
 
 			// SeasonRepo.ListBySeries' statement, restated with the bound series
 			// written out and with the live-episode filter it and its count gained in
 			// #98; see the root listing above for why the plan is asserted.
 			const listing = `SELECT s.id, s.series_id, s.number, s.folder_name, s.title, ` +
-				`s.numbering_mode, s.description, s.added_at, s.updated_at, ` +
+				`s.numbering_mode, s.description, s.added_at, s.updated_at, s.image_id, ` +
 				`(SELECT count(*) FROM episode ` +
 				`JOIN media_file mf ON mf.id = episode.media_file_id AND mf.deleted_at IS NULL ` +
 				`WHERE episode.season_id = s.id) AS episode_count ` +
@@ -1536,7 +1536,7 @@ func TestSeasonRepositoryFailures(t *testing.T) {
 					`ALTER TABLE season RENAME TO season_source`,
 					`CREATE VIEW season AS
 					   SELECT id, series_id, 'Staffel' AS number, folder_name, title,
-					          numbering_mode, description, added_at, updated_at
+					          numbering_mode, description, added_at, updated_at, image_id
 					     FROM season_source`,
 				},
 				want: "Staffel",

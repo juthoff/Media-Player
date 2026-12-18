@@ -183,6 +183,10 @@ type Season struct {
 	// Description is the plot text the season folder's season.nfo carried on
 	// the last scan. Nil when there was none — see Movie.Description.
 	Description *string
+	// ImageID is the season's own cover, composed from a poster file in the
+	// library (ADR 0043). Nil when the season has no poster, which is most
+	// seasons: a listing then borrows a frame for it (ADR 0041).
+	ImageID *string
 	// EpisodeCount is how many episodes this season has, counted at read
 	// time. Counts only an episode whose media file is not currently
 	// tombstoned — see Series.EpisodeCount's own doc for why.
