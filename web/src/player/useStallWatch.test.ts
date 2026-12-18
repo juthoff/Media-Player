@@ -31,11 +31,65 @@
  *     and `vi.getTimerCount()` after an armed unmount and a later `waiting`.
  * 11. The latest `onStall` is called after a rerender: each mock's calls.
  *
+ * The hook is also the one place that decides whether the video waits for
+ * data (#63), and hands that back as the flag `Player` draws its buffering
+ * spinner and announcement from (#61):
+ * 12. The flag is false at mount and rises at once on a `waiting` while
+ *     playing: the hook's result before and after the event.
+ * 13. A `waiting` while paused raises nothing: the hook's result after it.
+ * 14. A `stalled` while playing arms the timer but raises no flag, since it
+ *     also fires on a network idle while the buffer still plays: the hook's
+ *     result after it, and `onStall`'s calls at `STALL_RENEW_MS`.
+ * 15. `playing`, `pause`, `ended`, `emptied`, `loadstart`, `error` and a
+ *     `timeupdate` that moved the position each end the wait: the hook's
+ *     result after the `waiting` (true) and after the event (false).
+ * 16. `error` disarms the timer too: `onStall`'s call count long after.
+ * 17. A `timeupdate` at the same position ends nothing: the hook's result
+ *     after it (true).
+ * 18. The timer running out leaves the flag up, as the element still waits:
+ *     the hook's result once `onStall` has been called.
+ * 19. A second `waiting` during a wait keeps the flag up: the hook's result
+ *     after it, and `onStall`'s calls at `STALL_RENEW_MS` after the first.
+ * 20. A `waiting` after a `stalled` raises the flag without restarting the
+ *     timer the `stalled` armed: the hook's result after it, and `onStall`'s
+ *     calls at `STALL_RENEW_MS` after the `stalled`.
+ * 21. A `waiting` after a wait ended raises the flag again: the hook's result
+ *     after the `waiting`, the `playing` and the second `waiting`.
+ *
+ * Sequences across a wait, where the flag and the timer must agree:
+ * 22. A seek during a wait ends it and the `waiting` at the new position
+ *     begins a new one: the hook's result after the moved `timeupdate`
+ *     (false) and the second `waiting` (true), `vi.getTimerCount()` after the
+ *     `timeupdate` (0), and `onStall`'s calls a millisecond before and at
+ *     `STALL_RENEW_MS` after the second `waiting` (the new position).
+ * 23. A `waiting` at a new position after a `stalled`, with no `timeupdate`
+ *     between, raises the flag on the `stalled`'s timer and starts the wait
+ *     from the new position: the hook's result after the `waiting` and after
+ *     a `timeupdate` there (true both), and `onStall`'s calls a millisecond
+ *     before and at `STALL_RENEW_MS` after the `stalled` (the new position).
+ * 24. Under `StrictMode`, which runs the effect, its cleanup and the effect
+ *     again, the flag still follows the events and a lasting wait is
+ *     reported once: the hook's result after `waiting`, `playing` and a
+ *     second `waiting`, `vi.getTimerCount()` then (1), and `onStall`'s calls
+ *     at `STALL_RENEW_MS` and long after.
+ * 25. A `waiting` after the timer ran out, the flag still up, arms a new
+ *     timer, so a stall is reported once per armed timer rather than once per
+ *     wait: `onStall`'s calls a millisecond before and at `STALL_RENEW_MS`
+ *     after that `waiting`, and the hook's result then (true).
+ * 26. A `timeupdate` that moved the position disarms the timer a `stalled`
+ *     armed, as on a network idle while the buffer still plays: `onStall`'s
+ *     call count long after, and the hook's result after the `timeupdate`
+ *     (false).
+ *
  * Out of scope: what a stall leads to (`usePlayback.test.ts` and, end to
- * end, `PlayerPage.test.tsx`), and a ref that holds no element, which the
- * spec for #56 does not cover.
+ * end, `PlayerPage.test.tsx`), how `Player` draws the flag
+ * (`Player.test.tsx`), and a ref that holds no element, which the spec for
+ * #56 does not cover. No state update after unmount is covered by scenario
+ * 10: with the listeners gone nothing can set the flag, and React no longer
+ * warns of an update on an unmounted component, so a console check could
+ * not fail.
  */
-import type { RefObject } from "react";
+import { Fragment, type RefObject, StrictMode } from "react";
 
 import { act, cleanup, fireEvent, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -94,13 +148,19 @@ function videoPlaying(paused = false): HTMLVideoElement {
  *
  * @param element - What the ref holds.
  * @param onStall - The first callback.
+ * @param strict - Whether to render under `StrictMode`, whose mount runs
+ *   each effect, its cleanup, and the effect again.
  * @returns The `renderHook` result.
  */
-function renderWatch(element: HTMLVideoElement, onStall: OnStall) {
+function renderWatch(
+  element: HTMLVideoElement,
+  onStall: OnStall,
+  strict = false,
+) {
   const video: RefObject<HTMLVideoElement | null> = { current: element };
   return renderHook(
     ({ onStall: current }: Props) => useStallWatch(video, current),
-    { initialProps: { onStall } },
+    { initialProps: { onStall }, wrapper: strict ? StrictMode : Fragment },
   );
 }
 
@@ -307,5 +367,257 @@ describe("useStallWatch", () => {
 
     expect(first).not.toHaveBeenCalled();
     expect(second.mock.calls).toEqual([[POSITION]]);
+  });
+});
+
+describe("useStallWatch's waiting flag", () => {
+  /**
+   * The events that end a wait, each with the position the element stands at
+   * when it fires: only the `timeupdate` moves it.
+   */
+  const WAIT_ENDINGS = [
+    { label: "playing", type: "playing", moveTo: undefined },
+    { label: "pause", type: "pause", moveTo: undefined },
+    { label: "ended", type: "ended", moveTo: undefined },
+    { label: "emptied", type: "emptied", moveTo: undefined },
+    { label: "loadstart", type: "loadstart", moveTo: undefined },
+    { label: "error", type: "error", moveTo: undefined },
+    {
+      label: "a timeupdate that moved the position",
+      type: "timeupdate",
+      moveTo: POSITION + 0.25,
+    },
+  ];
+
+  it("is false at mount and true at once on a waiting while playing", () => {
+    // Asserts: the hook's result before the waiting (false) and right after it (true).
+    const video = videoPlaying();
+    const { result } = renderWatch(video, vi.fn());
+    expect(result.current).toBe(false);
+
+    fire(video, "waiting");
+
+    expect(result.current).toBe(true);
+  });
+
+  it("stays false on a waiting while paused", () => {
+    // Asserts: the hook's result after the waiting (false).
+    const video = videoPlaying(true);
+    const { result } = renderWatch(video, vi.fn());
+
+    fire(video, "waiting");
+
+    expect(result.current).toBe(false);
+  });
+
+  it("stays false on a stalled while playing, which still arms the timer", () => {
+    // Asserts: the hook's result after the stalled (false); onStall's calls at STALL_RENEW_MS.
+    const onStall: OnStall = vi.fn();
+    const video = videoPlaying();
+    const { result } = renderWatch(video, onStall);
+
+    fire(video, "stalled");
+    expect(result.current).toBe(false);
+    advance(STALL_RENEW_MS);
+
+    expect(onStall.mock.calls).toEqual([[POSITION]]);
+  });
+
+  it.each(WAIT_ENDINGS)("falls on $label", ({ type, moveTo }) => {
+    // Asserts: the hook's result after the waiting (true) and after the ending event (false).
+    const video = videoPlaying();
+    const { result } = renderWatch(video, vi.fn());
+    fire(video, "waiting");
+    expect(result.current).toBe(true);
+
+    if (moveTo !== undefined) {
+      stubVideo(video, { currentTime: moveTo });
+    }
+    fire(video, type);
+
+    expect(result.current).toBe(false);
+  });
+
+  it("disarms the timer on error within the grace period", () => {
+    // Asserts: onStall's call count long after the error (none).
+    const onStall: OnStall = vi.fn();
+    const video = videoPlaying();
+    renderWatch(video, onStall);
+
+    fire(video, "waiting");
+    advance(4000);
+    fire(video, "error");
+    advance(LONG_AFTER);
+
+    expect(onStall).not.toHaveBeenCalled();
+  });
+
+  it("stays true through a timeupdate at the same position", () => {
+    // Asserts: the hook's result after the timeupdate (true).
+    const video = videoPlaying();
+    const { result } = renderWatch(video, vi.fn());
+    fire(video, "waiting");
+
+    fire(video, "timeupdate");
+
+    expect(result.current).toBe(true);
+  });
+
+  it("stays true once the timer has run out, as the element still waits", () => {
+    // Asserts: onStall's calls at STALL_RENEW_MS; the hook's result then (true).
+    const onStall: OnStall = vi.fn();
+    const video = videoPlaying();
+    const { result } = renderWatch(video, onStall);
+    fire(video, "waiting");
+
+    advance(STALL_RENEW_MS);
+
+    expect(onStall.mock.calls).toEqual([[POSITION]]);
+    expect(result.current).toBe(true);
+  });
+
+  it("stays true on a second waiting during a wait, without restarting the timer", () => {
+    // Asserts: the hook's result after the second waiting (true); onStall's calls STALL_RENEW_MS after the first.
+    const onStall: OnStall = vi.fn();
+    const video = videoPlaying();
+    const { result } = renderWatch(video, onStall);
+    fire(video, "waiting");
+    advance(5000);
+
+    fire(video, "waiting");
+    expect(result.current).toBe(true);
+    advance(STALL_RENEW_MS - 5000);
+
+    expect(onStall.mock.calls).toEqual([[POSITION]]);
+  });
+
+  it("rises on a waiting after a stalled without restarting the stalled's timer", () => {
+    // Asserts: the hook's result after the waiting (true); onStall's calls STALL_RENEW_MS after the stalled.
+    const onStall: OnStall = vi.fn();
+    const video = videoPlaying();
+    const { result } = renderWatch(video, onStall);
+    fire(video, "stalled");
+    advance(5000);
+
+    fire(video, "waiting");
+    expect(result.current).toBe(true);
+    advance(STALL_RENEW_MS - 5000);
+
+    expect(onStall.mock.calls).toEqual([[POSITION]]);
+  });
+
+  it("rises again on a waiting after a wait ended", () => {
+    // Asserts: the hook's result after the waiting (true), the playing (false) and the second waiting (true).
+    const video = videoPlaying();
+    const { result } = renderWatch(video, vi.fn());
+    fire(video, "waiting");
+    expect(result.current).toBe(true);
+    fire(video, "playing");
+    expect(result.current).toBe(false);
+
+    fire(video, "waiting");
+
+    expect(result.current).toBe(true);
+  });
+});
+
+describe("useStallWatch across a wait", () => {
+  /** Where a seek during a wait takes the element, in seconds. */
+  const SEEK_TARGET = 600;
+
+  it("ends a wait on a seek's timeupdate and begins a full new one on the waiting at the new position", () => {
+    // Asserts: the hook's result after the moved timeupdate (false) and the second waiting (true); vi.getTimerCount() after the timeupdate (0); onStall's calls a millisecond before and at STALL_RENEW_MS after the second waiting.
+    const onStall: OnStall = vi.fn();
+    const video = videoPlaying();
+    const { result } = renderWatch(video, onStall);
+    fire(video, "waiting");
+    advance(4000);
+
+    stubVideo(video, { currentTime: SEEK_TARGET });
+    fire(video, "timeupdate");
+    expect(result.current).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    fire(video, "waiting");
+    expect(result.current).toBe(true);
+    advance(STALL_RENEW_MS - 1);
+    expect(onStall).not.toHaveBeenCalled();
+    advance(1);
+
+    expect(onStall.mock.calls).toEqual([[SEEK_TARGET]]);
+  });
+
+  it("raises the flag on a waiting at a new position after a stalled, keeping the stalled's timer and starting the wait there", () => {
+    // Asserts: the hook's result after the waiting and after a timeupdate at its position (true both); onStall's calls a millisecond before and at STALL_RENEW_MS after the stalled.
+    const onStall: OnStall = vi.fn();
+    const video = videoPlaying();
+    const { result } = renderWatch(video, onStall);
+    fire(video, "stalled");
+    advance(3000);
+
+    stubVideo(video, { currentTime: SEEK_TARGET });
+    fire(video, "waiting");
+    expect(result.current).toBe(true);
+    fire(video, "timeupdate");
+    expect(result.current).toBe(true);
+    advance(STALL_RENEW_MS - 3000 - 1);
+    expect(onStall).not.toHaveBeenCalled();
+    advance(1);
+
+    expect(onStall.mock.calls).toEqual([[SEEK_TARGET]]);
+  });
+
+  it("follows the events and reports a lasting wait once under StrictMode", () => {
+    // Asserts: the hook's result after waiting (true), playing (false) and a second waiting (true); vi.getTimerCount() then (1); onStall's calls at STALL_RENEW_MS and long after.
+    const onStall: OnStall = vi.fn();
+    const video = videoPlaying();
+    const { result } = renderWatch(video, onStall, true);
+
+    fire(video, "waiting");
+    expect(result.current).toBe(true);
+    fire(video, "playing");
+    expect(result.current).toBe(false);
+    fire(video, "waiting");
+    expect(result.current).toBe(true);
+    expect(vi.getTimerCount()).toBe(1);
+    advance(STALL_RENEW_MS);
+    expect(onStall.mock.calls).toEqual([[POSITION]]);
+    advance(LONG_AFTER);
+
+    expect(onStall).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a second stall for a waiting after the timer ran out, once per armed timer", () => {
+    // Asserts: onStall's calls a millisecond before and at STALL_RENEW_MS after the later waiting; the hook's result then (true).
+    const onStall: OnStall = vi.fn();
+    const video = videoPlaying();
+    const { result } = renderWatch(video, onStall);
+    fire(video, "waiting");
+    advance(STALL_RENEW_MS);
+    expect(onStall).toHaveBeenCalledTimes(1);
+    advance(3000);
+
+    fire(video, "waiting");
+    advance(STALL_RENEW_MS - 1);
+    expect(onStall).toHaveBeenCalledTimes(1);
+    advance(1);
+
+    expect(onStall.mock.calls).toEqual([[POSITION], [POSITION]]);
+    expect(result.current).toBe(true);
+  });
+
+  it("disarms a stalled's timer on a timeupdate that moved the position, as on a network idle", () => {
+    // Asserts: the hook's result after the timeupdate (false); onStall's call count long after (none).
+    const onStall: OnStall = vi.fn();
+    const video = videoPlaying();
+    const { result } = renderWatch(video, onStall);
+    fire(video, "stalled");
+    advance(4000);
+
+    stubVideo(video, { currentTime: POSITION + 0.25 });
+    fire(video, "timeupdate");
+    expect(result.current).toBe(false);
+    advance(LONG_AFTER);
+
+    expect(onStall).not.toHaveBeenCalled();
   });
 });
