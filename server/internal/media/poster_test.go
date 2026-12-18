@@ -1,0 +1,1027 @@
+// Tests for internal/media's Thumbnailer.ComposePoster, PosterRecipe,
+// MaxPosterBytes and ErrPosterTooLarge: a season's poster file, read from the
+// library and composed by ffmpeg into one 640x360 JPEG cover (ADR 0043, #75).
+//
+// Two harnesses, the two the rest of this package already uses. The fake
+// ffmpeg of media_test.go and thumbnail_test.go (newFakeExtract) answers every
+// scenario about what happens around the run: which paths are refused before a
+// process is forked, the size cap, what argv and environment the child gets,
+// and how an exit status or an empty stdout is classified. A real ffmpeg,
+// through integration_test.go's requireThumbnailer, answers what only a decoder
+// can: that the argv composes a cover out of a JPEG or PNG of any shape, and
+// that it refuses what is not one. The real-ffmpeg scenarios skip when ffmpeg
+// or ffprobe is absent, as every integration scenario in this package does.
+//
+// Every image fixture is encoded here with image/jpeg and image/png into the
+// test's own temporary directory; nothing is read from testdata.
+//
+// Package media_test: ComposePoster, PosterRecipe, MaxPosterBytes and
+// ErrPosterTooLarge are the surface internal/scanner will use, and asserting
+// from outside proves it can. posterArgs, which is unexported, is pinned in
+// poster_internal_test.go; the entries that are not regular files are in
+// poster_unix_test.go.
+//
+// Scenarios:
+//  1. a cover's recipe is its own — checks: PosterRecipe is not empty, and is
+//     not ThumbnailRecipe, so a cover's derived image id can never collide with
+//     a frame's for the same inputs
+//  2. a poster is handed to ffmpeg as a still image and by descriptor only —
+//     checks: the recorded argv carries -format_whitelist jpeg_pipe,png_pipe
+//     and -codec_whitelist mjpeg,png, -i names /dev/fd/3, no argument
+//     contains the root or the poster's name, and ffmpeg's recorded
+//     environment is empty
+//  3. how a finished run is read — checks: a non-zero exit is an
+//     *ExtractError carrying that status; a clean exit with nothing on stdout,
+//     or with a PNG rather than a JPEG on it, is ErrNoFrame; output past the
+//     image cap is an error; and no bytes come back with any of them
+//  4. a poster past the size cap is refused without running ffmpeg, and one
+//     exactly at it is not — checks: errors.Is(err, ErrPosterTooLarge) and no
+//     recorded argv for MaxPosterBytes+1 bytes; not ErrPosterTooLarge and a
+//     recorded argv for exactly MaxPosterBytes
+//  5. a path ComposePoster cannot vouch for is refused before ffmpeg runs —
+//     checks: an error and no recorded argv for a relative root, a path
+//     climbing out of the root, an absolute path and an empty one; and
+//     errors.Is(err, fs.ErrNotExist) for a poster that is not there, with
+//     neither the root nor the name in its text
+//  6. a cancelled caller is reported as cancelled — checks:
+//     errors.Is(err, context.Canceled) for a context cancelled before the call
+//  7. no error ComposePoster returns names the poster — checks, for every
+//     failure in 3 to 6 at once: neither the error's text nor any layer it
+//     wraps contains the root or the poster's file name
+//  8. a real ffmpeg composes a 640x360 JPEG from a poster of any shape —
+//     checks: the JPEG start-of-image marker at the front, that jpeg.Decode
+//     reads the whole image, and its bounds are 640x360, for a portrait JPEG,
+//     the same picture as a PNG, a landscape JPEG, an odd-sized PNG, a 2x3
+//     PNG, a 16x4000 and a 4000x16 strip PNG, a 1x1 PNG, and a 2x3, a 3x2 and
+//     a 1x1 JPEG; for each JPEG fixture also that image/jpeg wrote it 4:2:0
+//     (luma sampling factors 2x2), the subsampling an odd size strains
+//  9. the whole poster is shown, over a filled background rather than black
+//     bars — checks: the dominant colour at the top and bottom of the cover's
+//     centre column is the poster's top and bottom band, which a crop to 16:9
+//     would cut away, and the cover's left edge is not black
+//  10. a real ffmpeg refuses whatever is not a JPEG or PNG, whatever its name —
+//     checks: an error that is an *ExtractError or ErrNoFrame, no bytes, and
+//     neither the root nor the name in its text, for an ffconcat script, an
+//     MP4 video and an empty file, each named poster.jpg
+//  11. the frame path still refuses a still image — checks: Extract given a
+//     JPEG named .mp4 returns an *ExtractError or ErrNoFrame and no bytes
+//  13. a colour profile embedded in the poster does not reach the cover
+//     (scenario 12 is poster_unix_test.go's) — checks, for a PNG carrying an
+//     iCCP chunk and a JPEG carrying an APP2 ICC_PROFILE segment: that ffprobe
+//     reports the poster's frame carrying an ICC profile (so the fixture is
+//     one ffmpeg reads the profile out of), that a cover comes back, and that
+//     it contains neither the bytes ICC_PROFILE nor the profile's marker
+//
+// Out of scope:
+//   - The filter graph's arithmetic beyond scenario 9's colour bands: asserting
+//     on pixels past "which band is where" would be asserting on ffmpeg's
+//     scaler and its blur.
+//   - Which of *ExtractError and ErrNoFrame a real ffmpeg gives for each
+//     refused input. Both cost a season its cover and nothing branches on the
+//     difference; scenario 3 pins the classification itself against the fake.
+//   - A signal, a timeout and a trampoline failure. ComposePoster shares
+//     runFFmpeg and ffmpegExit with Extract, whose own scenarios in
+//     thumbnail_test.go and thumbnail_internal_test.go cover them; the spec
+//     names no poster-specific behaviour for any of them.
+//   - That the size is read from the opened descriptor rather than the name.
+//     Telling the two apart needs a file swapped between the open and the
+//     stat, which openInRoot's own substitution scenarios already cover.
+//   - Where the cover is cached and which id it gets: that is the scanner's.
+//   - A cover from the same profile-carrying posters with the sidedata filter
+//     removed: no exported path runs another argv. That scenario 13 has teeth
+//     was established once by hand, running ffmpeg on posterArgs minus that
+//     filter: the profile's marker and ICC_PROFILE both came through, for the
+//     PNG and for the JPEG alike. Its first check guards the half of that a
+//     test can still see, that ffmpeg reads the fixture's profile at all.
+package media_test
+
+import (
+	"bytes"
+	"compress/zlib"
+	"context"
+	"encoding/binary"
+	"errors"
+	"hash/crc32"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/media"
+)
+
+// coverWidth and coverHeight are the size every composed cover has, whatever
+// the poster's shape: a landscape 16:9 card (ADR 0036, ADR 0043).
+const (
+	// coverWidth is the cover's width in pixels.
+	coverWidth = 640
+	// coverHeight is the cover's height in pixels.
+	coverHeight = 360
+)
+
+// posterName is the name the fake-ffmpeg scenarios give their poster: the
+// series-folder spelling ADR 0043 recognises, distinctive enough that a
+// substring match on it cannot pass by accident.
+const posterName = "season01-poster.jpg"
+
+// gradient returns a width x height picture whose colour changes across both
+// axes, so that an encoder cannot collapse it to a trivial image.
+func gradient(width, height int) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	for y := range height {
+		for x := range width {
+			img.Set(x, y, color.RGBA{R: uint8(x * 255 / max(width-1, 1)), G: uint8(y * 255 / max(height-1, 1)), B: 120, A: 255})
+		}
+	}
+	return img
+}
+
+// encodeJPEG returns img as JPEG bytes, failing the test on an encoder error.
+func encodeJPEG(t *testing.T, img image.Image) []byte {
+	t.Helper()
+
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatalf("encoding the JPEG fixture: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// encodePNG returns img as PNG bytes, failing the test on an encoder error.
+func encodePNG(t *testing.T, img image.Image) []byte {
+	t.Helper()
+
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encoding the PNG fixture: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// encodeJPEG420 returns img as JPEG bytes, as encodeJPEG does, and fails the
+// test unless the encoder subsampled its chroma 4:2:0 — the layout whose 2x2
+// chroma blocks a poster of odd or single-pixel dimensions only partly fills.
+// image/jpeg writes every colour image that way; this pins that the fixture
+// is what its scenario says, should the encoder ever change.
+func encodeJPEG420(t *testing.T, img image.Image) []byte {
+	t.Helper()
+
+	data := encodeJPEG(t, img)
+	if components, sampling := jpegLumaSampling(t, data); components != 3 || sampling != 0x22 {
+		t.Fatalf("image/jpeg wrote %d components with luma sampling %#x, want 3 with 0x22 (4:2:0)", components, sampling)
+	}
+	return data
+}
+
+// jpegLumaSampling walks data's marker segments to the baseline start-of-frame
+// and returns its component count and the first component's sampling factors,
+// horizontal in the high nibble and vertical in the low: 0x22 for 4:2:0.
+func jpegLumaSampling(t *testing.T, data []byte) (components int, sampling byte) {
+	t.Helper()
+
+	// Every segment before the frame header is a marker, FF xx, and a
+	// big-endian length counting itself; the SOI marker before them has none.
+	for at := 2; at+4 <= len(data); {
+		if data[at] != 0xFF {
+			t.Fatalf("the JPEG fixture has %#x where a marker belongs at offset %d", data[at], at)
+		}
+		length := int(binary.BigEndian.Uint16(data[at+2:]))
+		// SOF0: precision, height, width, then the count and, per component,
+		// its id, its sampling factors and its quantisation table.
+		if data[at+1] == 0xC0 && at+12 <= len(data) {
+			return int(data[at+9]), data[at+11]
+		}
+		at += 2 + length
+	}
+	t.Fatal("the JPEG fixture carries no baseline start-of-frame")
+	return 0, 0
+}
+
+// requireRecordingThumbnailer is requireThumbnailer with a logger that keeps
+// what it is told, and returns that record too: ComposePoster logs the first
+// line ffmpeg wrote to standard error, so a scenario whose poster is refused
+// can say why.
+func requireRecordingThumbnailer(t *testing.T) (*media.Thumbnailer, func() string) {
+	t.Helper()
+
+	requireTools(t)
+
+	logger, log := recordingLogger()
+	thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{Logger: logger})
+	if err != nil {
+		t.Fatalf("NewThumbnailer() = %v, want a Thumbnailer: ffmpeg was found on PATH a moment ago", err)
+	}
+	return thumbnailer, log
+}
+
+// oversizedPoster writes a file of exactly size bytes named posterName into a
+// fresh temporary directory and returns the directory and the name. Truncate
+// rather than a buffer of that size, so a sixteen-mebibyte fixture costs no
+// memory and, on a filesystem with sparse files, no disk.
+func oversizedPoster(t *testing.T, size int64) (root, rel string) {
+	t.Helper()
+
+	root, rel = mediaFile(t, posterName, nil)
+	if err := os.Truncate(filepath.Join(root, rel), size); err != nil {
+		t.Fatalf("sizing the poster fixture to %d bytes: %v", size, err)
+	}
+	return root, rel
+}
+
+// requireNoPath fails the test when err's text, or the text of any error it
+// wraps, contains root or name — the package's rule that no error names a
+// file, asserted on every layer as TestExtractErrorsNameNoFile does.
+func requireNoPath(t *testing.T, err error, root, name string) {
+	t.Helper()
+
+	for wrapped := err; wrapped != nil; wrapped = errors.Unwrap(wrapped) {
+		text := wrapped.Error()
+		if strings.Contains(text, root) || strings.Contains(text, name) {
+			t.Errorf("ComposePoster() error layer %q names the directory %q or the file %q — the "+
+				"scanner logs this beside a season and nothing this package returns may disclose the mount",
+				text, root, name)
+		}
+	}
+}
+
+// requireRefusal fails the test unless err is one of the two ways a run that
+// produced no cover is reported — an *ExtractError for a non-zero exit, or
+// ErrNoFrame for a clean one — and no bytes came back with it.
+func requireRefusal(t *testing.T, call string, cover []byte, err error) {
+	t.Helper()
+
+	_, isExtractErr := errors.AsType[*media.ExtractError](err)
+	if !isExtractErr && !errors.Is(err, media.ErrNoFrame) {
+		t.Errorf("%s = %v, want an *ExtractError or ErrNoFrame: what ffmpeg cannot read as a still "+
+			"image must cost the season its cover and nothing else", call, err)
+	}
+	if cover != nil {
+		t.Errorf("%s returned %d bytes alongside the error, want none — they would be cached as a cover",
+			call, len(cover))
+	}
+}
+
+// TestPosterRecipe covers scenario 1 in the file header.
+func TestPosterRecipe(t *testing.T) {
+	// Attributes checked: PosterRecipe's value against "" and against
+	// ThumbnailRecipe.
+	t.Parallel()
+
+	if media.PosterRecipe == "" {
+		t.Error("PosterRecipe is empty, want a version string: a cover's id folds it in so that " +
+			"changing the composition invalidates every cached cover")
+	}
+	if media.PosterRecipe == media.ThumbnailRecipe {
+		t.Errorf("PosterRecipe = ThumbnailRecipe = %q, want them to differ: the two derive ids the "+
+			"same way, so a shared recipe would let a cover and a frame claim one id", media.PosterRecipe)
+	}
+}
+
+// TestComposePosterArguments covers scenario 2 in the file header.
+func TestComposePosterArguments(t *testing.T) {
+	// Attributes checked: the values following -format_whitelist,
+	// -codec_whitelist and -i in the recorded argv, that no argument contains
+	// the root or the poster's name, and the recorded environment.
+	t.Parallel()
+
+	fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
+	root, rel := mediaFile(t, posterName, encodeJPEG(t, gradient(20, 30)))
+
+	// The return value is not this scenario's: the fake's canned bytes are not a
+	// decodable cover, and what ComposePoster makes of them is scenario 3's.
+	_, _ = fake.thumbnailer.ComposePoster(t.Context(), root, rel)
+
+	got := fake.arguments(t)
+	if got == nil {
+		t.Fatal("ffmpeg never ran, want it started for a poster inside the root")
+	}
+	for _, want := range []struct {
+		// flag is the argument whose value is asserted.
+		flag string
+		// value is what has to follow it.
+		value string
+		// why is what goes wrong when it does not.
+		why string
+	}{
+		{
+			flag:  "-format_whitelist",
+			value: "jpeg_pipe,png_pipe",
+			why:   "a poster is decoded as a still image and nothing else; the frame run's MP4 family would refuse every poster",
+		},
+		{
+			flag:  "-codec_whitelist",
+			value: "mjpeg,png",
+			why:   "only the two still-image decoders may touch bytes the household wrote",
+		},
+		{
+			flag:  "-i",
+			value: "/dev/fd/3",
+			why:   "ffmpeg reads the descriptor this package opened inside the root, never a name",
+		},
+	} {
+		at := slices.Index(got, want.flag)
+		if at < 0 || at == len(got)-1 {
+			t.Errorf("ffmpeg ran with %v, want %s %s: %s", got, want.flag, want.value, want.why)
+			continue
+		}
+		if got[at+1] != want.value {
+			t.Errorf("%s is %q, want %q: %s", want.flag, got[at+1], want.value, want.why)
+		}
+	}
+	for _, arg := range got {
+		if strings.Contains(arg, root) || strings.Contains(arg, "season01-poster") {
+			t.Errorf("ffmpeg's argv carries %q, want no argument naming the root %q or the poster — "+
+				"a name on the command line is a name a substitution can win against", arg, root)
+		}
+	}
+	if env := fake.environment(t); len(env) != 0 {
+		t.Errorf("ffmpeg ran with the environment %v, want none — anything here is handed to a "+
+			"process decoding bytes a writer on the share chose, the stream-signing key included", env)
+	}
+}
+
+// TestComposePosterOutcome covers scenario 3 in the file header.
+func TestComposePosterOutcome(t *testing.T) {
+	t.Parallel()
+
+	// The PNG signature: an image, but not the JPEG getImage serves under a
+	// fixed image/jpeg type.
+	pngSignature := string([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'})
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// opts is the fake ffmpeg's canned run.
+		opts fakeOptions
+		// check asserts on the error ComposePoster returned.
+		check func(t *testing.T, err error)
+	}{
+		{
+			name: "a non-zero exit is ffmpeg refusing the poster",
+			opts: fakeOptions{exit: 4},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				extractErr, ok := errors.AsType[*media.ExtractError](err)
+				if !ok {
+					t.Fatalf("ComposePoster() = %v, want a *media.ExtractError", err)
+				}
+				if extractErr.ExitCode != 4 {
+					t.Errorf("ExtractError.ExitCode = %d, want 4", extractErr.ExitCode)
+				}
+			},
+		},
+		{
+			name: "a clean exit that printed nothing is no cover",
+			opts: fakeOptions{stdout: ""},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				if !errors.Is(err, media.ErrNoFrame) {
+					t.Errorf("ComposePoster() = %v, want it to unwrap to ErrNoFrame — a clean exit is "+
+						"not proof of an image, and an empty cached cover is never regenerated", err)
+				}
+			},
+		},
+		{
+			name: "a clean exit that printed a PNG is no cover either",
+			opts: fakeOptions{stdout: pngSignature + "IHDR-and-the-rest-of-a-png"},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				if !errors.Is(err, media.ErrNoFrame) {
+					t.Errorf("ComposePoster() = %v, want it to unwrap to ErrNoFrame — getImage serves "+
+						"every cached image as image/jpeg, so only a JPEG may be returned", err)
+				}
+			},
+		},
+		{
+			name: "output past the image cap is refused",
+			opts: fakeOptions{bulkKiB: 3 * 1024},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				if err == nil {
+					t.Error("ComposePoster() = nil for three mebibytes of output, want an error: a " +
+						"640x360 JPEG is tens of kilobytes")
+				}
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: whatever tc.check names on the error, and that
+			// no bytes came back with it.
+			t.Parallel()
+
+			fake := newFakeExtract(t, tc.opts)
+			root, rel := mediaFile(t, posterName, encodeJPEG(t, gradient(20, 30)))
+
+			cover, err := fake.thumbnailer.ComposePoster(t.Context(), root, rel)
+			tc.check(t, err)
+			if cover != nil {
+				t.Errorf("ComposePoster() returned %d bytes alongside the error, want none", len(cover))
+			}
+		})
+	}
+}
+
+// TestComposePosterSizeCap covers scenario 4 in the file header.
+func TestComposePosterSizeCap(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// size is the poster file's length in bytes.
+		size int64
+		// wantRefused is whether ComposePoster must refuse it unread.
+		wantRefused bool
+	}{
+		{
+			name:        "one byte past MaxPosterBytes is refused before ffmpeg runs",
+			size:        media.MaxPosterBytes + 1,
+			wantRefused: true,
+		},
+		{
+			name:        "exactly MaxPosterBytes is handed to ffmpeg",
+			size:        media.MaxPosterBytes,
+			wantRefused: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: errors.Is(err, ErrPosterTooLarge) and whether
+			// the fake recorded an argv.
+			t.Parallel()
+
+			fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
+			root, rel := oversizedPoster(t, tc.size)
+
+			cover, err := fake.thumbnailer.ComposePoster(t.Context(), root, rel)
+			args := fake.arguments(t)
+
+			if tc.wantRefused {
+				if !errors.Is(err, media.ErrPosterTooLarge) {
+					t.Errorf("ComposePoster() of %d bytes = %v, want it to unwrap to ErrPosterTooLarge", tc.size, err)
+				}
+				if args != nil {
+					t.Errorf("ffmpeg ran with %v, want it never started: the cap exists so that an "+
+						"oversized poster costs a stat, not a decode", args)
+				}
+				if cover != nil {
+					t.Errorf("ComposePoster() returned %d bytes alongside the error, want none", len(cover))
+				}
+				return
+			}
+			if errors.Is(err, media.ErrPosterTooLarge) {
+				t.Errorf("ComposePoster() of exactly MaxPosterBytes = %v, want the cap to admit its own value", err)
+			}
+			if args == nil {
+				t.Error("ffmpeg never ran for a poster of exactly MaxPosterBytes, want it started")
+			}
+		})
+	}
+}
+
+// TestComposePosterPath covers scenario 5 in the file header.
+func TestComposePosterPath(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a path that is not inside an absolute root is refused before ffmpeg runs", func(t *testing.T) {
+		t.Parallel()
+
+		root := t.TempDir()
+		writeFile(t, filepath.Join(root, posterName), encodeJPEG(t, gradient(20, 30)))
+
+		tests := []struct {
+			// name is the subtest's plain-English scenario.
+			name string
+			// rootPath and relPath are what ComposePoster is called with.
+			rootPath, relPath string
+		}{
+			{name: "a relative library root", rootPath: filepath.Join("library", "Serien"), relPath: posterName},
+			{name: "a path climbing out of the root", rootPath: root, relPath: "../" + posterName},
+			{name: "a path that is absolute rather than relative", rootPath: root, relPath: filepath.Join(root, posterName)},
+			{name: "no path at all, which names the root itself", rootPath: root, relPath: ""},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: that an error came back with no bytes, and
+				// that the fake recorded no argv.
+				t.Parallel()
+
+				fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
+				cover, err := fake.thumbnailer.ComposePoster(t.Context(), tc.rootPath, tc.relPath)
+				if err == nil {
+					t.Fatal("ComposePoster() = nil, want an error for a path outside an absolute library root")
+				}
+				if cover != nil {
+					t.Errorf("ComposePoster() returned %d bytes alongside the error, want none", len(cover))
+				}
+				if args := fake.arguments(t); args != nil {
+					t.Errorf("ffmpeg ran with %v, want it never started — a name the root does not "+
+						"contain must not reach a child process", args)
+				}
+			})
+		}
+	})
+
+	t.Run("a poster that is not there is reported without naming it", func(t *testing.T) {
+		// Attributes checked: errors.Is(err, fs.ErrNotExist), and that the text
+		// names neither the root nor the poster.
+		t.Parallel()
+
+		fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
+		root := t.TempDir()
+
+		_, err := fake.thumbnailer.ComposePoster(t.Context(), root, "Staffel 01/poster.jpg")
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("ComposePoster() = %v, want it to unwrap to fs.ErrNotExist: a poster removed "+
+				"since the walk saw it is the scanner's to tell from an unreadable one", err)
+		}
+		requireNoPath(t, err, root, "Staffel 01")
+	})
+}
+
+// TestComposePosterCancelled covers scenario 6 in the file header.
+func TestComposePosterCancelled(t *testing.T) {
+	// Attributes checked: errors.Is(err, context.Canceled).
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
+	root, rel := mediaFile(t, posterName, encodeJPEG(t, gradient(20, 30)))
+
+	if _, err := fake.thumbnailer.ComposePoster(ctx, root, rel); !errors.Is(err, context.Canceled) {
+		t.Errorf("ComposePoster() = %v, want it to unwrap to context.Canceled — a shutdown is not a "+
+			"poster ffmpeg refused", err)
+	}
+}
+
+// TestComposePosterErrorsNameNoFile covers scenario 7 in the file header.
+func TestComposePosterErrorsNameNoFile(t *testing.T) {
+	t.Parallel()
+
+	// A name nothing else could produce, so a substring match cannot pass by
+	// accident.
+	const name = "Geheimnisvolle-Staffel-7f3a-poster.jpg"
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// opts is the fake ffmpeg's canned run; its stderr is set below.
+		opts fakeOptions
+		// size, when positive, sizes the poster to that many bytes instead of
+		// writing a small JPEG.
+		size int64
+		// cancelled cancels the context before the call.
+		cancelled bool
+	}{
+		{name: "ffmpeg refused the poster", opts: fakeOptions{exit: 1}},
+		{name: "ffmpeg wrote no image", opts: fakeOptions{stdout: ""}},
+		{name: "ffmpeg wrote more than the cap allows", opts: fakeOptions{bulkKiB: 3 * 1024}},
+		{name: "the poster is past MaxPosterBytes", opts: fakeOptions{stdout: cannedJPEG}, size: media.MaxPosterBytes + 1},
+		{name: "the caller cancelled", opts: fakeOptions{stdout: cannedJPEG}, cancelled: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: that an error came back, and that neither its
+			// text nor any layer it wraps contains the root or the file name.
+			t.Parallel()
+
+			root, rel := mediaFile(t, name, encodeJPEG(t, gradient(20, 30)))
+			if tc.size > 0 {
+				if err := os.Truncate(filepath.Join(root, rel), tc.size); err != nil {
+					t.Fatalf("sizing the poster fixture: %v", err)
+				}
+			}
+			// What a real ffmpeg prints: its diagnostics name their input, and
+			// this is the text that must not come back out.
+			opts := tc.opts
+			opts.stderr = filepath.Join(root, rel) + ": Invalid data found when processing input\n"
+			fake := newFakeExtract(t, opts)
+
+			ctx := t.Context()
+			if tc.cancelled {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+
+			_, err := fake.thumbnailer.ComposePoster(ctx, root, rel)
+			if err == nil {
+				t.Fatal("ComposePoster() = nil, want an error for this scenario to be about anything")
+			}
+			requireNoPath(t, err, root, name)
+		})
+	}
+}
+
+// TestIntegrationComposePosterCover covers scenario 8 in the file header.
+func TestIntegrationComposePosterCover(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// rel is the poster's name inside the root.
+		rel string
+		// data builds the poster's bytes.
+		data func(t *testing.T) []byte
+	}{
+		{
+			name: "a portrait 2:3 JPEG, the usual shape of a poster",
+			rel:  "poster.jpg",
+			data: func(t *testing.T) []byte { return encodeJPEG(t, gradient(1000, 1500)) },
+		},
+		{
+			name: "the same portrait picture as a PNG",
+			rel:  "season01-poster.png",
+			data: func(t *testing.T) []byte { return encodePNG(t, gradient(1000, 1500)) },
+		},
+		{
+			name: "a landscape JPEG wider than 16:9",
+			rel:  "season02-poster.jpg",
+			data: func(t *testing.T) []byte { return encodeJPEG(t, gradient(1920, 600)) },
+		},
+		{
+			// Odd in both dimensions: the 4:2:0 JPEG ffmpeg writes refuses an odd
+			// size, so the scaled poster has to be rounded before it is laid out.
+			name: "an odd-sized PNG",
+			rel:  "season-specials-poster.png",
+			data: func(t *testing.T) []byte { return encodePNG(t, gradient(333, 501)) },
+		},
+		{
+			name: "a 2x3 PNG, far smaller than the card",
+			rel:  "POSTER.PNG",
+			data: func(t *testing.T) []byte { return encodePNG(t, gradient(2, 3)) },
+		},
+		{
+			// The background's 16:9 crop of this is 16x9, and the poster itself
+			// scales to 2x360 — the narrowest even width there is.
+			name: "a 16x4000 strip PNG, far taller than any poster",
+			rel:  "poster.png",
+			data: func(t *testing.T) []byte { return encodePNG(t, gradient(16, 4000)) },
+		},
+		{
+			// The poster scales to 640x2, the shallowest even height there is.
+			name: "a 4000x16 strip PNG, far wider than any poster",
+			rel:  "poster.png",
+			data: func(t *testing.T) []byte { return encodePNG(t, gradient(4000, 16)) },
+		},
+		{
+			name: "a 1x1 PNG",
+			rel:  "poster.png",
+			data: func(t *testing.T) []byte { return encodePNG(t, gradient(1, 1)) },
+		},
+		{
+			name: "a 2x3 JPEG, subsampled 4:2:0 at an odd height",
+			rel:  "poster.jpg",
+			data: func(t *testing.T) []byte { return encodeJPEG420(t, gradient(2, 3)) },
+		},
+		{
+			name: "a 3x2 JPEG, subsampled 4:2:0 at an odd width",
+			rel:  "poster.jpg",
+			data: func(t *testing.T) []byte { return encodeJPEG420(t, gradient(3, 2)) },
+		},
+		{
+			name: "a 1x1 JPEG, one pixel in a 4:2:0 block",
+			rel:  "poster.jpg",
+			data: func(t *testing.T) []byte { return encodeJPEG420(t, gradient(1, 1)) },
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the start-of-image marker at the front of the
+			// returned bytes, that jpeg.Decode reads all of them, and the decoded
+			// image's width and height.
+			t.Parallel()
+
+			thumbnailer, log := requireRecordingThumbnailer(t)
+			root, rel := mediaFile(t, tc.rel, tc.data(t))
+
+			cover, err := thumbnailer.ComposePoster(t.Context(), root, rel)
+			if err != nil {
+				t.Fatalf("ComposePoster() = %v, want a cover: the poster is a valid image; ffmpeg "+
+					"reported: %s", err, log())
+			}
+			if want := []byte{0xFF, 0xD8, 0xFF}; !bytes.HasPrefix(cover, want) {
+				t.Fatalf("ComposePoster() returned %d bytes beginning %x, want the JPEG start-of-image "+
+					"marker %x", len(cover), cover[:min(len(cover), 4)], want)
+			}
+			img, err := jpeg.Decode(bytes.NewReader(cover))
+			if err != nil {
+				t.Fatalf("decoding the cover: %v — getImage would serve this as image/jpeg", err)
+			}
+			if got := img.Bounds().Size(); got.X != coverWidth || got.Y != coverHeight {
+				t.Errorf("the cover is %dx%d, want %dx%d: every card is 16:9 at this size, whatever "+
+					"shape the poster was", got.X, got.Y, coverWidth, coverHeight)
+			}
+		})
+	}
+}
+
+// bandedPoster returns a 1000x1500 portrait poster that is red, except for a
+// blue band across its top fifth and a green one across its bottom fifth.
+//
+// The bands are what tell "the whole poster, scaled to fit" from "the poster
+// cropped to 16:9": a crop keeps a band of a little over a third of the
+// poster's height from its middle, so neither band survives it.
+func bandedPoster() *image.RGBA {
+	const width, height = 1000, 1500
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	for y := range height {
+		c := color.RGBA{R: 255, A: 255}
+		switch {
+		case y < height/5:
+			c = color.RGBA{B: 255, A: 255}
+		case y >= height-height/5:
+			c = color.RGBA{G: 255, A: 255}
+		}
+		for x := range width {
+			img.Set(x, y, c)
+		}
+	}
+	return img
+}
+
+// dominant names the strongest of a pixel's three channels: "red", "green" or
+// "blue".
+func dominant(c color.Color) string {
+	r, g, b, _ := c.RGBA()
+	switch {
+	case r >= g && r >= b:
+		return "red"
+	case g >= b:
+		return "green"
+	default:
+		return "blue"
+	}
+}
+
+// TestIntegrationComposePosterShowsWholePoster covers scenario 9 in the file
+// header.
+func TestIntegrationComposePosterShowsWholePoster(t *testing.T) {
+	// Attributes checked: the dominant channel of the cover at (320, 20) and at
+	// (320, 340), and the brightness of the cover at (10, 180).
+	t.Parallel()
+
+	thumbnailer := requireThumbnailer(t)
+	root, rel := mediaFile(t, "poster.png", encodePNG(t, bandedPoster()))
+
+	cover, err := thumbnailer.ComposePoster(t.Context(), root, rel)
+	if err != nil {
+		t.Fatalf("ComposePoster() = %v, want a cover", err)
+	}
+	img, err := jpeg.Decode(bytes.NewReader(cover))
+	if err != nil {
+		t.Fatalf("decoding the cover: %v", err)
+	}
+	if got := img.Bounds().Size(); got.X != coverWidth || got.Y != coverHeight {
+		t.Fatalf("the cover is %dx%d, want %dx%d", got.X, got.Y, coverWidth, coverHeight)
+	}
+
+	// Scaled to the card's height, the poster's fifths are 72 rows each, so
+	// these two samples sit well inside its top and bottom bands.
+	if got := dominant(img.At(coverWidth/2, 20)); got != "blue" {
+		t.Errorf("the top of the cover's centre is %s, want blue, the poster's top band: the whole "+
+			"poster is shown, and a crop to 16:9 would have cut its top away", got)
+	}
+	if got := dominant(img.At(coverWidth/2, coverHeight-20)); got != "green" {
+		t.Errorf("the bottom of the cover's centre is %s, want green, the poster's bottom band", got)
+	}
+
+	// Beside the poster is its blurred, enlarged copy — red here, from the
+	// middle of the poster — and not black bars.
+	r, g, b, _ := img.At(10, coverHeight/2).RGBA()
+	if r>>8+g>>8+b>>8 < 60 {
+		t.Errorf("the cover's left edge is (%d, %d, %d), want the blurred poster behind it rather "+
+			"than black: a letterboxed poster is what the background copy exists to avoid",
+			r>>8, g>>8, b>>8)
+	}
+}
+
+// TestIntegrationComposePosterRefusesNonImages covers scenario 10 in the file
+// header.
+func TestIntegrationComposePosterRefusesNonImages(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// stage writes the fixture and returns the root and name to compose.
+		stage func(t *testing.T) (root, rel string)
+	}{
+		{
+			// A demuxer chosen by content would read this as a concat list and
+			// open the file it names. -format_whitelist is what refuses it.
+			name: "an ffconcat script named poster.jpg",
+			stage: func(t *testing.T) (string, string) {
+				return mediaFile(t, "poster.jpg", []byte("ffconcat version 1.0\nfile x\n"))
+			},
+		},
+		{
+			// The format the frame run accepts. A poster run that admitted it
+			// would be the frame run's attack surface with none of its gates.
+			name: "an MP4 video named poster.jpg",
+			stage: func(t *testing.T) (string, string) {
+				requireEncoder(t, "libx264")
+				return encode(t, "poster.jpg", append(h264AAC(), "-f", "mp4")...)
+			},
+		},
+		{
+			name: "an empty file named poster.jpg",
+			stage: func(t *testing.T) (string, string) {
+				return mediaFile(t, "poster.jpg", nil)
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: that the error is an *ExtractError or
+			// ErrNoFrame, that no bytes came back, and that neither the root nor
+			// the name is in the error's text.
+			t.Parallel()
+
+			thumbnailer := requireThumbnailer(t)
+			root, rel := tc.stage(t)
+
+			cover, err := thumbnailer.ComposePoster(t.Context(), root, rel)
+			requireRefusal(t, "ComposePoster()", cover, err)
+			requireNoPath(t, err, root, rel)
+		})
+	}
+}
+
+// TestIntegrationExtractRefusesPosterStill covers scenario 11 in the file
+// header.
+func TestIntegrationExtractRefusesPosterStill(t *testing.T) {
+	// Attributes checked: that Extract's error is an *ExtractError or
+	// ErrNoFrame, and that no bytes came back.
+	t.Parallel()
+
+	// ADR 0043: the poster run has its own allow list, and the frame run's is
+	// unchanged — a still image is refused there as before. A JPEG behind an
+	// .mp4 name is the shape that would slip through if the two lists were
+	// ever merged.
+	thumbnailer := requireThumbnailer(t)
+	root, rel := mediaFile(t, "Manitu.mp4", encodeJPEG(t, gradient(1000, 1500)))
+
+	frame, err := thumbnailer.Extract(t.Context(), root, rel, time.Second, 0)
+	requireRefusal(t, "Extract()", frame, err)
+}
+
+// iccMarker is the run of bytes scenario 13's profile carries: distinctive,
+// so finding it in a cover can only mean the poster's profile was copied in,
+// and plain ASCII, so it survives uncompressed in a JPEG's APP2 segment.
+const iccMarker = "MEDIAPLAYER-ICC-MARKER"
+
+// iccProfile returns a minimally well-formed ICC profile: a 128-byte header
+// carrying its own size, the acsp signature and a display RGB class, an empty
+// tag table, and iccMarker repeated after it, counted in the size. Well-formed
+// rather than arbitrary bytes, so a decoder that one day checks the profile it
+// passes on still passes this one, and the scenario keeps its teeth.
+func iccProfile() []byte {
+	marker := []byte(strings.Repeat(iccMarker, 20))
+	profile := make([]byte, 128+4, 128+4+len(marker))
+	profile = append(profile, marker...)
+	binary.BigEndian.PutUint32(profile[0:4], uint32(len(profile)))
+	binary.BigEndian.PutUint32(profile[8:12], 0x04300000)
+	copy(profile[12:16], "mntr")
+	copy(profile[16:20], "RGB ")
+	copy(profile[20:24], "XYZ ")
+	copy(profile[36:40], "acsp")
+	return profile
+}
+
+// withICCPChunk returns the PNG encoded as data with an iCCP chunk carrying
+// profile spliced in after IHDR, where the PNG specification places it.
+// image/png writes no such chunk of its own.
+func withICCPChunk(t *testing.T, data, profile []byte) []byte {
+	t.Helper()
+
+	// The 8-byte signature, then IHDR: length, type, 13 bytes, CRC.
+	const afterIHDR = 8 + 4 + 4 + 13 + 4
+	if !bytes.Equal(data[12:16], []byte("IHDR")) {
+		t.Fatalf("the PNG fixture opens with %q, want IHDR", data[12:16])
+	}
+
+	var compressed bytes.Buffer
+	z := zlib.NewWriter(&compressed)
+	if _, err := z.Write(profile); err != nil {
+		t.Fatalf("compressing the ICC profile: %v", err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatalf("compressing the ICC profile: %v", err)
+	}
+
+	// The profile's name, its terminating NUL, compression method 0 (zlib),
+	// and the compressed profile; the CRC covers the type and that data.
+	body := slices.Concat([]byte("iCCP"), []byte("poster\x00\x00"), compressed.Bytes())
+	chunk := binary.BigEndian.AppendUint32(nil, uint32(len(body)-4))
+	chunk = append(chunk, body...)
+	chunk = binary.BigEndian.AppendUint32(chunk, crc32.ChecksumIEEE(body))
+	return slices.Concat(data[:afterIHDR], chunk, data[afterIHDR:])
+}
+
+// withAPP2Profile returns the JPEG encoded as data with an APP2 segment
+// carrying profile spliced in after the start-of-image marker: the
+// ICC_PROFILE signature, chunk 1 of 1, and the profile whole.
+func withAPP2Profile(t *testing.T, data, profile []byte) []byte {
+	t.Helper()
+
+	if !bytes.HasPrefix(data, []byte{0xFF, 0xD8}) {
+		t.Fatalf("the JPEG fixture opens with %x, want the start-of-image marker", data[:2])
+	}
+	payload := slices.Concat([]byte("ICC_PROFILE\x00\x01\x01"), profile)
+	segment := binary.BigEndian.AppendUint16([]byte{0xFF, 0xE2}, uint16(len(payload)+2))
+	segment = append(segment, payload...)
+	return slices.Concat(data[:2], segment, data[2:])
+}
+
+// probeSideData returns the side-data types ffprobe reports on the frames it
+// decodes from path, one per line. ffprobe runs directly rather than through
+// a Prober: what is asked here is about the decoder, not the library.
+func probeSideData(t *testing.T, path string) string {
+	t.Helper()
+
+	out, err := exec.CommandContext(t.Context(), "ffprobe", "-v", "error",
+		"-show_entries", "frame_side_data=side_data_type", "-of", "default=noprint_wrappers=1", path).Output()
+	if err != nil {
+		t.Fatalf("ffprobe on the poster fixture: %v", err)
+	}
+	return string(out)
+}
+
+// TestIntegrationComposePosterDropsColourProfile covers scenario 13 in the
+// file header.
+func TestIntegrationComposePosterDropsColourProfile(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// rel is the poster's name inside the root.
+		rel string
+		// data builds the poster's bytes, profile included.
+		data func(t *testing.T) []byte
+	}{
+		{
+			name: "a PNG carrying an iCCP chunk",
+			rel:  "poster.png",
+			data: func(t *testing.T) []byte {
+				return withICCPChunk(t, encodePNG(t, gradient(40, 60)), iccProfile())
+			},
+		},
+		{
+			name: "a JPEG carrying an APP2 ICC_PROFILE segment",
+			rel:  "poster.jpg",
+			data: func(t *testing.T) []byte {
+				return withAPP2Profile(t, encodeJPEG(t, gradient(40, 60)), iccProfile())
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: ffprobe's side-data types for the poster, that
+			// a cover came back, and whether it contains the bytes ICC_PROFILE
+			// or iccMarker.
+			t.Parallel()
+
+			thumbnailer, log := requireRecordingThumbnailer(t)
+			root, rel := mediaFile(t, tc.rel, tc.data(t))
+
+			// Without this the scenario could pass by a decoder that never read
+			// the profile, with nothing left for the graph to drop.
+			if got := probeSideData(t, filepath.Join(root, rel)); !strings.Contains(got, "ICC profile") {
+				t.Fatalf("ffprobe reports the poster's side data as %q, want an ICC profile among it: "+
+					"the fixture has to carry one ffmpeg reads for its absence in the cover to mean anything", got)
+			}
+
+			cover, err := thumbnailer.ComposePoster(t.Context(), root, rel)
+			if err != nil {
+				t.Fatalf("ComposePoster() = %v, want a cover; ffmpeg reported: %s", err, log())
+			}
+			for _, leak := range []string{"ICC_PROFILE", iccMarker} {
+				if bytes.Contains(cover, []byte(leak)) {
+					t.Errorf("the cover contains %q, want none of the poster's profile in it: those are "+
+						"bytes the poster's writer chose, in a file getImage serves without a credential", leak)
+				}
+			}
+		})
+	}
+}
