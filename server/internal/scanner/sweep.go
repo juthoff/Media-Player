@@ -273,7 +273,7 @@ type cacheShape struct {
 // frames of files the scan could not place, which are extracted for like any
 // other indexed file and end up in no row at all.
 //
-// The referenced set is read from the live movie, series and episode rows (a
+// The referenced set is read from the live movie, series, episode and season rows (a
 // tombstoned file speaks for none of them, #374) rather than
 // from the maps thumbnailAll returned, and that is the whole of the safety here.
 // carryImage and seriesImage both keep an identifier this run did not regenerate

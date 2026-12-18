@@ -26,7 +26,7 @@ contains.
 | `naming/` | Path and episode-number parsing, including the per-season absolute-versus-relative detection, and the rules for which names collide as lookalikes. Its text-safety helpers are `textsafe/`'s. | real |
 | `realffmpeg/` | Test support only: the linux-plus-real-binaries skip gates and the 50 MiB-fonts Matroska the memory-ceiling tests of `media/` and `scanner/` share. Imported from `_test.go` files, never from shipped code. | real |
 | `rootdir/` | Opens a library root or the thumbnail cache as an `*os.Root`, refusing one that is a symlink or not the directory its Lstat saw. | real |
-| `scanner/` | The incremental walk: reconcile what is on disk against what is in the index, convert each text subtitle track once, and sweep the thumbnail and subtitle caches. | real |
+| `scanner/` | The incremental walk: reconcile what is on disk against what is in the index, convert each text subtitle track once, compose each season's poster file into a cover (ADR 0043), and sweep the thumbnail and subtitle caches. | real |
 | `storage/` | SQLite, migrations and repositories. | real |
 | `storage/storagetest/` | Test support only: the scratch index and the discarding logger that the tests of `api/`, `auth/`, `scanner/`, `streaming/` and `cmd/mediaserver` share, and the one-row file and episode writes and the lookup of a file's row by path they stage and read with, built on `storage/`'s batch calls. Imported from `_test.go` files, never from shipped code. | real |
 | `streaming/` | HTTP range serving and HMAC-signed stream URLs. | real |

@@ -418,7 +418,7 @@ func (rp *rootPass) reconcileSeries(ctx context.Context) ([]finding, error) {
 			if season.FolderName == "" {
 				seasonDesc = nil
 			}
-			seasonID, seasonChanged, err := rp.upsertSeason(ctx, seriesID, season, seasonDesc, seasonKey)
+			seasonID, seasonChanged, err := rp.upsertSeason(ctx, seriesID, parsed.FolderName, season, seasonDesc, seasonKey)
 			if err != nil {
 				return nil, err
 			}
@@ -1281,9 +1281,15 @@ func seriesShow(parsed naming.ParsedSeries, current map[string]library.MediaFile
 // desc is a parameter and rp.desc is never read here: reconcileSeries hands in
 // rp.desc for a season with a folder and nil for one without, which has no
 // season.nfo.
+//
+// seriesFolder is the series folder's name as written, which with the season's
+// own folder and number is what rp.covers keys a poster by. The season's cover
+// is whatever covers.resolve says: this scan's, the stored one, or none (ADR
+// 0043).
 func (rp *rootPass) upsertSeason(
 	ctx context.Context,
 	seriesID string,
+	seriesFolder string,
 	parsed naming.ParsedSeason,
 	desc *descriptions,
 	descriptionKey string,
@@ -1300,12 +1306,16 @@ func (rp *rootPass) upsertSeason(
 	// Description is nothing to fall back to.
 	have, known := rp.index.seasons[seriesID][parsed.Number]
 	want.Description = desc.resolve(descriptionKey, have.Description)
-	// Carried, so a write for any other reason does not clear a stored cover:
-	// SeasonRepo.Upsert overwrites image_id, a nil included.
-	want.ImageID = have.ImageID
+	// Always set, because SeasonRepo.Upsert overwrites image_id, a nil
+	// included: resolve hands back the stored value where it cannot judge.
+	cover, err := rp.covers.resolve(ctx, seriesFolder, parsed.FolderName, parsed.Number, have.ImageID)
+	if err != nil {
+		return "", false, err
+	}
+	want.ImageID = cover
 	if known && have.FolderName == want.FolderName &&
 		samePtr(have.Title, want.Title) && have.NumberingMode == want.NumberingMode &&
-		samePtr(have.Description, want.Description) {
+		samePtr(have.Description, want.Description) && samePtr(have.ImageID, want.ImageID) {
 		return have.ID, false, nil
 	}
 

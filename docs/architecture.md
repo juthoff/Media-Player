@@ -22,7 +22,10 @@ behind them. So is `auth/`: it runs the pairing flow, keeps each device's token
 as a hash and checks the credential on every request that needs one, with the
 admin token kept separate from a device's. `media/` carries both halves: `ffprobe`
 reads what is in a file, and `ffmpeg` grabs the frame a scan caches as that
-title's thumbnail and converts each text subtitle track — embedded or a
+title's thumbnail, composes a season's poster file into the 16:9 cover a scan
+caches beside the frames
+([0043](decisions/0043-read-season-posters-and-compose-them-into-covers.md), #75),
+and converts each text subtitle track — embedded or a
 sidecar — to the WebVTT a scan caches beside it
 ([0019](decisions/0019-select-tracks-in-the-player-and-convert-subtitles-once-at-scan-time.md),
 #607). Every operation the contract declares is now served:
@@ -58,7 +61,7 @@ follow a Netflix-inspired design
 | `server/internal/fakeexec/` | Test support only: stages the stand-in `ffprobe` and `ffmpeg` scripts tests exec. Never imported by shipped code. |
 | `server/internal/hostname/` | The rules for the name a request addresses the server by: ASCII-only lowercasing and the spelling names are compared in, the LAN-only zones public DNS cannot answer for, and which configured names sit under a public top-level domain. A leaf: it imports no other package of the module. |
 | `server/internal/library/` | The domain: movies, series, seasons, episodes. No I/O. |
-| `server/internal/media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection, including a file's embedded MP4 tags, thumbnail extraction, and the bounded conversion of a subtitle track or sidecar to WebVTT — and the bounded reader for a title's Kodi-style `.nfo` sidecar, which reads its plot and its `<genre>` elements, and the root-confined check of a subtitle file beside a video, which opens it without reading it. |
+| `server/internal/media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection, including a file's embedded MP4 tags, thumbnail extraction, the composition of a season's poster file into a 16:9 cover, and the bounded conversion of a subtitle track or sidecar to WebVTT — and the bounded reader for a title's Kodi-style `.nfo` sidecar, which reads its plot and its `<genre>` elements, and the root-confined check of a subtitle file beside a video, which opens it without reading it. |
 | `server/internal/memlimit/` | A re-exec trampoline that bounds a child process's total virtual memory. |
 | `server/internal/naming/` | Path and episode-number parsing, including the per-season absolute-versus-relative detection, with a file's embedded season, episode and title taking precedence over its path, and the series keyed by an embedded show name for TV-Show files in no series folder; and the one rule for a track's language, embedded or a sidecar's filename suffix, which stores every code in its canonical BCP 47 form — de for de, deu and ger alike, pt-BR for pt-br with its script or region kept — so a language preference matches across the codes a file may carry (#623, #625). |
 | `server/internal/realffmpeg/` | Test support only: the skip gates and the fixture the memory-ceiling tests of `media/` and `scanner/` share. Never imported by shipped code. |

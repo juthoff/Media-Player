@@ -78,6 +78,12 @@ type walkResult struct {
 	// pair against the stored row and opens only what changed. Nil for a root
 	// with none.
 	subtitles []walkedSubtitle
+	// posters are the season posters the walk saw in a series library, each
+	// with the size and modification time its lstat reported, for the cover
+	// pass (#75, ADR 0043). Like subtitles they are in no other list and are
+	// bounded the same way, against maxWalkedFiles and maxWalkedBytes before
+	// they are appended. Nil for a root with none.
+	posters []walkedPoster
 	// findings are the paths that could not be placed, with their reasons. An
 	// entry carries no path when no single file is responsible for it — the
 	// walk's own truncation, and a path that turned out not to be below the
@@ -1557,6 +1563,21 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 				sub.size, sub.modTime, sub.statted = info.Size(), info.ModTime(), true
 			}
 			result.subtitles = append(result.subtitles, sub)
+			continue
+
+		case isPoster(relPath, lib.Type):
+			// A season's poster the cover pass composes (#75, ADR 0043): an
+			// image whose name and position posterFor reads as one. After the
+			// hidden check for the "._poster.jpg" reason, and before the
+			// extension check for the .nfo's: it is read rather than reported.
+			// Any other image falls through and is reported as before. Whether
+			// its season exists is the cover pass's to find out, since only it
+			// has the indexed files.
+			poster := walkedPoster{relPath: relPath}
+			if info, infoErr := entry.Info(); infoErr == nil {
+				poster.size, poster.modTime, poster.statted = info.Size(), info.ModTime(), true
+			}
+			result.posters = append(result.posters, poster)
 			continue
 
 		case !s.indexes(entry.Name()):

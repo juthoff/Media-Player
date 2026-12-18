@@ -480,7 +480,10 @@ export interface paths {
         /**
          * Fetch a title's thumbnail
          * @description Returns the thumbnail generated for a title at scan time — a single frame
-         *     grabbed roughly a tenth of the way through the runtime.
+         *     grabbed roughly a tenth of the way through the runtime — or the cover
+         *     the server composed at scan time from a season's poster file
+         *     (`seasonImageId`). Either is a JPEG the server encoded itself; a file
+         *     from the library is never served here as it is.
          *
          *     Thumbnails are cached on the server's own SSD rather than beside the
          *     media, because the NAS mount is read-only. The image for a given
@@ -1741,11 +1744,14 @@ export interface components {
             imageId?: components["schemas"]["Id"];
             /**
              * @description The cover of an episode's season, to fetch from `getImage`: the
-             *     thumbnail of the season's earliest episode that has one, else the
-             *     series' own thumbnail. There is no poster art (the library holds
-             *     frames only), so a cover is a borrowed frame. Omitted for a movie,
-             *     and until a scan has generated either; a client then falls back
-             *     to `imageId`.
+             *     cover the server composed from the season's poster file where the
+             *     library holds one (`poster.jpg` in the season's folder, or
+             *     `season01-poster.jpg` in the series'), else the thumbnail of the
+             *     season's earliest episode that has one, else the series' own
+             *     thumbnail. A composed cover is a 16:9 picture like any thumbnail,
+             *     so a client shows the three alike. Omitted for a movie, and until
+             *     a scan has generated any of them; a client then falls back to
+             *     `imageId`.
              */
             seasonImageId?: components["schemas"]["Id"];
             /**
