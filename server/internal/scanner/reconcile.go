@@ -136,7 +136,9 @@ type rootIndex struct {
 //   - reconcileTitles deletes from index.movies and index.episodes.
 //   - protectSurvivors and convertSubtitles add to produced, as scanRoot
 //     itself does for the thumbnails and, through untouched, for a root it
-//     returns untouched.
+//     returns untouched. upsertSeason adds to it too, through covers.cover,
+//     for each cover it finds or composes — on the scan's own goroutine,
+//     inside reconcileTitles, when no worker is running.
 //
 // Everything else a field holds or refers to is read-only once assigned.
 //
@@ -232,6 +234,10 @@ type rootPass struct {
 	// identifier, assigned from thumbnailAll's return. reconcileTitles is the
 	// first pass to read it.
 	images map[string]string
+	// covers is the root's season posters, assigned from openCovers' return.
+	// reconcileTitles is the only pass to read it, through upsertSeason. Nil
+	// when the scan cannot judge, which keeps every stored cover.
+	covers *covers
 	// desc is what the root's sidecars said, assigned from readSidecars'
 	// return. reconcileTitles is the first pass to read it. Nil for a root
 	// with no sidecars at all.
@@ -770,6 +776,12 @@ func (s *Scanner) scanRoot(
 	for _, id := range rp.images {
 		rp.produced[id] = struct{}{}
 	}
+
+	// Before the titles, since a season asks for its cover as it is written,
+	// and nothing is composed until one does — see covers. Closed when this
+	// function returns, after every pass that could ask.
+	rp.covers = rp.openCovers(ctx)
+	defer rp.covers.close()
 
 	// After the removal pass, so a sidecar whose file has gone is an orphan
 	// rather than a description for a row about to be deleted, and before the

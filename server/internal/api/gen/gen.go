@@ -247,11 +247,14 @@ type ContinueWatchingItem struct {
 	PositionSeconds float64 `json:"positionSeconds"`
 
 	// SeasonImageId The cover of an episode's season, to fetch from `getImage`: the
-	// thumbnail of the season's earliest episode that has one, else the
-	// series' own thumbnail. There is no poster art (the library holds
-	// frames only), so a cover is a borrowed frame. Omitted for a movie,
-	// and until a scan has generated either; a client then falls back
-	// to `imageId`.
+	// cover the server composed from the season's poster file where the
+	// library holds one (`poster.jpg` in the season's folder, or
+	// `season01-poster.jpg` in the series'), else the thumbnail of the
+	// season's earliest episode that has one, else the series' own
+	// thumbnail. A composed cover is a 16:9 picture like any thumbnail,
+	// so a client shows the three alike. Omitted for a movie, and until
+	// a scan has generated any of them; a client then falls back to
+	// `imageId`.
 	SeasonImageId *Id `json:"seasonImageId,omitempty"`
 
 	// SeasonNumber The episode's season number. Null for a movie.

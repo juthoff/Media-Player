@@ -721,8 +721,21 @@
 // doubt about what was pruned rather than about what was reached, and every
 // row this run did not carry forward keeps its frame for the same reason.
 //
-// The set of live identifiers is otherwise read from those three columns and
-// never from what the run just extracted. A title whose file nobody touched,
+// A season's cover is cached beside the frames and swept with them (ADR 0043).
+// In a series library the walk sets aside poster.<ext> in a season folder and
+// season<NN>-poster.<ext> or season-specials-poster.<ext> in a series folder
+// instead of reporting them, and a season asks for its cover as its row is
+// written: the cover's identifier comes from the poster's own path, size and
+// modification time, a cached one costs a stat, and only a miss has
+// internal/media compose it. Nothing is composed for a poster no season asks
+// about, so planted posters cost no ffmpeg run. The season row names the
+// cover; a poster that has gone clears it, one that could not be read leaves
+// it, and a scan that cannot judge — a truncated walk, no ffmpeg — leaves
+// every stored cover alone. See covers in poster.go.
+//
+// The set of live identifiers is otherwise read from the image columns of the
+// movie, series, episode and season rows and never from what the run just
+// extracted. A title whose file nobody touched,
 // or whose extraction failed, keeps the identifier it already had without a
 // frame being produced for it this time; a sweep that asked the run instead of
 // the index would delete exactly those pictures.
