@@ -1069,7 +1069,7 @@ func TestPosterCoversSeries(t *testing.T) {
 				cancel()
 			}
 
-			got, err := c.series(ctx, "Dark", tc.frame, tc.stored)
+			got, err := c.series(ctx, "Dark", nil, tc.frame, tc.stored)
 
 			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
 				t.Errorf("series() error = %v, want %v", err, tc.wantErr)
@@ -1352,7 +1352,7 @@ func TestPosterCoversLog(t *testing.T) {
 				name:    "asked for by its series",
 				posters: map[posterKey]walkedPoster{{series: "Dark", whole: true}: unstatted("Dark/poster.jpg")},
 				ask: func(ctx context.Context, c *covers) error {
-					_, err := c.series(ctx, "Dark", &frame, nil)
+					_, err := c.series(ctx, "Dark", nil, &frame, nil)
 					return err
 				},
 				wantFile: "Dark/poster.jpg",
@@ -1425,7 +1425,7 @@ func TestPosterCoversLog(t *testing.T) {
 			{series: "Babylon Berlin", whole: true}: statted("Babylon Berlin/poster.jpg"),
 		}, false)
 		for _, series := range []string{"Dark", "Babylon Berlin"} {
-			if _, err := c.series(t.Context(), series, &frame, nil); err != nil {
+			if _, err := c.series(t.Context(), series, nil, &frame, nil); err != nil {
 				t.Fatalf("series(%q) = %v, want nil — with no cache cover keeps the poster before the "+
 					"image-id key is reached", series, err)
 			}
@@ -1463,7 +1463,7 @@ func TestPosterCoversLog(t *testing.T) {
 		c, logged := recordingCovers(t, map[posterKey]walkedPoster{
 			{series: "Babylon Berlin", whole: true}: statted("Babylon Berlin/poster.jpg"),
 		}, true)
-		if _, err := c.series(t.Context(), "Dark", &frame, nil); err != nil {
+		if _, err := c.series(t.Context(), "Dark", nil, &frame, nil); err != nil {
 			t.Fatalf("series(%q) = %v, want nil — another series' poster is not asked for", "Dark", err)
 		}
 

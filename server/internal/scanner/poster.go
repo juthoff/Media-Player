@@ -12,6 +12,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/cachefile"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
+	"github.com/juthoff/Media-Player/server/internal/naming"
 )
 
 // posterBase is the first of the base names, without extension, a folder's own
@@ -221,7 +222,8 @@ type coverTally struct {
 	// kept is the posters that could not be judged this scan, whose rows keep
 	// what they held.
 	kept int
-	// series is the series rows given their own poster's cover.
+	// series is the series rows given a poster's cover, their own or a
+	// season's.
 	series int
 	// seasons is the season rows given a cover, their own or their series'.
 	seasons int
@@ -391,20 +393,30 @@ func (c *covers) resolve(ctx context.Context, series, folder string, number int,
 }
 
 // series is what a series row's ImageID should hold (ADR 0044): the cover of
-// the series' own poster where its folder has one, else frame, the episode
-// frame seriesImage picked, which is all a series had before.
+// the series' own poster where its folder has one, else of the first of its
+// seasons' posters in seriesPosterKeys' order (ADR 0045), else frame, the
+// episode frame seriesImage picked, which is all a series had before.
+//
+// The first poster that is there decides, as in resolve: a refused one leaves
+// the series its frame rather than passing the question to the next season.
 //
 // A poster that is not a picture this server will compose leaves the series
 // its frame. One that could not be read or composed this scan keeps the
 // stored value, as resolve does. So does a nil receiver, a scan that cannot
 // say which posters exist: a cover cannot be told from a frame by its
 // identifier, and replacing a cover with a frame for one scan would write the
-// row twice. Either way a series with nothing stored takes the frame — unlike
-// a season, a series has no fallback at read time, and nil would blank its
-// card.
+// row twice. Either way a series with nothing stored takes the frame: what
+// is put ahead of the stored image at read time (ADR 0045) reaches only a
+// series whose current season has a cover, and nil would blank the card of
+// every other.
 //
 // The error is library.ImageID's for a key it refuses, passed through bare.
-func (c *covers) series(ctx context.Context, seriesFolder string, frame, stored *string) (*string, error) {
+func (c *covers) series(
+	ctx context.Context,
+	seriesFolder string,
+	seasons []naming.ParsedSeason,
+	frame, stored *string,
+) (*string, error) {
 	kept := stored
 	if kept == nil {
 		kept = frame
@@ -412,35 +424,66 @@ func (c *covers) series(ctx context.Context, seriesFolder string, frame, stored 
 	if c == nil {
 		return kept, nil
 	}
-	id, outcome, found, err := c.settle(ctx, posterKey{series: seriesFolder, whole: true})
-	if err != nil {
-		return nil, err
-	}
-	if !found {
-		// At DEBUG, and only then counted: the folder the series is keyed by
-		// beside how many series posters the root holds is what shows a poster
-		// filed under a name the series row does not carry.
-		if logger := c.rp.scanner.logger; len(c.posters) > 0 && logger.Enabled(ctx, slog.LevelDebug) {
-			whole := 0
-			for key := range c.posters {
-				if key.whole {
-					whole++
-				}
-			}
-			logger.DebugContext(ctx, "a series has no poster of its own",
-				"library", c.rp.lib.Name, "series", seriesFolder, "seriesPosters", whole)
+	for _, key := range seriesPosterKeys(seriesFolder, seasons) {
+		id, outcome, found, err := c.settle(ctx, key)
+		if err != nil {
+			return nil, err
 		}
-		return frame, nil
+		if !found {
+			continue
+		}
+		switch outcome {
+		case coverReady:
+			c.tally.series++
+			return &id, nil
+		case coverRefused:
+			return frame, nil
+		default:
+			return kept, nil
+		}
 	}
-	switch outcome {
-	case coverReady:
-		c.tally.series++
-		return &id, nil
-	case coverRefused:
-		return frame, nil
-	default:
-		return kept, nil
+	// At DEBUG, and only then counted: the folder the series is keyed by
+	// beside how many series posters the root holds is what shows a poster
+	// filed under a name neither the series row nor any of its seasons
+	// carries.
+	if logger := c.rp.scanner.logger; len(c.posters) > 0 && logger.Enabled(ctx, slog.LevelDebug) {
+		whole := 0
+		for key := range c.posters {
+			if key.whole {
+				whole++
+			}
+		}
+		logger.DebugContext(ctx, "a series has no poster, its own or a season's",
+			"library", c.rp.lib.Name, "series", seriesFolder, "seriesPosters", whole)
 	}
+	return frame, nil
+}
+
+// seriesPosterKeys lists the keys a series' image is looked up under, in the
+// order covers.series tries them: the series' own poster, then each season's —
+// its folder's before its numbered one — the regular seasons in ascending
+// number and the specials (season 0) last, since a series is not its specials
+// (ADR 0045). seasons is naming.ParsedSeries.Seasons, ascending by number.
+func seriesPosterKeys(seriesFolder string, seasons []naming.ParsedSeason) []posterKey {
+	keys := make([]posterKey, 0, 1+2*len(seasons))
+	keys = append(keys, posterKey{series: seriesFolder, whole: true})
+	add := func(season naming.ParsedSeason) {
+		if season.FolderName != "" {
+			keys = append(keys, posterKey{series: seriesFolder, folder: season.FolderName})
+		}
+		keys = append(keys, posterKey{series: seriesFolder, number: season.Number})
+	}
+	for _, season := range seasons {
+		if season.Number != 0 {
+			add(season)
+		}
+	}
+	for _, season := range seasons {
+		if season.Number == 0 {
+			add(season)
+		}
+	}
+	return keys
 }
 
 // settle returns what the poster under key comes to, composing it through

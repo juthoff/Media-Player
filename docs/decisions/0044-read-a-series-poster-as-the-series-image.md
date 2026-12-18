@@ -7,7 +7,10 @@ sentence of [0043](0043-read-season-posters-and-compose-them-into-covers.md), "a
 not read", and widens the names it reads in a season folder; the rest of 0043 stands, and this
 record builds on it: the composition, the cache, the id and the unprivileged ffmpeg run are 0043's.
 Extends [0036](0036-model-the-web-client-on-a-streaming-service-ui.md), which stands: every card
-is still a landscape 16:9 card.
+is still a landscape 16:9 card. Extended by
+[0045](0045-a-series-shows-its-current-seasons-cover.md): a series with no poster of its own
+stores its first season's rather than a frame, and the cover of the season the household is in is
+shown ahead of the stored image.
 
 ## Context
 

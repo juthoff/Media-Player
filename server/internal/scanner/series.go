@@ -1184,11 +1184,13 @@ func (rp *rootPass) upsertSeries(
 	// A series with no row yet leaves have the zero Series, so each stored
 	// value below is nil: nothing to fall back to.
 	have, known := rp.index.series[parsed.FolderName]
-	// The series' own poster, where its folder has one, ahead of the frame it
-	// would otherwise borrow from an episode (ADR 0044). Asked before any of
-	// its seasons, so one that falls back to this poster finds it composed.
+	// The series' own poster, where its folder has one (ADR 0044), else its
+	// first season's (ADR 0045), ahead of the frame it would otherwise borrow
+	// from an episode. Asked before any of its seasons, so one that falls back
+	// to the series' poster, or owns the one the series took, finds it
+	// composed.
 	frame := seriesImage(parsed, rp.routes.episodes, rp.index, rp.images, have.ImageID)
-	image, err := rp.covers.series(ctx, parsed.FolderName, frame, have.ImageID)
+	image, err := rp.covers.series(ctx, parsed.FolderName, parsed.Seasons, frame, have.ImageID)
 	if err != nil {
 		return "", false, err
 	}

@@ -741,6 +741,12 @@
 // image in place of the frame a series otherwise borrows from an episode, and
 // the cover of every season of it that no poster of its own reaches.
 //
+// A series with no poster of its own stores the cover of the first poster
+// among its seasons instead, regular seasons in ascending number and the
+// specials last, before it borrows a frame (ADR 0045). Which season's cover a
+// series shows as the household watches on is not the scan's: the API chooses
+// it when the series is read.
+//
 // A root with posters logs one line when its pass ends, "resolved posters":
 // how many it saw, how many covers were composed, found cached, refused or
 // kept, and how many series and season rows a cover reached (#86). A poster
