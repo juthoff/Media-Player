@@ -19,6 +19,7 @@ import { movieAction } from "../library/movieAction";
 import { pickAction } from "../library/pickAction";
 import { primaryEpisode } from "../library/primaryEpisode";
 import { type LoadedTitle, useTitle } from "../library/useTitle";
+import { openInFullscreen } from "../openInFullscreen";
 import { countLabel, formatRuntime } from "../ui/format";
 import { FrameImage } from "../ui/FrameImage";
 import { GenreList } from "../ui/GenreList";
@@ -343,12 +344,22 @@ function PlayActions({
 }: PlayActionsProps): ReactElement {
   return (
     <>
-      <a className="button button--primary" href={href}>
+      {/* On a phone or tablet, the tap asks for full screen as it opens the
+          player (#57). */}
+      <a
+        className="button button--primary"
+        href={href}
+        onClick={openInFullscreen}
+      >
         <PlayIcon />
         {label}
       </a>
       {startOverHref !== null && (
-        <a className="button button--secondary" href={startOverHref}>
+        <a
+          className="button button--secondary"
+          href={startOverHref}
+          onClick={openInFullscreen}
+        >
           Start over
         </a>
       )}

@@ -3,6 +3,7 @@ import "./TitleCard.css";
 
 import type { ReactElement } from "react";
 
+import { openInFullscreen } from "../openInFullscreen";
 import {
   formatRuntime,
   initials,
@@ -108,7 +109,14 @@ export function TitleCard({
         .join(" ")}
     >
       <div className="title-card__body">
-        <a className="title-card__frame" href={href} tabIndex={tabIndex}>
+        {/* openInFullscreen acts only where the link leads to a play route,
+            as a title in progress' frame does (#57). */}
+        <a
+          className="title-card__frame"
+          href={href}
+          tabIndex={tabIndex}
+          onClick={openInFullscreen}
+        >
           <FrameImage
             src={imageUrl}
             className="title-card__image"
@@ -150,6 +158,7 @@ export function TitleCard({
             <a
               className="round-button round-button--primary"
               href={playHref}
+              onClick={openInFullscreen}
               tabIndex={-1}
               aria-label={`Play ${title}`}
             >

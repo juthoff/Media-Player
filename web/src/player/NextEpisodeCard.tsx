@@ -11,7 +11,7 @@ import {
 
 import { PlayIcon } from "../ui/icons";
 import { IsolatedText } from "../ui/IsolatedText";
-import { takeOverClick } from "./isModifiedClick";
+import { takeOverClick } from "../ui/isModifiedClick";
 import type { NextUp } from "./nextEpisode";
 
 /** How long the card counts down before it plays the next episode, in seconds. */

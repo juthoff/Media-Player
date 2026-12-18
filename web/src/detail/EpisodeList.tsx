@@ -5,6 +5,7 @@ import type { ApiClient } from "../api/client";
 import { boundImageUrl, frameUrl } from "../library/cards";
 import { useLibrary } from "../library/LibraryProvider";
 import { orderedSeasons } from "../library/seasonOrder";
+import { openInFullscreen } from "../openInFullscreen";
 import { routeHash } from "../route";
 import { formatRuntime } from "../ui/format";
 import { FrameImage } from "../ui/FrameImage";
@@ -204,6 +205,7 @@ function EpisodeItem({
           page: "play",
           item: { type: "episode", id: episode.id },
         })}
+        onClick={openInFullscreen}
       >
         <span className="detail__episode-number">
           E{episode.episodeNumber}

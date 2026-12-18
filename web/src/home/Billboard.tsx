@@ -11,6 +11,7 @@ import { movieAction } from "../library/movieAction";
 import { pickAction } from "../library/pickAction";
 import { type EpisodePick, primaryEpisode } from "../library/primaryEpisode";
 import { type LoadedTitle, useTitle } from "../library/useTitle";
+import { openInFullscreen } from "../openInFullscreen";
 import { routeHash } from "../route";
 import { countLabel, formatRuntime } from "../ui/format";
 import { FrameImage } from "../ui/FrameImage";
@@ -203,7 +204,13 @@ export function Billboard({
           </p>
         )}
         <div className="billboard__actions">
-          <a className="button button--primary" href={primary.href}>
+          {/* Acts only once the href is a play route; a series whose episode
+              is not picked yet still leads to its detail (#57). */}
+          <a
+            className="button button--primary"
+            href={primary.href}
+            onClick={openInFullscreen}
+          >
             <PlayIcon />
             {primary.label}
           </a>

@@ -9,7 +9,7 @@ import {
 } from "react";
 
 import { replaceRoute, routeHash } from "../route";
-import { isTouchDevice } from "./touchDevice";
+import { isTouchDevice } from "../touchDevice";
 import { AudioMenu } from "./AudioMenu";
 import { isNonEmpty } from "./languageMatch";
 import { mediaControls } from "./mediaControls";
@@ -258,7 +258,6 @@ export function Player({
   fullscreenOnPlay,
   reconnecting = false,
 }: PlayerProps): ReactElement {
-  const stage = useRef<HTMLDivElement>(null);
   const video = useRef<WebkitVideo>(null);
   const [media, setMedia] = useState<MediaState>(INITIAL_MEDIA);
   const [panelOpen, setPanelOpen] = useState(false);
@@ -310,9 +309,10 @@ export function Player({
   }, [subtitles?.selected]);
 
   // Full screen (`useFullscreen`): its listener effect runs here. On a phone
-  // or tablet, full screen ending leaves the player (#30).
+  // or tablet, full screen ending leaves the player (#30). The player may
+  // mount already in it: the tap that opened the title asked (#57).
   const { fullscreen, canFullscreen, toggleFullscreen, leaveFullscreen } =
-    useFullscreen(stage, video, leaveOnFullscreenExit);
+    useFullscreen(video, leaveOnFullscreenExit);
 
   const hasAudioMenu = aligned && (audio?.tracks.length ?? 0) >= 2;
   const hasPanel = (subtitles?.tracks.length ?? 0) > 0 || hasAudioMenu;
@@ -349,6 +349,9 @@ export function Player({
    * Plays or pauses, as every control and shortcut does. The first play on a
    * touch device also enters full screen, inside the same press, since a
    * browser grants full screen only to a user gesture; a refusal is ignored.
+   * It is the way in where the tap that opened the title could not ask
+   * (#57): an iPhone, whose full screen needs this `<video>`, a direct link
+   * or a reload. A player already in full screen asks for nothing.
    * Playback starts first: Safari's `webkitEnterFullscreen` throws while the
    * video has no metadata yet, and that must not stop the play.
    */
@@ -467,12 +470,12 @@ export function Player({
   }
 
   /**
-   * On a phone or tablet, full screen ending closes the player (#30), as the
-   * first play entered it: the in-app view there is nothing to go back to.
-   * Not once the video has ended, since Safari closes its own player then
-   * and the Up next card must still show. Not once the player has already
-   * routed away either: the route change takes the stage out of full screen,
-   * and that late exit must not leave a second time (a second
+   * On a phone or tablet, full screen ending closes the player (#30), as
+   * opening the title or its first play entered it: the in-app view there is
+   * nothing to go back to. Not once the video has ended, since Safari closes
+   * its own player then and the Up next card must still show. Not once the
+   * player has already routed away either: leaving the play route ends full
+   * screen (`App`), and that late exit must not leave a second time (a second
    * `history.back()`, or away from the next episode).
    */
   function leaveOnFullscreenExit(): void {
@@ -658,7 +661,6 @@ export function Player({
 
   return (
     <div
-      ref={stage}
       className={visible ? "player" : "player player--idle"}
       onPointerMove={wake}
       onPointerDown={wake}

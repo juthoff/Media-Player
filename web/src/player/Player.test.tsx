@@ -105,9 +105,10 @@
  * 38. The Volume slider sets the level and unmutes: the video's `volume` and
  *     `muted` after a change to a level above zero.
  * 39. The mute button toggles `muted`: the video's `muted` after each press.
- * 40. Full screen uses the player's `requestFullscreen` and leaves through
- *     `document.exitFullscreen`: the number of calls and the element called
- *     on, and the button's name after each `fullscreenchange`.
+ * 40. Full screen puts the document element in it (#57), so it outlasts the
+ *     route change, and leaves through `document.exitFullscreen`: the number
+ *     of calls and the element called on (`document.documentElement`), and
+ *     the button's name after each `fullscreenchange`.
  * 41. Where only the video can go full screen (iPhone) the button hands over
  *     to Safari's own player: the number of calls to `webkitEnterFullscreen`
  *     and the element called on.
@@ -346,9 +347,10 @@
  * Full screen as playback starts on a phone or tablet (#30): with
  * `fullscreenOnPlay`, the first press of the overlay's `Play` on a paused
  * video also asks for full screen, in that same press:
- * 95. With element full screen offered, the stage goes full screen and the
- *     video plays: the number of calls to `requestFullscreen`, the element
- *     called on (the root), and the number of calls to `play`.
+ * 95. With element full screen offered, the document element goes full
+ *     screen and the video plays: the number of calls to `requestFullscreen`,
+ *     the element called on (`document.documentElement`, #57), and the
+ *     number of calls to `play`.
  * 96. On an iPhone, where only the video can go full screen, Safari's own
  *     player takes over and the video plays: the number of calls to
  *     `webkitEnterFullscreen`, the element called on (the video), and the
@@ -356,9 +358,9 @@
  * 97. Only once in the player's life: after pause and play again, and after
  *     leaving full screen and pressing play, the number of calls to
  *     `requestFullscreen` (still 1) and to `play`.
- * 98. Not when already in full screen: with the root as
- *     `document.fullscreenElement`, the number of calls to
- *     `requestFullscreen` (none) and to `play`.
+ * 98. Not when already in full screen, nor leaving it: with the document
+ *     element made `document.fullscreenElement` after mount, the number of
+ *     calls to `requestFullscreen` and `exitFullscreen` (none) and to `play`.
  * 99. Never with `fullscreenOnPlay` false, in either kind of browser: the
  *     number of calls to `requestFullscreen` and `webkitEnterFullscreen`
  *     (none) and to `play`.
@@ -375,8 +377,8 @@
  * Leaving full screen closes the player on a phone or tablet (#30): with
  * `fullscreenOnPlay`, leaving full screen hands the Back route to `onLeave`,
  * as the first `Play` entered it:
- * 103. Element full screen left: after a `fullscreenchange` to the root and
- *      one to none, `onLeave`'s calls and argument.
+ * 103. Element full screen left: after a `fullscreenchange` to the document
+ *      element and one to none, `onLeave`'s calls and argument.
  * 104. Safari's player closed on an iPhone: after the video's
  *      `webkitendfullscreen`, `onLeave`'s calls and argument.
  * 105. Never with `fullscreenOnPlay` false: after each kind of exit,
@@ -389,9 +391,9 @@
  * 108. Escape in full screen leaves it and, through that, the player, once:
  *      `exitFullscreen`'s call count after Escape, then `onLeave`'s calls and
  *      argument after the `fullscreenchange` to none.
- * 109. Back in full screen leaves once: the browser's late `fullscreenchange`
- *      out of full screen, as the route change takes the stage away, does not
- *      leave a second time; `onLeave`'s call count after each.
+ * 109. Back in full screen leaves once: the late `fullscreenchange` out of
+ *      full screen, as the app ends it with the route change, does not leave
+ *      a second time; `onLeave`'s call count after each.
  * 110. The overlay's Next episode in full screen, before the Up next window,
  *      moves to the next episode and the late `fullscreenchange` out of full
  *      screen does not leave it: `location.hash` (`next.href`) and
@@ -499,6 +501,27 @@
  *      state, with no `pause` or `play` beside them (`emptied` pauses the
  *      element silently): the button named `Play` or `Pause` before and
  *      after each.
+ *
+ * A player mounted while the document element is already full screen, as the
+ * tap on a link that opens it leaves a phone or tablet (#57):
+ * 139. Its full-screen button reads `Exit full screen` at once, with
+ *      `fullscreenOnPlay` and without: the number of buttons named `Exit
+ *      full screen` (one) and `Full screen` (none).
+ * 140. With `fullscreenOnPlay`, its first pressed Play neither asks for full
+ *      screen again nor leaves it: the number of calls to
+ *      `requestFullscreen` and `exitFullscreen` (none) and to `play` (one).
+ * 141. With `fullscreenOnPlay`, full screen ending leaves the player once:
+ *      after the `fullscreenchange` to none, `onLeave`'s calls and argument
+ *      (the Back route).
+ * 142. Not once the video has ended, so the Up next card can show: with
+ *      `ended` true, after the `fullscreenchange` to none, `onLeave`'s call
+ *      count (none).
+ * 143. Not once it has routed away: after Back, then the `fullscreenchange`
+ *      to none the route change brings, `onLeave`'s call count (one, from
+ *      Back alone).
+ * 144. Without `fullscreenOnPlay` (a desktop), full screen ending does not
+ *      leave: `onLeave`'s call count (none), and the button named `Full
+ *      screen` afterwards.
  *
  * Since the first load plays, every test that fires `loadedmetadata` stubs
  * `play`, which jsdom does not implement.
@@ -1785,7 +1808,7 @@ const FULLSCREEN_STUBS: [object, string][] = [
 
 /**
  * Gives every element a `requestFullscreen`, which jsdom lacks, so the
- * player's root has one.
+ * document element, which the player puts in full screen (#57), has one.
  *
  * @returns The mock; `mock.contexts` holds the element it was called on.
  */
@@ -2034,17 +2057,17 @@ describe("Player overlay", () => {
 });
 
 describe("Player full screen", () => {
-  it("puts the player's root in full screen and leaves through the document", () => {
+  it("puts the document element in full screen and leaves through the document", () => {
     // Asserts: requestFullscreen calls and the element called on; exitFullscreen calls; button names after each fullscreenchange.
     const request = stubRequestFullscreen();
     const { exit, setFullscreenElement } = stubDocumentFullscreen();
-    const { root } = renderPlayer();
+    renderPlayer();
 
     fireEvent.click(button("Full screen"));
     expect(request).toHaveBeenCalledTimes(1);
-    expect(request.mock.contexts[0]).toBe(root);
+    expect(request.mock.contexts[0]).toBe(document.documentElement);
 
-    setFullscreenElement(root);
+    setFullscreenElement(document.documentElement);
     fireEvent.click(button("Exit full screen"));
     expect(exit).toHaveBeenCalledTimes(1);
     expect(request).toHaveBeenCalledTimes(1);
@@ -2116,17 +2139,17 @@ describe("Player full screen on play", () => {
     Reflect.deleteProperty(window, "matchMedia");
   });
 
-  it("puts the stage in full screen as the first play starts the video", () => {
+  it("puts the document element in full screen as the first play starts the video", () => {
     // Asserts: requestFullscreen's call count and the element called on; play's call count.
     const request = stubRequestFullscreen();
     stubDocumentFullscreen();
     const { play } = stubPlayback();
-    const { root } = renderPlayer({ fullscreenOnPlay: true });
+    renderPlayer({ fullscreenOnPlay: true });
 
     fireEvent.click(button("Play"));
 
     expect(request).toHaveBeenCalledTimes(1);
-    expect(request.mock.contexts[0]).toBe(root);
+    expect(request.mock.contexts[0]).toBe(document.documentElement);
     expect(play).toHaveBeenCalledTimes(1);
   });
 
@@ -2164,11 +2187,11 @@ describe("Player full screen on play", () => {
     const request = stubRequestFullscreen();
     const { setFullscreenElement } = stubDocumentFullscreen();
     const { play } = stubPlayback();
-    const { video, root } = renderPlayer({ fullscreenOnPlay: true });
+    const { video } = renderPlayer({ fullscreenOnPlay: true });
 
     fireEvent.click(button("Play"));
     expect(request).toHaveBeenCalledTimes(1);
-    setFullscreenElement(root);
+    setFullscreenElement(document.documentElement);
     setPlaying(video, true);
 
     fireEvent.click(button("Pause"));
@@ -2185,17 +2208,18 @@ describe("Player full screen on play", () => {
     expect(play).toHaveBeenCalledTimes(3);
   });
 
-  it("asks for nothing when the stage is already in full screen", () => {
-    // Asserts: requestFullscreen's call count (none); play's call count.
+  it("asks for nothing when the document element is already in full screen", () => {
+    // Asserts: requestFullscreen's and exitFullscreen's call counts (none); play's call count.
     const request = stubRequestFullscreen();
-    const { setFullscreenElement } = stubDocumentFullscreen();
+    const { exit, setFullscreenElement } = stubDocumentFullscreen();
     const { play } = stubPlayback();
-    const { root } = renderPlayer({ fullscreenOnPlay: true });
-    setFullscreenElement(root);
+    renderPlayer({ fullscreenOnPlay: true });
+    setFullscreenElement(document.documentElement);
 
     fireEvent.click(button("Play"));
 
     expect(request).not.toHaveBeenCalled();
+    expect(exit).not.toHaveBeenCalled();
     expect(play).toHaveBeenCalledTimes(1);
   });
 
@@ -2271,14 +2295,14 @@ describe("Player full screen on play", () => {
 });
 
 describe("Player leaving full screen on a phone or tablet", () => {
-  it("hands the Back route to onLeave when the stage leaves full screen", () => {
-    // Asserts: onLeave's calls and argument after the root enters and leaves full screen.
+  it("hands the Back route to onLeave when the document element leaves full screen", () => {
+    // Asserts: onLeave's calls and argument after the document element enters and leaves full screen.
     stubRequestFullscreen();
     const { setFullscreenElement } = stubDocumentFullscreen();
     const onLeave = vi.fn<(href: string) => void>();
-    const { root } = renderPlayer({ fullscreenOnPlay: true, onLeave });
+    renderPlayer({ fullscreenOnPlay: true, onLeave });
 
-    setFullscreenElement(root);
+    setFullscreenElement(document.documentElement);
     expect(onLeave).not.toHaveBeenCalled();
     setFullscreenElement(null);
 
@@ -2304,16 +2328,16 @@ describe("Player leaving full screen on a phone or tablet", () => {
     stubVideoFullscreen();
     const { setFullscreenElement } = stubDocumentFullscreen();
     const onLeave = vi.fn<(href: string) => void>();
-    const { root, video } = renderPlayer({ fullscreenOnPlay: false, onLeave });
+    const { video } = renderPlayer({ fullscreenOnPlay: false, onLeave });
 
-    setFullscreenElement(root);
+    setFullscreenElement(document.documentElement);
     setFullscreenElement(null);
     fireEvent(video, new Event("webkitendfullscreen"));
 
     expect(onLeave).not.toHaveBeenCalled();
   });
 
-  it("stays when a fullscreenchange comes without the stage ever in full screen", () => {
+  it("stays when a fullscreenchange comes without the document element ever in full screen", () => {
     // Asserts: onLeave's call count (none).
     stubRequestFullscreen();
     const { setFullscreenElement } = stubDocumentFullscreen();
@@ -2331,12 +2355,12 @@ describe("Player leaving full screen on a phone or tablet", () => {
     stubVideoFullscreen();
     const { setFullscreenElement } = stubDocumentFullscreen();
     const onLeave = vi.fn<(href: string) => void>();
-    const { root, video } = renderPlayer({ fullscreenOnPlay: true, onLeave });
+    const { video } = renderPlayer({ fullscreenOnPlay: true, onLeave });
     // At the end iOS closes its own player; the player must stay for Up next.
     stubMedia(video, { ended: true });
 
     fireEvent(video, new Event("webkitendfullscreen"));
-    setFullscreenElement(root);
+    setFullscreenElement(document.documentElement);
     setFullscreenElement(null);
 
     expect(onLeave).not.toHaveBeenCalled();
@@ -2347,8 +2371,8 @@ describe("Player leaving full screen on a phone or tablet", () => {
     stubRequestFullscreen();
     const { exit, setFullscreenElement } = stubDocumentFullscreen();
     const onLeave = vi.fn<(href: string) => void>();
-    const { root } = renderPlayer({ fullscreenOnPlay: true, onLeave });
-    setFullscreenElement(root);
+    renderPlayer({ fullscreenOnPlay: true, onLeave });
+    setFullscreenElement(document.documentElement);
 
     press("Escape");
     expect(exit).toHaveBeenCalledTimes(1);
@@ -2365,12 +2389,12 @@ describe("Player leaving full screen on a phone or tablet", () => {
     stubRequestFullscreen();
     const { setFullscreenElement } = stubDocumentFullscreen();
     const onLeave = vi.fn<(href: string) => void>();
-    const { root } = renderPlayer({ fullscreenOnPlay: true, onLeave });
-    setFullscreenElement(root);
+    renderPlayer({ fullscreenOnPlay: true, onLeave });
+    setFullscreenElement(document.documentElement);
 
     fireEvent.click(screen.getByRole("link", { name: "Back" }));
     expect(onLeave).toHaveBeenCalledTimes(1);
-    // The route change takes the stage out of full screen after the fact.
+    // The app ends full screen with the route change, after the fact.
     setFullscreenElement(null);
 
     expect(onLeave).toHaveBeenCalledTimes(1);
@@ -2384,7 +2408,7 @@ describe("Player leaving full screen on a phone or tablet", () => {
     stubPlayback();
     window.location.hash = PLAY_HASH;
     const onLeave = vi.fn<(href: string) => void>();
-    const { root, video } = renderPlayer({
+    const { video } = renderPlayer({
       fullscreenOnPlay: true,
       next: NEXT,
       onLeave,
@@ -2392,12 +2416,12 @@ describe("Player leaving full screen on a phone or tablet", () => {
     fireEvent.loadedMetadata(video);
     // Well before the Up next window, so the link skips rather than hands over.
     moveTo(video, 600);
-    setFullscreenElement(root);
+    setFullscreenElement(document.documentElement);
 
     fireEvent.click(screen.getByRole("link", { name: "Next episode" }));
     expect(window.location.hash).toBe(NEXT.href);
     expect(onLeave).not.toHaveBeenCalled();
-    // The route change takes the stage out of full screen after the fact.
+    // A full screen that ends after the hand-over, by whatever means.
     setFullscreenElement(null);
 
     expect(window.location.hash).toBe(NEXT.href);
@@ -2412,19 +2436,19 @@ describe("Player leaving full screen on a phone or tablet", () => {
     stubPlayback();
     window.location.hash = PLAY_HASH;
     const onLeave = vi.fn<(href: string) => void>();
-    const { root, video } = renderPlayer({
+    const { video } = renderPlayer({
       fullscreenOnPlay: true,
       next: NEXT,
       onLeave,
     });
     fireEvent.loadedMetadata(video);
     moveTo(video, SAMPLE_DURATION - 10);
-    setFullscreenElement(root);
+    setFullscreenElement(document.documentElement);
 
     fireEvent.click(screen.getByRole("link", { name: "Play now" }));
     expect(window.location.hash).toBe(NEXT.href);
     expect(onLeave).not.toHaveBeenCalled();
-    // The route change takes the stage out of full screen after the fact.
+    // A full screen that ends after the hand-over, by whatever means.
     setFullscreenElement(null);
 
     expect(window.location.hash).toBe(NEXT.href);
@@ -2601,8 +2625,8 @@ describe("Player keyboard shortcuts", () => {
     window.location.hash = PLAY_HASH;
     stubRequestFullscreen();
     const { exit, setFullscreenElement } = stubDocumentFullscreen();
-    const { root } = renderPlayer();
-    setFullscreenElement(root);
+    renderPlayer();
+    setFullscreenElement(document.documentElement);
 
     press("Escape");
 
@@ -3481,11 +3505,11 @@ describe("Player next episode", () => {
     window.location.hash = PLAY_HASH;
     stubRequestFullscreen();
     const { exit, setFullscreenElement } = stubDocumentFullscreen();
-    const { video, root } = renderWithNext({
+    const { video } = renderWithNext({
       subtitles: cKeySubtitles(1, vi.fn()),
     });
     moveTo(video, SAMPLE_DURATION - 10);
-    setFullscreenElement(root);
+    setFullscreenElement(document.documentElement);
     openPanel();
 
     press("Escape");
@@ -4709,4 +4733,109 @@ describe("Player buffering (#61)", () => {
       expect(button(pausedAfter ? "Play" : "Pause")).toBeDefined();
     },
   );
+});
+
+/**
+ * Renders the player while the document element is already full screen, as
+ * the tap on a link that opens it leaves a phone or tablet (#57): element
+ * full screen is offered, and the document element is made the full-screen
+ * element before the player mounts.
+ *
+ * @param props - Props over {@link renderPlayer}'s defaults.
+ * @returns {@link renderPlayer}'s result, the `requestFullscreen` mock, and
+ *   `setFullscreenElement` to end or change full screen afterwards.
+ */
+function renderInFullscreen(props: Partial<PlayerProps>) {
+  const request = stubRequestFullscreen();
+  const { exit, setFullscreenElement } = stubDocumentFullscreen();
+  setFullscreenElement(document.documentElement);
+  return { ...renderPlayer(props), request, exit, setFullscreenElement };
+}
+
+describe("Player mounted in full screen (#57)", () => {
+  it.each([{ fullscreenOnPlay: true }, { fullscreenOnPlay: false }])(
+    "offers Exit full screen at once with fullscreenOnPlay $fullscreenOnPlay",
+    ({ fullscreenOnPlay }) => {
+      // Asserts: the number of buttons named Exit full screen (one) and Full screen (none).
+      renderInFullscreen({ fullscreenOnPlay });
+
+      expect(
+        screen.queryAllByRole("button", { name: "Exit full screen" }).length,
+      ).toBe(1);
+      expect(
+        screen.queryAllByRole("button", { name: "Full screen" }).length,
+      ).toBe(0);
+    },
+  );
+
+  it("neither asks for full screen again nor leaves it on the first pressed Play", () => {
+    // Asserts: requestFullscreen's and exitFullscreen's call counts (none); play's call count (one).
+    const { play } = stubPlayback();
+    const { request, exit } = renderInFullscreen({ fullscreenOnPlay: true });
+
+    fireEvent.click(button("Play"));
+
+    expect(request).not.toHaveBeenCalled();
+    expect(exit).not.toHaveBeenCalled();
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it("hands the Back route to onLeave once when that full screen ends", () => {
+    // Asserts: onLeave's calls and argument after the fullscreenchange to none.
+    const onLeave = vi.fn<(href: string) => void>();
+    const { setFullscreenElement } = renderInFullscreen({
+      fullscreenOnPlay: true,
+      onLeave,
+    });
+    expect(onLeave).not.toHaveBeenCalled();
+
+    setFullscreenElement(null);
+
+    expect(onLeave).toHaveBeenCalledTimes(1);
+    expect(onLeave).toHaveBeenCalledWith("#/title/movie/42");
+  });
+
+  it("stays when that full screen ends after the video has ended", () => {
+    // Asserts: onLeave's call count (none) after the fullscreenchange to none, with ended true.
+    const onLeave = vi.fn<(href: string) => void>();
+    const { video, setFullscreenElement } = renderInFullscreen({
+      fullscreenOnPlay: true,
+      onLeave,
+    });
+    stubMedia(video, { ended: true });
+
+    setFullscreenElement(null);
+
+    expect(onLeave).not.toHaveBeenCalled();
+  });
+
+  it("leaves once when Back is pressed and that full screen ends after it", () => {
+    // Asserts: onLeave's call count after Back, then after the fullscreenchange to none.
+    const onLeave = vi.fn<(href: string) => void>();
+    const { setFullscreenElement } = renderInFullscreen({
+      fullscreenOnPlay: true,
+      onLeave,
+    });
+
+    fireEvent.click(screen.getByRole("link", { name: "Back" }));
+    expect(onLeave).toHaveBeenCalledTimes(1);
+    // The app ends full screen with the route change, after the fact.
+    setFullscreenElement(null);
+
+    expect(onLeave).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays on a desktop when that full screen ends", () => {
+    // Asserts: onLeave's call count (none) after the fullscreenchange to none; the button named Full screen.
+    const onLeave = vi.fn<(href: string) => void>();
+    const { setFullscreenElement } = renderInFullscreen({
+      fullscreenOnPlay: false,
+      onLeave,
+    });
+
+    setFullscreenElement(null);
+
+    expect(onLeave).not.toHaveBeenCalled();
+    expect(button("Full screen")).toBeDefined();
+  });
 });
