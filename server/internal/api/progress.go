@@ -47,8 +47,9 @@ type progressUpdate struct {
 	WrittenAt *time.Time `json:"writtenAt"`
 }
 
-// ListContinueWatching serves the titles the household has started and not
-// finished, most recently played first.
+// ListContinueWatching serves the titles the household has to carry on with,
+// most recently played first: those started and not finished and, for every
+// series last left on a finished episode, the episode that follows (ADR 0041).
 //
 // All of them, not a page: total counts the response itself rather than a larger
 // set behind it, which is what the contract defines it to be here.
@@ -62,7 +63,7 @@ type progressUpdate struct {
 func (s *Server) ListContinueWatching(w http.ResponseWriter, r *http.Request) {
 	// NoLimit rather than the repository's default page: the contract has no
 	// paging parameter here and defines total as how many titles are in
-	// progress, so a capped query would under-report it with no way for a
+	// the list, so a capped query would under-report it with no way for a
 	// client to discover the rest.
 	watching, err := s.db.Progress().ListContinueWatching(
 		r.Context(), library.HouseholdUserID, storage.NoLimit)

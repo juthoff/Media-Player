@@ -93,6 +93,12 @@
 //     accepted, a word, a bare date, an impossible month, an empty string, a
 //     number, a time before 1970 and one before year 1 in UTC are refused
 //     (#1388)
+//  40. an episode names its series and its season's cover, and a film omits
+//     both — checks: the `seriesId` and `seasonImageId` of the episode row on
+//     the wire, and that the film row carries neither key (#54)
+//  41. a finished episode puts the next one in continue-watching at position 0
+//     — checks: the one row's `itemId`, that `positionSeconds` is on the wire
+//     as 0, `durationSeconds`, `seriesId`, and Total (#54)
 //
 // Scanning — TestScanHandlers:
 //  18. a request the scanner accepts is answered without waiting for it —
@@ -1569,6 +1575,106 @@ func TestProgressHandlers(t *testing.T) {
 		if strings.Contains(body, "mv_1a4f88e0") {
 			t.Error("a position whose title has been removed is listed; there is nothing to render " +
 				"for it until a scan brings the file back")
+		}
+	})
+
+	t.Run("an episode names its series and its season's cover, and a film omits both", func(t *testing.T) {
+		// Attributes checked: `seriesId` and `seasonImageId` on the episode row,
+		// read off the wire, and the absence of both keys on the film row.
+		t.Parallel()
+
+		handler, db := newIndexedHandler(t)
+		films := seedRoot(t, db, "Filme", library.TypeMovie)
+		serien := seedRoot(t, db, "Serien", library.TypeSeries)
+
+		movie := seedMovie(t, db, films, library.Movie{Title: "Casablanca", ImageID: new(mintedImageID(t))})
+		series := seedSeries(t, db, serien, "Dark")
+		season := seedSeason(t, db, series, 1, library.NumberingSeasonRelative)
+		// The season's first episode's frame is its cover; the watched second
+		// episode's own frame is a different one, so the cover is not the item's
+		// imageId repeated.
+		cover := mintedImageID(t)
+		seedEpisode(t, db, serien, season, library.Episode{EpisodeNumber: 1, Title: "Geheimnisse", ImageID: new(cover)})
+		watched := seedEpisode(t, db, serien, season, library.Episode{
+			EpisodeNumber: 2, Title: "Lügen", ImageID: new(mintedImageID(t)),
+		})
+
+		seedProgress(t, db, library.ItemMovie, movie.ID, 300, false)
+		seedProgress(t, db, library.ItemEpisode, watched.ID, 600, false)
+
+		rec := do(t, handler, http.MethodGet, "/api/v1/continue-watching")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET continue-watching = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body)
+		}
+		rows := make(map[string]map[string]any)
+		for _, row := range arrayAt(t, decodeObject(t, rec), "items") {
+			object, _ := row.(map[string]any)
+			id, _ := object["itemId"].(string)
+			rows[id] = object
+		}
+
+		episode, listed := rows[watched.ID]
+		if !listed {
+			t.Fatalf("continue-watching does not list the watched episode %q (body: %s)", watched.ID, rec.Body)
+		}
+		if got := episode["seriesId"]; got != series.ID {
+			t.Errorf("the episode row's seriesId = %v, want its series %q", got, series.ID)
+		}
+		if got := episode["seasonImageId"]; got != cover {
+			t.Errorf("the episode row's seasonImageId = %v, want the season's first frame %q", got, cover)
+		}
+
+		film, listed := rows[movie.ID]
+		if !listed {
+			t.Fatalf("continue-watching does not list the film %q (body: %s)", movie.ID, rec.Body)
+		}
+		for _, key := range []string{"seriesId", "seasonImageId"} {
+			if value, present := film[key]; present {
+				t.Errorf("the film row carries %q = %v, want the key omitted", key, value)
+			}
+		}
+	})
+
+	t.Run("a finished episode puts the next one in continue-watching at position 0", func(t *testing.T) {
+		// Attributes checked: the one row's `itemId`, `positionSeconds` present
+		// as 0, `durationSeconds`, `seriesId`; and Total.
+		t.Parallel()
+
+		handler, db := newIndexedHandler(t)
+		serien := seedRoot(t, db, "Serien", library.TypeSeries)
+		series := seedSeries(t, db, serien, "Dark")
+		season := seedSeason(t, db, series, 1, library.NumberingSeasonRelative)
+		first := seedEpisode(t, db, serien, season, library.Episode{EpisodeNumber: 1, Title: "Geheimnisse"})
+		next := seedEpisode(t, db, serien, season, library.Episode{EpisodeNumber: 2, Title: "Lügen"})
+
+		seedProgress(t, db, library.ItemEpisode, first.ID, defaultRuntime, true)
+
+		rec := do(t, handler, http.MethodGet, "/api/v1/continue-watching")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET continue-watching = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body)
+		}
+		body := decodeObject(t, rec)
+		rows := arrayAt(t, body, "items")
+		if len(rows) != 1 {
+			t.Fatalf("continue-watching holds %d rows, want only the episode after the finished one (body: %s)",
+				len(rows), rec.Body)
+		}
+		if body["total"] != float64(1) {
+			t.Errorf("total = %v, want 1", body["total"])
+		}
+		row, _ := rows[0].(map[string]any)
+		if row["itemId"] != next.ID {
+			t.Errorf("the row is %v, want the next episode %q", row["itemId"], next.ID)
+		}
+		// Required, so on the wire as 0 rather than omitted.
+		if position, present := row["positionSeconds"]; !present || position != float64(0) {
+			t.Errorf("positionSeconds = %v (present %t), want 0 for an episode not yet started", position, present)
+		}
+		if row["durationSeconds"] != defaultRuntime {
+			t.Errorf("durationSeconds = %v, want the episode's runtime %v", row["durationSeconds"], defaultRuntime)
+		}
+		if row["seriesId"] != series.ID {
+			t.Errorf("seriesId = %v, want %q", row["seriesId"], series.ID)
 		}
 	})
 

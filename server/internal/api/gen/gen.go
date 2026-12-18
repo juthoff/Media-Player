@@ -191,8 +191,15 @@ type AudioTrack struct {
 // this as a stream or a byte buffer and must not attempt to parse it.
 type BinaryBody = []byte
 
-// ContinueWatchingItem A partially watched title, flattened so a client can render the row
-// without knowing whether it holds a movie or an episode.
+// ContinueWatchingItem A title to carry on with, flattened so a client can render the row
+// without knowing whether it holds a movie or an episode. Either a
+// partially watched title, or the episode that follows the one a series
+// was last left finished on.
+//
+// An episode names its series (`seriesId`) and carries the cover of its
+// season (`seasonImageId`), so a client can show one card per series,
+// titled and illustrated as the series and linked to its detail, by
+// keeping the first item it meets for each `seriesId`.
 type ContinueWatchingItem struct {
 	// DurationSeconds The title's total runtime, so a progress bar needs no extra request.
 	//
@@ -231,15 +238,30 @@ type ContinueWatchingItem struct {
 	// Example: episode
 	ItemType ItemType `json:"itemType"`
 
-	// PositionSeconds Where the viewer stopped, in seconds from the start.
+	// PositionSeconds Where the viewer stopped, in seconds from the start. 0 for an
+	// episode listed because the one before it was finished, unless it
+	// had been started itself.
+	//
 	//
 	// Example: 1830.25
 	PositionSeconds float64 `json:"positionSeconds"`
+
+	// SeasonImageId The cover of an episode's season, to fetch from `getImage`: the
+	// thumbnail of the season's earliest episode that has one, else the
+	// series' own thumbnail. There is no poster art (the library holds
+	// frames only), so a cover is a borrowed frame. Omitted for a movie,
+	// and until a scan has generated either; a client then falls back
+	// to `imageId`.
+	SeasonImageId *Id `json:"seasonImageId,omitempty"`
 
 	// SeasonNumber The episode's season number. Null for a movie.
 	//
 	// Example: 4
 	SeasonNumber *int `json:"seasonNumber,omitempty"`
+
+	// SeriesId The parent series when this is an episode, to group a series'
+	// items by and to fetch with `getSeries`. Omitted for a movie.
+	SeriesId *Id `json:"seriesId,omitempty"`
 
 	// SeriesTitle The parent series' title when this is an episode. Null for a movie.
 	//
@@ -251,7 +273,10 @@ type ContinueWatchingItem struct {
 	// Example: The Wench Is Dead
 	Title string `json:"title"`
 
-	// UpdatedAt When this title was last played. The list is ordered by this, most recent first.
+	// UpdatedAt When this title was last played; for an episode listed because the
+	// one before it was finished, when that one was. The list is ordered
+	// by this, most recent first.
+	//
 	//
 	// Example: 2026-08-14T20:15:00Z
 	UpdatedAt time.Time `json:"updatedAt"`
@@ -2588,7 +2613,7 @@ type ServerInterface interface {
 	// GetScanStatus Read the state of the current or most recent scan
 	// (GET /api/v1/admin/scan/status)
 	GetScanStatus(w http.ResponseWriter, r *http.Request)
-	// ListContinueWatching List titles the viewer has started but not finished
+	// ListContinueWatching List the titles to carry on with
 	// (GET /api/v1/continue-watching)
 	ListContinueWatching(w http.ResponseWriter, r *http.Request)
 	// GetEpisode Fetch one episode

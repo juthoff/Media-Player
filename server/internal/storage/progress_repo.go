@@ -1,9 +1,11 @@
 package storage
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
@@ -27,23 +29,21 @@ var progressSelectColumns = qualifyColumns("p", progressColumns)
 const progressByKey = `SELECT ` + progressColumns + ` FROM progress
 	WHERE user_id = ? AND item_type = ? AND item_id = ?`
 
-// defaultContinueWatchingLimit is how many unfinished titles are returned when
-// a caller asks for no particular number.
+// defaultContinueWatchingLimit is how many titles to carry on with are returned
+// when a caller asks for no particular number.
 //
-// A default is needed rather than passing the request straight through, because
-// SQLite reads a negative LIMIT as "no limit" and zero as "no rows" — so a
-// handler that defaulted a missing query parameter to its zero value would
-// silently return an empty continue-watching row to somebody who had watched
-// plenty.
+// A default is needed rather than taking the request as it comes, because a
+// zero limit read literally is "no rows": a handler that defaulted a missing
+// query parameter to its zero value would silently return an empty
+// continue-watching row to somebody who had watched plenty.
 const defaultContinueWatchingLimit = 50
 
 // NoLimit asks a listing for every row rather than for a page of them.
 //
-// It exists because the two ways SQL expresses "everything" are both traps
-// here: omitting the clause means writing a second query, and a negative LIMIT
-// is SQLite reading "no limit" from the same value another database reads as an
-// error. Naming it keeps that decision at the call site, where a reader can see
-// that the caller meant it.
+// Naming it keeps that decision at the call site, where a reader can see that
+// the caller meant it, rather than leaving a bare negative number to be read as
+// one. ListContinueWatching applies its limit in Go, to the merged list, so
+// there the value never reaches a LIMIT clause.
 //
 // ListContinueWatching is the one listing that takes a limit, and honours it.
 const NoLimit = -1
@@ -186,9 +186,16 @@ func (r *ProgressRepo) ListEpisodesBySeries(ctx context.Context, userID, seriesI
 	return all, nil
 }
 
-// ListContinueWatching returns a profile's unfinished titles with the title
-// itself joined on, most recently watched first, at most limit of them.
-// Completed titles are excluded rather than sorted to the bottom.
+// ListContinueWatching returns the titles a profile has to carry on with, the
+// title itself joined on, most recently watched first, at most limit of them:
+// its unfinished titles and, for every series last left on a finished episode,
+// the episode that follows (listNextEpisodes, ADR 0041). Completed titles are
+// excluded rather than sorted to the bottom.
+//
+// An episode names its series and carries its season's cover
+// (seasonCoverColumn), which is what lets a client show a series as one card.
+// Every unfinished episode is still listed; reducing them to one per series is
+// the client's, because other readers of the listing want them all.
 //
 // It is the only listing of unfinished positions, and what the API serves. A
 // continue-watching row has to show a title, and for an episode its series
@@ -225,19 +232,21 @@ func (r *ProgressRepo) ListEpisodesBySeries(ctx context.Context, userID, seriesI
 // package — which roots are configured is a property of the boot, not of the
 // index.
 //
-// A zero limit selects the package default and NoLimit returns every unfinished
-// title, which is what the unpaginated continue-watching endpoint asks for.
+// A zero limit selects the package default and NoLimit returns every title,
+// which is what the unpaginated continue-watching endpoint asks for. The limit
+// is applied to the merged list (mergeContinueWatching), not to either query.
 func (r *ProgressRepo) ListContinueWatching(ctx context.Context, userID string, limit int) ([]library.ContinueWatchingItem, error) {
 	if limit == 0 {
 		limit = defaultContinueWatchingLimit
 	}
 
-	all, err := queryAll(ctx, r.db.reader, scanContinueWatching, `
+	unfinished, err := queryAll(ctx, r.db.reader, scanContinueWatching, `
 		SELECT p.item_type, p.item_id,
 		       COALESCE(m.title, e.title),
-		       s.title,
+		       s.title, e.series_id,
 		       e.season_number, e.episode_number,
 		       COALESCE(m.image_id, e.image_id),
+		       `+seasonCoverColumn("e", "s")+`,
 		       p.position_seconds, p.duration_seconds, p.updated_at,
 		       mf.library_id
 		FROM progress p
@@ -256,13 +265,166 @@ func (r *ProgressRepo) ListContinueWatching(ctx context.Context, userID string, 
 		-- the same condition, kept because it is what the title columns
 		-- being scanned into non-nullable strings actually depends on.
 		  AND (m.id IS NOT NULL OR e.id IS NOT NULL)
-		ORDER BY p.updated_at DESC
-		LIMIT ?`,
-		userID, limit)
+		ORDER BY p.updated_at DESC`,
+		userID)
 	if err != nil {
 		return nil, fmt.Errorf("listing continue-watching: %w", translate(err))
 	}
-	return all, nil
+
+	next, err := r.listNextEpisodes(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	return mergeContinueWatching(unfinished, next, limit), nil
+}
+
+// seasonCoverColumn is the SQL expression for the cover of an episode's season
+// (ADR 0041): the frame of the season's lowest-numbered episode that has one
+// and whose file is still there, else the series' own frame. It is NULL where
+// the episode alias matched nothing, which is every movie row.
+//
+// A season has no image column, and this is why it needs none: the cover is
+// read off the episodes when a listing asks for it. The subquery runs once per
+// listed row over episode_number_unique, whose leading column is season_id.
+//
+// The two arguments are the aliases the calling query gave the episode and the
+// series, never anything from a request.
+func seasonCoverColumn(episodeAlias, seriesAlias string) string {
+	// INVARIANT: neither alias may be c or cf, the subquery's own: it would
+	// shadow the caller's and the season would be compared with itself.
+	return `COALESCE((
+		SELECT c.image_id
+		FROM episode c
+		JOIN media_file cf ON cf.id = c.media_file_id AND cf.deleted_at IS NULL
+		WHERE c.season_id = ` + episodeAlias + `.season_id AND c.image_id IS NOT NULL
+		ORDER BY c.episode_number
+		LIMIT 1), ` + seriesAlias + `.image_id)`
+}
+
+// listNextEpisodes returns, for every series the user last left on a finished
+// episode, the episode to watch next (ADR 0041), in scanContinueWatching's
+// column order and with the finished episode's time as its own.
+//
+// It reads in three steps, one CTE each:
+//
+//   - watched ranks a series' positions by when they were written. A position
+//     whose file is tombstoned is left out before the ranking, so a finished
+//     episode that can no longer play does not count as where the series was
+//     left.
+//   - Only a series whose newest position is a finished one goes on.
+//   - candidate lists the episodes after that one that still have a file: later
+//     in its season, or in any later season unless it is a special (season 0),
+//     which leads only to later specials. They are ranked unfinished first, then
+//     by number, so rank 1 is the first episode not yet finished and, when every
+//     later one is finished, the one directly after.
+//
+// Which episode follows is the rule the web client's episodeChain and
+// primaryEpisode follow for Up next and the detail page's primary button. It
+// is written twice because the two run in different places; the tests on both
+// sides pin the same cases. When a series moves on is decided here alone: by
+// the position written last, whatever older unfinished ones the series has.
+//
+// The offered episode carries its own position where it has an unfinished one,
+// with the runtime that position was recorded against, and otherwise starts at
+// 0 with the episode's runtime (0 where a probe never found one).
+func (r *ProgressRepo) listNextEpisodes(ctx context.Context, userID string) ([]library.ContinueWatchingItem, error) {
+	next, err := queryAll(ctx, r.db.reader, scanContinueWatching, `
+		WITH watched AS (
+			SELECT e.series_id, e.season_number, e.episode_number,
+			       p.completed, p.updated_at,
+			       ROW_NUMBER() OVER (
+			           PARTITION BY e.series_id
+			           -- The numbers only settle a tie between two positions
+			           -- written in the same second, in favour of the later episode.
+			           ORDER BY p.updated_at DESC, e.season_number DESC, e.episode_number DESC
+			       ) AS recency
+			FROM progress p
+			JOIN episode e ON p.item_type = 'episode' AND e.id = p.item_id
+			JOIN media_file mf ON mf.id = e.media_file_id AND mf.deleted_at IS NULL
+			WHERE p.user_id = ?
+		),
+		candidate AS (
+			SELECT n.id, n.title, n.series_id, n.season_id, n.season_number,
+			       n.episode_number, n.image_id, n.duration_seconds AS runtime,
+			       np.completed, np.position_seconds, np.duration_seconds,
+			       w.updated_at AS finished_at, nf.library_id,
+			       ROW_NUMBER() OVER (
+			           PARTITION BY n.series_id
+			           -- np is NULL for an episode never played, which ranks with
+			           -- the unfinished: it is still to watch.
+			           ORDER BY COALESCE(np.completed, 0), n.season_number, n.episode_number
+			       ) AS choice
+			FROM watched w
+			JOIN episode n ON n.series_id = w.series_id
+			-- >= 1 keeps a special (season 0) from leading into the regular
+			-- seasons: SPECIALS in web/src/library/episodeChain.ts, kept in step.
+			 AND ((n.season_number = w.season_number AND n.episode_number > w.episode_number)
+			   OR (w.season_number >= 1 AND n.season_number > w.season_number))
+			JOIN media_file nf ON nf.id = n.media_file_id AND nf.deleted_at IS NULL
+			LEFT JOIN progress np
+			  ON np.user_id = ? AND np.item_type = 'episode' AND np.item_id = n.id
+			WHERE w.recency = 1 AND w.completed = 1
+		)
+		SELECT 'episode', pick.id, pick.title,
+		       s.title, pick.series_id,
+		       pick.season_number, pick.episode_number,
+		       pick.image_id,
+		       `+seasonCoverColumn("pick", "s")+`,
+		       -- completed is NULL where the episode was never played, and NULL = 0
+		       -- is not true: ELSE takes that row as well as a finished one, which
+		       -- is what keeps a NULL position out of a scan into a plain float64.
+		       CASE WHEN pick.completed = 0 THEN pick.position_seconds ELSE 0 END,
+		       CASE WHEN pick.completed = 0 THEN pick.duration_seconds ELSE COALESCE(pick.runtime, 0) END,
+		       pick.finished_at, pick.library_id
+		FROM candidate pick
+		JOIN series s ON s.id = pick.series_id
+		WHERE pick.choice = 1`,
+		userID, userID)
+	if err != nil {
+		return nil, fmt.Errorf("listing the next episodes to continue with: %w", translate(err))
+	}
+	return next, nil
+}
+
+// mergeContinueWatching joins the unfinished titles with the episodes offered
+// next into one list, newest first, cut to limit unless that is NoLimit.
+//
+// An episode offered next that also has an unfinished position of its own is
+// in both lists. It is kept once, as the offered item, which already carries
+// that position: its time is the finished episode's, the later of the two, so
+// that is where the series belongs in the order.
+//
+// The limit is applied here and not in either query, because a page cut from
+// one list before the merge could drop a title the other list would have
+// placed below it.
+func mergeContinueWatching(unfinished, next []library.ContinueWatchingItem, limit int) []library.ContinueWatchingItem {
+	offered := make(map[string]struct{}, len(next))
+	for _, item := range next {
+		offered[item.ItemID] = struct{}{}
+	}
+
+	merged := make([]library.ContinueWatchingItem, 0, len(unfinished)+len(next))
+	for _, item := range unfinished {
+		// The type is tested with the id because progress is keyed by both: an
+		// id alone does not say this row is the episode offered.
+		if _, again := offered[item.ItemID]; again && item.ItemType == library.ItemEpisode {
+			continue
+		}
+		merged = append(merged, item)
+	}
+	merged = append(merged, next...)
+
+	slices.SortStableFunc(merged, func(a, b library.ContinueWatchingItem) int {
+		// The id only settles two titles written in the same second, so that
+		// a limit cutting between them cuts the same way on every request.
+		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), cmp.Compare(a.ItemID, b.ItemID))
+	})
+	// Any negative limit is read as NoLimit, as SQLite read a negative LIMIT
+	// when this cut was still one.
+	if limit > 0 && len(merged) > limit {
+		merged = merged[:limit]
+	}
+	return merged
 }
 
 // scanContinueWatching reads one joined continue-watching row.
@@ -274,13 +436,17 @@ func scanContinueWatching(row rowScanner) (library.ContinueWatchingItem, error) 
 		item          library.ContinueWatchingItem
 		itemType      string
 		seriesTitle   sql.NullString
+		seriesID      sql.NullString
 		seasonNumber  sql.NullInt64
 		episodeNumber sql.NullInt64
 		imageID       sql.NullString
+		seasonImageID sql.NullString
 		updated       string
 	)
-	err := row.Scan(&itemType, &item.ItemID, &item.Title, &seriesTitle,
-		&seasonNumber, &episodeNumber, &imageID,
+	// INVARIANT: the column order is shared by two queries, ListContinueWatching's
+	// and listNextEpisodes'; a swap among the string columns scans without error.
+	err := row.Scan(&itemType, &item.ItemID, &item.Title, &seriesTitle, &seriesID,
+		&seasonNumber, &episodeNumber, &imageID, &seasonImageID,
 		&item.PositionSeconds, &item.DurationSeconds, &updated, &item.LibraryID)
 	if err != nil {
 		return library.ContinueWatchingItem{}, err
@@ -291,6 +457,8 @@ func scanContinueWatching(row rowScanner) (library.ContinueWatchingItem, error) 
 	item.SeasonNumber = intPtr(seasonNumber)
 	item.EpisodeNumber = intPtr(episodeNumber)
 	item.ImageID = stringPtr(imageID)
+	item.SeriesID = stringPtr(seriesID)
+	item.SeasonImageID = stringPtr(seasonImageID)
 	if item.UpdatedAt, err = parseTime(updated); err != nil {
 		return library.ContinueWatchingItem{}, err
 	}

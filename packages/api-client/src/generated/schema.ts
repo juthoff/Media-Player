@@ -340,11 +340,23 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List titles the viewer has started but not finished
+         * List the titles to carry on with
          * @description Returns partially watched movies and episodes, most recently played
-         *     first. Titles marked complete are excluded, so this is the row a client
-         *     can render directly without filtering it further. The row is the
+         *     first. Titles marked complete are excluded. The row is the
          *     household's, so every paired device gets the same one (see `Progress`).
+         *
+         *     A series moves on by itself: when the position written last among a
+         *     series' episodes is a finished one, the list also holds the episode to
+         *     watch next, in that finished episode's place in the order. That is the
+         *     next by number, crossing into the next numbered season; specials
+         *     (season 0) follow one another only. Episodes already finished are
+         *     passed over, and when every later one is finished it is the one
+         *     directly after. Nothing is added after a series' last episode. The
+         *     episode is listed once, with its own position if it had been started
+         *     and 0 otherwise.
+         *
+         *     Every partially watched episode is listed, so a series can appear
+         *     several times; `ContinueWatchingItem` says how a client shows it once.
          */
         get: operations["listContinueWatching"];
         put?: never;
@@ -1687,8 +1699,15 @@ export interface components {
             updatedAt: string;
         };
         /**
-         * @description A partially watched title, flattened so a client can render the row
-         *     without knowing whether it holds a movie or an episode.
+         * @description A title to carry on with, flattened so a client can render the row
+         *     without knowing whether it holds a movie or an episode. Either a
+         *     partially watched title, or the episode that follows the one a series
+         *     was last left finished on.
+         *
+         *     An episode names its series (`seriesId`) and carries the cover of its
+         *     season (`seasonImageId`), so a client can show one card per series,
+         *     titled and illustrated as the series and linked to its detail, by
+         *     keeping the first item it meets for each `seriesId`.
          */
         ContinueWatchingItem: {
             itemType: components["schemas"]["ItemType"];
@@ -1704,6 +1723,11 @@ export interface components {
              */
             seriesTitle?: string | null;
             /**
+             * @description The parent series when this is an episode, to group a series'
+             *     items by and to fetch with `getSeries`. Omitted for a movie.
+             */
+            seriesId?: components["schemas"]["Id"];
+            /**
              * @description The episode's season number. Null for a movie.
              * @example 4
              */
@@ -1716,8 +1740,19 @@ export interface components {
             /** @description The thumbnail to fetch from `getImage`. Omitted until a scan has generated one. */
             imageId?: components["schemas"]["Id"];
             /**
+             * @description The cover of an episode's season, to fetch from `getImage`: the
+             *     thumbnail of the season's earliest episode that has one, else the
+             *     series' own thumbnail. There is no poster art (the library holds
+             *     frames only), so a cover is a borrowed frame. Omitted for a movie,
+             *     and until a scan has generated either; a client then falls back
+             *     to `imageId`.
+             */
+            seasonImageId?: components["schemas"]["Id"];
+            /**
              * Format: double
-             * @description Where the viewer stopped, in seconds from the start.
+             * @description Where the viewer stopped, in seconds from the start. 0 for an
+             *     episode listed because the one before it was finished, unless it
+             *     had been started itself.
              * @example 1830.25
              */
             positionSeconds: number;
@@ -1729,7 +1764,9 @@ export interface components {
             durationSeconds: number;
             /**
              * Format: date-time
-             * @description When this title was last played. The list is ordered by this, most recent first.
+             * @description When this title was last played; for an episode listed because the
+             *     one before it was finished, when that one was. The list is ordered
+             *     by this, most recent first.
              * @example 2026-08-14T20:15:00Z
              */
             updatedAt: string;

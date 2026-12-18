@@ -59,6 +59,7 @@ kind: it gathers a decision first recorded in a code comment and the contract.
 | [0038](0038-acquire-device-tokens-through-the-device-grant-with-home-assistant-approvers.md) | Acquire every device token through the device grant, with Home Assistant users as approvers |
 | [0039](0039-a-home-assistant-user-has-no-device.md) | A Home Assistant user authorised through Ingress has no device |
 | [0040](0040-believe-the-home-assistant-identity-only-from-proxies-listed-for-it.md) | Believe the Home Assistant identity only from proxies listed for it |
+| [0041](0041-continue-watching-offers-a-series-once-and-moves-on.md) | Continue watching offers a series once, moves on to the next episode, and borrows its cover |
 
 ## Writing a new one
 

@@ -71,8 +71,11 @@ type Progress struct {
 	WrittenAt time.Time
 }
 
-// ContinueWatchingItem is an unfinished title, with enough of the title itself
-// to render a row without a second request.
+// ContinueWatchingItem is a title to carry on with, with enough of the title
+// itself to render a row without a second request: an unfinished title, or the
+// episode that follows the one a series was last left finished on (ADR 0041).
+// The second kind stands at position 0 unless it had been started itself, and
+// carries the finished episode's UpdatedAt.
 //
 // It is a read model rather than a stored one: nothing writes a
 // ContinueWatchingItem, and no table holds one. Progress carries an ItemID and
@@ -93,6 +96,10 @@ type ContinueWatchingItem struct {
 	Title string
 	// SeriesTitle is the series an episode belongs to, and nil for a movie.
 	SeriesTitle *string
+	// SeriesID is the id of the series an episode belongs to, and nil for a
+	// movie. It is what a client groups a series' items by, to show one card
+	// for the series, and what leads from that card to the series' detail.
+	SeriesID *string
 	// SeasonNumber is the episode's season, and nil for a movie.
 	SeasonNumber *int
 	// EpisodeNumber is the episode's season-relative number, and nil for a
@@ -100,6 +107,11 @@ type ContinueWatchingItem struct {
 	EpisodeNumber *int
 	// ImageID is the title's thumbnail, and nil until a scan has generated one.
 	ImageID *string
+	// SeasonImageID is the cover of an episode's season: the thumbnail of the
+	// season's earliest episode that has one, else the series' own. It is nil
+	// for a movie and until a scan has generated either. The library holds no
+	// poster art, so a cover is a borrowed frame (ADR 0041).
+	SeasonImageID *string
 	// PositionSeconds is how far in playback had reached.
 	PositionSeconds float64
 	// DurationSeconds is the runtime the position was recorded against. It comes
