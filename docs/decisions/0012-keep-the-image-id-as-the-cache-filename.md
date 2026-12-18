@@ -5,7 +5,10 @@
 Accepted 2026-09-08, for [#354](https://github.com/juthoff/Media-Player-archive/issues/354).
 Extends [0010](0010-image-ids-are-the-capability.md), which stands: the id is
 still the capability, and this record settles what follows from the id also
-being the name the cached frame is stored under.
+being the name the cached frame is stored under. Extended by
+[0043](0043-read-season-posters-and-compose-them-into-covers.md): the cache
+also holds covers the server composes from a season's poster file, still
+JPEGs of its own making under the same names, modes and checks.
 
 ## Context
 

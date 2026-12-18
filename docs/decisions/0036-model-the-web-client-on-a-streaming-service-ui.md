@@ -7,6 +7,9 @@ Accepted, 2026-12-04, for
 player's controls and the restyling of the pairing and admin screens. Leaves
 [0004](0004-react-pwa-instead-of-native-ios.md), [0005](0005-direct-play-only.md) and
 [0019](0019-select-tracks-in-the-player-and-convert-subtitles-once-at-scan-time.md) standing.
+Extended by [0043](0043-read-season-posters-and-compose-them-into-covers.md): a season's poster
+file, where the library has one, is composed into a 16:9 cover for its Continue watching card;
+the cards stay landscape and a series' own card stays a frame.
 
 ## Context
 
