@@ -228,6 +228,24 @@
 // had its cached thumbnail made from the wrong stream, silently, and only the
 // bump replaces it. See ThumbnailRecipe for the precedent in full.
 //
+// # A cover from a poster
+//
+// ComposePoster is the Thumbnailer's second picture (ADR 0043). It takes a
+// season's poster file, a still image the household put in the library, and
+// returns a 640x360 JPEG: the whole poster, scaled to fit and centred, over a
+// blurred, enlarged copy of itself, so a portrait poster fills a 16:9 card
+// without being cropped. PosterRecipe names that composition as ThumbnailRecipe
+// names a frame's, under a name of its own.
+//
+// It is the same run in every respect that guards one: the poster is opened
+// inside the library root and handed over as a descriptor, the child is the
+// unprivileged, memory-bounded one, the output is capped and checked for the
+// JPEG marker, and no error names the file. What differs is the argv
+// (posterArgs), which admits the JPEG and PNG demuxers and decoders and nothing
+// else, and a cap on the poster's own size (MaxPosterBytes) taken from the
+// descriptor before anything runs. The poster's bytes are decoded and thrown
+// away; what a caller caches was encoded here.
+//
 // The bytes come back on ffmpeg's standard output rather than through a path it
 // was given. So the one process here that parses bytes nobody in this repository
 // wrote is never able to create a file: where the image ends up is the caller's
@@ -457,7 +475,10 @@
 // a file this server will not play to be recorded with a reason a human can act
 // on, and finding the reason means demuxing it. An extraction owes nobody that
 // explanation — a failure costs a picture and nothing branches on why — so it
-// refuses everything outside the family this server plays.
+// refuses everything outside the family this server plays. A poster run is held
+// to the same two flags with a list of its own, the two still-image demuxers,
+// and to -codec_whitelist beside them: a frame run still refuses a still image,
+// and a poster run refuses a film.
 //
 // The frame size used to be a second asymmetry between the two: a probe read
 // a geometry and reported it however implausible, because that number is a

@@ -1,0 +1,223 @@
+package media
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"path/filepath"
+	"strconv"
+)
+
+const (
+	// PosterRecipe names the parameters of the cover ComposePoster makes, and
+	// is what a caller folds into a derived image identifier, on
+	// ThumbnailRecipe's terms: bump it when the cover this package composes
+	// from the same poster would look different, and not for a flag that only
+	// decides which posters yield one. A name of its own, so that a cover and
+	// a frame never share an identifier even for one path, size and time.
+	PosterRecipe = "poster-v1"
+
+	// MaxPosterBytes is the largest poster file ComposePoster hands to ffmpeg.
+	//
+	// A poster is a few hundred kilobytes and a generous one a few megabytes;
+	// sixteen mebibytes admits every real one and keeps a file that merely
+	// carries a poster's name from being read across the network share in
+	// full. It bounds the read, not the decode: -max_pixels and the memory
+	// ceiling bound that, as they do for a frame. Untyped, so a caller can
+	// compare it with a file size without a conversion.
+	MaxPosterBytes = 16 << 20
+
+	// coverWidth is the width of a composed cover in pixels: thumbnailWidth,
+	// so a cover and a frame fill a card alike.
+	coverWidth = thumbnailWidth
+
+	// coverHeight is the height of a composed cover in pixels: 16:9 of
+	// coverWidth, the shape of every card (ADR 0036). Fixed, where a frame's
+	// height follows its film, because a poster has no 16:9 shape to follow.
+	coverHeight = 360
+
+	// coverBlur is the box blur's radius, in pixels of the cover, applied to
+	// the enlarged copy of the poster behind it: wide enough that the
+	// background reads as colour and not as a second, cropped poster.
+	coverBlur = 20
+
+	// coverBlurPasses is how often that blur is applied. Two passes of a box
+	// blur lose the box's hard edges, which one pass leaves visible at this
+	// radius.
+	coverBlurPasses = 2
+
+	// stillImageDemuxers is the -format_whitelist of a poster run: the two
+	// demuxers ffmpeg gives a JPEG and a PNG it recognises by content. They
+	// are the names for a single still read from a descriptor; image2, the
+	// demuxer for a numbered sequence of files, refuses one, and nothing that
+	// can name a further file (a concat script, a playlist) is among them.
+	stillImageDemuxers = "jpeg_pipe,png_pipe"
+
+	// stillImageDecoders is the -codec_whitelist of a poster run: the decoders
+	// for those two formats and no other, so a file one of the demuxers
+	// accepts cannot route its payload to a decoder this package never meant
+	// to expose to a poster.
+	stillImageDecoders = "mjpeg,png"
+)
+
+// ErrPosterTooLarge reports that a poster file is larger than MaxPosterBytes.
+// Nothing was run for it. It costs the season its cover and nothing more.
+var ErrPosterTooLarge = errors.New("media: the poster file exceeded the size limit")
+
+// ComposePoster decodes the still image at relPath under rootPath, a season's
+// poster, and returns a 16:9 cover as JPEG bytes: the whole poster, scaled to
+// fit and centred, over a blurred, enlarged copy of itself (ADR 0043).
+//
+// The file is named and opened the way Extract's is, and for the same reasons:
+// rootPath is the library root's absolute mount point, relPath the
+// slash-relative path beneath it, and what ffmpeg is handed is the descriptor
+// this package opened inside that root, never a path. A poster is untrusted
+// input on a sidecar's terms (ADR 0016) — anyone who can write to the share can
+// write one — so it is decoded by the same unprivileged, memory-bounded child a
+// frame is, under an allow list that admits a JPEG or a PNG and nothing else.
+// What comes back was encoded here; the poster's own bytes go no further.
+//
+// Nothing is written to disk here, as in Extract: where the cover ends up is
+// the caller's decision.
+//
+// An error means there is no cover for this poster, which costs the season its
+// cover and nothing else. It is one of:
+//
+//   - ErrPosterTooLarge, when the file is larger than MaxPosterBytes; nothing
+//     was run
+//   - *ExtractError, matched with errors.As, when ffmpeg ran and refused the
+//     file — one that is neither a JPEG nor a PNG, whatever it is named
+//   - ErrNoFrame, when ffmpeg exited cleanly without writing a JPEG
+//   - ErrNotRegularFile, when something other than a regular file stands where
+//     the walk saw the poster, on Extract's terms
+//   - ErrExtractTooLarge, when ffmpeg wrote more than the cap allows
+//   - ErrExtractInterrupted, when a signal killed it before it could exit
+//   - ErrExtractMemoryLimitFailed, when the memory-limit trampoline could not
+//     apply its ceiling or start ffmpeg
+//   - an fs error, matching fs.ErrNotExist or fs.ErrPermission, when the file
+//     could not be opened
+//   - context.DeadlineExceeded when the run outlived the timeout, or
+//     context.Canceled when the caller cancelled it
+//   - a plain error for a root that is not absolute, a stored path that leaves
+//     it, or an ffmpeg that could not start
+//
+// No error it returns names the file, on the rule the package comment states.
+//
+// NewThumbnailer's construction-time checks prove the frame argv, not this
+// one. An ffmpeg built without a filter or decoder posterArgs names refuses
+// each poster as it comes, logged and retried at the next scan, and costs
+// covers only.
+func (t *Thumbnailer) ComposePoster(ctx context.Context, rootPath, relPath string) ([]byte, error) {
+	name, err := storedName(rootPath, relPath)
+	if err != nil {
+		return nil, err
+	}
+	// Only for the diagnostic logged below; ffmpeg is handed the descriptor.
+	path := filepath.Join(rootPath, name)
+
+	ctx, cancel := context.WithTimeout(ctx, t.timeout)
+	defer cancel()
+
+	file, info, err := openInRoot(rootPath, name)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+
+	// The descriptor's own size, so the cap is on the file ffmpeg will read
+	// and not on whatever the name pointed at when the walk saw it.
+	if info.Size() > MaxPosterBytes {
+		return nil, ErrPosterTooLarge
+	}
+
+	stdout, stderr, runErr := runFFmpeg(ctx, t.binary, t.trampoline, t.runAs, t.logger, file, maxImage, posterArgs)
+
+	// The terminus for ffmpeg's diagnostics, as in Extract: first line only,
+	// logged here and handed no further.
+	if diagnostics := firstLine(stderr.String()); diagnostics != "" {
+		t.logger.WarnContext(ctx, "ffmpeg reported a problem with a poster", "path", path, "output", diagnostics)
+	}
+
+	if runErr != nil {
+		return nil, ffmpegExit(runErr, t.trampoline)
+	}
+	if stdout.overflow {
+		return nil, ErrExtractTooLarge
+	}
+	// A clean exit is not proof of an image, as in Extract: the output is
+	// checked for the JPEG start-of-image marker, so nothing that is not one
+	// is cached under an identifier that says the cover is done.
+	image := stdout.Bytes()
+	if !bytes.HasPrefix(image, jpegMagic) {
+		return nil, ErrNoFrame
+	}
+	return bytes.Clone(image), nil
+}
+
+// posterArgs builds the argv every poster composition runs. Like
+// thumbnailArgs it names no file: -i takes operand, the /dev/fd/N value for
+// the file the caller has already opened, as attachDescriptor derived it.
+//
+// The whitelists and bounds stand before -i and must stay there, for the
+// reason thumbnailArgs gives: they are input options, and past -i they would
+// configure the output and leave the input on libavformat's defaults, which is
+// every demuxer and every protocol. The bounds are a frame's own —
+// maxDecodePixels, maxDecodeAlloc, one thread each for the decoder and the
+// filter graph (-filter_complex_threads, since -filter_threads sizes only a
+// simple -vf graph) — because a poster is decoded on the same machine beside the
+// same stream being served.
+//
+// The filter graph is the composition, and changing how it looks means
+// bumping PosterRecipe. The poster is split in two. One copy is cropped to
+// its own largest 16:9 centre, scaled to the cover and blurred: the
+// background. Cropped before it is scaled, never after: scaling a poster of an
+// extreme shape until it covers the cover would build a frame far larger than
+// the poster itself — a few hundred megabytes for a strip -max_pixels admits —
+// and -max_pixels bounds the decoder, not a filter. This way no frame in the
+// graph is larger than the poster or the cover. The other copy is scaled until
+// it fits inside the cover, to even dimensions because the yuvj420p pinned
+// below is 4:2:0, and laid over the background's centre. So the whole poster
+// shows, whatever its shape, and no bar is left beside it.
+//
+// The graph ends by dropping the poster's colour profile. A decoder hands an
+// embedded ICC profile on as frame side data, the filters carry it, and the
+// MJPEG encoder writes it back out verbatim: bytes the poster's writer chose,
+// in a file getImage serves without a credential. Without it, what is served
+// is pixels this server encoded and nothing else (ADR 0043).
+//
+// -frames:v 1 takes one picture; the output is "-", standard output, with the
+// muxer, encoder, pixel format and quality a frame is written with.
+func posterArgs(operand string) []string {
+	size := strconv.Itoa(coverWidth) + ":" + strconv.Itoa(coverHeight)
+	graph := "split[fill][whole];" +
+		"[fill]crop=w='min(iw,ih*16/9)':h='min(ih,iw*9/16)':exact=1," +
+		"scale=" + size + "," +
+		"boxblur=" + strconv.Itoa(coverBlur) + ":" + strconv.Itoa(coverBlurPasses) + "[background];" +
+		"[whole]scale=" + size + ":force_original_aspect_ratio=decrease:force_divisible_by=2[poster];" +
+		"[background][poster]overlay=(W-w)/2:(H-h)/2," +
+		"sidedata=mode=delete:type=ICC_PROFILE"
+	return []string{
+		"-hide_banner",
+		"-v", "error",
+		"-nostdin",
+		"-filter_threads", "1",
+		// -filter_threads sizes a simple graph (-vf) only; a -filter_complex
+		// graph takes its thread count from this flag, whose default is one
+		// thread per core.
+		"-filter_complex_threads", "1",
+		"-protocol_whitelist", "file",
+		"-format_whitelist", stillImageDemuxers,
+		"-codec_whitelist", stillImageDecoders,
+		"-threads", "1",
+		"-max_pixels", strconv.Itoa(maxDecodePixels),
+		"-max_alloc", strconv.Itoa(maxDecodeAlloc),
+		"-i", operand,
+		"-frames:v", "1",
+		"-filter_complex", graph,
+		"-f", "image2",
+		"-c:v", "mjpeg",
+		"-pix_fmt", "yuvj420p",
+		"-q:v", strconv.Itoa(thumbnailQuality),
+		"-",
+	}
+}

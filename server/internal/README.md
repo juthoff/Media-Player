@@ -21,7 +21,7 @@ contains.
 | `fakeexec/` | Test support only: stages the stand-in `ffprobe`/`ffmpeg` scripts tests exec, without the `text file busy` race `os.WriteFile` has on Linux. Imported from `_test.go` files, never from shipped code. | real |
 | `hostname/` | The rules for the name a request addresses the server by: ASCII-only lowercasing and the spelling names are compared in, the LAN-only zones public DNS cannot answer for, and which configured names sit under a public top-level domain. **No I/O.** | real |
 | `library/` | The domain: movies, series, seasons, episodes. **No I/O.** | real |
-| `media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection, thumbnail extraction and subtitle conversion to WebVTT. | real |
+| `media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection, thumbnail extraction, a season poster composed into a 16:9 cover, and subtitle conversion to WebVTT. | real |
 | `memlimit/` | A re-exec trampoline that bounds a child process's total virtual memory. | real |
 | `naming/` | Path and episode-number parsing, including the per-season absolute-versus-relative detection, and the rules for which names collide as lookalikes. Its text-safety helpers are `textsafe/`'s. | real |
 | `realffmpeg/` | Test support only: the linux-plus-real-binaries skip gates and the 50 MiB-fonts Matroska the memory-ceiling tests of `media/` and `scanner/` share. Imported from `_test.go` files, never from shipped code. | real |
