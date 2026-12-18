@@ -3,7 +3,7 @@
 SQL migrations for the SQLite index. Applied in order at startup, before the server accepts a
 request.
 
-**Status: twenty migrations, all applied.** `0001_initial_schema.sql` creates the nine tables the
+**Status: twenty-one migrations, all applied.** `0001_initial_schema.sql` creates the nine tables the
 index is built on, `0002_device_pairing.sql` adds the two that device pairing needs — `device`
 and `pairing_attempt` — `0003_decode_byte_budget.sql` adds `media_file.pix_fmt` and
 `media_file.bits_per_raw_sample`, the two probe-reported fields the extraction pass's byte-aware
@@ -77,6 +77,11 @@ accepts the next write whatever it carries, and a write without one leaves the s
 `0020_device_approver.sql` gives `device` a nullable `approver_user_id` and `approver_name`, the Home
 Assistant user who approved the device through Ingress (#1295, ADR 0038) — both NULL for a device
 the admin token approved or an operator issued — no backfill: no earlier device had such an approver.
+`0021_season_image.sql` gives `season` a nullable `image_id`, the season's own cover composed from a
+poster file in the library, and a partial index on it in `0018`'s shape, so the owner lookup stays
+an index probe on its fourth table (#75,
+[ADR 0043](../../docs/decisions/0043-read-season-posters-and-compose-them-into-covers.md)) — no
+backfill: a season has no cover of its own until a scan finds its poster.
 `0001` reserved the pairing tables by name and said why they were not written
 yet: their shape depended on how pairing worked, which the contract settled first.
 
@@ -101,7 +106,9 @@ are a file on the server's own disk named by that identifier, and the `image_id`
 already put on `movie`, `series` and `episode` are the whole of what the index has to hold. The live
 set is still enumerable when something needs it: it is those three columns, and
 `internal/storage`'s `ImageRepo` is what needs it — a scan that reconciled every root reads that
-union to decide which cached frames nothing points at any more.
+union to decide which cached frames nothing points at any more. Since `0021` there is a fourth such
+column, on `season`, for a cover composed from the season's poster file: its identifier is derived
+the same way from the poster rather than from a video, and `ImageRepo` reads it with the other three.
 
 `0001`'s own header still says the cache is outstanding, and **it must stay that way.** A migration
 that has run is checksummed, and the runner refuses to start against an index whose recorded

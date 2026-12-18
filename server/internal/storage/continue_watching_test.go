@@ -5,8 +5,9 @@
 //
 // A continue-watching row is a series' card once a client groups the items by
 // SeriesID, so an episode item names its series and carries its season's
-// cover: the frame of the season's lowest-numbered episode that has one and
-// whose file is live, else the series' own frame. And a series whose newest
+// cover: the season's own image where it has one (#75, ADR 0043), else the
+// frame of the season's lowest-numbered episode that has one and whose file is
+// live, else the series' own frame. And a series whose newest
 // position is finished is not done with: the episode after it — the next by
 // number, crossing into the next regular season, with specials (season 0)
 // leading only to later specials — is listed in the finished one's place.
@@ -36,8 +37,16 @@
 //  7. a season whose only frame is a tombstoned episode's takes the series'
 //     frame
 //  8. no frame in the season or on the series leaves the cover nil
+//  36. a season with its own image lists that image as the cover, not its
+//     earliest episode's frame
+//  37. a second season without its own image keeps its borrowed frame, though
+//     the first season of the series has one
+//  38. a season with its own image and no episode frame lists its image, not
+//     the series' frame
 //  9. a film carries neither a series nor a season cover — checks: SeriesID,
 //     SeasonImageID, SeriesTitle and ImageID of the film's item
+//  39. a film carries no season cover though a season in the index has its own
+//     image — checks: SeasonImageID and SeriesID of the film's item
 //
 // Scenarios — TestContinueWatchingNextEpisode, one series per row; every row
 // checks the listed items in order as (episode, PositionSeconds,
@@ -80,6 +89,8 @@
 //     season's cover
 //  32. the first episode of the next season carries that season's cover, not
 //     the finished one's
+//  40. the first episode of the next season carries that season's own image —
+//     not the finished season's image, nor the frame it would borrow
 //
 // Scenarios — TestContinueWatchingMerge, one fixture of two films, an
 // unfinished episode and two series that move on; every row checks the
@@ -152,6 +163,10 @@ type showSpec struct {
 	episodes []episodeSlot
 	// frames are the episodes' own frames; an episode not named has none.
 	frames map[episodeSlot]string
+	// seasonImages are the seasons' own images (ADR 0043), by season number;
+	// a season not named has none, and only a season some episode uses is
+	// written at all.
+	seasonImages map[int]string
 	// tombstoned are the episodes whose file is tombstoned after writing.
 	tombstoned []episodeSlot
 	// noRuntime are the episodes written without a duration_seconds.
@@ -169,8 +184,9 @@ type seededShow struct {
 }
 
 // seedShow writes a series under libraryID as spec describes it: the series
-// with its frame, a season per season number the episodes use, each episode on
-// a file of its own with its frame and runtime, and then the tombstones.
+// with its frame, a season per season number the episodes use with its own
+// image, each episode on a file of its own with its frame and runtime, and
+// then the tombstones.
 func seedShow(t *testing.T, db *storage.DB, libraryID string, spec showSpec) seededShow {
 	t.Helper()
 	ctx := t.Context()
@@ -194,7 +210,11 @@ func seedShow(t *testing.T, db *storage.DB, libraryID string, spec showSpec) see
 	for _, slot := range spec.episodes {
 		season, ok := seasons[slot.season]
 		if !ok {
-			season = seedSeason(t, db, series.ID, slot.season)
+			var image *string
+			if own, ok := spec.seasonImages[slot.season]; ok {
+				image = new(own)
+			}
+			season = seedSeasonImaged(t, db, series.ID, slot.season, image)
 			seasons[slot.season] = season
 		}
 
@@ -329,7 +349,7 @@ func listWatching(t *testing.T, db *storage.DB, profile string) []library.Contin
 
 // TestContinueWatchingSeriesFields checks the series and the season cover an
 // episode item carries, and that a film carries neither. See the file header,
-// scenarios 1 to 9.
+// scenarios 1 to 9 and 36 to 39.
 func TestContinueWatchingSeriesFields(t *testing.T) {
 	t.Parallel()
 
@@ -425,6 +445,46 @@ func TestContinueWatchingSeriesFields(t *testing.T) {
 			watched:   episodeSlot{1, 1},
 			wantCover: nil,
 		},
+		{
+			// Every fallback is framed too — the earliest episode, the watched
+			// one, the series — so a cover from any source but the season's own
+			// image shows as the wrong id.
+			name: "a season with its own image lists that image as the cover, not its earliest episode's frame",
+			show: showSpec{
+				image:        new("img_dark"),
+				episodes:     []episodeSlot{{1, 1}, {1, 2}},
+				frames:       map[episodeSlot]string{{1, 1}: "img_s1e1", {1, 2}: "img_s1e2"},
+				seasonImages: map[int]string{1: "img_season1"},
+			},
+			watched:   episodeSlot{1, 2},
+			wantCover: new("img_season1"),
+		},
+		{
+			// A guard: the image is the season's own, so the first season's
+			// must not become the series' cover for every season.
+			name: "a second season without its own image keeps its borrowed frame, though the first season has one",
+			show: showSpec{
+				image:        new("img_dark"),
+				episodes:     []episodeSlot{{1, 1}, {2, 1}, {2, 2}},
+				frames:       map[episodeSlot]string{{1, 1}: "img_s1e1", {2, 1}: "img_s2e1"},
+				seasonImages: map[int]string{1: "img_season1"},
+			},
+			watched:   episodeSlot{2, 2},
+			wantCover: new("img_s2e1"),
+		},
+		{
+			// A poster and no extracted frame is an ordinary season on a machine
+			// whose frame extraction failed; the series' frame is there so the
+			// season's image is shown to win over the last fallback as well.
+			name: "a season with its own image and no episode frame lists its image, not the series' frame",
+			show: showSpec{
+				image:        new("img_dark"),
+				episodes:     []episodeSlot{{1, 1}},
+				seasonImages: map[int]string{1: "img_season1"},
+			},
+			watched:   episodeSlot{1, 1},
+			wantCover: new("img_season1"),
+		},
 	}
 
 	for _, tc := range tests {
@@ -489,6 +549,42 @@ func TestContinueWatchingSeriesFields(t *testing.T) {
 		}
 		if deref(got.ImageID) != "img_casablanca" {
 			t.Errorf("ImageID = %v, want the film's own img_casablanca", deref(got.ImageID))
+		}
+	})
+
+	t.Run("a film carries no season cover though a season in the index has its own image", func(t *testing.T) {
+		// Attributes checked: SeasonImageID and SeriesID of the film's item.
+		t.Parallel()
+
+		// A guard on the season lookup's correlation: a film's item has no
+		// episode, hence no season, so a lookup not tied to the item's own
+		// season would hand the film whichever season image the index holds.
+		db := openIndex(t)
+		films := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		serien := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+		seedShow(t, db, serien.ID, showSpec{
+			title:        "Dark",
+			episodes:     []episodeSlot{{1, 1}},
+			seasonImages: map[int]string{1: "img_season1"},
+		})
+		film, err := db.Movies().Upsert(t.Context(), library.Movie{
+			LibraryID:   films.ID,
+			MediaFileID: seedFile(t, db, films.ID, "Casablanca.mp4").ID,
+			Title:       "Casablanca",
+			ImageID:     new("img_casablanca"),
+		})
+		if err != nil {
+			t.Fatalf("writing the film: %v", err)
+		}
+		recordAt(t, db, library.HouseholdUserID, library.ItemMovie, film.ID, 600, false, 1)
+
+		items := listWatching(t, db, library.HouseholdUserID)
+		if len(items) != 1 || items[0].ItemID != film.ID {
+			t.Fatalf("ListContinueWatching() returned %+v, want only the film %q", items, film.ID)
+		}
+		if got := items[0]; got.SeasonImageID != nil || got.SeriesID != nil {
+			t.Errorf("the film's item carries cover %v and series %v; want neither",
+				deref(got.SeasonImageID), deref(got.SeriesID))
 		}
 	})
 }
@@ -761,7 +857,7 @@ func TestContinueWatchingNextEpisode(t *testing.T) {
 }
 
 // TestContinueWatchingNextEpisodeItem checks every field of the item a series
-// moves on to. See the file header, scenarios 31 and 32.
+// moves on to. See the file header, scenarios 31, 32 and 40.
 func TestContinueWatchingNextEpisodeItem(t *testing.T) {
 	t.Parallel()
 
@@ -782,6 +878,9 @@ func TestContinueWatchingNextEpisodeItem(t *testing.T) {
 		finished episodeSlot
 		// next is the episode expected in its place.
 		next episodeSlot
+		// seasonImages are the seasons' own images for this row, laid over
+		// spec; nil leaves every season without one.
+		seasonImages map[int]string
 		// wantImage and wantCover are the expected ImageID and SeasonImageID.
 		wantImage, wantCover string
 	}{
@@ -799,6 +898,17 @@ func TestContinueWatchingNextEpisodeItem(t *testing.T) {
 			wantImage: "img_s2e1",
 			wantCover: "img_s2e1",
 		},
+		{
+			// Both seasons have their own image, so the cover is shown to follow
+			// the offered episode's season rather than the finished one's, and to
+			// be the season's image rather than the frame it would borrow.
+			name:         "the first episode of the next season carries that season's own image",
+			finished:     episodeSlot{1, 2},
+			next:         episodeSlot{2, 1},
+			seasonImages: map[int]string{1: "img_season1", 2: "img_season2"},
+			wantImage:    "img_s2e1",
+			wantCover:    "img_season2",
+		},
 	}
 
 	for _, tc := range tests {
@@ -810,7 +920,10 @@ func TestContinueWatchingNextEpisodeItem(t *testing.T) {
 
 			db := openIndex(t)
 			serien := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
-			show := seedShow(t, db, serien.ID, spec)
+			// A copy per row: spec is shared by every parallel row.
+			rowSpec := spec
+			rowSpec.seasonImages = tc.seasonImages
+			show := seedShow(t, db, serien.ID, rowSpec)
 			recordAt(t, db, library.HouseholdUserID, library.ItemEpisode,
 				show.episodes[tc.finished].ID, progressRuntime, true, 10)
 

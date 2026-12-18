@@ -1300,6 +1300,9 @@ func (rp *rootPass) upsertSeason(
 	// Description is nothing to fall back to.
 	have, known := rp.index.seasons[seriesID][parsed.Number]
 	want.Description = desc.resolve(descriptionKey, have.Description)
+	// Carried, so a write for any other reason does not clear a stored cover:
+	// SeasonRepo.Upsert overwrites image_id, a nil included.
+	want.ImageID = have.ImageID
 	if known && have.FolderName == want.FolderName &&
 		samePtr(have.Title, want.Title) && have.NumberingMode == want.NumberingMode &&
 		samePtr(have.Description, want.Description) {

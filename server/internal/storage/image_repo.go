@@ -10,13 +10,14 @@ import (
 // The one repository here that is not a table's. There is no image table and
 // there is deliberately none: an image is a file on the server's own disk named
 // by an identifier derived from the file it was taken from, and the index's
-// whole record of it is the image_id column on movie, series and episode.
+// whole record of it is the image_id column on movie, series, episode and,
+// for a cover composed from a poster (ADR 0043), season.
 // server/migrations/README.md settles that and says what follows from it — the
-// live set is still enumerable, and it is those three columns.
+// live set is still enumerable, and it is those four columns.
 //
 // So this is a repository over a set the index expresses rather than over a row
 // it holds. The alternative shapes are both worse: a method on MovieRepo would
-// give a film's repository a query that reads two other tables, and three List
+// give a film's repository a query that reads three other tables, and four List
 // calls merged by the caller would put "which tables carry an image" above this
 // package, which is the one thing internal/storage's documentation says nothing
 // above it knows.
@@ -30,7 +31,7 @@ type ImageRepo struct {
 // A set rather than a slice, because the only caller asks it one question per
 // file in the thumbnail cache and would otherwise build this map itself.
 //
-// The three arms are deduplicated by SQLite rather than by the loop below: a
+// The four arms are deduplicated by SQLite rather than by the loop below: a
 // series carries the identifier of one of its own episodes, so the same value
 // legitimately appears twice, and a plain UNION — not UNION ALL — is what a set
 // wants and costs nothing at this size.
@@ -61,13 +62,18 @@ type ImageRepo struct {
 // costs one extraction: thumbnailAll finds its frame missing from the cache
 // and grabs it again — and until that succeeds, carryImage leaves the row
 // naming a frame that is no longer there.
+//
+// A season speaks for its own cover on the terms SeasonRepo.ListBySeries lists
+// it by (liveSeasonEpisodeExists): while it has an episode whose file is still
+// there, or no episode rows at all.
 func (r *ImageRepo) ReferencedIDs(ctx context.Context) (map[string]struct{}, error) {
 	// INVARIANT: every table carrying an image_id needs an arm here. An
 	// identifier missing from this set is not a short list — it is a file the
 	// thumbnail sweep unlinks on the next scan that covered every root, so a
 	// fourth title table added without a fourth arm deletes live frames
 	// silently. 0001_initial_schema.sql's note on image_id having no foreign key
-	// is where a new one would arrive from.
+	// is where a new one would arrive from; season's, the fourth, came with
+	// 0021.
 	//
 	// The series arm reuses liveEpisodeExists rather than restating it, so this
 	// set and SeriesRepo's listing cannot disagree about which series is shown.
@@ -81,7 +87,10 @@ func (r *ImageRepo) ReferencedIDs(ctx context.Context) (map[string]struct{}, err
 		UNION
 		SELECT e.image_id FROM episode e
 		  JOIN media_file mf ON mf.id = e.media_file_id AND mf.deleted_at IS NULL
-		 WHERE e.image_id IS NOT NULL`)
+		 WHERE e.image_id IS NOT NULL
+		UNION
+		SELECT s.image_id FROM season s
+		 WHERE s.image_id IS NOT NULL AND `+liveSeasonEpisodeExists)
 	if err != nil {
 		return nil, fmt.Errorf("reading the thumbnails still in use: %w", translate(err))
 	}
@@ -108,8 +117,8 @@ func (r *ImageRepo) ReferencedIDs(ctx context.Context) (map[string]struct{}, err
 // getImage asks this before serving a cached frame, so that a frame only
 // titles under a root this boot was not configured with carry is refused the
 // way the catalog hides those titles (#639). A movie and a series answer with
-// their own library_id; an episode with its series', which is the column the
-// API's configured check asks of every title.
+// their own library_id; an episode and a season with their series', which is
+// the column the API's configured check asks of every title.
 //
 // Every row counts, a title whose media file is tombstoned included, unlike
 // ReferencedIDs: the question here is which roots a frame belongs to, not
@@ -118,7 +127,7 @@ func (r *ImageRepo) OwningLibraries(ctx context.Context, id string) ([]string, e
 	// INVARIANT: an arm per table carrying an image_id, as in ReferencedIDs. A
 	// table missing here leaves its titles' frames unowned, and an unowned
 	// frame is served whichever roots are configured. Each arm is also an index
-	// probe (0018's partial indexes on image_id), because getImage runs this
+	// probe (0018's partial indexes on image_id, and 0021's on season), because getImage runs this
 	// unauthenticated for any id: a new carrying table needs an index as well
 	// as an arm, which TestOwningLibrariesQueryPlan enforces.
 	return owningLibraries(ctx, r.db, "the libraries a thumbnail belongs to", imageOwnersQuery, id)
@@ -134,7 +143,11 @@ const imageOwnersQuery = `
 		UNION
 		SELECT s.library_id FROM episode e
 		  JOIN series s ON s.id = e.series_id
-		 WHERE e.image_id = ?1`
+		 WHERE e.image_id = ?1
+		UNION
+		SELECT s.library_id FROM season sn
+		  JOIN series s ON s.id = sn.series_id
+		 WHERE sn.image_id = ?1`
 
 // owningLibraries runs query, which must select one library_id column and
 // take its single argument as ?1, with arg, and returns every identifier it

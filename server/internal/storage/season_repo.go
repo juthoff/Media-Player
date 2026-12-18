@@ -14,7 +14,7 @@ import (
 // list both select lists below are built from, so a column added here is both
 // written and read (#1431).
 const seasonBareColumns = `id, series_id, number, folder_name, title,
-	numbering_mode, description, added_at, updated_at`
+	numbering_mode, description, added_at, updated_at, image_id`
 
 // seasonColumnsLean is seasonBareColumns qualified against the s alias — the
 // season without the correlated episode_count subquery seasonColumns adds, for
@@ -69,16 +69,19 @@ func (r *SeasonRepo) Upsert(ctx context.Context, season library.Season) (library
 
 		_, err = tx.ExecContext(ctx, `
 			INSERT INTO season (`+seasonBareColumns+`)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET
 				folder_name = excluded.folder_name,
 				title = excluded.title,
 				numbering_mode = excluded.numbering_mode,
 				description = excluded.description,
-				updated_at = excluded.updated_at`,
+				updated_at = excluded.updated_at,
+				-- Overwritten, a NULL included: a season whose poster is gone
+				-- loses its cover with the write that says so (ADR 0043).
+				image_id = excluded.image_id`,
 			stored.ID, stored.SeriesID, stored.Number, stored.FolderName,
 			nullString(stored.Title), string(stored.NumberingMode), nullString(stored.Description),
-			formatTime(stored.AddedAt), formatTime(stored.UpdatedAt))
+			formatTime(stored.AddedAt), formatTime(stored.UpdatedAt), nullString(stored.ImageID))
 		return err
 	})
 	if err != nil {
@@ -111,31 +114,40 @@ func (r *SeasonRepo) Upsert(ctx context.Context, season library.Season) (library
 // nothing from never stopped doing, and the same way this one did before its
 // row was ever allowed to outlive its episodes.
 func (r *SeasonRepo) ListBySeries(ctx context.Context, seriesID string) ([]library.Season, error) {
+	// INVARIANT: liveSeasonEpisodeExists and seasonColumns' own episode_count
+	// subquery must keep agreeing on what "live" means (mf.deleted_at IS NULL).
+	// Together they guarantee a season this query returns has episode_count >= 1
+	// or no episode rows at all — never episode_count = 0 with hidden rows
+	// underneath. Change one without the other and that stops holding, silently.
 	return r.list(ctx, scanSeason, `
 		SELECT `+seasonColumns+` FROM season s
 		WHERE s.series_id = ?
-		  -- INVARIANT: this "live episode" test and seasonColumns' own episode_count
-		  -- subquery must keep agreeing on what "live" means (mf.deleted_at IS NULL).
-		  -- Together they guarantee a season this query returns has episode_count >= 1
-		  -- or no episode rows at all — never episode_count = 0 with hidden rows
-		  -- underneath. Change one without the other and that stops holding, silently.
-		  AND (
-		    NOT EXISTS (SELECT 1 FROM episode WHERE episode.season_id = s.id)
-		    OR EXISTS (
-		      -- mf here is this subquery's own alias, a separate scope from the mf
-		      -- seasonColumns' correlated subquery introduces above for episode_count
-		      -- — the two never collide today only because both stay correlated
-		      -- subqueries. A rewrite that joins media_file AS mf at this query's top
-		      -- level instead would still parse, but silently stop being the same join
-		      -- seasonColumns computes its count from.
-		      SELECT 1 FROM episode
-		      JOIN media_file mf ON mf.id = episode.media_file_id AND mf.deleted_at IS NULL
-		      WHERE episode.season_id = s.id
-		    )
-		  )
+		  AND `+liveSeasonEpisodeExists+`
 		ORDER BY s.number`,
 		seriesID)
 }
+
+// liveSeasonEpisodeExists is the test ListBySeries lists a season by, written
+// against the alias s: the season has no episode rows at all, or at least one
+// whose media file is not tombstoned. ImageRepo.ReferencedIDs holds a season's
+// own cover to the same test, so a cover is kept exactly as long as its season
+// would still be shown (#374's rule for a frame, applied to a cover); a season
+// whose every episode is tombstoned loses its cover to the next sweep, and a
+// file that comes back costs one composition.
+//
+// The mf in it is its own alias, a separate scope from the mf seasonColumns'
+// correlated subquery introduces for episode_count — the two never collide
+// today only because both stay correlated subqueries. A rewrite that joins
+// media_file AS mf at a query's top level instead would still parse, but
+// silently stop being the same join seasonColumns computes its count from.
+const liveSeasonEpisodeExists = `(
+	NOT EXISTS (SELECT 1 FROM episode WHERE episode.season_id = s.id)
+	OR EXISTS (
+		SELECT 1 FROM episode
+		JOIN media_file mf ON mf.id = episode.media_file_id AND mf.deleted_at IS NULL
+		WHERE episode.season_id = s.id
+	)
+)`
 
 // ListByLibraryLean returns every season under a root, grouped by series and
 // ordered by season number within each, without EpisodeCount — the whole-root
@@ -262,10 +274,11 @@ func scanSeason(row rowScanner) (library.Season, error) {
 		desc     sql.NullString
 		addedAt  string
 		updated  string
+		image    sql.NullString
 		episodes int
 	)
 	err := row.Scan(&season.ID, &season.SeriesID, &season.Number, &season.FolderName,
-		&title, &mode, &desc, &addedAt, &updated, &episodes)
+		&title, &mode, &desc, &addedAt, &updated, &image, &episodes)
 	if err != nil {
 		return library.Season{}, err
 	}
@@ -273,6 +286,7 @@ func scanSeason(row rowScanner) (library.Season, error) {
 	season.Title = stringPtr(title)
 	season.NumberingMode = library.NumberingMode(mode)
 	season.Description = stringPtr(desc)
+	season.ImageID = stringPtr(image)
 	season.EpisodeCount = episodes
 
 	if season.AddedAt, err = parseTime(addedAt); err != nil {
@@ -296,9 +310,10 @@ func scanSeasonLean(row rowScanner) (library.Season, error) {
 		desc    sql.NullString
 		addedAt string
 		updated string
+		image   sql.NullString
 	)
 	err := row.Scan(&season.ID, &season.SeriesID, &season.Number, &season.FolderName,
-		&title, &mode, &desc, &addedAt, &updated)
+		&title, &mode, &desc, &addedAt, &updated, &image)
 	if err != nil {
 		return library.Season{}, err
 	}
@@ -306,6 +321,7 @@ func scanSeasonLean(row rowScanner) (library.Season, error) {
 	season.Title = stringPtr(title)
 	season.NumberingMode = library.NumberingMode(mode)
 	season.Description = stringPtr(desc)
+	season.ImageID = stringPtr(image)
 
 	if season.AddedAt, err = parseTime(addedAt); err != nil {
 		return library.Season{}, err
