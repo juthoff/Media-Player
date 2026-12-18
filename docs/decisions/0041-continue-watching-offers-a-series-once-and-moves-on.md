@@ -7,6 +7,9 @@ Accepted 2026-12-17, for [#54](https://github.com/juthoff/Media-Player/issues/54
 with a Continue watching row of 16:9 frame cards, and there is no poster art. Extended by
 [0042](0042-the-series-button-follows-an-episode-left-at-zero.md), which settles what the series'
 button does with an episode left at 0 and accepts one same-second tie between the two rules.
+Extended by [0043](0043-read-season-posters-and-compose-them-into-covers.md), which takes up the
+poster files this record left as a follow-up: a season with one shows it, composed into a 16:9
+cover, and a season without keeps the borrowed frame decided here.
 
 ## Context
 
