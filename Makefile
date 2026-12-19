@@ -408,10 +408,13 @@ test-race:
 # targets this fails loudly rather than skipping.
 # -count=1 is load-bearing here for test-server's reason and for one of its own:
 # the detector only reports races it observes, so a cached green run proves nothing.
-# -timeout 30m: the scanner package's cap-sized fixtures (200,000-entry walks,
+# -timeout 45m: the scanner package's cap-sized fixtures (200,000-entry walks,
 # pruned-byte floods) run several times slower under the detector and take the
 # package past go test's 10m default; test-server keeps that default as its guard.
-	CGO_ENABLED=1 $(GO) test -C $(SERVER_DIR) -race -count=1 -timeout 30m ./...
+# They also take turns on one slot (serializeHeavyFixture), so the package's wall
+# time is their sum: 20-28 minutes on a hosted runner by December 2026, which
+# crossed the 30m this was set to before.
+	CGO_ENABLED=1 $(GO) test -C $(SERVER_DIR) -race -count=1 -timeout 45m ./...
 
 # The media tests that need uid 0 (#1162): the child-uid, readability and
 # descriptor-confirmation scenarios skip themselves for any other user, and CI

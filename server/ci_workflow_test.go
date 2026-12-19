@@ -128,7 +128,7 @@
 //     `npm ci`, so the race run executes the same Go suite as `make test`
 //     instead of skipping the media and node_modules-dependent tests
 //     14c. Timeout — checks: that job's `timeout-minutes` decodes as an integer
-//     of at least 40: the Makefile's `go test -timeout 30m` plus 10 minutes for
+//     of at least 55: the Makefile's `go test -timeout 45m` plus 10 minutes for
 //     the setup and compile that timeout does not count, so go test's own
 //     timeout panic and its goroutine dump fire before GitHub kills the job
 //     14d. Separation — checks: the job that runs `make test-race` is not the
@@ -944,16 +944,16 @@ func ciMakeTestRaceStep(t *testing.T, wf workflow) (string, int) {
 	return workflowRunStep(t, wf, ciWorkflowPath, "make test-race")
 }
 
-// ciRaceGoTestTimeoutMinutes is the `go test -timeout 30m` of the Makefile's
+// ciRaceGoTestTimeoutMinutes is the `go test -timeout 45m` of the Makefile's
 // test-race recipe, in minutes: the job running `make test-race` must outlast
 // it, so go test's own timeout panic, with its goroutine dump, is what ends a
 // hung run.
-const ciRaceGoTestTimeoutMinutes = 30
+const ciRaceGoTestTimeoutMinutes = 45
 
 // ciRaceSetupHeadroomMinutes is the time the race job needs on top of
 // ciRaceGoTestTimeoutMinutes before any test binary starts: checkout, the two
 // toolchains, apt, npm ci and the race-instrumented compile, none of which go
-// test's timeout counts. A job limit of 31 would let GitHub cancel the job
+// test's timeout counts. A job limit of 46 would let GitHub cancel the job
 // before go test's panic could fire.
 const ciRaceSetupHeadroomMinutes = 10
 
@@ -1014,7 +1014,7 @@ func TestCIWorkflowPreparesTheRunnerBeforeMakeTestRace(t *testing.T) {
 }
 
 // TestCIWorkflowRaceJobOutlastsGoTestTimeout pins scenario 14c: the job that
-// runs `make test-race` gives go test's 30-minute timeout room to fire first,
+// runs `make test-race` gives go test's 45-minute timeout room to fire first,
 // after the setup and compile time that timeout does not count.
 func TestCIWorkflowRaceJobOutlastsGoTestTimeout(t *testing.T) {
 	t.Parallel()
@@ -1024,7 +1024,7 @@ func TestCIWorkflowRaceJobOutlastsGoTestTimeout(t *testing.T) {
 	raw := wf.Jobs[jobID].TimeoutMinutes
 
 	// Attributes checked: the job's TimeoutMinutes decodes as an int of at
-	// least 30 plus the setup headroom
+	// least 45 plus the setup headroom
 	want := ciRaceGoTestTimeoutMinutes + ciRaceSetupHeadroomMinutes
 	minutes, ok := raw.(int)
 	if !ok {

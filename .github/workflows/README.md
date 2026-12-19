@@ -89,7 +89,7 @@ and nothing in the workflow sets `continue-on-error`.
   runner image already ships the `gcc` cgo needs (#699). It prepares the runner exactly as `test`
   does, so the race run covers the same suite instead of skipping the media and `node_modules`
   tests. It sits beside the gate rather than after it because it takes several times longer. Its
-  `timeout-minutes: 45` stays above the target's `go test -timeout 30m`, so a hung test ends in
+  `timeout-minutes: 60` stays above the target's `go test -timeout 45m`, so a hung test ends in
   go test's own panic and goroutine dump instead of a bare job cancellation.
 - **A GitHub-hosted runner, never a container.** Hosted runners run as the non-root `runner`
   user. Several media and scanner tests skip under `os.Geteuid() == 0`, because root can read a
