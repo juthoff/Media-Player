@@ -8,7 +8,10 @@ cover arrives as `seasonImageId`, and a season with no poster keeps the frame 00
 Extends [0036](0036-model-the-web-client-on-a-streaming-service-ui.md), which stands: every card
 is a landscape 16:9 card, and a series' own card is still a frame. Extends
 [0012](0012-keep-the-image-id-as-the-cache-filename.md), which stands: the id is still the cached
-file's name, and `getImage` still serves only JPEGs this server made.
+file's name, and `getImage` still serves only JPEGs this server made. Superseded in part by
+[0044](0044-read-a-series-poster-as-the-series-image.md): a series' poster is read after all and
+becomes the series' image, a season without a poster of its own takes it, and a season's folder
+accepts `folder` and `cover` beside `poster`.
 
 ## Context
 

@@ -186,6 +186,89 @@ func (r *ProgressRepo) ListEpisodesBySeries(ctx context.Context, userID, seriesI
 	return all, nil
 }
 
+// seasonCover is one row of ListCurrentSeasonCovers: a series and the cover of
+// the season the profile is in.
+type seasonCover struct {
+	// seriesID is the series the cover is for.
+	seriesID string
+	// imageID is the cover its current season carries.
+	imageID string
+}
+
+// scanSeasonCover reads one ListCurrentSeasonCovers row.
+func scanSeasonCover(row rowScanner) (seasonCover, error) {
+	var cover seasonCover
+	err := row.Scan(&cover.seriesID, &cover.imageID)
+	return cover, err
+}
+
+// ListCurrentSeasonCovers returns, by series identifier, the cover of the
+// season a profile is in (ADR 0045), for one series or, with an empty
+// seriesID, for all of them. A series is absent where its current season has
+// no cover, and where it has no regular season at all: its caller then shows
+// the image the series row stores.
+//
+// The current season is the lowest-numbered regular season with an episode
+// that can still play and that the profile has not finished, and, once every
+// such episode is finished, the highest-numbered regular season that has one —
+// where the profile stopped. A special (season 0) is never it, on ADR 0041's
+// rule that the specials are no part of a series' run. An episode whose file
+// is tombstoned counts neither as watched nor as still to watch, as in
+// listNextEpisodes, so a season that has lost every file is passed over.
+//
+// One query whatever the number of series: a listing overlays the result on
+// the rows it already holds instead of asking per series. It reads the cover a
+// season row stores and nothing else — a season with no poster borrows no
+// frame here, unlike seasonCoverColumn, because the series' own stored image
+// is the better fallback for a series card.
+func (r *ProgressRepo) ListCurrentSeasonCovers(ctx context.Context, userID, seriesID string) (map[string]string, error) {
+	scope, args := "", []any{userID}
+	if seriesID != "" {
+		scope = ` AND e.series_id = ?`
+		args = append(args, seriesID)
+	}
+	covers, err := queryAll(ctx, r.db.reader, scanSeasonCover, `
+		WITH regular AS (
+			-- One row per regular season that still has a file. finished is 1
+			-- only when every one of its playable episodes is completed: p is
+			-- NULL for an episode never played, which counts as unfinished.
+			SELECT e.series_id, e.season_id, e.season_number,
+			       MIN(COALESCE(p.completed, 0)) AS finished
+			FROM episode e
+			JOIN media_file mf ON mf.id = e.media_file_id AND mf.deleted_at IS NULL
+			LEFT JOIN progress p
+			  ON p.user_id = ? AND p.item_type = 'episode' AND p.item_id = e.id
+			WHERE e.season_number >= 1`+scope+`
+			GROUP BY e.series_id, e.season_id, e.season_number
+		),
+		ranked AS (
+			SELECT series_id, season_id,
+			       ROW_NUMBER() OVER (
+			           PARTITION BY series_id
+			           -- Unfinished seasons first, the lowest of them; among
+			           -- finished ones the highest. season_id settles two
+			           -- folders that claim one number.
+			           ORDER BY finished,
+			                    CASE WHEN finished = 0 THEN season_number ELSE -season_number END,
+			                    season_id
+			       ) AS choice
+			FROM regular
+		)
+		SELECT pick.series_id, sn.image_id
+		FROM ranked pick
+		JOIN season sn ON sn.id = pick.season_id
+		WHERE pick.choice = 1 AND sn.image_id IS NOT NULL`,
+		args...)
+	if err != nil {
+		return nil, fmt.Errorf("listing the current seasons' covers: %w", translate(err))
+	}
+	bySeries := make(map[string]string, len(covers))
+	for _, cover := range covers {
+		bySeries[cover.seriesID] = cover.imageID
+	}
+	return bySeries, nil
+}
+
 // ListContinueWatching returns the titles a profile has to carry on with, the
 // title itself joined on, most recently watched first, at most limit of them:
 // its unfinished titles and, for every series last left on a finished episode,

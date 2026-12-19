@@ -1,49 +1,65 @@
 // Tests for posterFor, the rule that decides by its path alone whether a file
-// the walk meets is a season's poster, and for the three pieces of the cover
-// pass a scan cannot be driven into cheaply from outside: covers.resolve's
-// answer where no composition happens, openCovers' refusals to judge, and
-// posterRefused's classification of a composition's error (ADR 0043, #75).
+// the walk meets is a season's or a series' poster, and for the pieces of the
+// cover pass a scan cannot be driven into cheaply from outside: covers.resolve's
+// and covers.series' answers where no composition happens, what openCovers
+// hands a scan that cannot say which posters exist and one that cannot compose
+// them, and posterRefused's classification of a composition's error (ADR 0043,
+// #75, #86).
 //
 // Package scanner, not scanner_test: posterFor, posterKey, covers, openCovers
 // and posterRefused are unexported. posterFor and posterRefused are pure
-// functions, so a table states them more plainly than a scan could; openCovers
-// and resolve are handed a rootPass built by hand, as
+// functions, so a table states them more plainly than a scan could; openCovers,
+// resolve and series are handed a rootPass built by hand, as
 // thumbnailcache_internal_test.go hands thumbnailAll one. poster_test.go covers
 // what a scan does with the files these rules accept.
 //
 // Scenarios:
 //  1. a poster inside a season folder is recognised — checks: the ok result,
-//     and posterKey.series, posterKey.folder and posterKey.number (0) for
-//     poster.jpg, .jpeg and .png, any case of name and extension, a German
-//     season folder and a non-ASCII series name
+//     and posterKey.series, posterKey.folder, posterKey.number (0) and
+//     posterKey.whole (false) for poster, folder and cover with .jpg, .jpeg
+//     and .png, any case of name and extension, a German season folder and a
+//     non-ASCII series name
 //  2. a numbered poster beside the season folders is recognised — checks: the
-//     ok result, and posterKey.series, posterKey.folder ("") and
-//     posterKey.number for season01, season1, season00, season0, four digits,
-//     season-specials (season 0), and any case of name and extension
-//  3. everything else is not a season's poster — checks: the ok result is
-//     false, and the zero posterKey, for any poster shape in a movie library;
-//     a series' own poster.jpg; a poster at the root or three folders deep; a
-//     numbered poster inside a season folder or at the root; another image
-//     extension; another artwork name; season-poster with no number; five
-//     digits; a separator between season and its digits; non-ASCII digits; a
-//     name with something before or after the expected one; and the empty path
+//     ok result, and posterKey.series, posterKey.folder (""),
+//     posterKey.number and posterKey.whole (false) for season01, season1,
+//     season00, season0, four digits, season-specials (season 0), and any
+//     case of name and extension
+//  3. everything else is not a poster this server reads — checks: the ok
+//     result is false, and the zero posterKey, for any poster, folder or
+//     cover shape in a movie library; any of the three at the root or three
+//     folders deep; a numbered poster inside a season folder or at the root;
+//     another image extension; another artwork name (fanart, banner,
+//     landscape); a numbered name with cover rather than poster;
+//     season-poster with no number; five digits; a separator between season
+//     and its digits; non-ASCII digits; a name with something before or after
+//     the expected one; an empty series folder name; and the empty path
 //  4. resolve answers without composing wherever it can — checks: the
 //     *string it returns and its error, for a nil covers (the stored value,
 //     a cover or nil), an empty covers (nil), a poster for another season or
 //     another series (nil), a season folder poster the walk could not stat
-//     (the stored value, and no fall back to a numbered poster beside it), a
-//     season reached through its number alone (the stored value), a season
-//     with no folder beside a folder's poster (nil), a cancelled context (the
-//     stored value), and a refused image-id key (nil and
-//     library.ErrNoImageIDKey, passed through bare)
-//  5. openCovers refuses to judge where a scan cannot, and otherwise gathers
-//     the posters without composing any — checks: whether it returns nil;
-//     for a non-nil result, each posterKey's relPath in covers.posters, the
-//     first in path order where two files claim one key; and that the fake
-//     ffmpeg was never forked — for a truncated walk and one that spent its
-//     pruned-byte budget, with and without posters, a root with no poster and
-//     no thumbnailer, posters with no thumbnailer, a cache path that is a
-//     regular file, and posters with a usable cache
+//     (the stored value, and no fall back to a numbered poster or the
+//     series' poster beside it), a season reached through its number alone
+//     (the stored value, and no fall back to the series' poster), a season
+//     with no folder beside a folder's poster (nil), a season with no poster
+//     of its own reached through the series' poster (the stored value when
+//     unstatted, library.ErrNoImageIDKey when statted, proving it was
+//     asked), another series' poster (nil), a cancelled context (the stored
+//     value), a refused image-id key (nil and library.ErrNoImageIDKey,
+//     passed through bare), and a covers that holds posters but no cache
+//     directory, a scan that cannot compose (the stored value for a season
+//     whose own or whose series' poster is there, nil for a season no poster
+//     reaches)
+//  5. openCovers returns nil where a scan cannot say which posters exist, and
+//     otherwise gathers the posters without composing any — checks: whether
+//     it returns nil; for a non-nil result, each posterKey's relPath in
+//     covers.posters — poster before folder before cover, then the first in
+//     path order, where several files claim one key, in a series folder and
+//     in a season folder alike — and whether covers.cache holds a directory;
+//     and that the fake ffmpeg was never forked — for a truncated walk and
+//     one that spent its pruned-byte budget, with and without posters, a root
+//     with no poster and no thumbnailer, posters with no thumbnailer and a
+//     cache path that is a regular file (the posters, ranked, and no cache),
+//     and posters with a usable cache
 //  6. posterRefused tells a fact about the poster from a fact about the
 //     moment — checks: its answer, bare and wrapped with %w, for
 //     media.ErrPosterTooLarge, a *media.ExtractError, media.ErrNoFrame,
@@ -51,6 +67,37 @@
 //     fs.ErrPermission, fs.ErrNotExist, context.DeadlineExceeded,
 //     context.Canceled, media.ErrExtractInterrupted,
 //     media.ErrExtractMemoryLimitFailed and a plain error (false)
+//  7. a series' own poster, folder or cover image directly in its folder is
+//     the series' poster — checks: the ok result, and posterKey.series (as
+//     written), posterKey.folder (""), posterKey.number (0) and
+//     posterKey.whole (true), for each of the three names, each extension,
+//     any case, and a non-ASCII series name
+//  8. series answers without composing wherever it can — checks: the *string
+//     it returns and its error, for a nil covers (the stored image when there
+//     is one, else the frame), an empty covers (the frame, never the stored
+//     cover), a poster of another series or of one of the series' seasons
+//     only (the frame), a series poster the walk could not stat and a
+//     cancelled context (the stored image when there is one, else the
+//     frame), a refused image-id key (library.ErrNoImageIDKey, proving the
+//     series' poster was asked for), and a covers that holds posters but no
+//     cache directory (the stored image, else the frame, while the series'
+//     poster is there; the frame over a stored image when it is not)
+//  9. a poster the walk could not stat is warned about where it is asked for,
+//     and counted as kept in the summary close logs — checks, through series
+//     and through resolve: the number of WARN records whose msg is
+//     unexaminedPosterMessage before close, and their library and file
+//     attributes; after close, the number of records whose msg is
+//     posterSummaryMessage, its level, and its library, composed, cached,
+//     refused and kept attributes
+//  10. a covers that knows posters and cannot compose them warns once for the
+//     root however many posters are asked about, and counts each as kept —
+//     checks, for two series each with its own poster: the number of WARN
+//     records whose msg is noCacheMessage before close, and its library
+//     attribute; after close, the summary's level and its library, composed,
+//     cached, refused and kept attributes
+//  11. series asked for a series folder with no poster of its own, in a root
+//     whose other series have one, logs nothing at INFO or WARN — checks: the
+//     number of records at either level before close (DEBUG is not counted)
 //
 // Out of scope:
 //   - Whether the folder a poster sits in is a season folder naming
@@ -59,23 +106,36 @@
 //     asks it through a scan.
 //   - A dot-named poster: the walk drops a hidden file before it would ever ask
 //     (walkRoot's isHidden), and poster_test.go pins that it stays dropped.
-//   - resolve's arms that compose — a cache hit, a composition, a refusal and
-//     a failed cache write — and cover's own body: each needs a real
-//     thumbnailer and cache, which poster_test.go's scans provide.
+//   - resolve's and series' arms that compose — a cache hit, a composition, a
+//     refusal and a failed cache write — and cover's own body: each needs a
+//     real thumbnailer and cache, which poster_test.go's scans provide. So
+//     does series' answer for a refused poster (the frame) and a ready one
+//     (the cover's identifier).
 //   - openCovers when MkdirAll succeeds but tightenThumbnailDir refuses the
 //     directory: that refusal is thumbnailcache_internal_test.go's scenarios 1
-//     and 8, and the nil it leads to here is the same nil scenario 5's regular
-//     file reaches through MkdirAll.
+//     and 8, and the covers with no cache it leads to here is the same one
+//     scenario 5's regular file reaches through MkdirAll.
+//   - The summary's series and seasons attributes in scenarios 9 and 10: what
+//     they count for a kept poster is not specified; poster_test.go pins them
+//     where a cover is composed, found in the cache, or refused.
+//   - A nil covers, a scan whose walk was truncated with posters in it: a nil
+//     receiver has no pass to log through, and staging the truncated walk
+//     black-box is thumbnail_test.go's scenario 43's cost.
 package scanner
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,7 +144,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
-// TestPosterFor covers scenarios 1 to 3. See the file header.
+// TestPosterFor covers scenarios 1 to 3 and 7. See the file header.
 func TestPosterFor(t *testing.T) {
 	t.Parallel()
 
@@ -142,6 +202,78 @@ func TestPosterFor(t *testing.T) {
 			relPath: "Haus des Geldes – Teil Zwei/Staffel 01/poster.jpg",
 			kind:    library.TypeSeries,
 			wantKey: posterKey{series: "Haus des Geldes – Teil Zwei", folder: "Staffel 01"},
+			wantOK:  true,
+		},
+		{
+			name:    "folder.jpg inside a season folder",
+			relPath: "Dark/Staffel 01/folder.jpg",
+			kind:    library.TypeSeries,
+			wantKey: posterKey{series: "Dark", folder: "Staffel 01"},
+			wantOK:  true,
+		},
+		{
+			name:    "cover.png inside a season folder",
+			relPath: "Dark/Staffel 01/cover.png",
+			kind:    library.TypeSeries,
+			wantKey: posterKey{series: "Dark", folder: "Staffel 01"},
+			wantOK:  true,
+		},
+		{
+			name:    "Folder.JPEG in any case inside a season folder",
+			relPath: "Dark/Staffel 02/Folder.JPEG",
+			kind:    library.TypeSeries,
+			wantKey: posterKey{series: "Dark", folder: "Staffel 02"},
+			wantOK:  true,
+		},
+		{
+			name:    "COVER.JPG in upper case inside a season folder",
+			relPath: "Dark/Staffel 03/COVER.JPG",
+			kind:    library.TypeSeries,
+			wantKey: posterKey{series: "Dark", folder: "Staffel 03"},
+			wantOK:  true,
+		},
+
+		// Scenario 7: the series' own, directly in its folder.
+		{
+			name:    "the series' own poster.jpg directly in its folder",
+			relPath: "Dark/poster.jpg",
+			kind:    library.TypeSeries,
+			wantKey: posterKey{series: "Dark", whole: true},
+			wantOK:  true,
+		},
+		{
+			name:    "folder.jpg directly in the series folder",
+			relPath: "Dark/folder.jpg",
+			kind:    library.TypeSeries,
+			wantKey: posterKey{series: "Dark", whole: true},
+			wantOK:  true,
+		},
+		{
+			name:    "cover.jpeg directly in the series folder",
+			relPath: "Dark/cover.jpeg",
+			kind:    library.TypeSeries,
+			wantKey: posterKey{series: "Dark", whole: true},
+			wantOK:  true,
+		},
+		{
+			name:    "Poster.PNG in any case in the series folder",
+			relPath: "Dark/Poster.PNG",
+			kind:    library.TypeSeries,
+			wantKey: posterKey{series: "Dark", whole: true},
+			wantOK:  true,
+		},
+		{
+			name:    "FOLDER.JPG in upper case in the series folder",
+			relPath: "Dark/FOLDER.JPG",
+			kind:    library.TypeSeries,
+			wantKey: posterKey{series: "Dark", whole: true},
+			wantOK:  true,
+		},
+		{
+			name:    "cover.jpg in a series folder with a non-ASCII name, kept as written",
+			relPath: "Haus des Geldes – Teil Zwei/cover.jpg",
+			kind:    library.TypeSeries,
+			wantKey: posterKey{series: "Haus des Geldes – Teil Zwei", whole: true},
 			wantOK:  true,
 		},
 
@@ -217,7 +349,7 @@ func TestPosterFor(t *testing.T) {
 			wantOK:  true,
 		},
 
-		// Scenario 3: not a season's poster.
+		// Scenario 3: not a poster this server reads.
 		{
 			name:    "poster.jpg inside a folder of a movie library",
 			relPath: "Dark/Staffel 01/poster.jpg",
@@ -234,9 +366,19 @@ func TestPosterFor(t *testing.T) {
 			kind:    library.TypeMovie,
 		},
 		{
-			name:    "the series' own poster.jpg directly in its folder",
-			relPath: "Dark/poster.jpg",
-			kind:    library.TypeSeries,
+			name:    "a film's own folder.jpg in a movie library",
+			relPath: "Casablanca (1942)/folder.jpg",
+			kind:    library.TypeMovie,
+		},
+		{
+			name:    "a film's own cover.jpg in a movie library",
+			relPath: "Casablanca (1942)/cover.jpg",
+			kind:    library.TypeMovie,
+		},
+		{
+			name:    "cover.jpg two folders deep in a movie library",
+			relPath: "Sammlung/Teil 1/cover.jpg",
+			kind:    library.TypeMovie,
 		},
 		{
 			name:    "poster.jpg at the library root",
@@ -244,8 +386,88 @@ func TestPosterFor(t *testing.T) {
 			kind:    library.TypeSeries,
 		},
 		{
+			name:    "folder.jpg at the library root",
+			relPath: "folder.jpg",
+			kind:    library.TypeSeries,
+		},
+		{
+			name:    "cover.png at the library root",
+			relPath: "cover.png",
+			kind:    library.TypeSeries,
+		},
+		{
 			name:    "poster.jpg three folders deep",
 			relPath: "Dark/Staffel 01/Extras/poster.jpg",
+			kind:    library.TypeSeries,
+		},
+		{
+			name:    "folder.jpg three folders deep",
+			relPath: "Dark/Staffel 01/Extras/folder.jpg",
+			kind:    library.TypeSeries,
+		},
+		{
+			name:    "cover.jpg three folders deep",
+			relPath: "Dark/Staffel 01/Extras/cover.jpg",
+			kind:    library.TypeSeries,
+		},
+		{
+			name:    "a WebP poster in the series folder",
+			relPath: "Dark/poster.webp",
+			kind:    library.TypeSeries,
+		},
+		{
+			name:    "a GIF poster in the series folder",
+			relPath: "Dark/poster.gif",
+			kind:    library.TypeSeries,
+		},
+		{
+			name:    "a GIF folder image in a season folder",
+			relPath: "Dark/Staffel 01/folder.gif",
+			kind:    library.TypeSeries,
+		},
+		{
+			name:    "banner.jpg in the series folder",
+			relPath: "Dark/banner.jpg",
+			kind:    library.TypeSeries,
+		},
+		{
+			name:    "landscape.jpg in the series folder",
+			relPath: "Dark/landscape.jpg",
+			kind:    library.TypeSeries,
+		},
+		{
+			name:    "a numbered name with cover rather than poster",
+			relPath: "Dark/season01-cover.jpg",
+			kind:    library.TypeSeries,
+		},
+		{
+			name:    "a numbered name with folder rather than poster",
+			relPath: "Dark/season01-folder.jpg",
+			kind:    library.TypeSeries,
+		},
+		{
+			name:    "something before folder in the series folder",
+			relPath: "Dark/myfolder.jpg",
+			kind:    library.TypeSeries,
+		},
+		{
+			name:    "something after cover in the series folder",
+			relPath: "Dark/covers.jpg",
+			kind:    library.TypeSeries,
+		},
+		{
+			name:    "something after the extension in the series folder",
+			relPath: "Dark/poster.jpg.bak",
+			kind:    library.TypeSeries,
+		},
+		{
+			name:    "a series poster under an empty folder name",
+			relPath: "/poster.jpg",
+			kind:    library.TypeSeries,
+		},
+		{
+			name:    "a season poster under an empty season folder name",
+			relPath: "Dark//folder.jpg",
 			kind:    library.TypeSeries,
 		},
 		{
@@ -358,7 +580,7 @@ func TestPosterFor(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			// Attributes checked: the ok result, and posterKey.series,
-			// posterKey.folder and posterKey.number.
+			// posterKey.folder, posterKey.number and posterKey.whole.
 			t.Parallel()
 
 			gotKey, gotOK := posterFor(tc.relPath, tc.kind)
@@ -387,6 +609,33 @@ func unstatted(relPath string) walkedPoster {
 	return walkedPoster{relPath: relPath}
 }
 
+// handBuiltCovers returns a covers over posters for a series root, built as
+// openCovers would but without a walk. Its Scanner has no image-id key, so any
+// poster cover is asked to compose comes back as library.ErrNoImageIDKey
+// before a thumbnailer is touched: an error is proof the poster was asked for.
+//
+// withCache gives it a cache directory, an empty one closed when the test
+// ends, which is what lets cover reach the key at all; without one it is the
+// covers of a scan that cannot compose, under which cover keeps every poster.
+func handBuiltCovers(t *testing.T, posters map[posterKey]walkedPoster, withCache bool) *covers {
+	t.Helper()
+
+	c := &covers{posters: posters, rp: &rootPass{
+		scanner: &Scanner{logger: storagetest.DiscardLogger()},
+		lib:     library.Library{ID: unregisteredLibraryID, Name: "Serien", Type: library.TypeSeries},
+	}}
+	if withCache {
+		cache, err := os.OpenRoot(t.TempDir())
+		if err != nil {
+			t.Fatalf("opening the cache directory: %v", err)
+		}
+		t.Cleanup(func() { _ = cache.Close() })
+		c.cache = cache
+		c.settled = make(map[posterKey]settledCover)
+	}
+	return c
+}
+
 // showCover renders a cover for a failure message: its value quoted, or nil.
 func showCover(cover *string) string {
 	if cover == nil {
@@ -405,8 +654,14 @@ func TestPosterCoversResolve(t *testing.T) {
 	tests := []struct {
 		// name is the subtest's title.
 		name string
-		// nilCovers hands resolve a nil *covers, a scan that cannot judge.
+		// nilCovers hands resolve a nil *covers, a scan that cannot say which
+		// posters exist.
 		nilCovers bool
+		// noCache builds the covers without a cache directory, a scan that
+		// knows its posters but cannot compose them. Every other non-nil
+		// covers has one, so that a poster resolve asks for reaches the
+		// refused image-id key.
+		noCache bool
 		// posters is the covers' poster set when nilCovers is false.
 		posters map[posterKey]walkedPoster
 		// folder is the season's own folder, empty for a season with none, of
@@ -498,6 +753,84 @@ func TestPosterCoversResolve(t *testing.T) {
 			stored:  &storedCover,
 		},
 		{
+			name:    "a season with no poster of its own is reached through the series' poster",
+			posters: map[posterKey]walkedPoster{{series: "Dark", whole: true}: unstatted("Dark/poster.jpg")},
+			folder:  "Staffel 01",
+			number:  1,
+			stored:  &storedCover,
+			want:    &storedCover,
+		},
+		{
+			name:    "a season with no folder is reached through the series' poster too",
+			posters: map[posterKey]walkedPoster{{series: "Dark", whole: true}: unstatted("Dark/folder.jpg")},
+			number:  2,
+			stored:  &storedCover,
+			want:    &storedCover,
+		},
+		{
+			// Number 0 with whole false is the specials' numbered key; the
+			// series' poster is a key of its own, and season 0 falls back to it
+			// like any other season.
+			name:    "the specials with no poster of their own are reached through the series' poster",
+			posters: map[posterKey]walkedPoster{{series: "Dark", whole: true}: unstatted("Dark/cover.jpg")},
+			folder:  "Staffel 00",
+			number:  0,
+			stored:  &storedCover,
+			want:    &storedCover,
+		},
+		{
+			// Statted under the refused key: the error is resolve having asked
+			// for the series' poster, the one composition it could reach.
+			name:    "a statted series poster is asked for by a season with none of its own",
+			posters: map[posterKey]walkedPoster{{series: "Dark", whole: true}: statted("Dark/poster.jpg")},
+			folder:  "Staffel 01",
+			number:  1,
+			stored:  &storedCover,
+			wantErr: library.ErrNoImageIDKey,
+		},
+		{
+			// A fall back to the series' poster would compose it, and under the
+			// refused key that is an error.
+			name: "an unstatted season folder poster decides before the series' poster is asked",
+			posters: map[posterKey]walkedPoster{
+				{series: "Dark", folder: "Staffel 01"}: unstatted("Dark/Staffel 01/folder.jpg"),
+				{series: "Dark", whole: true}:          statted("Dark/poster.jpg"),
+			},
+			folder: "Staffel 01",
+			number: 1,
+			stored: &storedCover,
+			want:   &storedCover,
+		},
+		{
+			name: "an unstatted numbered poster decides before the series' poster is asked",
+			posters: map[posterKey]walkedPoster{
+				{series: "Dark", number: 1}:   unstatted("Dark/season01-poster.jpg"),
+				{series: "Dark", whole: true}: statted("Dark/poster.jpg"),
+			},
+			folder: "Staffel 01",
+			number: 1,
+			stored: &storedCover,
+			want:   &storedCover,
+		},
+		{
+			name: "the specials' unstatted numbered poster decides before the series' poster is asked",
+			posters: map[posterKey]walkedPoster{
+				{series: "Dark", number: 0}:   unstatted("Dark/season-specials-poster.jpg"),
+				{series: "Dark", whole: true}: statted("Dark/poster.jpg"),
+			},
+			folder: "Staffel 00",
+			number: 0,
+			stored: &storedCover,
+			want:   &storedCover,
+		},
+		{
+			name:    "another series' poster is not asked for",
+			posters: map[posterKey]walkedPoster{{series: "Babylon Berlin", whole: true}: statted("Babylon Berlin/poster.jpg")},
+			folder:  "Staffel 01",
+			number:  1,
+			stored:  &storedCover,
+		},
+		{
 			name:      "a cancelled scan keeps the stored cover",
 			posters:   map[posterKey]walkedPoster{{series: "Dark", folder: "Staffel 01"}: statted("Dark/Staffel 01/poster.jpg")},
 			folder:    "Staffel 01",
@@ -513,6 +846,36 @@ func TestPosterCoversResolve(t *testing.T) {
 			stored:  &storedCover,
 			wantErr: library.ErrNoImageIDKey,
 		},
+		{
+			// Statted under the refused key: a nil error is cover keeping the
+			// poster without reaching the key, as it does with no cache.
+			name:    "a covers that cannot compose keeps the stored cover of a season whose poster is there",
+			noCache: true,
+			posters: map[posterKey]walkedPoster{{series: "Dark", folder: "Staffel 01"}: statted("Dark/Staffel 01/poster.jpg")},
+			folder:  "Staffel 01",
+			number:  1,
+			stored:  &storedCover,
+			want:    &storedCover,
+		},
+		{
+			name:    "a covers that cannot compose keeps the cover a season borrows from the series' poster",
+			noCache: true,
+			posters: map[posterKey]walkedPoster{{series: "Dark", whole: true}: statted("Dark/poster.jpg")},
+			folder:  "Staffel 01",
+			number:  1,
+			stored:  &storedCover,
+			want:    &storedCover,
+		},
+		{
+			// The walk was whole, so a poster it did not see is gone: the
+			// season loses its cover though nothing could be composed.
+			name:    "a covers that cannot compose clears the cover of a season no poster reaches",
+			noCache: true,
+			posters: map[posterKey]walkedPoster{{series: "Babylon Berlin", whole: true}: statted("Babylon Berlin/poster.jpg")},
+			folder:  "Staffel 01",
+			number:  1,
+			stored:  &storedCover,
+		},
 	}
 
 	for _, tc := range tests {
@@ -520,15 +883,9 @@ func TestPosterCoversResolve(t *testing.T) {
 			// Attributes checked: the *string resolve returns, and its error.
 			t.Parallel()
 
-			// A Scanner with no image-id key: any poster resolve tried to
-			// compose would come back as library.ErrNoImageIDKey before a cache
-			// or a thumbnailer were touched, so neither is needed.
 			var c *covers
 			if !tc.nilCovers {
-				c = &covers{posters: tc.posters, rp: &rootPass{
-					scanner: &Scanner{logger: storagetest.DiscardLogger()},
-					lib:     library.Library{ID: unregisteredLibraryID, Name: "Serien", Type: library.TypeSeries},
-				}}
+				c = handBuiltCovers(t, tc.posters, !tc.noCache)
 			}
 			ctx := t.Context()
 			if tc.cancelled {
@@ -549,19 +906,226 @@ func TestPosterCoversResolve(t *testing.T) {
 	}
 }
 
+// TestPosterCoversSeries covers scenario 8. See the file header.
+func TestPosterCoversSeries(t *testing.T) {
+	t.Parallel()
+
+	// storedImage is the image the series row held before this scan: a cover
+	// an earlier scan composed from its poster.
+	storedImage := library.PrefixImage + "_storedseriescoverstoredse"
+	// frame is the image seriesImage borrows from an episode this scan.
+	frame := library.PrefixImage + "_episodeframeepisodeframeep"
+
+	tests := []struct {
+		// name is the subtest's title.
+		name string
+		// nilCovers hands series a nil *covers, a scan that cannot say which
+		// posters exist.
+		nilCovers bool
+		// noCache builds the covers without a cache directory, as in
+		// TestPosterCoversResolve.
+		noCache bool
+		// posters is the covers' poster set when nilCovers is false.
+		posters map[posterKey]walkedPoster
+		// frame is the episode frame handed in, nil when no episode has one.
+		frame *string
+		// stored is the series row's ImageID before this scan.
+		stored *string
+		// cancelled runs series under a context already cancelled.
+		cancelled bool
+		// want is the ImageID series must return. Not compared when wantErr
+		// is set.
+		want *string
+		// wantErr is the error series must return, matched with errors.Is.
+		wantErr error
+	}{
+		{
+			name:      "a nil covers keeps the stored image",
+			nilCovers: true,
+			frame:     &frame,
+			stored:    &storedImage,
+			want:      &storedImage,
+		},
+		{
+			name:      "a nil covers with nothing stored takes the frame",
+			nilCovers: true,
+			frame:     &frame,
+			want:      &frame,
+		},
+		{
+			name:      "a nil covers with nothing stored and no frame has no image",
+			nilCovers: true,
+		},
+		{
+			name:   "an empty covers takes the frame over a stored cover",
+			frame:  &frame,
+			stored: &storedImage,
+			want:   &frame,
+		},
+		{
+			name:   "an empty covers with no frame has no image, not the stored cover",
+			stored: &storedImage,
+		},
+		{
+			// Statted, so under the refused key any composition would be an
+			// error: a nil error is series never having asked.
+			name:    "another series' poster is not asked for",
+			posters: map[posterKey]walkedPoster{{series: "Babylon Berlin", whole: true}: statted("Babylon Berlin/poster.jpg")},
+			frame:   &frame,
+			stored:  &storedImage,
+			want:    &frame,
+		},
+		{
+			name: "a poster of one of the series' seasons is not the series'",
+			posters: map[posterKey]walkedPoster{
+				{series: "Dark", folder: "Staffel 01"}: statted("Dark/Staffel 01/poster.jpg"),
+				{series: "Dark", number: 2}:            statted("Dark/season02-poster.jpg"),
+				{series: "Dark", number: 0}:            statted("Dark/season-specials-poster.jpg"),
+			},
+			frame:  &frame,
+			stored: &storedImage,
+			want:   &frame,
+		},
+		{
+			name:    "a series poster the walk could not stat keeps the stored image",
+			posters: map[posterKey]walkedPoster{{series: "Dark", whole: true}: unstatted("Dark/poster.jpg")},
+			frame:   &frame,
+			stored:  &storedImage,
+			want:    &storedImage,
+		},
+		{
+			// A series has no fall back at read time: nothing kept would blank
+			// its card, so a kept poster with nothing stored takes the frame.
+			name:    "a series poster the walk could not stat gives a series with nothing stored the frame",
+			posters: map[posterKey]walkedPoster{{series: "Dark", whole: true}: unstatted("Dark/folder.jpg")},
+			frame:   &frame,
+			want:    &frame,
+		},
+		{
+			name:      "a cancelled scan keeps the stored image",
+			posters:   map[posterKey]walkedPoster{{series: "Dark", whole: true}: statted("Dark/poster.jpg")},
+			frame:     &frame,
+			stored:    &storedImage,
+			cancelled: true,
+			want:      &storedImage,
+		},
+		{
+			name:      "a cancelled scan gives a series with nothing stored the frame",
+			posters:   map[posterKey]walkedPoster{{series: "Dark", whole: true}: statted("Dark/poster.jpg")},
+			frame:     &frame,
+			cancelled: true,
+			want:      &frame,
+		},
+		{
+			name:    "a refused image-id key is passed through bare",
+			posters: map[posterKey]walkedPoster{{series: "Dark", whole: true}: statted("Dark/cover.jpg")},
+			frame:   &frame,
+			stored:  &storedImage,
+			wantErr: library.ErrNoImageIDKey,
+		},
+		{
+			// Statted under the refused key: a nil error is cover keeping the
+			// poster without reaching the key, as it does with no cache.
+			name:    "a covers that cannot compose keeps the stored image while the series' poster is there",
+			noCache: true,
+			posters: map[posterKey]walkedPoster{{series: "Dark", whole: true}: statted("Dark/poster.jpg")},
+			frame:   &frame,
+			stored:  &storedImage,
+			want:    &storedImage,
+		},
+		{
+			name:    "a covers that cannot compose gives a postered series with nothing stored the frame",
+			noCache: true,
+			posters: map[posterKey]walkedPoster{{series: "Dark", whole: true}: statted("Dark/poster.jpg")},
+			frame:   &frame,
+			want:    &frame,
+		},
+		{
+			// The stored image may be the frame of an episode that has left;
+			// the walk was whole, so the series takes the frame seriesImage
+			// picked this scan rather than keep naming it.
+			name:    "a covers that cannot compose gives a series with no poster the frame over a stored image",
+			noCache: true,
+			posters: map[posterKey]walkedPoster{{series: "Babylon Berlin", whole: true}: statted("Babylon Berlin/poster.jpg")},
+			frame:   &frame,
+			stored:  &storedImage,
+			want:    &frame,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the *string series returns, and its error.
+			t.Parallel()
+
+			var c *covers
+			if !tc.nilCovers {
+				c = handBuiltCovers(t, tc.posters, !tc.noCache)
+			}
+			ctx := t.Context()
+			if tc.cancelled {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+
+			got, err := c.series(ctx, "Dark", nil, tc.frame, tc.stored)
+
+			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
+				t.Errorf("series() error = %v, want %v", err, tc.wantErr)
+			}
+			if tc.wantErr != nil {
+				return
+			}
+			if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+				t.Errorf("series() = %s, want %s", showCover(got), showCover(tc.want))
+			}
+		})
+	}
+}
+
 // TestPosterOpenCovers covers scenario 5. See the file header.
 func TestPosterOpenCovers(t *testing.T) {
 	t.Parallel()
 
-	// posters is a series root's posters in reverse path order, two pairs of
-	// files each claiming one key, so a choice by the walk's order rather than
-	// by path would keep the other file of each pair.
+	// posters is a series root's posters in reverse path order, sets of files
+	// each claiming one key, so a choice by the walk's order rather than by
+	// name and path would keep another file of each set. Where the names
+	// differ, path order would pick cover before folder before poster, the
+	// opposite of the rank: poster, then folder, then cover, and path order
+	// only between files of one name.
 	posters := []walkedPoster{
 		statted("Dark/season1-poster.jpg"),
 		statted("Dark/season01-poster.jpg"),
+		statted("Dark/poster.png"),
+		statted("Dark/folder.jpg"),
+		statted("Dark/cover.jpeg"),
+		statted("Dark/Staffel 03/folder.png"),
+		statted("Dark/Staffel 03/cover.jpg"),
+		statted("Dark/Staffel 02/poster.png"),
+		statted("Dark/Staffel 02/folder.jpg"),
+		statted("Dark/Staffel 02/cover.jpeg"),
 		statted("Dark/Staffel 01/poster.png"),
 		statted("Dark/Staffel 01/poster.jpg"),
 		statted("Dark/Staffel 01/poster.jpeg"),
+		statted("Babylon Berlin/folder.jpg"),
+		statted("Babylon Berlin/folder.jpeg"),
+		statted("Babylon Berlin/cover.jpg"),
+	}
+	// ranked is the one file per key openCovers keeps of posters, whether or
+	// not the scan can compose them.
+	ranked := map[posterKey]string{
+		// The same name in three extensions: path order.
+		{series: "Dark", folder: "Staffel 01"}: "Dark/Staffel 01/poster.jpeg",
+		// poster.png beats folder.jpg and cover.jpeg, which sort first.
+		{series: "Dark", folder: "Staffel 02"}: "Dark/Staffel 02/poster.png",
+		// folder.png beats cover.jpg, which sorts first.
+		{series: "Dark", folder: "Staffel 03"}: "Dark/Staffel 03/folder.png",
+		{series: "Dark", number: 1}:            "Dark/season01-poster.jpg",
+		// The series' own: poster.png beats folder.jpg and cover.jpeg.
+		{series: "Dark", whole: true}: "Dark/poster.png",
+		// folder before cover, then folder.jpeg before folder.jpg by path.
+		{series: "Babylon Berlin", whole: true}: "Babylon Berlin/folder.jpeg",
 	}
 
 	tests := []struct {
@@ -579,6 +1143,9 @@ func TestPosterOpenCovers(t *testing.T) {
 		// wantPosters is each key's relPath in the result's posters, when
 		// wantNil is false.
 		wantPosters map[posterKey]string
+		// wantCache is whether the result, when wantNil is false, holds a
+		// cache directory: only a scan that can compose has one.
+		wantCache bool
 	}{
 		{
 			name:    "a truncated walk",
@@ -607,31 +1174,32 @@ func TestPosterOpenCovers(t *testing.T) {
 			wantPosters:   map[posterKey]string{},
 		},
 		{
+			// The posters are known, so a row no poster reaches is still
+			// judged; with no cache, cover keeps the rest.
 			name:          "posters with no ffmpeg",
 			walked:        walkResult{posters: posters},
 			noThumbnailer: true,
-			wantNil:       true,
+			wantPosters:   ranked,
 		},
 		{
 			name:        "posters with a regular file where the cache directory goes",
 			walked:      walkResult{posters: posters},
 			cacheIsFile: true,
-			wantNil:     true,
+			wantPosters: ranked,
 		},
 		{
-			name:   "posters with a usable cache",
-			walked: walkResult{posters: posters},
-			wantPosters: map[posterKey]string{
-				{series: "Dark", folder: "Staffel 01"}: "Dark/Staffel 01/poster.jpeg",
-				{series: "Dark", number: 1}:            "Dark/season01-poster.jpg",
-			},
+			name:        "posters with a usable cache",
+			walked:      walkResult{posters: posters},
+			wantPosters: ranked,
+			wantCache:   true,
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			// Attributes checked: whether the result is nil, each key's relPath
-			// in covers.posters, and whether the fake ffmpeg was forked.
+			// in covers.posters, whether covers.cache is set, and whether the
+			// fake ffmpeg was forked.
 			t.Parallel()
 
 			thumbnailer, witness := idleThumbnailer(t)
@@ -663,12 +1231,18 @@ func TestPosterOpenCovers(t *testing.T) {
 			if tc.wantNil {
 				if c != nil {
 					t.Errorf("openCovers() = covers of %d posters, want nil — a scan that cannot "+
-						"judge keeps every stored cover", len(c.posters))
+						"say which posters exist keeps every stored cover", len(c.posters))
 				}
 			} else {
 				if c == nil {
 					t.Fatalf("openCovers() = nil, want covers of %d posters — nil would keep a "+
-						"cover whose poster is gone", len(tc.wantPosters))
+						"cover whose poster is gone, and a series the frame of an episode that has left",
+						len(tc.wantPosters))
+				}
+				if (c.cache != nil) != tc.wantCache {
+					t.Errorf("covers.cache set = %v, want %v — only a scan that can compose holds the "+
+						"cache directory, and without it cover keeps every poster",
+						c.cache != nil, tc.wantCache)
 				}
 				got := make(map[posterKey]string, len(c.posters))
 				for key, poster := range c.posters {
@@ -685,6 +1259,221 @@ func TestPosterOpenCovers(t *testing.T) {
 			}
 		})
 	}
+}
+
+// posterSummaryMessage is the msg of the one INFO record close logs for a root
+// whose walk saw posters: what the pass made of them.
+const posterSummaryMessage = "resolved posters"
+
+// unexaminedPosterMessage is the msg of the WARN record logged for a poster the
+// walk saw but could not stat, so has no fingerprint to name a cover by.
+const unexaminedPosterMessage = "a poster could not be examined by the walk"
+
+// noCacheMessage is the msg of the WARN record logged once a root when its
+// posters are known but no thumbnail cache is there to compose them into.
+const noCacheMessage = "posters were not composed because no thumbnail cache is available"
+
+// recordingCovers is handBuiltCovers with a logger, at DEBUG, whose records the
+// test reads back from the returned buffer. The calls are synchronous, so a
+// plain buffer is safe to read between them.
+func recordingCovers(t *testing.T, posters map[posterKey]walkedPoster, withCache bool) (*covers, *bytes.Buffer) {
+	t.Helper()
+
+	c := handBuiltCovers(t, posters, withCache)
+	var logged bytes.Buffer
+	c.rp.scanner.logger = slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	return c, &logged
+}
+
+// posterLogRecords decodes every record logged into buf and returns those
+// whose msg is msg, at any level, in the order they were written. Pass the
+// empty msg to have every record back.
+func posterLogRecords(t *testing.T, buf *bytes.Buffer, msg string) []logRecord {
+	t.Helper()
+
+	var found []logRecord
+	for line := range strings.Lines(buf.String()) {
+		fields := map[string]any{}
+		if err := json.Unmarshal([]byte(line), &fields); err != nil {
+			t.Fatalf("decoding the log line %q: %v", line, err)
+		}
+		if msg == "" || fields["msg"] == msg {
+			found = append(found, logRecord{raw: line, fields: fields})
+		}
+	}
+	return found
+}
+
+// checkSummaryCounts fails the test unless record is an INFO record naming
+// wantLibrary whose integer attributes hold each value in want. An attribute
+// want does not name is not looked at.
+func checkSummaryCounts(t *testing.T, record logRecord, wantLibrary string, want map[string]int) {
+	t.Helper()
+
+	if record.fields["level"] != slog.LevelInfo.String() {
+		t.Errorf("the %q record is at level %v, want INFO: %s", posterSummaryMessage, record.fields["level"], record.raw)
+	}
+	if record.fields["library"] != wantLibrary {
+		t.Errorf("the %q record names library %v, want %q: %s", posterSummaryMessage,
+			record.fields["library"], wantLibrary, record.raw)
+	}
+	// In order, so a failure reads the same every run.
+	for _, key := range slices.Sorted(maps.Keys(want)) {
+		// encoding/json decodes every JSON number into a float64.
+		got, ok := record.fields[key].(float64)
+		if !ok || got != float64(want[key]) {
+			t.Errorf("the %q record has %s=%v, want %d: %s", posterSummaryMessage, key,
+				record.fields[key], want[key], record.raw)
+		}
+	}
+}
+
+// TestPosterCoversLog covers scenarios 9 to 11. See the file header.
+func TestPosterCoversLog(t *testing.T) {
+	t.Parallel()
+
+	// frame is the image seriesImage borrows from an episode this scan.
+	frame := library.PrefixImage + "_episodeframeepisodeframeep"
+
+	t.Run("a poster the walk could not stat is warned about and counted as kept", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			// name is the subtest's title.
+			name string
+			// posters is the covers' poster set.
+			posters map[posterKey]walkedPoster
+			// ask is the one question put to the covers.
+			ask func(ctx context.Context, c *covers) error
+			// wantFile is the relative path the warning must name.
+			wantFile string
+		}{
+			{
+				name:    "asked for by its series",
+				posters: map[posterKey]walkedPoster{{series: "Dark", whole: true}: unstatted("Dark/poster.jpg")},
+				ask: func(ctx context.Context, c *covers) error {
+					_, err := c.series(ctx, "Dark", nil, &frame, nil)
+					return err
+				},
+				wantFile: "Dark/poster.jpg",
+			},
+			{
+				name: "asked for by its season",
+				posters: map[posterKey]walkedPoster{
+					{series: "Dark", folder: "Staffel 01"}: unstatted("Dark/Staffel 01/poster.jpg"),
+				},
+				ask: func(ctx context.Context, c *covers) error {
+					_, err := c.resolve(ctx, "Dark", "Staffel 01", 1, nil)
+					return err
+				},
+				wantFile: "Dark/Staffel 01/poster.jpg",
+			},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the WARN records whose msg is
+				// unexaminedPosterMessage before close, by count, library and
+				// file; and the summary after close, by count, level, library,
+				// composed, cached, refused and kept.
+				t.Parallel()
+
+				c, logged := recordingCovers(t, tc.posters, true)
+				if err := tc.ask(t.Context(), c); err != nil {
+					t.Fatalf("asking for the unstatted poster = %v, want nil — cover keeps it before the "+
+						"image-id key is reached", err)
+				}
+
+				warned := posterLogRecords(t, logged, unexaminedPosterMessage)
+				if len(warned) != 1 {
+					t.Errorf("asking for a poster the walk could not stat logged %d %q records, want 1 — "+
+						"the season or series keeps what it had with no other trace of why:\n%s",
+						len(warned), unexaminedPosterMessage, logged.String())
+				}
+				for _, record := range warned {
+					if record.fields["level"] != slog.LevelWarn.String() {
+						t.Errorf("the %q record is at level %v, want WARN: %s", unexaminedPosterMessage,
+							record.fields["level"], record.raw)
+					}
+					if record.fields["library"] != "Serien" || record.fields["file"] != tc.wantFile {
+						t.Errorf("the %q record names library %v and file %v, want %q and %q: %s",
+							unexaminedPosterMessage, record.fields["library"], record.fields["file"],
+							"Serien", tc.wantFile, record.raw)
+					}
+				}
+
+				c.close()
+
+				summaries := posterLogRecords(t, logged, posterSummaryMessage)
+				if len(summaries) != 1 {
+					t.Fatalf("close logged %d %q records, want 1:\n%s", len(summaries), posterSummaryMessage,
+						logged.String())
+				}
+				checkSummaryCounts(t, summaries[0], "Serien",
+					map[string]int{"composed": 0, "cached": 0, "refused": 0, "kept": 1})
+			})
+		}
+	})
+
+	t.Run("a covers that cannot compose warns once for the root and counts each poster as kept", func(t *testing.T) {
+		// Attributes checked: the WARN records whose msg is noCacheMessage
+		// before close, by count, level and library; and the summary after
+		// close, by count, level, library, composed, cached, refused and kept.
+		t.Parallel()
+
+		c, logged := recordingCovers(t, map[posterKey]walkedPoster{
+			{series: "Dark", whole: true}:           statted("Dark/poster.jpg"),
+			{series: "Babylon Berlin", whole: true}: statted("Babylon Berlin/poster.jpg"),
+		}, false)
+		for _, series := range []string{"Dark", "Babylon Berlin"} {
+			if _, err := c.series(t.Context(), series, nil, &frame, nil); err != nil {
+				t.Fatalf("series(%q) = %v, want nil — with no cache cover keeps the poster before the "+
+					"image-id key is reached", series, err)
+			}
+		}
+
+		warned := posterLogRecords(t, logged, noCacheMessage)
+		if len(warned) != 1 {
+			t.Errorf("asking for two posters a scan cannot compose logged %d %q records, want 1 — one "+
+				"line for the root, not one per poster:\n%s", len(warned), noCacheMessage, logged.String())
+		}
+		for _, record := range warned {
+			if record.fields["level"] != slog.LevelWarn.String() || record.fields["library"] != "Serien" {
+				t.Errorf("the %q record is at level %v naming library %v, want WARN and %q: %s",
+					noCacheMessage, record.fields["level"], record.fields["library"], "Serien", record.raw)
+			}
+		}
+
+		c.close()
+
+		summaries := posterLogRecords(t, logged, posterSummaryMessage)
+		if len(summaries) != 1 {
+			t.Fatalf("close logged %d %q records, want 1:\n%s", len(summaries), posterSummaryMessage,
+				logged.String())
+		}
+		checkSummaryCounts(t, summaries[0], "Serien",
+			map[string]int{"composed": 0, "cached": 0, "refused": 0, "kept": 2})
+	})
+
+	t.Run("a series with no poster of its own logs nothing at INFO or WARN", func(t *testing.T) {
+		// Attributes checked: the number of records at INFO or WARN before
+		// close; a DEBUG record is allowed.
+		t.Parallel()
+
+		// Statted, so a composition under the refused key would be an error.
+		c, logged := recordingCovers(t, map[posterKey]walkedPoster{
+			{series: "Babylon Berlin", whole: true}: statted("Babylon Berlin/poster.jpg"),
+		}, true)
+		if _, err := c.series(t.Context(), "Dark", nil, &frame, nil); err != nil {
+			t.Fatalf("series(%q) = %v, want nil — another series' poster is not asked for", "Dark", err)
+		}
+
+		for _, record := range posterLogRecords(t, logged, "") {
+			if level := record.fields["level"]; level == slog.LevelInfo.String() || level == slog.LevelWarn.String() {
+				t.Errorf("asking for a series with no poster of its own logged %s, want nothing at INFO "+
+					"or WARN — a series with no poster is the ordinary case", record.raw)
+			}
+		}
+	})
 }
 
 // TestPosterRefused covers scenario 6. See the file header.

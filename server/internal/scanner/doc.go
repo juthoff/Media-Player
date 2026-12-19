@@ -730,8 +730,29 @@
 // internal/media compose it. Nothing is composed for a poster no season asks
 // about, so planted posters cost no ffmpeg run. The season row names the
 // cover; a poster that has gone clears it, one that could not be read leaves
-// it, and a scan that cannot judge — a truncated walk, no ffmpeg — leaves
-// every stored cover alone. See covers in poster.go.
+// it, and a scan that cannot say which posters exist — a truncated walk —
+// leaves every stored cover alone. A server with no ffmpeg knows its posters
+// and cannot compose them: a poster that is there keeps its row's image. See
+// covers in poster.go.
+//
+// A series' own poster is read the same way (ADR 0044): poster.<ext>,
+// folder.<ext> or cover.<ext> directly in the series folder, in that order of
+// preference, which a season folder accepts too. Its cover is the series'
+// image in place of the frame a series otherwise borrows from an episode, and
+// the cover of every season of it that no poster of its own reaches.
+//
+// A series with no poster of its own stores the cover of the first poster
+// among its seasons instead, regular seasons in ascending number and the
+// specials last, before it borrows a frame (ADR 0045). Which season's cover a
+// series shows as the household watches on is not the scan's: the API chooses
+// it when the series is read.
+//
+// A root with posters logs one line when its pass ends, "resolved posters":
+// how many it saw, how many covers were composed, found cached, refused or
+// kept, and how many series and season rows a cover reached (#86). A poster
+// that cannot be judged warns with its reason. A composed cover logs nothing
+// of its own, so that line is what tells a poster that was used from one the
+// scan never saw.
 //
 // The set of live identifiers is otherwise read from the image columns of the
 // movie, series, episode and season rows and never from what the run just

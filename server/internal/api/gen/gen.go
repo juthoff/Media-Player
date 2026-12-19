@@ -249,12 +249,13 @@ type ContinueWatchingItem struct {
 	// SeasonImageId The cover of an episode's season, to fetch from `getImage`: the
 	// cover the server composed from the season's poster file where the
 	// library holds one (`poster.jpg` in the season's folder, or
-	// `season01-poster.jpg` in the series'), else the thumbnail of the
+	// `season01-poster.jpg` in the series'), else the cover composed
+	// from the series' own poster file; where none of those files is
+	// there, or the nearest one is not a usable picture, the thumbnail of the
 	// season's earliest episode that has one, else the series' own
-	// thumbnail. A composed cover is a 16:9 picture like any thumbnail,
-	// so a client shows the three alike. Omitted for a movie, and until
-	// a scan has generated any of them; a client then falls back to
-	// `imageId`.
+	// image. A composed cover is a 16:9 picture like any thumbnail, so a
+	// client shows them alike. Omitted for a movie, and until a scan has
+	// generated any of them; a client then falls back to `imageId`.
 	SeasonImageId *Id `json:"seasonImageId,omitempty"`
 
 	// SeasonNumber The episode's season number. Null for a movie.
@@ -1854,7 +1855,17 @@ type Series struct {
 	// Example: mv_9f2c1a7b
 	Id Id `json:"id"`
 
-	// ImageId The thumbnail to fetch from `getImage`. Omitted until a scan has generated one.
+	// ImageId The series' image, to fetch from `getImage`. It is chosen when the
+	// series is read: the cover of the season the household is in, where
+	// that season has one. That is the lowest-numbered season with an
+	// episode not yet completed and, once all are completed, the
+	// highest-numbered one; the specials are never it. So the image
+	// moves on with what is watched. Otherwise it is the image a scan
+	// stored: the cover composed from the series' own poster file
+	// (`poster`, `folder` or `cover`, as `.jpg`, `.jpeg` or `.png`), else
+	// from its first season's poster, else the thumbnail of one of its
+	// episodes, the earliest that has one when it is first chosen.
+	// Omitted until a scan has generated any of them.
 	ImageId *Id `json:"imageId,omitempty"`
 
 	// LibraryId An opaque, stable identifier. Clients should treat it as an unparsed
@@ -1959,7 +1970,17 @@ type SeriesSummary struct {
 	// Example: mv_9f2c1a7b
 	Id Id `json:"id"`
 
-	// ImageId The thumbnail to fetch from `getImage`. Omitted until a scan has generated one.
+	// ImageId The series' image, to fetch from `getImage`. It is chosen when the
+	// series is read: the cover of the season the household is in, where
+	// that season has one. That is the lowest-numbered season with an
+	// episode not yet completed and, once all are completed, the
+	// highest-numbered one; the specials are never it. So the image
+	// moves on with what is watched. Otherwise it is the image a scan
+	// stored: the cover composed from the series' own poster file
+	// (`poster`, `folder` or `cover`, as `.jpg`, `.jpeg` or `.png`), else
+	// from its first season's poster, else the thumbnail of one of its
+	// episodes, the earliest that has one when it is first chosen.
+	// Omitted until a scan has generated any of them.
 	ImageId *Id `json:"imageId,omitempty"`
 
 	// LibraryId An opaque, stable identifier. Clients should treat it as an unparsed

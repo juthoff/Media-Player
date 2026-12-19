@@ -1,7 +1,8 @@
-// Tests for what a scan does with a season's poster file: which image files it
-// recognises as one, the cover it composes from each and caches beside the
-// frames, the season row that names that cover, and what a rescan, a changed,
-// a removed, a refused or an unreadable poster does to it (ADR 0043, #75).
+// Tests for what a scan does with a season's and a series' poster file: which
+// image files it recognises as one, the cover it composes from each and caches
+// beside the frames, the season and series rows that name that cover, a
+// season's fall back to its series' poster, and what a rescan, a changed, a
+// removed, a refused or an unreadable poster does to it (ADR 0043, #75, #86).
 //
 // Every scenario runs a real scan over a real tree and reads the result back
 // through the repositories and the cache directory, for the reasons
@@ -36,10 +37,11 @@
 //  4. the names are matched without regard to case — checks: Season.ImageID
 //     of the season with Poster.JPG and of the season with
 //     Season02-Poster.Jpeg, and the root's unmatched_file rows
-//  5. every image file that is not a season's poster is still reported, and
-//     a season's poster is not — checks: every unmatched_file row of a series
-//     root and of a movie root by Path and Reason, Counts.Unmatched, and that
-//     a dot-named poster is in neither report
+//  5. every image file that is not a season's or a series' poster is still
+//     reported, and a season's or a series' poster is not, under any of the
+//     names poster, folder and cover — checks: every unmatched_file row of a
+//     series root and of a movie root by Path and Reason, Counts.Unmatched,
+//     and that a dot-named poster is in neither report
 //  6. a rescan of an untouched library composes no cover again and rewrites
 //     no season — checks: the lines the fake ffmpeg's log gained, every cache
 //     file's name, size and modification time, each season row by
@@ -71,10 +73,11 @@
 //     cover is still cached, and that nothing is cached under the unreadable
 //     poster's identifier
 //  12. a scan with no ffmpeg composes nothing and reports no poster, and keeps
-//     a cover a season has — checks: Status.State, Season.ImageID for a first
-//     scan with no thumbnailer and for one following a scan with a
-//     thumbnailer, the cache directory's absence, and the root's
-//     unmatched_file rows
+//     the cover of a season whose poster is still there: it knows its
+//     posters and cannot compose them, and keeping is what loses nothing —
+//     checks: Status.State, Season.ImageID for a first scan with no
+//     thumbnailer and for one following a scan with a thumbnailer, and the
+//     root's unmatched_file rows
 //  13. the Continue watching card of an episode in a postered season carries
 //     the composed cover, a 640x360 JPEG (real ffmpeg) — checks:
 //     ContinueWatchingItem.SeasonImageID against the recomputed identifier,
@@ -103,6 +106,122 @@
 //     season's ImageID, which files the fake ffmpeg was run for, that nothing
 //     is cached under the folder poster's identifier, and the root's
 //     unmatched_file rows
+//  18. a season folder's folder.jpg or cover.jpg is its cover as poster.jpg
+//     is, and of several, poster beats folder beats cover whatever the path
+//     order — checks, for each name alone and for each contest:
+//     Season.ImageID, which files the fake ffmpeg was run for, that nothing
+//     is cached under a losing file's identifier, and the root's
+//     unmatched_file rows
+//  19. a series' own poster.jpg, folder.jpg or cover.jpg becomes the series'
+//     image, and of several, poster beats folder beats cover — checks, for
+//     each name alone and for each contest: Series.ImageID as listed and as
+//     read by id, against the recomputed identifier, the bytes cached under
+//     it, which files the fake ffmpeg was run for, that nothing is cached
+//     under a losing file's identifier, and the root's unmatched_file rows
+//  20. a rescan of an untouched library composes the series' cover no more
+//     and writes neither the series nor its seasons — checks: the lines the
+//     fake ffmpeg's log gained, the series row's ImageID and UpdatedAt, each
+//     season row by sameSeasonRow and its ImageID, and the rescan's Counts
+//  21. a series with no poster carries its earliest episode's frame, and its
+//     seasons no cover — checks: Series.ImageID against the episode's frame
+//     identifier, and Season.ImageID
+//  22. a removed series poster returns the series to the episode frame and
+//     clears the cover its seasons borrowed, and a later clean scan sweeps
+//     the cover — checks: Series.ImageID and Season.ImageID after the scan
+//     that finds the poster gone, and the cover's presence in the cache
+//     after a further clean scan
+//  23. a series poster refused for its content gives the series the episode
+//     frame and its seasons no cover, and fails nothing — checks, for a file
+//     that is not an image and one larger than media.MaxPosterBytes, each
+//     replacing a poster that had given the series a cover, and for a poster
+//     refused from the first scan: Status.State, Series.ImageID against the
+//     episode's frame, Season.ImageID, which posters ffmpeg was run for, that
+//     nothing is cached under the refused poster's identifier, and the
+//     root's unmatched_file rows
+//  24. a series poster that cannot be read keeps the cover the series and its
+//     seasons have — checks: Status.State, Series.ImageID and Season.ImageID
+//     against the first scan's cover, that the cover is still cached, and
+//     that nothing is cached under the unreadable poster's identifier
+//  25. a scan with no ffmpeg reports no series poster, and keeps the image of
+//     a series whose poster is still there, as scenario 12 keeps a season's —
+//     checks: Status.State, Series.ImageID for a first scan with no
+//     thumbnailer and for one following a scan with a thumbnailer,
+//     Season.ImageID after the latter, and the root's unmatched_file rows
+//  26. a series poster whose size or modification time changed gets a new
+//     cover and the series and its seasons move to it, and the old cover is
+//     swept — checks, for a rewrite to another size and for a touch:
+//     Series.ImageID and Season.ImageID against the recomputed identifier,
+//     which posters ffmpeg was run for on the rescan (the changed one, once),
+//     and that nothing is cached under the old identifier
+//  27. a season with no poster of its own takes the series' cover, after its
+//     folder's and its numbered poster, and the series' poster is composed
+//     once however many seasons share it — checks: Season.ImageID of four
+//     seasons (own folder poster, none, numbered poster, none) against the
+//     recomputed identifiers and against Series.ImageID, and which files the
+//     fake ffmpeg was run for
+//  28. the Continue watching card of an episode in a season with no poster of
+//     its own carries the series' cover — checks:
+//     ContinueWatchingItem.SeasonImageID against the series poster's
+//     recomputed identifier and Series.ImageID
+//  29. the work a scan does for posters is still bounded by the seasons and
+//     series it writes, with a series poster present — checks, for one real
+//     season with no poster of its own beside 199 planted numbered posters:
+//     which files the fake ffmpeg was run for on the first scan and on a
+//     rescan, that nothing is cached under any planted poster's identifier,
+//     Series.ImageID, Season.ImageID, and the root's unmatched_file rows
+//  30. a scan with no ffmpeg still sees a removed series poster go: the series
+//     returns to its episode frame and its seasons lose the cover they
+//     borrowed, while another series in the root, whose poster is there,
+//     keeps its cover — checks, after a scan with a thumbnailer and the
+//     poster's removal: Series.ImageID of both series and Season.ImageID of
+//     each one's season after a scan with no thumbnailer
+//  31. a scan with no ffmpeg moves a series with no poster off the frame of an
+//     episode that has left, onto the stored frame of the one that remains,
+//     though another series in the root has a poster the scan cannot compose
+//     — checks, after a scan with a thumbnailer and the earliest episode's
+//     removal: Series.ImageID of both series after a scan with no
+//     thumbnailer, against the remaining episode's frame and not the removed
+//     one's
+//  32. a scan logs one summary of what it made of a root's posters, and a
+//     rescan of the untouched library finds the cover in the cache — checks,
+//     for a series with its own poster.jpg and two seasons with none, after
+//     each of two scans: the number of records whose msg is
+//     posterSummaryMessage, the new one's level, and its library, composed,
+//     cached, refused, kept, series and seasons attributes (seasons on the
+//     first scan only)
+//  33. a root with no poster logs no summary, and neither does a movie root
+//     with poster-shaped files — checks, for one scan of a postered series
+//     root, a series root with none and a movie root with poster.jpg in a
+//     film's folder: the number of summary records, and the library the one
+//     there is names
+//  34. a refused series poster is counted as refused, and gives the series no
+//     cover — checks: the summary's level and its library, composed, refused
+//     and series attributes
+//  35. a series with no poster of its own takes the cover of its first season
+//     that has a poster: seasons in ascending number, the specials last, and
+//     for each its folder's poster, then the series folder's numbered one —
+//     checks, for a poster in Season 1, posters in Season 1 and Season 2, in
+//     Season 2 and Season 10 (which sorts first by path), in Season 2 alone,
+//     in the specials and season 1, in the specials alone, season01-poster.jpg
+//     alone, and season 1's numbered poster beside season 2's folder poster
+//     (which sorts first by path): Series.ImageID as listed and as read by id
+//     against the winning poster's recomputed identifier and against the
+//     ImageID that season's row carries, and not the episode frame. The
+//     series' own poster beating every season's is scenario 27's
+//  36. a season poster that is refused, as the first one found, leaves the
+//     series on its episode frame and does not fall through to a later
+//     season's — checks, for a poster that had given the series its cover and
+//     is rewritten as something not an image, and for one refused from the
+//     first scan: Status.State, and Series.ImageID against the episode's
+//     frame and not the later season's cover
+//  37. a rescan of an untouched library writes no series row whose image is a
+//     season's cover, and the summary counts the series — checks:
+//     Series.ImageID and UpdatedAt across the rescan, the rescan's Counts, and
+//     the series attribute of the posterSummaryMessage record of each scan
+//  38. a removed season poster returns the series to its episode frame —
+//     checks: Series.ImageID against the season's cover after the first scan
+//     and against the episode's frame after the scan that finds the poster
+//     gone
 //
 // Out of scope:
 //   - That a truncated walk, or one that spent its pruned-byte budget, leaves
@@ -132,11 +251,39 @@
 //     internal/media's poster_test.go.
 //   - getImage serving a cover: it reads the file by name as it reads a frame,
 //     which cacheserve_test.go covers.
+//   - PNG winners in the name contests of scenarios 18 and 19: a PNG carries
+//     no name the fake's log could show (see posterPNG), and path order
+//     already favours cover and folder over poster among JPEGs, so the
+//     contests are staged with JPEGs alone; poster_internal_test.go pins the
+//     rank with a PNG winner.
+//   - A season's own poster that is unstatted, refused or cancelled while the
+//     series has a poster: that the season's own file decides and the
+//     series' poster is not asked is resolve's rule, tabled in
+//     poster_internal_test.go, as scenario 15 pins it for the numbered poster.
+//   - A series poster with a truncated walk: staging one is scenario 43's
+//     cost again (see the first entry), and that openCovers then returns nil
+//     and that series under a nil covers keeps the stored image, else takes
+//     the frame, are poster_internal_test.go's.
+//   - That a series poster is shown on the billboard, the detail page and the
+//     cards: each reads Series.ImageID through the same listing and lookup
+//     scenario 19 asserts; the contract and the web client do not change.
+//   - The summary's kept count and the warnings for a poster the walk could
+//     not stat and for a scan with no cache: poster_internal_test.go's
+//     scenarios 9 and 10, which reach them without a scan.
+//   - The summary's seasons attribute on a rescan and for a refused poster:
+//     whether a season whose row is not rewritten, or whose borrowed poster is
+//     refused, counts is not specified.
+//   - Whether a season with no poster of its own borrows, through the series,
+//     the cover the series took from another season (scenarios 35 to 38): the
+//     spec for #86 names the series row's image only, so the season rows are
+//     read here for the identifier the series must match, never asserted on
+//     for the seasons that have no poster.
 package scanner_test
 
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -149,6 +296,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -306,14 +454,14 @@ func requireSeasonCover(t *testing.T, subject string, season library.Season, wan
 }
 
 // checkNothingReported fails the test unless a root's report is empty: a
-// season's poster is not a file the household should be told the server
-// cannot play.
+// season's or a series' poster is not a file the household should be told the
+// server cannot play.
 func checkNothingReported(t *testing.T, db *storage.DB, libraryID string) {
 	t.Helper()
 
 	if rows := unmatchedFor(t, db, libraryID); len(rows) != 0 {
-		t.Errorf("the root reports %v, want nothing — a season's poster is read, not reported",
-			unmatchedPairs(rows))
+		t.Errorf("the root reports %v, want nothing — a season's or a series' poster is read, "+
+			"not reported", unmatchedPairs(rows))
 	}
 }
 
@@ -337,12 +485,80 @@ func checkRuns(t *testing.T, label string, got []string, want ...string) {
 	got = slices.Sorted(slices.Values(got))
 	want = slices.Sorted(slices.Values(want))
 	if !slices.Equal(got, want) {
-		t.Errorf("%s ran ffmpeg for %q, want %q — a poster is composed only when a season the "+
-			"scan writes asks for it, and only when the cache does not hold its cover", label, got, want)
+		t.Errorf("%s ran ffmpeg for %q, want %q — a poster is composed only when a season or "+
+			"series the scan writes asks for it, and only when the cache does not hold its cover",
+			label, got, want)
 	}
 }
 
-// TestSeasonPosters covers scenarios 1 to 17. See the file header.
+// checkRunsOnce is checkRuns with each name counted once: for a refused poster,
+// which caches nothing, so how many of the series and its seasons ask for it
+// again within one scan is left open (see TestSeriesPosters' scenario 23).
+func checkRunsOnce(t *testing.T, label string, got []string, want ...string) {
+	t.Helper()
+
+	checkRuns(t, label, slices.Compact(slices.Sorted(slices.Values(got))), want...)
+}
+
+// posterFile is one image file a scenario places in a series or season folder.
+type posterFile struct {
+	// relPath is where the file goes below the library root.
+	relPath string
+	// name is the fixture name the file carries, which the fake ffmpeg logs.
+	name string
+}
+
+// writePosters writes each file as a 20x30 JPEG carrying its own name, in the
+// order given.
+func writePosters(t *testing.T, root string, files ...posterFile) {
+	t.Helper()
+
+	for _, file := range files {
+		writeUnder(t, root, file.relPath, namedPosterJPEG(t, file.name, 20, 30))
+	}
+}
+
+// seriesImageOf returns the ImageID of the series in seriesFolder under a
+// root, as the listing carries it, and fails the test unless the lookup by id
+// carries the same: both are what the API serves a series' card from.
+func seriesImageOf(t *testing.T, db *storage.DB, libraryID, seriesFolder string) *string {
+	t.Helper()
+
+	listed := seriesNamed(t, db, libraryID, seriesFolder)
+	got, err := db.Series().Get(t.Context(), listed.ID)
+	if err != nil {
+		t.Fatalf("reading the series %q back by id: %v", seriesFolder, err)
+	}
+	if !equal(got.ImageID, listed.ImageID) {
+		t.Errorf("Series{%s}.ImageID is %s read by id and %s listed, want one value", seriesFolder,
+			show(got.ImageID), show(listed.ImageID))
+	}
+	return listed.ImageID
+}
+
+// checkSeriesImage fails the test unless a series names want as its image.
+func checkSeriesImage(t *testing.T, subject string, got *string, want, why string) {
+	t.Helper()
+
+	if got == nil || *got != want {
+		t.Errorf("%s.ImageID = %s, want %q — %s", subject, show(got), want, why)
+	}
+}
+
+// requireSeriesCover fails the test now unless a series names want, the cover
+// of its own poster, as its image: the precondition of every scenario about
+// what a later scan does to the cover the first one gave.
+func requireSeriesCover(t *testing.T, subject string, got *string, want string) {
+	t.Helper()
+
+	if got == nil || *got != want {
+		t.Fatalf("after the first scan %s.ImageID = %s, want %q — the scan composed no cover from "+
+			"the series' own poster, so there is nothing for the rest of this scenario to keep, "+
+			"move or clear", subject, show(got), want)
+	}
+}
+
+// TestSeasonPosters covers scenarios 1 to 18. See the file header.
 func TestSeasonPosters(t *testing.T) {
 	t.Parallel()
 
@@ -500,7 +716,7 @@ func TestSeasonPosters(t *testing.T) {
 		checkNothingReported(t, db, roots[0].ID)
 	})
 
-	t.Run("every image file that is not a season's poster is still reported", func(t *testing.T) {
+	t.Run("every image file that is not a season's or a series' poster is still reported", func(t *testing.T) {
 		// Attributes checked: every unmatched_file row of the series root and of
 		// the movie root by Path and Reason, Counts.Unmatched, and that the
 		// dot-named poster is in neither report.
@@ -518,24 +734,37 @@ func TestSeasonPosters(t *testing.T) {
 		filmImages := []string{
 			// The same shapes as a series root's posters, in a movie root.
 			"Sammlung/Staffel 01/poster.jpg",
+			"Sammlung/Staffel 01/folder.jpg",
 			"Sammlung/season01-poster.jpg",
+			"Sammlung/cover.jpg",
 			// A film's own artwork.
 			"Casablanca (1942)/poster.jpg",
+			"Casablanca (1942)/folder.jpg",
 			"poster.jpg",
 		}
+		// seasonPosters are every file read rather than reported: a season's
+		// and, since #86, the series' own, under all three names.
 		seasonPosters := []string{
 			"Dark/Staffel 01/poster.jpg",
+			"Dark/Staffel 02/cover.jpg",
 			"Dark/season02-poster.jpg",
+			"Dark/poster.jpg",
+			"Dark/folder.jpg",
 		}
 		seriesImages := []string{
-			"Dark/poster.jpg",                     // the series' own poster, not read
 			"Dark/fanart.jpg",                     // other artwork
+			"Dark/banner.jpg",                     // other artwork
+			"Dark/landscape.jpg",                  // other artwork
+			"Dark/poster.webp",                    // an extension a poster never has
 			"Dark/Staffel 01/fanart.jpg",          // other artwork in a season folder
 			"Dark/Staffel 01/season01-poster.jpg", // a numbered poster inside a season folder
 			"Dark/Staffel 01/Extras/poster.jpg",   // three folders deep
+			"Dark/Staffel 01/Extras/cover.jpg",    // three folders deep
 			"poster.jpg",                          // at the root
+			"folder.jpg",                          // at the root
 			"season01-poster.jpg",                 // a numbered poster at the root
 			"Dark/season01-poster.gif",            // an extension a poster never has
+			"Dark/season01-cover.jpg",             // a numbered name with cover
 			"Dark/season-poster.jpg",              // no number
 			"Dark/season12345-poster.jpg",         // five digits
 		}
@@ -569,8 +798,8 @@ func TestSeasonPosters(t *testing.T) {
 		}
 		if got, want := unmatchedPairs(unmatchedFor(t, db, roots[1].ID)), reported(seriesImages); !slices.Equal(got, want) {
 			t.Errorf("the series root reports %v, want %v — exactly the images that are not a "+
-				"season's poster: %v are read rather than reported, and a dot-named file is "+
-				"dropped in silence", got, want, seasonPosters)
+				"season's or the series' poster: %v are read rather than reported, and a "+
+				"dot-named file is dropped in silence", got, want, seasonPosters)
 		}
 		if want := len(filmImages) + len(seriesImages); status.Counts == nil || status.Counts.Unmatched != want {
 			t.Errorf("Counts = %+v, want Unmatched %d", status.Counts, want)
@@ -1263,5 +1492,1252 @@ func TestSeasonPosters(t *testing.T) {
 				"written with that folder", folder)
 		}
 		checkNothingReported(t, db, roots[0].ID)
+	})
+
+	t.Run("a season folder's folder or cover image is its cover and poster beats folder beats cover", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			// name is the subtest's title.
+			name string
+			// winner is the file that must become the season's cover.
+			winner posterFile
+			// losers are the other files claiming the same season, written
+			// before the winner. Each sorts before it by path, so a choice by
+			// path order alone would pick one of them.
+			losers []posterFile
+		}{
+			{
+				name:   "folder.jpg alone",
+				winner: posterFile{"Dark/Staffel 01/folder.jpg", "Dark S1 folder"},
+			},
+			{
+				name:   "cover.jpg alone",
+				winner: posterFile{"Dark/Staffel 01/cover.jpg", "Dark S1 cover"},
+			},
+			{
+				name:   "poster.jpg beside folder.jpg and cover.jpg",
+				winner: posterFile{"Dark/Staffel 01/poster.jpg", "Dark S1 poster"},
+				losers: []posterFile{
+					{"Dark/Staffel 01/cover.jpg", "Dark S1 cover"},
+					{"Dark/Staffel 01/folder.jpg", "Dark S1 folder"},
+				},
+			},
+			{
+				name:   "folder.jpg beside cover.jpg",
+				winner: posterFile{"Dark/Staffel 01/folder.jpg", "Dark S1 folder"},
+				losers: []posterFile{{"Dark/Staffel 01/cover.jpg", "Dark S1 cover"}},
+			},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: Season.ImageID, which files the fake ffmpeg
+				// was run for, that nothing is cached under a loser's identifier,
+				// and the root's unmatched_file rows.
+				t.Parallel()
+
+				db := openIndex(t)
+				probe := newFFprobe(t)
+				ffmpeg := newFFmpeg(t)
+				cacheDir := newCacheDir(t)
+				series := writeTree(t, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+				writePosters(t, series, tc.losers...)
+				writePosters(t, series, tc.winner)
+				roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+
+				requireCompleted(t, "the scan",
+					runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+				checkSeasonCover(t, "Season{1}", seasonNumbered(t, db, roots[0].ID, "Dark", 1),
+					posterImageID(t, series, roots[0].ID, tc.winner.relPath))
+				checkRuns(t, "the scan", ffmpeg.extractions(t), "01 - Geheimnisse.mp4", tc.winner.name)
+				for _, loser := range tc.losers {
+					if id := posterImageID(t, series, roots[0].ID, loser.relPath); cachedFrameExists(t, cacheDir, id) {
+						t.Errorf("something is cached under %q, the cover of %s — %s ranks above it",
+							id, loser.relPath, tc.winner.relPath)
+					}
+				}
+				checkNothingReported(t, db, roots[0].ID)
+			})
+		}
+	})
+}
+
+// TestSeriesPosters covers scenarios 19 to 31. See the file header.
+func TestSeriesPosters(t *testing.T) {
+	t.Parallel()
+
+	// seriesPoster is the series' own poster in every scenario below but 19,
+	// and the fixture name the fake ffmpeg logs for it.
+	seriesPoster := posterFile{"Dark/poster.jpg", "Dark series poster"}
+
+	t.Run("a series' own poster, folder or cover image becomes the series' image", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			// name is the subtest's title.
+			name string
+			// winner is the file that must become the series' image.
+			winner posterFile
+			// losers are the other files claiming the series, written before
+			// the winner. Each sorts before it by path.
+			losers []posterFile
+		}{
+			{
+				name:   "poster.jpg alone",
+				winner: posterFile{"Dark/poster.jpg", "Dark series poster"},
+			},
+			{
+				name:   "folder.jpg alone",
+				winner: posterFile{"Dark/folder.jpg", "Dark series folder"},
+			},
+			{
+				name:   "cover.jpg alone",
+				winner: posterFile{"Dark/cover.jpg", "Dark series cover"},
+			},
+			{
+				name:   "poster.jpg beside folder.jpg and cover.jpg",
+				winner: posterFile{"Dark/poster.jpg", "Dark series poster"},
+				losers: []posterFile{
+					{"Dark/cover.jpg", "Dark series cover"},
+					{"Dark/folder.jpg", "Dark series folder"},
+				},
+			},
+			{
+				name:   "folder.jpg beside cover.jpg",
+				winner: posterFile{"Dark/folder.jpg", "Dark series folder"},
+				losers: []posterFile{{"Dark/cover.jpg", "Dark series cover"}},
+			},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: Series.ImageID as listed and by id against
+				// the recomputed identifier, the bytes cached under it, which
+				// files the fake ffmpeg was run for, that nothing is cached
+				// under a loser's identifier, and the root's unmatched_file rows.
+				t.Parallel()
+
+				db := openIndex(t)
+				probe := newFFprobe(t)
+				ffmpeg := newFFmpeg(t)
+				cacheDir := newCacheDir(t)
+				series := writeTree(t, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+				writePosters(t, series, tc.losers...)
+				writePosters(t, series, tc.winner)
+				roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+
+				requireCompleted(t, "the scan",
+					runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+				cover := posterImageID(t, series, roots[0].ID, tc.winner.relPath)
+				checkSeriesImage(t, "Series{Dark}", seriesImageOf(t, db, roots[0].ID, "Dark"), cover,
+					"the cover composed from the series' own poster, not a frame borrowed from an episode")
+				if cachedFrameExists(t, cacheDir, cover) {
+					if got := cachedFrame(t, cacheDir, cover); !slices.Equal(got, cannedJPEG) {
+						t.Errorf("the series' cover is %d bytes, want the %d ffmpeg printed", len(got), len(cannedJPEG))
+					}
+				} else {
+					t.Errorf("nothing is cached under %q, the cover the series names — getImage would "+
+						"answer 404 for the series' card", cover)
+				}
+				// Once, though the series and its season both ask for it.
+				checkRuns(t, "the scan", ffmpeg.extractions(t), "01 - Geheimnisse.mp4", tc.winner.name)
+				for _, loser := range tc.losers {
+					if id := posterImageID(t, series, roots[0].ID, loser.relPath); cachedFrameExists(t, cacheDir, id) {
+						t.Errorf("something is cached under %q, the cover of %s — %s ranks above it",
+							id, loser.relPath, tc.winner.relPath)
+					}
+				}
+				checkNothingReported(t, db, roots[0].ID)
+			})
+		}
+	})
+
+	t.Run("a rescan of an untouched library composes the series' cover no more and writes no row", func(t *testing.T) {
+		// Attributes checked: the lines the fake ffmpeg's log gained, the series
+		// row's ImageID and UpdatedAt, each season row by sameSeasonRow and its
+		// ImageID, and the rescan's Counts.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		series := writeTree(t,
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"Dark/Staffel 02/01 - Anfang.mp4",
+		)
+		writePosters(t, series, seriesPoster)
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the first scan", runScan(t, s, scanner.Request{}))
+		cover := posterImageID(t, series, roots[0].ID, seriesPoster.relPath)
+		requireSeriesCover(t, "Series{Dark}", seriesImageOf(t, db, roots[0].ID, "Dark"), cover)
+
+		firstExtractions := ffmpeg.extractions(t)
+		seriesBefore := seriesNamed(t, db, roots[0].ID, "Dark")
+		seasonsBefore := seasonsOf(t, db, seriesBefore.ID)
+
+		// Timestamps are stored to the second; see scenario 6.
+		time.Sleep(1100 * time.Millisecond)
+
+		status := runScan(t, s, scanner.Request{})
+		requireCompleted(t, "the rescan", status)
+
+		if gained := extractionsAfter(t, ffmpeg, firstExtractions); len(gained) != 0 {
+			t.Errorf("the rescan ran ffmpeg for %v, want never — an unchanged series poster's cover "+
+				"is found with one stat", gained)
+		}
+		seriesAfter := seriesNamed(t, db, roots[0].ID, "Dark")
+		if !equal(seriesAfter.ImageID, seriesBefore.ImageID) || !seriesAfter.UpdatedAt.Equal(seriesBefore.UpdatedAt) {
+			t.Errorf("Series{Dark} went from ImageID %s, UpdatedAt %v to ImageID %s, UpdatedAt %v across "+
+				"a rescan of an untouched library, want the row unwritten", show(seriesBefore.ImageID),
+				seriesBefore.UpdatedAt, show(seriesAfter.ImageID), seriesAfter.UpdatedAt)
+		}
+		seasonsAfter := seasonsOf(t, db, seriesAfter.ID)
+		if len(seasonsAfter) != len(seasonsBefore) {
+			t.Fatalf("Dark holds %d seasons after the rescan, want %d", len(seasonsAfter), len(seasonsBefore))
+		}
+		for i := range seasonsBefore {
+			if !sameSeasonRow(seasonsAfter[i], seasonsBefore[i]) || !equal(seasonsAfter[i].ImageID, seasonsBefore[i].ImageID) {
+				t.Errorf("Season{%d} went from %+v to %+v across a rescan of an untouched library, "+
+					"want the row unwritten", seasonsBefore[i].Number, seasonsBefore[i], seasonsAfter[i])
+			}
+		}
+		checkCounts(t, status.Counts, counts{seen: 2})
+	})
+
+	t.Run("a series with no poster carries its earliest episode's frame", func(t *testing.T) {
+		// Attributes checked: Series.ImageID against the earliest episode's
+		// frame identifier, and Season.ImageID of both seasons.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		series := writeTree(t,
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"Dark/Staffel 02/01 - Anfang.mp4",
+		)
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+
+		requireCompleted(t, "the scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+		checkSeriesImage(t, "Series{Dark}", seriesImageOf(t, db, roots[0].ID, "Dark"),
+			derivedImageID(t, db, roots[0].ID, "Dark/Staffel 01/01 - Geheimnisse.mp4"),
+			"with no poster of its own the series borrows its earliest episode's frame, as before #86")
+		for _, number := range []int{1, 2} {
+			checkNoSeasonCover(t, fmt.Sprintf("Season{%d}", number), seasonNumbered(t, db, roots[0].ID, "Dark", number),
+				"neither the season nor the series has a poster")
+		}
+	})
+
+	t.Run("a removed series poster returns the series to the episode frame", func(t *testing.T) {
+		// Attributes checked: Series.ImageID and Season.ImageID of both seasons
+		// after the scan that finds the poster gone, and whether the cover and
+		// the episode frame are cached after a further clean scan.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		series := writeTree(t,
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"Dark/Staffel 02/01 - Anfang.mp4",
+		)
+		writePosters(t, series, seriesPoster)
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the first scan", runScan(t, s, scanner.Request{}))
+		cover := posterImageID(t, series, roots[0].ID, seriesPoster.relPath)
+		requireSeriesCover(t, "Series{Dark}", seriesImageOf(t, db, roots[0].ID, "Dark"), cover)
+		requireSeasonCover(t, "Season{1}", seasonNumbered(t, db, roots[0].ID, "Dark", 1), cover)
+
+		removeUnder(t, series, seriesPoster.relPath)
+		requireCompleted(t, "the scan that finds the poster gone", runScan(t, s, scanner.Request{}))
+
+		frame := derivedImageID(t, db, roots[0].ID, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+		checkSeriesImage(t, "Series{Dark}", seriesImageOf(t, db, roots[0].ID, "Dark"), frame,
+			"its poster is gone, so the series borrows its earliest episode's frame again")
+		for _, number := range []int{1, 2} {
+			checkNoSeasonCover(t, fmt.Sprintf("Season{%d}", number), seasonNumbered(t, db, roots[0].ID, "Dark", number),
+				"the series' poster it borrowed is gone")
+		}
+
+		requireCompleted(t, "the later clean scan", runScan(t, s, scanner.Request{}))
+
+		if cachedFrameExists(t, cacheDir, cover) {
+			t.Errorf("the cache still holds %q, the cover of a series poster that is gone and that "+
+				"nothing names — a clean scan of every root sweeps what nothing refers to", cover)
+		}
+		if !cachedFrameExists(t, cacheDir, frame) {
+			t.Errorf("the sweep took %q, the frame the series names again", frame)
+		}
+	})
+
+	t.Run("a series poster refused for its content gives the series the episode frame", func(t *testing.T) {
+		t.Parallel()
+
+		// refusedPoster is the fixture name the fake ffmpeg refuses: the poster
+		// rewritten as something that is not an image at all.
+		const refusedPoster = "Dark series not an image"
+		tests := []struct {
+			// name is the subtest's title.
+			name string
+			// spoil replaces the poster at path with one that yields no cover.
+			spoil func(t *testing.T, ffmpeg *fakeFFmpeg, path string)
+			// wantRuns are the posters ffmpeg must be run for on the rescan,
+			// each counted once.
+			wantRuns []string
+		}{
+			{
+				name: "a file that is not an image",
+				spoil: func(t *testing.T, ffmpeg *fakeFFmpeg, path string) {
+					writeFile(t, path, minimalMP4(t, refusedPoster, defaultFiller))
+					ffmpeg.refuses(t, refusedPoster)
+				},
+				wantRuns: []string{refusedPoster},
+			},
+			{
+				name: "a file larger than media.MaxPosterBytes",
+				spoil: func(t *testing.T, _ *fakeFFmpeg, path string) {
+					if err := os.Truncate(path, media.MaxPosterBytes+1); err != nil {
+						t.Fatalf("growing the poster past the cap: %v", err)
+					}
+				},
+				wantRuns: nil,
+			},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: Status.State, Series.ImageID against the
+				// episode's frame, Season.ImageID, which posters ffmpeg was run
+				// for on the rescan, that nothing is cached under the refused
+				// poster's identifier, and the root's unmatched_file rows.
+				t.Parallel()
+
+				db := openIndex(t)
+				probe := newFFprobe(t)
+				ffmpeg := newFFmpeg(t)
+				cacheDir := newCacheDir(t)
+				series := writeTree(t, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+				writePosters(t, series, seriesPoster)
+				poster := filepath.Join(series, filepath.FromSlash(seriesPoster.relPath))
+				roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+				s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+				requireCompleted(t, "the first scan", runScan(t, s, scanner.Request{}))
+				requireSeriesCover(t, "Series{Dark}", seriesImageOf(t, db, roots[0].ID, "Dark"),
+					posterImageID(t, series, roots[0].ID, seriesPoster.relPath))
+				firstExtractions := ffmpeg.extractions(t)
+
+				tc.spoil(t, ffmpeg, poster)
+				refused := posterImageID(t, series, roots[0].ID, seriesPoster.relPath)
+
+				requireCompleted(t, "the rescan", runScan(t, s, scanner.Request{}))
+
+				checkRunsOnce(t, "the rescan", extractionsAfter(t, ffmpeg, firstExtractions), tc.wantRuns...)
+				checkSeriesImage(t, "Series{Dark}", seriesImageOf(t, db, roots[0].ID, "Dark"),
+					derivedImageID(t, db, roots[0].ID, "Dark/Staffel 01/01 - Geheimnisse.mp4"),
+					"the poster there now yields no cover, so the series borrows its episode's frame, "+
+						"neither nothing nor the cover of a poster that is gone")
+				checkNoSeasonCover(t, "Season{1}", seasonNumbered(t, db, roots[0].ID, "Dark", 1),
+					"the series' poster it would borrow yields no cover")
+				if cachedFrameExists(t, cacheDir, refused) {
+					t.Errorf("something is cached under %q, the identifier of a poster that yielded "+
+						"no cover", refused)
+				}
+				checkNothingReported(t, db, roots[0].ID)
+			})
+		}
+
+		t.Run("refused from the first scan", func(t *testing.T) {
+			// Attributes checked: Status.State, Series.ImageID against the
+			// episode's frame, Season.ImageID, which files ffmpeg was run for,
+			// and the root's unmatched_file rows.
+			t.Parallel()
+
+			db := openIndex(t)
+			probe := newFFprobe(t)
+			ffmpeg := newFFmpeg(t)
+			cacheDir := newCacheDir(t)
+			series := writeTree(t, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+			writeUnder(t, series, seriesPoster.relPath, minimalMP4(t, refusedPoster, defaultFiller))
+			ffmpeg.refuses(t, refusedPoster)
+			roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+
+			requireCompleted(t, "the scan",
+				runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+			checkRunsOnce(t, "the scan", ffmpeg.extractions(t), "01 - Geheimnisse.mp4", refusedPoster)
+			checkSeriesImage(t, "Series{Dark}", seriesImageOf(t, db, roots[0].ID, "Dark"),
+				derivedImageID(t, db, roots[0].ID, "Dark/Staffel 01/01 - Geheimnisse.mp4"),
+				"its poster yields no cover, so the series borrows its episode's frame")
+			checkNoSeasonCover(t, "Season{1}", seasonNumbered(t, db, roots[0].ID, "Dark", 1),
+				"the series' poster it would borrow yields no cover")
+			checkNothingReported(t, db, roots[0].ID)
+		})
+	})
+
+	t.Run("a series poster that cannot be read keeps the cover the series and its seasons have", func(t *testing.T) {
+		// Attributes checked: Status.State, Series.ImageID and Season.ImageID
+		// against the first scan's cover, that the cover is still cached, and
+		// that nothing is cached under the unreadable poster's identifier.
+		t.Parallel()
+		skipAsRoot(t)
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		series := writeTree(t, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+		writePosters(t, series, seriesPoster)
+		poster := filepath.Join(series, filepath.FromSlash(seriesPoster.relPath))
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the first scan", runScan(t, s, scanner.Request{}))
+		before := posterImageID(t, series, roots[0].ID, seriesPoster.relPath)
+		requireSeriesCover(t, "Series{Dark}", seriesImageOf(t, db, roots[0].ID, "Dark"), before)
+
+		// Rewritten as well as locked, so its identifier moves and the cache
+		// cannot answer for it: the open has to be attempted.
+		writeFile(t, poster, namedPosterJPEG(t, seriesPoster.name, 40, 60))
+		if err := os.Chmod(poster, 0o000); err != nil {
+			t.Fatalf("making the poster unreadable: %v", err)
+		}
+		t.Cleanup(func() {
+			if err := os.Chmod(poster, 0o644); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("restoring the poster's mode: %v", err)
+			}
+		})
+		unreadable := posterImageID(t, series, roots[0].ID, seriesPoster.relPath)
+
+		requireCompleted(t, "the rescan", runScan(t, s, scanner.Request{}))
+
+		checkSeriesImage(t, "Series{Dark}", seriesImageOf(t, db, roots[0].ID, "Dark"), before,
+			"a poster that could not be read says nothing about what it holds, so the stored cover stays")
+		checkSeasonCover(t, "Season{1}", seasonNumbered(t, db, roots[0].ID, "Dark", 1), before)
+		if !cachedFrameExists(t, cacheDir, before) {
+			t.Errorf("the cache lost %q, the cover the series still names", before)
+		}
+		if cachedFrameExists(t, cacheDir, unreadable) {
+			t.Errorf("something is cached under %q, the identifier of a poster nobody could read", unreadable)
+		}
+	})
+
+	t.Run("a scan with no ffmpeg reports no series poster and gives the series no image", func(t *testing.T) {
+		// Attributes checked: Status.State, Series.ImageID, and the root's
+		// unmatched_file rows.
+		t.Parallel()
+
+		db := openIndex(t)
+		series := writeTree(t, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+		writePosters(t, series, seriesPoster)
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+
+		requireCompleted(t, "the scan", runScan(t, newScanner(t, db, newFFprobe(t)), scanner.Request{}))
+
+		if got := seriesImageOf(t, db, roots[0].ID, "Dark"); got != nil {
+			t.Errorf("Series{Dark}.ImageID = %q, want nil — with no ffmpeg there is neither a frame "+
+				"nor a cover, and an identifier naming a file nobody wrote is a broken card", *got)
+		}
+		checkNothingReported(t, db, roots[0].ID)
+	})
+
+	t.Run("a scan with no ffmpeg keeps the cover the series has", func(t *testing.T) {
+		// Attributes checked: Status.State, Series.ImageID and Season.ImageID
+		// across a scan with a thumbnailer and one without.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		series := writeTree(t, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+		writePosters(t, series, seriesPoster)
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+
+		requireCompleted(t, "the first scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+		cover := posterImageID(t, series, roots[0].ID, seriesPoster.relPath)
+		requireSeriesCover(t, "Series{Dark}", seriesImageOf(t, db, roots[0].ID, "Dark"), cover)
+
+		requireCompleted(t, "the scan with no ffmpeg", runScan(t, newScanner(t, db, probe), scanner.Request{}))
+
+		checkSeriesImage(t, "Series{Dark}", seriesImageOf(t, db, roots[0].ID, "Dark"), cover,
+			"the poster is still there and a scan that cannot compose keeps the cover it has")
+		checkSeasonCover(t, "Season{1}", seasonNumbered(t, db, roots[0].ID, "Dark", 1), cover)
+	})
+
+	t.Run("a series poster whose size or time changed gets a new cover", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			// name is the subtest's title.
+			name string
+			// change alters the poster at path on disk.
+			change func(t *testing.T, path string)
+		}{
+			{
+				name: "rewritten at another size",
+				change: func(t *testing.T, path string) {
+					writeFile(t, path, namedPosterJPEG(t, seriesPoster.name, 40, 60))
+				},
+			},
+			{
+				name: "touched, its bytes the same",
+				change: func(t *testing.T, path string) {
+					later := time.Now().Add(time.Hour).Truncate(time.Second)
+					if err := os.Chtimes(path, later, later); err != nil {
+						t.Fatalf("moving the poster's modification time: %v", err)
+					}
+				},
+			},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: Series.ImageID and Season.ImageID of both
+				// seasons against the recomputed identifier, which poster ffmpeg
+				// was run for on the rescan, and that nothing is cached under
+				// the old identifier after it.
+				t.Parallel()
+
+				db := openIndex(t)
+				probe := newFFprobe(t)
+				ffmpeg := newFFmpeg(t)
+				cacheDir := newCacheDir(t)
+				series := writeTree(t,
+					"Dark/Staffel 01/01 - Geheimnisse.mp4",
+					"Dark/Staffel 02/01 - Anfang.mp4",
+				)
+				writePosters(t, series, seriesPoster)
+				poster := filepath.Join(series, filepath.FromSlash(seriesPoster.relPath))
+				roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+				s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+				requireCompleted(t, "the first scan", runScan(t, s, scanner.Request{}))
+				before := posterImageID(t, series, roots[0].ID, seriesPoster.relPath)
+				requireSeriesCover(t, "Series{Dark}", seriesImageOf(t, db, roots[0].ID, "Dark"), before)
+				firstExtractions := ffmpeg.extractions(t)
+
+				tc.change(t, poster)
+				after := posterImageID(t, series, roots[0].ID, seriesPoster.relPath)
+				if after == before {
+					t.Fatalf("the changed poster still derives %q; the change staged nothing", before)
+				}
+
+				requireCompleted(t, "the rescan", runScan(t, s, scanner.Request{}))
+
+				if gained := extractionsAfter(t, ffmpeg, firstExtractions); !slices.Equal(gained, []string{seriesPoster.name}) {
+					t.Errorf("the rescan ran ffmpeg for %v, want once, for the changed poster alone, "+
+						"however many seasons share it", gained)
+				}
+				checkSeriesImage(t, "Series{Dark}", seriesImageOf(t, db, roots[0].ID, "Dark"), after,
+					"the changed poster derives a new identifier, and the series moves to its cover")
+				for _, number := range []int{1, 2} {
+					checkSeasonCover(t, fmt.Sprintf("Season{%d}", number),
+						seasonNumbered(t, db, roots[0].ID, "Dark", number), after)
+				}
+				if cachedFrameExists(t, cacheDir, before) {
+					t.Errorf("the cache still holds %q, the cover of the series poster as it was — "+
+						"nothing names it any more, and a clean scan sweeps it", before)
+				}
+			})
+		}
+	})
+
+	t.Run("a season with no poster of its own takes the series' cover, after its own posters", func(t *testing.T) {
+		// Attributes checked: Season.ImageID of seasons 1 to 4 against the
+		// recomputed identifiers and against Series.ImageID, and which files
+		// the fake ffmpeg was run for.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		series := writeTree(t,
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"Dark/Staffel 02/01 - Anfang.mp4",
+			"Dark/Staffel 03/01 - Ende.mp4",
+			"Dark/Staffel 04/01 - Zyklus.mp4",
+		)
+		writePosters(t, series,
+			seriesPoster,
+			posterFile{"Dark/Staffel 01/poster.jpg", "Dark S1 poster"},
+			posterFile{"Dark/season03-poster.jpg", "Dark S3 numbered poster"},
+		)
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+
+		requireCompleted(t, "the scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+		cover := posterImageID(t, series, roots[0].ID, seriesPoster.relPath)
+		checkSeriesImage(t, "Series{Dark}", seriesImageOf(t, db, roots[0].ID, "Dark"), cover,
+			"the cover composed from the series' own poster")
+		checkSeasonCover(t, "Season{1}", seasonNumbered(t, db, roots[0].ID, "Dark", 1),
+			posterImageID(t, series, roots[0].ID, "Dark/Staffel 01/poster.jpg"))
+		checkSeasonCover(t, "Season{2}", seasonNumbered(t, db, roots[0].ID, "Dark", 2), cover)
+		checkSeasonCover(t, "Season{3}", seasonNumbered(t, db, roots[0].ID, "Dark", 3),
+			posterImageID(t, series, roots[0].ID, "Dark/season03-poster.jpg"))
+		checkSeasonCover(t, "Season{4}", seasonNumbered(t, db, roots[0].ID, "Dark", 4), cover)
+		checkRuns(t, "the scan", ffmpeg.extractions(t),
+			"01 - Geheimnisse.mp4", "01 - Anfang.mp4", "01 - Ende.mp4", "01 - Zyklus.mp4",
+			seriesPoster.name, "Dark S1 poster", "Dark S3 numbered poster")
+		checkNothingReported(t, db, roots[0].ID)
+	})
+
+	t.Run("the Continue watching card of a season with no poster carries the series' cover", func(t *testing.T) {
+		// Attributes checked: ContinueWatchingItem.SeasonImageID against the
+		// series poster's recomputed identifier and Series.ImageID.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		series := writeTree(t, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+		writePosters(t, series, seriesPoster)
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+
+		requireCompleted(t, "the scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+		cover := posterImageID(t, series, roots[0].ID, seriesPoster.relPath)
+		episodes := episodesOf(t, db, seriesNamed(t, db, roots[0].ID, "Dark").ID)
+		if len(episodes) != 1 {
+			t.Fatalf("Dark holds %d episodes, want 1", len(episodes))
+		}
+		recordProgress(t, db, library.ItemEpisode, episodes[0].ID)
+
+		items, err := db.Progress().ListContinueWatching(t.Context(), library.HouseholdUserID, storage.NoLimit)
+		if err != nil {
+			t.Fatalf("listing continue-watching: %v", err)
+		}
+		var card *library.ContinueWatchingItem
+		for i := range items {
+			if items[i].ItemID == episodes[0].ID {
+				card = &items[i]
+			}
+		}
+		if card == nil {
+			t.Fatalf("Continue watching lists %d items and none for the episode in progress", len(items))
+		}
+		if card.SeasonImageID == nil || *card.SeasonImageID != cover {
+			t.Errorf("ContinueWatchingItem.SeasonImageID = %s, want %q — the series' cover, which a "+
+				"season with no poster of its own borrows before an episode's frame",
+				show(card.SeasonImageID), cover)
+		}
+		checkSeriesImage(t, "Series{Dark}", seriesImageOf(t, db, roots[0].ID, "Dark"), cover,
+			"the card and the series name one cover")
+	})
+
+	t.Run("the work a scan does for posters is bounded with a series poster present", func(t *testing.T) {
+		// Attributes checked: which files the fake ffmpeg was run for on the
+		// first scan and on the rescan, that nothing is cached under any
+		// planted poster's identifier, Series.ImageID, Season.ImageID, and the
+		// root's unmatched_file rows.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		series := writeTree(t, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+		writePosters(t, series, seriesPoster)
+		var planted []string
+		for number := 2; number <= 200; number++ {
+			relPath := fmt.Sprintf("Dark/season%04d-poster.jpg", number)
+			writeUnder(t, series, relPath, namedPosterJPEG(t, relPath, 20, 30))
+			planted = append(planted, relPath)
+		}
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the first scan", runScan(t, s, scanner.Request{}))
+
+		checkRuns(t, "the first scan", ffmpeg.extractions(t), "01 - Geheimnisse.mp4", seriesPoster.name)
+		cover := posterImageID(t, series, roots[0].ID, seriesPoster.relPath)
+		checkSeriesImage(t, "Series{Dark}", seriesImageOf(t, db, roots[0].ID, "Dark"), cover,
+			"the cover composed from the series' own poster")
+		checkSeasonCover(t, "Season{1}", seasonNumbered(t, db, roots[0].ID, "Dark", 1), cover)
+		for _, relPath := range planted {
+			if id := posterImageID(t, series, roots[0].ID, relPath); cachedFrameExists(t, cacheDir, id) {
+				t.Errorf("something is cached under %q, the cover of %s — the series has no such "+
+					"season to ask for it", id, relPath)
+			}
+		}
+		checkNothingReported(t, db, roots[0].ID)
+		firstExtractions := ffmpeg.extractions(t)
+
+		requireCompleted(t, "the rescan", runScan(t, s, scanner.Request{}))
+
+		checkRuns(t, "the rescan", extractionsAfter(t, ffmpeg, firstExtractions))
+	})
+
+	t.Run("a scan with no ffmpeg still returns a series whose poster was removed to its frame", func(t *testing.T) {
+		// Attributes checked: Series.ImageID of both series and Season.ImageID
+		// of each one's season after a scan with no thumbnailer.
+		t.Parallel()
+
+		// Babylon Berlin's poster keeps the root from being one with no
+		// poster at all, whose covers is empty however the scan is equipped:
+		// the scan with no ffmpeg knows its posters and cannot compose them.
+		otherPoster := posterFile{"Babylon Berlin/poster.jpg", "Babylon series poster"}
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		series := writeTree(t,
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"Babylon Berlin/Staffel 01/01 - Moka Efti.mp4",
+		)
+		writePosters(t, series, seriesPoster, otherPoster)
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+
+		requireCompleted(t, "the first scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+		cover := posterImageID(t, series, roots[0].ID, seriesPoster.relPath)
+		otherCover := posterImageID(t, series, roots[0].ID, otherPoster.relPath)
+		requireSeriesCover(t, "Series{Dark}", seriesImageOf(t, db, roots[0].ID, "Dark"), cover)
+		requireSeasonCover(t, "Season{Dark 1}", seasonNumbered(t, db, roots[0].ID, "Dark", 1), cover)
+		requireSeriesCover(t, "Series{Babylon Berlin}", seriesImageOf(t, db, roots[0].ID, "Babylon Berlin"), otherCover)
+
+		removeUnder(t, series, seriesPoster.relPath)
+		requireCompleted(t, "the scan with no ffmpeg", runScan(t, newScanner(t, db, probe), scanner.Request{}))
+
+		checkSeriesImage(t, "Series{Dark}", seriesImageOf(t, db, roots[0].ID, "Dark"),
+			derivedImageID(t, db, roots[0].ID, "Dark/Staffel 01/01 - Geheimnisse.mp4"),
+			"the walk was whole, so the poster is known gone, and a scan that cannot compose "+
+				"still knows a cover whose poster has gone is not the series'")
+		checkNoSeasonCover(t, "Season{Dark 1}", seasonNumbered(t, db, roots[0].ID, "Dark", 1),
+			"the series' poster it borrowed is gone")
+		checkSeriesImage(t, "Series{Babylon Berlin}", seriesImageOf(t, db, roots[0].ID, "Babylon Berlin"),
+			otherCover, "its poster is still there and a scan that cannot compose keeps the cover it has")
+		checkSeasonCover(t, "Season{Babylon Berlin 1}", seasonNumbered(t, db, roots[0].ID, "Babylon Berlin", 1),
+			otherCover)
+	})
+
+	t.Run("a scan with no ffmpeg moves a series off the frame of an episode that has left", func(t *testing.T) {
+		// Attributes checked: Series.ImageID of both series after a scan with
+		// no thumbnailer, against the remaining episode's frame and not the
+		// removed one's.
+		t.Parallel()
+
+		// Frames need ffmpeg, so a first scan with one stages them; Babylon
+		// Berlin's poster makes the root one whose posters the scan with no
+		// ffmpeg knows and cannot compose, as in scenario 30.
+		otherPoster := posterFile{"Babylon Berlin/poster.jpg", "Babylon series poster"}
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		const (
+			leaving   = "Dark/Staffel 01/01 - Geheimnisse.mp4"
+			remaining = "Dark/Staffel 01/02 - Luegen.mp4"
+		)
+		series := writeTree(t, leaving, remaining, "Babylon Berlin/Staffel 01/01 - Moka Efti.mp4")
+		writePosters(t, series, otherPoster)
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+
+		requireCompleted(t, "the first scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+		leavingFrame := derivedImageID(t, db, roots[0].ID, leaving)
+		remainingFrame := derivedImageID(t, db, roots[0].ID, remaining)
+		otherCover := posterImageID(t, series, roots[0].ID, otherPoster.relPath)
+		if got := seriesImageOf(t, db, roots[0].ID, "Dark"); got == nil || *got != leavingFrame {
+			t.Fatalf("after the first scan Series{Dark}.ImageID = %s, want %q, its earliest episode's "+
+				"frame — there is nothing for the rest of this scenario to move", show(got), leavingFrame)
+		}
+		requireSeriesCover(t, "Series{Babylon Berlin}", seriesImageOf(t, db, roots[0].ID, "Babylon Berlin"), otherCover)
+
+		removeUnder(t, series, leaving)
+		requireCompleted(t, "the scan with no ffmpeg", runScan(t, newScanner(t, db, probe), scanner.Request{}))
+
+		got := seriesImageOf(t, db, roots[0].ID, "Dark")
+		checkSeriesImage(t, "Series{Dark}", got, remainingFrame,
+			"the frame the remaining episode still carries, which seriesImage picks once the "+
+				"episode the series borrowed from has left")
+		if got != nil && *got == leavingFrame {
+			t.Errorf("Series{Dark}.ImageID = %q, the frame of an episode that has left — no episode "+
+				"names it any more, and a server without ffmpeg would show it for as long as it lacks one",
+				leavingFrame)
+		}
+		checkSeriesImage(t, "Series{Babylon Berlin}", seriesImageOf(t, db, roots[0].ID, "Babylon Berlin"),
+			otherCover, "its poster is still there and a scan that cannot compose keeps the cover it has")
+	})
+}
+
+// seasonCoverWhy is the reason checkSeriesImage gives when a series with no
+// poster of its own does not carry the cover of its first postered season.
+const seasonCoverWhy = "with no poster of its own the series takes the cover of its first season " +
+	"that has a poster, ahead of an episode's frame"
+
+// checkSeriesOnSeasonCover fails the test unless the series in seriesFolder
+// names, as its image, the cover of the season poster at posterPath, and
+// unless the season numbered number names that same cover: the series takes
+// the identifier the season row carries, not one of its own making.
+func checkSeriesOnSeasonCover(t *testing.T, db *storage.DB, root, libraryID, seriesFolder string, number int, posterPath string) {
+	t.Helper()
+
+	want := posterImageID(t, root, libraryID, posterPath)
+	season := seasonNumbered(t, db, libraryID, seriesFolder, number)
+	checkSeasonCover(t, fmt.Sprintf("Season{%d}", number), season, want)
+	got := seriesImageOf(t, db, libraryID, seriesFolder)
+	checkSeriesImage(t, "Series{"+seriesFolder+"}", got, want, seasonCoverWhy+" — here "+posterPath)
+	if season.ImageID != nil && !equal(got, season.ImageID) {
+		t.Errorf("Series{%s}.ImageID = %s and Season{%d}.ImageID = %q, want one identifier — the "+
+			"series names the season's own cover", seriesFolder, show(got), number, *season.ImageID)
+	}
+}
+
+// requireSeriesOnSeasonCover is checkSeriesOnSeasonCover as the precondition of
+// a scenario about what a later scan does to the cover the first one gave: it
+// stops the test when the first scan left the series anywhere else.
+func requireSeriesOnSeasonCover(t *testing.T, db *storage.DB, root, libraryID, seriesFolder, posterPath string) string {
+	t.Helper()
+
+	want := posterImageID(t, root, libraryID, posterPath)
+	if got := seriesImageOf(t, db, libraryID, seriesFolder); got == nil || *got != want {
+		t.Fatalf("after the first scan Series{%s}.ImageID = %s, want %q, the cover of %s — %s; "+
+			"there is nothing for the rest of this scenario to keep, move or clear",
+			seriesFolder, show(got), want, posterPath, seasonCoverWhy)
+	}
+	return want
+}
+
+// TestSeriesSeasonPosters covers scenarios 35 to 38. See the file header.
+func TestSeriesSeasonPosters(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a series with no poster of its own takes its first postered season's cover", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			// name is the subtest's title.
+			name string
+			// episodes are the video files below the root, one a season.
+			episodes []string
+			// posters are the season posters, written in the order given.
+			posters []posterFile
+			// winner is the poster whose cover the series must take, and
+			// season the number of the season it is for.
+			winner string
+			season int
+		}{
+			{
+				name:     "a poster in Season 1",
+				episodes: []string{"Dark/Season 1/01 - Geheimnisse.mp4", "Dark/Season 2/01 - Anfang.mp4"},
+				posters:  []posterFile{{"Dark/Season 1/poster.jpg", "Dark S1 poster"}},
+				winner:   "Dark/Season 1/poster.jpg",
+				season:   1,
+			},
+			{
+				name:     "posters in Season 1 and Season 2",
+				episodes: []string{"Dark/Season 1/01 - Geheimnisse.mp4", "Dark/Season 2/01 - Anfang.mp4"},
+				// Season 2's is written first, so a choice by creation order
+				// would pick it.
+				posters: []posterFile{
+					{"Dark/Season 2/poster.jpg", "Dark S2 poster"},
+					{"Dark/Season 1/poster.jpg", "Dark S1 poster"},
+				},
+				winner: "Dark/Season 1/poster.jpg",
+				season: 1,
+			},
+			{
+				// "Season 10" sorts before "Season 2" by path, so only the
+				// season number picks season 2.
+				name:     "posters in Season 2 and Season 10",
+				episodes: []string{"Dark/Season 2/01 - Anfang.mp4", "Dark/Season 10/01 - Zyklus.mp4"},
+				posters: []posterFile{
+					{"Dark/Season 10/poster.jpg", "Dark S10 poster"},
+					{"Dark/Season 2/poster.jpg", "Dark S2 poster"},
+				},
+				winner: "Dark/Season 2/poster.jpg",
+				season: 2,
+			},
+			{
+				name:     "a poster in Season 2 alone",
+				episodes: []string{"Dark/Season 1/01 - Geheimnisse.mp4", "Dark/Season 2/01 - Anfang.mp4"},
+				posters:  []posterFile{{"Dark/Season 2/poster.jpg", "Dark S2 poster"}},
+				winner:   "Dark/Season 2/poster.jpg",
+				season:   2,
+			},
+			{
+				// Staffel 00 is season 0 (see scenario 3), first by number and
+				// by path alike: only the specials-last rule passes it over.
+				name:     "posters in the specials and season 1",
+				episodes: []string{"Dark/Staffel 00/01 - Weihnachten.mp4", "Dark/Staffel 01/01 - Geheimnisse.mp4"},
+				posters: []posterFile{
+					{"Dark/Staffel 00/poster.jpg", "Dark S0 poster"},
+					{"Dark/Staffel 01/poster.jpg", "Dark S1 poster"},
+				},
+				winner: "Dark/Staffel 01/poster.jpg",
+				season: 1,
+			},
+			{
+				name:     "a poster in the specials alone",
+				episodes: []string{"Dark/Staffel 00/01 - Weihnachten.mp4", "Dark/Staffel 01/01 - Geheimnisse.mp4"},
+				posters:  []posterFile{{"Dark/Staffel 00/poster.jpg", "Dark S0 poster"}},
+				winner:   "Dark/Staffel 00/poster.jpg",
+				season:   0,
+			},
+			{
+				name:     "season01-poster.jpg in the series folder alone",
+				episodes: []string{"Dark/Season 1/01 - Geheimnisse.mp4", "Dark/Season 2/01 - Anfang.mp4"},
+				posters:  []posterFile{{"Dark/season01-poster.jpg", "Dark S1 numbered poster"}},
+				winner:   "Dark/season01-poster.jpg",
+				season:   1,
+			},
+			{
+				// "Dark/Season 2/poster.jpg" sorts before
+				// "Dark/season01-poster.jpg" by path, and a folder poster before
+				// a numbered one by kind: only season-by-season order picks
+				// season 1's numbered poster.
+				name:     "season 1's numbered poster beside season 2's folder poster",
+				episodes: []string{"Dark/Season 1/01 - Geheimnisse.mp4", "Dark/Season 2/01 - Anfang.mp4"},
+				posters: []posterFile{
+					{"Dark/Season 2/poster.jpg", "Dark S2 poster"},
+					{"Dark/season01-poster.jpg", "Dark S1 numbered poster"},
+				},
+				winner: "Dark/season01-poster.jpg",
+				season: 1,
+			},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: Series.ImageID as listed and by id against
+				// the winning poster's recomputed identifier and the winning
+				// season's ImageID, and not the earliest episode's frame.
+				t.Parallel()
+
+				db := openIndex(t)
+				probe := newFFprobe(t)
+				ffmpeg := newFFmpeg(t)
+				cacheDir := newCacheDir(t)
+				series := writeTree(t, tc.episodes...)
+				writePosters(t, series, tc.posters...)
+				roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+
+				requireCompleted(t, "the scan",
+					runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+				checkSeriesOnSeasonCover(t, db, series, roots[0].ID, "Dark", tc.season, tc.winner)
+			})
+		}
+	})
+
+	t.Run("a refused first season poster leaves the series on its episode frame", func(t *testing.T) {
+		t.Parallel()
+
+		// refusedPoster is the fixture name the fake ffmpeg refuses.
+		const refusedPoster = "Dark S1 not an image"
+		const (
+			firstEpisode = "Dark/Season 1/01 - Geheimnisse.mp4"
+			firstPoster  = "Dark/Season 1/poster.jpg"
+			laterPoster  = "Dark/Season 2/poster.jpg"
+		)
+
+		t.Run("replacing a poster that had given the series its cover", func(t *testing.T) {
+			// Attributes checked: Status.State, Series.ImageID after the first
+			// scan against season 1's cover, and after the rescan against the
+			// episode's frame and not season 2's cover.
+			t.Parallel()
+
+			db := openIndex(t)
+			probe := newFFprobe(t)
+			ffmpeg := newFFmpeg(t)
+			cacheDir := newCacheDir(t)
+			series := writeTree(t, firstEpisode, "Dark/Season 2/01 - Anfang.mp4")
+			writePosters(t, series,
+				posterFile{firstPoster, "Dark S1 poster"},
+				posterFile{laterPoster, "Dark S2 poster"},
+			)
+			roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+			s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+			requireCompleted(t, "the first scan", runScan(t, s, scanner.Request{}))
+			requireSeriesOnSeasonCover(t, db, series, roots[0].ID, "Dark", firstPoster)
+
+			writeFile(t, filepath.Join(series, filepath.FromSlash(firstPoster)),
+				minimalMP4(t, refusedPoster, defaultFiller))
+			ffmpeg.refuses(t, refusedPoster)
+
+			requireCompleted(t, "the rescan", runScan(t, s, scanner.Request{}))
+
+			got := seriesImageOf(t, db, roots[0].ID, "Dark")
+			checkSeriesImage(t, "Series{Dark}", got, derivedImageID(t, db, roots[0].ID, firstEpisode),
+				"the first season poster found decides, and it yields no cover")
+			if later := posterImageID(t, series, roots[0].ID, laterPoster); got != nil && *got == later {
+				t.Errorf("Series{Dark}.ImageID = %q, season 2's cover — a refused first poster does not "+
+					"fall through to a later season's", later)
+			}
+		})
+
+		t.Run("refused from the first scan", func(t *testing.T) {
+			// Attributes checked: Status.State, and Series.ImageID against the
+			// episode's frame and not season 2's cover.
+			t.Parallel()
+
+			db := openIndex(t)
+			probe := newFFprobe(t)
+			ffmpeg := newFFmpeg(t)
+			cacheDir := newCacheDir(t)
+			series := writeTree(t, firstEpisode, "Dark/Season 2/01 - Anfang.mp4")
+			writeUnder(t, series, firstPoster, minimalMP4(t, refusedPoster, defaultFiller))
+			writePosters(t, series, posterFile{laterPoster, "Dark S2 poster"})
+			ffmpeg.refuses(t, refusedPoster)
+			roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+
+			requireCompleted(t, "the scan",
+				runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+			got := seriesImageOf(t, db, roots[0].ID, "Dark")
+			checkSeriesImage(t, "Series{Dark}", got, derivedImageID(t, db, roots[0].ID, firstEpisode),
+				"the first season poster found decides, and it yields no cover")
+			if later := posterImageID(t, series, roots[0].ID, laterPoster); got != nil && *got == later {
+				t.Errorf("Series{Dark}.ImageID = %q, season 2's cover — a refused first poster does not "+
+					"fall through to a later season's", later)
+			}
+		})
+	})
+
+	t.Run("a rescan of an untouched library leaves a series on a season's cover unwritten", func(t *testing.T) {
+		// Attributes checked: Series.ImageID and UpdatedAt across the rescan,
+		// the rescan's Counts, and the series attribute of each scan's
+		// posterSummaryMessage record.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		const poster = "Dark/Season 1/poster.jpg"
+		series := writeTree(t, "Dark/Season 1/01 - Geheimnisse.mp4", "Dark/Season 2/01 - Anfang.mp4")
+		writePosters(t, series, posterFile{poster, "Dark S1 poster"})
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s, recorder := recordingThumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the first scan", runScan(t, s, scanner.Request{}))
+		requireSeriesOnSeasonCover(t, db, series, roots[0].ID, "Dark", poster)
+		seriesBefore := seriesNamed(t, db, roots[0].ID, "Dark")
+
+		// Timestamps are stored to the second; see scenario 6.
+		time.Sleep(1100 * time.Millisecond)
+
+		status := runScan(t, s, scanner.Request{})
+		requireCompleted(t, "the rescan", status)
+
+		seriesAfter := seriesNamed(t, db, roots[0].ID, "Dark")
+		if !equal(seriesAfter.ImageID, seriesBefore.ImageID) || !seriesAfter.UpdatedAt.Equal(seriesBefore.UpdatedAt) {
+			t.Errorf("Series{Dark} went from ImageID %s, UpdatedAt %v to ImageID %s, UpdatedAt %v across "+
+				"a rescan of an untouched library, want the row unwritten", show(seriesBefore.ImageID),
+				seriesBefore.UpdatedAt, show(seriesAfter.ImageID), seriesAfter.UpdatedAt)
+		}
+		checkCounts(t, status.Counts, counts{seen: 2})
+
+		summaries := posterSummaries(t, recorder)
+		if len(summaries) != 2 {
+			t.Fatalf("the two scans logged %d %q records, want 2 — one each:\n%s", len(summaries),
+				posterSummaryMessage, recorder.written())
+		}
+		checkPosterSummary(t, "the first scan", summaries[0], "Serien", map[string]int{"series": 1})
+		checkPosterSummary(t, "the rescan", summaries[1], "Serien", map[string]int{"series": 1})
+	})
+
+	t.Run("a removed season poster returns the series to its episode frame", func(t *testing.T) {
+		// Attributes checked: Series.ImageID against season 1's cover after the
+		// first scan, and against the episode's frame after the scan that finds
+		// the poster gone.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		const (
+			episode = "Dark/Season 1/01 - Geheimnisse.mp4"
+			poster  = "Dark/Season 1/poster.jpg"
+		)
+		series := writeTree(t, episode, "Dark/Season 2/01 - Anfang.mp4")
+		writePosters(t, series, posterFile{poster, "Dark S1 poster"})
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the first scan", runScan(t, s, scanner.Request{}))
+		requireSeriesOnSeasonCover(t, db, series, roots[0].ID, "Dark", poster)
+
+		removeUnder(t, series, poster)
+		requireCompleted(t, "the scan that finds the poster gone", runScan(t, s, scanner.Request{}))
+
+		checkSeriesImage(t, "Series{Dark}", seriesImageOf(t, db, roots[0].ID, "Dark"),
+			derivedImageID(t, db, roots[0].ID, episode),
+			"its season's poster is gone and no other season has one, so the series borrows its "+
+				"earliest episode's frame again")
+	})
+}
+
+// posterSummaryMessage is the msg of the one INFO record a scan logs for a
+// root whose walk saw posters: what the pass made of them.
+const posterSummaryMessage = "resolved posters"
+
+// posterSummaries returns every record recorder holds whose msg is
+// posterSummaryMessage, at any level, decoded into maps in the order they were
+// written. A map rather than logRecord, whose fields name none of the counts.
+func posterSummaries(t *testing.T, recorder *logRecorder) []map[string]any {
+	t.Helper()
+
+	var found []map[string]any
+	for line := range strings.Lines(recorder.written()) {
+		fields := map[string]any{}
+		if err := json.Unmarshal([]byte(line), &fields); err != nil {
+			t.Fatalf("decoding the log record %q: %v", line, err)
+		}
+		if fields["msg"] == posterSummaryMessage {
+			found = append(found, fields)
+		}
+	}
+	return found
+}
+
+// checkPosterSummary fails the test unless summary is an INFO record naming
+// wantLibrary whose integer attributes hold each value in want. An attribute
+// want does not name is not looked at.
+func checkPosterSummary(t *testing.T, label string, summary map[string]any, wantLibrary string, want map[string]int) {
+	t.Helper()
+
+	if summary["level"] != "INFO" {
+		t.Errorf("%s: the %q record is at level %v, want INFO — %v", label, posterSummaryMessage,
+			summary["level"], summary)
+	}
+	if summary["library"] != wantLibrary {
+		t.Errorf("%s: the %q record names library %v, want %q — %v", label, posterSummaryMessage,
+			summary["library"], wantLibrary, summary)
+	}
+	for _, key := range slices.Sorted(maps.Keys(want)) {
+		// encoding/json decodes every JSON number into a float64.
+		got, ok := summary[key].(float64)
+		if !ok || got != float64(want[key]) {
+			t.Errorf("%s: the %q record has %s=%v, want %d — %v", label, posterSummaryMessage, key,
+				summary[key], want[key], summary)
+		}
+	}
+}
+
+// TestPosterSummary covers scenarios 32 to 34. See the file header.
+func TestPosterSummary(t *testing.T) {
+	t.Parallel()
+
+	// seriesPoster is the series' own poster in every scenario below.
+	seriesPoster := posterFile{"Dark/poster.jpg", "Dark series poster"}
+
+	t.Run("a scan logs one summary of a root's posters, and a rescan finds the cover cached", func(t *testing.T) {
+		// Attributes checked, after each of two scans: the number of summary
+		// records, and the new one's level, library, composed, cached,
+		// refused, kept and series, and seasons after the first.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		series := writeTree(t,
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"Dark/Staffel 02/01 - Anfang.mp4",
+		)
+		writePosters(t, series, seriesPoster)
+		seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s, recorder := recordingThumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the first scan", runScan(t, s, scanner.Request{}))
+		summaries := posterSummaries(t, recorder)
+		if len(summaries) != 1 {
+			t.Fatalf("the first scan logged %d %q records, want 1 — one line for the root says what "+
+				"became of its posters:\n%s", len(summaries), posterSummaryMessage, recorder.written())
+		}
+		// Both seasons have no poster of their own and fall back to the series'.
+		checkPosterSummary(t, "the first scan", summaries[0], "Serien", map[string]int{
+			"composed": 1, "cached": 0, "refused": 0, "kept": 0, "series": 1, "seasons": 2,
+		})
+
+		requireCompleted(t, "the rescan", runScan(t, s, scanner.Request{}))
+		summaries = posterSummaries(t, recorder)
+		if len(summaries) != 2 {
+			t.Fatalf("the two scans logged %d %q records, want 2 — one each:\n%s", len(summaries),
+				posterSummaryMessage, recorder.written())
+		}
+		checkPosterSummary(t, "the rescan", summaries[1], "Serien", map[string]int{
+			"composed": 0, "cached": 1, "refused": 0, "kept": 0, "series": 1,
+		})
+	})
+
+	t.Run("a root with no poster and a movie root log no summary", func(t *testing.T) {
+		// Attributes checked: the number of summary records, and the library
+		// the one there names.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		postered := writeTree(t, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+		writePosters(t, postered, seriesPoster)
+		bare := writeTree(t, "Babylon Berlin/Staffel 01/01 - Moka Efti.mp4")
+		films := writeTree(t, "Casablanca (1942)/Casablanca.mp4")
+		writePosters(t, films, posterFile{"Casablanca (1942)/poster.jpg", "Casablanca poster"})
+		seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: postered},
+			library.Library{Name: "Archiv", Type: library.TypeSeries, Path: bare},
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: films},
+		)
+		s, recorder := recordingThumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the scan", runScan(t, s, scanner.Request{}))
+
+		summaries := posterSummaries(t, recorder)
+		var named []any
+		for _, summary := range summaries {
+			named = append(named, summary["library"])
+		}
+		if len(summaries) != 1 || summaries[0]["library"] != "Serien" {
+			t.Errorf("the scan logged %q records naming %v, want one, naming %q — a root with no "+
+				"poster has nothing to summarise, and a movie root has no posters this server reads",
+				posterSummaryMessage, named, "Serien")
+		}
+	})
+
+	t.Run("a refused series poster is counted as refused", func(t *testing.T) {
+		// Attributes checked: the summary's level, library, composed, refused
+		// and series.
+		t.Parallel()
+
+		// refusedPoster is the fixture name the fake ffmpeg refuses.
+		const refusedPoster = "Dark series not an image"
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		series := writeTree(t, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+		writeUnder(t, series, seriesPoster.relPath, minimalMP4(t, refusedPoster, defaultFiller))
+		ffmpeg.refuses(t, refusedPoster)
+		seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s, recorder := recordingThumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the scan", runScan(t, s, scanner.Request{}))
+
+		summaries := posterSummaries(t, recorder)
+		if len(summaries) != 1 {
+			t.Fatalf("the scan logged %d %q records, want 1:\n%s", len(summaries), posterSummaryMessage,
+				recorder.written())
+		}
+		checkPosterSummary(t, "the scan", summaries[0], "Serien", map[string]int{
+			"composed": 0, "refused": 1, "series": 0,
+		})
 	})
 }

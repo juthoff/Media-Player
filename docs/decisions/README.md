@@ -62,6 +62,8 @@ kind: it gathers a decision first recorded in a code comment and the contract.
 | [0041](0041-continue-watching-offers-a-series-once-and-moves-on.md) | Continue watching offers a series once, moves on to the next episode, and borrows its cover |
 | [0042](0042-the-series-button-follows-an-episode-left-at-zero.md) | Follow an episode left at 0 on the series' button, and accept one same-second tie |
 | [0043](0043-read-season-posters-and-compose-them-into-covers.md) | Read a season's poster file and compose it into a 16:9 cover |
+| [0044](0044-read-a-series-poster-as-the-series-image.md) | Read a series' poster file as the series' image, and as the cover of a season without its own |
+| [0045](0045-a-series-shows-its-current-seasons-cover.md) | A series shows the cover of the season the household is in, and stores its first season's when it has no poster of its own |
 
 ## Writing a new one
 

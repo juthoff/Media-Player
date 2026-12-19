@@ -10,6 +10,8 @@ player's controls and the restyling of the pairing and admin screens. Leaves
 Extended by [0043](0043-read-season-posters-and-compose-them-into-covers.md): a season's poster
 file, where the library has one, is composed into a 16:9 cover for its Continue watching card;
 the cards stay landscape and a series' own card stays a frame.
+Extended by [0044](0044-read-a-series-poster-as-the-series-image.md): a series' own poster file,
+where the library has one, is composed the same way and replaces the frame as the series' image.
 
 ## Context
 

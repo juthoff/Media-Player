@@ -347,6 +347,11 @@ func run(
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Which build this is, first of all: a log that never names the commit
+	// cannot say whether a fix has reached the device it was pushed to (#86).
+	revision, modified := buildRevision()
+	logger.InfoContext(ctx, "starting", "version", version, "revision", revision, "modified", modified)
+
 	warnAboutConfiguration(ctx, logger, cfg)
 
 	db, err := storage.Open(ctx, storage.Options{
@@ -955,6 +960,26 @@ func versionString() string {
 		return "mediaserver (development build)"
 	}
 	return "mediaserver " + version
+}
+
+// buildRevision returns the version-control revision the binary was built
+// from and whether the tree had uncommitted changes then, as the Go toolchain
+// stamped them. A binary built outside a checkout, or with -buildvcs=false,
+// carries neither, and gets an empty revision and false.
+func buildRevision() (revision string, modified bool) {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "", false
+	}
+	for _, setting := range info.Settings {
+		switch setting.Key {
+		case "vcs.revision":
+			revision = setting.Value
+		case "vcs.modified":
+			modified = setting.Value == "true"
+		}
+	}
+	return revision, modified
 }
 
 // configuredLibraries converts the configured roots into the domain type the
