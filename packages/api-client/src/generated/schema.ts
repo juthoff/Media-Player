@@ -482,8 +482,10 @@ export interface paths {
          * @description Returns the thumbnail generated for a title at scan time — a single frame
          *     grabbed roughly a tenth of the way through the runtime — or the cover
          *     the server composed at scan time from a series' or a season's poster
-         *     file (a series' `imageId`, `seasonImageId`). Either is a JPEG the server encoded itself; a file
-         *     from the library is never served here as it is.
+         *     file (a series' `imageId`, `seasonImageId`), or the portrait picture
+         *     composed from the same file (a series' `posterImageId`). Each is a
+         *     JPEG the server encoded itself; a file from the library is never
+         *     served here as it is.
          *
          *     Thumbnails are cached on the server's own SSD rather than beside the
          *     media, because the NAS mount is read-only. The image for a given
@@ -1524,6 +1526,18 @@ export interface components {
              *     Omitted until a scan has generated any of them.
              */
             imageId?: components["schemas"]["Id"];
+            /**
+             * @description The series' portrait picture, to fetch from `getImage`: a 2:3
+             *     picture (480x720) the server composed from a poster file, cropped
+             *     to that shape with nothing added around it, for a client that
+             *     shows a series as a portrait card. It is chosen as `imageId` is:
+             *     the portrait of the season the household is in, where that season
+             *     has a poster, else the one a scan stored, from the series' own
+             *     poster file, else from its first season's. Omitted where no
+             *     poster file reaches the series; `imageId` is then an episode's
+             *     thumbnail, which is all a client has to show.
+             */
+            posterImageId?: components["schemas"]["Id"];
             /**
              * @description The series' genres: every genre any of its episodes carries, ordered
              *     by how many episodes carry it, most first, and then alphabetically

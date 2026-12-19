@@ -112,6 +112,11 @@ type Series struct {
 	Year *int
 	// ImageID is the cached thumbnail, absent until a scan has generated one.
 	ImageID *string
+	// PosterID is the series' portrait picture, composed from the poster file
+	// its ImageID's cover came from: its own, else its first season's (ADR
+	// 0046). Nil for a series no poster reaches, whose ImageID is then an
+	// episode frame, and for one whose portrait has not been composed yet.
+	PosterID *string
 	// Description is the plot text the series folder's tvshow.nfo carried on
 	// the last scan. Nil when there was none — see Movie.Description.
 	Description *string
@@ -187,6 +192,9 @@ type Season struct {
 	// library (ADR 0043). Nil when the season has no poster, which is most
 	// seasons: a listing then borrows a frame for it (ADR 0041).
 	ImageID *string
+	// PosterID is the portrait picture composed from the same poster file as
+	// ImageID's cover (ADR 0046). Nil when the season has no poster.
+	PosterID *string
 	// EpisodeCount is how many episodes this season has, counted at read
 	// time. Counts only an episode whose media file is not currently
 	// tombstoned — see Series.EpisodeCount's own doc for why.

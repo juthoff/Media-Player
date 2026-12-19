@@ -17,7 +17,13 @@ const (
 	// a frame never share an identifier even for one path, size and time.
 	PosterRecipe = "poster-v1"
 
-	// MaxPosterBytes is the largest poster file ComposePoster hands to ffmpeg.
+	// PortraitPosterRecipe names the parameters of the portrait picture
+	// ComposePortraitPoster makes, on PosterRecipe's terms. A name of its own,
+	// so that a poster's cover and its portrait never share an identifier.
+	PortraitPosterRecipe = "poster-portrait-v1"
+
+	// MaxPosterBytes is the largest poster file ComposePoster and
+	// ComposePortraitPoster hand to ffmpeg.
 	//
 	// A poster is a few hundred kilobytes and a generous one a few megabytes;
 	// sixteen mebibytes admits every real one and keeps a file that merely
@@ -35,6 +41,20 @@ const (
 	// coverWidth, the shape of every card (ADR 0036). Fixed, where a frame's
 	// height follows its film, because a poster has no 16:9 shape to follow.
 	coverHeight = 360
+
+	// portraitWidth is the width of a portrait picture in pixels: enough for
+	// a portrait card at twice its widest layout width, and three quarters of
+	// a cover's, since a portrait card is the narrower of the two.
+	portraitWidth = 480
+
+	// portraitHeight is the height of a portrait picture in pixels: 2:3 of
+	// portraitWidth, the shape of a portrait card and of most posters.
+	portraitHeight = 720
+
+	// dropColourProfile is the filter both poster graphs end with: it deletes
+	// the ICC profile a decoder hands on as frame side data, which the MJPEG
+	// encoder would otherwise write back out verbatim (posterArgs).
+	dropColourProfile = "sidedata=mode=delete:type=ICC_PROFILE"
 
 	// coverBlur is the box blur's radius, in pixels of the cover, applied to
 	// the enlarged copy of the poster behind it: wide enough that the
@@ -108,6 +128,31 @@ var ErrPosterTooLarge = errors.New("media: the poster file exceeded the size lim
 // each poster as it comes, logged and retried at the next scan, and costs
 // covers only.
 func (t *Thumbnailer) ComposePoster(ctx context.Context, rootPath, relPath string) ([]byte, error) {
+	return t.composePoster(ctx, rootPath, relPath, posterArgs)
+}
+
+// ComposePortraitPoster decodes the still image at relPath under rootPath, a
+// season's or a series' poster, and returns a 2:3 portrait picture of it as
+// JPEG bytes: the poster cropped to its largest centred 2:3 region and scaled
+// to portraitWidth by portraitHeight, with nothing added around it (ADR 0046).
+//
+// It is ComposePoster with another filter graph, for a card that is itself
+// portrait: the file is named, opened, bounded and decoded on the same terms,
+// and every error is one of ComposePoster's, meaning the same.
+func (t *Thumbnailer) ComposePortraitPoster(ctx context.Context, rootPath, relPath string) ([]byte, error) {
+	return t.composePoster(ctx, rootPath, relPath, portraitPosterArgs)
+}
+
+// composePoster is the body ComposePoster and ComposePortraitPoster share: it
+// opens the poster inside its root, refuses one over MaxPosterBytes, runs
+// ffmpeg with the argv args builds for the opened descriptor and returns the
+// JPEG it wrote. args is posterArgs or portraitPosterArgs, the one thing in
+// which the two pictures differ.
+func (t *Thumbnailer) composePoster(
+	ctx context.Context,
+	rootPath, relPath string,
+	args func(operand string) []string,
+) ([]byte, error) {
 	name, err := storedName(rootPath, relPath)
 	if err != nil {
 		return nil, err
@@ -130,7 +175,7 @@ func (t *Thumbnailer) ComposePoster(ctx context.Context, rootPath, relPath strin
 		return nil, ErrPosterTooLarge
 	}
 
-	stdout, stderr, runErr := runFFmpeg(ctx, t.binary, t.trampoline, t.runAs, t.logger, file, maxImage, posterArgs)
+	stdout, stderr, runErr := runFFmpeg(ctx, t.binary, t.trampoline, t.runAs, t.logger, file, maxImage, args)
 
 	// The terminus for ffmpeg's diagnostics, as in Extract: first line only,
 	// logged here and handed no further.
@@ -154,7 +199,9 @@ func (t *Thumbnailer) ComposePoster(ctx context.Context, rootPath, relPath strin
 	return bytes.Clone(image), nil
 }
 
-// posterArgs builds the argv every poster composition runs. Like
+// posterArgs builds the argv every cover composition runs, through
+// composeArgs, which portraitPosterArgs shares: what is said here of the
+// options around the graph holds for both. Like
 // thumbnailArgs it names no file: -i takes operand, the /dev/fd/N value for
 // the file the caller has already opened, as attachDescriptor derived it.
 //
@@ -195,7 +242,33 @@ func posterArgs(operand string) []string {
 		"boxblur=" + strconv.Itoa(coverBlur) + ":" + strconv.Itoa(coverBlurPasses) + "[background];" +
 		"[whole]scale=" + size + ":force_original_aspect_ratio=decrease:force_divisible_by=2[poster];" +
 		"[background][poster]overlay=(W-w)/2:(H-h)/2," +
-		"sidedata=mode=delete:type=ICC_PROFILE"
+		dropColourProfile
+	return composeArgs(operand, "-filter_complex", graph)
+}
+
+// portraitPosterArgs builds the argv every portrait composition runs: the one
+// posterArgs builds, with the portrait's filter graph in place of the cover's.
+//
+// The graph crops the poster to its largest centred 2:3 region and scales that
+// to the portrait's size. Cropped before it is scaled, for posterArgs' reason:
+// no frame in the graph is then larger than the poster or the picture made of
+// it. Neither side of the crop falls below one pixel, a guard the cover's
+// graph lacks: a poster a pixel wide is refused there, and a scan does not
+// ask for the portrait of a poster whose cover was refused. A poster of the usual shape loses nothing or a sliver; a
+// wide one loses its sides, since a portrait card shows no bars. Changing how
+// it looks means bumping PortraitPosterRecipe. It ends by dropping the colour
+// profile, as the cover's does.
+func portraitPosterArgs(operand string) []string {
+	graph := "crop=w='max(1,min(iw,ih*2/3))':h='max(1,min(ih,iw*3/2))':exact=1," +
+		"scale=" + strconv.Itoa(portraitWidth) + ":" + strconv.Itoa(portraitHeight) + "," +
+		dropColourProfile
+	return composeArgs(operand, "-vf", graph)
+}
+
+// composeArgs is the argv a poster run shares, whichever picture it makes:
+// graphFlag is -filter_complex or -vf and graph the filter graph it takes.
+// The order is posterArgs' to explain.
+func composeArgs(operand, graphFlag, graph string) []string {
 	return []string{
 		"-hide_banner",
 		"-v", "error",
@@ -213,7 +286,7 @@ func posterArgs(operand string) []string {
 		"-max_alloc", strconv.Itoa(maxDecodeAlloc),
 		"-i", operand,
 		"-frames:v", "1",
-		"-filter_complex", graph,
+		graphFlag, graph,
 		"-f", "image2",
 		"-c:v", "mjpeg",
 		"-pix_fmt", "yuvj420p",

@@ -359,7 +359,20 @@ type fakeFFmpeg struct {
 	// delayPath, when it exists, holds the whole number of seconds every
 	// invocation sleeps before it answers. See dawdles.
 	delayPath string
+	// portraitRefusedDir holds one marker file per base name whose portrait
+	// composition alone the fake should refuse. See refusesPortrait.
+	portraitRefusedDir string
+	// portraitKilledDir holds one marker file per base name whose portrait
+	// composition alone the fake should die of a signal in. See
+	// killedComposingPortrait.
+	portraitKilledDir string
 }
+
+// portraitGraphMarker is the piece of the portrait's filter graph the fake
+// recognises a portrait composition by: its scale to 480x720, which no cover
+// graph and no frame graph carries (internal/media's poster_test.go pins the
+// size). The fake cannot tell the runs apart by the file, which both read.
+const portraitGraphMarker = "scale=480:720"
 
 // newFFmpeg stands ffmpeg up as a shell script that logs what it was asked
 // about and prints a canned frame.
@@ -379,9 +392,14 @@ func newFFmpeg(t *testing.T) *fakeFFmpeg {
 		refusedDir: filepath.Join(dir, "refused"),
 		framePath:  filepath.Join(dir, "frame.jpg"),
 		delayPath:  filepath.Join(dir, "delay"),
+
+		portraitRefusedDir: filepath.Join(dir, "refused-portrait"),
+		portraitKilledDir:  filepath.Join(dir, "killed-portrait"),
 	}
-	if err := os.Mkdir(fake.refusedDir, 0o755); err != nil {
-		t.Fatalf("staging the fake ffmpeg: %v", err)
+	for _, marker := range []string{fake.refusedDir, fake.portraitRefusedDir, fake.portraitKilledDir} {
+		if err := os.Mkdir(marker, 0o755); err != nil {
+			t.Fatalf("staging the fake ffmpeg: %v", err)
+		}
 	}
 	writeFile(t, fake.framePath, cannedJPEG)
 
@@ -395,8 +413,12 @@ func newFFmpeg(t *testing.T) *fakeFFmpeg {
 	// would put its own input argument.
 	script.WriteString("previous=\n")
 	script.WriteString("target=\n")
+	// portrait is set when the argv carries the portrait's filter graph, so
+	// refusesPortrait and killedComposingPortrait reach that run alone.
+	script.WriteString("portrait=\n")
 	script.WriteString("for arg in \"$@\"; do\n")
 	script.WriteString("\tif [ \"$previous\" = \"-i\" ]; then target=\"$arg\"; fi\n")
+	fmt.Fprintf(&script, "\tcase \"$arg\" in *%s*) portrait=1 ;; esac\n", portraitGraphMarker)
 	script.WriteString("\tprevious=\"$arg\"\n")
 	script.WriteString("done\n")
 	// Which file that operand stands for comes out of the descriptor itself, on
@@ -418,6 +440,15 @@ func newFFmpeg(t *testing.T) *fakeFFmpeg {
 	// scenarios asserting that no path is stored or reported worth anything.
 	script.WriteString("\tprintf '%s: Output file does not contain any stream\\n' \"$target\" >&2\n")
 	script.WriteString("\texit 3\n")
+	script.WriteString("fi\n")
+	fmt.Fprintf(&script, "if [ -n \"$portrait\" ] && [ -f '%s'/\"$name\" ]; then\n", fake.portraitRefusedDir)
+	script.WriteString("\tprintf '%s: Output file does not contain any stream\\n' \"$target\" >&2\n")
+	script.WriteString("\texit 3\n")
+	script.WriteString("fi\n")
+	// A signal rather than an exit status: what internal/media reads as
+	// ErrExtractInterrupted, a failure that says nothing about the file.
+	fmt.Fprintf(&script, "if [ -n \"$portrait\" ] && [ -f '%s'/\"$name\" ]; then\n", fake.portraitKilledDir)
+	script.WriteString("\tkill -KILL $$\n")
 	script.WriteString("fi\n")
 	fmt.Fprintf(&script, "cat '%s'\n", fake.framePath)
 	script.WriteString("exit 0\n")
@@ -456,6 +487,26 @@ func (f *fakeFFmpeg) refuses(t *testing.T, baseName string) {
 	t.Helper()
 
 	writeFile(t, filepath.Join(f.refusedDir, baseName), []byte("refused\n"))
+}
+
+// refusesPortrait makes the fake reject the portrait composition of one file by
+// base name, as refuses rejects every run for it, while the cover's run and a
+// frame's still succeed: a poster whose cover is made and whose portrait is
+// refused for its content.
+func (f *fakeFFmpeg) refusesPortrait(t *testing.T, baseName string) {
+	t.Helper()
+
+	writeFile(t, filepath.Join(f.portraitRefusedDir, baseName), []byte("refused\n"))
+}
+
+// killedComposingPortrait makes the fake die of SIGKILL in the portrait
+// composition of one file by base name, while the cover's run still succeeds:
+// a portrait that could not be judged this scan, as an out-of-memory kill on
+// the Pi leaves one.
+func (f *fakeFFmpeg) killedComposingPortrait(t *testing.T, baseName string) {
+	t.Helper()
+
+	writeFile(t, filepath.Join(f.portraitKilledDir, baseName), []byte("killed\n"))
 }
 
 // stopsRefusing lifts a refusal set by refuses, so that a scenario can say "the

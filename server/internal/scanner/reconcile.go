@@ -794,6 +794,9 @@ func (s *Scanner) scanRoot(
 	if err != nil {
 		return *rp.summary, nil, nil, err
 	}
+	// Once every series and season has asked for its poster, the ones nothing
+	// asked for are named (#86).
+	rp.covers.reportUnmatched(ctx)
 
 	// After the removal pass for the same reason as the sidecars, and after
 	// the titles so that a fault writing this table, which holds no title,

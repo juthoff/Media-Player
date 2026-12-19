@@ -21,13 +21,23 @@
 //     (#75, ADR 0043: a season's composed cover is the fourth carrier, and its
 //     arm probes 0021's partial index like the other three), and no step's
 //     detail contains "SCAN ".
+//     Since #86 the portrait poster is a fifth and sixth carrier, poster_id on
+//     series and on season, so the plan must also name series_poster_id and
+//     season_poster_id, the indexes the migration adding the column creates
+//     (named after the table and column, as 0018's and 0021's are).
 //  2. subtitle owner lookup — checks: the plan's detail text names each of
 //     subtitle_track_webvtt_name and sidecar_subtitle_webvtt_name, and no
 //     step's detail contains "SCAN ".
+//  3. the poster_id columns are nullable and indexed partially (#86) —
+//     checks, for series and for season: that table_info lists a poster_id
+//     column with notnull 0, and that sqlite_master holds an index on that
+//     table whose SQL names poster_id and carries WHERE poster_id IS NOT NULL
 //
 // Out of scope:
 //   - What either statement returns. image_test.go and webvtt_test.go pin
 //     OwningLibraries' answers through the exported surface.
+//   - The migration's file name and number: the next free one after 0021, which
+//     the migration runner itself orders and migrate_test.go covers.
 package storage
 
 import (
@@ -58,11 +68,14 @@ func TestOwningLibrariesQueryPlan(t *testing.T) {
 		caller string
 	}{
 		{
-			name:    "image owner lookup",
-			query:   imageOwnersQuery,
-			arg:     "no-such-image-id",
-			indexes: []string{"movie_image_id", "series_image_id", "episode_image_id", "season_image_id"},
-			caller:  "getImage",
+			name:  "image owner lookup",
+			query: imageOwnersQuery,
+			arg:   "no-such-image-id",
+			indexes: []string{
+				"movie_image_id", "series_image_id", "episode_image_id", "season_image_id",
+				"series_poster_id", "season_poster_id",
+			},
+			caller: "getImage",
 		},
 		{
 			name:    "subtitle owner lookup",
@@ -100,6 +113,96 @@ func TestOwningLibrariesQueryPlan(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestPosterIDColumns covers scenario 3 in the file header: the migration
+// that adds poster_id (#86) adds it nullable, with a partial index.
+func TestPosterIDColumns(t *testing.T) {
+	t.Parallel()
+
+	for _, table := range []string{"series", "season"} {
+		t.Run(table, func(t *testing.T) {
+			// Attributes checked: the poster_id row of table_info and its notnull
+			// flag, and the SQL of the indexes sqlite_master holds on the table.
+			t.Parallel()
+
+			db := openMigrated(t)
+
+			var notNull int
+			found := false
+			rows, err := db.reader.QueryContext(t.Context(),
+				`SELECT "notnull" FROM pragma_table_info(?) WHERE name = 'poster_id'`, table)
+			if err != nil {
+				t.Fatalf("reading the columns of %s: %v", table, err)
+			}
+			defer rows.Close()
+			for rows.Next() {
+				found = true
+				if err := rows.Scan(&notNull); err != nil {
+					t.Fatalf("reading %s.poster_id: %v", table, err)
+				}
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatalf("reading the columns of %s: %v", table, err)
+			}
+			if !found {
+				t.Fatalf("%s has no poster_id column after every migration ran, want one: the portrait "+
+					"poster of a %s is stored there", table, table)
+			}
+			if notNull != 0 {
+				t.Errorf("%s.poster_id is NOT NULL, want it nullable: most rows have no poster", table)
+			}
+
+			indexes, err := db.reader.QueryContext(t.Context(),
+				`SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL`, table)
+			if err != nil {
+				t.Fatalf("reading the indexes of %s: %v", table, err)
+			}
+			defer indexes.Close()
+			partial := false
+			var seen []string
+			for indexes.Next() {
+				var statement string
+				if err := indexes.Scan(&statement); err != nil {
+					t.Fatalf("reading an index of %s: %v", table, err)
+				}
+				seen = append(seen, statement)
+				normalised := strings.Join(strings.Fields(statement), " ")
+				if strings.Contains(normalised, "(poster_id)") &&
+					strings.Contains(normalised, "WHERE poster_id IS NOT NULL") {
+					partial = true
+				}
+			}
+			if err := indexes.Err(); err != nil {
+				t.Fatalf("reading the indexes of %s: %v", table, err)
+			}
+			if !partial {
+				t.Errorf("%s has the indexes %q, want one on (poster_id) WHERE poster_id IS NOT NULL: "+
+					"getImage asks OwningLibraries for any id unauthenticated, and a poster_id arm without "+
+					"an index walks the table (#680)", table, seen)
+			}
+		})
+	}
+}
+
+// openMigrated opens a freshly migrated index of the test's own and closes it
+// when the test ends.
+func openMigrated(t *testing.T) *DB {
+	t.Helper()
+
+	db, err := Open(t.Context(), Options{
+		Path:   filepath.Join(t.TempDir(), "index.db"),
+		Logger: slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("opening a migrated index: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("closing the index: %v", err)
+		}
+	})
+	return db
 }
 
 // explainOwnersQuery opens a freshly migrated index of the test's own and

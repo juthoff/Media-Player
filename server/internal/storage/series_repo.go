@@ -14,7 +14,7 @@ import (
 // seriesColumnsLean qualifies, so a column added here is both written and read
 // (#1431).
 const seriesBareColumns = `id, library_id, folder_name, title, year, image_id,
-	description, added_at, updated_at`
+	poster_id, description, added_at, updated_at`
 
 // seriesColumnsLean is seriesBareColumns qualified against the s alias: the
 // leading part of seriesColumns, before its aggregates.
@@ -102,15 +102,19 @@ func (r *SeriesRepo) Upsert(ctx context.Context, series library.Series) (library
 
 		_, err = tx.ExecContext(ctx, `
 			INSERT INTO series (`+seriesBareColumns+`)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET
 				title = excluded.title,
 				year = excluded.year,
 				image_id = excluded.image_id,
+				-- Overwritten, a NULL included: a series whose poster is gone
+				-- loses its portrait with the write that says so (ADR 0046).
+				poster_id = excluded.poster_id,
 				description = excluded.description,
 				updated_at = excluded.updated_at`,
 			stored.ID, stored.LibraryID, stored.FolderName, stored.Title,
-			nullInt(stored.Year), nullString(stored.ImageID), nullString(stored.Description),
+			nullInt(stored.Year), nullString(stored.ImageID), nullString(stored.PosterID),
+			nullString(stored.Description),
 			formatTime(stored.AddedAt), formatTime(stored.UpdatedAt))
 		if err != nil {
 			return err
@@ -342,19 +346,21 @@ func scanSeries(row rowScanner) (library.Series, error) {
 		series  library.Series
 		year    sql.NullInt64
 		imageID sql.NullString
+		poster  sql.NullString
 		desc    sql.NullString
 		addedAt string
 		updated string
 		newest  string
 	)
 	err := row.Scan(&series.ID, &series.LibraryID, &series.FolderName, &series.Title,
-		&year, &imageID, &desc, &addedAt, &updated, &newest, &series.SeasonCount, &series.EpisodeCount)
+		&year, &imageID, &poster, &desc, &addedAt, &updated, &newest, &series.SeasonCount, &series.EpisodeCount)
 	if err != nil {
 		return library.Series{}, err
 	}
 
 	series.Year = intPtr(year)
 	series.ImageID = stringPtr(imageID)
+	series.PosterID = stringPtr(poster)
 	series.Description = stringPtr(desc)
 
 	if series.AddedAt, err = parseTime(addedAt); err != nil {

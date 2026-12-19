@@ -72,6 +72,52 @@
 //     one ffmpeg reads the profile out of), that a cover comes back, and that
 //     it contains neither the bytes ICC_PROFILE nor the profile's marker
 //
+// Thumbnailer.ComposePortraitPoster and PortraitPosterRecipe: the same poster
+// file, composed into a 480x720 portrait for a portrait series card — the
+// poster cropped to its largest centred 2:3 region and scaled, nothing added
+// around it (#86). Its input rules, limits and errors are ComposePoster's, so
+// scenarios 15 to 20 are scenarios 2 to 7 asked of it:
+//
+//  14. a portrait's recipe is its own — checks: PortraitPosterRecipe is not
+//     empty, and differs from PosterRecipe and from ThumbnailRecipe
+//  15. a portrait poster is handed to ffmpeg as a still image and by descriptor
+//     only — checks: -format_whitelist jpeg_pipe,png_pipe, -codec_whitelist
+//     mjpeg,png and -i /dev/fd/3 in the recorded argv, no argument naming the
+//     root or the poster, and an empty recorded environment
+//  16. how a finished portrait run is read — checks: a non-zero exit is an
+//     *ExtractError carrying that status; a clean exit with nothing, or with a
+//     PNG, on stdout is ErrNoFrame; output past the image cap is an error; no
+//     bytes come back with any of them
+//  17. the size cap — checks: errors.Is(err, ErrPosterTooLarge) and no recorded
+//     argv for MaxPosterBytes+1 bytes; not ErrPosterTooLarge and a recorded
+//     argv for exactly MaxPosterBytes
+//  18. a path ComposePortraitPoster cannot vouch for is refused before ffmpeg
+//     runs — checks: an error, no bytes and no recorded argv for a relative
+//     root, a path climbing out, an absolute path and an empty one; and
+//     errors.Is(err, fs.ErrNotExist) for a missing poster, naming neither the
+//     root nor the poster
+//  19. a cancelled caller is reported as cancelled — checks:
+//     errors.Is(err, context.Canceled)
+//  20. no error names the poster — checks, for every failure in 16 to 19: no
+//     layer of the error contains the root or the file name
+//  21. a real ffmpeg makes a 480x720 JPEG of a poster of any shape — checks:
+//     the JPEG start-of-image marker, that jpeg.Decode reads it, and its bounds,
+//     for a 400x600 JPEG, a 300x500 PNG, a 500x500 JPEG and a 1920x600 JPEG
+//  22. nothing is added around the poster — checks: for a solid-coloured poster
+//     of a shape other than 2:3 (300x500, 500x500 and 1200x600), that each
+//     corner and the centre of the portrait are that colour within JPEG
+//     tolerance; and for a 2:3 poster whose left half is one colour and right
+//     half another, that the portrait's left edge, top to bottom, is the first
+//     and its right edge the second
+//  23. a poster of another shape is cropped to its centre, not fitted — checks,
+//     for a 1500x500 poster banded left/centre/right and a 300x900 poster
+//     banded top/middle/bottom: that the portrait's edges are all the centre
+//     band's colour, the side bands cropped away
+//  24. a colour profile in the poster does not reach the portrait — checks, for
+//     a PNG with an iCCP chunk and a JPEG with an APP2 ICC_PROFILE segment:
+//     that ffprobe reports the poster carrying a profile, that a portrait comes
+//     back, and that it contains neither ICC_PROFILE nor the profile's marker
+//
 // Out of scope:
 //   - The filter graph's arithmetic beyond scenario 9's colour bands: asserting
 //     on pixels past "which band is where" would be asserting on ffmpeg's
@@ -93,6 +139,11 @@
 //     filter: the profile's marker and ICC_PROFILE both came through, for the
 //     PNG and for the JPEG alike. Its first check guards the half of that a
 //     test can still see, that ffmpeg reads the fixture's profile at all.
+//   - A portrait from a poster of a degenerate shape (a 1x1 or a strip a few
+//     pixels wide): the spec names portrait, square and landscape posters, and
+//     what a 2:3 crop of one pixel should be is not specified.
+//   - The scaler's arithmetic in the portrait: scenarios 22 and 23 sample well
+//     inside each colour region, never on a boundary the scaler blends.
 package media_test
 
 import (
@@ -101,6 +152,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"image"
 	"image/color"
@@ -1020,6 +1072,641 @@ func TestIntegrationComposePosterDropsColourProfile(t *testing.T) {
 				if bytes.Contains(cover, []byte(leak)) {
 					t.Errorf("the cover contains %q, want none of the poster's profile in it: those are "+
 						"bytes the poster's writer chose, in a file getImage serves without a credential", leak)
+				}
+			}
+		})
+	}
+}
+
+// portraitWidth and portraitHeight are the size every composed portrait has,
+// whatever the poster's shape: a 2:3 card, the shape of a poster (#86).
+const (
+	// portraitWidth is the portrait's width in pixels.
+	portraitWidth = 480
+	// portraitHeight is the portrait's height in pixels.
+	portraitHeight = 720
+)
+
+// The colours scenarios 22 and 23 paint their posters in: saturated, far from
+// black and from each other, and away from 0 and 255 so the encoder never
+// clips them.
+var (
+	// colourA is the poster's main colour.
+	colourA = color.RGBA{R: 200, G: 60, B: 40, A: 255}
+	// colourB is the second colour of a two-coloured poster.
+	colourB = color.RGBA{R: 30, G: 90, B: 210, A: 255}
+	// colourC is the colour of a band a crop is meant to cut away.
+	colourC = color.RGBA{R: 40, G: 190, B: 60, A: 255}
+)
+
+// colourTolerance is how far, per channel, a decoded portrait pixel may stray
+// from the colour painted there: JPEG quantisation and 4:2:0 chroma move a flat
+// colour by a few units, and black bars or a neighbouring band are hundreds of
+// units away.
+const colourTolerance = 30
+
+// paint returns a width x height picture coloured by at, which is asked for
+// each pixel.
+func paint(width, height int, at func(x, y int) color.RGBA) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	for y := range height {
+		for x := range width {
+			img.SetRGBA(x, y, at(x, y))
+		}
+	}
+	return img
+}
+
+// near reports whether got is within colourTolerance of want on every channel.
+func near(got color.Color, want color.RGBA) bool {
+	r, g, b, _ := got.RGBA()
+	within := func(channel uint32, target uint8) bool {
+		diff := int(channel>>8) - int(target)
+		return diff >= -colourTolerance && diff <= colourTolerance
+	}
+	return within(r, want.R) && within(g, want.G) && within(b, want.B)
+}
+
+// rgb renders a decoded pixel as its 8-bit channels, for a failure message.
+func rgb(c color.Color) string {
+	r, g, b, _ := c.RGBA()
+	return fmt.Sprintf("(%d, %d, %d)", r>>8, g>>8, b>>8)
+}
+
+// portraitSamples are the points scenarios 22 and 23 read a portrait at: each
+// corner, the middle of each edge and the centre, each a few pixels in from the
+// border so a JPEG block edge never decides the answer.
+var portraitSamples = []image.Point{
+	{X: 4, Y: 4}, {X: portraitWidth - 5, Y: 4},
+	{X: 4, Y: portraitHeight - 5}, {X: portraitWidth - 5, Y: portraitHeight - 5},
+	{X: 4, Y: portraitHeight / 2}, {X: portraitWidth - 5, Y: portraitHeight / 2},
+	{X: portraitWidth / 2, Y: 4}, {X: portraitWidth / 2, Y: portraitHeight - 5},
+	{X: portraitWidth / 2, Y: portraitHeight / 2},
+}
+
+// composePortrait runs a real ffmpeg's ComposePortraitPoster over data, written
+// as rel into a fresh root, and returns the decoded portrait, failing the test
+// unless it is a 480x720 JPEG.
+func composePortrait(t *testing.T, rel string, data []byte) image.Image {
+	t.Helper()
+
+	thumbnailer, log := requireRecordingThumbnailer(t)
+	root, rel := mediaFile(t, rel, data)
+
+	portrait, err := thumbnailer.ComposePortraitPoster(t.Context(), root, rel)
+	if err != nil {
+		t.Fatalf("ComposePortraitPoster() = %v, want a portrait: the poster is a valid image; ffmpeg "+
+			"reported: %s", err, log())
+	}
+	if want := []byte{0xFF, 0xD8, 0xFF}; !bytes.HasPrefix(portrait, want) {
+		t.Fatalf("ComposePortraitPoster() returned %d bytes beginning %x, want the JPEG start-of-image "+
+			"marker %x", len(portrait), portrait[:min(len(portrait), 4)], want)
+	}
+	img, err := jpeg.Decode(bytes.NewReader(portrait))
+	if err != nil {
+		t.Fatalf("decoding the portrait: %v — getImage would serve this as image/jpeg", err)
+	}
+	if got := img.Bounds().Size(); got.X != portraitWidth || got.Y != portraitHeight {
+		t.Fatalf("the portrait is %dx%d, want %dx%d: every portrait card is 2:3 at this size, whatever "+
+			"shape the poster was", got.X, got.Y, portraitWidth, portraitHeight)
+	}
+	return img
+}
+
+// TestPortraitPosterRecipe covers scenario 14 in the file header.
+func TestPortraitPosterRecipe(t *testing.T) {
+	// Attributes checked: PortraitPosterRecipe's value against "", PosterRecipe
+	// and ThumbnailRecipe.
+	t.Parallel()
+
+	if media.PortraitPosterRecipe == "" {
+		t.Error("PortraitPosterRecipe is empty, want a version string a portrait's id folds in")
+	}
+	for name, other := range map[string]string{
+		"PosterRecipe":    media.PosterRecipe,
+		"ThumbnailRecipe": media.ThumbnailRecipe,
+	} {
+		if media.PortraitPosterRecipe == other {
+			t.Errorf("PortraitPosterRecipe = %s = %q, want them to differ: a portrait and a cover of one "+
+				"poster derive their ids from the same path, size and time, so a shared recipe would give "+
+				"them one id and one cached file", name, other)
+		}
+	}
+}
+
+// TestComposePortraitPosterArguments covers scenario 15 in the file header.
+func TestComposePortraitPosterArguments(t *testing.T) {
+	// Attributes checked: the values following -format_whitelist,
+	// -codec_whitelist and -i in the recorded argv, that no argument contains
+	// the root or the poster's name, and the recorded environment.
+	t.Parallel()
+
+	fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
+	root, rel := mediaFile(t, posterName, encodeJPEG(t, gradient(20, 30)))
+
+	// The return value is scenario 16's.
+	_, _ = fake.thumbnailer.ComposePortraitPoster(t.Context(), root, rel)
+
+	got := fake.arguments(t)
+	if got == nil {
+		t.Fatal("ffmpeg never ran, want it started for a poster inside the root")
+	}
+	for flag, value := range map[string]string{
+		"-format_whitelist": "jpeg_pipe,png_pipe",
+		"-codec_whitelist":  "mjpeg,png",
+		"-i":                "/dev/fd/3",
+	} {
+		at := slices.Index(got, flag)
+		if at < 0 || at == len(got)-1 {
+			t.Errorf("ffmpeg ran with %v, want %s %s: the portrait run decodes the same untrusted poster "+
+				"the cover run does", got, flag, value)
+			continue
+		}
+		if got[at+1] != value {
+			t.Errorf("%s is %q, want %q", flag, got[at+1], value)
+		}
+	}
+	for _, arg := range got {
+		if strings.Contains(arg, root) || strings.Contains(arg, "season01-poster") {
+			t.Errorf("ffmpeg's argv carries %q, want no argument naming the root %q or the poster", arg, root)
+		}
+	}
+	if env := fake.environment(t); len(env) != 0 {
+		t.Errorf("ffmpeg ran with the environment %v, want none", env)
+	}
+}
+
+// TestComposePortraitPosterOutcome covers scenario 16 in the file header.
+func TestComposePortraitPosterOutcome(t *testing.T) {
+	t.Parallel()
+
+	pngSignature := string([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'})
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// opts is the fake ffmpeg's canned run.
+		opts fakeOptions
+		// check asserts on the error ComposePortraitPoster returned.
+		check func(t *testing.T, err error)
+	}{
+		{
+			name: "a non-zero exit is ffmpeg refusing the poster",
+			opts: fakeOptions{exit: 4},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				extractErr, ok := errors.AsType[*media.ExtractError](err)
+				if !ok {
+					t.Fatalf("ComposePortraitPoster() = %v, want a *media.ExtractError", err)
+				}
+				if extractErr.ExitCode != 4 {
+					t.Errorf("ExtractError.ExitCode = %d, want 4", extractErr.ExitCode)
+				}
+			},
+		},
+		{
+			name: "a clean exit that printed nothing is no portrait",
+			opts: fakeOptions{stdout: ""},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				if !errors.Is(err, media.ErrNoFrame) {
+					t.Errorf("ComposePortraitPoster() = %v, want it to unwrap to ErrNoFrame", err)
+				}
+			},
+		},
+		{
+			name: "a clean exit that printed a PNG is no portrait either",
+			opts: fakeOptions{stdout: pngSignature + "IHDR-and-the-rest-of-a-png"},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				if !errors.Is(err, media.ErrNoFrame) {
+					t.Errorf("ComposePortraitPoster() = %v, want it to unwrap to ErrNoFrame — getImage "+
+						"serves every cached image as image/jpeg", err)
+				}
+			},
+		},
+		{
+			name: "output past the image cap is refused",
+			opts: fakeOptions{bulkKiB: 3 * 1024},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				if err == nil {
+					t.Error("ComposePortraitPoster() = nil for three mebibytes of output, want an error")
+				}
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: whatever tc.check names on the error, and that
+			// no bytes came back with it.
+			t.Parallel()
+
+			fake := newFakeExtract(t, tc.opts)
+			root, rel := mediaFile(t, posterName, encodeJPEG(t, gradient(20, 30)))
+
+			portrait, err := fake.thumbnailer.ComposePortraitPoster(t.Context(), root, rel)
+			tc.check(t, err)
+			if portrait != nil {
+				t.Errorf("ComposePortraitPoster() returned %d bytes alongside the error, want none", len(portrait))
+			}
+		})
+	}
+}
+
+// TestComposePortraitPosterSizeCap covers scenario 17 in the file header.
+func TestComposePortraitPosterSizeCap(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// size is the poster file's length in bytes.
+		size int64
+		// wantRefused is whether ComposePortraitPoster must refuse it unread.
+		wantRefused bool
+	}{
+		{name: "one byte past MaxPosterBytes is refused before ffmpeg runs", size: media.MaxPosterBytes + 1, wantRefused: true},
+		{name: "exactly MaxPosterBytes is handed to ffmpeg", size: media.MaxPosterBytes, wantRefused: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: errors.Is(err, ErrPosterTooLarge), the bytes
+			// returned, and whether the fake recorded an argv.
+			t.Parallel()
+
+			fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
+			root, rel := oversizedPoster(t, tc.size)
+
+			portrait, err := fake.thumbnailer.ComposePortraitPoster(t.Context(), root, rel)
+			args := fake.arguments(t)
+
+			if tc.wantRefused {
+				if !errors.Is(err, media.ErrPosterTooLarge) {
+					t.Errorf("ComposePortraitPoster() of %d bytes = %v, want it to unwrap to ErrPosterTooLarge", tc.size, err)
+				}
+				if args != nil {
+					t.Errorf("ffmpeg ran with %v, want it never started for an oversized poster", args)
+				}
+				if portrait != nil {
+					t.Errorf("ComposePortraitPoster() returned %d bytes alongside the error, want none", len(portrait))
+				}
+				return
+			}
+			if errors.Is(err, media.ErrPosterTooLarge) {
+				t.Errorf("ComposePortraitPoster() of exactly MaxPosterBytes = %v, want the cap to admit its own value", err)
+			}
+			if args == nil {
+				t.Error("ffmpeg never ran for a poster of exactly MaxPosterBytes, want it started")
+			}
+		})
+	}
+}
+
+// TestComposePortraitPosterPath covers scenario 18 in the file header.
+func TestComposePortraitPosterPath(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a path that is not inside an absolute root is refused before ffmpeg runs", func(t *testing.T) {
+		t.Parallel()
+
+		root := t.TempDir()
+		writeFile(t, filepath.Join(root, posterName), encodeJPEG(t, gradient(20, 30)))
+
+		tests := []struct {
+			// name is the subtest's plain-English scenario.
+			name string
+			// rootPath and relPath are what ComposePortraitPoster is called with.
+			rootPath, relPath string
+		}{
+			{name: "a relative library root", rootPath: filepath.Join("library", "Serien"), relPath: posterName},
+			{name: "a path climbing out of the root", rootPath: root, relPath: "../" + posterName},
+			{name: "a path that is absolute rather than relative", rootPath: root, relPath: filepath.Join(root, posterName)},
+			{name: "no path at all, which names the root itself", rootPath: root, relPath: ""},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: that an error came back with no bytes, and
+				// that the fake recorded no argv.
+				t.Parallel()
+
+				fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
+				portrait, err := fake.thumbnailer.ComposePortraitPoster(t.Context(), tc.rootPath, tc.relPath)
+				if err == nil {
+					t.Fatal("ComposePortraitPoster() = nil, want an error for a path outside an absolute library root")
+				}
+				if portrait != nil {
+					t.Errorf("ComposePortraitPoster() returned %d bytes alongside the error, want none", len(portrait))
+				}
+				if args := fake.arguments(t); args != nil {
+					t.Errorf("ffmpeg ran with %v, want it never started", args)
+				}
+			})
+		}
+	})
+
+	t.Run("a poster that is not there is reported without naming it", func(t *testing.T) {
+		// Attributes checked: errors.Is(err, fs.ErrNotExist), and that the text
+		// names neither the root nor the poster.
+		t.Parallel()
+
+		fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
+		root := t.TempDir()
+
+		_, err := fake.thumbnailer.ComposePortraitPoster(t.Context(), root, "Staffel 01/poster.jpg")
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("ComposePortraitPoster() = %v, want it to unwrap to fs.ErrNotExist", err)
+		}
+		requireNoPath(t, err, root, "Staffel 01")
+	})
+}
+
+// TestComposePortraitPosterCancelled covers scenario 19 in the file header.
+func TestComposePortraitPosterCancelled(t *testing.T) {
+	// Attributes checked: errors.Is(err, context.Canceled).
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
+	root, rel := mediaFile(t, posterName, encodeJPEG(t, gradient(20, 30)))
+
+	if _, err := fake.thumbnailer.ComposePortraitPoster(ctx, root, rel); !errors.Is(err, context.Canceled) {
+		t.Errorf("ComposePortraitPoster() = %v, want it to unwrap to context.Canceled", err)
+	}
+}
+
+// TestComposePortraitPosterErrorsNameNoFile covers scenario 20 in the file
+// header.
+func TestComposePortraitPosterErrorsNameNoFile(t *testing.T) {
+	t.Parallel()
+
+	// A name nothing else could produce, so a substring match cannot pass by
+	// accident.
+	const name = "Geheimnisvolle-Staffel-7f3a-poster.jpg"
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// opts is the fake ffmpeg's canned run; its stderr is set below.
+		opts fakeOptions
+		// size, when positive, sizes the poster to that many bytes.
+		size int64
+		// cancelled cancels the context before the call.
+		cancelled bool
+	}{
+		{name: "ffmpeg refused the poster", opts: fakeOptions{exit: 1}},
+		{name: "ffmpeg wrote no image", opts: fakeOptions{stdout: ""}},
+		{name: "ffmpeg wrote more than the cap allows", opts: fakeOptions{bulkKiB: 3 * 1024}},
+		{name: "the poster is past MaxPosterBytes", opts: fakeOptions{stdout: cannedJPEG}, size: media.MaxPosterBytes + 1},
+		{name: "the caller cancelled", opts: fakeOptions{stdout: cannedJPEG}, cancelled: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: that an error came back, and that no layer of
+			// it contains the root or the file name.
+			t.Parallel()
+
+			root, rel := mediaFile(t, name, encodeJPEG(t, gradient(20, 30)))
+			if tc.size > 0 {
+				if err := os.Truncate(filepath.Join(root, rel), tc.size); err != nil {
+					t.Fatalf("sizing the poster fixture: %v", err)
+				}
+			}
+			opts := tc.opts
+			opts.stderr = filepath.Join(root, rel) + ": Invalid data found when processing input\n"
+			fake := newFakeExtract(t, opts)
+
+			ctx := t.Context()
+			if tc.cancelled {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+
+			_, err := fake.thumbnailer.ComposePortraitPoster(ctx, root, rel)
+			if err == nil {
+				t.Fatal("ComposePortraitPoster() = nil, want an error for this scenario to be about anything")
+			}
+			requireNoPath(t, err, root, name)
+		})
+	}
+}
+
+// TestIntegrationComposePortraitPoster covers scenario 21 in the file header.
+func TestIntegrationComposePortraitPoster(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// rel is the poster's name inside the root.
+		rel string
+		// data builds the poster's bytes.
+		data func(t *testing.T) []byte
+	}{
+		{
+			name: "a 400x600 JPEG, exactly 2:3",
+			rel:  "poster.jpg",
+			data: func(t *testing.T) []byte { return encodeJPEG(t, gradient(400, 600)) },
+		},
+		{
+			name: "a 300x500 PNG, taller than 2:3",
+			rel:  "season01-poster.png",
+			data: func(t *testing.T) []byte { return encodePNG(t, gradient(300, 500)) },
+		},
+		{
+			name: "a 500x500 square JPEG",
+			rel:  "folder.jpg",
+			data: func(t *testing.T) []byte { return encodeJPEG(t, gradient(500, 500)) },
+		},
+		{
+			name: "a 1920x600 landscape JPEG",
+			rel:  "cover.jpg",
+			data: func(t *testing.T) []byte { return encodeJPEG(t, gradient(1920, 600)) },
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the start-of-image marker, that jpeg.Decode
+			// reads the portrait, and its width and height (in composePortrait).
+			t.Parallel()
+
+			composePortrait(t, tc.rel, tc.data(t))
+		})
+	}
+}
+
+// TestIntegrationComposePortraitPosterAddsNothing covers scenario 22 in the
+// file header.
+func TestIntegrationComposePortraitPosterAddsNothing(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a solid poster of another shape fills the portrait with its own colour", func(t *testing.T) {
+		t.Parallel()
+
+		for _, size := range []image.Point{{X: 300, Y: 500}, {X: 500, Y: 500}, {X: 1200, Y: 600}} {
+			t.Run(fmt.Sprintf("%dx%d", size.X, size.Y), func(t *testing.T) {
+				// Attributes checked: the colour of the portrait at each of
+				// portraitSamples.
+				t.Parallel()
+
+				// A poster of one colour cannot show a crop, only what was put
+				// beside it: a bar, black or any other colour, is not colourA.
+				poster := paint(size.X, size.Y, func(_, _ int) color.RGBA { return colourA })
+				img := composePortrait(t, "poster.png", encodePNG(t, poster))
+				for _, at := range portraitSamples {
+					if got := img.At(at.X, at.Y); !near(got, colourA) {
+						t.Errorf("the portrait at %v is %s, want the poster's own %s: nothing but the "+
+							"poster belongs in a portrait card, and a bar here is the border the "+
+							"household saw", at, rgb(got), rgb(colourA))
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("a 2:3 poster is shown across its whole width", func(t *testing.T) {
+		// Attributes checked: the colour of the portrait down its left edge and
+		// down its right edge.
+		t.Parallel()
+
+		// Left half one colour and right half another: a pillarbox puts black
+		// at both edges, and a crop narrower than the poster would still show
+		// both colours, but only a portrait of the whole poster has them at
+		// the very edges, top to bottom.
+		poster := paint(400, 600, func(x, _ int) color.RGBA {
+			if x < 200 {
+				return colourA
+			}
+			return colourB
+		})
+		img := composePortrait(t, "poster.png", encodePNG(t, poster))
+		for _, y := range []int{4, portraitHeight / 2, portraitHeight - 5} {
+			if got := img.At(4, y); !near(got, colourA) {
+				t.Errorf("the portrait's left edge at y=%d is %s, want the poster's left half, %s",
+					y, rgb(got), rgb(colourA))
+			}
+			if got := img.At(portraitWidth-5, y); !near(got, colourB) {
+				t.Errorf("the portrait's right edge at y=%d is %s, want the poster's right half, %s",
+					y, rgb(got), rgb(colourB))
+			}
+		}
+	})
+}
+
+// TestIntegrationComposePortraitPosterCropsToCentre covers scenario 23 in the
+// file header.
+func TestIntegrationComposePortraitPosterCropsToCentre(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// poster is the banded picture: colourA where its centred 2:3 region
+		// lies, colourC in the bands outside it that a crop cuts away.
+		poster *image.RGBA
+	}{
+		{
+			// The largest centred 2:3 region of 1500x500 is x 583 to 916, inside
+			// the middle third. Fitted instead of cropped, the poster's left and
+			// right thirds would reach the portrait's sides.
+			name: "a 1500x500 landscape poster banded left, centre and right",
+			poster: paint(1500, 500, func(x, _ int) color.RGBA {
+				if x >= 500 && x < 1000 {
+					return colourA
+				}
+				return colourC
+			}),
+		},
+		{
+			// The largest centred 2:3 region of 300x900 is y 225 to 675, inside
+			// rows 200 to 700.
+			name: "a 300x900 portrait poster banded top, middle and bottom",
+			poster: paint(300, 900, func(_, y int) color.RGBA {
+				if y >= 200 && y < 700 {
+					return colourA
+				}
+				return colourC
+			}),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the colour of the portrait at each of
+			// portraitSamples.
+			t.Parallel()
+
+			img := composePortrait(t, "poster.png", encodePNG(t, tc.poster))
+			for _, at := range portraitSamples {
+				if got := img.At(at.X, at.Y); !near(got, colourA) {
+					t.Errorf("the portrait at %v is %s, want the centre band's %s: the portrait is the "+
+						"poster's largest centred 2:3 region, so the outer bands are cropped away rather "+
+						"than the whole poster fitted in", at, rgb(got), rgb(colourA))
+				}
+			}
+		})
+	}
+}
+
+// TestIntegrationComposePortraitPosterDropsColourProfile covers scenario 24 in
+// the file header.
+func TestIntegrationComposePortraitPosterDropsColourProfile(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// rel is the poster's name inside the root.
+		rel string
+		// data builds the poster's bytes, profile included.
+		data func(t *testing.T) []byte
+	}{
+		{
+			name: "a PNG carrying an iCCP chunk",
+			rel:  "poster.png",
+			data: func(t *testing.T) []byte {
+				return withICCPChunk(t, encodePNG(t, gradient(40, 60)), iccProfile())
+			},
+		},
+		{
+			name: "a JPEG carrying an APP2 ICC_PROFILE segment",
+			rel:  "poster.jpg",
+			data: func(t *testing.T) []byte {
+				return withAPP2Profile(t, encodeJPEG(t, gradient(40, 60)), iccProfile())
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: ffprobe's side-data types for the poster, that a
+			// portrait came back, and whether it contains the bytes ICC_PROFILE or
+			// iccMarker.
+			t.Parallel()
+
+			thumbnailer, log := requireRecordingThumbnailer(t)
+			root, rel := mediaFile(t, tc.rel, tc.data(t))
+
+			if got := probeSideData(t, filepath.Join(root, rel)); !strings.Contains(got, "ICC profile") {
+				t.Fatalf("ffprobe reports the poster's side data as %q, want an ICC profile among it", got)
+			}
+
+			portrait, err := thumbnailer.ComposePortraitPoster(t.Context(), root, rel)
+			if err != nil {
+				t.Fatalf("ComposePortraitPoster() = %v, want a portrait; ffmpeg reported: %s", err, log())
+			}
+			for _, leak := range []string{"ICC_PROFILE", iccMarker} {
+				if bytes.Contains(portrait, []byte(leak)) {
+					t.Errorf("the portrait contains %q, want none of the poster's profile in it: bytes the "+
+						"poster's writer chose, in a file getImage serves without a credential", leak)
 				}
 			}
 		})

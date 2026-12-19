@@ -38,15 +38,38 @@
 //     checks: the -filter_complex value's last chain carries overlay= and ends
 //     with sidedata=mode=delete:type=ICC_PROFILE
 //
+// portraitPosterArgs, the argv of ComposePortraitPoster (#86: a series card in
+// portrait shape, the poster cropped to 2:3 and nothing added around it):
+//
+//  8. the portrait run is bounded and allow-listed exactly as the cover run is
+//     — checks: every flag posterArgs carries before -i is carried by
+//     portraitPosterArgs before its own -i, with the same value
+//  9. one image of one input goes to standard output — checks: -i appears once
+//     and is followed by the operand passed in, -frames:v carries 1, and the
+//     last argument is "-"
+//  10. no file is named — checks: every argument that begins with a slash is
+//     the operand
+//  11. the portrait is the poster cropped to 2:3 and scaled, nothing composed
+//     around it — checks: the argv carries exactly one filter graph (-vf or
+//     -filter_complex), it holds crop= before scale=480:720, and it holds
+//     neither boxblur nor overlay
+//  12. the portrait drops the poster's colour profile last — checks: the filter
+//     graph ends with sidedata=mode=delete:type=ICC_PROFILE
+//
 // Out of scope:
 //   - The rest of the filter graph and the encoder flags: what the cover looks
 //     like is poster_test.go's scenarios 8 and 9, and that no profile reaches
-//     it is its scenario 13, against a real ffmpeg.
+//     it is its scenario 13, against a real ffmpeg. The portrait's look is
+//     poster_test.go's scenarios 21 to 24.
 //   - Exact values of the two bounds: the spec fixes neither, and a poster
 //     may never be granted more than a frame, which is what is asserted.
+//   - Whether the portrait graph is a -vf or a -filter_complex graph: one
+//     chain needs no -filter_complex, and scenario 8 holds the thread flags to
+//     posterArgs' whichever it is.
 package media
 
 import (
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -319,6 +342,183 @@ func TestPosterArgsFilterGraph(t *testing.T) {
 			t.Parallel()
 
 			tc.check(t, flagValue(t, posterArgs(posterOperand), "-filter_complex"))
+		})
+	}
+}
+
+// inputOptions returns every flag argv carries before its -i, each with the
+// value that follows it, keyed by flag. A flag that takes no value (-nostdin,
+// -hide_banner) maps to the empty string. It fails the test when argv has no
+// -i.
+func inputOptions(t *testing.T, argv []string) map[string]string {
+	t.Helper()
+
+	input := slices.Index(argv, "-i")
+	if input < 0 {
+		t.Fatalf("the argv %v carries no -i", argv)
+	}
+	options := make(map[string]string)
+	for at := range input {
+		flag := argv[at]
+		if !strings.HasPrefix(flag, "-") {
+			continue
+		}
+		value := ""
+		if next := at + 1; next < input && !strings.HasPrefix(argv[next], "-") {
+			value = argv[next]
+		}
+		options[flag] = value
+	}
+	return options
+}
+
+// portraitGraph returns the filter graph portraitPosterArgs carries, whichever
+// of -vf and -filter_complex names it, failing the test unless exactly one of
+// the two is present.
+func portraitGraph(t *testing.T, argv []string) string {
+	t.Helper()
+
+	simple, complexGraph := slices.Index(argv, "-vf"), slices.Index(argv, "-filter_complex")
+	switch {
+	case simple >= 0 && complexGraph >= 0:
+		t.Fatalf("portraitPosterArgs() = %v carries both -vf and -filter_complex, want one filter graph", argv)
+	case simple >= 0:
+		return flagValue(t, argv, "-vf")
+	case complexGraph >= 0:
+		return flagValue(t, argv, "-filter_complex")
+	}
+	t.Fatalf("portraitPosterArgs() = %v carries no filter graph, want -vf or -filter_complex: "+
+		"the portrait is a crop and a scale, not the poster as decoded", argv)
+	return ""
+}
+
+// TestPortraitPosterArgsInputOptions covers scenario 8 in the file header.
+func TestPortraitPosterArgsInputOptions(t *testing.T) {
+	// Attributes checked: for every flag posterArgs carries before -i, that
+	// portraitPosterArgs carries it before its own -i, with the same value.
+	t.Parallel()
+
+	cover := inputOptions(t, posterArgs(posterOperand))
+	portrait := inputOptions(t, portraitPosterArgs(posterOperand))
+	for _, flag := range slices.Sorted(maps.Keys(cover)) {
+		got, ok := portrait[flag]
+		if !ok {
+			t.Errorf("portraitPosterArgs() carries no %s before -i, which posterArgs does: the portrait "+
+				"decodes the same untrusted poster, so it needs every allow list and bound the cover run has", flag)
+			continue
+		}
+		if got != cover[flag] {
+			t.Errorf("portraitPosterArgs() has %s %q before -i, want posterArgs' %q: a poster may be granted "+
+				"no more by one run than by the other", flag, got, cover[flag])
+		}
+	}
+}
+
+// TestPortraitPosterArgsOutput covers scenarios 9 and 10 in the file header.
+func TestPortraitPosterArgsOutput(t *testing.T) {
+	t.Parallel()
+
+	t.Run("one image of one input goes to standard output", func(t *testing.T) {
+		// Attributes checked: the number of -i arguments and the one following
+		// it, the argument following -frames:v, and the last argument.
+		t.Parallel()
+
+		argv := portraitPosterArgs(posterOperand)
+		inputs := 0
+		for _, arg := range argv {
+			if arg == "-i" {
+				inputs++
+			}
+		}
+		if inputs != 1 {
+			t.Errorf("portraitPosterArgs() = %v carries %d -i arguments, want exactly one", argv, inputs)
+		}
+		if got := flagValue(t, argv, "-i"); got != posterOperand {
+			t.Errorf("-i is %q, want the operand passed in, %q", got, posterOperand)
+		}
+		if got := flagValue(t, argv, "-frames:v"); got != "1" {
+			t.Errorf("-frames:v is %q, want \"1\": a portrait is one image", got)
+		}
+		if got := argv[len(argv)-1]; got != "-" {
+			t.Errorf("the last argument is %q, want \"-\": the portrait goes to standard output", got)
+		}
+	})
+
+	t.Run("no file is named", func(t *testing.T) {
+		// Attributes checked: every argument beginning with a slash, against the
+		// operand.
+		t.Parallel()
+
+		for _, arg := range portraitPosterArgs(posterOperand) {
+			if strings.HasPrefix(arg, "/") && arg != posterOperand {
+				t.Errorf("portraitPosterArgs() carries %q, want no path but the operand", arg)
+			}
+		}
+	})
+}
+
+// TestPortraitPosterArgsFilterGraph covers scenarios 11 and 12 in the file
+// header.
+func TestPortraitPosterArgsFilterGraph(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// check asserts on the filter graph.
+		check func(t *testing.T, graph string)
+	}{
+		{
+			// Scenario 11. Cropped before it is scaled, for posterArgs' reason:
+			// a strip scaled to cover 480x720 first is a frame no decoder bound
+			// limits.
+			name: "the poster is cropped to 2:3 before it is scaled to 480x720",
+			check: func(t *testing.T, graph string) {
+				t.Helper()
+				// Attributes checked: the positions of crop= and scale=480:720.
+				crop, scale := strings.Index(graph, "crop="), strings.Index(graph, "scale=480:720")
+				if crop < 0 || scale < 0 || crop > scale {
+					t.Errorf("the portrait graph is %q, want crop= before scale=480:720: the card is 2:3 "+
+						"at 480x720, and a crop after the scale works on a frame larger than the poster", graph)
+				}
+			},
+		},
+		{
+			// Scenario 11. The portrait card shows the poster itself; what the
+			// cover adds around a poster is what the household saw as borders.
+			name: "nothing is composed around the poster",
+			check: func(t *testing.T, graph string) {
+				t.Helper()
+				// Attributes checked: the absence of boxblur and overlay.
+				for _, filter := range []string{"boxblur", "overlay"} {
+					if strings.Contains(graph, filter) {
+						t.Errorf("the portrait graph is %q, want no %s: the portrait is the poster "+
+							"cropped and scaled, with no blurred copy behind it", graph, filter)
+					}
+				}
+			},
+		},
+		{
+			// Scenario 12, posterArgs' scenario 7 for the portrait.
+			name: "the portrait drops the poster's colour profile last",
+			check: func(t *testing.T, graph string) {
+				t.Helper()
+				// Attributes checked: that the graph ends with the sidedata filter.
+				const drop = "sidedata=mode=delete:type=ICC_PROFILE"
+				if !strings.HasSuffix(graph, drop) {
+					t.Errorf("the portrait graph is %q, want it to end with %q: the MJPEG encoder writes "+
+						"a profile it is handed back out, into a file getImage serves without a credential",
+						graph, drop)
+				}
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tc.check(t, portraitGraph(t, portraitPosterArgs(posterOperand)))
 		})
 	}
 }

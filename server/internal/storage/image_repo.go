@@ -73,7 +73,9 @@ func (r *ImageRepo) ReferencedIDs(ctx context.Context) (map[string]struct{}, err
 	// fourth title table added without a fourth arm deletes live frames
 	// silently. 0001_initial_schema.sql's note on image_id having no foreign key
 	// is where a new one would arrive from; season's, the fourth, came with
-	// 0021.
+	// 0021. The same holds for a second image column on a table: series' and
+	// season's poster_id (0022, ADR 0046) have an arm each, on their
+	// image_id's terms.
 	//
 	// The series arm reuses liveEpisodeExists rather than restating it, so this
 	// set and SeriesRepo's listing cannot disagree about which series is shown.
@@ -90,7 +92,13 @@ func (r *ImageRepo) ReferencedIDs(ctx context.Context) (map[string]struct{}, err
 		 WHERE e.image_id IS NOT NULL
 		UNION
 		SELECT s.image_id FROM season s
-		 WHERE s.image_id IS NOT NULL AND `+liveSeasonEpisodeExists)
+		 WHERE s.image_id IS NOT NULL AND `+liveSeasonEpisodeExists+`
+		UNION
+		SELECT s.poster_id FROM series s
+		 WHERE s.poster_id IS NOT NULL AND `+liveEpisodeExists+`
+		UNION
+		SELECT s.poster_id FROM season s
+		 WHERE s.poster_id IS NOT NULL AND `+liveSeasonEpisodeExists)
 	if err != nil {
 		return nil, fmt.Errorf("reading the thumbnails still in use: %w", translate(err))
 	}
@@ -127,7 +135,8 @@ func (r *ImageRepo) OwningLibraries(ctx context.Context, id string) ([]string, e
 	// INVARIANT: an arm per table carrying an image_id, as in ReferencedIDs. A
 	// table missing here leaves its titles' frames unowned, and an unowned
 	// frame is served whichever roots are configured. Each arm is also an index
-	// probe (0018's partial indexes on image_id, and 0021's on season), because getImage runs this
+	// probe (0018's partial indexes on image_id, 0021's on season and 0022's on
+	// the two poster_id columns), because getImage runs this
 	// unauthenticated for any id: a new carrying table needs an index as well
 	// as an arm, which TestOwningLibrariesQueryPlan enforces.
 	return owningLibraries(ctx, r.db, "the libraries a thumbnail belongs to", imageOwnersQuery, id)
@@ -147,7 +156,13 @@ const imageOwnersQuery = `
 		UNION
 		SELECT s.library_id FROM season sn
 		  JOIN series s ON s.id = sn.series_id
-		 WHERE sn.image_id = ?1`
+		 WHERE sn.image_id = ?1
+		UNION
+		SELECT library_id FROM series WHERE poster_id = ?1
+		UNION
+		SELECT s.library_id FROM season sn
+		  JOIN series s ON s.id = sn.series_id
+		 WHERE sn.poster_id = ?1`
 
 // owningLibraries runs query, which must select one library_id column and
 // take its single argument as ?1, with arg, and returns every identifier it

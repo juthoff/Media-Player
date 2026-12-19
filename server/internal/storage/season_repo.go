@@ -14,7 +14,7 @@ import (
 // list both select lists below are built from, so a column added here is both
 // written and read (#1431).
 const seasonBareColumns = `id, series_id, number, folder_name, title,
-	numbering_mode, description, added_at, updated_at, image_id`
+	numbering_mode, description, added_at, updated_at, image_id, poster_id`
 
 // seasonColumnsLean is seasonBareColumns qualified against the s alias — the
 // season without the correlated episode_count subquery seasonColumns adds, for
@@ -69,7 +69,7 @@ func (r *SeasonRepo) Upsert(ctx context.Context, season library.Season) (library
 
 		_, err = tx.ExecContext(ctx, `
 			INSERT INTO season (`+seasonBareColumns+`)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET
 				folder_name = excluded.folder_name,
 				title = excluded.title,
@@ -77,11 +77,14 @@ func (r *SeasonRepo) Upsert(ctx context.Context, season library.Season) (library
 				description = excluded.description,
 				updated_at = excluded.updated_at,
 				-- Overwritten, a NULL included: a season whose poster is gone
-				-- loses its cover with the write that says so (ADR 0043).
-				image_id = excluded.image_id`,
+				-- loses its cover and its portrait with the write that says so
+				-- (ADRs 0043 and 0046).
+				image_id = excluded.image_id,
+				poster_id = excluded.poster_id`,
 			stored.ID, stored.SeriesID, stored.Number, stored.FolderName,
 			nullString(stored.Title), string(stored.NumberingMode), nullString(stored.Description),
-			formatTime(stored.AddedAt), formatTime(stored.UpdatedAt), nullString(stored.ImageID))
+			formatTime(stored.AddedAt), formatTime(stored.UpdatedAt), nullString(stored.ImageID),
+			nullString(stored.PosterID))
 		return err
 	})
 	if err != nil {
@@ -275,10 +278,11 @@ func scanSeason(row rowScanner) (library.Season, error) {
 		addedAt  string
 		updated  string
 		image    sql.NullString
+		poster   sql.NullString
 		episodes int
 	)
 	err := row.Scan(&season.ID, &season.SeriesID, &season.Number, &season.FolderName,
-		&title, &mode, &desc, &addedAt, &updated, &image, &episodes)
+		&title, &mode, &desc, &addedAt, &updated, &image, &poster, &episodes)
 	if err != nil {
 		return library.Season{}, err
 	}
@@ -287,6 +291,7 @@ func scanSeason(row rowScanner) (library.Season, error) {
 	season.NumberingMode = library.NumberingMode(mode)
 	season.Description = stringPtr(desc)
 	season.ImageID = stringPtr(image)
+	season.PosterID = stringPtr(poster)
 	season.EpisodeCount = episodes
 
 	if season.AddedAt, err = parseTime(addedAt); err != nil {
@@ -311,9 +316,10 @@ func scanSeasonLean(row rowScanner) (library.Season, error) {
 		addedAt string
 		updated string
 		image   sql.NullString
+		poster  sql.NullString
 	)
 	err := row.Scan(&season.ID, &season.SeriesID, &season.Number, &season.FolderName,
-		&title, &mode, &desc, &addedAt, &updated, &image)
+		&title, &mode, &desc, &addedAt, &updated, &image, &poster)
 	if err != nil {
 		return library.Season{}, err
 	}
@@ -322,6 +328,7 @@ func scanSeasonLean(row rowScanner) (library.Season, error) {
 	season.NumberingMode = library.NumberingMode(mode)
 	season.Description = stringPtr(desc)
 	season.ImageID = stringPtr(image)
+	season.PosterID = stringPtr(poster)
 
 	if season.AddedAt, err = parseTime(addedAt); err != nil {
 		return library.Season{}, err

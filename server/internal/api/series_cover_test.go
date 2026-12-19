@@ -56,6 +56,36 @@
 //  18. a film's image is unaffected — checks: the `imageId` of the listMovies
 //     item and of the getMovie body (guard: passes today)
 //
+// Portrait poster — TestSeriesCurrentSeasonPoster (#86). A series also carries
+// `posterImageId`, the portrait picture of a portrait series card: the current
+// season's portrait poster (library.Season.PosterID) when that season has one,
+// else the series row's stored one (library.Series.PosterID), else the key is
+// absent. The current season is chosen as for `imageId`, and `imageId` keeps
+// its own rule. Each row checks the `posterImageId` and the `imageId` of the
+// listSeries item and of the getSeries body, and that list and detail agree:
+//  19. nothing watched — season 1's poster; season 1's cover
+//  20. every season 1 episode completed — season 2's poster; season 2's cover
+//  21. every episode completed — season 2's poster, the highest regular season
+//  22. unwatched specials with a poster, nothing regular watched — season 1's
+//     poster, never the specials'
+//  23. unwatched specials with a poster, every regular episode completed —
+//     season 2's poster, never the specials'
+//  24. the current season has a cover and no poster — the stored poster;
+//     season 1's cover
+//  25. the current season has a poster and no cover — season 1's poster; the
+//     stored image
+//  26. the current season has neither — the stored poster and the stored image
+//  27. no stored poster and none on the current season — `posterImageId`
+//     absent; season 1's cover
+//  28. a series with only specials — the stored poster
+//  29. no stored poster and a current-season poster — that poster
+//  30. season 1's only unwatched episode has a tombstoned file — season 2's
+//     poster
+//
+// Per series — TestSeriesCurrentSeasonPosterPerSeries:
+//  31. two series in one list each get their own season's poster — checks: the
+//     `posterImageId` of each listSeries item and getSeries body
+//
 // Out of scope:
 //   - A search operation. The contract defines none (contracts/openapi.yaml
 //     has no search path); the PWA searches the listSeries response it already
@@ -67,6 +97,10 @@
 //     operations; a read #86 adds would be another row there, once it exists.
 //   - Authentication. auth_test.go covers which credential each route demands;
 //     these requests carry it through the harness.
+//   - The generated gen.SeriesSummary and series detail types gaining
+//     PosterImageId: the contract change regenerates them, and these
+//     scenarios read the wire JSON as a map, so they hold whatever the
+//     generated code calls the field.
 package api_test
 
 import (
@@ -105,6 +139,9 @@ type coverSeason struct {
 	number int
 	// cover is whether the season row carries a cover of its own.
 	cover bool
+	// poster is whether the season row carries a portrait poster of its own
+	// (library.Season.PosterID, #86).
+	poster bool
 	// episodes is what the household has done with each of the season's
 	// episodes, in episode-number order.
 	episodes []watchState
@@ -120,24 +157,45 @@ type coverSeries struct {
 	// covers is each season's cover id by season number, for the seasons given
 	// one.
 	covers map[int]string
+	// storedPoster is the series' own portrait poster id, or "" when it was
+	// given none.
+	storedPoster string
+	// posters is each season's portrait poster id by season number, for the
+	// seasons given one.
+	posters map[int]string
 }
 
 // seedCoverSeries writes a series under root with the given stored image and
 // seasons, records each episode's watch state for the household, and tombstones
-// the files of the episodes marked gone.
+// the files of the episodes marked gone. It is seedPosteredSeries for a series
+// with no portrait poster of its own.
+func seedCoverSeries(t *testing.T, db *storage.DB, root library.Library, title string, storedImage bool, seasons []coverSeason) coverSeries {
+	t.Helper()
+
+	return seedPosteredSeries(t, db, root, title, storedImage, false, seasons)
+}
+
+// seedPosteredSeries writes a series under root with the given stored image,
+// stored portrait poster and seasons, records each episode's watch state for
+// the household, and tombstones the files of the episodes marked gone.
 //
 // Seasons are written in the order given, so a scenario can write them highest
 // first. The series and season rows are written straight through their
 // repositories rather than through seedSeries and seedSeason, because neither
 // helper takes an image.
-func seedCoverSeries(t *testing.T, db *storage.DB, root library.Library, title string, storedImage bool, seasons []coverSeason) coverSeries {
+func seedPosteredSeries(t *testing.T, db *storage.DB, root library.Library, title string,
+	storedImage, storedPoster bool, seasons []coverSeason) coverSeries {
 	t.Helper()
 
-	seeded := coverSeries{covers: map[int]string{}}
+	seeded := coverSeries{covers: map[int]string{}, posters: map[int]string{}}
 	row := library.Series{LibraryID: root.ID, FolderName: title, Title: title}
 	if storedImage {
 		seeded.stored = mintedImageID(t)
 		row.ImageID = new(seeded.stored)
+	}
+	if storedPoster {
+		seeded.storedPoster = mintedImageID(t)
+		row.PosterID = new(seeded.storedPoster)
 	}
 	series, err := db.Series().Upsert(t.Context(), row)
 	if err != nil {
@@ -155,6 +213,10 @@ func seedCoverSeries(t *testing.T, db *storage.DB, root library.Library, title s
 		if spec.cover {
 			seeded.covers[spec.number] = mintedImageID(t)
 			season.ImageID = new(seeded.covers[spec.number])
+		}
+		if spec.poster {
+			seeded.posters[spec.number] = mintedImageID(t)
+			season.PosterID = new(seeded.posters[spec.number])
 		}
 		stored, err := db.Seasons().Upsert(t.Context(), season)
 		if err != nil {
@@ -222,7 +284,114 @@ func (s coverSeries) describe(id string) string {
 			return fmt.Sprintf("season %d's cover (%s)", number, id)
 		}
 	}
+	if id == s.storedPoster {
+		return fmt.Sprintf("the series' stored portrait poster (%s)", id)
+	}
+	for number, poster := range s.posters {
+		if poster == id {
+			return fmt.Sprintf("season %d's portrait poster (%s)", number, id)
+		}
+	}
 	return fmt.Sprintf("an image of no seeded row (%s)", id)
+}
+
+// expectedPoster resolves a scenario's label for a portrait poster — "stored
+// poster", "poster N" or "none" — to the id it stands for, with "" meaning no
+// posterImageId at all.
+func (s coverSeries) expectedPoster(t *testing.T, label string) string {
+	t.Helper()
+
+	switch label {
+	case "none":
+		return ""
+	case "stored poster":
+		if s.storedPoster == "" {
+			t.Fatalf("the scenario expects the stored poster of %q, which was given none", s.series.Title)
+		}
+		return s.storedPoster
+	}
+	var number int
+	if _, err := fmt.Sscanf(label, "poster %d", &number); err != nil {
+		t.Fatalf("unreadable expectation %q: %v", label, err)
+	}
+	id, ok := s.posters[number]
+	if !ok {
+		t.Fatalf("the scenario expects season %d's poster of %q, which was given none", number, s.series.Title)
+	}
+	return id
+}
+
+// posterKey is the wire name of a series' portrait picture (#86).
+const posterKey = "posterImageId"
+
+// stringKeyOf returns the value of key in a decoded wire object, or "" when the
+// key is absent, failing the test when it is present as anything but a string.
+func stringKeyOf(t *testing.T, object map[string]any, key, where string) string {
+	t.Helper()
+
+	value, present := object[key]
+	if !present {
+		return ""
+	}
+	id, isString := value.(string)
+	if !isString {
+		t.Fatalf("%s carries %s %#v, want a string or no key at all", where, key, value)
+	}
+	return id
+}
+
+// listedSeries returns the listSeries item for one series, decoded, failing
+// the test when the series is not in the list.
+func listedSeries(t *testing.T, handler http.Handler, seriesID string) map[string]any {
+	t.Helper()
+
+	rec := do(t, handler, http.MethodGet, "/api/v1/series")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/series = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	for _, raw := range arrayAt(t, decodeObject(t, rec), "items") {
+		item, isObject := raw.(map[string]any)
+		if !isObject {
+			t.Fatalf("a listSeries item is %#v, want an object", raw)
+		}
+		if item["id"] == seriesID {
+			return item
+		}
+	}
+	t.Fatalf("listSeries does not carry the series %q", seriesID)
+	return nil
+}
+
+// detailSeries returns the getSeries body for one series, decoded.
+func detailSeries(t *testing.T, handler http.Handler, seriesID string) map[string]any {
+	t.Helper()
+
+	rec := do(t, handler, http.MethodGet, "/api/v1/series/"+seriesID)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/series/%s = %d, want %d (body: %s)", seriesID, rec.Code, http.StatusOK, rec.Body.String())
+	}
+	return decodeObject(t, rec)
+}
+
+// assertSeriesKey checks that listSeries and getSeries both serve want under
+// key for the series, and that they agree with each other.
+func assertSeriesKey(t *testing.T, handler http.Handler, seeded coverSeries, key, want string) {
+	t.Helper()
+
+	listed := stringKeyOf(t, listedSeries(t, handler, seeded.series.ID), key, "the listSeries item")
+	detail := stringKeyOf(t, detailSeries(t, handler, seeded.series.ID), key, "the getSeries body")
+	if listed != want {
+		t.Errorf("listSeries serves %q with %s %s, want %s", seeded.series.Title, key,
+			seeded.describe(listed), seeded.describe(want))
+	}
+	if detail != want {
+		t.Errorf("getSeries serves %q with %s %s, want %s", seeded.series.Title, key,
+			seeded.describe(detail), seeded.describe(want))
+	}
+	if listed != detail {
+		t.Errorf("listSeries serves %q with %s %s and getSeries with %s; the two must agree",
+			seeded.series.Title, key, seeded.describe(listed), seeded.describe(detail))
+	}
 }
 
 // imageIDOf returns the `imageId` of a decoded wire object, or "" when the key
@@ -543,4 +712,202 @@ func TestSeriesCurrentSeasonCoverPerSeries(t *testing.T) {
 			t.Errorf("getMovie serves the film with imageId %q, want its own frame %q", got, frame)
 		}
 	})
+}
+
+// TestSeriesCurrentSeasonPoster checks which portrait poster a series is served
+// with, season by season as the household watches it, and that its imageId is
+// left to its own rule (#86). See the file header's scenarios 19 to 30.
+func TestSeriesCurrentSeasonPoster(t *testing.T) {
+	t.Parallel()
+
+	rows := []struct {
+		// name is the scenario, as the file header lists it.
+		name string
+		// storedImage is whether the series row carries an image of its own.
+		storedImage bool
+		// storedPoster is whether the series row carries a portrait poster of
+		// its own.
+		storedPoster bool
+		// seasons is the series' seasons, in the order they are written.
+		seasons []coverSeason
+		// wantPoster is the posterImageId both responses must carry: "stored
+		// poster", "poster N" or "none".
+		wantPoster string
+		// wantImage is the imageId both responses must carry: "stored",
+		// "cover N" or "none".
+		wantImage string
+	}{
+		{
+			name:         "nothing watched",
+			storedImage:  true,
+			storedPoster: true,
+			seasons: []coverSeason{
+				{number: 1, cover: true, poster: true, episodes: []watchState{untouched, untouched}},
+				{number: 2, cover: true, poster: true, episodes: []watchState{untouched}},
+			},
+			wantPoster: "poster 1",
+			wantImage:  "cover 1",
+		},
+		{
+			name:         "every season 1 episode completed",
+			storedImage:  true,
+			storedPoster: true,
+			seasons: []coverSeason{
+				{number: 1, cover: true, poster: true, episodes: []watchState{finished, finished}},
+				{number: 2, cover: true, poster: true, episodes: []watchState{untouched}},
+			},
+			wantPoster: "poster 2",
+			wantImage:  "cover 2",
+		},
+		{
+			name:         "every episode completed",
+			storedImage:  true,
+			storedPoster: true,
+			seasons: []coverSeason{
+				{number: 1, cover: true, poster: true, episodes: []watchState{finished}},
+				{number: 2, cover: true, poster: true, episodes: []watchState{finished}},
+			},
+			wantPoster: "poster 2",
+			wantImage:  "cover 2",
+		},
+		{
+			name:         "unwatched specials with a poster, nothing regular watched",
+			storedImage:  true,
+			storedPoster: true,
+			seasons: []coverSeason{
+				{number: 0, cover: true, poster: true, episodes: []watchState{untouched}},
+				{number: 1, cover: true, poster: true, episodes: []watchState{untouched}},
+			},
+			wantPoster: "poster 1",
+			wantImage:  "cover 1",
+		},
+		{
+			name:         "unwatched specials with a poster, every regular episode completed",
+			storedImage:  true,
+			storedPoster: true,
+			seasons: []coverSeason{
+				{number: 0, cover: true, poster: true, episodes: []watchState{untouched}},
+				{number: 1, cover: true, poster: true, episodes: []watchState{finished}},
+				{number: 2, cover: true, poster: true, episodes: []watchState{finished}},
+			},
+			wantPoster: "poster 2",
+			wantImage:  "cover 2",
+		},
+		{
+			name:         "the current season has a cover and no poster",
+			storedImage:  true,
+			storedPoster: true,
+			seasons: []coverSeason{
+				{number: 1, cover: true, poster: false, episodes: []watchState{untouched}},
+				{number: 2, cover: true, poster: true, episodes: []watchState{untouched}},
+			},
+			wantPoster: "stored poster",
+			wantImage:  "cover 1",
+		},
+		{
+			name:         "the current season has a poster and no cover",
+			storedImage:  true,
+			storedPoster: true,
+			seasons: []coverSeason{
+				{number: 1, cover: false, poster: true, episodes: []watchState{untouched}},
+				{number: 2, cover: true, poster: true, episodes: []watchState{untouched}},
+			},
+			wantPoster: "poster 1",
+			wantImage:  "stored",
+		},
+		{
+			name:         "the current season has neither",
+			storedImage:  true,
+			storedPoster: true,
+			seasons: []coverSeason{
+				{number: 1, cover: false, poster: false, episodes: []watchState{untouched}},
+				{number: 2, cover: true, poster: true, episodes: []watchState{untouched}},
+			},
+			wantPoster: "stored poster",
+			wantImage:  "stored",
+		},
+		{
+			// A guard that passes today: nothing to serve means no key.
+			name:         "no stored poster and none on the current season",
+			storedImage:  true,
+			storedPoster: false,
+			seasons: []coverSeason{
+				{number: 1, cover: true, poster: false, episodes: []watchState{untouched}},
+			},
+			wantPoster: "none",
+			wantImage:  "cover 1",
+		},
+		{
+			name:         "a series with only specials",
+			storedImage:  true,
+			storedPoster: true,
+			seasons: []coverSeason{
+				{number: 0, cover: true, poster: true, episodes: []watchState{untouched}},
+			},
+			wantPoster: "stored poster",
+			wantImage:  "stored",
+		},
+		{
+			name:         "no stored poster and a current-season poster",
+			storedImage:  false,
+			storedPoster: false,
+			seasons: []coverSeason{
+				{number: 1, cover: false, poster: true, episodes: []watchState{untouched}},
+			},
+			wantPoster: "poster 1",
+			wantImage:  "none",
+		},
+		{
+			name:         "season 1's only unwatched episode has a tombstoned file",
+			storedImage:  true,
+			storedPoster: true,
+			seasons: []coverSeason{
+				{number: 1, cover: true, poster: true, episodes: []watchState{finished, gone}},
+				{number: 2, cover: true, poster: true, episodes: []watchState{untouched}},
+			},
+			wantPoster: "poster 2",
+			wantImage:  "cover 2",
+		},
+	}
+
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			// Attributes checked: the `posterImageId` and `imageId` of the
+			// listSeries item and of the getSeries body, and that each pair
+			// agrees.
+			t.Parallel()
+
+			handler, db := newIndexedHandler(t)
+			root := seedRoot(t, db, "Serien", library.TypeSeries)
+			seeded := seedPosteredSeries(t, db, root, "Dark", row.storedImage, row.storedPoster, row.seasons)
+
+			assertSeriesKey(t, handler, seeded, posterKey, seeded.expectedPoster(t, row.wantPoster))
+			assertSeriesKey(t, handler, seeded, "imageId", seeded.expected(t, row.wantImage))
+		})
+	}
+}
+
+// TestSeriesCurrentSeasonPosterPerSeries checks that each series in one index
+// is served its own season's portrait poster. See the file header's scenario
+// 31.
+func TestSeriesCurrentSeasonPosterPerSeries(t *testing.T) {
+	// Attributes checked: the `posterImageId` of each series' listSeries item
+	// and getSeries body.
+	t.Parallel()
+
+	handler, db := newIndexedHandler(t)
+	root := seedRoot(t, db, "Serien", library.TypeSeries)
+	// One series finished its first season and one untouched, so an answer
+	// that took another series' positions picks the wrong season for one.
+	finishedFirst := seedPosteredSeries(t, db, root, "Dark", true, true, []coverSeason{
+		{number: 1, cover: true, poster: true, episodes: []watchState{finished, finished}},
+		{number: 2, cover: true, poster: true, episodes: []watchState{untouched}},
+	})
+	untouchedSeries := seedPosteredSeries(t, db, root, "Babylon Berlin", true, true, []coverSeason{
+		{number: 1, cover: true, poster: true, episodes: []watchState{untouched, untouched}},
+		{number: 2, cover: true, poster: true, episodes: []watchState{untouched}},
+	})
+
+	assertSeriesKey(t, handler, finishedFirst, posterKey, finishedFirst.expectedPoster(t, "poster 2"))
+	assertSeriesKey(t, handler, untouchedSeries, posterKey, untouchedSeries.expectedPoster(t, "poster 1"))
 }

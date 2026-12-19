@@ -1190,11 +1190,12 @@ func (rp *rootPass) upsertSeries(
 	// to the series' poster, or owns the one the series took, finds it
 	// composed.
 	frame := seriesImage(parsed, rp.routes.episodes, rp.index, rp.images, have.ImageID)
-	image, err := rp.covers.series(ctx, parsed.FolderName, parsed.Seasons, frame, have.ImageID)
+	var err error
+	want.ImageID, want.PosterID, err = rp.covers.series(ctx, parsed.FolderName, parsed.Seasons, frame,
+		have.ImageID, have.PosterID)
 	if err != nil {
 		return "", false, err
 	}
-	want.ImageID = image
 	want.Description = desc.resolve(parsed.FolderName, have.Description)
 	// No tag: a series has no file of its own to carry one, so this is the
 	// tvshow.nfo's list, or the stored one while it cannot be read.
@@ -1208,6 +1209,7 @@ func (rp *rootPass) upsertSeries(
 		// dropped, on every scan, for ever.
 		if have.Title == want.Title && samePtr(have.Year, want.Year) &&
 			samePtr(have.ImageID, want.ImageID) &&
+			samePtr(have.PosterID, want.PosterID) &&
 			samePtr(have.Description, want.Description) &&
 			// INVARIANT: SeriesRepo.ListIncludingTombstoned must load FolderGenres, or every
 			// series whose tvshow.nfo names any is rewritten on each scan. Order counts: position is stored.
@@ -1318,14 +1320,16 @@ func (rp *rootPass) upsertSeason(
 	want.Description = desc.resolve(descriptionKey, have.Description)
 	// Always set, because SeasonRepo.Upsert overwrites image_id, a nil
 	// included: resolve hands back the stored value where it cannot judge.
-	cover, err := rp.covers.resolve(ctx, seriesFolder, parsed.FolderName, parsed.Number, have.ImageID)
+	var err error
+	want.ImageID, want.PosterID, err = rp.covers.resolve(ctx, seriesFolder, parsed.FolderName, parsed.Number,
+		have.ImageID, have.PosterID)
 	if err != nil {
 		return "", false, err
 	}
-	want.ImageID = cover
 	if known && have.FolderName == want.FolderName &&
 		samePtr(have.Title, want.Title) && have.NumberingMode == want.NumberingMode &&
-		samePtr(have.Description, want.Description) && samePtr(have.ImageID, want.ImageID) {
+		samePtr(have.Description, want.Description) && samePtr(have.ImageID, want.ImageID) &&
+		samePtr(have.PosterID, want.PosterID) {
 		return have.ID, false, nil
 	}
 

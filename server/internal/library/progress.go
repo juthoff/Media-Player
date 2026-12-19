@@ -125,3 +125,14 @@ type ContinueWatchingItem struct {
 	// whether a row may be shown at all.
 	LibraryID string
 }
+
+// SeriesCover is the two pictures of the season a profile is in, which a
+// reader puts ahead of the ones its series row stores (ADRs 0045 and 0046).
+type SeriesCover struct {
+	// ImageID is that season's 16:9 cover (Season.ImageID), nil when it has
+	// none.
+	ImageID *string
+	// PosterID is that season's portrait picture (Season.PosterID), nil when
+	// it has none.
+	PosterID *string
+}

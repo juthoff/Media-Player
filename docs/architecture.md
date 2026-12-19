@@ -30,6 +30,8 @@ and a series' own poster file into the series' image
 or, for a series without one, its first season's, ahead of which the API puts
 the cover of the season the household is in when the series is read
 ([0045](decisions/0045-a-series-shows-its-current-seasons-cover.md), #86),
+and composes each poster a second time into the 2:3 portrait a series' `posterImageId` names
+([0046](decisions/0046-a-series-card-is-portrait-and-shows-the-poster.md), #86),
 and converts each text subtitle track — embedded or a
 sidecar — to the WebVTT a scan caches beside it
 ([0019](decisions/0019-select-tracks-in-the-player-and-convert-subtitles-once-at-scan-time.md),
