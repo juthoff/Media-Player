@@ -682,8 +682,9 @@ func startSleeperAs(t *testing.T, sleep string, cred *syscall.Credential) int {
 // /proc scan's listing and its reads (#1223). Every generation rewrites the
 // ready file, whose path it returns, so a removed ready file that comes back
 // proves a generation survived where a single scan could miss it. It returns
-// once the ready file exists and a scan has listed a live process of the uid;
-// a single scan can miss every generation, so it scans until one does. At
+// once the ready file has been written, removed and written again: proof a
+// generation is running that, unlike a /proc scan, no short-lived pid can slip
+// past. At
 // cleanup a kill(-1) under the uid stops it, whatever the code under test did,
 // and every process of the uid is then killed and reaped.
 func startForkHopper(t *testing.T, uid uint32) string {
@@ -718,9 +719,17 @@ func startForkHopper(t *testing.T, uid uint32) string {
 	if !waitUntil(func() bool { _, err := os.Stat(ready); return err == nil }) {
 		t.Fatalf("the hopper under uid %d wrote no ready file within %v", uid, grandchildDeadline)
 	}
-	if !waitUntil(func() bool { return len(liveOnly(processesOfUID(t, uid))) > 0 }) {
-		t.Fatalf("no scan within %v listed a live process of uid %d after the hopper started, want a "+
-			"generation of it: without one this row proves nothing about the kill", grandchildDeadline, uid)
+	// Proof a generation is still hopping, by the ready file rather than by a
+	// scan: a scan has to catch one pid alive between its listing and its read,
+	// which on a loaded runner can miss every generation for the whole deadline.
+	// Removed after the first generation was reaped, the file comes back only
+	// if a later one is running.
+	if err := os.Remove(ready); err != nil {
+		t.Fatalf("removing the hopper's ready file: %v", err)
+	}
+	if !waitUntil(func() bool { _, err := os.Stat(ready); return err == nil }) {
+		t.Fatalf("the hopper under uid %d stopped writing its ready file within %v, want a generation still "+
+			"running: without one this row proves nothing about the kill", uid, grandchildDeadline)
 	}
 	return ready
 }
