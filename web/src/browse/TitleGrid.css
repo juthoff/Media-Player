@@ -13,6 +13,12 @@
   list-style: none;
 }
 
+/* Portrait cards (ADR 0046) are narrower, so more fit across: at least three.
+   The grid skeleton's portrait columns are the same. */
+.title-grid--portrait {
+  grid-template-columns: repeat(auto-fill, minmax(min(10rem, 30%), 1fr));
+}
+
 .title-grid__item {
   position: relative;
   min-width: 0;

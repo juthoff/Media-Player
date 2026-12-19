@@ -72,6 +72,16 @@
  * 20. On a desktop neither Play nor a card leading to the player asks: the
  *     number of calls to `requestFullscreen` (none).
  *
+ * A card's shape and where its picture is anchored (#86):
+ * 21. A portrait card says so: the article's `title-card--portrait` class for
+ *     `shape` omitted and `landscape` (absent) and `portrait` (present).
+ * 22. A picture shown from its top says so: the article's
+ *     `title-card--anchor-top` class for `imageAnchor` omitted (absent) and
+ *     `top` (present).
+ * 23. A card is the same card in either shape: per shape, the main link's
+ *     `href`, the `<img>`'s `src`, the `.title-card__title`'s text and the
+ *     `href` of the links named `Play <title>` and `More info about <title>`.
+ *
  * Out of scope: the card's look and its hover expansion (checked by eye in
  * Storybook and by the workshop's axe run), what happens when `imageUrl`
  * changes after an error (unspecified), the exact strings `formatRuntime`
@@ -85,7 +95,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { isolatedTexts } from "../testing/dom";
 import { stubDevice, stubElementFullscreen } from "../testing/fullscreen";
 import { placeholderVariant } from "./format";
-import { TitleCard, type TitleCardProps } from "./TitleCard";
+import { type CardShape, TitleCard, type TitleCardProps } from "./TitleCard";
 
 /** The fixture title every test renders unless it says otherwise. */
 const TITLE = "The Third Man";
@@ -489,6 +499,74 @@ describe("TitleCard", () => {
     expect(container.querySelectorAll("b").length).toBe(0);
     expect(isolatedTexts(onlyArticle(container))).toContain("<b>x</b>");
   });
+});
+
+describe("TitleCard shape (#86)", () => {
+  it.each<{ shape: CardShape | undefined; portrait: boolean }>([
+    { shape: undefined, portrait: false },
+    { shape: "landscape", portrait: false },
+    { shape: "portrait", portrait: true },
+  ])(
+    "marks the article title-card--portrait only for shape $shape when portrait is $portrait",
+    ({ shape, portrait }) => {
+      // Asserts: the article's title-card and title-card--portrait classes.
+      const container = renderCard(shape === undefined ? {} : { shape });
+
+      const article = onlyArticle(container);
+      expect(article.classList.contains("title-card")).toBe(true);
+      expect(article.classList.contains("title-card--portrait")).toBe(portrait);
+    },
+  );
+
+  it.each<{ imageAnchor: "top" | undefined; anchored: boolean }>([
+    { imageAnchor: undefined, anchored: false },
+    { imageAnchor: "top", anchored: true },
+  ])(
+    "marks the article title-card--anchor-top only for imageAnchor $imageAnchor",
+    ({ imageAnchor, anchored }) => {
+      // Asserts: the article's title-card--anchor-top class.
+      const container = renderCard(
+        imageAnchor === undefined ? {} : { imageAnchor },
+      );
+
+      expect(
+        onlyArticle(container).classList.contains("title-card--anchor-top"),
+      ).toBe(anchored);
+    },
+  );
+
+  it.each<{ shape: CardShape }>([
+    { shape: "landscape" },
+    { shape: "portrait" },
+  ])(
+    "keeps its link, picture, label and actions on a $shape card",
+    ({ shape }) => {
+      // Asserts: the frame's href; the img's src; the .title-card__title text; the Play and More info hrefs.
+      const container = renderCard({
+        shape,
+        imageUrl: IMAGE_URL,
+        infoHref: INFO_HREF,
+      });
+
+      expect(onlyFrame(container).getAttribute("href")).toBe(HREF);
+      expect(container.querySelector("img")?.getAttribute("src")).toBe(
+        IMAGE_URL,
+      );
+      expect(container.querySelector(".title-card__title")?.textContent).toBe(
+        TITLE,
+      );
+      expect(
+        screen
+          .getByRole("link", { name: `Play ${TITLE}` })
+          .getAttribute("href"),
+      ).toBe(PLAY_HREF);
+      expect(
+        screen
+          .getByRole("link", { name: `More info about ${TITLE}` })
+          .getAttribute("href"),
+      ).toBe(INFO_HREF);
+    },
+  );
 });
 
 /** A card's link a test taps, found once the card is rendered. */

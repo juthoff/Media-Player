@@ -3,7 +3,7 @@ import "./TitleGrid.css";
 import type { ReactElement } from "react";
 
 import { TitleCard } from "../ui/TitleCard";
-import type { TitleRowItem } from "../ui/TitleRow";
+import { allPortrait, type TitleRowItem } from "../ui/TitleRow";
 
 /** Props for {@link TitleGrid}. */
 export interface TitleGridProps {
@@ -15,7 +15,8 @@ export interface TitleGridProps {
 
 /**
  * Cards laid out in rows that wrap (#1307): as many 16:9 cards across as the
- * viewport fits, at least two. Unlike a `TitleRow`, every card is its own tab
+ * viewport fits, at least two. A grid whose cards are all portrait (ADR 0046)
+ * fits more, narrower ones across. Unlike a `TitleRow`, every card is its own tab
  * stop, in reading order, since the grid is the page.
  *
  * Accessibility: a list named by `label`, one item per card.
@@ -30,7 +31,12 @@ export interface TitleGridProps {
  */
 export function TitleGrid({ label, items }: TitleGridProps): ReactElement {
   return (
-    <ul className="title-grid" aria-label={label}>
+    <ul
+      className={
+        allPortrait(items) ? "title-grid title-grid--portrait" : "title-grid"
+      }
+      aria-label={label}
+    >
       {items.map(({ key, ...card }) => (
         <li key={key} className="title-grid__item">
           <TitleCard {...card} />

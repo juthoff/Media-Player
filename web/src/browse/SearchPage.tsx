@@ -143,6 +143,9 @@ function SearchResults({ query, results }: SearchResultsProps): ReactElement {
   }
 
   const imageUrl = boundImageUrl(client);
+  // Landscape cards whatever the results hold (ADR 0046): the list changes
+  // with every key, and a grid that turned portrait whenever it happened to
+  // hold series alone would reflow as the household types.
   return (
     <TitleGrid
       label="Results"

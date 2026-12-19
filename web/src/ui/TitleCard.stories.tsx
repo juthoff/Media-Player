@@ -98,3 +98,23 @@ export const LongRtlTitle: Story = {
 export const Expanded: Story = {
   args: { imageUrl: fixtureFrame(280, 20), expanded: true },
 };
+
+/** A series in a list of series alone (ADR 0046): the 2:3 frame of its poster. */
+export const Portrait: Story = {
+  args: {
+    title: "Inspector Morse",
+    imageUrl: fixtureFrame(20, 200),
+    placeholderSeed: "s-1",
+    shape: "portrait",
+  },
+};
+
+/** A series' poster in a landscape card, cropped to fill it from the top. */
+export const PosterInLandscape: Story = {
+  args: {
+    title: "Inspector Morse",
+    imageUrl: fixtureFrame(20, 200),
+    placeholderSeed: "s-1",
+    imageAnchor: "top",
+  },
+};
