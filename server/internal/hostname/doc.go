@@ -2,9 +2,10 @@
 // by: the spelling two names are compared in, the zones public DNS cannot
 // answer for, and which configured names sit under a top-level domain it can.
 //
-// Three packages ask them. internal/api reduces a request's Host to a name,
-// answers a LAN-only one without configuration and looks any other up among
-// the configured names (ADR 0017). internal/config brings each
+// Three packages ask them, and a fourth borrows the spelling (see below).
+// internal/api reduces a request's Host to a name, answers a LAN-only one
+// without configuration and looks any other up among the configured names
+// (ADR 0017). internal/config brings each
 // http.allowedHosts entry to the same spelling before the server is built,
 // and names the LAN-only zones in the advice for an entry that needs none.
 // cmd/mediaserver warns at boot about a configured name under a public
@@ -21,6 +22,11 @@
 // dot dropped (Normalize). Lowercasing is ASCII-only on purpose (Lower): a
 // browser sends a name in ASCII, punycode for anything else, and Unicode case
 // mapping would turn a different name into a configured one.
+//
+// internal/scanner folds file names by Lower too, for the same reason one
+// step removed (#90): the poster, sidecar, subtitle and media-extension names
+// it recognises are ASCII, and Unicode case mapping would take a look-alike
+// such as a Kelvin sign for one of their letters.
 //
 // # The zones
 //

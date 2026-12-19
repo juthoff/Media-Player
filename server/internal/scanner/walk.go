@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/juthoff/Media-Player/server/internal/hostname"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/naming"
 	"github.com/juthoff/Media-Player/server/internal/rootdir"
@@ -1651,10 +1652,11 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 //
 // The comparison is on the lowercased extension, because a mount populated from
 // several machines carries both ".MP4" and ".mp4" and they are the same file
-// format. The configured list is already lowercase — config.Validate refuses
-// anything else — so only the filename needs folding.
+// format. Only ASCII letters are lowercased (#90): Unicode case mapping turns
+// a Kelvin sign into k, and would index a look-alike of .mkv as one. The
+// configured list is folded the same way by New.
 func (s *Scanner) indexes(name string) bool {
-	_, ok := s.extensions[strings.ToLower(filepath.Ext(name))]
+	_, ok := s.extensions[hostname.Lower(filepath.Ext(name))]
 	return ok
 }
 
@@ -1663,13 +1665,15 @@ func (s *Scanner) indexes(name string) bool {
 const sidecarExtension = ".nfo"
 
 // isSidecar reports whether a filename is a Kodi-style .nfo sidecar, on the
-// lowercased extension for the reason indexes folds it: a share written from
-// several machines carries both spellings of the same kind of file. The base
+// extension with its ASCII letters lowercased, as indexes folds it (#90): a
+// share written from several machines carries both spellings of the same kind
+// of file, and a non-ASCII capital that Unicode maps onto an ASCII letter is
+// never taken for one. The base
 // name is not consulted here — tvshow.nfo, season.nfo and a media file's
 // own <base>.nfo are told apart by readSidecars, which has the media files
 // to match them against.
 func isSidecar(name string) bool {
-	return strings.ToLower(filepath.Ext(name)) == sidecarExtension
+	return hostname.Lower(filepath.Ext(name)) == sidecarExtension
 }
 
 // subtitleCodecs maps each subtitle sidecar extension to the format it names,

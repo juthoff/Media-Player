@@ -112,6 +112,10 @@
 //     no count), one more than that (the first twenty in path order named,
 //     more=1), and claimed posters among unclaimed ones (only the unclaimed
 //     named)
+//  14. a poster's name folds by ASCII case only (#90) — checks: posterFor's
+//     ok and key for season-specials-poster spelled with U+0130, a dotted
+//     capital I that Unicode lowercases to i (not a poster), and in ASCII
+//     capitals (the specials' poster)
 //
 // Out of scope:
 //   - Whether the folder a poster sits in is a season folder naming
@@ -158,7 +162,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
-// TestPosterFor covers scenarios 1 to 3 and 7. See the file header.
+// TestPosterFor covers scenarios 1 to 3, 7 and 14. See the file header.
 func TestPosterFor(t *testing.T) {
 	t.Parallel()
 
@@ -588,6 +592,22 @@ func TestPosterFor(t *testing.T) {
 			name:    "the empty path",
 			relPath: "",
 			kind:    library.TypeSeries,
+		},
+		// Scenario 14: names fold by ASCII case only (#90). U+0130, a dotted
+		// capital I, lowercases to an ASCII i under Unicode rules, so a fold
+		// that is not ASCII-only would read this look-alike as the specials'
+		// poster.
+		{
+			name:    "a non-ASCII look-alike of season-specials-poster",
+			relPath: "Dark/season-spec\u0130als-poster.jpg",
+			kind:    library.TypeSeries,
+		},
+		{
+			name:    "an ASCII capital I in season-specials-poster still folds",
+			relPath: "Dark/SEASON-SPECIALS-POSTER.jpg",
+			kind:    library.TypeSeries,
+			wantKey: posterKey{series: "Dark", number: 0},
+			wantOK:  true,
 		},
 	}
 
