@@ -19,6 +19,11 @@
 // is the machine's before it stops a root over it (#784) — through the
 // memory-limit trampoline when its probes go through it (#788).
 //
+// A fourth, verifyPosterArgv, proves the poster compositions' own argv
+// (#87). It is the one that never refuses construction: an ffmpeg that cannot
+// compose a poster still grabs every frame, so its failure is a warning and a
+// Thumbnailer that composes no posters.
+//
 // Every check also runs as the child identity, and where that identity names a
 // range of uids it runs once per uid of it (eachChildUID, #1161): the pool would
 // lease the lowest free uid to a boot-time check every time, so only that uid
@@ -35,6 +40,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"log/slog"
 	"math"
@@ -69,9 +77,11 @@ var errDescriptorCheckNotStaged = errors.New("media: could not stage the descrip
 var errDescriptorCheckNotStarted = errors.New("media: could not start the descriptor self-check")
 
 const (
-	// selfCheckTimeout bounds each of the four self-checks, end to end: the
-	// two argv checks (verifyProbeArgv, verifyExtractArgv) and the two
-	// descriptor checks (verifyProbeDescriptor, verifyExtractDescriptor).
+	// selfCheckTimeout bounds each self-check run, end to end: the argv
+	// checks (verifyProbeArgv, verifyExtractArgv, verifyConvertArgv), the two
+	// descriptor checks (verifyProbeDescriptor, verifyExtractDescriptor) and
+	// each of verifyPosterArgv's two compositions of a 20x30 picture, which
+	// only warns where it runs out.
 	//
 	// Generous rather than tight, and deliberately so: the argv checks decode
 	// a synthetic frame that is 64x64 and a tenth of a second long, and the
@@ -395,6 +405,124 @@ func verifyConvertArgvAs(ctx context.Context, binary string, logger *slog.Logger
 		return fmt.Errorf("%w (%s): %s", ErrConvertArgvRejected, binary, diagnostic)
 	}
 	return fmt.Errorf("%w (%s): %w", ErrConvertArgvRejected, binary, runErr)
+}
+
+// posterCheckWidth and posterCheckHeight are the size of the PNG
+// verifyPosterArgv stages: a small portrait, the usual shape of a poster, large
+// enough that neither graph's crop reaches its one-pixel floor.
+const (
+	posterCheckWidth  = 20
+	posterCheckHeight = 30
+)
+
+// posterCheck is one of verifyPosterArgv's runs: a poster graph and the
+// picture it is fed.
+type posterCheck struct {
+	// args is posterArgs or portraitPosterArgs.
+	args func(operand string) []string
+	// content is the staged poster, a PNG or a JPEG.
+	content []byte
+}
+
+// posterChecks returns verifyPosterArgv's two runs: the cover's graph over a
+// PNG and the portrait's over a JPEG, both a blank posterCheckWidth by
+// posterCheckHeight picture encoded here, so the check carries no binary
+// fixture. Between them they feed both demuxers and both decoders a poster run
+// admits (stillImageDemuxers, stillImageDecoders) as well as both graphs, and
+// the mjpeg encoder writes each result.
+func posterChecks() ([]posterCheck, error) {
+	picture := image.NewGray(image.Rect(0, 0, posterCheckWidth, posterCheckHeight))
+	var asPNG, asJPEG bytes.Buffer
+	if err := png.Encode(&asPNG, picture); err != nil {
+		return nil, fmt.Errorf("encoding the poster self-check PNG: %w", err)
+	}
+	if err := jpeg.Encode(&asJPEG, picture, nil); err != nil {
+		return nil, fmt.Errorf("encoding the poster self-check JPEG: %w", err)
+	}
+	return []posterCheck{
+		{args: posterArgs, content: asPNG.Bytes()},
+		{args: portraitPosterArgs, content: asJPEG.Bytes()},
+	}, nil
+}
+
+// verifyPosterArgv is verifyConvertArgv's counterpart for the poster
+// compositions NewThumbnailer's Thumbnailer runs (#87): the frame argv check
+// proves -vf scale and the four resource bounds, but not the split, crop,
+// boxblur, overlay and sidedata filters or the png_pipe and jpeg_pipe demuxers
+// a poster graph names. It runs posterArgs and then portraitPosterArgs, argv
+// for argv as a composition runs them, over a staged PNG and a staged JPEG
+// (posterChecks) handed over at /dev/fd/3, once per uid of runAs. Directly,
+// not through the memory-limit trampoline, as every argv check runs.
+//
+// The exit status is all that is judged, as verifyConvertArgv judges it: every
+// real composition checks its own output for a JPEG, and a stand-in binary
+// that answers any argv with exit 0 must still construct a Thumbnailer that
+// composes. A failure wraps ErrPosterUnavailable and carries ffmpeg's first
+// diagnostic line, for the one warning NewThumbnailer logs; it never refuses
+// construction.
+//
+// A check that proved nothing returns nil, so posters stay on and fail one at
+// a time if they must, rather than off until the next restart: one that could
+// not be staged, which never asked ffmpeg, on the rule verifyExtractDescriptor
+// applies, and one that outlived selfCheckTimeout, which a Pi under boot load
+// can reach once without anything being wrong with its ffmpeg. Either is
+// logged once, and stops the check there.
+func verifyPosterArgv(ctx context.Context, binary string, logger *slog.Logger, runAs *Identity) error {
+	checks, err := posterChecks()
+	if err == nil {
+		err = eachChildUID(runAs, func(id *Identity) error {
+			for _, check := range checks {
+				if err := verifyPosterArgvAs(ctx, binary, check.content, check.args, logger, id); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	} else {
+		err = fmt.Errorf("%w: %w", errPosterCheckInconclusive, err)
+	}
+	if errors.Is(err, errPosterCheckInconclusive) {
+		logger.Warn("the poster self-check proved nothing; posters will be composed without proof ffmpeg can",
+			"error", err)
+		return nil
+	}
+	return err
+}
+
+// errPosterCheckInconclusive wraps a verifyPosterArgvAs outcome that says
+// nothing about ffmpeg: a check that could not be staged, or that did not
+// answer in time. verifyPosterArgv logs it and lets posters stay on.
+var errPosterCheckInconclusive = errors.New("media: the poster self-check was inconclusive")
+
+// verifyPosterArgvAs is verifyPosterArgv for one identity and one of the two
+// graphs, args. Everything verifyPosterArgv's comment says about what it runs
+// and rejects describes this function; an inconclusive check comes back
+// wrapping errPosterCheckInconclusive, for verifyPosterArgv to log once.
+func verifyPosterArgvAs(
+	ctx context.Context,
+	binary string,
+	content []byte,
+	args func(operand string) []string,
+	logger *slog.Logger,
+	runAs *Identity,
+) error {
+	// The zero trampoline: a direct exec, as every argv check's. The ceiling
+	// is verifyExtractMemoryCeiling's to prove.
+	build := trampoline{}.builder(binary, args)
+	_, stderr, timedOut, runErr := runDescriptorSelfCheck(ctx, content, build, logger, runAs)
+	switch {
+	case runErr == nil:
+		return nil
+	case timedOut:
+		return fmt.Errorf("%w: %s did not answer within %s: %w",
+			errPosterCheckInconclusive, binary, selfCheckTimeout, runErr)
+	case errors.Is(runErr, errDescriptorCheckNotStaged):
+		return fmt.Errorf("%w: %w", errPosterCheckInconclusive, runErr)
+	}
+	if diagnostic := firstLine(string(stderr)); diagnostic != "" {
+		return fmt.Errorf("%w (%s): %s", ErrPosterUnavailable, binary, diagnostic)
+	}
+	return fmt.Errorf("%w (%s): %w", ErrPosterUnavailable, binary, runErr)
 }
 
 // verifyConvertMemoryCeiling is verifyExtractMemoryCeiling's counterpart for
@@ -738,9 +866,9 @@ func verifyExtractDescriptorAs(ctx context.Context, binary string, logger *slog.
 // real probe and extraction, down to building the ExtraFiles slice through
 // attachDescriptor and deriving the argv from its answer rather than from a
 // constant a caller hopes still matches (issue #325) — and returns what the
-// child printed, so checkProbeDescriptor, verifyExtractDescriptor and
-// verifyConvertArgv can each read the one shape of failure they are looking
-// for out of it.
+// child printed, so checkProbeDescriptor, verifyExtractDescriptor,
+// verifyConvertArgv and verifyPosterArgv can each read the one shape of
+// failure they are looking for out of it.
 //
 // build returns the program as well as the argv so a caller going through
 // the memory-limit trampoline (checkProbeDescriptor) can hand back tr.wrap's

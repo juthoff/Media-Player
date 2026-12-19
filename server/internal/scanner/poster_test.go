@@ -298,6 +298,21 @@
 //  50. the skipped season keeps the description its season.nfo gave it —
 //     checks: Season.Description of season 2 against the first scan's
 //
+// An ffmpeg that cannot compose posters (#87): media.NewThumbnailer proves the
+// poster graphs once at startup, and for an ffmpeg that refuses one hands back
+// a Thumbnailer that composes none and says so once, there and not per poster.
+// TestPosterCompositionUnavailable, over Dark/Staffel 01 with a poster, scanned
+// once with the fake ffmpeg of thumbnail_test.go, then, after the poster was
+// rewritten so that the cache cannot answer for it, with a Thumbnailer built by
+// media.NewThumbnailer, self-checks on, over posterRefusingFFmpeg:
+//  51. the season keeps the cover and portrait it has, no poster is composed
+//     and no warning is logged about one — checks: Status.State,
+//     Season.ImageID and Season.PosterID against the first scan's, that a file
+//     is still cached under each, that the refusing fake's log gained no line
+//     carrying posterRunMarker during the scan, and that no WARN record's msg
+//     mentions a poster (posterRefusedMessage, posterUnreadMessage and the
+//     warning for a scan with no thumbnail cache among them)
+//
 // Out of scope:
 //   - That a truncated walk, or one that spent its pruned-byte budget, leaves
 //     a stored season cover in place. Either walk takes a root far larger than
@@ -370,6 +385,12 @@
 //   - How many ffmpeg runs a first scan makes per poster now that it composes
 //     two pictures of each: the earlier scenarios that count runs per poster
 //     (checkRuns) are the green step's to adapt.
+//   - Scenario 51 with a series' own poster or on a first scan: the season's
+//     cover is where keeping is visible across two scans, and the series reads
+//     its picture through the same covers pass; what a first scan with such a
+//     Thumbnailer leaves is scenario 12's no-ffmpeg rule, not restated.
+//   - The startup warning itself, and that ComposePoster runs nothing for such
+//     a Thumbnailer: internal/media's poster_test.go.
 package scanner_test
 
 import (
@@ -392,6 +413,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/juthoff/Media-Player/server/internal/fakeexec"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
@@ -3675,6 +3697,152 @@ func TestSeasonFolderSkippedByTheWalk(t *testing.T) {
 			t.Errorf("Season{2}.Description = %s after the rescan, want %s, the first scan's — the walk "+
 				"could not read the season's folder, so it never saw the season.nfo there (#91)",
 				show(after.Description), show(before.Description))
+		}
+	})
+}
+
+// posterRunMarker is the -format_whitelist every poster composition carries,
+// the cover's and the portrait's alike, and no frame extraction does: what
+// scenario 51 reads posterRefusingFFmpeg's log for.
+const posterRunMarker = "jpeg_pipe,png_pipe"
+
+// posterRefusingFFmpeg is a shell script standing in for an ffmpeg built
+// without the box blur the cover's filter graph needs, together with the log
+// it appends every invocation to.
+//
+// It passes media.NewThumbnailer's frame argv and descriptor checks, which a
+// clean exit satisfies, and refuses any argv carrying boxblur the way such a
+// build does: one line on standard error and exit status 1.
+type posterRefusingFFmpeg struct {
+	// binary is the script, for media.ThumbnailOptions{Binary: ...}.
+	binary string
+	// invocationsPath is the file the script appends one line to per run, its
+	// argv joined by spaces. It does not exist until the first run.
+	invocationsPath string
+}
+
+// newPosterRefusingFFmpeg writes posterRefusingFFmpeg's script into the
+// test's own temporary directory.
+func newPosterRefusingFFmpeg(t *testing.T) posterRefusingFFmpeg {
+	t.Helper()
+
+	dir := t.TempDir()
+	fake := posterRefusingFFmpeg{
+		binary:          filepath.Join(dir, "ffmpeg"),
+		invocationsPath: filepath.Join(dir, "invocations.log"),
+	}
+	script := "#!/bin/sh\n" +
+		fmt.Sprintf("printf '%%s\\n' \"$*\" >> '%s'\n", fake.invocationsPath) +
+		"for arg in \"$@\"; do\n" +
+		"\tcase \"$arg\" in\n" +
+		"\t*boxblur*)\n" +
+		"\t\tprintf '%s\\n' 'No such filter: boxblur' >&2\n" +
+		"\t\texit 1\n" +
+		"\t\t;;\n" +
+		"\tesac\n" +
+		"done\n" +
+		"exit 0\n"
+	fakeexec.WriteScript(t, fake.binary, []byte(script))
+	return fake
+}
+
+// invocations returns one line per run of the fake so far, in order, and nil
+// when it never ran.
+func (f posterRefusingFFmpeg) invocations(t *testing.T) []string {
+	t.Helper()
+
+	raw, err := os.ReadFile(f.invocationsPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("reading the poster-refusing ffmpeg's log: %v", err)
+	}
+	return strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+}
+
+// TestPosterCompositionUnavailable covers scenario 51. See the file header.
+func TestPosterCompositionUnavailable(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a scan whose ffmpeg cannot compose posters keeps the season's pictures and warns of no poster", func(t *testing.T) {
+		// Attributes checked: Status.State; Season.ImageID and
+		// Season.PosterID against the first scan's; that a file is cached
+		// under each after the rescan; the lines the refusing fake's log
+		// gained during the rescan; and the msg of every WARN record the
+		// rescan logged.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		cacheDir := newCacheDir(t)
+		const posterPath = "Dark/Staffel 01/poster.jpg"
+		series := writeTree(t, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+		poster := writeUnder(t, series, posterPath, namedPosterJPEG(t, "Dark S1 poster", 20, 30))
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+
+		requireCompleted(t, "the first scan",
+			runScan(t, thumbnailingScanner(t, db, probe, newFFmpeg(t), cacheDir), scanner.Request{}))
+		before := seasonNumbered(t, db, roots[0].ID, "Dark", 1)
+		requireSeasonCover(t, "Season{1}", before, posterImageID(t, series, roots[0].ID, posterPath))
+		if want := portraitImageID(t, series, roots[0].ID, posterPath); before.PosterID == nil || *before.PosterID != want {
+			t.Fatalf("after the first scan Season{1}.PosterID = %s, want %q — there is no portrait to keep",
+				show(before.PosterID), want)
+		}
+
+		// Rewritten so that both identifiers move and the cache cannot answer
+		// for the poster: an unchanged one would be found cached and never
+		// asked of ffmpeg, and the rescan would pass on any build.
+		writeFile(t, poster, namedPosterJPEG(t, "Dark S1 poster", 40, 60))
+
+		ffmpeg := newPosterRefusingFFmpeg(t)
+		thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{
+			Binary: ffmpeg.binary,
+			Logger: storagetest.DiscardLogger(),
+		})
+		if err != nil {
+			t.Fatalf("media.NewThumbnailer() over an ffmpeg that cannot compose posters = %v, want a "+
+				"Thumbnailer: it still grabs frames", err)
+		}
+		constructed := len(ffmpeg.invocations(t))
+		s, recorder := recordingScannerFrom(t, scanner.Options{
+			DB:           db,
+			Prober:       probe.prober(t),
+			Extensions:   indexedExtensions,
+			Thumbnailer:  thumbnailer,
+			ThumbnailDir: cacheDir,
+		})
+
+		requireCompleted(t, "the rescan", runScan(t, s, scanner.Request{}))
+
+		after := seasonNumbered(t, db, roots[0].ID, "Dark", 1)
+		why := "this ffmpeg cannot compose any poster, which says nothing about this one, so the season " +
+			"keeps what it has as it does with no ffmpeg at all"
+		if !equal(after.ImageID, before.ImageID) {
+			t.Errorf("Season{1}.ImageID = %s after the rescan, want %s, the first scan's — %s",
+				show(after.ImageID), show(before.ImageID), why)
+		}
+		if !equal(after.PosterID, before.PosterID) {
+			t.Errorf("Season{1}.PosterID = %s after the rescan, want %s, the first scan's — %s",
+				show(after.PosterID), show(before.PosterID), why)
+		}
+		for _, id := range []*string{before.ImageID, before.PosterID} {
+			if !cachedFrameExists(t, cacheDir, *id) {
+				t.Errorf("the rescan's sweep took %q, a picture Season{1} still names — its card would "+
+					"answer 404", *id)
+			}
+		}
+		for _, line := range ffmpeg.invocations(t)[constructed:] {
+			if strings.Contains(line, posterRunMarker) {
+				t.Errorf("the rescan ran ffmpeg as %q, a poster composition, want none — the Thumbnailer "+
+					"found at startup that this ffmpeg cannot compose one", line)
+			}
+		}
+		for _, record := range recorder.warnings(t) {
+			if strings.Contains(record.Message, "poster") {
+				t.Errorf("the rescan warned %q, want no poster warning — the startup warning said it once, "+
+					"and a line per poster per scan is what #87 removes: %s", record.Message, record.Raw)
+			}
 		}
 	})
 }

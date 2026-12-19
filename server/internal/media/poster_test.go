@@ -118,6 +118,37 @@
 //     that ffprobe reports the poster carrying a profile, that a portrait comes
 //     back, and that it contains neither ICC_PROFILE nor the profile's marker
 //
+// The poster self-check (#87): NewThumbnailer proves, once at startup, that
+// its ffmpeg can run both poster graphs, and an ffmpeg that cannot is warned
+// about once and composes nothing, rather than refusing every poster of every
+// scan. A fake ffmpeg (stagePosterCheckFFmpeg) passes the frame argv and
+// descriptor checks and answers each poster graph as its row says; one real
+// ffmpeg, skipped without one, proves a working build passes:
+//
+//  25. an ffmpeg that cannot run a poster graph still constructs, says so once,
+//     and composes nothing — checks, for an ffmpeg refusing the cover's graph
+//     (boxblur) and one refusing only the portrait's (its max(1,…) crop):
+//     NewThumbnailer's error (nil) and Thumbnailer (non-nil), ComposesPosters
+//     (false), the WARN records logged (exactly one, after construction and
+//     still after both compositions), that its msg contains "poster" and an
+//     attribute carries ffmpeg's diagnostic line, and, for ComposePoster and
+//     ComposePortraitPoster, errors.Is(err, ErrPosterUnavailable), no bytes,
+//     and no line added to the fake's invocation log
+//  26. an ffmpeg that runs both poster graphs composes as before — checks:
+//     NewThumbnailer's error (nil), ComposesPosters (true), no WARN record,
+//     that ComposePoster and ComposePortraitPoster return the fake's JPEG with
+//     no error, and that the two runs they add to the invocation log are, argv
+//     for argv, the cover and portrait runs the self-check made — the check
+//     proves the command line a composition runs, not a narrowed one
+//  27. SkipArgvSelfCheck skips the poster check too — checks, over the fake
+//     refusing the cover's graph: ComposesPosters (true), the invocation log
+//     (empty after construction), no WARN record, and that ComposePoster then
+//     runs ffmpeg (one invocation) and returns its *ExtractError rather than
+//     ErrPosterUnavailable
+//  28. this machine's real ffmpeg passes the poster self-check — checks:
+//     NewThumbnailer's error (nil), ComposesPosters (true), and that no WARN
+//     record's msg contains "poster"
+//
 // Out of scope:
 //   - The filter graph's arithmetic beyond scenario 9's colour bands: asserting
 //     on pixels past "which band is where" would be asserting on ffmpeg's
@@ -144,6 +175,12 @@
 //     what a 2:3 crop of one pixel should be is not specified.
 //   - The scaler's arithmetic in the portrait: scenarios 22 and 23 sample well
 //     inside each colour region, never on a boundary the scaler blends.
+//   - The poster self-check run once per uid of a RunAs range: switching to
+//     another uid needs root, and the per-uid loop (eachChildUID) is shared
+//     with the frame checks, whose own tests cover it.
+//   - A poster self-check that cannot be staged or that times out: the spec
+//     names the refused-graph case only, and the staging and deadline
+//     machinery is runDescriptorSelfCheck's, covered in selfcheck_test.go.
 package media_test
 
 import (
@@ -151,6 +188,7 @@ import (
 	"compress/zlib"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -159,6 +197,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -167,6 +206,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/juthoff/Media-Player/server/internal/fakeexec"
 	"github.com/juthoff/Media-Player/server/internal/media"
 )
 
@@ -1710,5 +1750,356 @@ func TestIntegrationComposePortraitPosterDropsColourProfile(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// acceptPosterRun is the poster-check fake's answer to a poster graph its
+// build can run: the JPEG start-of-image marker on standard output, which is
+// all a composition's output is judged by, and a clean exit.
+const acceptPosterRun = "\t\tprintf '\\377\\330\\377\\340'\n\t\texit 0\n"
+
+// refusePosterRun returns the poster-check fake's answer to a poster graph its
+// build cannot run: diagnostic on standard error, as ffmpeg reports a filter
+// it lacks, and exit status 1.
+//
+// diagnostic goes into a single-quoted sh string unescaped, so it must carry
+// no apostrophe; the ones used here do not.
+func refusePosterRun(diagnostic string) string {
+	return "\t\tprintf '%s\\n' '" + diagnostic + "' >&2\n\t\texit 1\n"
+}
+
+// posterCheckFFmpeg is a shell script standing in for an ffmpeg whose build
+// may lack what a poster graph needs, together with the log it appends every
+// invocation to.
+type posterCheckFFmpeg struct {
+	// binary is the script, for ThumbnailOptions.Binary.
+	binary string
+	// invocationsPath is the file the script appends one line to per run, its
+	// argv joined by spaces. It does not exist until the first run, which is
+	// how a scenario proves the fake never ran.
+	invocationsPath string
+}
+
+// stagePosterCheckFFmpeg writes the poster-check fake: an ffmpeg that passes
+// NewThumbnailer's frame argv check (recognised by lavfi, which only that
+// check's synthetic source carries) and its descriptor check (any clean exit
+// is accepted there), and answers the cover's graph with cover and the
+// portrait's with portrait — each acceptPosterRun or refusePosterRun.
+//
+// The cover's run is recognised by boxblur and the portrait's by its crop's
+// max(1 guard, pieces of posterArgs' and portraitPosterArgs' graphs no other
+// argv this package builds carries (poster_internal_test.go pins both graphs).
+// Every invocation is logged first, whatever it then answers.
+func stagePosterCheckFFmpeg(t *testing.T, cover, portrait string) posterCheckFFmpeg {
+	t.Helper()
+
+	dir := t.TempDir()
+	fake := posterCheckFFmpeg{
+		binary:          filepath.Join(dir, "ffmpeg"),
+		invocationsPath: filepath.Join(dir, "invocations.log"),
+	}
+	script := "#!/bin/sh\n" +
+		fmt.Sprintf("printf '%%s\\n' \"$*\" >> '%s'\n", fake.invocationsPath) +
+		"for arg in \"$@\"; do\n" +
+		"\tif [ \"$arg\" = 'lavfi' ]; then exit 0; fi\n" +
+		"done\n" +
+		"for arg in \"$@\"; do\n" +
+		"\tcase \"$arg\" in\n" +
+		"\t*boxblur*)\n" + cover + "\t\t;;\n" +
+		"\t*'max(1'*)\n" + portrait + "\t\t;;\n" +
+		"\tesac\n" +
+		"done\n" +
+		"exit 0\n"
+	fakeexec.WriteScript(t, fake.binary, []byte(script))
+	return fake
+}
+
+// invocations returns one line per run of the fake so far, in order, and nil
+// when it never ran.
+func (f posterCheckFFmpeg) invocations(t *testing.T) []string {
+	t.Helper()
+
+	return recordedArguments(t, f.invocationsPath)
+}
+
+// recordingJSONLogger returns a logger that writes JSON records, and a
+// function decoding every record written so far into one map each, in order.
+//
+// JSON rather than recordingLogger's text, so that a record's msg and its
+// attributes are read as fields: a substring of a text line could match a
+// path attribute naming the test's temporary directory, which carries the
+// test's own name.
+func recordingJSONLogger() (*slog.Logger, func(t *testing.T) []map[string]any) {
+	buf := &syncBuffer{}
+	read := func(t *testing.T) []map[string]any {
+		t.Helper()
+
+		var records []map[string]any
+		for line := range strings.Lines(buf.String()) {
+			record := map[string]any{}
+			if err := json.Unmarshal([]byte(line), &record); err != nil {
+				t.Fatalf("decoding the log record %q: %v", line, err)
+			}
+			records = append(records, record)
+		}
+		return records
+	}
+	return slog.New(slog.NewJSONHandler(buf, nil)), read
+}
+
+// warnRecords returns the records among records whose level is WARN.
+func warnRecords(records []map[string]any) []map[string]any {
+	var warnings []map[string]any
+	for _, record := range records {
+		if record["level"] == slog.LevelWarn.String() {
+			warnings = append(warnings, record)
+		}
+	}
+	return warnings
+}
+
+// carriesAttribute reports whether one of record's attributes, apart from
+// its time, level and msg, is a string containing want.
+func carriesAttribute(record map[string]any, want string) bool {
+	for key, value := range record {
+		if key == slog.TimeKey || key == slog.LevelKey || key == slog.MessageKey {
+			continue
+		}
+		if text, ok := value.(string); ok && strings.Contains(text, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// posterComposition is one of the two ways a Thumbnailer composes a poster,
+// for the scenarios that ask the same of both.
+type posterComposition struct {
+	// name is the method's name, for messages.
+	name string
+	// compose is the method, bound to the Thumbnailer under test.
+	compose func(ctx context.Context, rootPath, relPath string) ([]byte, error)
+}
+
+// posterCompositionsOf returns thumbnailer's ComposePoster and then its
+// ComposePortraitPoster, the order a scan asks for a poster's two pictures in.
+func posterCompositionsOf(thumbnailer *media.Thumbnailer) []posterComposition {
+	return []posterComposition{
+		{name: "ComposePoster", compose: thumbnailer.ComposePoster},
+		{name: "ComposePortraitPoster", compose: thumbnailer.ComposePortraitPoster},
+	}
+}
+
+// TestNewThumbnailerPosterSelfCheck covers scenarios 25 and 26 in the file
+// header.
+//
+// Built with media.NewThumbnailer, never NewThumbnailerForTest: the check is
+// what SkipArgvSelfCheck skips.
+func TestNewThumbnailerPosterSelfCheck(t *testing.T) {
+	t.Parallel()
+
+	t.Run("an ffmpeg that cannot run a poster graph warns once and composes nothing", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			// name is the subtest's plain-English scenario.
+			name string
+			// cover and portrait are the fake's answers to the two graphs.
+			cover, portrait string
+			// diagnostic is the line the refused graph prints, which the
+			// warning must carry.
+			diagnostic string
+		}{
+			{
+				name:       "the cover's graph is refused",
+				cover:      refusePosterRun("No such filter: boxblur"),
+				portrait:   acceptPosterRun,
+				diagnostic: "No such filter: boxblur",
+			},
+			{
+				name:       "only the portrait's graph is refused",
+				cover:      acceptPosterRun,
+				portrait:   refusePosterRun("Failed to configure input pad on Parsed_crop_0"),
+				diagnostic: "Failed to configure input pad on Parsed_crop_0",
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: NewThumbnailer's error and Thumbnailer,
+				// ComposesPosters, the WARN records (count, msg, the diagnostic
+				// attribute) after construction and after both compositions,
+				// each composition's error and bytes, and the fake's
+				// invocation log across the compositions.
+				t.Parallel()
+
+				logger, records := recordingJSONLogger()
+				fake := stagePosterCheckFFmpeg(t, tc.cover, tc.portrait)
+
+				thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{Binary: fake.binary, Logger: logger})
+				if err != nil {
+					t.Fatalf("NewThumbnailer() = %v, want a Thumbnailer: an ffmpeg that cannot compose posters "+
+						"still grabs every frame, so it is warned about, not refused", err)
+				}
+				if thumbnailer == nil {
+					t.Fatal("NewThumbnailer() returned no Thumbnailer and no error")
+				}
+				if thumbnailer.ComposesPosters() {
+					t.Errorf("ComposesPosters() = true, want false: this ffmpeg refuses a poster graph (%s), "+
+						"so every poster of every scan would fail the same way", tc.diagnostic)
+				}
+
+				warnings := warnRecords(records(t))
+				if len(warnings) != 1 {
+					t.Fatalf("NewThumbnailer() logged %d WARN records, want exactly 1 naming the poster "+
+						"problem: %v", len(warnings), warnings)
+				}
+				if msg, _ := warnings[0][slog.MessageKey].(string); !strings.Contains(msg, "poster") {
+					t.Errorf("the warning's msg is %q, want it to say the problem is with posters", msg)
+				}
+				if !carriesAttribute(warnings[0], tc.diagnostic) {
+					t.Errorf("the warning %v carries no attribute holding ffmpeg's own line %q — an operator "+
+						"needs it to know which filter or decoder the build lacks", warnings[0], tc.diagnostic)
+				}
+
+				ran := len(fake.invocations(t))
+				root, rel := mediaFile(t, posterName, encodePNG(t, gradient(20, 30)))
+				for _, composition := range posterCompositionsOf(thumbnailer) {
+					picture, err := composition.compose(t.Context(), root, rel)
+					if !errors.Is(err, media.ErrPosterUnavailable) {
+						t.Errorf("%s() = %v, want it to unwrap to ErrPosterUnavailable: the startup check "+
+							"already found this ffmpeg cannot compose a poster", composition.name, err)
+					}
+					if picture != nil {
+						t.Errorf("%s() returned %d bytes alongside the error, want none", composition.name, len(picture))
+					}
+				}
+				if got := fake.invocations(t); len(got) != ran {
+					t.Errorf("ffmpeg ran %d more times for the two compositions, want none — the check said once "+
+						"that it cannot compose them: %q", len(got)-ran, got[ran:])
+				}
+				if warnings := warnRecords(records(t)); len(warnings) != 1 {
+					t.Errorf("%d WARN records after both compositions, want still the 1 of startup — said once, "+
+						"not once per poster: %v", len(warnings), warnings)
+				}
+			})
+		}
+	})
+
+	t.Run("an ffmpeg that runs both poster graphs composes as before", func(t *testing.T) {
+		// Attributes checked: NewThumbnailer's error, ComposesPosters, the WARN
+		// records, each composition's error and bytes, and the two runs the
+		// compositions add to the invocation log against the self-check's own
+		// cover and portrait runs.
+		t.Parallel()
+
+		logger, records := recordingJSONLogger()
+		fake := stagePosterCheckFFmpeg(t, acceptPosterRun, acceptPosterRun)
+
+		thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{Binary: fake.binary, Logger: logger})
+		if err != nil {
+			t.Fatalf("NewThumbnailer() = %v, want nil: the fake runs every argv it is given", err)
+		}
+		if !thumbnailer.ComposesPosters() {
+			t.Error("ComposesPosters() = false, want true: this ffmpeg runs both poster graphs")
+		}
+		if warnings := warnRecords(records(t)); len(warnings) != 0 {
+			t.Errorf("NewThumbnailer() logged %v, want no warning for an ffmpeg that passes every check", warnings)
+		}
+
+		constructed := fake.invocations(t)
+		checkRun := func(marker string) string {
+			t.Helper()
+			at := slices.IndexFunc(constructed, func(line string) bool { return strings.Contains(line, marker) })
+			if at < 0 {
+				t.Fatalf("NewThumbnailer() ran ffmpeg as %q, want a run carrying %q among them — the poster "+
+					"self-check runs the graph a composition runs", constructed, marker)
+			}
+			return constructed[at]
+		}
+		want := []string{checkRun("boxblur"), checkRun("max(1")}
+
+		root, rel := mediaFile(t, posterName, encodePNG(t, gradient(20, 30)))
+		for _, composition := range posterCompositionsOf(thumbnailer) {
+			picture, err := composition.compose(t.Context(), root, rel)
+			if err != nil {
+				t.Errorf("%s() = %v, want the fake's JPEG", composition.name, err)
+			}
+			if !bytes.HasPrefix(picture, []byte{0xFF, 0xD8, 0xFF}) {
+				t.Errorf("%s() returned %q, want the fake's JPEG", composition.name, picture)
+			}
+		}
+		if got := fake.invocations(t)[len(constructed):]; !slices.Equal(got, want) {
+			t.Errorf("the compositions ran ffmpeg as\n\t%q\nwant, argv for argv, the self-check's own runs\n\t%q\n"+
+				"— a check that ran another command line would prove nothing about this one", got, want)
+		}
+	})
+}
+
+// TestSkipArgvSelfCheckSkipsThePosterCheck covers scenario 27 in the file
+// header.
+func TestSkipArgvSelfCheckSkipsThePosterCheck(t *testing.T) {
+	// Attributes checked: ComposesPosters, the invocation log after
+	// construction and after one composition, the WARN records, and
+	// ComposePoster's error.
+	t.Parallel()
+
+	logger, records := recordingJSONLogger()
+	fake := stagePosterCheckFFmpeg(t, refusePosterRun("No such filter: boxblur"), acceptPosterRun)
+
+	thumbnailer, err := media.NewThumbnailerForTest(media.ThumbnailOptions{Binary: fake.binary, Logger: logger})
+	if err != nil {
+		t.Fatalf("NewThumbnailerForTest() = %v, want a Thumbnailer", err)
+	}
+	if !thumbnailer.ComposesPosters() {
+		t.Error("ComposesPosters() = false, want true: with SkipArgvSelfCheck nothing was checked, and the " +
+			"fake-ffmpeg harnesses that set it compose posters through the fake")
+	}
+	if got := fake.invocations(t); got != nil {
+		t.Errorf("NewThumbnailerForTest() ran ffmpeg as %q, want no run: SkipArgvSelfCheck skips every "+
+			"construction-time check, the poster one included", got)
+	}
+	if warnings := warnRecords(records(t)); len(warnings) != 0 {
+		t.Errorf("NewThumbnailerForTest() logged %v, want nothing: no check ran to warn about", warnings)
+	}
+
+	root, rel := mediaFile(t, posterName, encodePNG(t, gradient(20, 30)))
+	_, err = thumbnailer.ComposePoster(t.Context(), root, rel)
+	if errors.Is(err, media.ErrPosterUnavailable) {
+		t.Errorf("ComposePoster() = %v, want ffmpeg run and its refusal reported: nothing was checked, so "+
+			"nothing may be withheld", err)
+	}
+	if _, ok := errors.AsType[*media.ExtractError](err); !ok {
+		t.Errorf("ComposePoster() = %v, want the *ExtractError of the fake's exit 1", err)
+	}
+	if got := fake.invocations(t); len(got) != 1 {
+		t.Errorf("ffmpeg ran %d times for one composition, want 1: %q", len(got), got)
+	}
+}
+
+// TestIntegrationNewThumbnailerComposesPosters covers scenario 28 in the file
+// header.
+func TestIntegrationNewThumbnailerComposesPosters(t *testing.T) {
+	// Attributes checked: NewThumbnailer's error, ComposesPosters, and the
+	// WARN records whose msg contains "poster".
+	t.Parallel()
+
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("skipping: ffmpeg is not on PATH")
+	}
+	logger, records := recordingJSONLogger()
+
+	thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{Logger: logger})
+	if err != nil {
+		t.Fatalf("NewThumbnailer() = %v, want a Thumbnailer: ffmpeg is on PATH", err)
+	}
+	if !thumbnailer.ComposesPosters() {
+		t.Errorf("ComposesPosters() = false, want true: this machine's ffmpeg composes posters (the "+
+			"integration scenarios above prove it); the log says %v", records(t))
+	}
+	for _, warning := range warnRecords(records(t)) {
+		if msg, _ := warning[slog.MessageKey].(string); strings.Contains(msg, "poster") {
+			t.Errorf("NewThumbnailer() warned %v, want no poster warning for a working ffmpeg", warning)
+		}
 	}
 }

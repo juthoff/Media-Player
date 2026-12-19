@@ -375,6 +375,12 @@
 // line the scanner would otherwise log, forever, is instead one failed
 // construction an operator sees once (#208).
 //
+// The poster compositions get the same treatment, stopping short of a refusal
+// (#87): an ffmpeg that cannot run a poster's filter graph is one warning at
+// construction, and the Thumbnailer it builds returns ErrPosterUnavailable from
+// every composition without running anything, since the frames it grabs are
+// worth having without them.
+//
 // The asymmetry is that ExtractError carries an exit status and nothing else,
 // where ProbeError carries a description when ffprobe got far enough to print
 // one. ffmpeg has no -show_error, so there is no account of the fault to be
