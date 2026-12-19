@@ -27,6 +27,13 @@
 //     bit. Before #709 both were reported usable and the write went by path;
 //     with every write going through the checked descriptor there is nothing
 //     to write through when the open fails, so the cache is skipped
+//  3. the two warnings that name one cached entry call it by what the cache
+//     holds (#89): an image in the thumbnail cache, which holds frames and
+//     composed covers alike, and a subtitle in the subtitle cache — checks,
+//     per cache: the message of the loose-mode warning a 0777 directory gets,
+//     and of warnForeignCacheDir's, each containing "cached image" or "cached
+//     subtitle" and not "cached frame". warnForeignCacheDir is called directly,
+//     for the reason the out-of-scope note below gives
 //
 // Out of scope:
 //   - Both foreign-owner branches of tightenCacheDir: the owner check on the
@@ -43,12 +50,82 @@
 package scanner
 
 import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
+
+// TestCacheWarningsNameTheEntryTheCacheHolds covers scenario 3 of the file
+// header: the thumbnail cache holds composed season covers beside frames, so
+// its warnings call an entry an image (#89).
+func TestCacheWarningsNameTheEntryTheCacheHolds(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's title.
+		name string
+		// words is the cache whose warnings are written.
+		words cacheWords
+		// want is the phrase each warning must carry.
+		want string
+	}{
+		{name: "thumbnail cache", words: thumbnailWords, want: "cached image"},
+		{name: "subtitle cache", words: subtitleWords, want: "cached subtitle"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the msg of the loose-mode warning and of the
+			// foreign-owner warning, each holding want and not "cached frame".
+			t.Parallel()
+
+			dir := filepath.Join(t.TempDir(), "cache")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatalf("staging the cache directory: %v", err)
+			}
+			// An explicit chmod, so the staged mode is not the runner's umask.
+			if err := os.Chmod(dir, 0o777); err != nil {
+				t.Fatalf("staging the cache directory at 0777: %v", err)
+			}
+
+			var logged bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&logged, nil))
+			if root := tightenCacheDir(t.Context(), logger, dir, tc.words); root != nil {
+				_ = root.Close()
+			}
+			warnForeignCacheDir(t.Context(), logger, dir, tc.words, 4242)
+
+			var messages []string
+			decoder := json.NewDecoder(&logged)
+			for decoder.More() {
+				var record struct {
+					// Msg is the record's message.
+					Msg string `json:"msg"`
+				}
+				if err := decoder.Decode(&record); err != nil {
+					t.Fatalf("decoding a log record from %q: %v", logged.String(), err)
+				}
+				messages = append(messages, record.Msg)
+			}
+			if len(messages) != 2 {
+				t.Fatalf("logged %d records, want 2 (the loose-mode warning, then the foreign-owner one): %q",
+					len(messages), messages)
+			}
+			for _, msg := range messages {
+				if !strings.Contains(msg, tc.want) || strings.Contains(msg, "cached frame") {
+					t.Errorf("msg = %q, want it to name an entry as %q and never as %q: the thumbnail cache "+
+						"holds composed covers beside frames (#89)", msg, tc.want, "cached frame")
+				}
+			}
+		})
+	}
+}
 
 // TestTightenCacheDirHandsBackARootOnlyForAnOpenableOwnedDirectory pins that a
 // cache directory this process owns is handed back as a root on that very

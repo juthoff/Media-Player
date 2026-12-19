@@ -449,7 +449,9 @@ type cacheWords struct {
 	// noun names the cache: "thumbnail" or "subtitle", the word
 	// cachefile.Kind.Noun gives the sweep's and the handlers' lines too.
 	noun string
-	// entry names one cached file: "frame" or "subtitle".
+	// entry names one cached file: "image" or "subtitle". An image rather
+	// than a frame, since the thumbnail cache holds composed season and series
+	// covers beside episode frames (#89).
 	entry string
 	// id names the identifier a file is stored under: "image id" or
 	// "subtitle id".
@@ -458,7 +460,7 @@ type cacheWords struct {
 
 // thumbnailWords and subtitleWords are the two caches' cacheWords.
 var (
-	thumbnailWords = cacheWords{noun: cachefile.Thumbnails.Noun(), entry: "frame", id: "image id"}
+	thumbnailWords = cacheWords{noun: cachefile.Thumbnails.Noun(), entry: "image", id: "image id"}
 	subtitleWords  = cacheWords{noun: cachefile.Subtitles.Noun(), entry: "subtitle", id: "subtitle id"}
 )
 
