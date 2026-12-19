@@ -23,6 +23,13 @@
 //     any depth, matched case-insensitively, each with the size and
 //     modification time stat reported; a dot-named one is dropped; and none of
 //     them is in sidecars, files, retained or findings
+//  5. isSidecar folds the extension by ASCII case only (#90) — checks: its
+//     answer for .nfo, .NFO and .Nfo (true), for an extension spelled with a
+//     non-ASCII capital (false), and for another extension (false)
+//  6. indexes folds a media file's extension by ASCII case only (#90) —
+//     checks: its answer for .mkv and .MKV (true), for .mkv spelled with a
+//     Kelvin sign, which Unicode lowercases to k (false), and for another
+//     extension (false)
 package scanner
 
 import (
@@ -46,6 +53,44 @@ func writeFixtureEntry(t *testing.T, root, relPath string) {
 	}
 	if err := os.WriteFile(path, nil, 0o644); err != nil {
 		t.Fatalf("writing fixture entry %q: %v", relPath, err)
+	}
+}
+
+// TestIsSidecar covers scenario 5. See the file header.
+func TestIsSidecar(t *testing.T) {
+	t.Parallel()
+
+	for name, want := range map[string]bool{
+		"Casablanca.nfo": true,
+		"Casablanca.NFO": true,
+		"tvshow.Nfo":     true,
+		// U+0130 lowercases to i under Unicode rules: no letter of nfo, so
+		// this pins that a non-ASCII capital is never taken for one.
+		"Casablanca.\u0130fo": false,
+		"Casablanca.srt":      false,
+	} {
+		if got := isSidecar(name); got != want {
+			t.Errorf("isSidecar(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// TestIndexes covers scenario 6. See the file header.
+func TestIndexes(t *testing.T) {
+	t.Parallel()
+
+	s := &Scanner{extensions: map[string]struct{}{".mkv": {}}}
+	for name, want := range map[string]bool{
+		"Casablanca.mkv": true,
+		"Casablanca.MKV": true,
+		// U+212A, the Kelvin sign, lowercases to an ASCII k under Unicode
+		// rules, so a Unicode fold would index this look-alike as an .mkv.
+		"Casablanca.m\u212Av": false,
+		"Casablanca.nfo":      false,
+	} {
+		if got := s.indexes(name); got != want {
+			t.Errorf("indexes(%q) = %v, want %v", name, got, want)
+		}
 	}
 }
 

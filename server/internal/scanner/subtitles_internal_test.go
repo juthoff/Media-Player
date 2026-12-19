@@ -23,8 +23,9 @@
 //     the way season.nfo does
 //  3. two media files sharing a base name give the subtitle to the first in
 //     path order — checks: the file subtitleKey returns
-//  4. the format follows the extension, whatever its case — checks:
-//     subtitleCodec for .srt, .vtt and .ass
+//  4. the format follows the extension, whatever its ASCII case — checks:
+//     subtitleCodec for .srt, .vtt and .ass, and none for an extension with a
+//     non-ASCII capital in it (#90)
 //  5. a stored subtitle the walk did not see is deleted only when the walk
 //     can vouch for its absence — checks: planSubtitles' deletes with removals
 //     allowed and refused (a truncated or prune-incomplete walk), and that a
@@ -580,6 +581,9 @@ func TestSubtitleCodec(t *testing.T) {
 		"Casablanca.en.vtt": "webvtt",
 		"Casablanca.Vtt":    "webvtt",
 		"Casablanca.ass":    "ass",
+		// Folded by ASCII case only (#90): a capital outside ASCII is not
+		// one of the three letters whatever Unicode lowercases it to.
+		"Casablanca.\u0130ss": "",
 	} {
 		if got := subtitleCodec(name); got != want {
 			t.Errorf("subtitleCodec(%q) = %q, want %q", name, got, want)
