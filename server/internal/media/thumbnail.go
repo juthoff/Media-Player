@@ -475,6 +475,10 @@ type Thumbnailer struct {
 	trampoline trampoline
 	// runAs is a copy of ThumbnailOptions.RunAs, nil for none.
 	runAs *Identity
+	// postersUnavailable is whether NewThumbnailer's poster self-check found
+	// this ffmpeg cannot run a poster graph (#87). The zero value composes, so
+	// a Thumbnailer whose check was skipped runs every poster it is given.
+	postersUnavailable bool
 }
 
 // NewThumbnailer resolves the ffmpeg binary and returns a Thumbnailer that uses
@@ -518,7 +522,14 @@ type Thumbnailer struct {
 // ErrExtractDescriptorUnusable's own comment gives. See
 // verifyExtractDescriptor for what it runs.
 //
-// When ThumbnailOptions.MemoryLimit is nonzero, NewThumbnailer runs a third
+// Third, it runs the two poster compositions over a staged PNG and JPEG
+// (verifyPosterArgv). That one does not refuse construction: an ffmpeg that
+// cannot compose a poster still grabs every frame. A failure is one WARN line
+// naming ffmpeg's own diagnostic, and the Thumbnailer it returns composes no
+// posters (ComposesPosters, ErrPosterUnavailable) rather than failing each one
+// every scan (#87).
+//
+// When ThumbnailOptions.MemoryLimit is nonzero, NewThumbnailer runs a last
 // self-check, New's own memory-ceiling check's counterpart: that the
 // resolved binary can still start once the memory-limit trampoline is
 // added, not merely under a direct exec. thumbnailArgs' argv is already
@@ -527,11 +538,11 @@ type Thumbnailer struct {
 // RLIMIT_AS ceiling. A rejection returns an error wrapping
 // ErrExtractMemoryCeilingUnusable (issue #329).
 //
-// All three checks are gated by the same ThumbnailOptions.SkipArgvSelfCheck.
-// See verifyExtractMemoryCeiling for what it runs. This process's own
+// All of these checks are gated by the same ThumbnailOptions.SkipArgvSelfCheck.
+// See verifyExtractMemoryCeiling for what the last runs. This process's own
 // executable is resolved on the same terms New states for its own: after
-// the first two checks, outside their gate, and degrading to no ceiling
-// rather than refusing construction when it fails — which leaves this third
+// the other three checks, outside their gate, and degrading to no ceiling
+// rather than refusing construction when it fails — which leaves the ceiling
 // check nothing to prove, so it does not run either
 // (resolveTrampolineSelf).
 func NewThumbnailer(opts ThumbnailOptions) (*Thumbnailer, error) {
@@ -539,6 +550,7 @@ func NewThumbnailer(opts ThumbnailOptions) (*Thumbnailer, error) {
 	if err != nil {
 		return nil, err
 	}
+	postersUnavailable := false
 	if !opts.SkipArgvSelfCheck {
 		if err := verifyExtractArgv(context.Background(), binary, opts.Logger, runAs); err != nil {
 			return nil, err
@@ -546,9 +558,15 @@ func NewThumbnailer(opts ThumbnailOptions) (*Thumbnailer, error) {
 		if err := verifyExtractDescriptor(context.Background(), binary, opts.Logger, runAs); err != nil {
 			return nil, err
 		}
+		if err := verifyPosterArgv(context.Background(), binary, opts.Logger, runAs); err != nil {
+			// err says what ffmpeg refused; the message says what follows.
+			opts.Logger.Warn("no poster will be composed until restart; seasons and series keep the covers they have",
+				"error", err)
+			postersUnavailable = true
+		}
 	}
 
-	// After the two checks above, not before, for the reason New gives at
+	// After the checks above, not before, for the reason New gives at
 	// the same step: a degraded-ceiling ERROR line belongs only to a
 	// constructor that is going to succeed. Outside the SkipArgvSelfCheck
 	// gate for the same reason too — the Thumbnailer below needs its
@@ -562,11 +580,12 @@ func NewThumbnailer(opts ThumbnailOptions) (*Thumbnailer, error) {
 	}
 
 	return &Thumbnailer{
-		binary:     binary,
-		timeout:    timeoutOr(opts.Timeout, defaultExtractTimeout),
-		logger:     opts.Logger,
-		trampoline: tr,
-		runAs:      runAs,
+		binary:             binary,
+		timeout:            timeoutOr(opts.Timeout, defaultExtractTimeout),
+		logger:             opts.Logger,
+		trampoline:         tr,
+		runAs:              runAs,
+		postersUnavailable: postersUnavailable,
 	}, nil
 }
 

@@ -762,6 +762,15 @@ func (c *covers) picture(
 	case errors.Is(err, context.Canceled):
 		// Shutdown stopped the scan; not worth a line, as in thumbnailAll.
 		return "", coverKept, false, nil
+	case errors.Is(err, media.ErrPosterUnavailable):
+		// This ffmpeg cannot compose posters at all, which NewThumbnailer
+		// said once at startup (#87): kept, and not said again per poster.
+		// A picture the cache already holds was still served above. Kept
+		// even for a poster replaced since its cover was made, which goes on
+		// showing the old one until a restart with a working ffmpeg: the
+		// accepted price of not clearing every season's cover over a
+		// deployment fault.
+		return "", coverKept, false, nil
 	case posterRefused(err):
 		// The poster's relative path, never the mount's, as thumbnailAll's
 		// per-file lines carry.

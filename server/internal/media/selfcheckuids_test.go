@@ -29,7 +29,8 @@
 //     checks: one run; the identity handed over is the one passed in (nil for
 //     nil); a failure comes back as the check's own error, not wrapped
 //  4. the refusing entry points go through the helper — verifyProbeArgv,
-//     verifyExtractArgv, verifyConvertArgv and the three memory-ceiling checks,
+//     verifyExtractArgv, verifyConvertArgv, verifyPosterArgv and the three
+//     memory-ceiling checks,
 //     off root with a range. checks: the error text names uid 2001, the first
 //     the child could not be started as
 //  5. a real child runs as every uid — root on linux only. New with a fake
@@ -166,6 +167,7 @@ func TestEverySelfCheckGoesThroughEveryUID(t *testing.T) {
 		{"verifyProbeArgv", func(ctx context.Context) error { return verifyProbeArgv(ctx, binary, discardLogger(), runAs) }},
 		{"verifyExtractArgv", func(ctx context.Context) error { return verifyExtractArgv(ctx, binary, discardLogger(), runAs) }},
 		{"verifyConvertArgv", func(ctx context.Context) error { return verifyConvertArgv(ctx, binary, discardLogger(), runAs) }},
+		{"verifyPosterArgv", func(ctx context.Context) error { return verifyPosterArgv(ctx, binary, discardLogger(), runAs) }},
 		{"verifyProbeMemoryCeiling", func(ctx context.Context) error {
 			return verifyProbeMemoryCeiling(ctx, tr, binary, discardLogger(), runAs)
 		}},
