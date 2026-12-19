@@ -1,7 +1,8 @@
 /**
  * Tests for the full-screen test helpers: `stubDevice`, which makes the
- * browser report a touch device or a desktop, and `stubElementFullscreen`,
- * which stands in the document's element full screen (#57).
+ * browser report a touch device or a desktop, `stubElementFullscreen`,
+ * which stands in the document's element full screen (#57), and
+ * `stubVideoFullscreen`, which stands in Safari's video full screen (#85).
  *
  * Scenarios and the attributes each one checks:
  * 1. A touch device has a coarse primary pointer and an Android tablet's
@@ -18,19 +19,37 @@
  * 4. Setting the full-screen element fires one `fullscreenchange`: the
  *    number of events on the document and `document.fullscreenElement` seen
  *    from inside the listener, for the document element and then for none.
- * 5. Every stand-in is gone once its test has finished: in the test after
+ * 5. Setting the full-screen element quietly fires no `fullscreenchange`:
+ *    the number of events on the document (zero) and
+ *    `document.fullscreenElement` (the new value), for the document element
+ *    and then for none.
+ * 6. Element full screen without `requestFullscreen` is the iPhone's
+ *    document: the element's `requestFullscreen` (undefined, though another
+ *    stand-in offered one), `document.fullscreenElement` (null),
+ *    `document.exitFullscreen` (the returned mock) and the returned
+ *    `request` (still a mock, though never installed).
+ * 7. Video full screen is offered on every video: a video's
+ *    `webkitEnterFullscreen` (undefined before, the returned mock after),
+ *    what calling it returns (undefined) and the video it was called on.
+ * 8. Every stand-in is gone once its test has finished: in the test after
  *    one that installed them all, `window.matchMedia`, the element's
- *    `requestFullscreen` and `document.exitFullscreen` (undefined),
- *    `navigator.platform` (jsdom's own), and no own `platform`,
- *    `maxTouchPoints` or `fullscreenElement` left on `navigator` and
- *    `document`.
+ *    `requestFullscreen`, `document.exitFullscreen` and a video's
+ *    `webkitEnterFullscreen` (undefined), `navigator.platform` (jsdom's own),
+ *    and no own `platform`, `maxTouchPoints`, `fullscreenElement` or
+ *    `webkitEnterFullscreen` left on `navigator`, `document` and
+ *    `HTMLVideoElement.prototype`.
  *
  * Out of scope: the tests that use these helpers, and how the app reads the
  * device (`../touchDevice.test.ts`).
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { stubDevice, stubElementFullscreen } from "./fullscreen";
+import type { WebkitVideo } from "../player/useFullscreen";
+import {
+  stubDevice,
+  stubElementFullscreen,
+  stubVideoFullscreen,
+} from "./fullscreen";
 
 /** `navigator.platform` as jsdom reports it, read before any stand-in. */
 const JSDOM_PLATFORM = navigator.platform;
@@ -93,27 +112,84 @@ describe("stubElementFullscreen", () => {
 
     expect(seen).toEqual([document.documentElement, null]);
   });
+
+  it("fires no fullscreenchange when the element is set quietly", () => {
+    // Asserts: the number of fullscreenchange events (zero); fullscreenElement after each quiet set.
+    const { setFullscreenElementQuietly } = stubElementFullscreen();
+    let events = 0;
+    /** Counts each fullscreenchange that reaches the document. */
+    const listener = (): void => {
+      events += 1;
+    };
+    document.addEventListener("fullscreenchange", listener);
+
+    setFullscreenElementQuietly(document.documentElement);
+    const afterEntering = document.fullscreenElement;
+    setFullscreenElementQuietly(null);
+    const afterLeaving = document.fullscreenElement;
+    document.removeEventListener("fullscreenchange", listener);
+
+    expect(events).toBe(0);
+    expect(afterEntering).toBe(document.documentElement);
+    expect(afterLeaving).toBeNull();
+  });
+
+  it("leaves elements without requestFullscreen when asked, like an iPhone", () => {
+    // Asserts: requestFullscreen undefined despite an earlier stand-in; fullscreenElement null; exitFullscreen is the mock; request is still a mock.
+    // Another stand-in offers requestFullscreen first, so its absence is this option's doing.
+    stubElementFullscreen();
+    const { request, exit } = stubElementFullscreen({ request: false });
+
+    expect(typeof document.documentElement.requestFullscreen).toBe("undefined");
+    expect(document.fullscreenElement).toBeNull();
+    expect(document.exitFullscreen).toBe(exit);
+    expect(vi.isMockFunction(request)).toBe(true);
+  });
+});
+
+describe("stubVideoFullscreen", () => {
+  it("offers Safari's video full screen on every video", () => {
+    // Asserts: webkitEnterFullscreen undefined before, the mock after; it returns undefined; mock.contexts holds the video.
+    const before = document.createElement("video") as WebkitVideo;
+    expect(typeof before.webkitEnterFullscreen).toBe("undefined");
+
+    const enter = stubVideoFullscreen();
+    const video = document.createElement("video") as WebkitVideo;
+
+    expect(video.webkitEnterFullscreen).toBe(enter);
+    expect(video.webkitEnterFullscreen?.()).toBeUndefined();
+    expect(enter.mock.contexts).toEqual([video]);
+  });
 });
 
 describe("the stand-ins' lifetime", () => {
   it("installs every stand-in", () => {
-    // Asserts: matchMedia and requestFullscreen are present while the test runs.
+    // Asserts: matchMedia, requestFullscreen and a video's webkitEnterFullscreen are present while the test runs.
     stubDevice("touch");
     stubElementFullscreen();
+    stubVideoFullscreen();
 
     expect(typeof window.matchMedia).toBe("function");
     expect(typeof document.documentElement.requestFullscreen).toBe("function");
+    expect(
+      typeof (document.createElement("video") as WebkitVideo)
+        .webkitEnterFullscreen,
+    ).toBe("function");
     installedAll = true;
   });
 
   it("removes every stand-in once its test has finished", () => {
-    // Asserts: matchMedia, requestFullscreen, exitFullscreen, navigator.platform, and no own platform, maxTouchPoints or fullscreenElement.
+    // Asserts: matchMedia, requestFullscreen, exitFullscreen, webkitEnterFullscreen, navigator.platform, and no own platform, maxTouchPoints, fullscreenElement or webkitEnterFullscreen.
     // The previous test installed them all; without it this one would prove nothing.
     expect(installedAll).toBe(true);
 
     expect(typeof window.matchMedia).toBe("undefined");
     expect(typeof document.documentElement.requestFullscreen).toBe("undefined");
     expect(typeof document.exitFullscreen).toBe("undefined");
+    expect(
+      typeof (document.createElement("video") as WebkitVideo)
+        .webkitEnterFullscreen,
+    ).toBe("undefined");
     expect(navigator.platform).toBe(JSDOM_PLATFORM);
     expect(Object.getOwnPropertyDescriptor(navigator, "platform")).toBe(
       undefined,
@@ -124,5 +200,11 @@ describe("the stand-ins' lifetime", () => {
     expect(Object.getOwnPropertyDescriptor(document, "fullscreenElement")).toBe(
       undefined,
     );
+    expect(
+      Object.getOwnPropertyDescriptor(
+        HTMLVideoElement.prototype,
+        "webkitEnterFullscreen",
+      ),
+    ).toBe(undefined);
   });
 });
