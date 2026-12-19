@@ -283,6 +283,21 @@
 //     path order (season50 to season69), and one morePostersMessage record,
 //     its level, library and more (5) attributes
 //
+// A season folder the walk skipped (#91): a rescan that cannot read a season's
+// folder never lists the poster or the season.nfo in it, so it cannot tell a
+// poster that is gone from one it did not see. TestSeasonFolderSkippedByTheWalk,
+// each scenario over Dark/Staffel 01 and Dark/Staffel 02, each with a poster
+// and an episode, the second also with a season.nfo, scanned once cleanly and
+// again with Staffel 02 at mode 000 (skipped as root, who reads it anyway):
+//  49. the skipped season keeps its cover and portrait, both stay cached
+//     through that scan's sweep, and the readable season is unaffected —
+//     checks: the root's unmatched_file rows holding Dark/Staffel 02 with
+//     scanner.ReasonSubtreeUnreadable (that the walk did skip it),
+//     Status.State, Season.ImageID and Season.PosterID of seasons 1 and 2
+//     against the first scan's, and that a file is still cached under each
+//  50. the skipped season keeps the description its season.nfo gave it —
+//     checks: Season.Description of season 2 against the first scan's
+//
 // Out of scope:
 //   - That a truncated walk, or one that spent its pruned-byte budget, leaves
 //     a stored season cover in place. Either walk takes a root far larger than
@@ -3523,6 +3538,143 @@ func TestPortraitPosters(t *testing.T) {
 		if got, ok := more[0]["more"].(float64); !ok || got != 5 {
 			t.Errorf("the %q record has more=%v, want 5, the posters not named: %v", morePostersMessage,
 				more[0]["more"], more[0])
+		}
+	})
+}
+
+// skippedSeasonFolder is the season folder scenarios 49 and 50 make unreadable
+// between their two scans.
+const skippedSeasonFolder = "Dark/Staffel 02"
+
+// skippedSeasonRescan is what scenarios 49 and 50 read back: the cache
+// directory, and each season's row after the clean first scan and after the
+// rescan that skipped skippedSeasonFolder.
+type skippedSeasonRescan struct {
+	// cacheDir is the thumbnail cache both scans wrote to and the rescan swept.
+	cacheDir string
+	// before holds seasons 1 and 2 by number as the first scan left them.
+	before map[int]library.Season
+	// after holds seasons 1 and 2 by number as the rescan left them.
+	after map[int]library.Season
+}
+
+// scanWithSkippedSeason stages Dark/Staffel 01 and skippedSeasonFolder, each
+// with a poster and an episode and the second also with a season.nfo, scans
+// them cleanly, makes skippedSeasonFolder unreadable and scans again, and
+// returns both scans' season rows. It fails the test now unless the first scan
+// gave both seasons a cover, a portrait and season 2 its description, and
+// unless the rescan completed and reported skippedSeasonFolder as unreadable:
+// without those there is nothing for the scenarios to keep, or no skip.
+func scanWithSkippedSeason(t *testing.T) skippedSeasonRescan {
+	t.Helper()
+
+	db := openIndex(t)
+	probe := newFFprobe(t)
+	ffmpeg := newFFmpeg(t)
+	cacheDir := newCacheDir(t)
+	series := writeTree(t,
+		"Dark/Staffel 01/01 - Geheimnisse.mp4",
+		skippedSeasonFolder+"/01 - Anfang.mp4",
+	)
+	writePosters(t, series,
+		posterFile{"Dark/Staffel 01/poster.jpg", "Dark S1 poster"},
+		posterFile{skippedSeasonFolder + "/poster.jpg", "Dark S2 poster"},
+	)
+	writeUnder(t, series, skippedSeasonFolder+"/season.nfo", nfo("season", "Der zweite Zyklus."))
+	roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+	s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+	requireCompleted(t, "the first scan", runScan(t, s, scanner.Request{}))
+	rescan := skippedSeasonRescan{cacheDir: cacheDir, before: map[int]library.Season{}, after: map[int]library.Season{}}
+	for number, poster := range map[int]string{1: "Dark/Staffel 01/poster.jpg", 2: skippedSeasonFolder + "/poster.jpg"} {
+		season := seasonNumbered(t, db, roots[0].ID, "Dark", number)
+		subject := fmt.Sprintf("Season{%d}", number)
+		requireSeasonCover(t, subject, season, posterImageID(t, series, roots[0].ID, poster))
+		if want := portraitImageID(t, series, roots[0].ID, poster); season.PosterID == nil || *season.PosterID != want {
+			t.Fatalf("after the first scan %s.PosterID = %s, want %q — there is no portrait to keep",
+				subject, show(season.PosterID), want)
+		}
+		rescan.before[number] = season
+	}
+	if want := new("Der zweite Zyklus."); !equal(rescan.before[2].Description, want) {
+		t.Fatalf("after the first scan Season{2}.Description = %s, want %s — there is no description to keep",
+			show(rescan.before[2].Description), show(want))
+	}
+
+	// Mode 000 refuses the open itself, so the walk skips the whole folder on
+	// every platform rather than retaining the files in it.
+	folder := filepath.Join(series, filepath.FromSlash(skippedSeasonFolder))
+	if err := os.Chmod(folder, 0o000); err != nil {
+		t.Fatalf("making %s unreadable: %v", skippedSeasonFolder, err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(folder, 0o755); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("restoring the mode of %s so it can be removed: %v", skippedSeasonFolder, err)
+		}
+	})
+
+	requireCompleted(t, "the rescan", runScan(t, s, scanner.Request{}))
+	skipped := fmt.Sprintf("%s: %s", skippedSeasonFolder, scanner.ReasonSubtreeUnreadable)
+	if reported := unmatchedPairs(unmatchedFor(t, db, roots[0].ID)); !slices.Contains(reported, skipped) {
+		t.Fatalf("the rescan reported %q, want it to hold %q — the walk did not skip the folder, so "+
+			"this scenario stages nothing", reported, skipped)
+	}
+	for number := range rescan.before {
+		rescan.after[number] = seasonNumbered(t, db, roots[0].ID, "Dark", number)
+	}
+	return rescan
+}
+
+// TestSeasonFolderSkippedByTheWalk covers scenarios 49 and 50. See the file
+// header.
+func TestSeasonFolderSkippedByTheWalk(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the skipped season keeps its cover and portrait, and both stay cached", func(t *testing.T) {
+		// Attributes checked: Season.ImageID and Season.PosterID of seasons 1 and
+		// 2 against the first scan's, and that a file is cached under each after
+		// the rescan's sweep.
+		t.Parallel()
+		skipAsRoot(t)
+
+		rescan := scanWithSkippedSeason(t)
+
+		for _, number := range []int{1, 2} {
+			before, after := rescan.before[number], rescan.after[number]
+			why := "the season's folder was readable and its poster unchanged"
+			if number == 2 {
+				why = "the walk could not read the season's folder, so it never saw the poster there, " +
+					"and a poster not seen is not a poster that is gone (#91)"
+			}
+			if !equal(after.ImageID, before.ImageID) {
+				t.Errorf("Season{%d}.ImageID = %s after the rescan, want %s, the first scan's — %s",
+					number, show(after.ImageID), show(before.ImageID), why)
+			}
+			if !equal(after.PosterID, before.PosterID) {
+				t.Errorf("Season{%d}.PosterID = %s after the rescan, want %s, the first scan's — %s",
+					number, show(after.PosterID), show(before.PosterID), why)
+			}
+			for _, id := range []*string{before.ImageID, before.PosterID} {
+				if !cachedFrameExists(t, rescan.cacheDir, *id) {
+					t.Errorf("the rescan's sweep took %q, a picture of Season{%d}'s poster — its card would "+
+						"answer 404 until a later clean scan composed it again", *id, number)
+				}
+			}
+		}
+	})
+
+	t.Run("the skipped season keeps the description its season.nfo gave it", func(t *testing.T) {
+		// Attributes checked: Season.Description of season 2 against the first
+		// scan's.
+		t.Parallel()
+		skipAsRoot(t)
+
+		rescan := scanWithSkippedSeason(t)
+
+		if before, after := rescan.before[2], rescan.after[2]; !equal(after.Description, before.Description) {
+			t.Errorf("Season{2}.Description = %s after the rescan, want %s, the first scan's — the walk "+
+				"could not read the season's folder, so it never saw the season.nfo there (#91)",
+				show(after.Description), show(before.Description))
 		}
 	})
 }
