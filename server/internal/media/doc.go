@@ -252,6 +252,17 @@
 // descriptor before anything runs. The poster's bytes are decoded and thrown
 // away; what a caller caches was encoded here.
 //
+// That size cap is checked once, on the opened descriptor, and is an accepted
+// risk past that point (#88): ffmpeg reads the descriptor itself, so a writer
+// on the share who appends to the poster after the check can make it read more
+// than MaxPosterBytes. The run stays bounded all the same — by its timeout,
+// the child's memory ceiling, -max_pixels and -max_alloc on what is decoded,
+// and the cap on what is written — so the cost is time on one run, paid by a
+// scan, to someone who could already write any file into the library. Handing
+// ffmpeg a length-limited pipe instead would close it at the price of a second
+// way of passing input, which a pipe re-opened as /dev/fd/N under the child's
+// own uid would also have to survive.
+//
 // The bytes come back on ffmpeg's standard output rather than through a path it
 // was given. So the one process here that parses bytes nobody in this repository
 // wrote is never able to create a file: where the image ends up is the caller's
