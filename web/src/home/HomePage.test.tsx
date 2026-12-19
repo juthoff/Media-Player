@@ -48,6 +48,24 @@
  *     `href` of the link named `More info about Inspector Morse` (the series'
  *     title route).
  *
+ * Portrait cards for series (#86), with series carrying a `posterImageId`:
+ * 11. The Series row is a portrait row of each series' portrait picture, and
+ *     the Movies row stays landscape: the `Series` region's
+ *     `title-row--portrait` class (present), every card in it carrying
+ *     `title-card--portrait`, the `src` of the `<img>` in the cards of
+ *     Inspector Morse and Line of Duty (each one's `posterImageId` URL); the
+ *     `Movies` region's `title-row--portrait` class (absent) and its number
+ *     of `.title-card--portrait` (zero).
+ * 12. A Recently added row mixing movies and series is landscape, showing a
+ *     series' portrait picture from its top: the region's
+ *     `title-row--portrait` class (absent), its number of
+ *     `.title-card--portrait` (zero), and Inspector Morse's card's
+ *     `title-card--anchor-top` class (present) and `<img>` `src` (its
+ *     `posterImageId` URL).
+ * 13. In a library of series only, Recently added is portrait too: the
+ *     `Recently added` region's `title-row--portrait` class (present) and
+ *     every card in it carrying `title-card--portrait`.
+ *
  * Out of scope: how rows are built (`library/buildRows.test.ts`), the
  * billboard itself (`Billboard.test.tsx`), the cards' props
  * (`library/cards.test.ts`) and the row's scrolling (`ui/TitleRow.test.tsx`).
@@ -101,6 +119,16 @@ const SERIES: SeriesSummary[] = [
   seriesSummary("s1", "Inspector Morse", ["Drama", "Crime"], "img-s1"),
   seriesSummary("s2", "Line of Duty", ["Crime"], "img-s2"),
   seriesSummary("s3", "Prime Suspect", ["Crime"]),
+];
+
+/**
+ * The series again, two of them with a portrait picture of their poster
+ * (#86) and the third with no picture at all.
+ */
+const POSTERED_SERIES: SeriesSummary[] = [
+  { ...(SERIES[0] as SeriesSummary), posterImageId: "img-s1-poster" },
+  { ...(SERIES[1] as SeriesSummary), posterImageId: "img-s2-poster" },
+  SERIES[2] as SeriesSummary,
 ];
 
 /** Two titles in progress: a movie and an episode. */
@@ -221,6 +249,43 @@ function renderHome(client: ApiClient): ReturnType<typeof render> {
     <LibraryProvider client={client}>
       <HomePage />
     </LibraryProvider>,
+  );
+}
+
+/**
+ * The URL `listingClient`'s `imageUrl` builds for a frame.
+ *
+ * @param id - The frame's id.
+ * @returns Its `data:` URL.
+ */
+function frameSrc(id: string): string {
+  return `data:image/svg+xml,${encodeURIComponent(id)}`;
+}
+
+/**
+ * Finds the card of the title named `title` in `row`, by its Play link.
+ *
+ * @param row - The row's region.
+ * @param title - The title the card shows.
+ * @returns The card's `article`.
+ */
+function cardIn(row: HTMLElement, title: string): HTMLElement {
+  const card = within(row)
+    .getByRole("link", { name: `Play ${title}` })
+    .closest("article");
+  expect(card, title).not.toBeNull();
+  return card as HTMLElement;
+}
+
+/**
+ * Reports, per card of `row` in order, whether it is a portrait card.
+ *
+ * @param row - The row's region.
+ * @returns Each `article.title-card`'s `title-card--portrait` class presence.
+ */
+function portraitCards(row: HTMLElement): boolean[] {
+  return Array.from(row.querySelectorAll("article.title-card")).map((card) =>
+    card.classList.contains("title-card--portrait"),
   );
 }
 
@@ -372,6 +437,67 @@ describe("HomePage", () => {
         .getByRole("link", { name: "More info about Inspector Morse" })
         .getAttribute("href"),
     ).toBe(routeHash({ page: "title", type: "series", id: "s1" }));
+  });
+
+  it("draws the Series row as portrait cards of each series' portrait picture, and the Movies row landscape", async () => {
+    // Asserts: the Series region's title-row--portrait class, its cards' title-card--portrait, two cards' img src; the Movies region's title-row--portrait class and its count of .title-card--portrait.
+    const { client } = listingClient({
+      movies: MOVIES,
+      series: POSTERED_SERIES,
+      getMovie,
+    });
+
+    renderHome(client);
+
+    const series = await screen.findByRole("region", { name: "Series" });
+    expect(series.classList.contains("title-row--portrait")).toBe(true);
+    expect(portraitCards(series)).toEqual([true, true, true]);
+    expect(
+      cardIn(series, "Inspector Morse")
+        .querySelector("img")
+        ?.getAttribute("src"),
+    ).toBe(frameSrc("img-s1-poster"));
+    expect(
+      cardIn(series, "Line of Duty").querySelector("img")?.getAttribute("src"),
+    ).toBe(frameSrc("img-s2-poster"));
+    const movies = screen.getByRole("region", { name: "Movies" });
+    expect(movies.classList.contains("title-row--portrait")).toBe(false);
+    expect(movies.querySelectorAll(".title-card--portrait").length).toBe(0);
+  });
+
+  it("draws a Recently added row of movies and series landscape, a series' portrait picture anchored at its top", async () => {
+    // Asserts: the Recently added region's title-row--portrait class and count of .title-card--portrait; Inspector Morse's card's title-card--anchor-top class and img src.
+    const { client } = listingClient({
+      movies: MOVIES,
+      series: POSTERED_SERIES,
+      getMovie,
+    });
+
+    renderHome(client);
+
+    const recent = await screen.findByRole("region", {
+      name: "Recently added",
+    });
+    expect(recent.classList.contains("title-row--portrait")).toBe(false);
+    expect(recent.querySelectorAll(".title-card--portrait").length).toBe(0);
+    const morse = cardIn(recent, "Inspector Morse");
+    expect(morse.classList.contains("title-card--anchor-top")).toBe(true);
+    expect(morse.querySelector("img")?.getAttribute("src")).toBe(
+      frameSrc("img-s1-poster"),
+    );
+  });
+
+  it("draws Recently added as portrait cards in a library of series only", async () => {
+    // Asserts: the Recently added region's title-row--portrait class; its cards' title-card--portrait.
+    const { client } = listingClient({ series: POSTERED_SERIES });
+
+    renderHome(client);
+
+    const recent = await screen.findByRole("region", {
+      name: "Recently added",
+    });
+    expect(recent.classList.contains("title-row--portrait")).toBe(true);
+    expect(portraitCards(recent)).toEqual([true, true, true]);
   });
 
   it("isolates a genre row's heading", async () => {

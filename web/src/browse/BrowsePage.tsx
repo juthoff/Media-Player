@@ -4,6 +4,7 @@ import { type ReactElement, useId, useMemo, useState } from "react";
 
 import { filterByGenre, genreOptions, titlesOfKind } from "../library/browse";
 import { boundImageUrl, titleCardItem } from "../library/cards";
+import type { CardShape } from "../ui/TitleCard";
 import { LibraryGate } from "../library/LibraryGate";
 import { useLibrary } from "../library/LibraryProvider";
 import { Notice } from "../ui/Notice";
@@ -63,6 +64,9 @@ export function BrowsePage({
     [titles, genre],
   );
   const imageUrl = boundImageUrl(client);
+  // The Series page holds series alone, so its cards are portrait (ADR 0046)
+  // and its skeleton is too. By the page's kind, so the two cannot disagree.
+  const shape: CardShape = kind === "series" ? "portrait" : "landscape";
 
   return (
     <div className="browse">
@@ -90,7 +94,7 @@ export function BrowsePage({
           </>
         )}
       </header>
-      <LibraryGate skeleton={<GridSkeleton />}>
+      <LibraryGate skeleton={<GridSkeleton shape={shape} />}>
         {titles.length === 0 ? (
           <Notice tone="info" title={text.empty}>
             <p>Add videos to a library folder and run a scan.</p>
@@ -98,7 +102,7 @@ export function BrowsePage({
         ) : (
           <TitleGrid
             label={text.heading}
-            items={shown.map((title) => titleCardItem(title, imageUrl))}
+            items={shown.map((title) => titleCardItem(title, imageUrl, shape))}
           />
         )}
       </LibraryGate>

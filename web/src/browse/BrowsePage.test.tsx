@@ -39,6 +39,17 @@
  * 10. `initialGenre` preselects its genre, and an unknown one shows every
  *     title: the combobox's `value` and the grid's card titles.
  *
+ * Portrait cards for series (#86):
+ * 11. The Series page is a portrait grid of each series' portrait picture,
+ *     the Movies page a landscape one: per kind, the list's
+ *     `title-grid--portrait` class and, per card in order, its
+ *     `title-card--portrait` class (present for series, absent for movies);
+ *     on the Series page, the `src` of Inspector Morse's card's `<img>` (its
+ *     `posterImageId` URL).
+ * 12. While loading, the Series page's skeleton is portrait and the Movies
+ *     page's is not: per kind, the one `.skeleton--grid`'s
+ *     `skeleton--portrait` class.
+ *
  * Out of scope: the order and grouping rules themselves
  * (`library/browse.test.ts`), the card (`ui/TitleCard.test.tsx`) and the
  * notice (`ui/Notice.test.tsx`).
@@ -104,6 +115,13 @@ const SERIES: SeriesSummary[] = [
 
 /** The series' titles in reading order. */
 const SERIES_TITLES = ["Bergerac", "Inspector Morse", "Line of Duty"];
+
+/** The series again, Inspector Morse with a portrait picture of its poster (#86). */
+const POSTERED_SERIES: SeriesSummary[] = [
+  { ...(SERIES[0] as SeriesSummary), posterImageId: "img-s1-poster" },
+  SERIES[1] as SeriesSummary,
+  SERIES[2] as SeriesSummary,
+];
 
 /** The status text while the library loads. */
 const LOADING = "Loading the library…";
@@ -393,6 +411,69 @@ describe("BrowsePage", () => {
       "The Third Man",
     ]);
   });
+
+  it.each([
+    { kind: "movies" as const, portrait: false, cards: MOVIE_TITLES.length },
+    { kind: "series" as const, portrait: true, cards: SERIES_TITLES.length },
+  ])(
+    "lays the $kind out as portrait cards only when portrait is $portrait",
+    async ({ kind, portrait, cards }) => {
+      // Asserts: the list's title-grid--portrait class; per card, its title-card--portrait class.
+      const { client } = listingClient({
+        movies: MOVIES,
+        series: POSTERED_SERIES,
+      });
+
+      renderBrowse(client, kind);
+
+      const list = await screen.findByRole("list", { name: NAMES[kind] });
+      expect(list.classList.contains("title-grid--portrait")).toBe(portrait);
+      expect(
+        gridItems(list).map((item) =>
+          item
+            .querySelector("article.title-card")
+            ?.classList.contains("title-card--portrait"),
+        ),
+      ).toEqual(Array.from({ length: cards }, () => portrait));
+    },
+  );
+
+  it("shows each series' portrait picture on the Series page", async () => {
+    // Asserts: the img src of Inspector Morse's card.
+    const { client } = listingClient({
+      movies: MOVIES,
+      series: POSTERED_SERIES,
+    });
+
+    renderBrowse(client, "series");
+
+    const list = await screen.findByRole("list", { name: "Series" });
+    const morse = gridItems(list).find(
+      (item) =>
+        item.querySelector(".title-card__title")?.textContent ===
+        "Inspector Morse",
+    );
+    expect(morse?.querySelector("img")?.getAttribute("src")).toBe(
+      `data:image/svg+xml,${encodeURIComponent("img-s1-poster")}`,
+    );
+  });
+
+  it.each([
+    { kind: "movies" as const, portrait: false },
+    { kind: "series" as const, portrait: true },
+  ])(
+    "draws the $kind page's loading grid portrait only when portrait is $portrait",
+    ({ kind, portrait }) => {
+      // Asserts: the count of .skeleton--grid; its skeleton--portrait class.
+      const { container } = renderBrowse(pendingClient(), kind);
+
+      const skeletons = container.querySelectorAll(".skeleton--grid");
+      expect(skeletons.length).toBe(1);
+      expect(skeletons[0]?.classList.contains("skeleton--portrait")).toBe(
+        portrait,
+      );
+    },
+  );
 
   it("shows every title, with All genres selected, for an unknown initial genre", async () => {
     // Asserts: the Genre combobox's value; the grid's card titles.

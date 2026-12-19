@@ -167,7 +167,7 @@ ADR 0010's settled auth question — the content-addressed id itself is the capa
 embeds the bundle `make build` copies from `web/dist`, which `api/` serves unauthenticated from its
 fallback route, outside the contract (ADR 0031), and `web/src` (React 18, Vite, Vitest) is the
 streaming client ADR 0036 describes: a dark, violet-accented app behind the device pairing screen,
-with a top bar over hash routes, a home page of a billboard and rows of 16:9 title cards, Movies and
+with a top bar over hash routes, a home page of a billboard and rows of 16:9 title cards, portrait ones showing the poster where a row holds series alone (ADR 0046), Movies and
 Series grids filtered by genre, search, and a title detail with Resume or Start over and, for a
 series, its seasons and episodes. It plays the title a `#/play/{type}/{id}` hash names under its own
 controls, fetching the stream URL with the device token it keeps in `localStorage` (ADR 0026) and
