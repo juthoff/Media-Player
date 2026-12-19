@@ -88,6 +88,18 @@ const (
 // Nothing was run for it. It costs the season its cover and nothing more.
 var ErrPosterTooLarge = errors.New("media: the poster file exceeded the size limit")
 
+// ErrPosterUnavailable reports that this Thumbnailer composes no posters:
+// NewThumbnailer's poster self-check found its ffmpeg cannot run a poster's
+// filter graph, and said so once (#87). Nothing was run and nothing was read.
+// It is a fact about the deployment rather than the poster, so a caller keeps
+// whatever picture it already has rather than dropping it.
+var ErrPosterUnavailable = errors.New("media: this ffmpeg cannot compose posters")
+
+// ComposesPosters reports whether ComposePoster and ComposePortraitPoster run
+// ffmpeg at all. False only where NewThumbnailer's poster self-check failed;
+// they then return ErrPosterUnavailable without running anything (#87).
+func (t *Thumbnailer) ComposesPosters() bool { return !t.postersUnavailable }
+
 // ComposePoster decodes the still image at relPath under rootPath, a season's
 // poster, and returns a 16:9 cover as JPEG bytes: the whole poster, scaled to
 // fit and centred, over a blurred, enlarged copy of itself (ADR 0043).
@@ -124,13 +136,16 @@ var ErrPosterTooLarge = errors.New("media: the poster file exceeded the size lim
 //     context.Canceled when the caller cancelled it
 //   - a plain error for a root that is not absolute, a stored path that leaves
 //     it, or an ffmpeg that could not start
+//   - ErrPosterUnavailable, when NewThumbnailer found this ffmpeg cannot run a
+//     poster graph at all; nothing was run or opened
 //
 // No error it returns names the file, on the rule the package comment states.
 //
-// NewThumbnailer's construction-time checks prove the frame argv, not this
-// one. An ffmpeg built without a filter or decoder posterArgs names refuses
-// each poster as it comes, logged and retried at the next scan, and costs
-// covers only.
+// NewThumbnailer proves this argv once, against a staged picture, alongside the
+// frame argv (verifyPosterArgv). An ffmpeg built without a filter or decoder
+// posterArgs names is warned about there, once, and every composition after
+// it returns ErrPosterUnavailable rather than failing one poster at a time,
+// every scan (#87).
 func (t *Thumbnailer) ComposePoster(ctx context.Context, rootPath, relPath string) ([]byte, error) {
 	return t.composePoster(ctx, rootPath, relPath, posterArgs)
 }
@@ -157,6 +172,9 @@ func (t *Thumbnailer) composePoster(
 	rootPath, relPath string,
 	args func(operand string) []string,
 ) ([]byte, error) {
+	if t.postersUnavailable {
+		return nil, ErrPosterUnavailable
+	}
 	name, err := storedName(rootPath, relPath)
 	if err != nil {
 		return nil, err

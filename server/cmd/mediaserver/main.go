@@ -809,6 +809,9 @@ func newProber(ctx context.Context, logger *slog.Logger, runAs *media.Identity) 
 // reason: a rejected argv (#208) or an unusable /dev/fd (#324) is a resolved
 // ffmpeg every extraction would fail identically, which construction refuses
 // rather than lets a scan discover silently, one warning per file forever.
+// An ffmpeg that cannot compose posters is the exception: NewThumbnailer warns
+// and still returns a Thumbnailer, which grabs every frame and composes no
+// poster (#87).
 //
 // A signingKey too short to sign with is a third way to have no thumbnailer,
 // answered before ffmpeg is looked for (#352), and judged by signingKeyUsable so
@@ -842,8 +845,11 @@ func newThumbnailer(ctx context.Context, logger *slog.Logger, cfg config.Config,
 		return nil, err
 	}
 
+	// posters is false only where NewThumbnailer has just warned that this
+	// ffmpeg cannot compose them (#87); the ready line records it beside the
+	// binary so the two lines read together.
 	logger.InfoContext(ctx, "thumbnail extraction is ready",
-		"ffmpeg", thumbnailer.Binary(), "cache", cfg.ThumbnailDir())
+		"ffmpeg", thumbnailer.Binary(), "cache", cfg.ThumbnailDir(), "posters", thumbnailer.ComposesPosters())
 	return thumbnailer, nil
 }
 
