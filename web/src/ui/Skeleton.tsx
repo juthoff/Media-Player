@@ -2,11 +2,19 @@ import "./Skeleton.css";
 
 import type { ReactElement } from "react";
 
+import type { CardShape } from "./TitleCard";
+
 /** How many placeholder cards a {@link RowSkeleton} draws: a screenful and a bit. */
 const ROW_CARDS = 6;
 
 /** How many placeholder cards a {@link GridSkeleton} draws. */
 const GRID_CARDS = 12;
+
+/** Props for {@link GridSkeleton}. */
+export interface GridSkeletonProps {
+  /** The shape of the cards the grid will hold; landscape unless said otherwise. */
+  shape?: CardShape | undefined;
+}
 
 /** How many placeholder episodes a {@link DetailSkeleton} draws. */
 const DETAIL_EPISODES = 4;
@@ -79,18 +87,31 @@ export function RowSkeleton(): ReactElement {
 
 /**
  * A browse grid's shape while the library loads (#1311): twelve card shapes
- * in the grid's own columns.
+ * in the grid's own columns, portrait ones where the grid's cards will be
+ * (ADR 0046).
  *
+ * @param props - The shape of the cards the grid will hold; landscape unless
+ *   said otherwise.
  * @returns The skeleton.
  *
  * @example
  * ```tsx
  * <GridSkeleton />
+ * <GridSkeleton shape="portrait" />
  * ```
  */
-export function GridSkeleton(): ReactElement {
+export function GridSkeleton({
+  shape = "landscape",
+}: GridSkeletonProps): ReactElement {
   return (
-    <div className="skeleton skeleton--grid" aria-hidden="true">
+    <div
+      className={
+        shape === "portrait"
+          ? "skeleton skeleton--grid skeleton--portrait"
+          : "skeleton skeleton--grid"
+      }
+      aria-hidden="true"
+    >
       {keys(GRID_CARDS).map((key) => (
         <div key={key} className="skeleton__block skeleton__card" />
       ))}

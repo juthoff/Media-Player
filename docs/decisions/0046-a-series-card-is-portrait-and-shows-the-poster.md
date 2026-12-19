@@ -43,7 +43,9 @@ of the season the household is in, else the stored one, else omitted.
 
 **A list of series alone is drawn as portrait cards** showing `posterImageId`; a series without one
 shows its frame cropped to the card. A list that mixes films and series keeps 16:9 cards, so a row
-has one height, and shows a series' portrait cropped to fill the card.
+has one height, and shows a series' portrait cropped to fill the card from its top. Search results
+keep 16:9 cards whatever they hold: the list changes with every key, and its grid would otherwise
+reflow while the household types.
 
 **A scan names the posters nothing asked for.** Each poster file found in a place no indexed series
 or season looks, at most twenty a root, is logged at INFO. A series left without a cover was until

@@ -24,6 +24,24 @@ export interface TitleRowItem extends Omit<
   key: string;
 }
 
+/**
+ * Whether a list's cards are all portrait (ADR 0046), which is when a row or
+ * a grid lays them out as portrait cards: more across, each narrower. A list
+ * with one landscape card, or none at all, is laid out as it always was.
+ *
+ * @param items - The list's cards.
+ * @returns True when there is a card and every card is portrait.
+ *
+ * @example
+ * ```ts
+ * allPortrait([{ ...card, shape: "portrait" }]); // true
+ * allPortrait([]); // false
+ * ```
+ */
+export function allPortrait(items: readonly TitleRowItem[]): boolean {
+  return items.length > 0 && items.every((item) => item.shape === "portrait");
+}
+
 /** Props for {@link TitleRow}. */
 export interface TitleRowProps {
   /** The row's heading, such as `Continue watching` or a genre; untrusted when a genre. */
@@ -217,7 +235,12 @@ export function TitleRow({
   }
 
   return (
-    <section className="title-row" aria-labelledby={headingId}>
+    <section
+      className={
+        allPortrait(items) ? "title-row title-row--portrait" : "title-row"
+      }
+      aria-labelledby={headingId}
+    >
       <h2 id={headingId} className="title-row__heading">
         {/* A genre heading is server text, so every heading is an isolate. */}
         <IsolatedText text={heading} />

@@ -2,10 +2,12 @@ import "./HomePage.css";
 
 import { type ReactElement, useMemo } from "react";
 
-import { buildRows, libraryTitles } from "../library/buildRows";
+import { buildRows, type HomeRow, libraryTitles } from "../library/buildRows";
 import {
   boundImageUrl,
   continueCardItem,
+  type ImageUrl,
+  listShape,
   titleCardItem,
 } from "../library/cards";
 import { LibraryGate } from "../library/LibraryGate";
@@ -13,7 +15,7 @@ import { useLibrary } from "../library/LibraryProvider";
 import { pickBillboard } from "../library/pickBillboard";
 import { Notice } from "../ui/Notice";
 import { BillboardSkeleton, RowSkeleton } from "../ui/Skeleton";
-import { TitleRow } from "../ui/TitleRow";
+import { TitleRow, type TitleRowItem } from "../ui/TitleRow";
 import { Billboard } from "./Billboard";
 
 /**
@@ -100,14 +102,27 @@ function HomeContent(): ReactElement {
           <TitleRow
             key={row.id}
             heading={row.heading}
-            items={
-              row.kind === "continue"
-                ? row.items.map((item) => continueCardItem(item, imageUrl))
-                : row.titles.map((title) => titleCardItem(title, imageUrl))
-            }
+            items={rowItems(row, imageUrl)}
           />
         ))}
       </div>
     </>
   );
+}
+
+/**
+ * The cards of one home row: its titles in progress, or its library titles in
+ * the one shape the row's content gives them, portrait for a row of series
+ * alone (ADR 0046).
+ *
+ * @param row - The row.
+ * @param imageUrl - The client's URL builder for the cards' pictures.
+ * @returns The row's cards, in order.
+ */
+function rowItems(row: HomeRow, imageUrl: ImageUrl): TitleRowItem[] {
+  if (row.kind === "continue") {
+    return row.items.map((item) => continueCardItem(item, imageUrl));
+  }
+  const shape = listShape(row.titles);
+  return row.titles.map((title) => titleCardItem(title, imageUrl, shape));
 }
