@@ -152,7 +152,7 @@ SQLite index and answers the contract's metadata operations; `config/`, `library
 rules on whether it can be direct-played and grabs the frame a scan caches as that title's
 thumbnail and composes a season's poster file (`poster.jpg` in its folder, `season01-poster.jpg` in
 the series') into the 16:9 cover a scan stores on the season (ADR 0043), and a series' own
-(`poster`, `folder` or `cover` in its folder) into the series' image (ADR 0044), and reads the plot and genres out of a Kodi-style `.nfo` sidecar, which a scan stores as
+(`poster`, `folder` or `cover` in its folder) into the series' image (ADR 0044), or its first season's poster where it has none, ahead of which `api/` shows the cover of the season the household is in (ADR 0045), and reads the plot and genres out of a Kodi-style `.nfo` sidecar, which a scan stores as
 the title's description (ADR 0016) and, failing a `©gen` tag, its genres (ADR 0023), and opens, without
 reading, the `.srt`, `.vtt` and `.ass` files beside a video, which a scan records as that file's
 subtitle tracks (#606), and `naming/` turns paths into titles, seasons and episode numbers. `streaming/` signs

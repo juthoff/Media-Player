@@ -1855,11 +1855,17 @@ type Series struct {
 	// Example: mv_9f2c1a7b
 	Id Id `json:"id"`
 
-	// ImageId The series' image, to fetch from `getImage`: the cover the server
-	// composed from the series' poster file where its folder holds one
+	// ImageId The series' image, to fetch from `getImage`. It is chosen when the
+	// series is read: the cover of the season the household is in, where
+	// that season has one. That is the lowest-numbered season with an
+	// episode not yet completed and, once all are completed, the
+	// highest-numbered one; the specials are never it. So the image
+	// moves on with what is watched. Otherwise it is the image a scan
+	// stored: the cover composed from the series' own poster file
 	// (`poster`, `folder` or `cover`, as `.jpg`, `.jpeg` or `.png`), else
-	// the thumbnail of one of its episodes, the earliest that has one
-	// when it is first chosen. Omitted until a scan has generated either.
+	// from its first season's poster, else the thumbnail of one of its
+	// episodes, the earliest that has one when it is first chosen.
+	// Omitted until a scan has generated any of them.
 	ImageId *Id `json:"imageId,omitempty"`
 
 	// LibraryId An opaque, stable identifier. Clients should treat it as an unparsed
@@ -1964,11 +1970,17 @@ type SeriesSummary struct {
 	// Example: mv_9f2c1a7b
 	Id Id `json:"id"`
 
-	// ImageId The series' image, to fetch from `getImage`: the cover the server
-	// composed from the series' poster file where its folder holds one
+	// ImageId The series' image, to fetch from `getImage`. It is chosen when the
+	// series is read: the cover of the season the household is in, where
+	// that season has one. That is the lowest-numbered season with an
+	// episode not yet completed and, once all are completed, the
+	// highest-numbered one; the specials are never it. So the image
+	// moves on with what is watched. Otherwise it is the image a scan
+	// stored: the cover composed from the series' own poster file
 	// (`poster`, `folder` or `cover`, as `.jpg`, `.jpeg` or `.png`), else
-	// the thumbnail of one of its episodes, the earliest that has one
-	// when it is first chosen. Omitted until a scan has generated either.
+	// from its first season's poster, else the thumbnail of one of its
+	// episodes, the earliest that has one when it is first chosen.
+	// Omitted until a scan has generated any of them.
 	ImageId *Id `json:"imageId,omitempty"`
 
 	// LibraryId An opaque, stable identifier. Clients should treat it as an unparsed

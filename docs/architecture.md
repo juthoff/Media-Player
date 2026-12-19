@@ -27,6 +27,9 @@ caches beside the frames
 ([0043](decisions/0043-read-season-posters-and-compose-them-into-covers.md), #75),
 and a series' own poster file into the series' image
 ([0044](decisions/0044-read-a-series-poster-as-the-series-image.md), #86),
+or, for a series without one, its first season's, ahead of which the API puts
+the cover of the season the household is in when the series is read
+([0045](decisions/0045-a-series-shows-its-current-seasons-cover.md), #86),
 and converts each text subtitle track — embedded or a
 sidecar — to the WebVTT a scan caches beside it
 ([0019](decisions/0019-select-tracks-in-the-player-and-convert-subtitles-once-at-scan-time.md),

@@ -16,6 +16,10 @@ import (
 // which is why a list of a hundred series is still one query. A series under a
 // root this boot was not configured with is left out, as ListMovies leaves out
 // a film, and the list is streamed as ListMovies streams its own.
+//
+// A second query, also one whatever the number of series, reads the cover of
+// the season the household is in for each, which withCurrentCover puts ahead
+// of the image the row stores (ADR 0045).
 func (s *Server) ListSeries(w http.ResponseWriter, r *http.Request) {
 	all, err := s.db.Series().List(r.Context(), "")
 	if err != nil {
@@ -23,17 +27,38 @@ func (s *Server) ListSeries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	covers, err := s.db.Progress().ListCurrentSeasonCovers(r.Context(), library.HouseholdUserID, "")
+	if err != nil {
+		s.internalError(w, r, err, "listSeries")
+		return
+	}
+
 	writeList(s, w, r, all,
 		func(series library.Series) bool { return s.configured(series.LibraryID) },
-		seriesSummary)
+		func(series library.Series) gen.SeriesSummary {
+			return seriesSummary(withCurrentCover(series, covers))
+		})
+}
+
+// withCurrentCover returns series carrying the cover of the season the
+// household is in, where covers — ProgressRepo.ListCurrentSeasonCovers' answer
+// — has one for it, and series as it is otherwise (ADR 0045). The image is
+// chosen here, when a series is read, because it moves with what the household
+// watches and no scan runs in between.
+func withCurrentCover(series library.Series, covers map[string]string) library.Series {
+	if cover, ok := covers[series.ID]; ok {
+		series.ImageID = &cover
+	}
+	return series
 }
 
 // GetSeries serves one series with its seasons and every episode inside them.
 //
-// Four queries whatever the size of the series: the series row, its seasons in
+// Five queries whatever the size of the series: the series row, its seasons in
 // number order, all of its episodes in one call ordered by season and then by
-// episode number, and every position the household has recorded in those
-// episodes (#1329). Asking for each season's episodes, or each episode's
+// episode number, every position the household has recorded in those
+// episodes (#1329), and the cover of the season the household is in (ADR
+// 0045). Asking for each season's episodes, or each episode's
 // position, separately would be the obvious shape and would put a query per
 // season or per episode on a database with one writer and an SD card
 // underneath it.
@@ -81,7 +106,14 @@ func (s *Server) GetSeries(w http.ResponseWriter, r *http.Request, id gen.Series
 		return
 	}
 
-	s.writeJSON(w, r, http.StatusOK, seriesDetail(series, seasons, episodes, positions))
+	// The listing's rule, so the detail's image is the card's.
+	covers, err := s.db.Progress().ListCurrentSeasonCovers(ctx, library.HouseholdUserID, series.ID)
+	if err != nil {
+		s.internalError(w, r, err, "getSeries")
+		return
+	}
+
+	s.writeJSON(w, r, http.StatusOK, seriesDetail(withCurrentCover(series, covers), seasons, episodes, positions))
 }
 
 // GetEpisode serves one episode with its probed media details and the
