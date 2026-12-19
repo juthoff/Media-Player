@@ -31,6 +31,10 @@ const (
 	// full. It bounds the read, not the decode: -max_pixels and the memory
 	// ceiling bound that, as they do for a frame. Untyped, so a caller can
 	// compare it with a file size without a conversion.
+	//
+	// It is checked once, on the opened descriptor's size, before ffmpeg runs:
+	// a poster that grows during the run can be read past it, an accepted risk
+	// the package comment states (#88).
 	MaxPosterBytes = 16 << 20
 
 	// coverWidth is the width of a composed cover in pixels: thumbnailWidth,
