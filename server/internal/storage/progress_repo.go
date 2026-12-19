@@ -186,27 +186,35 @@ func (r *ProgressRepo) ListEpisodesBySeries(ctx context.Context, userID, seriesI
 	return all, nil
 }
 
-// seasonCover is one row of ListCurrentSeasonCovers: a series and the cover of
-// the season the profile is in.
+// seasonCover is one row of ListCurrentSeasonCovers: a series and the pictures
+// of the season the profile is in.
 type seasonCover struct {
-	// seriesID is the series the cover is for.
+	// seriesID is the series the pictures are for.
 	seriesID string
-	// imageID is the cover its current season carries.
-	imageID string
+	// cover is what its current season carries.
+	cover library.SeriesCover
 }
 
 // scanSeasonCover reads one ListCurrentSeasonCovers row.
 func scanSeasonCover(row rowScanner) (seasonCover, error) {
-	var cover seasonCover
-	err := row.Scan(&cover.seriesID, &cover.imageID)
-	return cover, err
+	var (
+		cover         seasonCover
+		image, poster sql.NullString
+	)
+	if err := row.Scan(&cover.seriesID, &image, &poster); err != nil {
+		return seasonCover{}, err
+	}
+	cover.cover = library.SeriesCover{ImageID: stringPtr(image), PosterID: stringPtr(poster)}
+	return cover, nil
 }
 
-// ListCurrentSeasonCovers returns, by series identifier, the cover of the
-// season a profile is in (ADR 0045), for one series or, with an empty
-// seriesID, for all of them. A series is absent where its current season has
-// no cover, and where it has no regular season at all: its caller then shows
-// the image the series row stores.
+// ListCurrentSeasonCovers returns, by series identifier, the cover and the
+// portrait of the season a profile is in (ADRs 0045 and 0046), for one series
+// or, with an empty seriesID, for all of them. A series is absent where its
+// current season has neither, and where it has no regular season at all: its
+// caller then shows what the series row stores. The portrait may be nil beside
+// a cover: on a row no scan has visited since 0022 added the column, and where
+// the portrait's composition failed and the cover's did not.
 //
 // The current season is the lowest-numbered regular season with an episode
 // that can still play and that the profile has not finished, and, once every
@@ -221,7 +229,7 @@ func scanSeasonCover(row rowScanner) (seasonCover, error) {
 // season row stores and nothing else — a season with no poster borrows no
 // frame here, unlike seasonCoverColumn, because the series' own stored image
 // is the better fallback for a series card.
-func (r *ProgressRepo) ListCurrentSeasonCovers(ctx context.Context, userID, seriesID string) (map[string]string, error) {
+func (r *ProgressRepo) ListCurrentSeasonCovers(ctx context.Context, userID, seriesID string) (map[string]library.SeriesCover, error) {
 	scope, args := "", []any{userID}
 	if seriesID != "" {
 		scope = ` AND e.series_id = ?`
@@ -254,17 +262,17 @@ func (r *ProgressRepo) ListCurrentSeasonCovers(ctx context.Context, userID, seri
 			       ) AS choice
 			FROM regular
 		)
-		SELECT pick.series_id, sn.image_id
+		SELECT pick.series_id, sn.image_id, sn.poster_id
 		FROM ranked pick
 		JOIN season sn ON sn.id = pick.season_id
-		WHERE pick.choice = 1 AND sn.image_id IS NOT NULL`,
+		WHERE pick.choice = 1 AND (sn.image_id IS NOT NULL OR sn.poster_id IS NOT NULL)`,
 		args...)
 	if err != nil {
 		return nil, fmt.Errorf("listing the current seasons' covers: %w", translate(err))
 	}
-	bySeries := make(map[string]string, len(covers))
+	bySeries := make(map[string]library.SeriesCover, len(covers))
 	for _, cover := range covers {
-		bySeries[cover.seriesID] = cover.imageID
+		bySeries[cover.seriesID] = cover.cover
 	}
 	return bySeries, nil
 }

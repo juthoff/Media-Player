@@ -11,7 +11,9 @@ is a landscape 16:9 card, and a series' own card is still a frame. Extends
 file's name, and `getImage` still serves only JPEGs this server made. Superseded in part by
 [0044](0044-read-a-series-poster-as-the-series-image.md): a series' poster is read after all and
 becomes the series' image, a season without a poster of its own takes it, and a season's folder
-accepts `folder` and `cover` beside `poster`.
+accepts `folder` and `cover` beside `poster`. Extended by
+[0046](0046-a-series-card-is-portrait-and-shows-the-poster.md): a poster is also composed into a
+2:3 portrait with nothing around it, stored beside the cover.
 
 ## Context
 

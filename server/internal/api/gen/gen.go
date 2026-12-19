@@ -1884,6 +1884,17 @@ type Series struct {
 	// Example: mv_9f2c1a7b
 	LibraryId Id `json:"libraryId"`
 
+	// PosterImageId The series' portrait picture, to fetch from `getImage`: a 2:3
+	// picture (480x720) the server composed from a poster file, cropped
+	// to that shape with nothing added around it, for a client that
+	// shows a series as a portrait card. It is chosen as `imageId` is:
+	// the portrait of the season the household is in, where that season
+	// has a poster, else the one a scan stored, from the series' own
+	// poster file, else from its first season's. Omitted where no
+	// poster file reaches the series; `imageId` is then an episode's
+	// thumbnail, which is all a client has to show.
+	PosterImageId *Id `json:"posterImageId,omitempty"`
+
 	// SeasonCount How many season folders were indexed for this series.
 	//
 	// Example: 8
@@ -1998,6 +2009,17 @@ type SeriesSummary struct {
 	//
 	// Example: mv_9f2c1a7b
 	LibraryId Id `json:"libraryId"`
+
+	// PosterImageId The series' portrait picture, to fetch from `getImage`: a 2:3
+	// picture (480x720) the server composed from a poster file, cropped
+	// to that shape with nothing added around it, for a client that
+	// shows a series as a portrait card. It is chosen as `imageId` is:
+	// the portrait of the season the household is in, where that season
+	// has a poster, else the one a scan stored, from the series' own
+	// poster file, else from its first season's. Omitted where no
+	// poster file reaches the series; `imageId` is then an episode's
+	// thumbnail, which is all a client has to show.
+	PosterImageId *Id `json:"posterImageId,omitempty"`
 
 	// SeasonCount How many season folders were indexed for this series.
 	//

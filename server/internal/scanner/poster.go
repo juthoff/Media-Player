@@ -189,6 +189,11 @@ type covers struct {
 	// a series' poster its seasons fall back to is composed — or refused, and
 	// warned about — once a scan, however many of them ask.
 	settled map[posterKey]settledCover
+	// claimed holds every key a series or a season this scan wrote looked for
+	// a poster under, whether or not one is there and whichever it took, so
+	// reportUnmatched can name the posters nothing looked for. Made by claim
+	// on first use.
+	claimed map[posterKey]struct{}
 	// cache is the thumbnail cache directory, opened and checked by
 	// tightenThumbnailDir, which every cover is looked up in and written
 	// through. Nil when there is no poster to compose, and when this scan
@@ -213,9 +218,10 @@ type covers struct {
 // remembers a poster's answer; series and seasons count the rows a cover
 // reached.
 type coverTally struct {
-	// composed is the posters ffmpeg made a cover of this scan.
+	// composed is the posters ffmpeg made a picture of this scan, the cover
+	// or the portrait.
 	composed int
-	// cached is the posters whose cover the cache already held.
+	// cached is the posters whose pictures the cache already held.
 	cached int
 	// refused is the posters that are not a picture this server will compose.
 	refused int
@@ -309,12 +315,94 @@ func posterRank(relPath string) int {
 	return folderPosterRanks[strings.ToLower(strings.TrimSuffix(name, path.Ext(name)))]
 }
 
+// posterImages are the identifiers of the two pictures one poster is composed
+// into (ADR 0046).
+type posterImages struct {
+	// cover is the 16:9 cover's identifier, under media.PosterRecipe.
+	cover string
+	// portrait is the 2:3 portrait's, under media.PortraitPosterRecipe. Empty
+	// where the cover was made and the portrait was not.
+	portrait string
+	// portraitKept is whether the portrait could not be judged this scan, on
+	// coverKept's terms, so the row keeps the one it holds. False with an empty
+	// portrait is a portrait that was refused: the row then has none.
+	portraitKept bool
+}
+
+// portraitFor is what a row's PosterID should hold for these pictures: the
+// portrait made, else stored, what the row holds, where it could not be judged
+// this scan, else nil.
+func (p posterImages) portraitFor(stored *string) *string {
+	switch {
+	case p.portrait != "":
+		return &p.portrait
+	case p.portraitKept:
+		return stored
+	default:
+		return nil
+	}
+}
+
 // settledCover is one poster's outcome, as covers.settled remembers it.
 type settledCover struct {
-	// id is the cover's image identifier when outcome is coverReady.
-	id string
+	// ids are the poster's two pictures when outcome is coverReady.
+	ids posterImages
 	// outcome is what covers.cover made of the poster.
 	outcome coverOutcome
+}
+
+// maxUnmatchedPosterLines bounds the lines reportUnmatched writes for one
+// root: a poster is a file anyone who can write to the share can plant by the
+// thousand, and each line names one.
+const maxUnmatchedPosterLines = 20
+
+// reportUnmatched logs each poster the walk saw that no series and no season
+// this scan wrote could have used (#86): a poster in a folder that is not an
+// indexed season, or numbered for a season the series does not have. Such a
+// file is otherwise silent, and a series left without its cover cannot be told
+// from one that has no poster. A poster a nearer one took precedence over is
+// not among them: its series or season looked for it, which is what claim
+// records. One under a series folder the scan withheld is, since nothing was
+// written for that folder.
+//
+// The caller runs it once the root's titles are all written, since until then
+// a poster nobody has looked for yet is not one nobody will. At most
+// maxUnmatchedPosterLines are named, in path order, and the rest counted. It
+// accepts a nil receiver, and says nothing in a cancelled scan, which did not
+// get to look.
+func (c *covers) reportUnmatched(ctx context.Context) {
+	if c == nil || ctx.Err() != nil {
+		return
+	}
+	var unmatched []string
+	for key, poster := range c.posters {
+		if _, claimed := c.claimed[key]; !claimed {
+			unmatched = append(unmatched, poster.relPath)
+		}
+	}
+	slices.Sort(unmatched)
+	logger := c.rp.scanner.logger
+	shown := unmatched[:min(len(unmatched), maxUnmatchedPosterLines)]
+	for _, relPath := range shown {
+		// The relative path, never the mount's, as cover's own lines carry.
+		logger.InfoContext(ctx, "a poster matched no indexed series or season",
+			"library", c.rp.lib.Name, "file", relPath)
+	}
+	if more := len(unmatched) - len(shown); more > 0 {
+		logger.InfoContext(ctx, "more posters matched no indexed series or season",
+			"library", c.rp.lib.Name, "more", more)
+	}
+}
+
+// claim records that a series or a season this scan writes looked for a
+// poster under each of keys, whichever of them it took, for reportUnmatched.
+func (c *covers) claim(keys []posterKey) {
+	if c.claimed == nil {
+		c.claimed = make(map[posterKey]struct{}, len(keys))
+	}
+	for _, key := range keys {
+		c.claimed[key] = struct{}{}
+	}
 }
 
 // close releases the cache directory openCovers opened, and logs what the
@@ -361,18 +449,28 @@ func (c *covers) close() {
 // numbered poster or the series' alone.
 //
 // The error is library.ImageID's for a key it refuses, passed through bare.
-func (c *covers) resolve(ctx context.Context, series, folder string, number int, stored *string) (*string, error) {
+//
+// The second result is the row's PosterID, the portrait of the same poster
+// (ADR 0046), decided with the cover and on its terms: storedPoster is what
+// the row holds of it.
+func (c *covers) resolve(
+	ctx context.Context,
+	series, folder string,
+	number int,
+	stored, storedPoster *string,
+) (cover, portrait *string, err error) {
 	if c == nil {
-		return stored, nil
+		return stored, storedPoster, nil
 	}
 	keys := []posterKey{{series: series, number: number}, {series: series, whole: true}}
 	if folder != "" {
 		keys = append([]posterKey{{series: series, folder: folder}}, keys...)
 	}
+	c.claim(keys)
 	for _, key := range keys {
-		id, outcome, found, err := c.settle(ctx, key)
+		ids, outcome, found, err := c.settle(ctx, key)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if !found {
 			continue
@@ -380,16 +478,16 @@ func (c *covers) resolve(ctx context.Context, series, folder string, number int,
 		switch outcome {
 		case coverReady:
 			c.tally.seasons++
-			return &id, nil
+			return &ids.cover, ids.portraitFor(storedPoster), nil
 		case coverRefused:
-			return nil, nil
+			return nil, nil, nil
 		default:
 			// coverKept, and anything not listed: keeping is the answer that
 			// loses nothing.
-			return stored, nil
+			return stored, storedPoster, nil
 		}
 	}
-	return nil, nil
+	return nil, nil, nil
 }
 
 // series is what a series row's ImageID should hold (ADR 0044): the cover of
@@ -410,24 +508,30 @@ func (c *covers) resolve(ctx context.Context, series, folder string, number int,
 // series whose current season has a cover, and nil would blank the card of
 // every other.
 //
+// The second result is the row's PosterID, the portrait of the poster the
+// image came from (ADR 0046): storedPoster where the image is kept, and nil
+// where the series takes its frame, which has no portrait.
+//
 // The error is library.ImageID's for a key it refuses, passed through bare.
 func (c *covers) series(
 	ctx context.Context,
 	seriesFolder string,
 	seasons []naming.ParsedSeason,
-	frame, stored *string,
-) (*string, error) {
+	frame, stored, storedPoster *string,
+) (image, portrait *string, err error) {
 	kept := stored
 	if kept == nil {
 		kept = frame
 	}
 	if c == nil {
-		return kept, nil
+		return kept, storedPoster, nil
 	}
-	for _, key := range seriesPosterKeys(seriesFolder, seasons) {
-		id, outcome, found, err := c.settle(ctx, key)
+	keys := seriesPosterKeys(seriesFolder, seasons)
+	c.claim(keys)
+	for _, key := range keys {
+		ids, outcome, found, err := c.settle(ctx, key)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if !found {
 			continue
@@ -435,11 +539,11 @@ func (c *covers) series(
 		switch outcome {
 		case coverReady:
 			c.tally.series++
-			return &id, nil
+			return &ids.cover, ids.portraitFor(storedPoster), nil
 		case coverRefused:
-			return frame, nil
+			return frame, nil, nil
 		default:
-			return kept, nil
+			return kept, storedPoster, nil
 		}
 	}
 	// At DEBUG, and only then counted: the folder the series is keyed by
@@ -456,7 +560,7 @@ func (c *covers) series(
 		logger.DebugContext(ctx, "a series has no poster, its own or a season's",
 			"library", c.rp.lib.Name, "series", seriesFolder, "seriesPosters", whole)
 	}
-	return frame, nil
+	return frame, nil, nil
 }
 
 // seriesPosterKeys lists the keys a series' image is looked up under, in the
@@ -492,17 +596,17 @@ func seriesPosterKeys(seriesFolder string, seasons []naming.ParsedSeason) []post
 //
 // A cancelled or failed attempt is not remembered: the first is not an answer,
 // and the second ends the scan.
-func (c *covers) settle(ctx context.Context, key posterKey) (string, coverOutcome, bool, error) {
+func (c *covers) settle(ctx context.Context, key posterKey) (posterImages, coverOutcome, bool, error) {
 	poster, ok := c.posters[key]
 	if !ok {
-		return "", coverKept, false, nil
+		return posterImages{}, coverKept, false, nil
 	}
 	if done, ok := c.settled[key]; ok {
-		return done.id, done.outcome, true, nil
+		return done.ids, done.outcome, true, nil
 	}
-	id, outcome, err := c.cover(ctx, poster)
+	ids, outcome, err := c.cover(ctx, poster)
 	if err != nil {
-		return "", coverKept, true, err
+		return posterImages{}, coverKept, true, err
 	}
 	if ctx.Err() == nil {
 		if c.settled == nil {
@@ -511,7 +615,7 @@ func (c *covers) settle(ctx context.Context, key posterKey) (string, coverOutcom
 			// warned about and counted once, however many rows ask.
 			c.settled = make(map[posterKey]settledCover)
 		}
-		c.settled[key] = settledCover{id: id, outcome: outcome}
+		c.settled[key] = settledCover{ids: ids, outcome: outcome}
 		switch outcome {
 		case coverRefused:
 			c.tally.refused++
@@ -521,7 +625,7 @@ func (c *covers) settle(ctx context.Context, key posterKey) (string, coverOutcom
 			// Counted by cover, which knows whether it composed or found it.
 		}
 	}
-	return id, outcome, true, nil
+	return ids, outcome, true, nil
 }
 
 // coverOutcome is what covers.cover made of one poster.
@@ -540,8 +644,9 @@ const (
 	coverRefused
 )
 
-// cover returns the identifier of the cached cover for poster, composing and
-// caching it first if the cache does not hold it.
+// cover returns the identifiers of the cached pictures of poster, its cover
+// and its portrait, composing and caching each first if the cache does not
+// hold it.
 //
 // It is the thumbnail pass's step with a poster where a video was. The
 // identifier is derived from the poster's own path, size and modification time
@@ -560,10 +665,19 @@ const (
 // the content: coverKept. Never a finding, never a failed scan.
 //
 // The error is library.ImageID's for a key it refuses.
-func (c *covers) cover(ctx context.Context, poster walkedPoster) (string, coverOutcome, error) {
+//
+// A poster is two pictures (ADR 0046), the cover and then the portrait, each
+// under its own recipe and so its own identifier and cache file, and both
+// identifiers come back. The cover decides the outcome: the portrait is not
+// attempted for a poster whose cover was refused or kept, so a file that is no
+// picture costs one ffmpeg run a scan and not two. A portrait that fails
+// beside a cover that was made does not cost the row its cover: the poster is
+// ready with the cover alone, and posterImages says whether the row keeps the
+// portrait it holds or has none.
+func (c *covers) cover(ctx context.Context, poster walkedPoster) (posterImages, coverOutcome, error) {
 	rp := c.rp
 	if ctx.Err() != nil {
-		return "", coverKept, nil
+		return posterImages{}, coverKept, nil
 	}
 	// No cache directory is a scan that cannot compose: see openCovers. Said
 	// once for the root, since it is true of every poster in it (#86).
@@ -573,57 +687,92 @@ func (c *covers) cover(ctx context.Context, poster walkedPoster) (string, coverO
 			rp.scanner.logger.WarnContext(ctx, "posters were not composed because no thumbnail cache is available",
 				"library", rp.lib.Name)
 		}
-		return "", coverKept, nil
+		return posterImages{}, coverKept, nil
 	}
 	if !poster.statted {
 		rp.scanner.logger.WarnContext(ctx, "a poster could not be examined by the walk",
 			"library", rp.lib.Name, "file", poster.relPath)
-		return "", coverKept, nil
+		return posterImages{}, coverKept, nil
 	}
-	id, err := library.ImageID(rp.scanner.imageIDKey, media.PosterRecipe, rp.lib.ID, poster.relPath,
+
+	thumbnailer := rp.scanner.thumbnailer
+	cover, outcome, coverMade, err := c.picture(ctx, poster, media.PosterRecipe, thumbnailer.ComposePoster)
+	if err != nil || outcome != coverReady {
+		return posterImages{}, outcome, err
+	}
+	portrait, portraitOutcome, portraitMade, err := c.picture(ctx, poster, media.PortraitPosterRecipe,
+		thumbnailer.ComposePortraitPoster)
+	if err != nil {
+		return posterImages{}, coverKept, err
+	}
+	// Counted per poster, as coverTally says: composed when ffmpeg made
+	// either picture.
+	if coverMade || portraitMade {
+		c.tally.composed++
+	} else {
+		c.tally.cached++
+	}
+	// portrait is empty unless its outcome is coverReady.
+	return posterImages{cover: cover, portrait: portrait, portraitKept: portraitOutcome == coverKept},
+		coverReady, nil
+}
+
+// picture returns the identifier of one cached picture of poster, the one
+// compose makes and recipe names, composing and caching it first if the cache
+// does not hold it. made reports whether ffmpeg ran for it. It is cover's
+// step for one of a poster's two pictures, and classifies a failure as cover
+// documents.
+func (c *covers) picture(
+	ctx context.Context,
+	poster walkedPoster,
+	recipe string,
+	compose func(ctx context.Context, rootPath, relPath string) ([]byte, error),
+) (id string, outcome coverOutcome, made bool, err error) {
+	rp := c.rp
+	id, err = library.ImageID(rp.scanner.imageIDKey, recipe, rp.lib.ID, poster.relPath,
 		poster.size, poster.modTime.UnixNano())
 	if err != nil {
-		return "", coverKept, err
+		return "", coverKept, false, err
 	}
 	// Unreachable refusal, as in thumbnailAll: the id was minted just above.
 	name, ok := cachefile.Thumbnails.Name(id)
 	if !ok {
-		return "", coverKept, nil
+		return "", coverKept, false, nil
 	}
 	// The cache hit. Through cache, the directory tightenThumbnailDir checked,
 	// never by path (#709).
 	if _, err := c.cache.Stat(name); err == nil {
 		rp.produced[id] = struct{}{}
-		c.tally.cached++
-		return id, coverReady, nil
+		return id, coverReady, false, nil
 	}
 
-	image, err := rp.scanner.thumbnailer.ComposePoster(ctx, rp.lib.Path, poster.relPath)
+	image, err := compose(ctx, rp.lib.Path, poster.relPath)
 	switch {
 	case err == nil:
 	case errors.Is(err, context.Canceled):
 		// Shutdown stopped the scan; not worth a line, as in thumbnailAll.
-		return "", coverKept, nil
+		return "", coverKept, false, nil
 	case posterRefused(err):
 		// The poster's relative path, never the mount's, as thumbnailAll's
 		// per-file lines carry.
+		// The message says cover for either picture, as it always has; recipe
+		// tells the two apart.
 		rp.scanner.logger.WarnContext(ctx, "a poster could not be composed into a cover",
-			"library", rp.lib.Name, "file", poster.relPath, "error", err)
-		return "", coverRefused, nil
+			"library", rp.lib.Name, "file", poster.relPath, "recipe", recipe, "error", err)
+		return "", coverRefused, false, nil
 	default:
 		rp.scanner.logger.WarnContext(ctx, "a poster could not be read",
-			"library", rp.lib.Name, "file", poster.relPath, "error", err)
-		return "", coverKept, nil
+			"library", rp.lib.Name, "file", poster.relPath, "recipe", recipe, "error", err)
+		return "", coverKept, false, nil
 	}
 	if err := writeAtomically(c.cache, name, image); err != nil {
 		// withoutPath for thumbnailAll's reason: the temp name is id-derived.
 		rp.scanner.logger.WarnContext(ctx, "could not write a poster's cover to the cache",
-			"library", rp.lib.Name, "file", poster.relPath, "error", withoutPath(err))
-		return "", coverKept, nil
+			"library", rp.lib.Name, "file", poster.relPath, "recipe", recipe, "error", withoutPath(err))
+		return "", coverKept, false, nil
 	}
 	rp.produced[id] = struct{}{}
-	c.tally.composed++
-	return id, coverReady, nil
+	return id, coverReady, true, nil
 }
 
 // posterRefused reports whether a media.ComposePoster error is a fact about

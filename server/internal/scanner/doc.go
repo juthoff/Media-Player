@@ -747,6 +747,18 @@
 // series shows as the household watches on is not the scan's: the API chooses
 // it when the series is read.
 //
+// Every poster is composed twice (ADR 0046): into the 16:9 cover a row's
+// ImageID names, and into a 2:3 portrait its PosterID names, each cached under
+// its own identifier and resolved for a season and a series alike. The cover
+// decides: a poster whose cover is refused is not tried for its portrait, and
+// one whose portrait alone fails keeps its cover.
+//
+// A poster the walk saw and no series or season of the scan asked for, one in
+// a folder that is no indexed season or numbered for a season the series does
+// not have, is named at INFO once the root's titles are written: "a poster
+// matched no indexed series or season", at most twenty a root. A poster a
+// nearer one took precedence over is not named.
+//
 // A root with posters logs one line when its pass ends, "resolved posters":
 // how many it saw, how many covers were composed, found cached, refused or
 // kept, and how many series and season rows a cover reached (#86). A poster

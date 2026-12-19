@@ -10,7 +10,9 @@ Extends [0036](0036-model-the-web-client-on-a-streaming-service-ui.md), which st
 is still a landscape 16:9 card. Extended by
 [0045](0045-a-series-shows-its-current-seasons-cover.md): a series with no poster of its own
 stores its first season's rather than a frame, and the cover of the season the household is in is
-shown ahead of the stored image.
+shown ahead of the stored image. Superseded in part by
+[0046](0046-a-series-card-is-portrait-and-shows-the-poster.md): a card in a list of series alone
+is portrait, and shows a second picture composed from the same poster.
 
 ## Context
 

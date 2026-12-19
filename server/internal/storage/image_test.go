@@ -70,6 +70,22 @@
 //     a season with no cover beside one with a cover, which adds nothing and
 //     does not break the query; and a season with one live episode beside a
 //     tombstoned one, which keeps its cover
+//  8. a series' and a season's portrait poster (poster_id, #86) is spoken for
+//     on exactly the terms its image_id is — checks, per row: the exact
+//     membership of the set ReferencedIDs returns, that every poster id only a
+//     hidden row names is absent, and that every poster id a shown row names
+//     is present. Every poster id is named by no other column, so only a
+//     poster_id arm can put it in the set. The rows: a shown series' poster; a
+//     series every episode of which is tombstoned, whose poster goes; a season
+//     with a live episode; a season with no episode rows at all; a season every
+//     episode of which is tombstoned, beside a live one; and a series and a
+//     season with no poster beside ones with a poster, which add nothing
+//  9. OwningLibraries names the root of a series' and of a season's portrait
+//     poster (#86) — checks: the exact, sorted set of library identifiers
+//     OwningLibraries returns for a poster id carried by a series alone, by a
+//     season alone (its series' root), by a season whose every episode is
+//     tombstoned, and for a poster id no row carries beside rows carrying
+//     others
 //
 // Out of scope:
 //   - Whether the three arms are joined with UNION or with UNION ALL. The
@@ -178,6 +194,42 @@ func seedEpisodeImaged(t *testing.T, db *storage.DB, libraryID, seriesID, season
 	})
 	if err != nil {
 		t.Fatalf("writing the episode %q: %v", title, err)
+	}
+	return stored
+}
+
+// seedSeriesPostered writes a series under a root carrying posterID, its
+// portrait poster (#86), and no cover, so that only a poster_id arm can name
+// the identifier.
+func seedSeriesPostered(t *testing.T, db *storage.DB, libraryID, folderName string, posterID *string) library.Series {
+	t.Helper()
+
+	stored, err := db.Series().Upsert(t.Context(), library.Series{
+		LibraryID:  libraryID,
+		FolderName: folderName,
+		Title:      folderName,
+		PosterID:   posterID,
+	})
+	if err != nil {
+		t.Fatalf("writing the series %q: %v", folderName, err)
+	}
+	return stored
+}
+
+// seedSeasonPostered writes a numbered season under a series carrying
+// posterID, its portrait poster (#86), and no cover.
+func seedSeasonPostered(t *testing.T, db *storage.DB, seriesID string, number int, posterID *string) library.Season {
+	t.Helper()
+
+	stored, err := db.Seasons().Upsert(t.Context(), library.Season{
+		SeriesID:      seriesID,
+		Number:        number,
+		FolderName:    "Staffel " + strconv.Itoa(number),
+		NumberingMode: library.NumberingSeasonRelative,
+		PosterID:      posterID,
+	})
+	if err != nil {
+		t.Fatalf("writing season %d: %v", number, err)
 	}
 	return stored
 }
@@ -597,6 +649,229 @@ func TestImagesOfSeasons(t *testing.T) {
 			}
 			if want := slices.Sorted(slices.Values(tc.want)); !slices.Equal(got, want) {
 				t.Errorf("ReferencedIDs() = %v, want exactly %v", got, want)
+			}
+		})
+	}
+}
+
+// TestImagesOfPosters checks that a series' and a season's portrait poster
+// (poster_id, #86) is spoken for while its row would still be shown, as its
+// image_id is. See the file header's scenario 8.
+//
+// poster_id is a fifth and sixth column carrying an image identifier, and the
+// thumbnail sweep deletes every cached file ReferencedIDs leaves out: a missing
+// arm deletes every portrait on the next scan that covers every root.
+func TestImagesOfPosters(t *testing.T) {
+	t.Parallel()
+
+	// One identifier per role, each named by no row but the one the role says.
+	const (
+		// seriesPoster is a series' own portrait poster.
+		seriesPoster = "im_nnnnnnnnnnnnnnnnnnnnnnnnnn"
+		// seasonPoster is a season's own portrait poster.
+		seasonPoster = "im_pppppppppppppppppppppppppp"
+		// otherSeasonPoster is a second season's portrait poster.
+		otherSeasonPoster = "im_qqqqqqqqqqqqqqqqqqqqqqqqqq"
+		// episodeFrame is an episode's own frame, which keeps a series shown.
+		episodeFrame = "im_rrrrrrrrrrrrrrrrrrrrrrrrrr"
+	)
+
+	cases := []struct {
+		// name is the household-visible claim the row makes.
+		name string
+		// seed stages the index under a fresh series root.
+		seed func(t *testing.T, db *storage.DB, shows library.Library)
+		// want is the exact set ReferencedIDs must return, in any order.
+		want []string
+		// gone are the poster ids only a hidden row names.
+		gone []string
+	}{
+		{
+			name: "a shown series speaks for its portrait poster",
+			seed: func(t *testing.T, db *storage.DB, shows library.Library) {
+				dark := seedSeriesPostered(t, db, shows.ID, "Dark", new(seriesPoster))
+				season := seedSeason(t, db, dark.ID, 1)
+				seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", new(episodeFrame))
+			},
+			want: []string{seriesPoster, episodeFrame},
+		},
+		{
+			// The series is hidden once no episode is live, so its poster is on
+			// no screen; Babylon Berlin's live episode keeps the expected set
+			// from being empty.
+			name: "a series every episode of which is tombstoned lets go of its portrait poster",
+			seed: func(t *testing.T, db *storage.DB, shows library.Library) {
+				dark := seedSeriesPostered(t, db, shows.ID, "Dark", new(seriesPoster))
+				season := seedSeason(t, db, dark.ID, 1)
+				gone := seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", nil)
+				tombstone(t, db, gone.MediaFileID)
+				babylon := seedSeriesImaged(t, db, shows.ID, "Babylon Berlin", nil)
+				live := seedSeason(t, db, babylon.ID, 1)
+				seedEpisodeImaged(t, db, shows.ID, babylon.ID, live.ID, 1, 1, "Moka Efti", new(episodeFrame))
+			},
+			want: []string{episodeFrame},
+			gone: []string{seriesPoster},
+		},
+		{
+			name: "a season with a live episode speaks for its portrait poster",
+			seed: func(t *testing.T, db *storage.DB, shows library.Library) {
+				dark := seedSeriesImaged(t, db, shows.ID, "Dark", nil)
+				season := seedSeasonPostered(t, db, dark.ID, 1, new(seasonPoster))
+				seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", nil)
+			},
+			want: []string{seasonPoster},
+		},
+		{
+			name: "a season with no episode rows at all speaks for its portrait poster",
+			seed: func(t *testing.T, db *storage.DB, shows library.Library) {
+				dark := seedSeriesImaged(t, db, shows.ID, "Dark", nil)
+				seedSeasonPostered(t, db, dark.ID, 1, new(seasonPoster))
+			},
+			want: []string{seasonPoster},
+		},
+		{
+			name: "a season every episode of which is tombstoned lets go of its portrait poster",
+			seed: func(t *testing.T, db *storage.DB, shows library.Library) {
+				dark := seedSeriesImaged(t, db, shows.ID, "Dark", nil)
+				gone := seedSeasonPostered(t, db, dark.ID, 1, new(seasonPoster))
+				episode := seedEpisodeImaged(t, db, shows.ID, dark.ID, gone.ID, 1, 1, "Geheimnisse", nil)
+				tombstone(t, db, episode.MediaFileID)
+				live := seedSeasonPostered(t, db, dark.ID, 2, new(otherSeasonPoster))
+				seedEpisodeImaged(t, db, shows.ID, dark.ID, live.ID, 2, 1, "Anfänge und Enden", nil)
+			},
+			want: []string{otherSeasonPoster},
+			gone: []string{seasonPoster},
+		},
+		{
+			// The NULL filter for the new arms: a poster_id arm without
+			// IS NOT NULL puts a NULL into the UNION and fails the whole sweep.
+			name: "a series and a season with no portrait poster add nothing beside ones that have one",
+			seed: func(t *testing.T, db *storage.DB, shows library.Library) {
+				bare := seedSeriesPostered(t, db, shows.ID, "Babylon Berlin", nil)
+				bareSeason := seedSeasonPostered(t, db, bare.ID, 1, nil)
+				seedEpisodeImaged(t, db, shows.ID, bare.ID, bareSeason.ID, 1, 1, "Moka Efti", nil)
+				dark := seedSeriesPostered(t, db, shows.ID, "Dark", new(seriesPoster))
+				season := seedSeasonPostered(t, db, dark.ID, 1, new(seasonPoster))
+				seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", nil)
+			},
+			want: []string{seriesPoster, seasonPoster},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the exact membership of the set ReferencedIDs
+			// returns, that every id in gone is absent, and that every id in want
+			// is present.
+			t.Parallel()
+
+			db := openIndex(t)
+			shows := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+			tc.seed(t, db, shows)
+
+			got := referencedIDs(t, db)
+			for _, id := range tc.gone {
+				if slices.Contains(got, id) {
+					t.Errorf("ReferencedIDs() = %v still holds %q, a portrait poster only a hidden row names — "+
+						"the sweep spares it though no household can see that title (#374)", got, id)
+				}
+			}
+			for _, id := range tc.want {
+				if !slices.Contains(got, id) {
+					t.Errorf("ReferencedIDs() = %v lacks %q, which a row the household can still see names — "+
+						"the next sweep deletes that portrait", got, id)
+				}
+			}
+			if want := slices.Sorted(slices.Values(tc.want)); !slices.Equal(got, want) {
+				t.Errorf("ReferencedIDs() = %v, want exactly %v", got, want)
+			}
+		})
+	}
+}
+
+// TestImageOwningLibrariesOfPosters checks which roots OwningLibraries says a
+// series' or a season's portrait poster belongs to (#86). See the file
+// header's scenario 9.
+func TestImageOwningLibrariesOfPosters(t *testing.T) {
+	t.Parallel()
+
+	// portrait is the identifier every row asks about.
+	const portrait = "im_ssssssssssssssssssssssssss"
+
+	cases := []struct {
+		// name is the claim the row makes.
+		name string
+		// seed stages the index under a fresh film root and a fresh series root.
+		seed func(t *testing.T, db *storage.DB, films, shows library.Library)
+		// id is the identifier asked about; empty means portrait.
+		id string
+		// want returns the library identifiers OwningLibraries must name.
+		want func(films, shows library.Library) []string
+	}{
+		{
+			name: "a series' portrait poster belongs to the series' root",
+			seed: func(t *testing.T, db *storage.DB, _, shows library.Library) {
+				seedSeriesPostered(t, db, shows.ID, "Dark", new(portrait))
+			},
+			want: func(_, shows library.Library) []string { return []string{shows.ID} },
+		},
+		{
+			// season has no library_id, so the arm has to reach the root through
+			// the series.
+			name: "a season's portrait poster belongs to its series' root",
+			seed: func(t *testing.T, db *storage.DB, _, shows library.Library) {
+				dark := seedSeriesImaged(t, db, shows.ID, "Dark", nil)
+				season := seedSeasonPostered(t, db, dark.ID, 1, new(portrait))
+				seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", nil)
+			},
+			want: func(_, shows library.Library) []string { return []string{shows.ID} },
+		},
+		{
+			name: "a season whose every episode is tombstoned still owns its portrait poster",
+			seed: func(t *testing.T, db *storage.DB, _, shows library.Library) {
+				dark := seedSeriesImaged(t, db, shows.ID, "Dark", nil)
+				season := seedSeasonPostered(t, db, dark.ID, 1, new(portrait))
+				gone := seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", nil)
+				tombstone(t, db, gone.MediaFileID)
+			},
+			want: func(_, shows library.Library) []string { return []string{shows.ID} },
+		},
+		{
+			name: "a poster id no row carries names no root, though a series and a season carry another",
+			seed: func(t *testing.T, db *storage.DB, _, shows library.Library) {
+				dark := seedSeriesPostered(t, db, shows.ID, "Dark", new(portrait))
+				seedSeasonPostered(t, db, dark.ID, 1, new(portrait))
+			},
+			id:   "im_tttttttttttttttttttttttttt",
+			want: func(_, _ library.Library) []string { return nil },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the error OwningLibraries returns and the exact,
+			// sorted set of library identifiers it names.
+			t.Parallel()
+
+			db := openIndex(t)
+			films := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+			shows := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+			tc.seed(t, db, films, shows)
+			id := tc.id
+			if id == "" {
+				id = portrait
+			}
+
+			got, err := db.Images().OwningLibraries(t.Context(), id)
+			if err != nil {
+				t.Fatalf("OwningLibraries(%q) = %v, want the roots of its carriers", id, err)
+			}
+			got = slices.Sorted(slices.Values(got))
+			want := slices.Sorted(slices.Values(tc.want(films, shows)))
+			if !slices.Equal(got, want) {
+				t.Errorf("OwningLibraries(%q) = %v, want %v — getImage refuses an image none of whose owners "+
+					"is configured, so an unowned portrait is served for any root, and a dropped root's "+
+					"portrait with it", id, got, want)
 			}
 		})
 	}

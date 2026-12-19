@@ -9,7 +9,9 @@ put ahead of the stored image when the series is read. Extends
 [0043](0043-read-season-posters-and-compose-them-into-covers.md), which stands: the covers are
 0043's, composed and cached as it says. Extends
 [0041](0041-continue-watching-offers-a-series-once-and-moves-on.md), which stands: the specials
-are no part of a series' run here either.
+are no part of a series' run here either. Extended by
+[0046](0046-a-series-card-is-portrait-and-shows-the-poster.md): a portrait picture of the same
+poster is stored beside the cover and chosen by the same rule.
 
 ## Context
 

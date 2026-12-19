@@ -17,9 +17,9 @@ import (
 // root this boot was not configured with is left out, as ListMovies leaves out
 // a film, and the list is streamed as ListMovies streams its own.
 //
-// A second query, also one whatever the number of series, reads the cover of
-// the season the household is in for each, which withCurrentCover puts ahead
-// of the image the row stores (ADR 0045).
+// A second query, also one whatever the number of series, reads the cover and
+// the portrait of the season the household is in for each, which
+// withCurrentCover puts ahead of what the row stores (ADRs 0045 and 0046).
 func (s *Server) ListSeries(w http.ResponseWriter, r *http.Request) {
 	all, err := s.db.Series().List(r.Context(), "")
 	if err != nil {
@@ -40,14 +40,22 @@ func (s *Server) ListSeries(w http.ResponseWriter, r *http.Request) {
 		})
 }
 
-// withCurrentCover returns series carrying the cover of the season the
-// household is in, where covers — ProgressRepo.ListCurrentSeasonCovers' answer
-// — has one for it, and series as it is otherwise (ADR 0045). The image is
-// chosen here, when a series is read, because it moves with what the household
-// watches and no scan runs in between.
-func withCurrentCover(series library.Series, covers map[string]string) library.Series {
-	if cover, ok := covers[series.ID]; ok {
-		series.ImageID = &cover
+// withCurrentCover returns series carrying the cover and the portrait of the
+// season the household is in, where covers — ProgressRepo.ListCurrentSeasonCovers'
+// answer — has them for it, and series as it is otherwise (ADRs 0045 and
+// 0046). Each picture is put ahead on its own: a season with a cover and no
+// portrait, which is every postered season until the first scan after the
+// portrait was introduced, leaves the portrait as the series row stores it,
+// which may be another season's. They are chosen here, when a series
+// is read, because they move with what the household watches and no scan runs
+// in between.
+func withCurrentCover(series library.Series, covers map[string]library.SeriesCover) library.Series {
+	cover := covers[series.ID]
+	if cover.ImageID != nil {
+		series.ImageID = cover.ImageID
+	}
+	if cover.PosterID != nil {
+		series.PosterID = cover.PosterID
 	}
 	return series
 }
@@ -57,8 +65,8 @@ func withCurrentCover(series library.Series, covers map[string]string) library.S
 // Five queries whatever the size of the series: the series row, its seasons in
 // number order, all of its episodes in one call ordered by season and then by
 // episode number, every position the household has recorded in those
-// episodes (#1329), and the cover of the season the household is in (ADR
-// 0045). Asking for each season's episodes, or each episode's
+// episodes (#1329), and the cover and portrait of the season the household is
+// in (ADRs 0045 and 0046). Asking for each season's episodes, or each episode's
 // position, separately would be the obvious shape and would put a query per
 // season or per episode on a database with one writer and an SD card
 // underneath it.

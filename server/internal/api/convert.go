@@ -107,15 +107,16 @@ func movieDetail(movie library.Movie, file library.MediaFile, sidecars []library
 // that a series gaining an episode moves up as a new film would.
 func seriesSummary(series library.Series) gen.SeriesSummary {
 	return gen.SeriesSummary{
-		Id:           series.ID,
-		LibraryId:    series.LibraryID,
-		Title:        series.Title,
-		Year:         series.Year,
-		ImageId:      series.ImageID,
-		Genres:       genresBody(series.Genres),
-		SeasonCount:  series.SeasonCount,
-		EpisodeCount: series.EpisodeCount,
-		AddedAt:      series.NewestEpisodeAddedAt,
+		Id:            series.ID,
+		LibraryId:     series.LibraryID,
+		Title:         series.Title,
+		Year:          series.Year,
+		ImageId:       series.ImageID,
+		PosterImageId: series.PosterID,
+		Genres:        genresBody(series.Genres),
+		SeasonCount:   series.SeasonCount,
+		EpisodeCount:  series.EpisodeCount,
+		AddedAt:       series.NewestEpisodeAddedAt,
 	}
 }
 
@@ -167,16 +168,17 @@ func seriesDetail(series library.Series, seasons []library.Season, episodes []li
 	}
 
 	return gen.Series{
-		Id:           series.ID,
-		LibraryId:    series.LibraryID,
-		Title:        series.Title,
-		Year:         series.Year,
-		ImageId:      series.ImageID,
-		Genres:       genresBody(series.Genres),
-		Description:  series.Description,
-		SeasonCount:  series.SeasonCount,
-		EpisodeCount: series.EpisodeCount,
-		Seasons:      converted,
+		Id:            series.ID,
+		LibraryId:     series.LibraryID,
+		Title:         series.Title,
+		Year:          series.Year,
+		ImageId:       series.ImageID,
+		PosterImageId: series.PosterID,
+		Genres:        genresBody(series.Genres),
+		Description:   series.Description,
+		SeasonCount:   series.SeasonCount,
+		EpisodeCount:  series.EpisodeCount,
+		Seasons:       converted,
 		// The summary's field, inherited through the contract's allOf, so the
 		// detail says what the listing says; see seriesSummary.
 		AddedAt:   series.NewestEpisodeAddedAt,

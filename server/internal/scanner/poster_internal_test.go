@@ -98,6 +98,20 @@
 //  11. series asked for a series folder with no poster of its own, in a root
 //     whose other series have one, logs nothing at INFO or WARN — checks: the
 //     number of records at either level before close (DEBUG is not counted)
+//  12. posterImages.portraitFor says what a row's PosterID holds — checks: the
+//     *string it returns, for a portrait made (a pointer to it, whatever is
+//     stored, kept or not), one not made and kept (the stored value, nil or
+//     not), and one not made and not kept, a refused portrait (nil, even with
+//     a stored value)
+//  13. reportUnmatched names the posters nothing claimed, up to
+//     maxUnmatchedPosterLines, and counts the rest — checks: the
+//     unmatchedPosterMessage records' file attributes in order and the
+//     morePostersMessage records' count and more attribute, for a nil covers
+//     (nothing, and no panic), a cancelled context (nothing), every poster
+//     claimed (nothing), exactly maxUnmatchedPosterLines unclaimed (all named,
+//     no count), one more than that (the first twenty in path order named,
+//     more=1), and claimed posters among unclaimed ones (only the unclaimed
+//     named)
 //
 // Out of scope:
 //   - Whether the folder a poster sits in is a season folder naming
@@ -894,7 +908,7 @@ func TestPosterCoversResolve(t *testing.T) {
 				cancel()
 			}
 
-			got, err := c.resolve(ctx, "Dark", tc.folder, tc.number, tc.stored)
+			got, _, err := c.resolve(ctx, "Dark", tc.folder, tc.number, tc.stored, nil)
 
 			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
 				t.Errorf("resolve() error = %v, want %v", err, tc.wantErr)
@@ -1069,7 +1083,7 @@ func TestPosterCoversSeries(t *testing.T) {
 				cancel()
 			}
 
-			got, err := c.series(ctx, "Dark", nil, tc.frame, tc.stored)
+			got, _, err := c.series(ctx, "Dark", nil, tc.frame, tc.stored, nil)
 
 			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
 				t.Errorf("series() error = %v, want %v", err, tc.wantErr)
@@ -1352,7 +1366,7 @@ func TestPosterCoversLog(t *testing.T) {
 				name:    "asked for by its series",
 				posters: map[posterKey]walkedPoster{{series: "Dark", whole: true}: unstatted("Dark/poster.jpg")},
 				ask: func(ctx context.Context, c *covers) error {
-					_, err := c.series(ctx, "Dark", nil, &frame, nil)
+					_, _, err := c.series(ctx, "Dark", nil, &frame, nil, nil)
 					return err
 				},
 				wantFile: "Dark/poster.jpg",
@@ -1363,7 +1377,7 @@ func TestPosterCoversLog(t *testing.T) {
 					{series: "Dark", folder: "Staffel 01"}: unstatted("Dark/Staffel 01/poster.jpg"),
 				},
 				ask: func(ctx context.Context, c *covers) error {
-					_, err := c.resolve(ctx, "Dark", "Staffel 01", 1, nil)
+					_, _, err := c.resolve(ctx, "Dark", "Staffel 01", 1, nil, nil)
 					return err
 				},
 				wantFile: "Dark/Staffel 01/poster.jpg",
@@ -1425,7 +1439,7 @@ func TestPosterCoversLog(t *testing.T) {
 			{series: "Babylon Berlin", whole: true}: statted("Babylon Berlin/poster.jpg"),
 		}, false)
 		for _, series := range []string{"Dark", "Babylon Berlin"} {
-			if _, err := c.series(t.Context(), series, nil, &frame, nil); err != nil {
+			if _, _, err := c.series(t.Context(), series, nil, &frame, nil, nil); err != nil {
 				t.Fatalf("series(%q) = %v, want nil — with no cache cover keeps the poster before the "+
 					"image-id key is reached", series, err)
 			}
@@ -1463,7 +1477,7 @@ func TestPosterCoversLog(t *testing.T) {
 		c, logged := recordingCovers(t, map[posterKey]walkedPoster{
 			{series: "Babylon Berlin", whole: true}: statted("Babylon Berlin/poster.jpg"),
 		}, true)
-		if _, err := c.series(t.Context(), "Dark", nil, &frame, nil); err != nil {
+		if _, _, err := c.series(t.Context(), "Dark", nil, &frame, nil, nil); err != nil {
 			t.Fatalf("series(%q) = %v, want nil — another series' poster is not asked for", "Dark", err)
 		}
 
@@ -1474,6 +1488,219 @@ func TestPosterCoversLog(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestPosterImagesPortraitFor covers scenario 12. See the file header.
+func TestPosterImagesPortraitFor(t *testing.T) {
+	t.Parallel()
+
+	// stored is the portrait a row held before this scan.
+	stored := library.PrefixImage + "_storedportraitstoredportra"
+	// made is the portrait this scan composed or found in the cache.
+	made := library.PrefixImage + "_madeportraitmadeportraitma"
+
+	tests := []struct {
+		// name is the subtest's title.
+		name string
+		// images are the poster's pictures as cover returned them.
+		images posterImages
+		// stored is the row's PosterID before this scan.
+		stored *string
+		// want is the PosterID portraitFor must return.
+		want *string
+	}{
+		{
+			name:   "a portrait made replaces the stored one",
+			images: posterImages{cover: "cover", portrait: made},
+			stored: &stored,
+			want:   &made,
+		},
+		{
+			name:   "a portrait made fills a row with none",
+			images: posterImages{cover: "cover", portrait: made},
+			want:   &made,
+		},
+		{
+			// Not a combination cover builds, since kept is only set beside
+			// an empty portrait; the portrait made still decides.
+			name:   "a portrait made wins over a kept flag",
+			images: posterImages{cover: "cover", portrait: made, portraitKept: true},
+			stored: &stored,
+			want:   &made,
+		},
+		{
+			name:   "a portrait not judged keeps the stored one",
+			images: posterImages{cover: "cover", portraitKept: true},
+			stored: &stored,
+			want:   &stored,
+		},
+		{
+			name:   "a portrait not judged keeps a row with none without one",
+			images: posterImages{cover: "cover", portraitKept: true},
+		},
+		{
+			name:   "a portrait refused clears the stored one",
+			images: posterImages{cover: "cover"},
+			stored: &stored,
+		},
+		{
+			name:   "a portrait refused leaves a row with none without one",
+			images: posterImages{cover: "cover"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the *string portraitFor returns.
+			t.Parallel()
+
+			got := tc.images.portraitFor(tc.stored)
+
+			if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+				t.Errorf("portraitFor(%s) = %s, want %s", showCover(tc.stored), showCover(got), showCover(tc.want))
+			}
+			if got != nil && tc.stored != nil && tc.images.portrait != "" && got == tc.stored {
+				t.Errorf("portraitFor(%s) returned the stored pointer, want one to the portrait made",
+					showCover(tc.stored))
+			}
+		})
+	}
+}
+
+// unmatchedPosterMessage is the msg of the INFO record reportUnmatched logs
+// for each poster it names.
+const unmatchedPosterMessage = "a poster matched no indexed series or season"
+
+// morePostersMessage is the msg of the one INFO record reportUnmatched logs
+// for the posters it did not name, counting them.
+const morePostersMessage = "more posters matched no indexed series or season"
+
+// numberedPosters returns count statted numbered posters of the series Dark,
+// for seasons first, first+1 and so on, keyed as postersByKey keys them, and
+// their relative paths in path order. first and the last number must have the
+// same number of digits, so that path order is numeric order.
+func numberedPosters(first, count int) (map[posterKey]walkedPoster, []string) {
+	posters := make(map[posterKey]walkedPoster, count)
+	relPaths := make([]string, 0, count)
+	for number := first; number < first+count; number++ {
+		relPath := fmt.Sprintf("Dark/season%d-poster.jpg", number)
+		posters[posterKey{series: "Dark", number: number}] = statted(relPath)
+		relPaths = append(relPaths, relPath)
+	}
+	return posters, relPaths
+}
+
+// TestPosterReportUnmatched covers scenario 13. See the file header.
+func TestPosterReportUnmatched(t *testing.T) {
+	t.Parallel()
+
+	atLimit, atLimitPaths := numberedPosters(10, maxUnmatchedPosterLines)
+	overLimit, overLimitPaths := numberedPosters(10, maxUnmatchedPosterLines+1)
+	mixed, mixedPaths := numberedPosters(10, 4)
+
+	tests := []struct {
+		// name is the subtest's title.
+		name string
+		// nilCovers runs reportUnmatched on a nil *covers.
+		nilCovers bool
+		// posters is the covers' poster set.
+		posters map[posterKey]walkedPoster
+		// claimed are the keys claimed before the report, as resolve and
+		// series claim them.
+		claimed []posterKey
+		// cancelled runs the report under a context already cancelled.
+		cancelled bool
+		// wantFiles are the file attributes of the unmatchedPosterMessage
+		// records, in the order logged.
+		wantFiles []string
+		// wantMore is the more attribute of the one morePostersMessage record,
+		// and 0 where there must be no such record.
+		wantMore int
+	}{
+		{
+			name:      "a nil covers says nothing",
+			nilCovers: true,
+		},
+		{
+			name:      "a cancelled scan says nothing",
+			posters:   atLimit,
+			cancelled: true,
+		},
+		{
+			name:    "every poster claimed says nothing",
+			posters: mixed,
+			claimed: slices.Collect(maps.Keys(mixed)),
+		},
+		{
+			name:      "exactly maxUnmatchedPosterLines unclaimed are all named, with no count",
+			posters:   atLimit,
+			wantFiles: atLimitPaths,
+		},
+		{
+			name:      "one more than maxUnmatchedPosterLines names the first in path order and counts one",
+			posters:   overLimit,
+			wantFiles: overLimitPaths[:maxUnmatchedPosterLines],
+			wantMore:  1,
+		},
+		{
+			// Seasons 11 and 13 claimed, as by a season 11 and a season 13
+			// that looked under their numbered keys.
+			name:      "only the unclaimed among claimed posters are named",
+			posters:   mixed,
+			claimed:   []posterKey{{series: "Dark", number: 11}, {series: "Dark", number: 13}},
+			wantFiles: []string{mixedPaths[0], mixedPaths[2]},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the unmatchedPosterMessage records' file
+			// attributes in order, and the morePostersMessage records' count
+			// and more attribute.
+			t.Parallel()
+
+			var c *covers
+			logged := &bytes.Buffer{}
+			if !tc.nilCovers {
+				c, logged = recordingCovers(t, tc.posters, false)
+				if tc.claimed != nil {
+					c.claim(tc.claimed)
+				}
+			}
+			ctx := t.Context()
+			if tc.cancelled {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+
+			c.reportUnmatched(ctx)
+
+			var gotFiles []string
+			for _, record := range posterLogRecords(t, logged, unmatchedPosterMessage) {
+				file, _ := record.fields["file"].(string)
+				gotFiles = append(gotFiles, file)
+			}
+			if !slices.Equal(gotFiles, tc.wantFiles) {
+				t.Errorf("reportUnmatched named %q, want %q", gotFiles, tc.wantFiles)
+			}
+			more := posterLogRecords(t, logged, morePostersMessage)
+			switch {
+			case tc.wantMore == 0 && len(more) != 0:
+				t.Errorf("reportUnmatched logged %d %q records, want none — nothing was left unnamed:\n%s",
+					len(more), morePostersMessage, logged.String())
+			case tc.wantMore != 0 && len(more) != 1:
+				t.Errorf("reportUnmatched logged %d %q records, want 1:\n%s", len(more), morePostersMessage,
+					logged.String())
+			case tc.wantMore != 0:
+				// encoding/json decodes every JSON number into a float64.
+				if got, ok := more[0].fields["more"].(float64); !ok || got != float64(tc.wantMore) {
+					t.Errorf("the %q record has more=%v, want %d: %s", morePostersMessage,
+						more[0].fields["more"], tc.wantMore, more[0].raw)
+				}
+			}
+		})
+	}
 }
 
 // TestPosterRefused covers scenario 6. See the file header.

@@ -76,6 +76,14 @@
 //     with none: Season.ImageID on the value Upsert returns and on the row
 //     ListBySeries and ListByLibraryLean each read back; and on every read,
 //     that a sibling season never given a cover reads nil
+//  270. a season's and a series' portrait poster round-trips, changes and
+//     clears, independently of the cover (#86) — checks, after a write with a
+//     poster, a write with another, and a write with none: Season.PosterID on
+//     the value Upsert returns and on the row Get, ListBySeries and
+//     ListByLibraryLean each read back; Series.PosterID on the value Upsert
+//     returns and on the row Get, List and ListIncludingTombstoned read back;
+//     that the ImageID written beside it reads back unchanged; and that a
+//     sibling season and series never given a poster read nil
 //  9. two files claiming the same episode slot collide — checks: that the
 //     second write returns ErrConflict rather than overwriting the first
 //  46. a batch of episodes commits around the one that collides — checks: the
@@ -201,6 +209,16 @@ func deref[T any](p *T) any {
 		return nil
 	}
 	return *p
+}
+
+// indexRows keys rows by the identifier key returns for each, so a scenario can
+// ask several read paths for the same row by its identifier.
+func indexRows[T any](rows []T, key func(T) string) map[string]T {
+	indexed := make(map[string]T, len(rows))
+	for _, row := range rows {
+		indexed[key(row)] = row
+	}
+	return indexed
 }
 
 // storedTime is what a timestamp looks like after a round trip: UTC, truncated
@@ -1702,6 +1720,140 @@ func TestRepositories(t *testing.T) {
 					if seasons[1].ImageID != nil {
 						t.Errorf("%s() reads ImageID %q for season 2, which was never given one; want nil",
 							read, *seasons[1].ImageID)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("a season's and a series' portrait poster round-trips, changes and clears", func(t *testing.T) {
+		// Attributes checked: Season.PosterID and Series.PosterID on every write's
+		// return value and on every read path, the ImageID beside them, and the
+		// PosterID of a sibling season and series never given one.
+		t.Parallel()
+
+		// One index for the whole sequence, for the reason the cover scenario
+		// above gives: the subject is what each write does to the row the one
+		// before it left.
+		db := openIndex(t)
+		root := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+		// Each series needs a season, and the season an episode, for Get and
+		// List to show it (liveEpisodeExists is satisfied by no episode rows
+		// at all, so a season alone is enough).
+		sibling := seedSeries(t, db, root.ID, "Babylon Berlin")
+		siblingSeason := seedSeason(t, db, sibling.ID, 1)
+
+		// The cover is held fixed throughout, so a write that put the poster
+		// in image_id, or a read that took one column for the other, shows.
+		const cover = "im_dark_cover"
+
+		writes := []struct {
+			// name is the claim the write makes.
+			name string
+			// poster is the PosterID the series and its season 1 are written
+			// with, and every read must then return; nil is a poster that has
+			// gone.
+			poster *string
+		}{
+			{"a series and season written with a poster read it back", new("im_dark_portrait_first")},
+			{"the same rows written with another poster read the new one", new("im_dark_portrait_new")},
+			{"the same rows written with no poster read none", nil},
+		}
+
+		for _, w := range writes {
+			t.Run(w.name, func(t *testing.T) {
+				// Attributes checked: PosterID and ImageID from Upsert and from
+				// every read, for Dark and its season 1 and for the siblings.
+				series, err := db.Series().Upsert(t.Context(), library.Series{
+					LibraryID:  root.ID,
+					FolderName: "Dark",
+					Title:      "Dark",
+					ImageID:    new(cover),
+					PosterID:   w.poster,
+				})
+				if err != nil {
+					t.Fatalf("Series().Upsert() with PosterID %v = %v, want nil", deref(w.poster), err)
+				}
+				if deref(series.PosterID) != deref(w.poster) {
+					t.Errorf("Series().Upsert() returned PosterID %v, want %v", deref(series.PosterID), deref(w.poster))
+				}
+				season, err := db.Seasons().Upsert(t.Context(), library.Season{
+					SeriesID:      series.ID,
+					Number:        1,
+					FolderName:    "Staffel 1",
+					NumberingMode: library.NumberingSeasonRelative,
+					ImageID:       new(cover),
+					PosterID:      w.poster,
+				})
+				if err != nil {
+					t.Fatalf("Seasons().Upsert() with PosterID %v = %v, want nil", deref(w.poster), err)
+				}
+				if deref(season.PosterID) != deref(w.poster) {
+					t.Errorf("Seasons().Upsert() returned PosterID %v, want %v", deref(season.PosterID), deref(w.poster))
+				}
+
+				// Every series read: the API reads Get and List, the scanner
+				// ListIncludingTombstoned to tell what changed since the last scan.
+				listed, err := db.Series().List(t.Context(), root.ID)
+				if err != nil {
+					t.Fatalf("Series().List() = %v, want nil", err)
+				}
+				snapshot, err := db.Series().ListIncludingTombstoned(t.Context(), root.ID)
+				if err != nil {
+					t.Fatalf("Series().ListIncludingTombstoned() = %v, want nil", err)
+				}
+				seriesReads := map[string]map[string]library.Series{
+					"Get":                     {series.ID: mustGetSeries(t, db, series.ID), sibling.ID: mustGetSeries(t, db, sibling.ID)},
+					"List":                    indexRows(listed, func(s library.Series) string { return s.ID }),
+					"ListIncludingTombstoned": indexRows(snapshot, func(s library.Series) string { return s.ID }),
+				}
+				for read, rows := range seriesReads {
+					got, ok := rows[series.ID]
+					if !ok {
+						t.Fatalf("Series().%s() does not return Dark (%q)", read, series.ID)
+					}
+					if deref(got.PosterID) != deref(w.poster) {
+						t.Errorf("Series().%s() reads Dark's PosterID as %v, want %v", read, deref(got.PosterID), deref(w.poster))
+					}
+					if deref(got.ImageID) != cover {
+						t.Errorf("Series().%s() reads Dark's ImageID as %v, want %q: the poster is its own "+
+							"column, written beside the cover and never in its place", read, deref(got.ImageID), cover)
+					}
+					if other, ok := rows[sibling.ID]; ok && other.PosterID != nil {
+						t.Errorf("Series().%s() reads PosterID %q for Babylon Berlin, which was never given "+
+							"one; want nil", read, *other.PosterID)
+					}
+				}
+
+				// Every season read: Get reads one row, ListBySeries is the API's,
+				// ListByLibraryLean the scanner's.
+				bySeries, err := db.Seasons().ListBySeries(t.Context(), series.ID)
+				if err != nil {
+					t.Fatalf("ListBySeries() = %v, want nil", err)
+				}
+				lean, err := db.Seasons().ListByLibraryLean(t.Context(), root.ID)
+				if err != nil {
+					t.Fatalf("ListByLibraryLean() = %v, want nil", err)
+				}
+				seasonReads := map[string]map[string]library.Season{
+					"Get":               {season.ID: mustGetSeason(t, db, season.ID), siblingSeason.ID: mustGetSeason(t, db, siblingSeason.ID)},
+					"ListBySeries":      indexRows(bySeries, func(s library.Season) string { return s.ID }),
+					"ListByLibraryLean": indexRows(lean, func(s library.Season) string { return s.ID }),
+				}
+				for read, rows := range seasonReads {
+					got, ok := rows[season.ID]
+					if !ok {
+						t.Fatalf("Seasons().%s() does not return Dark's season 1 (%q)", read, season.ID)
+					}
+					if deref(got.PosterID) != deref(w.poster) {
+						t.Errorf("Seasons().%s() reads season 1's PosterID as %v, want %v", read, deref(got.PosterID), deref(w.poster))
+					}
+					if deref(got.ImageID) != cover {
+						t.Errorf("Seasons().%s() reads season 1's ImageID as %v, want %q", read, deref(got.ImageID), cover)
+					}
+					if other, ok := rows[siblingSeason.ID]; ok && other.PosterID != nil {
+						t.Errorf("Seasons().%s() reads PosterID %q for Babylon Berlin's season 1, which was "+
+							"never given one; want nil", read, *other.PosterID)
 					}
 				}
 			})

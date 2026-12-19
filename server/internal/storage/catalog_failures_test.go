@@ -1536,7 +1536,7 @@ func TestSeasonRepositoryFailures(t *testing.T) {
 					`ALTER TABLE season RENAME TO season_source`,
 					`CREATE VIEW season AS
 					   SELECT id, series_id, 'Staffel' AS number, folder_name, title,
-					          numbering_mode, description, added_at, updated_at, image_id
+					          numbering_mode, description, added_at, updated_at, image_id, poster_id
 					     FROM season_source`,
 				},
 				want: "Staffel",

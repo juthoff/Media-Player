@@ -237,6 +237,12 @@
 // without being cropped. PosterRecipe names that composition as ThumbnailRecipe
 // names a frame's, under a name of its own.
 //
+// ComposePortraitPoster is the third (ADR 0046), from the same poster file and
+// for a card that is itself portrait: a 480x720 JPEG of the poster cropped to
+// its largest centred 2:3 region, with nothing added around it, under
+// PortraitPosterRecipe. Everything said of ComposePoster below holds for it;
+// only the filter graph differs.
+//
 // It is the same run in every respect that guards one: the poster is opened
 // inside the library root and handed over as a descriptor, the child is the
 // unprivileged, memory-bounded one, the output is capped and checked for the
