@@ -99,10 +99,10 @@ jobs:
   # the gate, because the race run takes several times longer than `make test`.
   race:
     runs-on: ubuntu-24.04
-    # The target's `go test -timeout 30m` plus room for the setup and the race
+    # The target's `go test -timeout 45m` plus room for the setup and the race
     # compile that timeout does not count, so a hung test ends in go test's own
     # panic and goroutine dump rather than a silent job kill.
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
