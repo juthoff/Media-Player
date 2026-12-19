@@ -26,6 +26,9 @@
  *    class.
  * 10. Rendering any story persists nothing: per story, `localStorage.length`
  *     and `sessionStorage.length`.
+ * 11. `Portrait` is a portrait card and `PosterInLandscape` a landscape one
+ *     anchored to the top (ADR 0046): the article's `title-card--portrait`
+ *     and `title-card--anchor-top` classes.
  *
  * Out of scope: the card's behaviour (`TitleCard.test.tsx`), whether a
  * `data:` image really decodes (jsdom loads no images), and the Storybook UI
@@ -47,6 +50,8 @@ const EXPECTED_STORIES = [
   "Episode",
   "Expanded",
   "LongRtlTitle",
+  "Portrait",
+  "PosterInLandscape",
   "WithImage",
   "WithProgress",
   "WithoutImage",
@@ -82,9 +87,21 @@ function onlyCard(container: HTMLElement): HTMLElement {
 }
 
 describe("TitleCard stories", () => {
-  it("declares exactly BrokenImage, Episode, Expanded, LongRtlTitle, WithImage, WithProgress and WithoutImage", () => {
+  it("declares exactly the expected stories", () => {
     // Asserts: the sorted names of the composed stories.
     expect(Object.keys(composed).sort()).toEqual(EXPECTED_STORIES);
+  });
+
+  it("renders Portrait as a portrait card and PosterInLandscape anchored to the top", () => {
+    // Asserts: each story's shape and anchor classes on the article.
+    const portrait = onlyCard(render(<composed.Portrait />).container);
+    expect(portrait.classList.contains("title-card--portrait")).toBe(true);
+    expect(portrait.classList.contains("title-card--anchor-top")).toBe(false);
+    cleanup();
+
+    const cropped = onlyCard(render(<composed.PosterInLandscape />).container);
+    expect(cropped.classList.contains("title-card--portrait")).toBe(false);
+    expect(cropped.classList.contains("title-card--anchor-top")).toBe(true);
   });
 
   it("renders exactly one article.title-card in every story", () => {

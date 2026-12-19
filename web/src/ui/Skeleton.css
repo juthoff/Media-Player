@@ -1,7 +1,7 @@
 /*
  * Loading skeletons (#1311): grey shapes where the content will be, swept by
  * a soft highlight. They share the real components' proportions — a 16:9
- * card, the row's cards across, the billboard's text column — so nothing
+ * card or, in a grid of series, a 2:3 one (ADR 0046), the row's cards across, the billboard's text column — so nothing
  * jumps when the content arrives. Static under reduced motion. Tokens only;
  * see README.md.
  */
@@ -120,6 +120,16 @@
   grid-template-columns: repeat(auto-fill, minmax(min(15rem, 45%), 1fr));
   gap: var(--space-5) var(--space-2);
   padding: var(--space-4) var(--page-gutter);
+}
+
+/* A grid of portrait cards (ADR 0046): TitleGrid.css's portrait columns and
+   TitleCard.css's portrait frame. */
+.skeleton--grid.skeleton--portrait {
+  grid-template-columns: repeat(auto-fill, minmax(min(10rem, 30%), 1fr));
+}
+
+.skeleton--portrait .skeleton__card {
+  aspect-ratio: 2 / 3;
 }
 
 /* A detail: backdrop on top, text and episodes beneath. */
