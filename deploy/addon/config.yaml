@@ -11,7 +11,7 @@ name: Media Player
 # Bump on every change to this manifest. The Supervisor reads it at install and update only: Rebuild
 # rebuilds the image against the copy it already holds, so a new option, schema entry or the
 # Ingress keys stay invisible until a higher version offers Update (#764).
-version: "0.3.5"
+version: "0.3.6"
 # The published image (#776): the Supervisor puts its arch (aarch64) in for {arch} and pulls the
 # tag `version`, which .github/workflows/publish-addon.yml pushes when `v<version>` is tagged. The
 # local add-on folder `make addon-context` assembles drops this line, so `make addon-push` still has

@@ -15,6 +15,12 @@ import { GenreList, MAX_GENRES } from "./GenreList";
 import { InfoIcon, PlayIcon } from "./icons";
 import { IsolatedText } from "./IsolatedText";
 
+/**
+ * A card's shape: the landscape 16:9 card every title has, or the portrait
+ * 2:3 card of a series in a list of series alone (ADR 0046).
+ */
+export type CardShape = "landscape" | "portrait";
+
 /** Props for {@link TitleCard}. */
 export interface TitleCardProps {
   /** The title; untrusted, rendered through {@link IsolatedText}. */
@@ -45,13 +51,23 @@ export interface TitleCardProps {
   tabIndex?: 0 | -1 | undefined;
   /** Which end of a row the card sits at, so it grows inward and is not clipped. */
   edge?: "start" | "end" | undefined;
+  /** The card's shape; landscape unless said otherwise. */
+  shape?: CardShape | undefined;
+  /**
+   * Which part of the picture stays in view where the frame crops it: `top`
+   * for a portrait poster in a landscape card, whose upper part says more
+   * than its middle. Without it, the centre.
+   */
+  imageAnchor?: "top" | undefined;
 }
 
 /**
  * One title as a landscape 16:9 card (ADR 0036): the frame a scan cached, the
  * title drawn as text over a gradient, an optional episode label and progress
  * bar. A title with no frame, or one that fails to load, gets a generated
- * placeholder with its initials instead of a broken image.
+ * placeholder with its initials instead of a broken image. With
+ * `shape="portrait"` the frame is 2:3 instead, for a series' poster shown
+ * whole (ADR 0046); nothing else about the card changes.
  *
  * Hovering (after a short delay, pointer devices only) or focusing the card
  * enlarges it in place and shows Play, More info, the year, the runtime and
@@ -93,6 +109,8 @@ export function TitleCard({
   expanded = false,
   tabIndex = 0,
   edge,
+  shape = "landscape",
+  imageAnchor,
 }: TitleCardProps): ReactElement {
   const watched = watchedPercent(progress);
   const runtime = formatRuntime(durationSeconds);
@@ -104,6 +122,8 @@ export function TitleCard({
         "title-card",
         expanded && "title-card--expanded",
         edge !== undefined && `title-card--edge-${edge}`,
+        shape === "portrait" && "title-card--portrait",
+        imageAnchor !== undefined && `title-card--anchor-${imageAnchor}`,
       ]
         .filter(Boolean)
         .join(" ")}

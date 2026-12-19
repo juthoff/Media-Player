@@ -1,6 +1,7 @@
 /*
- * The landscape title card (ADR 0036). The card fills the width its row or
- * grid cell gives it; the frame is 16:9. Hover (pointer devices, after a
+ * The title card (ADR 0036). The card fills the width its row or grid cell
+ * gives it; the frame is 16:9, or 2:3 on the portrait card of a series in a
+ * list of series alone (ADR 0046). Hover (pointer devices, after a
  * short delay) or keyboard focus enlarges it in place and swaps the title
  * label for a details panel; reduced motion keeps the size but still shows
  * the panel. Tokens only; see README.md.
@@ -44,6 +45,18 @@
   background-color: var(--color-surface);
   color: var(--color-text);
   text-decoration: none;
+}
+
+/* A series in a list of series alone: the shape of its poster, which the
+   frame then shows whole (ADR 0046). */
+.title-card--portrait .title-card__frame {
+  aspect-ratio: 2 / 3;
+}
+
+/* A portrait poster in a landscape frame keeps its upper part, where the
+   faces and the title usually are, instead of its middle. */
+.title-card--anchor-top .title-card__image {
+  object-position: center top;
 }
 
 /* The body clips its children, so the focus ring is drawn on the body instead. */

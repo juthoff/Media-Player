@@ -56,6 +56,18 @@
  *     and the number of `<b>` elements inside the heading (zero, so markup
  *     is shown literally).
  *
+ * A row's shape (#86):
+ * 20. A row of portrait cards is a portrait row, and each card is portrait:
+ *     the section's `title-row--portrait` class (present) and every
+ *     `article.title-card`'s `title-card--portrait` class (present).
+ * 21. A row mixing portrait and landscape cards is not a portrait row, but
+ *     each card keeps its own shape: the section's `title-row--portrait`
+ *     class (absent) and, per card in order, its `title-card--portrait`
+ *     class.
+ * 22. A row of landscape cards, whether shaped or not, is not a portrait
+ *     row: the section's `title-row--portrait` class (absent) and the
+ *     number of `.title-card--portrait` elements (zero).
+ *
  * Out of scope: the row's look, the cards' hover growth and the snap
  * scrolling (checked by eye in Storybook), a real browser's layout (jsdom
  * has none, so sizes are defined on the track), resizing the window, and the
@@ -596,6 +608,63 @@ describe("TitleRow", () => {
       left: -VIEW_WIDTH,
       behavior: "smooth",
     });
+  });
+
+  it("marks a row of portrait cards title-row--portrait, and every card portrait", () => {
+    // Asserts: the section's title-row--portrait class; every card's title-card--portrait class.
+    const container = renderRow(
+      items(3).map((item) => ({ ...item, shape: "portrait" as const })),
+    );
+
+    const region = screen.getByRole("region", { name: HEADING });
+    expect(region.classList.contains("title-row")).toBe(true);
+    expect(region.classList.contains("title-row--portrait")).toBe(true);
+    const cards = Array.from(container.querySelectorAll("article.title-card"));
+    expect(cards.length).toBe(3);
+    for (const [index, card] of cards.entries()) {
+      expect(
+        card.classList.contains("title-card--portrait"),
+        `card ${index}`,
+      ).toBe(true);
+    }
+  });
+
+  it("keeps a row mixing portrait and landscape cards a landscape row, each card in its own shape", () => {
+    // Asserts: the section's title-row--portrait class; per card, its title-card--portrait class.
+    const [first, second, third] = items(3) as [
+      TitleRowItem,
+      TitleRowItem,
+      TitleRowItem,
+    ];
+    const container = renderRow([
+      { ...first, shape: "portrait" },
+      { ...second, shape: "landscape" },
+      third,
+    ]);
+
+    expect(
+      screen
+        .getByRole("region", { name: HEADING })
+        .classList.contains("title-row--portrait"),
+    ).toBe(false);
+    expect(
+      Array.from(container.querySelectorAll("article.title-card")).map((card) =>
+        card.classList.contains("title-card--portrait"),
+      ),
+    ).toEqual([true, false, false]);
+  });
+
+  it("keeps a row of landscape cards, shaped or not, a landscape row", () => {
+    // Asserts: the section's title-row--portrait class; the count of .title-card--portrait.
+    const [first, second] = items(2) as [TitleRowItem, TitleRowItem];
+    const container = renderRow([{ ...first, shape: "landscape" }, second]);
+
+    expect(
+      screen
+        .getByRole("region", { name: HEADING })
+        .classList.contains("title-row--portrait"),
+    ).toBe(false);
+    expect(container.querySelectorAll(".title-card--portrait").length).toBe(0);
   });
 
   it("pages the track without animation under prefers-reduced-motion", () => {
