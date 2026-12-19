@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/juthoff/Media-Player/server/internal/hostname"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
 	"github.com/juthoff/Media-Player/server/internal/naming"
@@ -300,7 +301,8 @@ func New(opts Options) (*Scanner, error) {
 
 	extensions := make(map[string]struct{}, len(opts.Extensions))
 	for _, extension := range opts.Extensions {
-		extensions[strings.ToLower(extension)] = struct{}{}
+		// Folded as indexes folds a file's extension, ASCII letters only (#90).
+		extensions[hostname.Lower(extension)] = struct{}{}
 	}
 
 	concurrency := opts.ProbeConcurrency

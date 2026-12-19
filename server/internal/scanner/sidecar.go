@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/juthoff/Media-Player/server/internal/hostname"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
 	"github.com/juthoff/Media-Player/server/internal/naming"
@@ -42,7 +43,8 @@ const maxDescriptionBytesPerRoot = 32 << 20
 
 // seriesSidecarName is the base name of the sidecar Kodi keeps in a series
 // folder, and seasonSidecarName of the one Jellyfin keeps in a season folder.
-// Both are matched lowercased, as isSidecar matches the extension.
+// Both are matched with their ASCII letters lowercased, as isSidecar matches
+// the extension (#90).
 const (
 	seriesSidecarName = "tvshow"
 	seasonSidecarName = "season"
@@ -339,7 +341,7 @@ func sidecarKey(relPath string, kind library.Type, index sidecarIndex) (string, 
 		dir := path.Dir(relPath)
 		// INVARIANT: byte-equal to what reconcileSeries looks up — parsed.FolderName,
 		// and its seasonKey for a season; a mismatch drops the text without an error.
-		switch strings.ToLower(path.Base(base)) {
+		switch hostname.Lower(path.Base(base)) {
 		case seriesSidecarName:
 			// tops holds top-level segments only, so membership is also the
 			// depth check.

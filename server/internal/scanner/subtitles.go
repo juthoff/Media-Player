@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/juthoff/Media-Player/server/internal/hostname"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
 	"github.com/juthoff/Media-Player/server/internal/naming"
@@ -95,11 +96,12 @@ type subtitleFailure struct {
 // subtitleCodec is the format a subtitle sidecar's extension names, as
 // subtitleCodecs spells it, or "" for a name that is not a subtitle sidecar —
 // which is how the walk tells one from every other file. The match is on the
-// lowercased extension for the reason indexes folds it. name is a bare
+// extension with its ASCII letters lowercased, the way indexes and isSidecar
+// fold theirs (#90). name is a bare
 // filename or a slash-separated root-relative path; either gives the same
 // answer.
 func subtitleCodec(name string) string {
-	return subtitleCodecs[strings.ToLower(path.Ext(name))]
+	return subtitleCodecs[hostname.Lower(path.Ext(name))]
 }
 
 // maxSubtitleNameTags is how many dot-separated tags subtitleKey reads off the
@@ -131,14 +133,15 @@ type subtitleLabel struct {
 // hearing-impaired: it is Hindi, and reading it otherwise would strip every
 // Hindi subtitle of its language.
 func (l *subtitleLabel) add(tag string) bool {
-	switch strings.ToLower(tag) {
+	// ASCII case only, as subtitleCodec folds the extension (#90).
+	switch flag := hostname.Lower(tag); flag {
 	case "forced", "sdh", "cc":
 		// One flag per name: Film.forced.sdh.srt is either a forced track or an
 		// SDH one, and which is a guess.
 		if l.forced || l.hearingImpaired {
 			return false
 		}
-		l.forced = strings.EqualFold(tag, "forced")
+		l.forced = flag == "forced"
 		l.hearingImpaired = !l.forced
 		return true
 	}

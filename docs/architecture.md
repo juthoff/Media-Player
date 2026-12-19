@@ -301,7 +301,8 @@ and anything else has to be listed; see
 and the [README](../README.md#configuration). The list of those zones and the
 spelling a name is compared in are defined once, in
 `server/internal/hostname/`, which the check, the configuration's validation
-and the startup warning about a listed public name all read.
+and the startup warning about a listed public name all read. The scanner
+borrows its ASCII-only lowercasing for the file names it recognises (#90).
 
 Both kinds of traffic share one listener, and it is bounded before either
 credential is looked at, because a connection that never sends a request is

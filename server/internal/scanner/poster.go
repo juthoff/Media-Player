@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/juthoff/Media-Player/server/internal/cachefile"
+	"github.com/juthoff/Media-Player/server/internal/hostname"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
 	"github.com/juthoff/Media-Player/server/internal/naming"
@@ -92,8 +93,10 @@ type walkedPoster struct {
 // NN, or of season 0, of that series. The same names anywhere else — at the
 // root, a level too deep, in a movie library — are not posters this server
 // reads, and the walk goes on reporting them. Names and extensions are
-// compared lowercased; the folder names are kept as written, since
-// reconcileSeries looks them up as written.
+// compared with their ASCII letters lowercased, and only those (#90): Unicode
+// case mapping would read a look-alike such as season-specİals-poster, whose
+// U+0130 lowercases to i, as one of the names ADR 0043 lists. The folder names
+// are kept as written, since reconcileSeries looks them up as written.
 //
 // It judges the path alone. Whether the folder holds a season the index will
 // have is for upsertSeason to find out, which asks covers.resolve.
@@ -102,11 +105,11 @@ func posterFor(relPath string, kind library.Type) (posterKey, bool) {
 		return posterKey{}, false
 	}
 	ext := path.Ext(relPath)
-	if _, ok := posterExtensions[strings.ToLower(ext)]; !ok {
+	if _, ok := posterExtensions[hostname.Lower(ext)]; !ok {
 		return posterKey{}, false
 	}
 	parts := strings.Split(relPath, "/")
-	base := strings.ToLower(strings.TrimSuffix(parts[len(parts)-1], ext))
+	base := hostname.Lower(strings.TrimSuffix(parts[len(parts)-1], ext))
 
 	_, own := folderPosterRanks[base]
 	switch len(parts) {
@@ -312,7 +315,7 @@ func (rp *rootPass) postersByKey() map[posterKey]walkedPoster {
 // before cover. A numbered poster's name is in no such contest and ranks 0.
 func posterRank(relPath string) int {
 	name := path.Base(relPath)
-	return folderPosterRanks[strings.ToLower(strings.TrimSuffix(name, path.Ext(name)))]
+	return folderPosterRanks[hostname.Lower(strings.TrimSuffix(name, path.Ext(name)))]
 }
 
 // posterImages are the identifiers of the two pictures one poster is composed
