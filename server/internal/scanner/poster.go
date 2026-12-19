@@ -256,6 +256,13 @@ type coverTally struct {
 // episode that has left for as long as the server lacks ffmpeg (#374's rule).
 //
 // A root with no poster at all gets an empty covers, on the same terms.
+//
+// A season folder the walk skipped — unreadable, or nested too deep — needs no
+// rule of its own here (#91): its files never reach rp.current, so the parse
+// has no season for it, upsertSeason never writes its row and resolve is never
+// asked about it. The row keeps its stored cover, portrait and description, and
+// the sweep spares the cached pictures it names. poster_test.go's
+// TestSeasonFolderSkippedByTheWalk pins that.
 func (rp *rootPass) openCovers(ctx context.Context) *covers {
 	if rp.walked.truncated || rp.walked.prunedIncomplete {
 		if len(rp.walked.posters) > 0 {
