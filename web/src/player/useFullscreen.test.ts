@@ -11,8 +11,9 @@
  * `requestFullscreen` on every element (a mock, or absent) and
  * `webkitEnterFullscreen` on every `<video>` (a mock, or absent); and gives
  * `document` a settable `fullscreenElement` and a mocked `exitFullscreen`.
- * Every stand-in is put back as it was when the test finishes. The video is
- * a detached element in a ref.
+ * The stand-ins are the shared ones of `../testing/fullscreen` (#85), each
+ * put back as it was when the test finishes. The video is a detached element
+ * in a ref.
  *
  * Scenarios and the attributes each one checks:
  * 1. Full screen starts off: `fullscreen` on mount with nothing full screen.
@@ -106,36 +107,15 @@
 import type { RefObject } from "react";
 
 import { cleanup, fireEvent, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { flush, nth } from "../testing/async";
+import {
+  stubElementFullscreen,
+  stubVideoFullscreen,
+} from "../testing/fullscreen";
 
 import { useFullscreen, type WebkitVideo } from "./useFullscreen";
-
-/**
- * Replaces `name` on `target` for the current test with `descriptor`, and
- * puts the original back, or removes the stand-in where there was none, when
- * the test finishes, pass or fail.
- *
- * @param target - The object to change: a prototype or `document`.
- * @param name - The property.
- * @param descriptor - The stand-in.
- */
-function stubProperty(
-  target: object,
-  name: string,
-  descriptor: PropertyDescriptor,
-): void {
-  const original = Object.getOwnPropertyDescriptor(target, name);
-  Object.defineProperty(target, name, { configurable: true, ...descriptor });
-  onTestFinished(() => {
-    if (original === undefined) {
-      Reflect.deleteProperty(target, name);
-    } else {
-      Object.defineProperty(target, name, original);
-    }
-  });
-}
 
 /** What a browser offers, each as a mock or absent. */
 interface Offers {
@@ -146,45 +126,24 @@ interface Offers {
 }
 
 /**
- * Makes the browser offer what `offers` names, and gives `document` a
- * settable `fullscreenElement` (null to start) and a resolving
- * `exitFullscreen`.
+ * Makes the browser offer what `offers` names through the shared stand-ins
+ * of `../testing/fullscreen`, and gives `document` a settable
+ * `fullscreenElement` (null to start) and a resolving `exitFullscreen`.
  *
  * @param offers - Which of the two the browser has.
  * @returns The `requestFullscreen`, `webkitEnterFullscreen` and
- *   `exitFullscreen` mocks; `setFullscreenElement`, which sets the
- *   document's full-screen element and fires `fullscreenchange` (called
- *   before the hook mounts, it is the full screen the hook mounts into); and
- *   `setFullscreenElementQuietly`, which sets it and fires nothing, the
- *   moment before a browser's `fullscreenchange` is dispatched.
+ *   `exitFullscreen` mocks: the first two installed only where `offers`
+ *   says so and returned either way, the third always installed;
+ *   `setFullscreenElement`, which sets the document's full-screen element and
+ *   fires `fullscreenchange` (called before the hook mounts, it is the full
+ *   screen the hook mounts into); and `setFullscreenElementQuietly`, which
+ *   sets it and fires nothing, the moment before a browser's
+ *   `fullscreenchange` is dispatched.
  */
 function browser(offers: Offers) {
-  const request = vi.fn<() => Promise<void>>(() => Promise.resolve());
-  const enter = vi.fn<() => void>();
-  const exit = vi.fn<() => Promise<void>>(() => Promise.resolve());
-  stubProperty(HTMLElement.prototype, "requestFullscreen", {
-    value: offers.element ? request : undefined,
-    writable: true,
-  });
-  stubProperty(HTMLVideoElement.prototype, "webkitEnterFullscreen", {
-    value: offers.video ? enter : undefined,
-    writable: true,
-  });
-  let current: Element | null = null;
-  stubProperty(document, "fullscreenElement", { get: () => current });
-  stubProperty(document, "exitFullscreen", { value: exit, writable: true });
-  return {
-    request,
-    enter,
-    exit,
-    setFullscreenElement: (element: Element | null): void => {
-      current = element;
-      fireEvent(document, new Event("fullscreenchange"));
-    },
-    setFullscreenElementQuietly: (element: Element | null): void => {
-      current = element;
-    },
-  };
+  const fullscreen = stubElementFullscreen({ request: offers.element });
+  const enter = offers.video ? stubVideoFullscreen() : vi.fn<() => void>();
+  return { ...fullscreen, enter };
 }
 
 /** The hook's arguments, as props so a rerender can change them. */
