@@ -366,9 +366,9 @@
  *     (none) and to `play`.
  * 100. A refused request is swallowed and playback still starts: no unhandled
  *      rejection, the number of calls to `requestFullscreen` and to `play`.
- * 101. Without the prop, the device decides: with `matchMedia` reporting
- *      `(pointer: coarse)` the number of calls to `requestFullscreen` (1);
- *      with a fine pointer and with no `matchMedia` (none).
+ * 101. Without the prop, the device decides: on a touch device the number of
+ *      calls to `requestFullscreen` (1); on a desktop and with no
+ *      `matchMedia` (none).
  * 102. On an iPhone whose Safari refuses its player (it throws before the
  *      metadata is in), the first play still plays: the click does not
  *      throw, and the numbers of `play` and `webkitEnterFullscreen` calls
@@ -539,6 +539,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { flush } from "../testing/async";
 import {
+  stubDevice,
   stubElementFullscreen,
   stubVideoFullscreen,
 } from "../testing/fullscreen";
@@ -2047,25 +2048,7 @@ describe("Player full screen", () => {
   });
 });
 
-/**
- * Gives `window` a `matchMedia` whose every query answers `matches`; the
- * `afterEach` of the "Player full screen on play" block removes it.
- *
- * @param matches - What the query reports.
- */
-function stubMatchMedia(matches: boolean): void {
-  Object.defineProperty(window, "matchMedia", {
-    configurable: true,
-    writable: true,
-    value: vi.fn((query: string) => ({ matches, media: query })),
-  });
-}
-
 describe("Player full screen on play", () => {
-  afterEach(() => {
-    Reflect.deleteProperty(window, "matchMedia");
-  });
-
   it("puts the document element in full screen as the first play starts the video", () => {
     // Asserts: requestFullscreen's call count and the element called on; play's call count.
     const { request } = stubElementFullscreen();
@@ -2183,9 +2166,9 @@ describe("Player full screen on play", () => {
     expect(play).toHaveBeenCalledTimes(1);
   });
 
-  it("asks by default where the primary pointer is coarse", () => {
-    // Asserts: requestFullscreen's call count with matchMedia matching (pointer: coarse) and no prop.
-    stubMatchMedia(true);
+  it("asks by default on a touch device", () => {
+    // Asserts: requestFullscreen's call count on a touch device with no prop.
+    stubDevice("touch");
     const { request } = stubElementFullscreen();
     stubPlayback();
     renderPlayer();
@@ -2196,12 +2179,13 @@ describe("Player full screen on play", () => {
   });
 
   it.each([
-    { pointer: "a fine pointer", hasMatchMedia: true },
-    { pointer: "no matchMedia", hasMatchMedia: false },
-  ])("does not ask by default with $pointer", ({ hasMatchMedia }) => {
+    { device: "on a desktop", stubsDesktop: true },
+    { device: "with no matchMedia", stubsDesktop: false },
+  ])("does not ask by default $device", ({ stubsDesktop }) => {
     // Asserts: requestFullscreen's call count (none) and play's (1) with no prop.
-    if (hasMatchMedia) {
-      stubMatchMedia(false);
+    // The other row stubs nothing: jsdom has no matchMedia and no touch platform.
+    if (stubsDesktop) {
+      stubDevice("desktop");
     }
     const { request } = stubElementFullscreen();
     const { play } = stubPlayback();
