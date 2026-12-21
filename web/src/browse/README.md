@@ -10,12 +10,12 @@ own.
 
 | Path | |
 |---|---|
-| `BrowsePage.tsx` | `BrowsePage({ kind, initialGenre })`: the page's heading with a genre picker beside it, then every movie or every series in reading order, narrowed to the picked genre; "No movies yet." or "No series yet." for a library without any. The Series page draws portrait cards and a portrait skeleton (ADR 0046). |
+| `BrowsePage.tsx` | `BrowsePage({ kind, initialGenre })`: the page's heading with a genre picker beside it, then every movie or every series in reading order, narrowed to the picked genre; "No movies yet." or "No series yet." for a library without any. Both pages draw portrait covers and a portrait skeleton ([ADR 0047](../../../docs/decisions/0047-every-title-card-is-a-portrait-cover.md)). |
 | `BrowsePage.css` | The header, the picker, the search summary and the notices of the browse and search pages. |
 | `BrowsePage.test.tsx` | The heading in every state, loading, both failures, the empty kind, the grid's order and links, the picker's options, no picker without genres, filtering and back, and the initial genre known or not. |
 | `BrowsePage.stories.tsx` | Movies, Series, Movies opened on film noir, loading, and a library with no movies. |
 | `BrowsePage.stories.test.tsx` | The story names, each story's state, `data:` frames and no web storage. |
-| `SearchPage.tsx` | `SearchPage({ query })`: the titles matching the query, prefix matches first, under one persistent count status (#1322); "Search the library." for a blank query; "No titles match." echoing the query. Always landscape cards, so the grid does not reflow as the query narrows to series. |
+| `SearchPage.tsx` | `SearchPage({ query })`: the titles matching the query, prefix matches first, under one persistent count status (#1322); "Search the library." for a blank query; "No titles match." echoing the query. Portrait covers and a portrait skeleton, as every library card is ([ADR 0047](../../../docs/decisions/0047-every-title-card-is-a-portrait-cover.md)). |
 | `SearchPage.test.tsx` | The heading in every state, a blank query in any library state, loading, both failures, the count's wording, the results' order and links, markup in the query shown as text, no match, and the very same count status through a match, no match, a match again and a blank query. |
 | `SearchPage.stories.tsx` | Results, no results, and no query. |
 | `SearchPage.stories.test.tsx` | The story names, each story's state, `data:` frames and no web storage. |

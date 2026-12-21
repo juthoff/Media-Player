@@ -29,6 +29,10 @@
  * 11. `Portrait` is a portrait card and `PosterInLandscape` a landscape one
  *     anchored to the top (ADR 0046): the article's `title-card--portrait`
  *     and `title-card--anchor-top` classes.
+ * 12. `MoviePoster` and `MovieFrameInPortrait` are portrait cards (#110, ADR
+ *     0047), a movie on its poster and a movie on its frame: per story, the
+ *     story's presence among the composed stories and the article's
+ *     `title-card--portrait` class.
  *
  * Out of scope: the card's behaviour (`TitleCard.test.tsx`), whether a
  * `data:` image really decodes (jsdom loads no images), and the Storybook UI
@@ -37,6 +41,7 @@
  */
 import { composeStories } from "@storybook/react-vite";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { type ComponentType, createElement } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import * as stories from "./TitleCard.stories";
@@ -50,6 +55,8 @@ const EXPECTED_STORIES = [
   "Episode",
   "Expanded",
   "LongRtlTitle",
+  "MovieFrameInPortrait",
+  "MoviePoster",
   "Portrait",
   "PosterInLandscape",
   "WithImage",
@@ -103,6 +110,23 @@ describe("TitleCard stories", () => {
     expect(cropped.classList.contains("title-card--portrait")).toBe(false);
     expect(cropped.classList.contains("title-card--anchor-top")).toBe(true);
   });
+
+  it.each(["MoviePoster", "MovieFrameInPortrait"])(
+    "renders %s as a portrait card",
+    (name) => {
+      // Asserts: the story is composed; its article's title-card--portrait class.
+      const Story = (
+        composed as unknown as Record<string, ComponentType | undefined>
+      )[name];
+      expect(Story, name).toBeDefined();
+
+      const card = onlyCard(
+        render(createElement(Story as ComponentType)).container,
+      );
+
+      expect(card.classList.contains("title-card--portrait")).toBe(true);
+    },
+  );
 
   it("renders exactly one article.title-card in every story", () => {
     // Asserts: per story, the count of article.title-card.

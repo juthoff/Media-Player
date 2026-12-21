@@ -16,8 +16,8 @@ import { InfoIcon, PlayIcon } from "./icons";
 import { IsolatedText } from "./IsolatedText";
 
 /**
- * A card's shape: the landscape 16:9 card every title has, or the portrait
- * 2:3 card of a series in a list of series alone (ADR 0046).
+ * A card's shape: the landscape 16:9 card of a title in progress, or the
+ * portrait 2:3 cover every library title has in a row or grid (ADR 0047).
  */
 export type CardShape = "landscape" | "portrait";
 
@@ -66,8 +66,9 @@ export interface TitleCardProps {
  * title drawn as text over a gradient, an optional episode label and progress
  * bar. A title with no frame, or one that fails to load, gets a generated
  * placeholder with its initials instead of a broken image. With
- * `shape="portrait"` the frame is 2:3 instead, for a series' poster shown
- * whole (ADR 0046); nothing else about the card changes.
+ * `shape="portrait"` the frame is 2:3 instead, for a title's poster shown
+ * whole, or its frame cropped to fill (ADR 0047); nothing else about the
+ * card changes.
  *
  * Hovering (after a short delay, pointer devices only) or focusing the card
  * enlarges it in place and shows Play, More info, the year, the runtime and

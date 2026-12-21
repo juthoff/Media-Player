@@ -3,7 +3,6 @@ import type { components } from "@media-player/api-client";
 import type { ApiClient } from "../api/client";
 import { routeHash } from "../route";
 import { episodeLabel } from "../ui/format";
-import type { CardShape } from "../ui/TitleCard";
 import type { TitleRowItem } from "../ui/TitleRow";
 import { type LibraryTitle, seriesIdOf } from "./buildRows";
 
@@ -56,60 +55,30 @@ export function frameUrl(
 }
 
 /**
- * The shape of the cards in one list (ADR 0046): portrait where the list
- * holds series alone, so each poster shows whole, and landscape where it
- * holds a movie or nothing, so a row keeps one height.
- *
- * @param titles - The list's titles.
- * @returns The shape every card in the list is drawn in.
- *
- * @example
- * ```ts
- * const shape = listShape(row.titles);
- * row.titles.map((title) => titleCardItem(title, imageUrl, shape));
- * ```
- */
-export function listShape(titles: readonly LibraryTitle[]): CardShape {
-  return titles.length > 0 && titles.every((title) => title.type === "series")
-    ? "portrait"
-    : "landscape";
-}
-
-/**
  * The card of one library title (#1305): the card and More info open its
  * detail; Play starts a movie, while a series, whose episode to play only its
  * detail knows, plays from there.
  *
- * A series shows its portrait poster (`posterImageId`) where it has one (ADR
- * 0046): whole on a portrait card, and on a landscape card cropped to fill
- * it from the top, so no card shows bars. A series without one, or with one
- * the client refuses, shows its `imageId` in either shape. A movie's card is
- * landscape whatever shape is asked for.
+ * Every library card is a portrait cover (ADR 0047), whatever list it is in:
+ * it shows the title's portrait poster (`posterImageId`), a movie's or a
+ * series', whole. A title without one, or with one the client refuses, shows
+ * its `imageId` cropped to fill the portrait card, so a list keeps one shape.
  *
  * @param title - The title.
- * @param imageUrl - The client's URL builder for its frame.
- * @param shape - The shape of the list's cards, from {@link listShape};
- *   landscape when left out, as search results always are.
+ * @param imageUrl - The client's URL builder for its pictures.
  * @returns The row item.
  *
  * @example
  * ```ts
- * const shape = listShape(row.titles);
- * row.titles.map((title) => titleCardItem(title, boundImageUrl(client), shape));
+ * row.titles.map((title) => titleCardItem(title, boundImageUrl(client)));
  * ```
  */
 export function titleCardItem(
   title: LibraryTitle,
   imageUrl: ImageUrl,
-  shape: CardShape = "landscape",
 ): TitleRowItem {
   const { summary } = title;
   const detail = routeHash({ page: "title", type: title.type, id: summary.id });
-  const poster =
-    title.type === "series"
-      ? frameUrl(title.summary.posterImageId, imageUrl)
-      : undefined;
-  const portrait = title.type === "series" && shape === "portrait";
   return {
     key: `${title.type}/${summary.id}`,
     title: summary.title,
@@ -124,9 +93,10 @@ export function titleCardItem(
     durationSeconds:
       title.type === "movie" ? title.summary.durationSeconds : undefined,
     genres: summary.genres,
-    imageUrl: poster ?? frameUrl(summary.imageId, imageUrl),
-    shape: portrait ? "portrait" : undefined,
-    imageAnchor: poster !== undefined && !portrait ? "top" : undefined,
+    imageUrl:
+      frameUrl(summary.posterImageId, imageUrl) ??
+      frameUrl(summary.imageId, imageUrl),
+    shape: "portrait",
   };
 }
 

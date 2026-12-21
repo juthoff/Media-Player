@@ -48,23 +48,25 @@
  *     `href` of the link named `More info about Inspector Morse` (the series'
  *     title route).
  *
- * Portrait cards for series (#86), with series carrying a `posterImageId`:
- * 11. The Series row is a portrait row of each series' portrait picture, and
- *     the Movies row stays landscape: the `Series` region's
+ * Every library row is a row of portrait covers (#110, ADR 0047), with a
+ * movie and two series carrying a `posterImageId`:
+ * 11. The Series and Movies rows are portrait rows, each card on its
+ *     portrait picture where it has one: the `Series` region's
  *     `title-row--portrait` class (present), every card in it carrying
  *     `title-card--portrait`, the `src` of the `<img>` in the cards of
  *     Inspector Morse and Line of Duty (each one's `posterImageId` URL); the
- *     `Movies` region's `title-row--portrait` class (absent) and its number
- *     of `.title-card--portrait` (zero).
- * 12. A Recently added row mixing movies and series is landscape, showing a
- *     series' portrait picture from its top: the region's
- *     `title-row--portrait` class (absent), its number of
- *     `.title-card--portrait` (zero), and Inspector Morse's card's
- *     `title-card--anchor-top` class (present) and `<img>` `src` (its
- *     `posterImageId` URL).
- * 13. In a library of series only, Recently added is portrait too: the
- *     `Recently added` region's `title-row--portrait` class (present) and
- *     every card in it carrying `title-card--portrait`.
+ *     `Movies` region's `title-row--portrait` class (present), every card in
+ *     it carrying `title-card--portrait`, and the `<img>` `src` of The Third
+ *     Man's card (its `posterImageId` URL) and of Night and the City's (its
+ *     `imageId` URL, having no poster).
+ * 12. A Recently added row mixing movies and series is portrait, no picture
+ *     cropped: the region's `title-row--portrait` class (present), every
+ *     card in it carrying `title-card--portrait`, its number of
+ *     `.title-card--anchor-top` (zero), and the `<img>` `src` of Inspector
+ *     Morse's and The Third Man's cards (each one's `posterImageId` URL).
+ * 13. Continue watching keeps its own cards: the `Continue watching`
+ *     region's `title-row--portrait` class (absent) and its number of
+ *     `.title-card--portrait` (zero).
  *
  * Out of scope: how rows are built (`library/buildRows.test.ts`), the
  * billboard itself (`Billboard.test.tsx`), the cards' props
@@ -129,6 +131,16 @@ const POSTERED_SERIES: SeriesSummary[] = [
   { ...(SERIES[0] as SeriesSummary), posterImageId: "img-s1-poster" },
   { ...(SERIES[1] as SeriesSummary), posterImageId: "img-s2-poster" },
   SERIES[2] as SeriesSummary,
+];
+
+/**
+ * The movies again, The Third Man with a portrait picture of its poster
+ * (#110) and the others with none.
+ */
+const POSTERED_MOVIES: MovieSummary[] = [
+  MOVIES[0] as MovieSummary,
+  { ...(MOVIES[1] as MovieSummary), posterImageId: "img-m2-poster" },
+  MOVIES[2] as MovieSummary,
 ];
 
 /** Two titles in progress: a movie and an episode. */
@@ -439,10 +451,10 @@ describe("HomePage", () => {
     ).toBe(routeHash({ page: "title", type: "series", id: "s1" }));
   });
 
-  it("draws the Series row as portrait cards of each series' portrait picture, and the Movies row landscape", async () => {
-    // Asserts: the Series region's title-row--portrait class, its cards' title-card--portrait, two cards' img src; the Movies region's title-row--portrait class and its count of .title-card--portrait.
+  it("draws the Series and Movies rows as portrait cards, each on its portrait picture where it has one", async () => {
+    // Asserts: per region (Series, Movies), its title-row--portrait class and its cards' title-card--portrait; the img src of Inspector Morse's, Line of Duty's, The Third Man's and Night and the City's cards.
     const { client } = listingClient({
-      movies: MOVIES,
+      movies: POSTERED_MOVIES,
       series: POSTERED_SERIES,
       getMovie,
     });
@@ -461,14 +473,22 @@ describe("HomePage", () => {
       cardIn(series, "Line of Duty").querySelector("img")?.getAttribute("src"),
     ).toBe(frameSrc("img-s2-poster"));
     const movies = screen.getByRole("region", { name: "Movies" });
-    expect(movies.classList.contains("title-row--portrait")).toBe(false);
-    expect(movies.querySelectorAll(".title-card--portrait").length).toBe(0);
+    expect(movies.classList.contains("title-row--portrait")).toBe(true);
+    expect(portraitCards(movies)).toEqual([true, true, true]);
+    expect(
+      cardIn(movies, "The Third Man").querySelector("img")?.getAttribute("src"),
+    ).toBe(frameSrc("img-m2-poster"));
+    expect(
+      cardIn(movies, "Night and the City")
+        .querySelector("img")
+        ?.getAttribute("src"),
+    ).toBe(frameSrc("img-m3"));
   });
 
-  it("draws a Recently added row of movies and series landscape, a series' portrait picture anchored at its top", async () => {
-    // Asserts: the Recently added region's title-row--portrait class and count of .title-card--portrait; Inspector Morse's card's title-card--anchor-top class and img src.
+  it("draws a Recently added row of movies and series as portrait cards, none cropped", async () => {
+    // Asserts: the Recently added region's title-row--portrait class, its cards' title-card--portrait, its count of .title-card--anchor-top; Inspector Morse's and The Third Man's img src.
     const { client } = listingClient({
-      movies: MOVIES,
+      movies: POSTERED_MOVIES,
       series: POSTERED_SERIES,
       getMovie,
     });
@@ -478,26 +498,35 @@ describe("HomePage", () => {
     const recent = await screen.findByRole("region", {
       name: "Recently added",
     });
-    expect(recent.classList.contains("title-row--portrait")).toBe(false);
-    expect(recent.querySelectorAll(".title-card--portrait").length).toBe(0);
-    const morse = cardIn(recent, "Inspector Morse");
-    expect(morse.classList.contains("title-card--anchor-top")).toBe(true);
-    expect(morse.querySelector("img")?.getAttribute("src")).toBe(
-      frameSrc("img-s1-poster"),
-    );
+    expect(recent.classList.contains("title-row--portrait")).toBe(true);
+    expect(portraitCards(recent)).toEqual([true, true, true, true, true, true]);
+    expect(recent.querySelectorAll(".title-card--anchor-top").length).toBe(0);
+    expect(
+      cardIn(recent, "Inspector Morse")
+        .querySelector("img")
+        ?.getAttribute("src"),
+    ).toBe(frameSrc("img-s1-poster"));
+    expect(
+      cardIn(recent, "The Third Man").querySelector("img")?.getAttribute("src"),
+    ).toBe(frameSrc("img-m2-poster"));
   });
 
-  it("draws Recently added as portrait cards in a library of series only", async () => {
-    // Asserts: the Recently added region's title-row--portrait class; its cards' title-card--portrait.
-    const { client } = listingClient({ series: POSTERED_SERIES });
+  it("keeps Continue watching out of the portrait covers", async () => {
+    // Asserts: the Continue watching region's title-row--portrait class and its count of .title-card--portrait.
+    const { client } = listingClient({
+      movies: POSTERED_MOVIES,
+      series: POSTERED_SERIES,
+      continueWatching: SERIES_CONTINUE,
+      getMovie,
+    });
 
     renderHome(client);
 
-    const recent = await screen.findByRole("region", {
-      name: "Recently added",
+    const row = await screen.findByRole("region", {
+      name: "Continue watching",
     });
-    expect(recent.classList.contains("title-row--portrait")).toBe(true);
-    expect(portraitCards(recent)).toEqual([true, true, true]);
+    expect(row.classList.contains("title-row--portrait")).toBe(false);
+    expect(row.querySelectorAll(".title-card--portrait").length).toBe(0);
   });
 
   it("isolates a genre row's heading", async () => {

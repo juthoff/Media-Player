@@ -1,7 +1,8 @@
 /**
  * Storybook stories for {@link TitleCard}: a card with a frame, without one,
  * with a frame that fails to load, with progress, an episode, a long
- * right-to-left title, and the expanded state. Frames are inline SVG `data:`
+ * right-to-left title, the expanded state, and portrait covers: a series', a
+ * movie's poster and a movie's frame cropped to fill. Frames are inline SVG `data:`
  * URLs, never a request to a server. `TitleCard.stories.test.tsx` renders
  * each story under Vitest.
  *
@@ -99,12 +100,33 @@ export const Expanded: Story = {
   args: { imageUrl: fixtureFrame(280, 20), expanded: true },
 };
 
-/** A series in a list of series alone (ADR 0046): the 2:3 frame of its poster. */
+/** A series' card in any list (ADR 0047): the 2:3 frame of its poster, whole. */
 export const Portrait: Story = {
   args: {
     title: "Inspector Morse",
     imageUrl: fixtureFrame(20, 200),
     placeholderSeed: "s-1",
+    shape: "portrait",
+  },
+};
+
+/** A movie's card in any list (ADR 0047): the 2:3 frame of its poster, whole. */
+export const MoviePoster: Story = {
+  args: {
+    imageUrl: fixtureFrame(30, 260),
+    shape: "portrait",
+  },
+};
+
+/**
+ * A movie without a poster (ADR 0047): its 16:9 frame cropped to fill the
+ * portrait card, so the list keeps one shape.
+ */
+export const MovieFrameInPortrait: Story = {
+  args: {
+    title: "Night and the City",
+    imageUrl: fixtureFrame(250, 30),
+    placeholderSeed: "m-7",
     shape: "portrait",
   },
 };
