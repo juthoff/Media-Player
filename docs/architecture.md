@@ -32,6 +32,8 @@ the cover of the season the household is in when the series is read
 ([0045](decisions/0045-a-series-shows-its-current-seasons-cover.md), #86),
 and composes each poster a second time into the 2:3 portrait a series' `posterImageId` names
 ([0046](decisions/0046-a-series-card-is-portrait-and-shows-the-poster.md), #86),
+and a film's poster file into the same portrait, which a movie's `posterImageId` names
+([0047](decisions/0047-every-title-card-is-a-portrait-cover.md), #109),
 and converts each text subtitle track — embedded or a
 sidecar — to the WebVTT a scan caches beside it
 ([0019](decisions/0019-select-tracks-in-the-player-and-convert-subtitles-once-at-scan-time.md),

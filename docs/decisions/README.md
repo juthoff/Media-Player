@@ -65,6 +65,7 @@ kind: it gathers a decision first recorded in a code comment and the contract.
 | [0044](0044-read-a-series-poster-as-the-series-image.md) | Read a series' poster file as the series' image, and as the cover of a season without its own |
 | [0045](0045-a-series-shows-its-current-seasons-cover.md) | A series shows the cover of the season the household is in, and stores its first season's when it has no poster of its own |
 | [0046](0046-a-series-card-is-portrait-and-shows-the-poster.md) | A series card is portrait and shows the poster, composed a second time as a 2:3 picture with nothing around it |
+| [0047](0047-every-title-card-is-a-portrait-cover.md) | Every title card is a portrait cover: a film reads its own poster, sidecar before embedded art, and every row and grid is portrait |
 
 ## Writing a new one
 

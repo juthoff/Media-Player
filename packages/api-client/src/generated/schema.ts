@@ -1446,6 +1446,18 @@ export interface components {
             /** @description The thumbnail to fetch from `getImage`. Omitted until a scan has generated one. */
             imageId?: components["schemas"]["Id"];
             /**
+             * @description The movie's portrait picture, to fetch from `getImage`: a 2:3
+             *     picture (480x720) the server composed from the movie's poster
+             *     file, cropped to that shape with nothing added around it, for a
+             *     client that shows a movie as a portrait card. The poster file is
+             *     `<video name>-poster` beside the video, else `poster`, `folder` or
+             *     `cover` in the video's own folder when that folder holds no other
+             *     movie, each as `.jpg`, `.jpeg` or `.png`. Omitted where no poster
+             *     file reaches the movie; `imageId`, a frame of the video, is then
+             *     all a client has to show. `imageId` stays that frame either way.
+             */
+            posterImageId?: components["schemas"]["Id"];
+            /**
              * @description The movie's genres, from the genre tag embedded in its file or failing
              *     that its `.nfo` sidecar, as `Genres` describes. Omitted when neither
              *     names any — never sent empty — and cleared by the next scan once both

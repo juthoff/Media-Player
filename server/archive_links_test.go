@@ -5,7 +5,7 @@
 // `github.com/juthoff/Media-Player/issues/<n>` or `.../pull/<n>` with an old
 // number therefore now points at the wrong item, or at nothing; it has to name
 // `Media-Player-archive` instead, keeping the number. The old repository's
-// numbers ran from #1 past #1600 and this one's are still below #100, so a
+// numbers ran from #1 past #1600 and this one's are still below #1000, so a
 // number at or above oldRepoFirstNumber can only be an old one; a lower one
 // may be either.
 //
@@ -22,8 +22,8 @@
 //     alone, without the full stop
 //  3. the same number under Media-Player-archive — checks: no links
 //  4. a new-repo link, issues/10 — checks: no links
-//  5. issues/99, one below the floor — checks: no links
-//  6. issues/100, the floor itself — checks: the issues/100 link
+//  5. issues/999, one below the floor — checks: no links
+//  6. issues/1000, the floor itself — checks: the issues/1000 link
 //  7. the issues/NN placeholder — checks: no links
 //  8. two old links and a new one on one line — checks: both old links, in
 //     the order they appear, and not the new one
@@ -62,8 +62,9 @@ const archiveRepo = "github.com/juthoff/" + "Media-Player-archive/"
 // oldRepoFirstNumber is the lowest issue or pull request number oldRepoLinks
 // treats as the old repository's. It sits above every number this repository
 // has used so far, and has to be raised before this repository's own reach it
-// (see TestNoTrackedFileLinksAnOldIssue).
-const oldRepoFirstNumber = 100
+// (see TestNoTrackedFileLinksAnOldIssue). Raised from 100 when this
+// repository's own numbers passed it (#109).
+const oldRepoFirstNumber = 1000
 
 // repoLink matches a link to an issue or pull request of this repository by
 // its host path, capturing the number. The slash after Media-Player keeps
@@ -124,13 +125,13 @@ func TestOldRepoLinks(t *testing.T) {
 		},
 		{
 			name: "number one below the floor is not reported",
-			text: "https://" + thisRepo + "issues/" + "99",
+			text: "https://" + thisRepo + "issues/" + "999",
 			want: nil,
 		},
 		{
 			name: "number at the floor is reported",
-			text: "https://" + thisRepo + "issues/" + "100",
-			want: []string{thisRepo + "issues/" + "100"},
+			text: "https://" + thisRepo + "issues/" + "1000",
+			want: []string{thisRepo + "issues/" + "1000"},
 		},
 		{
 			name: "NN placeholder is not reported",
@@ -181,9 +182,11 @@ func TestOldRepoLinks(t *testing.T) {
 // told apart from a link to this repository's own #8, so it passes unnoticed.
 // The old repository had such links too (#8 to #99, about thirty of them when
 // #14 repointed them); each was checked by hand against this repository's own
-// numbers, and a new link below the floor still needs that check.
+// numbers, and a new link below the floor still needs that check. When the
+// floor was raised from 100 to 1000 (#109) no tracked file held a link from
+// 100 to 999, since the scan at 100 had passed.
 // The floor holds only while this repository's own numbers stay below it, and
-// must be raised before its issues and pull requests reach #100.
+// must be raised before its issues and pull requests reach #1000.
 func TestNoTrackedFileLinksAnOldIssue(t *testing.T) {
 	t.Parallel()
 

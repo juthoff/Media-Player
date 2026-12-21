@@ -11,6 +11,9 @@ landscape 16:9 card", for a list that holds only series; the rest of 0036 stands
 composed, stored and chosen as they say, and this record adds a second picture beside it, found and
 chosen the same way.
 
+Amended by [0047](0047-every-title-card-is-a-portrait-cover.md): a film has a portrait too, and
+every list, mixed rows and search included, is drawn as portrait cards.
+
 ## Context
 
 A poster is portrait and every card was 16:9. 0043 filled the difference with a blurred copy of the

@@ -25,8 +25,8 @@
 //     season00, season0, four digits, season-specials (season 0), and any
 //     case of name and extension
 //  3. everything else is not a poster this server reads — checks: the ok
-//     result is false, and the zero posterKey, for any poster, folder or
-//     cover shape in a movie library; any of the three at the root or three
+//     result is false, and the zero posterKey, for any of the three at the
+//     root or three
 //     folders deep; a numbered poster inside a season folder or at the root;
 //     another image extension; another artwork name (fanart, banner,
 //     landscape); a numbered name with cover rather than poster;
@@ -117,6 +117,42 @@
 //     capital I that Unicode lowercases to i (not a poster), and in ASCII
 //     capitals (the specials' poster)
 //
+// A movie library's posters (#109, ADR 0047): a film's portrait is composed
+// from <video stem>-poster beside it, else from poster, folder or cover in a
+// folder that holds that film alone.
+//  15. posterFor reads a movie library's posters by the two rules, and a
+//     series library's answers do not change — checks: the ok result and
+//     posterKey.movieFile (the stem's relative path as written, the stem
+//     alone at the root) for <stem>-poster in any case and any extension of
+//     the three, at the root, one and two folders deep; posterKey.movieFolder
+//     (the folder's relative path as written) for poster, folder and cover in
+//     any case, one and two folders deep; and the zero key for a folder poster
+//     at the root, a GIF, a text file, an empty stem, no extension, another
+//     artwork name, -cover in place of -poster, an empty folder name anywhere
+//     in the path (a folder poster at the root or below a real folder, a
+//     stem poster at the root or below a real folder), and a <stem>-poster in
+//     a series library
+//  16. covers.movie answers what a film's PosterID holds without composing
+//     wherever it can — checks: the *string it returns and its error, for a
+//     nil covers (the stored value), an empty covers (nil), a stem poster the
+//     walk could not stat (the stored value, and no fall back to a statted
+//     folder poster beside it), a statted stem poster (library.ErrNoImageIDKey,
+//     proving it was asked), a statted folder poster of a film alone in its
+//     folder (library.ErrNoImageIDKey) and of a film that is not (nil, not
+//     asked), an unstatted folder poster (the stored value), another film's
+//     stem poster (nil, not asked), a film at the root beside a folder's poster
+//     (nil, not asked), a cancelled context (the stored value), a covers that
+//     cannot compose (the stored value while a poster is there, nil when none
+//     is), and outcomes already settled this scan: a ready stem or folder
+//     poster (its portrait), a refused stem poster (nil, even with a stored
+//     value and a ready folder poster beside it), and a ready folder poster
+//     of a film that is not alone in its folder (nil)
+//  17. the keys a film looks under are claimed, so reportUnmatched names only
+//     the movie posters no film looked for — checks: the unmatchedPosterMessage
+//     records' file attributes, for a stem poster and a folder poster a lone
+//     film looked under, a stem poster of no film, a folder poster in a folder
+//     of two films, and a stem poster of one of those two
+//
 // Out of scope:
 //   - Whether the folder a poster sits in is a season folder naming
 //     understands. posterFor is handed a path, not the parsed series; which
@@ -162,7 +198,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
-// TestPosterFor covers scenarios 1 to 3, 7 and 14. See the file header.
+// TestPosterFor covers scenarios 1 to 3, 7, 14 and 15. See the file header.
 func TestPosterFor(t *testing.T) {
 	t.Parallel()
 
@@ -367,37 +403,175 @@ func TestPosterFor(t *testing.T) {
 			wantOK:  true,
 		},
 
-		// Scenario 3: not a poster this server reads.
+		// Scenario 15: a movie library's posters (#109, ADR 0047). Before
+		// #109 every one of these was no poster: a movie library had none.
 		{
-			name:    "poster.jpg inside a folder of a movie library",
-			relPath: "Dark/Staffel 01/poster.jpg",
+			name:    "a film's <stem>-poster.jpg beside it in its folder",
+			relPath: "Film/Film-poster.jpg",
 			kind:    library.TypeMovie,
+			wantKey: posterKey{movieFile: "Film/Film"},
+			wantOK:  true,
 		},
 		{
-			name:    "season01-poster.jpg in a folder of a movie library",
+			name:    "a <stem>-poster.JPG beside a film at the library root, the stem alone",
+			relPath: "Film-poster.JPG",
+			kind:    library.TypeMovie,
+			wantKey: posterKey{movieFile: "Film"},
+			wantOK:  true,
+		},
+		{
+			name:    "a stem with spaces, brackets and a year, kept as written",
+			relPath: "Film (2001)/Film (2001)-poster.jpeg",
+			kind:    library.TypeMovie,
+			wantKey: posterKey{movieFile: "Film (2001)/Film (2001)"},
+			wantOK:  true,
+		},
+		{
+			name:    "-POSTER.PNG in upper case folds, the stem keeps its case",
+			relPath: "Film/Der Film-POSTER.PNG",
+			kind:    library.TypeMovie,
+			wantKey: posterKey{movieFile: "Film/Der Film"},
+			wantOK:  true,
+		},
+		{
+			name:    "a <stem>-poster two folders deep",
+			relPath: "Sammlung/Teil 1/Film-poster.png",
+			kind:    library.TypeMovie,
+			wantKey: posterKey{movieFile: "Sammlung/Teil 1/Film"},
+			wantOK:  true,
+		},
+		{
+			// The stem rule reads any name ending in -poster: season01 is a
+			// film's stem like any other in a movie library.
+			name:    "season01-poster.jpg in a folder of a movie library is the poster of a film season01",
 			relPath: "Dark/season01-poster.jpg",
 			kind:    library.TypeMovie,
+			wantKey: posterKey{movieFile: "Dark/season01"},
+			wantOK:  true,
 		},
 		{
-			name:    "a film's own poster.jpg in a movie library",
+			name:    "a film folder's poster.jpg",
+			relPath: "Film/poster.jpg",
+			kind:    library.TypeMovie,
+			wantKey: posterKey{movieFolder: "Film"},
+			wantOK:  true,
+		},
+		{
+			name:    "a film folder's folder.png",
+			relPath: "Film/folder.png",
+			kind:    library.TypeMovie,
+			wantKey: posterKey{movieFolder: "Film"},
+			wantOK:  true,
+		},
+		{
+			name:    "a film folder's Cover.jpeg in mixed case",
+			relPath: "Film/Cover.jpeg",
+			kind:    library.TypeMovie,
+			wantKey: posterKey{movieFolder: "Film"},
+			wantOK:  true,
+		},
+		{
+			name:    "a film's own poster.jpg in a folder named with a year",
 			relPath: "Casablanca (1942)/poster.jpg",
 			kind:    library.TypeMovie,
+			wantKey: posterKey{movieFolder: "Casablanca (1942)"},
+			wantOK:  true,
 		},
 		{
-			name:    "a film's own folder.jpg in a movie library",
-			relPath: "Casablanca (1942)/folder.jpg",
-			kind:    library.TypeMovie,
-		},
-		{
-			name:    "a film's own cover.jpg in a movie library",
-			relPath: "Casablanca (1942)/cover.jpg",
-			kind:    library.TypeMovie,
-		},
-		{
-			name:    "cover.jpg two folders deep in a movie library",
+			name:    "a folder poster two folders deep is that folder's",
 			relPath: "Sammlung/Teil 1/cover.jpg",
 			kind:    library.TypeMovie,
+			wantKey: posterKey{movieFolder: "Sammlung/Teil 1"},
+			wantOK:  true,
 		},
+		{
+			name:    "poster.jpg at a movie library's root is no film's",
+			relPath: "poster.jpg",
+			kind:    library.TypeMovie,
+		},
+		{
+			name:    "folder.png at a movie library's root is no film's",
+			relPath: "folder.png",
+			kind:    library.TypeMovie,
+		},
+		{
+			name:    "a GIF folder poster in a movie library",
+			relPath: "Film/poster.gif",
+			kind:    library.TypeMovie,
+		},
+		{
+			name:    "a GIF <stem>-poster in a movie library",
+			relPath: "Film/Film-poster.gif",
+			kind:    library.TypeMovie,
+		},
+		{
+			name:    "a text file in a movie library",
+			relPath: "Film/sub/x.txt",
+			kind:    library.TypeMovie,
+		},
+		{
+			name:    "-poster.jpg with an empty stem at the root",
+			relPath: "-poster.jpg",
+			kind:    library.TypeMovie,
+		},
+		{
+			name:    "-poster.jpg with an empty stem in a folder",
+			relPath: "Film/-poster.jpg",
+			kind:    library.TypeMovie,
+		},
+		{
+			name:    "a stem poster with no extension",
+			relPath: "Film/Film-poster",
+			kind:    library.TypeMovie,
+		},
+		{
+			name:    "fanart.jpg in a film folder",
+			relPath: "Film/fanart.jpg",
+			kind:    library.TypeMovie,
+		},
+		{
+			name:    "a stem followed by -cover rather than -poster",
+			relPath: "Film/Film-cover.jpg",
+			kind:    library.TypeMovie,
+		},
+		{
+			name:    "a film folder poster under an empty folder name",
+			relPath: "/poster.jpg",
+			kind:    library.TypeMovie,
+		},
+		{
+			// Without the empty-segment refusal this is movieFolder "Film/",
+			// a folder no film's path.Dir ever names.
+			name:    "a film folder poster under an empty folder name below a real one",
+			relPath: "Film//poster.jpg",
+			kind:    library.TypeMovie,
+		},
+		{
+			// Without the refusal this is movieFile "/Film", a stem no
+			// relative video path carries.
+			name:    "a stem poster under an empty folder name at the root",
+			relPath: "/Film-poster.jpg",
+			kind:    library.TypeMovie,
+		},
+		{
+			name:    "a stem poster under an empty folder name below a real one",
+			relPath: "Film//Film-poster.jpg",
+			kind:    library.TypeMovie,
+		},
+		{
+			// A series library's answers are unchanged: the stem rule is the
+			// movie library's alone.
+			name:    "a <stem>-poster.jpg in a series library",
+			relPath: "Dark/Dark-poster.jpg",
+			kind:    library.TypeSeries,
+		},
+		{
+			name:    "a <stem>-poster.jpg in a season folder of a series library",
+			relPath: "Dark/Staffel 01/Dark-poster.jpg",
+			kind:    library.TypeSeries,
+		},
+
+		// Scenario 3: not a poster this server reads.
 		{
 			name:    "poster.jpg at the library root",
 			relPath: "poster.jpg",
@@ -614,7 +788,8 @@ func TestPosterFor(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			// Attributes checked: the ok result, and posterKey.series,
-			// posterKey.folder, posterKey.number and posterKey.whole.
+			// posterKey.folder, posterKey.number, posterKey.whole,
+			// posterKey.movieFile and posterKey.movieFolder.
 			t.Parallel()
 
 			gotKey, gotOK := posterFor(tc.relPath, tc.kind)
@@ -1589,11 +1764,11 @@ func TestPosterImagesPortraitFor(t *testing.T) {
 
 // unmatchedPosterMessage is the msg of the INFO record reportUnmatched logs
 // for each poster it names.
-const unmatchedPosterMessage = "a poster matched no indexed series or season"
+const unmatchedPosterMessage = "a poster matched no indexed title"
 
 // morePostersMessage is the msg of the one INFO record reportUnmatched logs
 // for the posters it did not name, counting them.
-const morePostersMessage = "more posters matched no indexed series or season"
+const morePostersMessage = "more posters matched no indexed title"
 
 // numberedPosters returns count statted numbered posters of the series Dark,
 // for seasons first, first+1 and so on, keyed as postersByKey keys them, and
@@ -1720,6 +1895,345 @@ func TestPosterReportUnmatched(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// movieCovers is handBuiltCovers for a movie root, named Filme: the same
+// refused image-id key, so any poster covers.movie asks cover to compose comes
+// back as library.ErrNoImageIDKey, proof it was asked for.
+func movieCovers(t *testing.T, posters map[posterKey]walkedPoster, withCache bool) *covers {
+	t.Helper()
+
+	c := handBuiltCovers(t, posters, withCache)
+	c.rp.lib.Name = "Filme"
+	c.rp.lib.Type = library.TypeMovie
+	return c
+}
+
+// TestPosterCoversMovie covers scenario 16. See the file header.
+//
+// The rows under "settled" seed covers.settled with an outcome, as settle
+// remembers one, so the answer for a poster already composed, refused or found
+// this scan is read without a thumbnailer. They assume a film's poster settles
+// as a season's does, one settledCover per key, with the portrait's identifier
+// in posterImages.portrait and coverReady as its outcome: a film has no 16:9
+// cover (ADR 0047), so posterImages.cover is left empty.
+func TestPosterCoversMovie(t *testing.T) {
+	t.Parallel()
+
+	// stored is the portrait the film's row held before this scan.
+	stored := library.PrefixImage + "_storedfilmportraitstoredfi"
+	// made is a portrait this scan composed or found in the cache.
+	made := library.PrefixImage + "_madefilmportraitmadefilmpo"
+	// madeFolder is the folder poster's portrait, told apart from made.
+	madeFolder := library.PrefixImage + "_madefolderportraitmadefold"
+
+	// The film every row but two asks about, and the keys its posters sit
+	// under: its stem's and its folder's.
+	const film = "Film (2001)/Film (2001).mkv"
+	stemKey := posterKey{movieFile: "Film (2001)/Film (2001)"}
+	folderKey := posterKey{movieFolder: "Film (2001)"}
+	const (
+		stemPath   = "Film (2001)/Film (2001)-poster.jpg"
+		folderPath = "Film (2001)/poster.jpg"
+	)
+
+	tests := []struct {
+		// name is the subtest's title.
+		name string
+		// nilCovers hands movie a nil *covers, a scan that cannot say which
+		// posters exist.
+		nilCovers bool
+		// noCache builds the covers without a cache directory, a scan that
+		// knows its posters but cannot compose them.
+		noCache bool
+		// posters is the covers' poster set when nilCovers is false.
+		posters map[posterKey]walkedPoster
+		// settled seeds covers.settled, as settle would have left it.
+		settled map[posterKey]settledCover
+		// relPath is the film's video; empty means film.
+		relPath string
+		// alone is whether the film's folder holds no other film.
+		alone bool
+		// stored is the film row's PosterID before this scan.
+		stored *string
+		// cancelled runs movie under a context already cancelled.
+		cancelled bool
+		// want is the PosterID movie must return. Not compared when wantErr
+		// is set.
+		want *string
+		// wantErr is the error movie must return, matched with errors.Is.
+		wantErr error
+	}{
+		{
+			name:      "a nil covers keeps the stored portrait",
+			nilCovers: true,
+			alone:     true,
+			stored:    &stored,
+			want:      &stored,
+		},
+		{
+			name:      "a nil covers keeps a film with no portrait without one",
+			nilCovers: true,
+			alone:     true,
+		},
+		{
+			name:   "an empty covers clears the stored portrait",
+			alone:  true,
+			stored: &stored,
+		},
+		{
+			name:    "a stem poster the walk could not stat keeps the stored portrait",
+			posters: map[posterKey]walkedPoster{stemKey: unstatted(stemPath)},
+			stored:  &stored,
+			want:    &stored,
+		},
+		{
+			// A fall back to the folder poster would compose it, and under the
+			// refused key that is an error.
+			name: "an unstatted stem poster decides before the folder poster is asked",
+			posters: map[posterKey]walkedPoster{
+				stemKey:   unstatted(stemPath),
+				folderKey: statted(folderPath),
+			},
+			alone:  true,
+			stored: &stored,
+			want:   &stored,
+		},
+		{
+			name:    "a statted stem poster is asked for",
+			posters: map[posterKey]walkedPoster{stemKey: statted(stemPath)},
+			stored:  &stored,
+			wantErr: library.ErrNoImageIDKey,
+		},
+		{
+			name:    "a statted folder poster is asked for by a film alone in its folder",
+			posters: map[posterKey]walkedPoster{folderKey: statted(folderPath)},
+			alone:   true,
+			stored:  &stored,
+			wantErr: library.ErrNoImageIDKey,
+		},
+		{
+			name:    "a folder poster is not asked for by a film that shares its folder",
+			posters: map[posterKey]walkedPoster{folderKey: statted(folderPath)},
+			stored:  &stored,
+		},
+		{
+			name:    "a folder poster the walk could not stat keeps the stored portrait",
+			posters: map[posterKey]walkedPoster{folderKey: unstatted(folderPath)},
+			alone:   true,
+			stored:  &stored,
+			want:    &stored,
+		},
+		{
+			name: "another film's stem poster is not asked for",
+			posters: map[posterKey]walkedPoster{
+				{movieFile: "Film (2001)/Anderer Film"}: statted("Film (2001)/Anderer Film-poster.jpg"),
+			},
+			alone:  true,
+			stored: &stored,
+		},
+		{
+			name:    "a stem poster is matched by the stem as written, whatever the video's extension case",
+			posters: map[posterKey]walkedPoster{stemKey: statted(stemPath)},
+			relPath: "Film (2001)/Film (2001).MKV",
+			wantErr: library.ErrNoImageIDKey,
+		},
+		{
+			name:    "a film at the root is reached by its stem poster",
+			posters: map[posterKey]walkedPoster{{movieFile: "Solo"}: statted("Solo-poster.jpg")},
+			relPath: "Solo.mp4",
+			alone:   true,
+			wantErr: library.ErrNoImageIDKey,
+		},
+		{
+			// posterFor never makes these keys, since a poster at the root is no
+			// film's; they are what a film at the root would look under if its
+			// folder were taken as path.Dir's "." or as "". Statted, so asking
+			// for either is an error.
+			name: "a film at the root is not reached by a folder poster",
+			posters: map[posterKey]walkedPoster{
+				{movieFolder: "."}: statted("poster.jpg"),
+				{movieFolder: ""}:  statted("folder.jpg"),
+			},
+			relPath: "Solo.mp4",
+			alone:   true,
+			stored:  &stored,
+		},
+		{
+			name:      "a cancelled scan keeps the stored portrait",
+			posters:   map[posterKey]walkedPoster{stemKey: statted(stemPath)},
+			stored:    &stored,
+			cancelled: true,
+			want:      &stored,
+		},
+		{
+			// Statted under the refused key: a nil error is cover keeping the
+			// poster without reaching the key, as it does with no cache.
+			name:    "a covers that cannot compose keeps the stored portrait while the stem poster is there",
+			noCache: true,
+			posters: map[posterKey]walkedPoster{stemKey: statted(stemPath)},
+			stored:  &stored,
+			want:    &stored,
+		},
+		{
+			name:    "a covers that cannot compose keeps the stored portrait while the folder poster is there",
+			noCache: true,
+			posters: map[posterKey]walkedPoster{folderKey: statted(folderPath)},
+			alone:   true,
+			stored:  &stored,
+			want:    &stored,
+		},
+		{
+			name:    "a covers that cannot compose clears the portrait of a film no poster reaches",
+			noCache: true,
+			posters: map[posterKey]walkedPoster{
+				{movieFile: "Film (2001)/Anderer Film"}: statted("Film (2001)/Anderer Film-poster.jpg"),
+			},
+			alone:  true,
+			stored: &stored,
+		},
+		{
+			name:    "settled: a ready stem poster gives its portrait",
+			posters: map[posterKey]walkedPoster{stemKey: statted(stemPath)},
+			settled: map[posterKey]settledCover{stemKey: {ids: posterImages{portrait: made}, outcome: coverReady}},
+			stored:  &stored,
+			want:    &made,
+		},
+		{
+			name:    "settled: a ready folder poster gives a film alone in its folder its portrait",
+			posters: map[posterKey]walkedPoster{folderKey: statted(folderPath)},
+			settled: map[posterKey]settledCover{folderKey: {ids: posterImages{portrait: madeFolder}, outcome: coverReady}},
+			alone:   true,
+			want:    &madeFolder,
+		},
+		{
+			name:    "settled: a ready folder poster gives a film that shares its folder nothing",
+			posters: map[posterKey]walkedPoster{folderKey: statted(folderPath)},
+			settled: map[posterKey]settledCover{folderKey: {ids: posterImages{portrait: madeFolder}, outcome: coverReady}},
+			stored:  &stored,
+		},
+		{
+			name:    "settled: a refused stem poster clears the stored portrait",
+			posters: map[posterKey]walkedPoster{stemKey: statted(stemPath)},
+			settled: map[posterKey]settledCover{stemKey: {outcome: coverRefused}},
+			alone:   true,
+			stored:  &stored,
+		},
+		{
+			// The nearest file decides, also when it is refused.
+			name: "settled: a refused stem poster does not fall back to a ready folder poster",
+			posters: map[posterKey]walkedPoster{
+				stemKey:   statted(stemPath),
+				folderKey: statted(folderPath),
+			},
+			settled: map[posterKey]settledCover{
+				stemKey:   {outcome: coverRefused},
+				folderKey: {ids: posterImages{portrait: madeFolder}, outcome: coverReady},
+			},
+			alone:  true,
+			stored: &stored,
+		},
+		{
+			name: "settled: a ready stem poster wins over a ready folder poster",
+			posters: map[posterKey]walkedPoster{
+				stemKey:   statted(stemPath),
+				folderKey: statted(folderPath),
+			},
+			settled: map[posterKey]settledCover{
+				stemKey:   {ids: posterImages{portrait: made}, outcome: coverReady},
+				folderKey: {ids: posterImages{portrait: madeFolder}, outcome: coverReady},
+			},
+			alone: true,
+			want:  &made,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the *string movie returns, and its error.
+			t.Parallel()
+
+			var c *covers
+			if !tc.nilCovers {
+				c = movieCovers(t, tc.posters, !tc.noCache)
+				maps.Copy(c.settled, tc.settled)
+			}
+			ctx := t.Context()
+			if tc.cancelled {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+			relPath := tc.relPath
+			if relPath == "" {
+				relPath = film
+			}
+
+			got, err := c.movie(ctx, relPath, tc.alone, tc.stored)
+
+			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
+				t.Errorf("movie(%q, alone=%v) error = %v, want %v", relPath, tc.alone, err, tc.wantErr)
+			}
+			if tc.wantErr != nil {
+				return
+			}
+			if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+				t.Errorf("movie(%q, alone=%v) = %s, want %s", relPath, tc.alone, showCover(got), showCover(tc.want))
+			}
+		})
+	}
+}
+
+// TestPosterCoversMovieClaims covers scenario 17. See the file header.
+func TestPosterCoversMovieClaims(t *testing.T) {
+	t.Parallel()
+
+	// Unstatted, and no cache: every poster a film asks for is kept without
+	// composing, so the only effect under test is what was claimed.
+	c, logged := recordingCovers(t, map[posterKey]walkedPoster{
+		{movieFile: "Film/Film"}:  unstatted("Film/Film-poster.jpg"),
+		{movieFolder: "Film"}:     unstatted("Film/poster.jpg"),
+		{movieFile: "Film/Other"}: unstatted("Film/Other-poster.jpg"),
+		{movieFolder: "Pair"}:     unstatted("Pair/folder.jpg"),
+		{movieFile: "Pair/A"}:     unstatted("Pair/A-poster.jpg"),
+	}, false)
+	c.rp.lib.Name = "Filme"
+	c.rp.lib.Type = library.TypeMovie
+
+	// Film is alone in its folder; Pair holds two films, A and B.
+	for _, ask := range []struct {
+		// relPath is the film's video.
+		relPath string
+		// alone is whether its folder holds no other film.
+		alone bool
+	}{
+		{"Film/Film.mkv", true},
+		{"Pair/A.mkv", false},
+		{"Pair/B.mkv", false},
+	} {
+		if _, err := c.movie(t.Context(), ask.relPath, ask.alone, nil); err != nil {
+			t.Fatalf("movie(%q) = %v, want nil — with no cache cover keeps the poster before the image-id "+
+				"key is reached", ask.relPath, err)
+		}
+	}
+
+	c.reportUnmatched(t.Context())
+
+	// Attributes checked: the unmatchedPosterMessage records' file attributes.
+	var gotFiles []string
+	for _, record := range posterLogRecords(t, logged, unmatchedPosterMessage) {
+		file, _ := record.fields["file"].(string)
+		gotFiles = append(gotFiles, file)
+	}
+	// Film/Film-poster.jpg and Film/poster.jpg were looked under by Film, the
+	// second though the first took precedence; Pair/A-poster.jpg by A. No
+	// film named Other exists, and Pair/folder.jpg is the poster of neither
+	// of the two films sharing Pair.
+	want := []string{"Film/Other-poster.jpg", "Pair/folder.jpg"}
+	if !slices.Equal(gotFiles, want) {
+		t.Errorf("reportUnmatched named %q, want %q — a film claims the keys it looks under, its stem's "+
+			"always and its folder's when it is alone there", gotFiles, want)
 	}
 }
 

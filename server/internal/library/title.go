@@ -75,7 +75,13 @@ type Movie struct {
 	// that a list page can render without a second query per row.
 	DurationSeconds *float64
 	// ImageID is the cached thumbnail, absent until a scan has generated one.
+	// It stays the film's frame whether or not the film has a poster (ADR
+	// 0047).
 	ImageID *string
+	// PosterID is the film's portrait picture, composed from its poster file:
+	// <video name>-poster beside it, else poster, folder or cover in a folder
+	// that holds no other film (ADR 0047). Nil for a film no poster reaches.
+	PosterID *string
 	// Description is the plot text the film's own synopsis tag carried on the
 	// last scan, or failing that its .nfo sidecar's. Nil when there was
 	// neither, or when both have since gone: the file and the sidecar beside

@@ -21,9 +21,10 @@ import (
 // numbered season. Matched lowercased, as isSidecar matches its extension.
 const posterBase = "poster"
 
-// folderPosterRanks holds the base names a series folder's or a season
-// folder's own poster may carry, lowercased, each with its rank: where a
-// folder holds more than one, the lowest rank wins (ADR 0044). poster is what
+// folderPosterRanks holds the base names a series folder's, a season folder's
+// or a film's folder's own poster may carry, lowercased, each with its rank:
+// where a folder holds more than one, the lowest rank wins (ADRs 0044 and
+// 0047). poster is what
 // Kodi and Jellyfin write, folder what Kodi and Plex do, cover the third
 // convention.
 var folderPosterRanks = map[string]int{
@@ -46,6 +47,9 @@ const (
 	// maxPosterSeasonDigits bounds the digits a numbered poster's name may
 	// carry, so the number always fits an int and season12345 is no season.
 	maxPosterSeasonDigits = 4
+	// moviePosterSuffix closes the base name of a film's own poster beside it,
+	// <video name>-poster, lowercased (ADR 0047).
+	moviePosterSuffix = "-" + posterBase
 )
 
 // posterExtensions are the extensions a poster may carry, lowercased: the two
@@ -69,10 +73,25 @@ type posterKey struct {
 	// whole is true for the series' own poster, which is for no one season:
 	// folder is then empty and number 0 (ADR 0044).
 	whole bool
+	// movieFile is, in a movie library, the relative path without extension
+	// of the video a <name>-poster file names, as written (ADR 0047). Every
+	// other field is then zero.
+	movieFile string
+	// movieFolder is, in a movie library, the relative path of the folder a
+	// poster, folder or cover file sits in, as written (ADR 0047). It is the
+	// poster of the one film in that folder, if the folder holds only one.
+	// Every other field is then zero.
+	movieFolder string
 }
 
-// walkedPoster is one season poster the walk found: where it is, and the
-// fingerprint it had if the walk could stat it.
+// isMovie reports whether k names a film's poster rather than a series' or a
+// season's.
+func (k posterKey) isMovie() bool {
+	return k.movieFile != "" || k.movieFolder != ""
+}
+
+// walkedPoster is one poster the walk found, a season's, a series' or a
+// film's: where it is, and the fingerprint it had if the walk could stat it.
 type walkedPoster struct {
 	walkedFile
 	// statted is whether size and modTime hold what lstat reported. A poster
@@ -82,10 +101,11 @@ type walkedPoster struct {
 }
 
 // posterFor decides whether the file at relPath is a poster this server reads
-// and whose — a season's or a series' own (ADRs 0043 and 0044) — reporting
-// false and the zero key for anything else.
+// and whose — a season's or a series' own (ADRs 0043 and 0044), or in a movie
+// library a film's (ADR 0047, moviePosterFor) — reporting false and the zero
+// key for anything else.
 //
-// Only a series library has them. The layout is strictly series folder, season
+// In a series library the layout is strictly series folder, season
 // folder, file, so position is half the test. A file named poster, folder or
 // cover exactly two folders deep is that season folder's poster, and exactly
 // one folder deep the series' own. season<NN>-poster.<ext> or
@@ -101,13 +121,53 @@ type walkedPoster struct {
 // It judges the path alone. Whether the folder holds a season the index will
 // have is for upsertSeason to find out, which asks covers.resolve.
 func posterFor(relPath string, kind library.Type) (posterKey, bool) {
-	if kind != library.TypeSeries {
-		return posterKey{}, false
-	}
 	ext := path.Ext(relPath)
 	if _, ok := posterExtensions[hostname.Lower(ext)]; !ok {
 		return posterKey{}, false
 	}
+	switch kind {
+	case library.TypeSeries:
+		return seriesPosterFor(relPath, ext)
+	case library.TypeMovie:
+		return moviePosterFor(relPath, ext)
+	}
+	return posterKey{}, false
+}
+
+// moviePosterFor is posterFor in a movie library, for a path whose extension,
+// ext, is already known to be a poster's (ADR 0047). <stem>-poster.<ext> at
+// any depth is the poster of the video beside it whose name without extension
+// is stem, as written; poster, folder or cover in a folder below the root is
+// that folder's, which a film takes only when it is the folder's one film
+// (covers.movie). Names compare with their ASCII letters lowercased, as the
+// series names do.
+func moviePosterFor(relPath, ext string) (posterKey, bool) {
+	// An empty folder name is no folder a film can sit in, as in
+	// seriesPosterFor.
+	if slices.Contains(strings.Split(relPath, "/"), "") {
+		return posterKey{}, false
+	}
+	dir, name := path.Split(relPath)
+	stem := strings.TrimSuffix(name, ext)
+	lower := hostname.Lower(stem)
+	// hostname.Lower changes ASCII letters only, so stem and lower have the
+	// same length and the cut below lands on the same byte in both.
+	if strings.HasSuffix(lower, moviePosterSuffix) {
+		film := stem[:len(stem)-len(moviePosterSuffix)]
+		if film == "" {
+			return posterKey{}, false
+		}
+		return posterKey{movieFile: dir + film}, true
+	}
+	if _, own := folderPosterRanks[lower]; own && dir != "" {
+		return posterKey{movieFolder: strings.TrimSuffix(dir, "/")}, true
+	}
+	return posterKey{}, false
+}
+
+// seriesPosterFor is posterFor in a series library, for a path whose
+// extension, ext, is already known to be a poster's.
+func seriesPosterFor(relPath, ext string) (posterKey, bool) {
 	parts := strings.Split(relPath, "/")
 	base := hostname.Lower(strings.TrimSuffix(parts[len(parts)-1], ext))
 
@@ -134,8 +194,9 @@ func posterFor(relPath string, kind library.Type) (posterKey, bool) {
 	return posterKey{}, false
 }
 
-// isPoster reports whether posterFor reads the file at relPath as a season's
-// poster, for the walk, which needs only the answer.
+// isPoster reports whether posterFor reads the file at relPath as a poster,
+// a season's, a series' or a film's, for the walk, which needs only the
+// answer.
 func isPoster(relPath string, kind library.Type) bool {
 	_, ok := posterFor(relPath, kind)
 	return ok
@@ -169,12 +230,12 @@ func numberedPosterSeason(base string) (int, bool) {
 
 // covers is one root's posters, and the means to turn one into a cached cover
 // when a season asks for it through resolve or a series through series (#75,
-// ADR 0043; #86, ADR 0044). A nil
-// *covers is a scan that cannot judge, and resolve then keeps every stored
-// cover.
+// ADR 0043; #86, ADR 0044), or into a cached portrait when a film asks through
+// movie (ADR 0047). A nil *covers is a scan that cannot judge, and resolve then
+// keeps every stored cover.
 //
-// Nothing is composed until a series or a season asks. A poster is a file anyone who can
-// write to the share can plant by the thousand — season0000-poster.jpg to
+// Nothing is composed until a series, a season or a film asks. A poster is a
+// file anyone who can write to the share can plant by the thousand — season0000-poster.jpg to
 // season9999-poster.jpg beside one video — and a pass that composed every
 // poster it saw would fork ffmpeg for each of them on every scan. Asked for by
 // the series and seasons the scan actually writes, the work is bounded by
@@ -183,8 +244,8 @@ func numberedPosterSeason(base string) (int, bool) {
 // after another, so the first scan of a library with many posters waits on
 // one ffmpeg run per postered season before its titles are written.
 type covers struct {
-	// posters holds each poster the walk saw, by the season or series it is
-	// for. Where two files claim one key, the one posterRank ranks lower is
+	// posters holds each poster the walk saw, by the season, series or film it
+	// is for. Where two files claim one key, the one posterRank ranks lower is
 	// kept, and the first in path order of two that rank alike, so the choice
 	// is stable across scans.
 	posters map[posterKey]walkedPoster
@@ -192,9 +253,9 @@ type covers struct {
 	// a series' poster its seasons fall back to is composed — or refused, and
 	// warned about — once a scan, however many of them ask.
 	settled map[posterKey]settledCover
-	// claimed holds every key a series or a season this scan wrote looked for
-	// a poster under, whether or not one is there and whichever it took, so
-	// reportUnmatched can name the posters nothing looked for. Made by claim
+	// claimed holds every key a series, a season or a film this scan wrote
+	// looked for a poster under, whether or not one is there and whichever it
+	// took, so reportUnmatched can name the posters nothing looked for. Made by claim
 	// on first use.
 	claimed map[posterKey]struct{}
 	// cache is the thumbnail cache directory, opened and checked by
@@ -218,8 +279,8 @@ type covers struct {
 // coverTally is what one root's posters came to in one scan, as covers.close
 // reports it (#86): a series left on its episode frame is otherwise silent
 // about why. The four outcomes count posters, each once, since settle
-// remembers a poster's answer; series and seasons count the rows a cover
-// reached.
+// remembers a poster's answer; series, seasons and movies count the rows a
+// picture reached.
 type coverTally struct {
 	// composed is the posters ffmpeg made a picture of this scan, the cover
 	// or the portrait.
@@ -236,11 +297,14 @@ type coverTally struct {
 	series int
 	// seasons is the season rows given a cover, their own or their series'.
 	seasons int
+	// movies is the film rows given a poster's portrait (ADR 0047).
+	movies int
 }
 
 // openCovers gathers the posters the walk collected under one root,
 // rp.walked.posters, for upsertSeries and upsertSeason to resolve each
-// series' image and each season's cover from. The caller closes the result,
+// series' image and each season's cover from, and for reconcileMovies to
+// resolve each film's portrait from. The caller closes the result,
 // which accepts being nil.
 //
 // A nil result keeps every stored cover, and is what a scan that cannot say
@@ -296,8 +360,8 @@ func (rp *rootPass) openCovers(ctx context.Context) *covers {
 	return &covers{posters: posters, settled: make(map[posterKey]settledCover), cache: cache, rp: rp}
 }
 
-// postersByKey returns the posters the walk saw, each under the season or
-// series it is for. Where two files claim one key, the one posterRank ranks
+// postersByKey returns the posters the walk saw, each under the season,
+// series, film or film's folder it is for. Where two files claim one key, the one posterRank ranks
 // lower is kept, and the first in path order of two that rank alike.
 func (rp *rootPass) postersByKey() map[posterKey]walkedPoster {
 	posters := make(map[posterKey]walkedPoster, len(rp.walked.posters))
@@ -319,7 +383,8 @@ func (rp *rootPass) postersByKey() map[posterKey]walkedPoster {
 
 // posterRank is the rank of a poster file's base name among the names a
 // folder's own poster may carry (folderPosterRanks): poster before folder
-// before cover. A numbered poster's name is in no such contest and ranks 0.
+// before cover. A numbered poster's name, and a film's <video name>-poster,
+// is in no such contest and ranks 0.
 func posterRank(relPath string) int {
 	name := path.Base(relPath)
 	return folderPosterRanks[hostname.Lower(strings.TrimSuffix(name, path.Ext(name)))]
@@ -366,9 +431,10 @@ type settledCover struct {
 // thousand, and each line names one.
 const maxUnmatchedPosterLines = 20
 
-// reportUnmatched logs each poster the walk saw that no series and no season
+// reportUnmatched logs each poster the walk saw that no series, season or film
 // this scan wrote could have used (#86): a poster in a folder that is not an
-// indexed season, or numbered for a season the series does not have. Such a
+// indexed season, numbered for a season the series does not have, or a
+// folder poster in a movie folder that holds more than one film. Such a
 // file is otherwise silent, and a series left without its cover cannot be told
 // from one that has no poster. A poster a nearer one took precedence over is
 // not among them: its series or season looked for it, which is what claim
@@ -395,17 +461,17 @@ func (c *covers) reportUnmatched(ctx context.Context) {
 	shown := unmatched[:min(len(unmatched), maxUnmatchedPosterLines)]
 	for _, relPath := range shown {
 		// The relative path, never the mount's, as cover's own lines carry.
-		logger.InfoContext(ctx, "a poster matched no indexed series or season",
+		logger.InfoContext(ctx, "a poster matched no indexed title",
 			"library", c.rp.lib.Name, "file", relPath)
 	}
 	if more := len(unmatched) - len(shown); more > 0 {
-		logger.InfoContext(ctx, "more posters matched no indexed series or season",
+		logger.InfoContext(ctx, "more posters matched no indexed title",
 			"library", c.rp.lib.Name, "more", more)
 	}
 }
 
-// claim records that a series or a season this scan writes looked for a
-// poster under each of keys, whichever of them it took, for reportUnmatched.
+// claim records that a series, a season or a film this scan writes looked for
+// a poster under each of keys, whichever of them it took, for reportUnmatched.
 func (c *covers) claim(keys []posterKey) {
 	if c.claimed == nil {
 		c.claimed = make(map[posterKey]struct{}, len(keys))
@@ -441,7 +507,8 @@ func (c *covers) close() {
 		"refused", c.tally.refused,
 		"kept", c.tally.kept,
 		"series", c.tally.series,
-		"seasons", c.tally.seasons)
+		"seasons", c.tally.seasons,
+		"movies", c.tally.movies)
 }
 
 // resolve is what a season row's ImageID should hold: the cover of the poster
@@ -573,6 +640,50 @@ func (c *covers) series(
 	return frame, nil, nil
 }
 
+// movie is what a film's row's PosterID should hold (ADR 0047): the portrait
+// of the <video name>-poster beside the video at relPath, else of the
+// poster, folder or cover in its folder where alone says the folder holds no
+// other film and is not the root, else nil.
+//
+// The first of those that is there decides, as in resolve: a refused one
+// leaves the film with no portrait rather than falling back to the folder's.
+// One that could not be judged this scan keeps stored, and so does a nil
+// receiver. A film's poster is composed into the portrait alone: its ImageID
+// stays its frame, so no 16:9 cover is made for it (moviePortrait).
+//
+// The error is library.ImageID's for a key it refuses, passed through bare.
+func (c *covers) movie(ctx context.Context, relPath string, alone bool, stored *string) (*string, error) {
+	if c == nil {
+		return stored, nil
+	}
+	// INVARIANT: built as moviePosterFor builds them, case as written, or no
+	// poster is found; that never keys the root, so neither is it claimed here.
+	keys := []posterKey{{movieFile: strings.TrimSuffix(relPath, path.Ext(relPath))}}
+	if dir := path.Dir(relPath); alone && dir != "." {
+		keys = append(keys, posterKey{movieFolder: dir})
+	}
+	c.claim(keys)
+	for _, key := range keys {
+		ids, outcome, found, err := c.settle(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			continue
+		}
+		switch outcome {
+		case coverReady:
+			c.tally.movies++
+			return &ids.portrait, nil
+		case coverRefused:
+			return nil, nil
+		default:
+			return stored, nil
+		}
+	}
+	return nil, nil
+}
+
 // seriesPosterKeys lists the keys a series' image is looked up under, in the
 // order covers.series tries them: the series' own poster, then each season's —
 // its folder's before its numbered one — the regular seasons in ascending
@@ -614,7 +725,11 @@ func (c *covers) settle(ctx context.Context, key posterKey) (posterImages, cover
 	if done, ok := c.settled[key]; ok {
 		return done.ids, done.outcome, true, nil
 	}
-	ids, outcome, err := c.cover(ctx, poster)
+	compose := c.cover
+	if key.isMovie() {
+		compose = c.moviePortrait
+	}
+	ids, outcome, err := compose(ctx, poster)
 	if err != nil {
 		return posterImages{}, coverKept, true, err
 	}
@@ -685,27 +800,11 @@ const (
 // ready with the cover alone, and posterImages says whether the row keeps the
 // portrait it holds or has none.
 func (c *covers) cover(ctx context.Context, poster walkedPoster) (posterImages, coverOutcome, error) {
-	rp := c.rp
-	if ctx.Err() != nil {
-		return posterImages{}, coverKept, nil
-	}
-	// No cache directory is a scan that cannot compose: see openCovers. Said
-	// once for the root, since it is true of every poster in it (#86).
-	if c.cache == nil {
-		if !c.warnedNoCache {
-			c.warnedNoCache = true
-			rp.scanner.logger.WarnContext(ctx, "posters were not composed because no thumbnail cache is available",
-				"library", rp.lib.Name)
-		}
-		return posterImages{}, coverKept, nil
-	}
-	if !poster.statted {
-		rp.scanner.logger.WarnContext(ctx, "a poster could not be examined by the walk",
-			"library", rp.lib.Name, "file", poster.relPath)
+	if !c.composable(ctx, poster) {
 		return posterImages{}, coverKept, nil
 	}
 
-	thumbnailer := rp.scanner.thumbnailer
+	thumbnailer := c.rp.scanner.thumbnailer
 	cover, outcome, coverMade, err := c.picture(ctx, poster, media.PosterRecipe, thumbnailer.ComposePoster)
 	if err != nil || outcome != coverReady {
 		return posterImages{}, outcome, err
@@ -725,6 +824,54 @@ func (c *covers) cover(ctx context.Context, poster walkedPoster) (posterImages, 
 	// portrait is empty unless its outcome is coverReady.
 	return posterImages{cover: cover, portrait: portrait, portraitKept: portraitOutcome == coverKept},
 		coverReady, nil
+}
+
+// moviePortrait is cover for a film's poster (ADR 0047): it returns the
+// identifier of the poster's cached 2:3 portrait alone, composing and caching
+// it first if the cache does not hold it, and classifies a failure as cover
+// does. A film shows its frame where a landscape picture is wanted, so no
+// 16:9 cover is made for it, and a poster costs one ffmpeg run, not two.
+func (c *covers) moviePortrait(ctx context.Context, poster walkedPoster) (posterImages, coverOutcome, error) {
+	if !c.composable(ctx, poster) {
+		return posterImages{}, coverKept, nil
+	}
+	portrait, outcome, made, err := c.picture(ctx, poster, media.PortraitPosterRecipe,
+		c.rp.scanner.thumbnailer.ComposePortraitPoster)
+	if err != nil || outcome != coverReady {
+		return posterImages{}, outcome, err
+	}
+	if made {
+		c.tally.composed++
+	} else {
+		c.tally.cached++
+	}
+	return posterImages{portrait: portrait}, coverReady, nil
+}
+
+// composable reports whether this scan can compose poster at all, logging
+// why not where it cannot: a cancelled scan, no cache directory (said once
+// for the root, since it is true of every poster in it, #86) or a poster the
+// walk could not stat. Each leaves the poster's row as it is: coverKept.
+func (c *covers) composable(ctx context.Context, poster walkedPoster) bool {
+	rp := c.rp
+	if ctx.Err() != nil {
+		return false
+	}
+	// No cache directory is a scan that cannot compose: see openCovers.
+	if c.cache == nil {
+		if !c.warnedNoCache {
+			c.warnedNoCache = true
+			rp.scanner.logger.WarnContext(ctx, "posters were not composed because no thumbnail cache is available",
+				"library", rp.lib.Name)
+		}
+		return false
+	}
+	if !poster.statted {
+		rp.scanner.logger.WarnContext(ctx, "a poster could not be examined by the walk",
+			"library", rp.lib.Name, "file", poster.relPath)
+		return false
+	}
+	return true
 }
 
 // picture returns the identifier of one cached picture of poster, the one

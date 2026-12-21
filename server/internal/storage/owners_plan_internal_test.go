@@ -25,11 +25,13 @@
 //     series and on season, so the plan must also name series_poster_id and
 //     season_poster_id, the indexes the migration adding the column creates
 //     (named after the table and column, as 0018's and 0021's are).
+//     Since #109 (ADR 0047) a film's portrait poster is a seventh, poster_id
+//     on movie, so the plan must also name movie_poster_id.
 //  2. subtitle owner lookup — checks: the plan's detail text names each of
 //     subtitle_track_webvtt_name and sidecar_subtitle_webvtt_name, and no
 //     step's detail contains "SCAN ".
-//  3. the poster_id columns are nullable and indexed partially (#86) —
-//     checks, for series and for season: that table_info lists a poster_id
+//  3. the poster_id columns are nullable and indexed partially (#86, and #109
+//     for movie) — checks, for series, for season and for movie: that table_info lists a poster_id
 //     column with notnull 0, and that sqlite_master holds an index on that
 //     table whose SQL names poster_id and carries WHERE poster_id IS NOT NULL
 //
@@ -73,7 +75,7 @@ func TestOwningLibrariesQueryPlan(t *testing.T) {
 			arg:   "no-such-image-id",
 			indexes: []string{
 				"movie_image_id", "series_image_id", "episode_image_id", "season_image_id",
-				"series_poster_id", "season_poster_id",
+				"series_poster_id", "season_poster_id", "movie_poster_id",
 			},
 			caller: "getImage",
 		},
@@ -116,11 +118,12 @@ func TestOwningLibrariesQueryPlan(t *testing.T) {
 }
 
 // TestPosterIDColumns covers scenario 3 in the file header: the migration
-// that adds poster_id (#86) adds it nullable, with a partial index.
+// that adds poster_id (#86 on series and season, #109 on movie) adds it
+// nullable, with a partial index.
 func TestPosterIDColumns(t *testing.T) {
 	t.Parallel()
 
-	for _, table := range []string{"series", "season"} {
+	for _, table := range []string{"series", "season", "movie"} {
 		t.Run(table, func(t *testing.T) {
 			// Attributes checked: the poster_id row of table_info and its notnull
 			// flag, and the SQL of the indexes sqlite_master holds on the table.

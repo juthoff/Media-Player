@@ -1051,6 +1051,17 @@ type Movie struct {
 	// this describes the bytes as they are.
 	MediaInfo MediaInfo `json:"mediaInfo"`
 
+	// PosterImageId The movie's portrait picture, to fetch from `getImage`: a 2:3
+	// picture (480x720) the server composed from the movie's poster
+	// file, cropped to that shape with nothing added around it, for a
+	// client that shows a movie as a portrait card. The poster file is
+	// `<video name>-poster` beside the video, else `poster`, `folder` or
+	// `cover` in the video's own folder when that folder holds no other
+	// movie, each as `.jpg`, `.jpeg` or `.png`. Omitted where no poster
+	// file reaches the movie; `imageId`, a frame of the video, is then
+	// all a client has to show. `imageId` stays that frame either way.
+	PosterImageId *Id `json:"posterImageId,omitempty"`
+
 	// Progress The viewer's position in this movie. Omitted if they have not started it.
 	Progress *Progress `json:"progress,omitempty"`
 
@@ -1144,6 +1155,17 @@ type MovieSummary struct {
 	//
 	// Example: mv_9f2c1a7b
 	LibraryId Id `json:"libraryId"`
+
+	// PosterImageId The movie's portrait picture, to fetch from `getImage`: a 2:3
+	// picture (480x720) the server composed from the movie's poster
+	// file, cropped to that shape with nothing added around it, for a
+	// client that shows a movie as a portrait card. The poster file is
+	// `<video name>-poster` beside the video, else `poster`, `folder` or
+	// `cover` in the video's own folder when that folder holds no other
+	// movie, each as `.jpg`, `.jpeg` or `.png`. Omitted where no poster
+	// file reaches the movie; `imageId`, a frame of the video, is then
+	// all a client has to show. `imageId` stays that frame either way.
+	PosterImageId *Id `json:"posterImageId,omitempty"`
 
 	// Title The movie's title — the title tag embedded in the file when it carries one, and otherwise parsed from its filename. There is no online metadata scraping.
 	//
