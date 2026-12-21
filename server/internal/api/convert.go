@@ -70,6 +70,7 @@ func movieSummary(movie library.Movie) gen.MovieSummary {
 		Year:            movie.Year,
 		DurationSeconds: movie.DurationSeconds,
 		ImageId:         movie.ImageID,
+		PosterImageId:   movie.PosterID,
 		Genres:          genresBody(movie.Genres),
 		AddedAt:         movie.AddedAt,
 	}
@@ -90,6 +91,7 @@ func movieDetail(movie library.Movie, file library.MediaFile, sidecars []library
 		Year:            movie.Year,
 		DurationSeconds: movie.DurationSeconds,
 		ImageId:         movie.ImageID,
+		PosterImageId:   movie.PosterID,
 		Genres:          genresBody(movie.Genres),
 		Description:     movie.Description,
 		MediaInfo:       mediaInfo(file, sidecars),

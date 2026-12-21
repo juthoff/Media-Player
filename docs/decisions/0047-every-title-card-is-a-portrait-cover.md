@@ -1,0 +1,78 @@
+# 0047. Every title card is a portrait cover
+
+## Status
+
+Accepted 2026-12-21, for [#109](https://github.com/juthoff/Media-Player/issues/109). Amends
+[0046](0046-a-series-card-is-portrait-and-shows-the-poster.md): its portrait picture, recipe and
+cache stand, and so does how a series and a season choose theirs. Two of its sentences do not: "a
+list that mixes films and series keeps 16:9 cards" and "search results keep 16:9 cards". Extends
+[0043](0043-read-season-posters-and-compose-them-into-covers.md)'s rule that the nearest poster
+decides to a film's own posters.
+
+Lands in three parts: the film's sidecar poster and the contract field first, then the client,
+then the art embedded in a video.
+
+## Context
+
+0046 drew portrait cards only where a list holds series alone. A film had no poster at all: a scan
+read poster files for seasons and series only, so a `poster.jpg` beside a film was reported as
+unmatched, and a row such as Recently added, which mixes the two, stayed landscape and cropped each
+series' portrait from its top.
+
+The household asked for every card to show the cover of the title it stands for, films included,
+and for a mixed row to be portrait like any other. Its films carry their posters the way Kodi,
+Jellyfin and Plex expect, as a sidecar file, and many MP4 and Matroska files also carry cover art
+inside them.
+
+## Decision
+
+**A film's poster is a file beside it or in its folder.** In a movie library a scan reads
+`<video name>-poster` beside the video, at any depth, and `poster`, `folder` or `cover` in a folder
+below the root, ranked as 0044 ranks them. Each is a `.jpg`, `.jpeg` or `.png`. The extension,
+`-poster` and the folder names compare with their ASCII letters lowercased, as the series names
+do; the video name in `<video name>-poster` is matched as written, as the file system names it. A folder's poster belongs to the folder's
+film only when the folder holds one: in a folder of several films it is no film's, and is named as
+unmatched. The nearer file decides, as in 0043. A `<video name>-poster` that is there decides even
+when it is refused, and the folder's is not then tried. A film tagged Movie inside a series root
+gets no poster.
+
+**A film's poster becomes the portrait alone.** It is composed by 0046's recipe, cached under its
+identifier and named by a new `movie.poster_id` column, which the sweep and the owner lookup read
+as they read the series' and the season's. No 16:9 cover is composed for a film: its `imageId`
+stays a frame of the video, which the billboard, the detail backdrop and the continue-watching row
+show, so a poster costs a film one ffmpeg run.
+
+**The API serves it as `posterImageId`** on `MovieSummary`, and so on `Movie`. It is omitted where
+no poster reaches the film.
+
+**Art embedded in the video is the fallback.** Where a film has no sidecar poster, a scan extracts
+the cover its file carries: an MP4 or M4V `covr` atom, which `ffprobe` reports as a video stream
+with `disposition.attached_pic`, or a Matroska attachment named `cover.jpg` or `cover.png`. It goes
+through the same bounded ffmpeg run into the same portrait. Where both exist, the sidecar wins: it
+is what the household put beside the film, and the same precedence Kodi and Jellyfin give local
+images over embedded ones.
+
+**Every card is portrait.** The home rows and the Movies, Series and search grids draw every card
+as a portrait showing the title's `posterImageId`, whatever the list holds. A title without one
+shows its frame cropped to fill the portrait card, so a row keeps one shape.
+
+## Alternatives considered and rejected
+
+- **Compose a 16:9 cover for a film too, as for a series.** One more ffmpeg run and cache file per
+  poster, and the landscape surfaces would trade a real frame for a poster with blurred sides,
+  which 0046 already recorded as a cost.
+- **Embedded art before the sidecar.** It travels with the file, but the household cannot change
+  it without rewriting the video, while a sidecar is one file to replace.
+- **Let a folder's poster reach every film in the folder.** A collection folder would show one
+  film's poster on all of them.
+- **Keep mixed rows landscape (0046).** It holds a row to one height, but the household chose
+  covers over the films' frames, and a portrait row is one height too.
+
+## Consequences
+
+- A film's poster costs one ffmpeg run the first time it is seen, and none on a rescan while it is
+  unchanged. The first scan after this ships composes the portrait of every film poster.
+- A movie root's `poster.jpg` at the root itself, and a folder poster in a folder of several films,
+  are still reported as unmatched.
+- Until the client part lands, `posterImageId` on a film is served and not yet shown.
+- Search results reflow as the household types, which 0046 avoided by keeping them landscape.

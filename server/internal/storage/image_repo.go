@@ -74,8 +74,8 @@ func (r *ImageRepo) ReferencedIDs(ctx context.Context) (map[string]struct{}, err
 	// silently. 0001_initial_schema.sql's note on image_id having no foreign key
 	// is where a new one would arrive from; season's, the fourth, came with
 	// 0021. The same holds for a second image column on a table: series' and
-	// season's poster_id (0022, ADR 0046) have an arm each, on their
-	// image_id's terms.
+	// season's poster_id (0022, ADR 0046) and movie's (0023, ADR 0047) have an
+	// arm each, on their image_id's terms.
 	//
 	// The series arm reuses liveEpisodeExists rather than restating it, so this
 	// set and SeriesRepo's listing cannot disagree about which series is shown.
@@ -93,6 +93,10 @@ func (r *ImageRepo) ReferencedIDs(ctx context.Context) (map[string]struct{}, err
 		UNION
 		SELECT s.image_id FROM season s
 		 WHERE s.image_id IS NOT NULL AND `+liveSeasonEpisodeExists+`
+		UNION
+		SELECT m.poster_id FROM movie m
+		  JOIN media_file mf ON mf.id = m.media_file_id AND mf.deleted_at IS NULL
+		 WHERE m.poster_id IS NOT NULL
 		UNION
 		SELECT s.poster_id FROM series s
 		 WHERE s.poster_id IS NOT NULL AND `+liveEpisodeExists+`
@@ -135,8 +139,8 @@ func (r *ImageRepo) OwningLibraries(ctx context.Context, id string) ([]string, e
 	// INVARIANT: an arm per table carrying an image_id, as in ReferencedIDs. A
 	// table missing here leaves its titles' frames unowned, and an unowned
 	// frame is served whichever roots are configured. Each arm is also an index
-	// probe (0018's partial indexes on image_id, 0021's on season and 0022's on
-	// the two poster_id columns), because getImage runs this
+	// probe (0018's partial indexes on image_id, 0021's on season, 0022's on
+	// the two poster_id columns and 0023's on movie's), because getImage runs this
 	// unauthenticated for any id: a new carrying table needs an index as well
 	// as an arm, which TestOwningLibrariesQueryPlan enforces.
 	return owningLibraries(ctx, r.db, "the libraries a thumbnail belongs to", imageOwnersQuery, id)
@@ -157,6 +161,8 @@ const imageOwnersQuery = `
 		SELECT s.library_id FROM season sn
 		  JOIN series s ON s.id = sn.series_id
 		 WHERE sn.image_id = ?1
+		UNION
+		SELECT library_id FROM movie WHERE poster_id = ?1
 		UNION
 		SELECT library_id FROM series WHERE poster_id = ?1
 		UNION

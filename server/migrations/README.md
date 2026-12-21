@@ -86,6 +86,9 @@ backfill: a season has no cover of its own until a scan finds its poster.
 composed from the same poster file as the cover, with a partial index on each in `0018`'s shape
 (#86, [ADR 0046](../../docs/decisions/0046-a-series-card-is-portrait-and-shows-the-poster.md)) — no
 backfill: the next scan that finds the poster composes it.
+`0023_movie_poster.sql` gives `movie` the same nullable `poster_id`, the 2:3 portrait of the film's
+poster file, with a partial index in `0018`'s shape (#109,
+[ADR 0047](../../docs/decisions/0047-every-title-card-is-a-portrait-cover.md)) — no backfill.
 `0001` reserved the pairing tables by name and said why they were not written
 yet: their shape depended on how pairing worked, which the contract settled first.
 
@@ -114,7 +117,7 @@ union to decide which cached frames nothing points at any more. Since `0021` the
 column, on `season`, for a cover composed from the season's poster file: its identifier is derived
 the same way from the poster rather than from a video, and `ImageRepo` reads it with the other three.
 Since `0022` the `poster_id` columns on `season` and `series` name a second picture of the same
-poster, and `ImageRepo` reads those two as well.
+poster, and `ImageRepo` reads those two as well, and since `0023` the one on `movie`.
 
 `0001`'s own header still says the cache is outstanding, and **it must stay that way.** A migration
 that has run is checksummed, and the runner refuses to start against an index whose recorded

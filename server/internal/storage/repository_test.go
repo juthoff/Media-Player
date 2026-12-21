@@ -84,6 +84,13 @@
 //     returns and on the row Get, List and ListIncludingTombstoned read back;
 //     that the ImageID written beside it reads back unchanged; and that a
 //     sibling season and series never given a poster read nil
+//  271. a film's portrait poster round-trips, changes and clears,
+//     independently of its frame (#109, ADR 0047) — checks, after a write with
+//     a poster, a write with another, and a write with none: Movie.PosterID on
+//     the value Upsert returns and on the row Get, List and
+//     ListIncludingTombstoned each read back; that the ImageID written beside
+//     it reads back unchanged; and that a sibling film never given a poster
+//     reads nil
 //  9. two files claiming the same episode slot collide — checks: that the
 //     second write returns ErrConflict rather than overwriting the first
 //  46. a batch of episodes commits around the one that collides — checks: the
@@ -1854,6 +1861,90 @@ func TestRepositories(t *testing.T) {
 					if other, ok := rows[siblingSeason.ID]; ok && other.PosterID != nil {
 						t.Errorf("Seasons().%s() reads PosterID %q for Babylon Berlin's season 1, which was "+
 							"never given one; want nil", read, *other.PosterID)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("a film's portrait poster round-trips, changes and clears", func(t *testing.T) {
+		// Attributes checked: Movie.PosterID on every write's return value and
+		// on every read path, the ImageID beside it, and the PosterID of a
+		// sibling film never given one.
+		t.Parallel()
+
+		// One index for the whole sequence: the subject is what each write does
+		// to the row the one before it left.
+		db := openIndex(t)
+		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		file := seedFile(t, db, root.ID, "Casablanca (1942).mp4")
+		sibling := seedMovieImaged(t, db, root.ID, "Metropolis", nil)
+
+		// The frame is held fixed throughout, so a write that put the poster in
+		// image_id, or a read that took one column for the other, shows.
+		const frame = "im_casablanca_frame"
+
+		writes := []struct {
+			// name is the claim the write makes.
+			name string
+			// poster is the PosterID the film is written with, and every read
+			// must then return; nil is a poster that has gone.
+			poster *string
+		}{
+			{"a film written with a poster reads it back", new("im_casablanca_portrait_first")},
+			{"the same film written with another poster reads the new one", new("im_casablanca_portrait_new")},
+			{"the same film written with no poster reads none", nil},
+		}
+
+		for _, w := range writes {
+			t.Run(w.name, func(t *testing.T) {
+				// Attributes checked: PosterID and ImageID from Upsert and from
+				// every read, for Casablanca and for its sibling.
+				movie, err := db.Movies().Upsert(t.Context(), library.Movie{
+					LibraryID:   root.ID,
+					MediaFileID: file.ID,
+					Title:       "Casablanca",
+					ImageID:     new(frame),
+					PosterID:    w.poster,
+				})
+				if err != nil {
+					t.Fatalf("Movies().Upsert() with PosterID %v = %v, want nil", deref(w.poster), err)
+				}
+				if deref(movie.PosterID) != deref(w.poster) {
+					t.Errorf("Movies().Upsert() returned PosterID %v, want %v", deref(movie.PosterID), deref(w.poster))
+				}
+
+				// Every read: the API reads Get and List, the scanner
+				// ListIncludingTombstoned to tell what changed since the last scan.
+				listed, err := db.Movies().List(t.Context(), root.ID)
+				if err != nil {
+					t.Fatalf("Movies().List() = %v, want nil", err)
+				}
+				snapshot, err := db.Movies().ListIncludingTombstoned(t.Context(), root.ID)
+				if err != nil {
+					t.Fatalf("Movies().ListIncludingTombstoned() = %v, want nil", err)
+				}
+				reads := map[string]map[string]library.Movie{
+					"Get":                     {movie.ID: mustGetMovie(t, db, movie.ID), sibling.ID: mustGetMovie(t, db, sibling.ID)},
+					"List":                    indexRows(listed, func(m library.Movie) string { return m.ID }),
+					"ListIncludingTombstoned": indexRows(snapshot, func(m library.Movie) string { return m.ID }),
+				}
+				for read, rows := range reads {
+					got, ok := rows[movie.ID]
+					if !ok {
+						t.Fatalf("Movies().%s() does not return Casablanca (%q)", read, movie.ID)
+					}
+					if deref(got.PosterID) != deref(w.poster) {
+						t.Errorf("Movies().%s() reads Casablanca's PosterID as %v, want %v", read,
+							deref(got.PosterID), deref(w.poster))
+					}
+					if deref(got.ImageID) != frame {
+						t.Errorf("Movies().%s() reads Casablanca's ImageID as %v, want %q: the poster is its "+
+							"own column, written beside the frame and never in its place", read, deref(got.ImageID), frame)
+					}
+					if other, ok := rows[sibling.ID]; ok && other.PosterID != nil {
+						t.Errorf("Movies().%s() reads PosterID %q for Metropolis, which was never given one; "+
+							"want nil", read, *other.PosterID)
 					}
 				}
 			})

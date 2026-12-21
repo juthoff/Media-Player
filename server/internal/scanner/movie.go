@@ -3,6 +3,7 @@ package scanner
 import (
 	"context"
 	"maps"
+	"path"
 	"slices"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
@@ -27,6 +28,9 @@ import (
 // and reported only when it does not. A path that is not relative is never
 // rescued — that refusal is about containment, not naming.
 //
+// A film's PosterID is the portrait of its poster file, if it has one: see
+// covers.movie and ADR 0047. Its ImageID is the frame whatever the poster.
+//
 // A film whose row would not change is not written. That is what keeps a rescan
 // of an untouched library from moving every updated_at in the table, and with it
 // what makes a client's "has anything changed" question answerable.
@@ -41,6 +45,14 @@ import (
 // descriptions.resolve's doc gives.
 func (rp *rootPass) reconcileMovies(ctx context.Context) ([]finding, error) {
 	var findings []finding
+
+	// How many films each folder holds, for the folder poster only a folder's
+	// one film takes (ADR 0047). Every routed file counts, the ones whose name
+	// yields no film included: the household put them there as films.
+	perFolder := make(map[string]int, len(rp.routes.movies))
+	for relPath := range rp.routes.movies {
+		perFolder[path.Dir(relPath)]++
+	}
 
 	for _, relPath := range slices.Sorted(maps.Keys(rp.routes.movies)) {
 		file := rp.routes.movies[relPath]
@@ -86,6 +98,13 @@ func (rp *rootPass) reconcileMovies(ctx context.Context) ([]finding, error) {
 		want.ImageID = carryImage(rp.images, file.ID, have.ImageID)
 		want.Description = rp.desc.resolveTagged(relPath, file.TagDescription, have.Description)
 		want.Genres = rp.desc.resolveGenres(relPath, file.TagGenre, have.Genres)
+		// The poster's portrait, by covers.movie's rules; the frame above stays
+		// the film's ImageID whatever it finds.
+		var err error
+		want.PosterID, err = rp.covers.movie(ctx, relPath, perFolder[path.Dir(relPath)] == 1, have.PosterID)
+		if err != nil {
+			return nil, err
+		}
 
 		if known && movieUnchanged(have, want) {
 			continue
@@ -107,6 +126,7 @@ func movieUnchanged(have, want library.Movie) bool {
 		samePtr(have.Year, want.Year) &&
 		samePtr(have.DurationSeconds, want.DurationSeconds) &&
 		samePtr(have.ImageID, want.ImageID) &&
+		samePtr(have.PosterID, want.PosterID) &&
 		samePtr(have.Description, want.Description) &&
 		// INVARIANT: MovieRepo.ListIncludingTombstoned must load genres, or every film
 		// with any is rewritten on each scan. Order counts: position is stored.

@@ -753,15 +753,23 @@
 // decides: a poster whose cover is refused is not tried for its portrait, and
 // one whose portrait alone fails keeps its cover.
 //
-// A poster the walk saw and no series or season of the scan asked for, one in
-// a folder that is no indexed season or numbered for a season the series does
-// not have, is named at INFO once the root's titles are written: "a poster
-// matched no indexed series or season", at most twenty a root. A poster a
-// nearer one took precedence over is not named.
+// In a movie library the walk sets aside a film's poster (ADR 0047):
+// <video name>-poster.<ext> beside the video, and poster, folder or cover
+// .<ext> in a folder below the root, which only that folder's one film takes.
+// The nearer, the stem's, decides as a season's folder poster does. A film's
+// poster is composed into the portrait alone, which its row's PosterID names:
+// its ImageID stays its frame, so no 16:9 cover is made for it.
+//
+// A poster the walk saw and no series, season or film of the scan asked for,
+// one in a folder that is no indexed season or numbered for a season the
+// series does not have, or a film's folder poster in a folder of several
+// films, is named at INFO once the root's titles are written: "a poster
+// matched no indexed title", at most twenty a root. A poster a nearer one took
+// precedence over is not named.
 //
 // A root with posters logs one line when its pass ends, "resolved posters":
 // how many it saw, how many covers were composed, found cached, refused or
-// kept, and how many series and season rows a cover reached (#86). A poster
+// kept, and how many series, season and movie rows a picture reached (#86). A poster
 // that cannot be judged warns with its reason. A composed cover logs nothing
 // of its own, so that line is what tells a poster that was used from one the
 // scan never saw.

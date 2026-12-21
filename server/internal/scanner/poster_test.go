@@ -37,11 +37,12 @@
 //  4. the names are matched without regard to case — checks: Season.ImageID
 //     of the season with Poster.JPG and of the season with
 //     Season02-Poster.Jpeg, and the root's unmatched_file rows
-//  5. every image file that is not a season's or a series' poster is still
-//     reported, and a season's or a series' poster is not, under any of the
-//     names poster, folder and cover — checks: every unmatched_file row of a
-//     series root and of a movie root by Path and Reason, Counts.Unmatched,
-//     and that a dot-named poster is in neither report
+//  5. every image file that is not a season's, a series' or (since #109) a
+//     film's poster is still reported, and such a poster is not, under any of
+//     the names poster, folder and cover and, in a movie root, <stem>-poster —
+//     checks: every unmatched_file row of a series root and of a movie root by
+//     Path and Reason, Counts.Unmatched, and that a dot-named poster is in
+//     neither report
 //  6. a rescan of an untouched library composes no cover again and rewrites
 //     no season — checks: the lines the fake ffmpeg's log gained, every cache
 //     file's name, size and modification time, each season row by
@@ -189,11 +190,10 @@
 //     posterSummaryMessage, the new one's level, and its library, composed,
 //     cached, refused, kept, series and seasons attributes (seasons on the
 //     first scan only)
-//  33. a root with no poster logs no summary, and neither does a movie root
-//     with poster-shaped files — checks, for one scan of a postered series
-//     root, a series root with none and a movie root with poster.jpg in a
-//     film's folder: the number of summary records, and the library the one
-//     there is names
+//  33. a root with no poster logs no summary, and a movie root whose film has a
+//     poster does, as a series root does (since #109) — checks, for one scan
+//     of a postered series root, a series root with none and a movie root with
+//     poster.jpg in a film's folder: the libraries the summary records name
 //  34. a refused series poster is counted as refused, and gives the series no
 //     cover — checks: the summary's level and its library, composed, refused
 //     and series attributes
@@ -312,6 +312,51 @@
 //     carrying posterRunMarker during the scan, and that no WARN record's msg
 //     mentions a poster (posterRefusedMessage, posterUnreadMessage and the
 //     warning for a scan with no thumbnail cache among them)
+//
+// A film's portrait poster (#109, ADR 0047): in a movie root a scan composes
+// the 2:3 portrait alone from <video stem>-poster beside the film, else from
+// poster, folder or cover in a folder holding that film alone, and stores it as
+// Movie.PosterID; Movie.ImageID stays the film's frame. TestMoviePosters:
+//  52. a film's <stem>-poster gives it a portrait and leaves its frame —
+//     checks: Movie.PosterID against the identifier recomputed under
+//     media.PortraitPosterRecipe, Movie.ImageID against the frame's
+//     (derivedImageID), that the two differ, that a file is cached under the
+//     portrait, that nothing is cached under the identifier the 16:9 cover
+//     recipe would give the poster, and the root's unmatched_file rows
+//  53. an unchanged rescan neither composes nor rewrites the film — checks:
+//     the lines the fake ffmpeg's log gained, and Movie.PosterID, ImageID and
+//     UpdatedAt across the rescan
+//  54. removing the poster clears the film's portrait — checks: Movie.PosterID
+//     after the first scan and after the scan that finds the poster gone, and
+//     Movie.ImageID after it
+//  55. a folder's poster.jpg is the portrait of the one film in that folder —
+//     checks: Movie.PosterID against the folder poster's recomputed portrait
+//     identifier
+//  56. a folder's poster.jpg in a folder of two films is neither's, and is
+//     logged as attached to nothing — checks: Movie.PosterID of both films,
+//     that nothing is cached under the folder poster's portrait identifier,
+//     and the INFO records whose msg is unattachedPosterMessage naming that
+//     file, by count, library and file
+//  57. a <stem>-poster beats a folder poster beside it — checks: Movie.PosterID
+//     against the stem poster's recomputed portrait identifier and not the
+//     folder poster's, and that nothing is cached under the folder poster's
+//  58. a movie root's summary counts the films given a portrait, composed on
+//     the first scan and found cached on an unchanged rescan, at one ffmpeg run
+//     per poster — checks: the number of posterSummaryMessage records after
+//     each scan, the new one's level, library, composed, cached, refused, kept
+//     and movies, and which files the fake ffmpeg was run for on each scan
+//  59. a refused stem poster leaves the film with no portrait and does not fall
+//     back to a folder poster beside it, the poster tried once and for the
+//     portrait alone — for a poster refused whole and one whose portrait run
+//     alone is refused — checks: Movie.PosterID, which files the fake ffmpeg
+//     was run for, that nothing is cached under the folder poster's portrait,
+//     and the summary's composed, refused and movies
+//  60. a folder poster beside one film and a second video whose name yields no
+//     title is neither's and is logged as attached to nothing: every video
+//     routed to the folder counts — checks: the films the root indexed,
+//     Movie.PosterID of the one film, that nothing is cached under the folder
+//     poster's portrait, and the number of unattachedPosterMessage records
+//     naming that file
 //
 // Out of scope:
 //   - That a truncated walk, or one that spent its pruned-byte budget, leaves
@@ -847,16 +892,23 @@ func TestSeasonPosters(t *testing.T) {
 			"Dark/Staffel 01/01 - Geheimnisse.mp4",
 			"Dark/Staffel 02/01 - Anfang.mp4",
 		)
-		filmImages := []string{
-			// The same shapes as a series root's posters, in a movie root.
+		// filmPosters are the movie root's images read rather than reported
+		// since #109 (ADR 0047): a folder's poster, folder or cover, and a
+		// <stem>-poster, whether or not a film is there to take them.
+		filmPosters := []string{
 			"Sammlung/Staffel 01/poster.jpg",
 			"Sammlung/Staffel 01/folder.jpg",
 			"Sammlung/season01-poster.jpg",
 			"Sammlung/cover.jpg",
-			// A film's own artwork.
 			"Casablanca (1942)/poster.jpg",
 			"Casablanca (1942)/folder.jpg",
-			"poster.jpg",
+			"Casablanca-poster.jpg",
+		}
+		filmImages := []string{
+			"poster.jpg",                    // a folder poster's name at the root
+			"Casablanca (1942)/fanart.jpg",  // other artwork
+			"Casablanca-poster.gif",         // an extension a poster never has
+			"Casablanca (1942)/-poster.jpg", // an empty stem
 		}
 		// seasonPosters are every file read rather than reported: a season's
 		// and, since #86, the series' own, under all three names.
@@ -884,7 +936,7 @@ func TestSeasonPosters(t *testing.T) {
 			"Dark/season-poster.jpg",              // no number
 			"Dark/season12345-poster.jpg",         // five digits
 		}
-		for _, relPath := range filmImages {
+		for _, relPath := range append(slices.Clone(filmPosters), filmImages...) {
 			writeUnder(t, films, relPath, namedPosterJPEG(t, relPath, 20, 30))
 		}
 		for _, relPath := range append(slices.Clone(seasonPosters), seriesImages...) {
@@ -909,8 +961,8 @@ func TestSeasonPosters(t *testing.T) {
 			return lines
 		}
 		if got, want := unmatchedPairs(unmatchedFor(t, db, roots[0].ID)), reported(filmImages); !slices.Equal(got, want) {
-			t.Errorf("the movie root reports %v, want %v — a movie root has no seasons, so no "+
-				"image in it is a season's poster", got, want)
+			t.Errorf("the movie root reports %v, want %v — exactly the images that are not a film's "+
+				"poster: %v are read rather than reported (#109)", got, want, filmPosters)
 		}
 		if got, want := unmatchedPairs(unmatchedFor(t, db, roots[1].ID)), reported(seriesImages); !slices.Equal(got, want) {
 			t.Errorf("the series root reports %v, want %v — exactly the images that are not a "+
@@ -2800,9 +2852,8 @@ func TestPosterSummary(t *testing.T) {
 		})
 	})
 
-	t.Run("a root with no poster and a movie root log no summary", func(t *testing.T) {
-		// Attributes checked: the number of summary records, and the library
-		// the one there names.
+	t.Run("a root with no poster logs no summary, and a postered movie root logs one", func(t *testing.T) {
+		// Attributes checked: the libraries the summary records name.
 		t.Parallel()
 
 		db := openIndex(t)
@@ -2824,14 +2875,16 @@ func TestPosterSummary(t *testing.T) {
 		requireCompleted(t, "the scan", runScan(t, s, scanner.Request{}))
 
 		summaries := posterSummaries(t, recorder)
-		var named []any
+		var named []string
 		for _, summary := range summaries {
-			named = append(named, summary["library"])
+			name, _ := summary["library"].(string)
+			named = append(named, name)
 		}
-		if len(summaries) != 1 || summaries[0]["library"] != "Serien" {
-			t.Errorf("the scan logged %q records naming %v, want one, naming %q — a root with no "+
-				"poster has nothing to summarise, and a movie root has no posters this server reads",
-				posterSummaryMessage, named, "Serien")
+		slices.Sort(named)
+		if want := []string{"Filme", "Serien"}; !slices.Equal(named, want) {
+			t.Errorf("the scan logged %q records naming %q, want one each naming %q — a root with no "+
+				"poster has nothing to summarise, and a movie root's film posters are read since #109",
+				posterSummaryMessage, named, want)
 		}
 	})
 
@@ -2866,8 +2919,9 @@ func TestPosterSummary(t *testing.T) {
 }
 
 // unattachedPosterMessage is the msg of the INFO record a scan logs for a
-// poster it found and could attach to no indexed series or season (#86).
-const unattachedPosterMessage = "a poster matched no indexed series or season"
+// poster it found and could attach to no indexed series, season or film (#86,
+// #109).
+const unattachedPosterMessage = "a poster matched no indexed title"
 
 // portraitImageID recomputes the identifier of the portrait a scan should
 // compose from the poster at relPath under root: posterImageID's derivation
@@ -2926,7 +2980,7 @@ func checkNoPosterID(t *testing.T, subject string, got *string, why string) {
 
 // morePostersMessage is the msg of the one INFO record a scan logs for a root
 // with more unattached posters than it names, counting the rest (#86).
-const morePostersMessage = "more posters matched no indexed series or season"
+const morePostersMessage = "more posters matched no indexed title"
 
 // posterRefusedMessage is the msg of the WARN record logged for a poster one
 // of whose pictures ffmpeg refused for its content; its recipe attribute says
@@ -3843,6 +3897,396 @@ func TestPosterCompositionUnavailable(t *testing.T) {
 				t.Errorf("the rescan warned %q, want no poster warning — the startup warning said it once, "+
 					"and a line per poster per scan is what #87 removes: %s", record.Message, record.Raw)
 			}
+		}
+	})
+}
+
+// requireMoviePortrait fails the test now unless a film names want as its
+// portrait: the precondition of every scenario about what a later scan does to
+// the portrait the first one gave.
+func requireMoviePortrait(t *testing.T, subject string, got *string, want string) {
+	t.Helper()
+
+	if got == nil || *got != want {
+		t.Fatalf("after the first scan %s.PosterID = %s, want %q — the scan composed no portrait from the "+
+			"film's poster, so there is nothing for the rest of this scenario to keep or clear",
+			subject, show(got), want)
+	}
+}
+
+// TestMoviePosters covers scenarios 52 to 60. See the file header.
+func TestMoviePosters(t *testing.T) {
+	t.Parallel()
+
+	// film is the video every scenario but two indexes, and stemPoster the
+	// <stem>-poster beside it.
+	const (
+		film       = "Film (2001)/Film (2001).mp4"
+		stemPoster = "Film (2001)/Film (2001)-poster.jpg"
+	)
+
+	t.Run("a film's stem poster gives it a portrait and leaves its frame", func(t *testing.T) {
+		// Attributes checked: Movie.PosterID and Movie.ImageID against their
+		// recomputed identifiers, that they differ, that the portrait is cached
+		// and no 16:9 cover is, and the root's unmatched_file rows.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		films := writeTree(t, film)
+		writePosters(t, films, posterFile{stemPoster, "Film stem poster"})
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+
+		requireCompleted(t, "the scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+		movie := movieNamed(t, db, roots[0].ID, "Film")
+		portrait := portraitImageID(t, films, roots[0].ID, stemPoster)
+		checkPosterID(t, "Movie{Film}", movie.PosterID, portrait,
+			"the portrait composed from <video name>-poster beside the film, named from the poster's path, "+
+				"size and time under media.PortraitPosterRecipe")
+		checkImageID(t, "Movie{Film}", movie.ImageID, derivedImageID(t, db, roots[0].ID, film))
+		if movie.ImageID != nil && movie.PosterID != nil && *movie.ImageID == *movie.PosterID {
+			t.Errorf("Movie{Film}.ImageID and PosterID are both %q, want the frame and the portrait: the "+
+				"poster never stands in for the frame (ADR 0047)", *movie.PosterID)
+		}
+		if !cachedFrameExists(t, cacheDir, portrait) {
+			t.Errorf("nothing is cached under %q, the portrait the film names — getImage would answer 404 "+
+				"for its card", portrait)
+		}
+		if cover := posterImageID(t, films, roots[0].ID, stemPoster); cachedFrameExists(t, cacheDir, cover) {
+			t.Errorf("a 16:9 cover is cached under %q, want none — a film's poster is composed into the "+
+				"portrait alone (ADR 0047)", cover)
+		}
+		checkNothingReported(t, db, roots[0].ID)
+	})
+
+	t.Run("an unchanged rescan neither composes nor rewrites the film", func(t *testing.T) {
+		// Attributes checked: the lines the fake ffmpeg's log gained, and
+		// Movie.PosterID, ImageID and UpdatedAt across the rescan.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		films := writeTree(t, film)
+		writePosters(t, films, posterFile{stemPoster, "Film stem poster"})
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the first scan", runScan(t, s, scanner.Request{}))
+		before := movieNamed(t, db, roots[0].ID, "Film")
+		requireMoviePortrait(t, "Movie{Film}", before.PosterID, portraitImageID(t, films, roots[0].ID, stemPoster))
+		firstExtractions := ffmpeg.extractions(t)
+
+		requireCompleted(t, "the rescan", runScan(t, s, scanner.Request{}))
+
+		if gained := extractionsAfter(t, ffmpeg, firstExtractions); len(gained) != 0 {
+			t.Errorf("the rescan ran ffmpeg for %v, want never — an unchanged poster's portrait is found in "+
+				"the cache with one stat", gained)
+		}
+		after := movieNamed(t, db, roots[0].ID, "Film")
+		if !equal(after.PosterID, before.PosterID) {
+			t.Errorf("Movie{Film}.PosterID went from %s to %s across a rescan of an untouched library, want it "+
+				"unchanged", show(before.PosterID), show(after.PosterID))
+		}
+		if !equal(after.ImageID, before.ImageID) {
+			t.Errorf("Movie{Film}.ImageID went from %s to %s across a rescan of an untouched library, want it "+
+				"unchanged", show(before.ImageID), show(after.ImageID))
+		}
+		if !after.UpdatedAt.Equal(before.UpdatedAt) {
+			t.Errorf("Movie{Film}.UpdatedAt moved from %v to %v across a rescan of an untouched library, want "+
+				"it unchanged — a film whose row would not change is not written", before.UpdatedAt, after.UpdatedAt)
+		}
+	})
+
+	t.Run("removing the poster clears the film's portrait", func(t *testing.T) {
+		// Attributes checked: Movie.PosterID after the first scan and after the
+		// scan that finds the poster gone, and Movie.ImageID after it.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		films := writeTree(t, film)
+		writePosters(t, films, posterFile{stemPoster, "Film stem poster"})
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the first scan", runScan(t, s, scanner.Request{}))
+		requireMoviePortrait(t, "Movie{Film}", movieNamed(t, db, roots[0].ID, "Film").PosterID,
+			portraitImageID(t, films, roots[0].ID, stemPoster))
+
+		removeUnder(t, films, stemPoster)
+		requireCompleted(t, "the scan that finds the poster gone", runScan(t, s, scanner.Request{}))
+
+		movie := movieNamed(t, db, roots[0].ID, "Film")
+		checkNoPosterID(t, "Movie{Film}", movie.PosterID,
+			"its poster is gone, and a portrait of a poster nobody can see any more is not the film's")
+		checkImageID(t, "Movie{Film}", movie.ImageID, derivedImageID(t, db, roots[0].ID, film))
+	})
+
+	t.Run("a folder's poster is the portrait of the one film in that folder", func(t *testing.T) {
+		// Attributes checked: Movie.PosterID against the folder poster's
+		// recomputed portrait identifier.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		const folderPoster = "Film (2001)/poster.jpg"
+		films := writeTree(t, film)
+		writePosters(t, films, posterFile{folderPoster, "Film folder poster"})
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+
+		requireCompleted(t, "the scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+		checkPosterID(t, "Movie{Film}", movieNamed(t, db, roots[0].ID, "Film").PosterID,
+			portraitImageID(t, films, roots[0].ID, folderPoster),
+			"the film is alone in its folder, so the folder's poster.jpg is its poster")
+	})
+
+	t.Run("a folder's poster in a folder of two films is neither's and is logged as attached to nothing", func(t *testing.T) {
+		// Attributes checked: Movie.PosterID of both films, that nothing is
+		// cached under the folder poster's portrait, and the
+		// unattachedPosterMessage records naming it, by count, level, library
+		// and file.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		const folderPoster = "Pair/poster.jpg"
+		films := writeTree(t, "Pair/Alpha.mp4", "Pair/Beta.mp4")
+		writePosters(t, films, posterFile{folderPoster, "Pair folder poster"})
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+		s, recorder := recordingThumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the scan", runScan(t, s, scanner.Request{}))
+
+		for _, title := range []string{"Alpha", "Beta"} {
+			checkNoPosterID(t, "Movie{"+title+"}", movieNamed(t, db, roots[0].ID, title).PosterID,
+				"the folder holds two films, so its poster is neither's")
+		}
+		if portrait := portraitImageID(t, films, roots[0].ID, folderPoster); cachedFrameExists(t, cacheDir, portrait) {
+			t.Errorf("a portrait is cached under %q, the poster no film may use — it was composed though "+
+				"nothing asked for it", portrait)
+		}
+		matching := 0
+		for _, record := range unattachedPosterRecords(t, recorder) {
+			if record["file"] != folderPoster {
+				continue
+			}
+			matching++
+			if record["level"] != "INFO" || record["library"] != "Filme" {
+				t.Errorf("the %q record for %q is at level %v naming library %v, want INFO and %q: %v",
+					unattachedPosterMessage, folderPoster, record["level"], record["library"], "Filme", record)
+			}
+		}
+		if matching != 1 {
+			t.Errorf("the scan logged %d %q records for %q, want 1 — a poster no film looked for is "+
+				"otherwise silent:\n%s", matching, unattachedPosterMessage, folderPoster, recorder.written())
+		}
+	})
+
+	t.Run("a stem poster beats a folder poster beside it", func(t *testing.T) {
+		// Attributes checked: Movie.PosterID against the stem poster's
+		// recomputed portrait identifier and not the folder poster's, and that
+		// nothing is cached under the folder poster's.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		const folderPoster = "Film (2001)/poster.jpg"
+		films := writeTree(t, film)
+		writePosters(t, films,
+			posterFile{stemPoster, "Film stem poster"},
+			posterFile{folderPoster, "Film folder poster"},
+		)
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+
+		requireCompleted(t, "the scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+		movie := movieNamed(t, db, roots[0].ID, "Film")
+		folderPortrait := portraitImageID(t, films, roots[0].ID, folderPoster)
+		checkPosterID(t, "Movie{Film}", movie.PosterID, portraitImageID(t, films, roots[0].ID, stemPoster),
+			"<video name>-poster is nearer the film than the folder's poster.jpg, and the nearest decides")
+		if movie.PosterID != nil && *movie.PosterID == folderPortrait {
+			t.Errorf("Movie{Film}.PosterID is %q, the folder poster's portrait, want the stem poster's", folderPortrait)
+		}
+		if cachedFrameExists(t, cacheDir, folderPortrait) {
+			t.Errorf("a portrait is cached under %q, the folder poster the stem poster outranks — it was "+
+				"composed though the nearer file decided", folderPortrait)
+		}
+	})
+
+	t.Run("a movie root's summary counts its portraits, composed once and then found cached", func(t *testing.T) {
+		// Attributes checked, after each of two scans: the number of summary
+		// records, the new one's level, library, composed, cached, refused,
+		// kept and movies, and the files the fake ffmpeg was run for.
+		t.Parallel()
+
+		// stemName is the fixture name the stem poster carries, which the
+		// fake ffmpeg logs.
+		const stemName = "Film stem poster"
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		films := writeTree(t, film)
+		writePosters(t, films, posterFile{stemPoster, stemName})
+		seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+		s, recorder := recordingThumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the first scan", runScan(t, s, scanner.Request{}))
+		summaries := posterSummaries(t, recorder)
+		if len(summaries) != 1 {
+			t.Fatalf("the first scan logged %d %q records, want 1:\n%s", len(summaries),
+				posterSummaryMessage, recorder.written())
+		}
+		checkPosterSummary(t, "the first scan", summaries[0], "Filme", map[string]int{
+			"composed": 1, "cached": 0, "refused": 0, "kept": 0, "movies": 1,
+		})
+		// One run for the film's frame and one for the poster's portrait: no
+		// 16:9 cover is composed of a film's poster (ADR 0047).
+		checkRuns(t, "the first scan", ffmpeg.extractions(t), "Film (2001).mp4", stemName)
+		firstExtractions := ffmpeg.extractions(t)
+
+		requireCompleted(t, "the rescan", runScan(t, s, scanner.Request{}))
+		summaries = posterSummaries(t, recorder)
+		if len(summaries) != 2 {
+			t.Fatalf("the two scans logged %d %q records, want 2 — one each:\n%s", len(summaries),
+				posterSummaryMessage, recorder.written())
+		}
+		checkPosterSummary(t, "the rescan", summaries[1], "Filme", map[string]int{
+			"composed": 0, "cached": 1, "refused": 0, "kept": 0, "movies": 1,
+		})
+		checkRuns(t, "the rescan", extractionsAfter(t, ffmpeg, firstExtractions))
+	})
+
+	t.Run("a refused stem poster leaves the film with no portrait and the folder poster unasked", func(t *testing.T) {
+		// stemName is the fixture name the refused stem poster carries.
+		const stemName = "Film stem poster refused"
+		// folderPoster is the valid poster beside it that must not stand in.
+		const folderPoster = "Film (2001)/poster.jpg"
+
+		tests := []struct {
+			// name is the subtest's title.
+			name string
+			// spoil writes the stem poster at path under root and makes the
+			// fake ffmpeg refuse it.
+			spoil func(t *testing.T, ffmpeg *fakeFFmpeg, root, path string)
+		}{
+			{
+				name: "a stem poster that is not an image",
+				spoil: func(t *testing.T, ffmpeg *fakeFFmpeg, root, path string) {
+					writeUnder(t, root, path, minimalMP4(t, stemName, defaultFiller))
+					ffmpeg.refuses(t, stemName)
+				},
+			},
+			{
+				// Refused on the portrait's run alone: had the scan composed a
+				// 16:9 cover first, as it does for a season's poster, the fake
+				// would log the poster twice.
+				name: "a stem poster whose portrait alone is refused",
+				spoil: func(t *testing.T, ffmpeg *fakeFFmpeg, root, path string) {
+					writeUnder(t, root, path, namedPosterJPEG(t, stemName, 20, 30))
+					ffmpeg.refusesPortrait(t, stemName)
+				},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: Movie.PosterID, the files the fake ffmpeg
+				// was run for, that nothing is cached under the folder poster's
+				// portrait, and the summary's composed, refused and movies.
+				t.Parallel()
+
+				db := openIndex(t)
+				probe := newFFprobe(t)
+				ffmpeg := newFFmpeg(t)
+				cacheDir := newCacheDir(t)
+				films := writeTree(t, film)
+				tc.spoil(t, ffmpeg, films, stemPoster)
+				writePosters(t, films, posterFile{folderPoster, "Film folder poster"})
+				roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+				s, recorder := recordingThumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+				requireCompleted(t, "the scan", runScan(t, s, scanner.Request{}))
+
+				checkNoPosterID(t, "Movie{Film}", movieNamed(t, db, roots[0].ID, "Film").PosterID,
+					"its own poster was refused, and the folder's poster does not stand in for it")
+				checkRuns(t, "the scan", ffmpeg.extractions(t), "Film (2001).mp4", stemName)
+				if portrait := portraitImageID(t, films, roots[0].ID, folderPoster); cachedFrameExists(t, cacheDir, portrait) {
+					t.Errorf("a portrait is cached under %q, the folder poster's — the refused stem poster "+
+						"decided, so nothing asks for it", portrait)
+				}
+				summaries := posterSummaries(t, recorder)
+				if len(summaries) != 1 {
+					t.Fatalf("the scan logged %d %q records, want 1:\n%s", len(summaries),
+						posterSummaryMessage, recorder.written())
+				}
+				checkPosterSummary(t, "the scan", summaries[0], "Filme", map[string]int{
+					"composed": 0, "refused": 1, "movies": 0,
+				})
+			})
+		}
+	})
+
+	t.Run("a folder poster beside a film and a video with no title is neither's", func(t *testing.T) {
+		// Attributes checked: the films the root indexed, Movie.PosterID of
+		// the one film, that nothing is cached under the folder poster's
+		// portrait, and the unattachedPosterMessage records naming it.
+		t.Parallel()
+
+		// untitled is a video whose name yields no title and which carries no
+		// title tag: reported, never a film, yet still in the folder.
+		const (
+			untitled     = "Film (2001)/- -.mp4"
+			folderPoster = "Film (2001)/poster.jpg"
+		)
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		films := writeTree(t, film, untitled)
+		writePosters(t, films, posterFile{folderPoster, "Film folder poster"})
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+		s, recorder := recordingThumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the scan", runScan(t, s, scanner.Request{}))
+
+		if movies := moviesUnder(t, db, roots[0].ID); len(movies) != 1 {
+			t.Fatalf("the root indexed %d films, want 1 — %q must yield no title for this scenario to "+
+				"stage a folder whose second video is no film: %v", len(movies), untitled, movies)
+		}
+		checkNoPosterID(t, "Movie{Film}", movieNamed(t, db, roots[0].ID, "Film").PosterID,
+			"its folder holds a second video the household put there as a film, so the folder's poster "+
+				"is not known to be this one's")
+		if portrait := portraitImageID(t, films, roots[0].ID, folderPoster); cachedFrameExists(t, cacheDir, portrait) {
+			t.Errorf("a portrait is cached under %q, the poster no film may use — it was composed though "+
+				"nothing asked for it", portrait)
+		}
+		matching := 0
+		for _, record := range unattachedPosterRecords(t, recorder) {
+			if record["file"] == folderPoster {
+				matching++
+			}
+		}
+		if matching != 1 {
+			t.Errorf("the scan logged %d %q records for %q, want 1 — no film looked for it:\n%s",
+				matching, unattachedPosterMessage, folderPoster, recorder.written())
 		}
 	})
 }

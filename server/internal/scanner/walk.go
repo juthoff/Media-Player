@@ -79,7 +79,8 @@ type walkResult struct {
 	// pair against the stored row and opens only what changed. Nil for a root
 	// with none.
 	subtitles []walkedSubtitle
-	// posters are the season and series posters the walk saw in a series library, each
+	// posters are the season and series posters the walk saw in a series
+	// library, and the films' posters in a movie library (ADR 0047), each
 	// with the size and modification time its lstat reported, for the cover
 	// pass (#75, ADR 0043). Like subtitles they are in no other list and are
 	// bounded the same way, against maxWalkedFiles and maxWalkedBytes before
@@ -1567,7 +1568,8 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 			continue
 
 		case isPoster(relPath, lib.Type):
-			// A season's poster the cover pass composes (#75, ADR 0043): an
+			// A season's, series' or film's poster the cover pass composes
+			// (#75, ADRs 0043 and 0047): an
 			// image whose name and position posterFor reads as one. After the
 			// hidden check for the "._poster.jpg" reason, and before the
 			// extension check for the .nfo's: it is read rather than reported.

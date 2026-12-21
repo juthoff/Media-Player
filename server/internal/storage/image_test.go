@@ -85,7 +85,17 @@
 //     OwningLibraries returns for a poster id carried by a series alone, by a
 //     season alone (its series' root), by a season whose every episode is
 //     tombstoned, and for a poster id no row carries beside rows carrying
-//     others
+//     others. Since #109 (ADR 0047), two rows for a film's portrait poster: one
+//     carried by a film alone names the film's root, and one whose film's file
+//     is tombstoned still names it
+//  10. a film's portrait poster (movie.poster_id, #109, ADR 0047) is spoken
+//     for on exactly the terms its frame is — checks, per row: the exact
+//     membership of the set ReferencedIDs returns, that every poster id only a
+//     hidden film names is absent, and that every poster id a shown film names
+//     is present. Every poster id is named by no other column, so only a movie
+//     poster_id arm can put it in the set. The rows: a shown film's poster; a
+//     film whose file is tombstoned, whose poster goes, beside a live one; and
+//     a film with no poster beside one with a poster, which adds nothing
 //
 // Out of scope:
 //   - Whether the three arms are joined with UNION or with UNION ALL. The
@@ -230,6 +240,25 @@ func seedSeasonPostered(t *testing.T, db *storage.DB, seriesID string, number in
 	})
 	if err != nil {
 		t.Fatalf("writing season %d: %v", number, err)
+	}
+	return stored
+}
+
+// seedMoviePostered indexes a file and writes a film against it carrying
+// posterID, its portrait poster (#109, ADR 0047), and no frame, so that only a
+// movie poster_id arm can name the identifier.
+func seedMoviePostered(t *testing.T, db *storage.DB, libraryID, title string, posterID *string) library.Movie {
+	t.Helper()
+
+	file := seedFile(t, db, libraryID, title+".mp4")
+	stored, err := db.Movies().Upsert(t.Context(), library.Movie{
+		LibraryID:   libraryID,
+		MediaFileID: file.ID,
+		Title:       title,
+		PosterID:    posterID,
+	})
+	if err != nil {
+		t.Fatalf("writing the film %q: %v", title, err)
 	}
 	return stored
 }
@@ -789,6 +818,94 @@ func TestImagesOfPosters(t *testing.T) {
 	}
 }
 
+// TestImagesOfMoviePosters checks that a film's portrait poster is spoken for
+// exactly while the film is shown (#109, ADR 0047). See the file header's
+// scenario 10.
+//
+// movie.poster_id is a seventh column carrying an image identifier, and the
+// thumbnail sweep deletes every cached file ReferencedIDs leaves out: a missing
+// arm deletes every film's portrait on the next scan that covers every root.
+func TestImagesOfMoviePosters(t *testing.T) {
+	t.Parallel()
+
+	// One identifier per role, each named by no row but the one the role says.
+	const (
+		// livePoster is the portrait of a film whose file is still there.
+		livePoster = "im_uuuuuuuuuuuuuuuuuuuuuuuuuu"
+		// gonePoster is the portrait of a film whose file is tombstoned.
+		gonePoster = "im_vvvvvvvvvvvvvvvvvvvvvvvvvv"
+	)
+
+	cases := []struct {
+		// name is the household-visible claim the row makes.
+		name string
+		// seed stages the index under a fresh film root.
+		seed func(t *testing.T, db *storage.DB, films library.Library)
+		// want is the exact set ReferencedIDs must return, in any order.
+		want []string
+		// gone are the poster ids only a hidden film names.
+		gone []string
+	}{
+		{
+			name: "a shown film speaks for its portrait poster",
+			seed: func(t *testing.T, db *storage.DB, films library.Library) {
+				seedMoviePostered(t, db, films.ID, "Casablanca", new(livePoster))
+			},
+			want: []string{livePoster},
+		},
+		{
+			name: "a film whose file is tombstoned lets go of its portrait poster and a live film keeps its own",
+			seed: func(t *testing.T, db *storage.DB, films library.Library) {
+				seedMoviePostered(t, db, films.ID, "Metropolis", new(livePoster))
+				gone := seedMoviePostered(t, db, films.ID, "Casablanca", new(gonePoster))
+				tombstone(t, db, gone.MediaFileID)
+			},
+			want: []string{livePoster},
+			gone: []string{gonePoster},
+		},
+		{
+			// The NULL filter for the new arm: a poster_id arm without
+			// IS NOT NULL puts a NULL into the UNION and fails the whole sweep.
+			name: "a film with no portrait poster adds nothing beside one that has one",
+			seed: func(t *testing.T, db *storage.DB, films library.Library) {
+				seedMoviePostered(t, db, films.ID, "Metropolis", nil)
+				seedMoviePostered(t, db, films.ID, "Casablanca", new(livePoster))
+			},
+			want: []string{livePoster},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the exact membership of the set ReferencedIDs
+			// returns, that every id in gone is absent, and that every id in want
+			// is present.
+			t.Parallel()
+
+			db := openIndex(t)
+			films := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+			tc.seed(t, db, films)
+
+			got := referencedIDs(t, db)
+			for _, id := range tc.gone {
+				if slices.Contains(got, id) {
+					t.Errorf("ReferencedIDs() = %v still holds %q, a portrait poster only a hidden film names — "+
+						"the sweep spares it though no household can see that film (#374)", got, id)
+				}
+			}
+			for _, id := range tc.want {
+				if !slices.Contains(got, id) {
+					t.Errorf("ReferencedIDs() = %v lacks %q, which a film the household can still see names — "+
+						"the next sweep deletes that portrait", got, id)
+				}
+			}
+			if want := slices.Sorted(slices.Values(tc.want)); !slices.Equal(got, want) {
+				t.Errorf("ReferencedIDs() = %v, want exactly %v", got, want)
+			}
+		})
+	}
+}
+
 // TestImageOwningLibrariesOfPosters checks which roots OwningLibraries says a
 // series' or a season's portrait poster belongs to (#86). See the file
 // header's scenario 9.
@@ -844,6 +961,25 @@ func TestImageOwningLibrariesOfPosters(t *testing.T) {
 			},
 			id:   "im_tttttttttttttttttttttttttt",
 			want: func(_, _ library.Library) []string { return nil },
+		},
+		{
+			// The film carries no frame, so only a movie poster_id arm can name
+			// its root (#109).
+			name: "a film's portrait poster belongs to the film's root",
+			seed: func(t *testing.T, db *storage.DB, films, _ library.Library) {
+				seedMoviePostered(t, db, films.ID, "Casablanca", new(portrait))
+			},
+			want: func(films, _ library.Library) []string { return []string{films.ID} },
+		},
+		{
+			// As for a film's frame: the row is still there until the reap, and
+			// its root still decides whether the portrait may be served.
+			name: "a film whose file is tombstoned still owns its portrait poster",
+			seed: func(t *testing.T, db *storage.DB, films, _ library.Library) {
+				gone := seedMoviePostered(t, db, films.ID, "Casablanca", new(portrait))
+				tombstone(t, db, gone.MediaFileID)
+			},
+			want: func(films, _ library.Library) []string { return []string{films.ID} },
 		},
 	}
 

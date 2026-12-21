@@ -660,10 +660,10 @@ func TestImageRepositoryFailures(t *testing.T) {
 			file := seedFile(t, db, root.ID, "Damaged.mp4")
 			runDirect(t, path,
 				`ALTER TABLE movie RENAME TO movie_source`,
-				`CREATE TABLE movie (id TEXT NOT NULL PRIMARY KEY, media_file_id TEXT NOT NULL, image_id TEXT)`,
+				`CREATE TABLE movie (id TEXT NOT NULL PRIMARY KEY, media_file_id TEXT NOT NULL, image_id TEXT, poster_id TEXT)`,
 				`INSERT INTO movie (id, media_file_id, image_id) VALUES ('mv_damaged', '`+file.ID+`', NULL)`)
 			forgeSchema(t, path, "movie",
-				`CREATE TABLE movie (id TEXT NOT NULL PRIMARY KEY, media_file_id TEXT NOT NULL, image_id TEXT NOT NULL)`)
+				`CREATE TABLE movie (id TEXT NOT NULL PRIMARY KEY, media_file_id TEXT NOT NULL, image_id TEXT NOT NULL, poster_id TEXT)`)
 
 			referenced, err := db.Images().ReferencedIDs(t.Context())
 
