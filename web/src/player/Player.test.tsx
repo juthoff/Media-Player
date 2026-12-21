@@ -523,6 +523,26 @@
  *      leave: `onLeave`'s call count (none), and the button named `Full
  *      screen` afterwards.
  *
+ * One `<video>` for a run of episodes (#108): WebKit unlocks sound per
+ * element, so under a `SharedVideoProvider` every player plays on the
+ * provider's element rather than one of its own:
+ * 145. The player renders the provider's element, leaves it detached with
+ *      its `src` when it unmounts, and the next player under that provider
+ *      plays on it again: that the one `<video>` is the element
+ *      `useSharedVideo` returns, its `isConnected` (false) and `src`
+ *      attribute (the first URL) after the unmount, that the next player's
+ *      one `<video>` is that element with the next URL as `src`, and the
+ *      elements `play` was called on after each player's first
+ *      `loadedmetadata` (that element, then that element again).
+ * 146. One player replaced by the next in a single commit, as the Up next
+ *      hand-over does, records where the first stopped before the next URL
+ *      reloads the element: the first player's `unmount` samples (one, at the
+ *      position it stopped, not 0), and the element's `src` attribute and
+ *      `currentTime` afterwards (the next URL, 0). The element's position
+ *      reads 0 once its `src` is the next URL, as a browser's load resets it,
+ *      so setting `src` before the replaced player's passive clean-ups ran
+ *      (a layout effect) would record the hand-over at 0.
+ *
  * Since the first load plays, every test that fires `loadedmetadata` stubs
  * `play`, which jsdom does not implement.
  */
@@ -547,6 +567,7 @@ import {
 // that module exists.
 import type { NextUp } from "./nextEpisode";
 import { BUFFERING_ANNOUNCE_MS, Player, type PlayerProps } from "./Player";
+import { SharedVideoProvider, useSharedVideo } from "./sharedVideo";
 import type { PlaybackContext } from "./usePlayback";
 // Type-only, so this file still loads, and its other tests still run, before
 // that module exists.
@@ -4729,5 +4750,97 @@ describe("Player mounted in full screen (#57)", () => {
 
     expect(onLeave).not.toHaveBeenCalled();
     expect(button("Full screen")).toBeDefined();
+  });
+});
+
+describe("Player on a shared video (#108)", () => {
+  it("plays on the provider's element, leaves it detached with its src on unmount, and plays it again under the next player", () => {
+    // Asserts: the <video> is useSharedVideo's element; its isConnected and src after unmount; the next player's <video> and its src; the elements play was called on after each first loadedmetadata.
+    const playedOn: HTMLMediaElement[] = [];
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (
+      this: HTMLMediaElement,
+    ) {
+      playedOn.push(this);
+      return Promise.resolve();
+    });
+    const shared: { video: HTMLVideoElement | null } = { video: null };
+    /** Hands the provider's element to the test. */
+    function CaptureSharedVideo(): null {
+      shared.video = useSharedVideo();
+      return null;
+    }
+    const nextUrl = "/stream/next.episode";
+
+    const { container, rerender } = render(
+      <SharedVideoProvider>
+        <CaptureSharedVideo />
+        <Player title="Episode 1" streamUrl={STREAM_URL} />
+      </SharedVideoProvider>,
+    );
+    const video = onlyVideo(container);
+    expect(video, "the player's <video> is the provider's").toBe(shared.video);
+    stubCurrentTime(video, 0);
+    fireEvent.loadedMetadata(video);
+    expect(playedOn).toEqual([video]);
+
+    rerender(
+      <SharedVideoProvider>
+        <CaptureSharedVideo />
+      </SharedVideoProvider>,
+    );
+    expect(video.isConnected).toBe(false);
+    expect(video.getAttribute("src")).toBe(STREAM_URL);
+
+    rerender(
+      <SharedVideoProvider>
+        <CaptureSharedVideo />
+        <Player title="Episode 2" streamUrl={nextUrl} />
+      </SharedVideoProvider>,
+    );
+    expect(onlyVideo(container), "the next player's <video>").toBe(video);
+    expect(video.getAttribute("src")).toBe(nextUrl);
+    fireEvent.loadedMetadata(video);
+    expect(playedOn).toEqual([video, video]);
+  });
+
+  it("records the replaced player's unmount sample at its own position before the next URL reloads the element", () => {
+    // Asserts: the first player's unmount samples; the element's src and currentTime after the swap.
+    stubPlayback();
+    const nextUrl = "/stream/next.episode";
+    const stoppedAt = 1234.5;
+    const onSample = vi.fn<(sample: PlaybackSample) => void>();
+
+    const { container, rerender } = render(
+      <SharedVideoProvider>
+        <Player
+          key="episode-1"
+          title="Episode 1"
+          streamUrl={STREAM_URL}
+          onSample={onSample}
+        />
+      </SharedVideoProvider>,
+    );
+    const video = onlyVideo(container);
+    stubMedia(video, { duration: SAMPLE_DURATION });
+    // A browser's load resets the position as a new src is set; jsdom's
+    // leaves an own property alone, so the stub does it.
+    Object.defineProperty(video, "currentTime", {
+      configurable: true,
+      get: () => (video.getAttribute("src") === nextUrl ? 0 : stoppedAt),
+    });
+    fireEvent.loadedMetadata(video);
+
+    rerender(
+      <SharedVideoProvider>
+        <Player key="episode-2" title="Episode 2" streamUrl={nextUrl} />
+      </SharedVideoProvider>,
+    );
+
+    const unmountSamples = onSample.mock.calls
+      .map(([sample]) => sample)
+      .filter((sample) => sample.reason === "unmount");
+    expect(unmountSamples).toEqual([sampleAt("unmount", stoppedAt)]);
+    expect(video.getAttribute("src")).toBe(nextUrl);
+    expect(video.currentTime, "the reload reset the position").toBe(0);
   });
 });
