@@ -26,6 +26,30 @@ function createVideo(): HTMLVideoElement {
   return element;
 }
 
+/**
+ * Takes the signed stream URL off `element` and ends its loading: the URL is
+ * a short-lived credential, and an element that still holds it may keep a
+ * buffering connection open. Removing `src` and calling `load()` ends that at
+ * once. An element with no `src` is left alone, so a second release reloads
+ * nothing.
+ *
+ * INVARIANT: the stream URL only ever reaches the element as its `src`
+ * attribute (`Player`). A source set as `srcObject` or a `<source>` child
+ * would not be seen here, and not released.
+ *
+ * `load()` on an element without a source resets its position to 0: call this
+ * only after whoever samples the position has read it.
+ *
+ * @param element - The `<video>` to release.
+ */
+function releaseVideo(element: HTMLVideoElement): void {
+  if (!element.hasAttribute("src")) {
+    return;
+  }
+  element.removeAttribute("src");
+  element.load();
+}
+
 /** What a {@link SharedVideoProvider} hands the players beneath it. */
 interface SharedVideo {
   /** The one `<video>`, which stays in the provider's own host. */
@@ -141,7 +165,9 @@ interface ReleaseOnUnmountProps {
  * Takes the signed stream URL off the provider's `<video>` once the provider
  * is gone (#121): the URL is a short-lived credential, and a dropped element
  * that still holds it may keep a buffering connection open until it is
- * garbage-collected. Removing `src` and calling `load()` ends that at once.
+ * garbage-collected. Removing `src` and calling `load()` ends that at once
+ * ({@link releaseVideo}); an element the error page already released (#129,
+ * {@link useReleaseSharedVideo}) is not reloaded again.
  *
  * A component of its own, rendered as the provider's last child, because of
  * when its clean-up runs. `load()` on an element without a source resets its
@@ -155,14 +181,39 @@ interface ReleaseOnUnmountProps {
  * @returns Nothing visible.
  */
 function ReleaseOnUnmount({ element }: ReleaseOnUnmountProps): null {
-  useEffect(
-    () => () => {
-      element.removeAttribute("src");
-      element.load();
-    },
-    [element],
-  );
+  useEffect(() => () => releaseVideo(element), [element]);
   return null;
+}
+
+/**
+ * Takes the signed stream URL off the {@link SharedVideoProvider}'s `<video>`
+ * as the calling component mounts (#129), for a page that has stopped showing
+ * a player while the provider stays mounted: the play route's error alert.
+ * Without it the URL of the title that failed, or of the episode before a
+ * hand-over that failed, would stay on the parked element until the viewer
+ * left the route.
+ *
+ * Released in a passive effect, never a layout one: React runs the passive
+ * clean-ups of the player this component replaced, its `unmount` progress
+ * sample among them, before any new passive effect, so the sample reads the
+ * real position before `load()` resets it. Does nothing outside a provider,
+ * and nothing where the element holds no URL.
+ *
+ * @example
+ * ```tsx
+ * function Failed(): ReactElement {
+ *   useReleaseSharedVideo();
+ *   return <p role="alert">Couldn't load this title.</p>;
+ * }
+ * ```
+ */
+export function useReleaseSharedVideo(): void {
+  const element = useContext(SharedVideoContext)?.element;
+  useEffect(() => {
+    if (element !== undefined) {
+      releaseVideo(element);
+    }
+  }, [element]);
 }
 
 /**
