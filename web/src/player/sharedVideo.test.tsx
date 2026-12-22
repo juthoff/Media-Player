@@ -25,15 +25,38 @@
  *    every render: the two results compared by identity, before and after a
  *    rerender.
  *
- * Out of scope: how `Player` attaches the element and sets its `src`
- * (`Player.test.tsx`, "Player on a shared video (#108)"), and the app's
- * provider around its play route (`App.test.tsx`).
+ * A provider that unmounts lets go of the signed stream URL its element still
+ * holds (#121), since that URL is a short-lived credential and the detached
+ * element would otherwise keep it until garbage collection. jsdom implements
+ * no `load()`, so `stubMediaLoad` (`../testing/media.ts`) stands it in,
+ * recording the element and its `src` attribute at the moment of the call;
+ * scenario 6, whose provider `cleanup()` unmounts, stubs it too:
+ * 7. Unmounting the provider, with no player beneath it and a stream URL left
+ *    on its element, clears the URL and reloads the element once, after the
+ *    URL is gone: the element's `src` attribute after the unmount (none), and
+ *    each `load()` call's element and `src` then (one, that element, none).
+ * 8. Unmounting the provider clears the element at once, with no timer:
+ *    `vi.getTimerCount()` after the unmount (zero), the `src` attribute and
+ *    the `load()` calls then (none; one), and both again after every timer
+ *    has run (unchanged).
+ *
+ * Out of scope: how `Player` attaches the element and sets its `src`, and a
+ * provider unmounting with a player beneath it (`Player.test.tsx`, "Player on
+ * a shared video (#108)"), and the app's provider around its play route
+ * (`App.test.tsx`).
  */
 import type { ReactElement, ReactNode } from "react";
 
-import { cleanup, fireEvent, render, renderHook } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { stubMediaLoad } from "../testing/media";
 import {
   type MediaHandlers,
   SharedVideoProvider,
@@ -54,6 +77,8 @@ afterEach(() => {
   // Vitest globals are off, so Testing Library cannot register its auto-cleanup;
   // see web/src/README.md "How it works".
   cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 /**
@@ -140,6 +165,8 @@ describe("useSharedVideo", () => {
 
   it("gives two components under one provider the same element on every render", () => {
     // Asserts: the two components' elements compared by identity, before and after a rerender.
+    // cleanup() unmounts the provider, which calls load() (#121).
+    stubMediaLoad();
     const seen: { first: HTMLVideoElement[]; second: HTMLVideoElement[] } = {
       first: [],
       second: [],
@@ -179,5 +206,73 @@ describe("useSharedVideo", () => {
     for (const each of [...seen.first, ...seen.second]) {
       expect(each).toBe(element);
     }
+  });
+});
+
+describe("SharedVideoProvider unmount (#121)", () => {
+  /** A fixture stream URL a player left on the element; never a real one. */
+  const LEFT_URL = "/stream/a.token";
+
+  /**
+   * Mounts a provider with nothing beneath it but a component reading its
+   * element, and leaves {@link LEFT_URL} on that element as a player would.
+   *
+   * @returns The provider's element and the `unmount` of the render.
+   */
+  function renderProviderLeftWithUrl() {
+    const shared: { video: HTMLVideoElement | null } = { video: null };
+    /**
+     * Hands the provider's element to the test.
+     *
+     * @returns Nothing visible.
+     */
+    function Capture(): null {
+      shared.video = useSharedVideo();
+      return null;
+    }
+    const { unmount } = render(
+      <SharedVideoProvider>
+        <Capture />
+      </SharedVideoProvider>,
+    );
+    const element = shared.video;
+    if (element === null) {
+      throw new Error("expected the provider's element");
+    }
+    element.setAttribute("src", LEFT_URL);
+    return { element, unmount };
+  }
+
+  it("clears its element's stream URL and reloads it once, after the URL is gone, when it unmounts", () => {
+    // Asserts: the element's src attribute after the unmount; each load() call's element and src at the call.
+    const loads = stubMediaLoad();
+    const { element, unmount } = renderProviderLeftWithUrl();
+
+    unmount();
+
+    expect(element.hasAttribute("src"), "the src attribute").toBe(false);
+    expect(loads.calls).toEqual([{ element, src: null }]);
+  });
+
+  it("clears its element at once on unmount, leaving no timer that touches it later", () => {
+    // Asserts: vi.getTimerCount() after the unmount; the src attribute and load() calls then and after every timer ran.
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    const loads = stubMediaLoad();
+    const { element, unmount } = renderProviderLeftWithUrl();
+
+    unmount();
+
+    expect(vi.getTimerCount(), "timers left behind").toBe(0);
+    expect(element.hasAttribute("src"), "the src attribute").toBe(false);
+    expect(loads.calls).toEqual([{ element, src: null }]);
+
+    act(() => {
+      vi.runAllTimers();
+    });
+
+    expect(element.hasAttribute("src"), "the src attribute later").toBe(false);
+    expect(loads.calls, "load() calls later").toEqual([{ element, src: null }]);
   });
 });
