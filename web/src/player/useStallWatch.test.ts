@@ -5,8 +5,8 @@
  * the 403 of an expired URL and never fire `error`.
  *
  * jsdom plays nothing, so the `<video>` is a detached element given own
- * `paused` and `currentTime` properties, held in a ref object the test builds
- * itself, and its media events are fired by hand. Timers are Vitest's fake
+ * `paused` and `currentTime` properties, handed to the hook itself, and its
+ * media events are fired by hand. Timers are Vitest's fake
  * ones; an advance is wrapped in `act` like every rerender.
  *
  * Scenarios and the attributes each one checks:
@@ -83,13 +83,12 @@
  *
  * Out of scope: what a stall leads to (`usePlayback.test.ts` and, end to
  * end, `PlayerPage.test.tsx`), how `Player` draws the flag
- * (`Player.test.tsx`), and a ref that holds no element, which the spec for
- * #56 does not cover. No state update after unmount is covered by scenario
+ * (`Player.test.tsx`). No state update after unmount is covered by scenario
  * 10: with the listeners gone nothing can set the flag, and React no longer
  * warns of an update on an unmounted component, so a console check could
  * not fail.
  */
-import { Fragment, type RefObject, StrictMode } from "react";
+import { Fragment, StrictMode } from "react";
 
 import { act, cleanup, fireEvent, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -144,9 +143,9 @@ function videoPlaying(paused = false): HTMLVideoElement {
 }
 
 /**
- * Renders `useStallWatch` on a ref the test owns.
+ * Renders `useStallWatch` on an element the test owns.
  *
- * @param element - What the ref holds.
+ * @param element - The `<video>` the hook watches.
  * @param onStall - The first callback.
  * @param strict - Whether to render under `StrictMode`, whose mount runs
  *   each effect, its cleanup, and the effect again.
@@ -157,9 +156,8 @@ function renderWatch(
   onStall: OnStall,
   strict = false,
 ) {
-  const video: RefObject<HTMLVideoElement | null> = { current: element };
   return renderHook(
-    ({ onStall: current }: Props) => useStallWatch(video, current),
+    ({ onStall: current }: Props) => useStallWatch(element, current),
     { initialProps: { onStall }, wrapper: strict ? StrictMode : Fragment },
   );
 }

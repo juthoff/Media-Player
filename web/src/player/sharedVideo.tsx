@@ -88,7 +88,7 @@ export function useSharedVideo(): HTMLVideoElement {
 
 /** The media events {@link useMediaListeners} binds, each to its handler. */
 export type MediaHandlers = Partial<
-  Record<keyof HTMLMediaElementEventMap, (element: HTMLVideoElement) => void>
+  Record<keyof HTMLMediaElementEventMap, () => void>
 >;
 
 /**
@@ -102,11 +102,12 @@ export type MediaHandlers = Partial<
  * before any event the mount's own effects cause.
  *
  * @param element - The element to listen to.
- * @param handlers - The handler of each event; each receives the element.
+ * @param handlers - The handler of each event, called with no arguments: a
+ *   handler reads the element it was bound on.
  *
  * @example
  * ```tsx
- * useMediaListeners(element, { pause: (video) => sample("pause", video) });
+ * useMediaListeners(element, { pause: () => emitSample("pause") });
  * ```
  */
 export function useMediaListeners(
@@ -129,7 +130,7 @@ export function useMediaListeners(
      * @param event - Any of the bound media events.
      */
     const dispatch = (event: Event): void => {
-      latest.current[event.type as keyof HTMLMediaElementEventMap]?.(element);
+      latest.current[event.type as keyof HTMLMediaElementEventMap]?.();
     };
     for (const type of events) {
       element.addEventListener(type, dispatch);

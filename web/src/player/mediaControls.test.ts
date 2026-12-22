@@ -33,23 +33,17 @@
  * 12. A volume step while muted starts from 0: `volume`, `muted` and the
  *     announcement for a step up and a step down.
  * 13. Mute toggles and is announced: `muted` and `announce`'s calls, each way.
- * 14. Every command does nothing without an element: no throw, and no
- *     `announce` call.
- * 15. A command acts on the element the ref holds when it is called, not
- *     when the commands were made: `announce`'s calls and `muted`.
  *
  * Out of scope: which control or key calls which command and the overlay
  * redrawn from the element's events (`Player.test.tsx`, `usePlayerKeys.test.ts`),
  * the announcer's markup (`Player.test.tsx`), and `seconds` itself
  * (`mediaSeconds.test.ts`).
  */
-import type { RefObject } from "react";
-
 import { describe, expect, it, type Mock, vi } from "vitest";
 
 import { flush } from "../testing/async";
 
-import { type MediaControls, mediaControls } from "./mediaControls";
+import { mediaControls } from "./mediaControls";
 
 /** The element properties a test sets and a command writes. */
 interface MediaValues {
@@ -97,9 +91,8 @@ function controlsFor(values: Partial<MediaValues> = {}) {
   video.play = play;
   video.pause = pause;
   const announce = vi.fn<(text: string) => void>();
-  const ref: RefObject<HTMLVideoElement | null> = { current: video };
   return {
-    controls: mediaControls(ref, announce),
+    controls: mediaControls(video, announce),
     video,
     announce,
     play,
@@ -362,38 +355,5 @@ describe("mediaControls mute", () => {
 
     expect(video.muted).toBe(false);
     expect(announced(announce)).toEqual(["Unmuted"]);
-  });
-});
-
-describe("mediaControls without an element", () => {
-  it.each([
-    { command: "togglePlay", run: (c: MediaControls) => c.togglePlay() },
-    { command: "seekTo", run: (c: MediaControls) => c.seekTo(10) },
-    { command: "skip", run: (c: MediaControls) => c.skip(10) },
-    { command: "setVolume", run: (c: MediaControls) => c.setVolume(0.5) },
-    { command: "nudgeVolume", run: (c: MediaControls) => c.nudgeVolume(0.1) },
-    { command: "toggleMute", run: (c: MediaControls) => c.toggleMute() },
-  ])("does nothing and announces nothing on $command", ({ run }) => {
-    // Asserts: no throw; announce's call count.
-    const announce = vi.fn<(text: string) => void>();
-    const controls = mediaControls({ current: null }, announce);
-
-    expect(() => run(controls)).not.toThrow();
-    expect(announce).not.toHaveBeenCalled();
-  });
-
-  it("acts on the element the ref holds when a command is called", () => {
-    // Asserts: announce's calls; muted.
-    const announce = vi.fn<(text: string) => void>();
-    const ref: RefObject<HTMLVideoElement | null> = { current: null };
-    const controls = mediaControls(ref, announce);
-    controls.toggleMute();
-    const video = document.createElement("video");
-
-    ref.current = video;
-    controls.toggleMute();
-
-    expect(video.muted).toBe(true);
-    expect(announced(announce)).toEqual(["Muted"]);
   });
 });

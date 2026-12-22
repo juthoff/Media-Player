@@ -3,9 +3,8 @@
  * samples its position for the progress recorder (#1309).
  *
  * jsdom plays nothing, so the `<video>` is a detached element given own
- * `currentTime` and `duration` properties, held in a ref object the test
- * builds itself. Timers are Vitest's fake ones; an advance is wrapped in
- * `act` like every rerender. The metadata is marked loaded by
+ * `currentTime` and `duration` properties, handed to the hook itself. Timers
+ * are Vitest's fake ones; an advance is wrapped in `act` like every rerender. The metadata is marked loaded by
  * `renderSampler` unless a scenario says otherwise.
  *
  * Scenarios and the attributes each one checks:
@@ -21,39 +20,30 @@
  * 5. Nothing is reported before `markLoaded`: `onSample`'s call count after
  *    an interval, a hidden tab, a `pagehide`, a direct `emitSample` and an
  *    unmount.
- * 6. `emitSample` reports the reason it is given and the element it is
- *    given: `onSample`'s samples for `pause`, `seeked` and `ended` on an
- *    element other than the ref's.
- * 7. `emitSample` reports nothing for a null element: `onSample`'s call
- *    count.
- * 8. A length the element does not know is reported as 0: the sample's
+ * 6. `emitSample` reports the reason it is given, read from the hook's
+ *    element when it is called: `onSample`'s samples for `pause`, `seeked`
+ *    and `ended`, the position moved in between.
+ * 7. A length the element does not know is reported as 0: the sample's
  *    `durationSeconds` for a `duration` of NaN, Infinity and -1.
- * 9. Without `onSample` nothing throws and no timer is left: no throw across
+ * 8. Without `onSample` nothing throws and no timer is left: no throw across
  *    an interval, a hidden tab, a `pagehide`, a direct `emitSample` and an
  *    unmount; `vi.getTimerCount()` after it.
- * 10. A new `onSample` receives the next sample without restarting the
- *     interval: each mock's samples at 10 000 ms, the new one given 6 s in.
- * 11. `onSample` taken away reports nothing, and given back reports again:
+ * 9. A new `onSample` receives the next sample without restarting the
+ *    interval: each mock's samples at 10 000 ms, the new one given 6 s in.
+ * 10. `onSample` taken away reports nothing, and given back reports again:
  *     the mock's call count after an interval without it and its samples
  *     after the next.
- * 12. A rerender with the same arguments restarts nothing and takes no
+ * 11. A rerender with the same arguments restarts nothing and takes no
  *     `unmount` sample: `onSample`'s samples at 10 000 ms after a rerender
  *     6 s in.
- * 13. A tab going hidden is sampled as `hidden`, one coming back is not:
+ * 12. A tab going hidden is sampled as `hidden`, one coming back is not:
  *     `onSample`'s samples after a `visibilitychange` to `visible` and one to
  *     `hidden`.
- * 14. A `pagehide` is sampled as `hidden`: `onSample`'s samples.
- * 15. Unmounting takes one `unmount` sample from the element the mount
- *     found, though the ref is detached by then, and leaves no timer and no
- *     listener: `onSample`'s samples after the unmount and after 30 s, a
- *     hidden tab and a `pagehide` more; `vi.getTimerCount()`.
- * 16. The interval reads the ref at each tick, the hidden and unmount
- *     samples the element found at mount: `onSample`'s samples after the ref
- *     is pointed at another element, for an interval, a `pagehide` and the
- *     unmount.
- * 17. A ref that is empty at mount and at a tick samples nothing:
- *     `onSample`'s call count after an interval, a `pagehide` and an unmount.
- * 18. `emitSample` keeps its identity across renders: the function after a
+ * 13. A `pagehide` is sampled as `hidden`: `onSample`'s samples.
+ * 14. Unmounting takes one `unmount` sample from the element, and leaves no
+ *     timer and no listener: `onSample`'s samples after the unmount and after
+ *     30 s, a hidden tab and a `pagehide` more; `vi.getTimerCount()`.
+ * 15. `emitSample` keeps its identity across renders: the function after a
  *     rerender with another `playing` and another `onSample`.
  *
  * Out of scope: the assembled behaviour (`Player.test.tsx`) — which media
@@ -61,8 +51,6 @@
  * metadata load that calls `markLoaded`; and what becomes of a sample
  * (`useProgressRecorder.test.ts`).
  */
-import type { RefObject } from "react";
-
 import { act, cleanup, fireEvent, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -153,30 +141,27 @@ function samples(onSample: OnSample): PlaybackSample[] {
 }
 
 /**
- * Renders `useProgressSampler` on a ref the test owns.
+ * Renders `useProgressSampler` on an element the test owns.
  *
  * @param props - The first `playing` and `onSample`.
- * @param element - What the ref holds at mount; a video at 0 by default.
+ * @param element - The `<video>` the hook samples; one at 0 by default.
  * @param loaded - Whether to call `markLoaded` right away; true by default.
- * @returns The `renderHook` result and the ref.
+ * @returns The `renderHook` result.
  */
 function renderSampler(
   props: Props,
-  element: HTMLVideoElement | null = videoAt(0),
+  element: HTMLVideoElement = videoAt(0),
   loaded = true,
 ) {
-  const video: RefObject<HTMLVideoElement | null> = {
-    current: element,
-  };
   const rendered = renderHook(
     ({ playing, onSample }: Props) =>
-      useProgressSampler(video, playing, onSample),
+      useProgressSampler(element, playing, onSample),
     { initialProps: props },
   );
   if (loaded) {
     rendered.result.current.markLoaded();
   }
-  return { ...rendered, video };
+  return rendered;
 }
 
 /**
@@ -289,40 +274,30 @@ describe("useProgressSampler", () => {
     advance(PROGRESS_INTERVAL_MS);
     changeVisibility("hidden");
     fireEvent(window, new Event("pagehide"));
-    result.current.emitSample("pause", element);
+    result.current.emitSample("pause");
     unmount();
 
     expect(onSample).not.toHaveBeenCalled();
   });
 
-  it("reports the reason and the element emitSample is given", () => {
-    // Asserts: onSample's samples for pause, seeked and ended on an element
-    // other than the ref's.
+  it("reports the reason emitSample is given, read from the hook's element when called", () => {
+    // Asserts: onSample's samples for pause, seeked and ended, the position
+    // moved in between.
     const onSample: OnSample = vi.fn();
-    const { result } = renderSampler({ playing: false, onSample }, videoAt(1));
-    const other = videoAt(42);
+    const element = videoAt(42);
+    const { result } = renderSampler({ playing: false, onSample }, element);
 
-    result.current.emitSample("pause", other);
-    place(other, 900);
-    result.current.emitSample("seeked", other);
-    place(other, DURATION);
-    result.current.emitSample("ended", other);
+    result.current.emitSample("pause");
+    place(element, 900);
+    result.current.emitSample("seeked");
+    place(element, DURATION);
+    result.current.emitSample("ended");
 
     expect(samples(onSample)).toEqual([
       sampleAt("pause", 42),
       sampleAt("seeked", 900),
       sampleAt("ended", DURATION),
     ]);
-  });
-
-  it("reports nothing for a null element", () => {
-    // Asserts: onSample's call count.
-    const onSample: OnSample = vi.fn();
-    const { result } = renderSampler({ playing: false, onSample });
-
-    result.current.emitSample("pause", null);
-
-    expect(onSample).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -332,9 +307,12 @@ describe("useProgressSampler", () => {
   ])("reports a length of $label as 0", ({ duration }) => {
     // Asserts: the sample's durationSeconds, beside its reason and position.
     const onSample: OnSample = vi.fn();
-    const { result } = renderSampler({ playing: false, onSample });
+    const { result } = renderSampler(
+      { playing: false, onSample },
+      videoAt(12, duration),
+    );
 
-    result.current.emitSample("pause", videoAt(12, duration));
+    result.current.emitSample("pause");
 
     expect(samples(onSample)).toEqual([
       { reason: "pause", positionSeconds: 12, durationSeconds: 0 },
@@ -354,7 +332,7 @@ describe("useProgressSampler", () => {
       advance(PROGRESS_INTERVAL_MS);
       changeVisibility("hidden");
       fireEvent(window, new Event("pagehide"));
-      result.current.emitSample("pause", element);
+      result.current.emitSample("pause");
       unmount();
     }).not.toThrow();
 
@@ -435,18 +413,16 @@ describe("useProgressSampler", () => {
     expect(samples(onSample)).toEqual([sampleAt("hidden", 430)]);
   });
 
-  it("takes one unmount sample from the element it mounted with, and leaves no timer or listener", () => {
+  it("takes one unmount sample from its element, and leaves no timer or listener", () => {
     // Asserts: onSample's samples after the unmount and after 30 s, a hidden
     // tab and a pagehide more; vi.getTimerCount().
     const onSample: OnSample = vi.fn();
-    const { video, unmount } = renderSampler(
+    const { unmount } = renderSampler(
       { playing: true, onSample },
       videoAt(512),
     );
     advance(1000);
 
-    // React detaches the ref before an unmounting component's clean-ups run.
-    video.current = null;
     unmount();
     expect(samples(onSample)).toEqual([sampleAt("unmount", 512)]);
     expect(vi.getTimerCount()).toBe(0);
@@ -455,39 +431,6 @@ describe("useProgressSampler", () => {
     changeVisibility("hidden");
     fireEvent(window, new Event("pagehide"));
     expect(samples(onSample)).toEqual([sampleAt("unmount", 512)]);
-  });
-
-  it("reads the ref at each tick, and the element found at mount when hidden and on unmount", () => {
-    // Asserts: onSample's samples after the ref is pointed at another element,
-    // for an interval, a pagehide and the unmount.
-    const onSample: OnSample = vi.fn();
-    const { video, unmount } = renderSampler(
-      { playing: true, onSample },
-      videoAt(100),
-    );
-
-    video.current = videoAt(700);
-    advance(PROGRESS_INTERVAL_MS);
-    fireEvent(window, new Event("pagehide"));
-    unmount();
-
-    expect(samples(onSample)).toEqual([
-      sampleAt("interval", 700),
-      sampleAt("hidden", 100),
-      sampleAt("unmount", 100),
-    ]);
-  });
-
-  it("samples nothing through a ref that holds no element", () => {
-    // Asserts: onSample's call count after an interval, a pagehide and an unmount.
-    const onSample: OnSample = vi.fn();
-    const { unmount } = renderSampler({ playing: true, onSample }, null);
-
-    advance(PROGRESS_INTERVAL_MS);
-    fireEvent(window, new Event("pagehide"));
-    unmount();
-
-    expect(onSample).not.toHaveBeenCalled();
   });
 
   it("keeps emitSample the same function across renders", () => {
