@@ -2,6 +2,7 @@ import {
   createContext,
   type ReactElement,
   type ReactNode,
+  type RefObject,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -25,8 +26,27 @@ function createVideo(): HTMLVideoElement {
   return element;
 }
 
-/** The element a {@link SharedVideoProvider} hands its players; null outside one. */
-const SharedVideoContext = createContext<HTMLVideoElement | null>(null);
+/** What a {@link SharedVideoProvider} hands the players beneath it. */
+interface SharedVideo {
+  /** The one `<video>`, which stays in the provider's own host. */
+  element: HTMLVideoElement;
+  /**
+   * Says a player is mounted on the element, which shows the provider's host.
+   *
+   * @returns The function that says the player is gone again; once no player
+   *   is left, the host is parked.
+   */
+  occupy: () => () => void;
+}
+
+/** What a {@link SharedVideoProvider} hands its players; null outside one. */
+const SharedVideoContext = createContext<SharedVideo | null>(null);
+
+/**
+ * The classes of the host a {@link SharedVideoProvider} keeps its element in:
+ * a video host like a player's own, fixed to the viewport beneath the stage.
+ */
+const SHARED_HOST_CLASS = "player__video-host player__video-host--shared";
 
 /** Props for {@link SharedVideoProvider}. */
 export interface SharedVideoProviderProps {
@@ -47,8 +67,18 @@ export interface SharedVideoProviderProps {
  * so a run of episodes shares it and leaving the player drops it, with its
  * signed stream URL taken off first (#121, {@link ReleaseOnUnmount}).
  *
+ * The element lives in a host this provider renders before its children, from
+ * the first commit to the last, and is never taken out of the page or moved
+ * in between (#120): on an iPhone, Safari's own full-screen player belongs to
+ * the element and closes when it is detached, which a player attaching and
+ * removing it at every hand-over did. The host fills the viewport beneath the
+ * player's stage. While no player is mounted (the next episode is loading) it
+ * is parked, hidden but still in the page, so the last frame of the finished
+ * episode does not show; a player shows it for as long as it is mounted
+ * ({@link useVideoPlacement}).
+ *
  * @param props - See {@link SharedVideoProviderProps}.
- * @returns The children, with the element provided.
+ * @returns The host with the element, then the children, with both provided.
  *
  * @example
  * ```tsx
@@ -61,8 +91,37 @@ export function SharedVideoProvider({
   children,
 }: SharedVideoProviderProps): ReactElement {
   const [element] = useState(createVideo);
+  // How many players are mounted on the element: the host is parked at none.
+  // A count, not a flag: at a hand-over in one commit the next player may
+  // arrive before the last has gone.
+  const [players, setPlayers] = useState(0);
+  // One object for the provider's life, so a change of `players` re-renders
+  // no consumer of the context.
+  const [shared] = useState<SharedVideo>(() => ({
+    element,
+    occupy: () => {
+      setPlayers((count) => count + 1);
+      return () => setPlayers((count) => count - 1);
+    },
+  }));
+  // Puts the element into the host as the host mounts: a ref callback, which
+  // React calls before any layout effect of the children that follow it. Kept
+  // in state so React calls it once, not on every render.
+  const [attach] = useState(() => (host: HTMLDivElement | null): void => {
+    host?.append(element);
+  });
   return (
-    <SharedVideoContext.Provider value={element}>
+    <SharedVideoContext.Provider value={shared}>
+      {/* INVARIANT: the element is never removed from this host or moved to
+          another while the provider is mounted (#120). */}
+      <div
+        ref={attach}
+        className={
+          players === 0
+            ? `${SHARED_HOST_CLASS} player__video-host--parked`
+            : SHARED_HOST_CLASS
+        }
+      />
       {children}
       {/* INVARIANT: after the children, never before. React runs a removed
           tree's passive clean-ups in order, so this one's load() must come
@@ -111,7 +170,7 @@ function ReleaseOnUnmount({ element }: ReleaseOnUnmountProps): null {
  * outside one, an element of this component's own, kept for its whole life.
  * The same element on every render either way.
  *
- * @returns The element; attaching it to the page is the caller's.
+ * @returns The element; putting it on the page is {@link useVideoPlacement}'s.
  *
  * @example
  * ```tsx
@@ -122,8 +181,56 @@ export function useSharedVideo(): HTMLVideoElement {
   const shared = useContext(SharedVideoContext);
   // Created only where no provider gives one; otherwise the provider's, so
   // the fallback is never empty.
-  const [fallback] = useState(() => shared ?? createVideo());
-  return shared ?? fallback;
+  const [fallback] = useState(() => shared?.element ?? createVideo());
+  return shared?.element ?? fallback;
+}
+
+/**
+ * Puts the player's `<video>` on the page for as long as the player is
+ * mounted, in a layout effect, so it is there before the player's passive
+ * effects set its source.
+ *
+ * Under a {@link SharedVideoProvider} the element already sits in the
+ * provider's host and stays there (#120): the player only shows that host
+ * while it is mounted, and pauses the element as it leaves, so a finished
+ * episode never plays on under the next one's loading. Outside a provider the
+ * element is the player's own: it is appended to `host` and removed again on
+ * unmount, which pauses it too. Either way its `src` stays, so the player's
+ * `unmount` progress sample still reads where it stopped.
+ *
+ * @param element - The element {@link useSharedVideo} returned.
+ * @param host - Where the player's own element goes; unused under a provider.
+ * @returns Whether the element lives in a provider's host, beneath the
+ *   player's stage, rather than in `host`.
+ *
+ * @example
+ * ```tsx
+ * const element = useSharedVideo();
+ * const host = useRef<HTMLDivElement>(null);
+ * const hosted = useVideoPlacement(element, host);
+ * return <div ref={host} className="player__video-host" />;
+ * ```
+ */
+export function useVideoPlacement(
+  element: HTMLVideoElement,
+  host: RefObject<HTMLElement | null>,
+): boolean {
+  const shared = useContext(SharedVideoContext);
+  // Only the provider's own element lives in the provider's host.
+  const occupy = shared?.element === element ? shared.occupy : undefined;
+  useLayoutEffect(() => {
+    if (occupy === undefined) {
+      host.current?.append(element);
+      return () => element.remove();
+    }
+    const vacate = occupy();
+    return () => {
+      // What taking the element out of the page did by itself before #120.
+      element.pause();
+      vacate();
+    };
+  }, [element, host, occupy]);
+  return occupy !== undefined;
 }
 
 /** The media events {@link useMediaListeners} binds, each to its handler. */

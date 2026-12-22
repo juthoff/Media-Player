@@ -26,6 +26,26 @@
   height: 100%;
 }
 
+/* The host a SharedVideoProvider keeps its <video> in for a whole run of
+   episodes (#120): fixed to the viewport, earlier in the page than the stage,
+   which therefore paints over it. */
+.player__video-host--shared {
+  position: fixed;
+  inset: 0;
+}
+
+/* No player is mounted: the next episode is loading. Hidden, not removed, so
+   the element never leaves the page; an iPhone's full-screen player would
+   close with it. */
+.player__video-host--parked {
+  visibility: hidden;
+}
+
+/* The stage over the shared host: see-through, so the video beneath shows. */
+.player--hosted {
+  background-color: transparent;
+}
+
 .player__video {
   display: block;
   width: 100%;

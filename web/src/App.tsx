@@ -493,7 +493,9 @@ export function App({ suggestHomeScreen }: AppProps = {}): ReactElement {
       <main className="app-player">
         {/* Not keyed: one <video> for a run of episodes, so the next one
             plays on the element the viewer already started, which WebKit
-            lets play without a press (#108). Leaving the player drops it. */}
+            lets play without a press (#108). It stays in the page, in the
+            provider's own host, while the next one loads (#120). Leaving the
+            player drops it. */}
         <SharedVideoProvider>
           {/* Keyed by the item, so a new title mounts a fresh page rather than
               showing the previous title's player for one render. Player's Up
