@@ -59,10 +59,9 @@
  *     it carrying `title-card--portrait`, and the `<img>` `src` of The Third
  *     Man's card (its `posterImageId` URL) and of Night and the City's (its
  *     `imageId` URL, having no poster).
- * 12. A Recently added row mixing movies and series is portrait, no picture
- *     cropped: the region's `title-row--portrait` class (present), every
- *     card in it carrying `title-card--portrait`, its number of
- *     `.title-card--anchor-top` (zero), and the `<img>` `src` of Inspector
+ * 12. A Recently added row mixing movies and series is portrait: the
+ *     region's `title-row--portrait` class (present), every card in it
+ *     carrying `title-card--portrait`, and the `<img>` `src` of Inspector
  *     Morse's and The Third Man's cards (each one's `posterImageId` URL).
  * 13. Continue watching keeps its own cards: the `Continue watching`
  *     region's `title-row--portrait` class (absent) and its number of
@@ -485,8 +484,8 @@ describe("HomePage", () => {
     ).toBe(frameSrc("img-m3"));
   });
 
-  it("draws a Recently added row of movies and series as portrait cards, none cropped", async () => {
-    // Asserts: the Recently added region's title-row--portrait class, its cards' title-card--portrait, its count of .title-card--anchor-top; Inspector Morse's and The Third Man's img src.
+  it("draws a Recently added row of movies and series as portrait cards", async () => {
+    // Asserts: the Recently added region's title-row--portrait class, its cards' title-card--portrait; Inspector Morse's and The Third Man's img src.
     const { client } = listingClient({
       movies: POSTERED_MOVIES,
       series: POSTERED_SERIES,
@@ -500,7 +499,6 @@ describe("HomePage", () => {
     });
     expect(recent.classList.contains("title-row--portrait")).toBe(true);
     expect(portraitCards(recent)).toEqual([true, true, true, true, true, true]);
-    expect(recent.querySelectorAll(".title-card--anchor-top").length).toBe(0);
     expect(
       cardIn(recent, "Inspector Morse")
         .querySelector("img")

@@ -72,13 +72,10 @@
  * 20. On a desktop neither Play nor a card leading to the player asks: the
  *     number of calls to `requestFullscreen` (none).
  *
- * A card's shape and where its picture is anchored (#86):
+ * A card's shape (#86):
  * 21. A portrait card says so: the article's `title-card--portrait` class for
  *     `shape` omitted and `landscape` (absent) and `portrait` (present).
- * 22. A picture shown from its top says so: the article's
- *     `title-card--anchor-top` class for `imageAnchor` omitted (absent) and
- *     `top` (present).
- * 23. A card is the same card in either shape: per shape, the main link's
+ * 22. A card is the same card in either shape: per shape, the main link's
  *     `href`, the `<img>`'s `src`, the `.title-card__title`'s text and the
  *     `href` of the links named `Play <title>` and `More info about <title>`.
  *
@@ -515,23 +512,6 @@ describe("TitleCard shape (#86)", () => {
       const article = onlyArticle(container);
       expect(article.classList.contains("title-card")).toBe(true);
       expect(article.classList.contains("title-card--portrait")).toBe(portrait);
-    },
-  );
-
-  it.each<{ imageAnchor: "top" | undefined; anchored: boolean }>([
-    { imageAnchor: undefined, anchored: false },
-    { imageAnchor: "top", anchored: true },
-  ])(
-    "marks the article title-card--anchor-top only for imageAnchor $imageAnchor",
-    ({ imageAnchor, anchored }) => {
-      // Asserts: the article's title-card--anchor-top class.
-      const container = renderCard(
-        imageAnchor === undefined ? {} : { imageAnchor },
-      );
-
-      expect(
-        onlyArticle(container).classList.contains("title-card--anchor-top"),
-      ).toBe(anchored);
     },
   );
 

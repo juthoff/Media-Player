@@ -54,17 +54,16 @@
  * Every library title is a portrait cover (#110, ADR 0047), on its portrait
  * picture (`posterImageId`) where it has one:
  * 15. A title with a portrait picture shows it whole on a portrait card: per
- *     kind (movie, series), `imageUrl` (the `posterImageId`'s URL), `shape`
- *     (`portrait`) and `imageAnchor` (undefined).
+ *     kind (movie, series), `imageUrl` (the `posterImageId`'s URL) and
+ *     `shape` (`portrait`).
  * 16. A title without a portrait picture shows its frame on a portrait card
  *     all the same: per kind and per `posterImageId` (missing, null),
- *     `imageUrl` (the `imageId`'s URL), `shape` (`portrait`) and
- *     `imageAnchor` (undefined).
+ *     `imageUrl` (the `imageId`'s URL) and `shape` (`portrait`).
  * 17. A portrait picture the client refuses (`..`) counts as none: per kind,
- *     `imageUrl` (the real client's URL of the `imageId`), `shape`
- *     (`portrait`) and `imageAnchor` (undefined).
- * 18. A title in progress never takes a shape or an anchor: `shape` and
- *     `imageAnchor` of a movie's and an episode's item (undefined).
+ *     `imageUrl` (the real client's URL of the `imageId`) and `shape`
+ *     (`portrait`).
+ * 18. A title in progress never takes a shape: `shape` of a movie's and an
+ *     episode's item (undefined).
  *
  * Out of scope: how the card draws these props (`ui/TitleCard.test.tsx`).
  * Every function here is pure, so there are no side effects beyond the
@@ -455,7 +454,7 @@ describe("titleCardItem's portrait cover (#110, ADR 0047)", () => {
   it.each<Kind>(["movie", "series"])(
     "draws a %s with a portrait picture whole on a portrait card",
     (kind) => {
-      // Asserts: imageUrl (the posterImageId's), shape (portrait), imageAnchor (undefined).
+      // Asserts: imageUrl (the posterImageId's), shape (portrait).
       const item = titleCardItem(
         titleWithPoster(kind, `${FRAME[kind]}-poster`),
         fakeImageUrl,
@@ -463,7 +462,6 @@ describe("titleCardItem's portrait cover (#110, ADR 0047)", () => {
 
       expect(item.imageUrl).toBe(`/img/${FRAME[kind]}-poster`);
       expect(item.shape).toBe("portrait");
-      expect(item.imageAnchor).toBeUndefined();
     },
   );
 
@@ -475,19 +473,18 @@ describe("titleCardItem's portrait cover (#110, ADR 0047)", () => {
   ])(
     "draws a $kind whose posterImageId is $label on its frame, on a portrait card all the same",
     ({ kind, poster }) => {
-      // Asserts: imageUrl (the imageId's), shape (portrait), imageAnchor (undefined).
+      // Asserts: imageUrl (the imageId's), shape (portrait).
       const item = titleCardItem(titleWithPoster(kind, poster), fakeImageUrl);
 
       expect(item.imageUrl).toBe(`/img/${FRAME[kind]}`);
       expect(item.shape).toBe("portrait");
-      expect(item.imageAnchor).toBeUndefined();
     },
   );
 
   it.each<Kind>(["movie", "series"])(
     "treats a %s's posterImageId the client refuses as none, still on a portrait card",
     (kind) => {
-      // Asserts: imageUrl (the real client's URL of the imageId), shape (portrait), imageAnchor (undefined).
+      // Asserts: imageUrl (the real client's URL of the imageId), shape (portrait).
       const client = createApiClient({
         fetch: vi.fn<typeof fetch>(),
         getToken: () => null,
@@ -497,17 +494,15 @@ describe("titleCardItem's portrait cover (#110, ADR 0047)", () => {
 
       expect(item.imageUrl).toBe(client.imageUrl(FRAME[kind]));
       expect(item.shape).toBe("portrait");
-      expect(item.imageAnchor).toBeUndefined();
     },
   );
 
-  it("gives a title in progress neither a shape nor an anchor", () => {
-    // Asserts: shape and imageAnchor of a movie's and an episode's item (undefined).
+  it("gives a title in progress no shape", () => {
+    // Asserts: shape of a movie's and an episode's item (undefined).
     for (const progress of [MOVIE_IN_PROGRESS, SERIES_EPISODE_IN_PROGRESS]) {
       const item = continueCardItem(progress, fakeImageUrl);
 
       expect(item.shape, progress.itemId).toBeUndefined();
-      expect(item.imageAnchor, progress.itemId).toBeUndefined();
     }
   });
 });
