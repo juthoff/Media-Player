@@ -14,7 +14,7 @@ import { isTouchDevice } from "../touchDevice";
 import { AudioMenu } from "./AudioMenu";
 import { isNonEmpty } from "./languageMatch";
 import { mediaControls } from "./mediaControls";
-import { INITIAL_MEDIA, type MediaState, mediaStateOf } from "./mediaState";
+import { initialMediaOf, type MediaState, mediaStateOf } from "./mediaState";
 import {
   NEXT_EPISODE_COUNTDOWN_SECONDS,
   NextEpisodeCard,
@@ -272,9 +272,9 @@ export function Player({
   // Where the element is attached while this player is mounted.
   const host = useRef<HTMLDivElement>(null);
   // Volume and mute live on the element, so they carry across a run (#108);
-  // this mirror starts at INITIAL_MEDIA and catches up on the new src's first
-  // event (`emptied`).
-  const [media, setMedia] = useState<MediaState>(INITIAL_MEDIA);
+  // this mirror starts from them (#123) and takes everything else, the last
+  // episode's position and length among it, only from the new src's events.
+  const [media, setMedia] = useState<MediaState>(() => initialMediaOf(element));
   const [panelOpen, setPanelOpen] = useState(false);
   const [announcement, setAnnouncement] = useState("");
   // The subtitle track last chosen in this player, for C to turn back on.

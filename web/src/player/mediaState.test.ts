@@ -28,6 +28,14 @@
  *    `playing` for a paused one.
  * 8. An unknown or endless length or position reads as 0: `duration` for
  *    NaN and Infinity, `currentTime` for NaN.
+ * 9. A player mounted on an element a run of episodes shares starts from the
+ *    element's own volume and mute, and from nothing else of it (#123): every
+ *    field of `initialMediaOf` for a muted element at volume 0.4 that is
+ *    playing, mid-film, with a length and buffered ranges (`playing` false,
+ *    `currentTime`, `duration` and `bufferedEnd` 0, `volume` 0.4, `muted`
+ *    true).
+ * 10. A fresh element starts as `INITIAL_MEDIA`: every field of
+ *     `initialMediaOf` for a newly created `<video>`.
  *
  * Out of scope: `seconds` itself (`mediaSeconds.test.ts`), which media
  * events `Player` reads the state after and how the overlay draws it
@@ -36,7 +44,12 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { bufferedEnd, INITIAL_MEDIA, mediaStateOf } from "./mediaState";
+import {
+  bufferedEnd,
+  INITIAL_MEDIA,
+  initialMediaOf,
+  mediaStateOf,
+} from "./mediaState";
 
 /** The element properties the functions read. */
 interface ElementValues {
@@ -227,5 +240,36 @@ describe("mediaStateOf", () => {
     expect(mediaStateOf(element({ currentTime: Number.NaN })).currentTime).toBe(
       0,
     );
+  });
+});
+
+describe("initialMediaOf", () => {
+  it("takes a shared element's volume and mute, and not its play state, position, length or buffer", () => {
+    // Asserts: every field of the result (only volume and muted from the element).
+    const video = element({
+      paused: false,
+      currentTime: 25,
+      duration: 5400,
+      volume: 0.4,
+      muted: true,
+      buffered: THREE_RANGES,
+    });
+
+    // Strict: toEqual would pass a leftover key holding undefined.
+    expect(initialMediaOf(video)).toStrictEqual({
+      playing: false,
+      currentTime: 0,
+      duration: 0,
+      bufferedEnd: 0,
+      volume: 0.4,
+      muted: true,
+    });
+  });
+
+  it("is INITIAL_MEDIA for a fresh element", () => {
+    // Asserts: every field of the result for a newly created <video>.
+    const video = document.createElement("video");
+
+    expect(initialMediaOf(video)).toStrictEqual(INITIAL_MEDIA);
   });
 });

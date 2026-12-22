@@ -27,6 +27,26 @@ export const INITIAL_MEDIA: MediaState = {
 };
 
 /**
+ * The media state a player starts from on an element it is handed, before
+ * that element has reported anything about the player's own source:
+ * {@link INITIAL_MEDIA}, with the element's own volume and mute (#123). A run
+ * of episodes shares one `<video>`, so those two carry over from the last
+ * episode; its playing state, position, length and buffer are the last
+ * source's and are not taken.
+ *
+ * @param video - The element the player is about to play on.
+ * @returns The state to mirror until the element's first event.
+ *
+ * @example
+ * ```ts
+ * const [media, setMedia] = useState(() => initialMediaOf(element));
+ * ```
+ */
+export function initialMediaOf(video: HTMLVideoElement): MediaState {
+  return { ...INITIAL_MEDIA, volume: video.volume, muted: video.muted };
+}
+
+/**
  * Where the buffered range holding the position ends: the range around
  * `currentTime`, else the last one.
  *
