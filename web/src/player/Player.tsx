@@ -266,10 +266,9 @@ export function Player({
 }: PlayerProps): ReactElement {
   // The element this player plays on (#108): under the app's play route the
   // one every episode of a run shares, so the hand-over plays on the element
-  // the viewer already started. Set before the first effect, so every hook
-  // given the ref finds it from the start.
-  const element = useSharedVideo();
-  const video = useRef<WebkitVideo>(element);
+  // the viewer already started. The same object on every render, so the hooks
+  // and handlers below are handed it, or read it, directly.
+  const element: WebkitVideo = useSharedVideo();
   // Where the element is attached while this player is mounted.
   const host = useRef<HTMLDivElement>(null);
   // Volume and mute live on the element, so they carry across a run (#108);
@@ -328,7 +327,7 @@ export function Player({
   // or tablet, full screen ending leaves the player (#30). The player may
   // mount already in it: the tap that opened the title asked (#57).
   const { fullscreen, canFullscreen, toggleFullscreen, leaveFullscreen } =
-    useFullscreen(video, leaveOnFullscreenExit);
+    useFullscreen(element, leaveOnFullscreenExit);
 
   const hasAudioMenu = aligned && (audio?.tracks.length ?? 0) >= 2;
   const hasPanel = (subtitles?.tracks.length ?? 0) > 0 || hasAudioMenu;
@@ -351,7 +350,7 @@ export function Player({
     setVolume,
     nudgeVolume,
     toggleMute,
-  } = mediaControls(video, setAnnouncement);
+  } = mediaControls(element, setAnnouncement);
 
   // Read once: whether this player's first play enters full screen (#30).
   const [enterFullscreenOnPlay] = useState(
@@ -519,7 +518,7 @@ export function Player({
   // handlers below take the samples that follow a media event with
   // `emitSample`; `markLoaded` lets samples through by a ref kept beside `loaded`.
   const { emitSample, markLoaded } = useProgressSampler(
-    video,
+    element,
     media.playing,
     onSample,
   );
@@ -528,7 +527,7 @@ export function Player({
   // place for the spinner (#61) and the stall report (#63). A wait that lasts
   // (#56) is reported as a stall; usePlayback renews on it only once the URL
   // has expired.
-  const waiting = useStallWatch(video, (currentTime) => {
+  const waiting = useStallWatch(element, (currentTime) => {
     onError?.(currentTime, { playing: true, stalled: true });
   });
 
@@ -551,46 +550,33 @@ export function Player({
     };
   }, [waiting]);
 
-  /**
-   * Mirrors a pause and records the position.
-   *
-   * @param element - The `<video>`, on its `pause` event.
-   */
-  function handlePause(element: HTMLVideoElement): void {
-    sync(element);
-    emitSample("pause", element);
+  /** Mirrors a pause and records the position, on the `pause` event. */
+  function handlePause(): void {
+    sync();
+    emitSample("pause");
   }
 
-  /**
-   * Mirrors the end of the title and records it as finished.
-   *
-   * @param element - The `<video>`, on its `ended` event.
-   */
-  function handleEnded(element: HTMLVideoElement): void {
-    sync(element);
+  /** Mirrors the end of the title and records it as finished, on `ended`. */
+  function handleEnded(): void {
+    sync();
     setEnded(true);
-    emitSample("ended", element);
+    emitSample("ended");
   }
 
-  /**
-   * Mirrors a play, which leaves the end behind.
-   *
-   * @param element - The `<video>`, on its `play` event.
-   */
-  function handlePlay(element: HTMLVideoElement): void {
-    sync(element);
+  /** Mirrors a play, which leaves the end behind, on the `play` event. */
+  function handlePlay(): void {
+    sync();
     setEnded(false);
   }
 
   /**
-   * Mirrors the end of a seek, which leaves the end behind when it seeks back
-   * from it, so the card must not count on; and records the position.
-   *
-   * @param element - The `<video>`, on its `seeked` event.
+   * Mirrors the end of a seek (`seeked`), which leaves the end behind when it
+   * seeks back from it, so the card must not count on; and records the
+   * position.
    */
-  function handleSeeked(element: HTMLVideoElement): void {
+  function handleSeeked(): void {
     setEnded(element.ended);
-    emitSample("seeked", element);
+    emitSample("seeked");
   }
 
   /**
@@ -606,7 +592,7 @@ export function Player({
     }
     // Sets the recorder's finished mark first, so the `unmount` sample this
     // player sends as the route change replaces it carries `completed` too.
-    emitSample("ended", element);
+    emitSample("ended");
     routeAway(next.href);
   }
 
@@ -621,12 +607,8 @@ export function Player({
     }
   }
 
-  /**
-   * Mirrors the element's state after one of its events.
-   *
-   * @param element - The `<video>` an event came from.
-   */
-  function sync(element: HTMLVideoElement): void {
+  /** Mirrors the element's state after one of its events. */
+  function sync(): void {
     setMedia(mediaStateOf(element));
   }
 
@@ -640,11 +622,9 @@ export function Player({
    * Readies a freshly loaded source, a renewed URL included: reads the
    * browser's now-populated `audioTracks` and re-applies the audio choice
    * (a new `src` resets the list to the file's default), seeks and resumes
-   * as asked, then reports the URL as loaded.
-   *
-   * @param element - The `<video>`, on its `loadedmetadata` event.
+   * as asked, then reports the URL as loaded. Runs on `loadedmetadata`.
    */
-  function handleLoadedMetadata(element: HTMLVideoElement): void {
+  function handleLoadedMetadata(): void {
     audioSwitch.onLoadedMetadata(element);
     if (startAt > 0) {
       element.currentTime = startAt;
@@ -661,18 +641,17 @@ export function Player({
     }
     markLoaded();
     setLoaded(true);
-    sync(element);
+    sync();
     onLoaded?.();
   }
 
   /**
    * Reports a media error with what the caller needs to decide on a renewal.
    * That an error ends a wait for data too is `useStallWatch`'s to know.
-   *
-   * @param element - The `<video>`, on its `error` event.
+   * Runs on the `error` event.
    */
-  function handleError(element: HTMLVideoElement): void {
-    sync(element);
+  function handleError(): void {
+    sync();
     onError?.(element.currentTime, {
       code: element.error?.code,
       playing: !element.paused,

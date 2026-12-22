@@ -12,8 +12,8 @@
  * `webkitEnterFullscreen` on every `<video>` (a mock, or absent); and gives
  * `document` a settable `fullscreenElement` and a mocked `exitFullscreen`.
  * The stand-ins are the shared ones of `../testing/fullscreen` (#85), each
- * put back as it was when the test finishes. The video is a detached element
- * in a ref.
+ * put back as it was when the test finishes. The video is a detached element,
+ * handed to the hook itself.
  *
  * Scenarios and the attributes each one checks:
  * 1. Full screen starts off: `fullscreen` on mount with nothing full screen.
@@ -37,8 +37,8 @@
  *    `webkitEnterFullscreen` calls and the element called on.
  * 9. Where both are offered, element full screen wins: both mocks' call
  *    counts.
- * 10. Toggling does nothing where neither is offered, or on an iPhone without
- *     a video: no throw, and the mocks' call counts.
+ * 10. Toggling does nothing where neither is offered: no throw, and
+ *     `exitFullscreen`'s call count.
  * 11. A refused request or exit is swallowed: no unhandled rejection, and the
  *     mock's call count.
  * 12. Leaving for Escape says whether there was full screen to leave: the
@@ -104,8 +104,6 @@
  * (`../openInFullscreen.test.ts`), and how a real browser and Safari's
  * player behave, which is checked by eye.
  */
-import type { RefObject } from "react";
-
 import { cleanup, fireEvent, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -149,30 +147,23 @@ function browser(offers: Offers) {
 /** The hook's arguments, as props so a rerender can change them. */
 interface Props {
   /** The player's `<video>`. */
-  video: RefObject<WebkitVideo | null>;
+  video: WebkitVideo;
   /** Told when full screen is left, if given. */
   onExit?: () => void;
 }
 
 /**
- * Renders `useFullscreen` on a detached video, or on an empty ref.
+ * Renders `useFullscreen` on a detached video.
  *
- * @param elements - Whether the ref holds the video; it does by default.
  * @param onExit - The hook's `onExit`, if any.
  * @returns The `renderHook` result, the video and the props rendered with,
- *   for a rerender with the same ref.
+ *   for a rerender with the same element.
  */
-function renderFullscreen(
-  elements: { video?: boolean } = {},
-  onExit?: () => void,
-) {
-  const video = document.createElement("video");
-  const props: Props = {
-    video: { current: elements.video === false ? null : video },
-    onExit,
-  };
+function renderFullscreen(onExit?: () => void) {
+  const video: WebkitVideo = document.createElement("video");
+  const props: Props = { video, onExit };
   const rendered = renderHook(
-    (refs: Props) => useFullscreen(refs.video, refs.onExit),
+    (args: Props) => useFullscreen(args.video, args.onExit),
     { initialProps: props },
   );
   return { ...rendered, video, props };
@@ -189,9 +180,7 @@ function renderFullscreen(
  *   order.
  */
 function renderRecording(onExit?: () => void, afterFirstRender?: () => void) {
-  const video: RefObject<WebkitVideo | null> = {
-    current: document.createElement("video"),
-  };
+  const video: WebkitVideo = document.createElement("video");
   const seen: boolean[] = [];
   const rendered = renderHook(() => {
     const state = useFullscreen(video, onExit);
@@ -354,15 +343,6 @@ describe("useFullscreen toggleFullscreen", () => {
     expect(exit).not.toHaveBeenCalled();
   });
 
-  it("does nothing on an iPhone without a video", () => {
-    // Asserts: no throw; webkitEnterFullscreen's call count.
-    const { enter } = browser({ element: false, video: true });
-    const { result } = renderFullscreen({ video: false });
-
-    expect(() => result.current.toggleFullscreen()).not.toThrow();
-    expect(enter).not.toHaveBeenCalled();
-  });
-
   it("swallows a refused request", async () => {
     // Asserts: no unhandled rejection; requestFullscreen's call count.
     const { request } = browser({ element: true, video: false });
@@ -448,7 +428,7 @@ describe("useFullscreen onExit", () => {
     // Asserts: onExit's call count after the document element enters and after it leaves.
     const { setFullscreenElement } = browser({ element: true, video: false });
     const onExit = vi.fn<() => void>();
-    renderFullscreen({}, onExit);
+    renderFullscreen(onExit);
 
     setFullscreenElement(document.documentElement);
     expect(onExit).not.toHaveBeenCalled();
@@ -461,7 +441,7 @@ describe("useFullscreen onExit", () => {
     // Asserts: onExit's call count (none).
     const { setFullscreenElement } = browser({ element: true, video: false });
     const onExit = vi.fn<() => void>();
-    renderFullscreen({}, onExit);
+    renderFullscreen(onExit);
 
     setFullscreenElement(null);
 
@@ -472,7 +452,7 @@ describe("useFullscreen onExit", () => {
     // Asserts: onExit's call count (none) after another element enters and after it leaves.
     const { setFullscreenElement } = browser({ element: true, video: false });
     const onExit = vi.fn<() => void>();
-    renderFullscreen({}, onExit);
+    renderFullscreen(onExit);
 
     setFullscreenElement(document.createElement("div"));
     setFullscreenElement(null);
@@ -484,7 +464,7 @@ describe("useFullscreen onExit", () => {
     // Asserts: onExit's call count (none) after full screen passes between two other elements.
     const { setFullscreenElement } = browser({ element: true, video: false });
     const onExit = vi.fn<() => void>();
-    renderFullscreen({}, onExit);
+    renderFullscreen(onExit);
 
     setFullscreenElement(document.createElement("div"));
     setFullscreenElement(document.createElement("section"));
@@ -496,7 +476,7 @@ describe("useFullscreen onExit", () => {
     // Asserts: onExit's call count after webkitendfullscreen on the video.
     browser({ element: false, video: true });
     const onExit = vi.fn<() => void>();
-    const { video } = renderFullscreen({}, onExit);
+    const { video } = renderFullscreen(onExit);
 
     fireEvent(video, new Event("webkitendfullscreen"));
 
@@ -508,7 +488,7 @@ describe("useFullscreen onExit", () => {
     browser({ element: true, video: true });
     const add = vi.spyOn(EventTarget.prototype, "addEventListener");
     const remove = vi.spyOn(EventTarget.prototype, "removeEventListener");
-    const { unmount, video } = renderFullscreen({}, vi.fn<() => void>());
+    const { unmount, video } = renderFullscreen(vi.fn<() => void>());
     /** The listener for `type` first added on `target`, if any. */
     const addedOn = (target: EventTarget, type: string): unknown =>
       add.mock.calls.find(
@@ -538,7 +518,7 @@ describe("useFullscreen onExit", () => {
     const { setFullscreenElement } = browser({ element: true, video: false });
     const first = vi.fn<() => void>();
     const second = vi.fn<() => void>();
-    const { rerender, props } = renderFullscreen({}, first);
+    const { rerender, props } = renderFullscreen(first);
 
     rerender({ ...props, onExit: second });
     setFullscreenElement(document.documentElement);
@@ -577,7 +557,7 @@ describe("useFullscreen mounted while already full screen (#57)", () => {
     const { setFullscreenElement } = browser({ element: true, video: false });
     setFullscreenElement(document.documentElement);
     const onExit = vi.fn<() => void>();
-    const { result } = renderFullscreen({}, onExit);
+    const { result } = renderFullscreen(onExit);
 
     setFullscreenElement(null);
     expect(onExit).toHaveBeenCalledTimes(1);
@@ -592,7 +572,7 @@ describe("useFullscreen mounted while already full screen (#57)", () => {
     const { setFullscreenElement } = browser({ element: true, video: false });
     setFullscreenElement(document.createElement("div"));
     const onExit = vi.fn<() => void>();
-    renderFullscreen({}, onExit);
+    renderFullscreen(onExit);
 
     setFullscreenElement(null);
 
@@ -642,7 +622,7 @@ describe("useFullscreen read from the document, not from past events (#57)", () 
       video: false,
     });
     const onExit = vi.fn<() => void>();
-    const { result, rerender, props } = renderFullscreen({}, onExit);
+    const { result, rerender, props } = renderFullscreen(onExit);
 
     setFullscreenElementQuietly(document.documentElement);
     rerender(props);
@@ -661,7 +641,7 @@ describe("useFullscreen read from the document, not from past events (#57)", () 
       video: false,
     });
     const onExit = vi.fn<() => void>();
-    const { rerender, props } = renderFullscreen({}, onExit);
+    const { rerender, props } = renderFullscreen(onExit);
     setFullscreenElementQuietly(document.documentElement);
     rerender(props);
 

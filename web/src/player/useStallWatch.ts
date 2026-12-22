@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 /**
  * How long, in milliseconds, a `<video>` that should be playing may wait for
@@ -55,26 +55,25 @@ const WAIT_ENDING_EVENTS = [
  * timer runs out, the latest `onStall` is called once for that timer with the
  * element's `currentTime`, and the flag stays up, as the element still waits;
  * a further `waiting` or `stalled` in the same wait arms a new timer, and so
- * another report. One effect listens on the element the ref holds at mount;
- * it removes its listeners and the timer, and ends the wait, on unmount.
+ * another report. One effect listens on the element; it removes its
+ * listeners and the timer, and ends the wait, on unmount.
  *
- * @param video - The ref the `<video>` is attached to. Keep its identity (a
- *   `useRef` result): a new ref object restarts the watch.
+ * @param element - The `<video>` to watch. Keep its identity: another
+ *   element restarts the watch.
  * @param onStall - Receives the position of a stall; read through a ref, so
  *   a new function restarts nothing.
  * @returns Whether the element is waiting for data while meant to play.
  *
  * @example
  * ```tsx
- * const video = useRef<HTMLVideoElement>(null);
- * const waiting = useStallWatch(video, (at) =>
+ * const element = useSharedVideo();
+ * const waiting = useStallWatch(element, (at) =>
  *   onError(at, { playing: true, stalled: true }),
  * );
- * return <video ref={video} src={streamUrl} />;
  * ```
  */
 export function useStallWatch(
-  video: RefObject<HTMLVideoElement | null>,
+  element: HTMLVideoElement,
   onStall: (currentTime: number) => void,
 ): boolean {
   const [waiting, setWaiting] = useState(false);
@@ -85,10 +84,6 @@ export function useStallWatch(
   });
 
   useEffect(() => {
-    const element = video.current;
-    if (element === null) {
-      return undefined;
-    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     // The flag as last set, so a wait is known to be on without the state.
     let flagged = false;
@@ -155,8 +150,8 @@ export function useStallWatch(
     }
     element.addEventListener("timeupdate", onTimeUpdate);
     return () => {
-      // Ends the wait too: a restart on a new ref begins with the flag down,
-      // and on unmount the state update is simply dropped.
+      // Ends the wait too: a restart on another element begins with the flag
+      // down, and on unmount the state update is simply dropped.
       end();
       element.removeEventListener(WAIT_BEGINNING_EVENT, begin);
       element.removeEventListener(TIMER_ONLY_EVENT, armOnly);
@@ -165,7 +160,7 @@ export function useStallWatch(
       }
       element.removeEventListener("timeupdate", onTimeUpdate);
     };
-  }, [video]);
+  }, [element]);
 
   return waiting;
 }

@@ -8,11 +8,11 @@
  * element the test creates.
  *
  * Scenarios and the attributes each one checks:
- * 1. A bound handler receives the element: the handler's calls after a
- *    `pause` (one, with the element).
+ * 1. A bound handler is called for its event: the handler's calls after a
+ *    `pause` (one, with no arguments).
  * 2. After a rerender with a new function, an event reaches the latest
- *    render's handler alone: each handler's call count after a `pause` (the
- *    first none, the second one, with the element).
+ *    render's handler alone: each handler's calls after a `pause` (the first
+ *    none, the second one, with no arguments).
  * 3. Unmounting removes the listeners: the handler's call count after a
  *    `pause` fired once the hook has unmounted (none).
  * 4. Outside a provider, `useSharedVideo` returns an element of its own, the
@@ -42,12 +42,12 @@ import {
 } from "./sharedVideo";
 
 /** The `pause` handler mock's type. */
-type OnPause = ReturnType<typeof vi.fn<(element: HTMLVideoElement) => void>>;
+type OnPause = ReturnType<typeof vi.fn<() => void>>;
 
 /** The hook's changing argument, as a prop so a rerender can change it. */
 interface Props {
   /** The handler bound to `pause`. */
-  onPause: (element: HTMLVideoElement) => void;
+  onPause: () => void;
 }
 
 afterEach(() => {
@@ -75,7 +75,7 @@ function renderListeners(element: HTMLVideoElement, onPause: OnPause) {
 }
 
 describe("useMediaListeners", () => {
-  it("passes the element to the handler of the event it fired", () => {
+  it("calls the handler of the event it fired, with no arguments", () => {
     // Asserts: onPause's calls after a pause.
     const element = document.createElement("video");
     const onPause: OnPause = vi.fn();
@@ -83,7 +83,7 @@ describe("useMediaListeners", () => {
 
     fireEvent.pause(element);
 
-    expect(onPause.mock.calls).toEqual([[element]]);
+    expect(onPause.mock.calls).toEqual([[]]);
   });
 
   it("calls the latest render's handler after a rerender with a new function", () => {
@@ -97,7 +97,7 @@ describe("useMediaListeners", () => {
     fireEvent.pause(element);
 
     expect(first).not.toHaveBeenCalled();
-    expect(second.mock.calls).toEqual([[element]]);
+    expect(second.mock.calls).toEqual([[]]);
   });
 
   it("removes its listeners on unmount", () => {

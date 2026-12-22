@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 
 import {
   canRequestDocumentFullscreen,
@@ -65,17 +65,19 @@ function subscribeToFullscreen(onChange: () => void): () => void {
  * (`webkitendfullscreen`). The player leaves on it on a phone or tablet
  * (#30). The latest `onExit` is called, without re-subscribing.
  *
- * @param video - The `<video>`, for Safari's player on an iPhone.
+ * @param video - The `<video>` element itself, for Safari's player on an
+ *   iPhone. Keep its identity: another element moves the listener to it.
  * @param onExit - Called each time full screen ends.
  * @returns The state and the functions that change it.
  *
  * @example
  * ```tsx
- * const { fullscreen, canFullscreen, toggleFullscreen } = useFullscreen(video, leave);
+ * const element = useSharedVideo();
+ * const { fullscreen, canFullscreen, toggleFullscreen } = useFullscreen(element, leave);
  * ```
  */
 export function useFullscreen(
-  video: RefObject<WebkitVideo | null>,
+  video: WebkitVideo,
   onExit?: () => void,
 ): Fullscreen {
   // Read from the document itself, never mirrored into state: a mirror set by
@@ -111,14 +113,11 @@ export function useFullscreen(
     };
     /** Reports Safari's player for the video closing (iPhone). */
     const onVideoExit = (): void => exitHandler.current?.();
-    // The video mounts with the player and is never swapped, so the listener
-    // is added once; captured, so cleanup removes it from the same element.
-    const element = video.current;
     document.addEventListener("fullscreenchange", onChange);
-    element?.addEventListener("webkitendfullscreen", onVideoExit);
+    video.addEventListener("webkitendfullscreen", onVideoExit);
     return () => {
       document.removeEventListener("fullscreenchange", onChange);
-      element?.removeEventListener("webkitendfullscreen", onVideoExit);
+      video.removeEventListener("webkitendfullscreen", onVideoExit);
     };
   }, [video]);
 
@@ -138,7 +137,7 @@ export function useFullscreen(
         requestDocumentFullscreen();
       }
     } else if (canVideoFullscreen) {
-      video.current?.webkitEnterFullscreen?.();
+      video.webkitEnterFullscreen?.();
     }
   }
 
