@@ -17,7 +17,7 @@ import (
 // and its callers from drifting apart as the table grows.
 const mediaFileColumns = `id, library_id, relative_path, size_bytes, mtime_unix_nano,
 	container, video_codec, audio_codec, duration_seconds, width, height, pix_fmt,
-	bits_per_raw_sample, video_stream_index, bitrate_bps, faststart, playable,
+	bits_per_raw_sample, video_stream_index, cover_stream_index, bitrate_bps, faststart, playable,
 	playability_reason, probed_at, created_at, updated_at, deleted_at, tag_title,
 	tag_year, tag_genre, tag_description, tag_show, tag_season, tag_episode,
 	tag_episode_id, tag_media_kind`
@@ -180,7 +180,7 @@ func mediaFileArgs(f library.MediaFile) []any {
 		nullString(f.Container), nullString(f.VideoCodec), nullString(f.AudioCodec),
 		nullFloat64(f.DurationSeconds), nullInt(f.Width), nullInt(f.Height),
 		nullString(f.PixFmt), nullInt64(f.BitsPerRawSample), nullInt(f.VideoStreamIndex),
-		nullInt64(f.BitrateBps), nullBool(f.Faststart), f.Playable,
+		nullInt(f.CoverStreamIndex), nullInt64(f.BitrateBps), nullBool(f.Faststart), f.Playable,
 		nullString(f.PlayabilityReason), nullTime(f.ProbedAt),
 		formatTime(f.CreatedAt), formatTime(f.UpdatedAt), nullTime(f.DeletedAt),
 		nullString(f.TagTitle), nullInt(f.TagYear), nullString(f.TagGenre),
@@ -282,6 +282,7 @@ func upsertMediaFileOne(ctx context.Context, tx *sql.Tx, file library.MediaFile,
 			pix_fmt = excluded.pix_fmt,
 			bits_per_raw_sample = excluded.bits_per_raw_sample,
 			video_stream_index = excluded.video_stream_index,
+			cover_stream_index = excluded.cover_stream_index,
 			bitrate_bps = excluded.bitrate_bps,
 			faststart = excluded.faststart,
 			playable = excluded.playable,
@@ -814,6 +815,7 @@ func scanMediaFile(row rowScanner) (library.MediaFile, error) {
 		pixFmt           sql.NullString
 		bitsPerRawSample sql.NullInt64
 		videoStreamIndex sql.NullInt64
+		coverStreamIndex sql.NullInt64
 		bitrate          sql.NullInt64
 		faststart        sql.NullInt64
 		reason           sql.NullString
@@ -833,7 +835,8 @@ func scanMediaFile(row rowScanner) (library.MediaFile, error) {
 	)
 	// A transposition between same-typed neighbours below — the three
 	// sql.NullStrings (container, videoCodec, audioCodec), the four
-	// sql.NullInt64s (bitsPerRawSample, videoStreamIndex, bitrate, faststart),
+	// sql.NullInt64s (bitsPerRawSample, videoStreamIndex, coverStreamIndex,
+	// bitrate, faststart),
 	// or any two of the nine tag columns of one type —
 	// scans cleanly with no error at all, and the wrong value simply reaches
 	// whichever field it landed on. This order has to match mediaFileColumns exactly,
@@ -842,7 +845,7 @@ func scanMediaFile(row rowScanner) (library.MediaFile, error) {
 	err := row.Scan(
 		&file.ID, &file.LibraryID, &file.RelativePath, &file.SizeBytes, &mtimeUnixNano,
 		&container, &videoCodec, &audioCodec, &duration, &width, &height, &pixFmt,
-		&bitsPerRawSample, &videoStreamIndex, &bitrate, &faststart, &file.Playable, &reason, &probedAt,
+		&bitsPerRawSample, &videoStreamIndex, &coverStreamIndex, &bitrate, &faststart, &file.Playable, &reason, &probedAt,
 		&createdAt, &updatedAt, &deletedAt, &tagTitle, &tagYear, &tagGenre, &tagDescription,
 		&tagShow, &tagSeason, &tagEpisode, &tagEpisodeID, &tagMediaKind)
 	if err != nil {
@@ -859,6 +862,7 @@ func scanMediaFile(row rowScanner) (library.MediaFile, error) {
 	file.PixFmt = stringPtr(pixFmt)
 	file.BitsPerRawSample = int64Ptr(bitsPerRawSample)
 	file.VideoStreamIndex = intPtr(videoStreamIndex)
+	file.CoverStreamIndex = intPtr(coverStreamIndex)
 	file.BitrateBps = int64Ptr(bitrate)
 	file.Faststart = boolPtr(faststart)
 	file.PlayabilityReason = stringPtr(reason)

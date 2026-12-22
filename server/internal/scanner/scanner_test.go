@@ -348,6 +348,40 @@ func backdateTombstone(t *testing.T, indexPath, id string, at time.Time) {
 	}
 }
 
+// clearProbeStamp sets one media_file row's probed_at to NULL through a
+// connection of the test's own, leaving every other column as it was.
+//
+// It stages what 0024_media_file_cover_stream.sql leaves on a film's file
+// (#111): the same statement, narrowed to one row. Bypassing the repository is
+// the point, as it is for backdateTombstone — UpsertMany would also move
+// updated_at, which the migration does not, so a scenario built on it would be
+// about a different row.
+func clearProbeStamp(t *testing.T, indexPath, id string) {
+	t.Helper()
+
+	raw, err := sql.Open("sqlite", "file:"+indexPath)
+	if err != nil {
+		t.Fatalf("opening %s directly: %v", indexPath, err)
+	}
+	defer func() {
+		if err := raw.Close(); err != nil {
+			t.Errorf("closing the direct connection: %v", err)
+		}
+	}()
+
+	result, err := raw.Exec(`UPDATE media_file SET probed_at = NULL WHERE id = ?`, id)
+	if err != nil {
+		t.Fatalf("clearing the probe stamp on %q: %v", id, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		t.Fatalf("reading how many rows the clearing touched: %v", err)
+	}
+	if affected != 1 {
+		t.Fatalf("clearing the probe stamp on %q touched %d rows, want 1", id, affected)
+	}
+}
+
 // seedRoots reconciles library roots into the index and returns them as stored,
 // in the order they were configured.
 func seedRoots(t *testing.T, db *storage.DB, configured ...library.Library) []library.Library {
@@ -626,6 +660,12 @@ const (
 	// second row of the gate this file's audio-only scenario covers.
 	coverArtStream = `{"index":1,"codec_type":"video","codec_name":"mjpeg","codec_tag_string":"jpeg",` +
 		`"width":600,"height":600,"disposition":{"default":0,"attached_pic":1,"still_image":0}}`
+	// trailingCoverArtStream is a film's embedded poster behind h264Stream and
+	// aacStream, at index 2 — where ffmpeg's mp4 muxer numbers the covr atom an
+	// iTunes film carries, after every real track (#111). Two rather than one
+	// so that it cannot share a number with either the feature or the sound.
+	trailingCoverArtStream = `{"index":2,"codec_type":"video","codec_name":"mjpeg","codec_tag_string":"[0][0][0][0]",` +
+		`"width":600,"height":900,"disposition":{"default":0,"attached_pic":1,"still_image":0}}`
 	// defaultDuration is the runtime the fake reports unless a scenario changes
 	// the document. It is what every indexed title's DurationSeconds is compared
 	// against.

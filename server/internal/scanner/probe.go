@@ -37,7 +37,12 @@ const defaultProbeConcurrency = 2
 // successful probe — so the check is against a build that did, or one that will:
 // the schema makes every probe-derived column nullable precisely so that a walk
 // and a probe can be separate passes, and a row nobody ever inspected must not
-// stay unplayable forever.
+// stay unplayable forever. A migration uses the same check to ask for a probe
+// it needs: 0024 clears ProbedAt on every film's file, so the scan after it
+// reads each one's cover-art stream once (#111). Such a file is probed like a
+// changed one, with everything that follows from a probe: one that ffprobe
+// now refuses with an explanation loses its title, and one whose probe fails
+// for a passing reason keeps its row and is probed again by the next scan.
 func needsProbe(stored library.MediaFile, found walkedFile, full bool) bool {
 	return full ||
 		stored.ProbedAt == nil ||

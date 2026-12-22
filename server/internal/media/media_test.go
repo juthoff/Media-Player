@@ -587,6 +587,13 @@ func checkInfo(t *testing.T, got, want media.Info) {
 			"are the same one only while it names the track the fields above came from",
 			show(got.VideoStreamIndex), show(want.VideoStreamIndex))
 	}
+	// The embedded cover's stream (#111), compared in every row for the reason
+	// the tags are: a fixture carrying no attached picture is also a statement
+	// that the probe names none, and one carrying artwork says which of its
+	// streams a poster would be cut from.
+	if !equal(got.CoverStreamIndex, want.CoverStreamIndex) {
+		t.Errorf("Info.CoverStreamIndex = %s, want %s", show(got.CoverStreamIndex), show(want.CoverStreamIndex))
+	}
 	if !equal(got.BitrateBps, want.BitrateBps) {
 		t.Errorf("Info.BitrateBps = %s, want %s", show(got.BitrateBps), show(want.BitrateBps))
 	}

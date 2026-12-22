@@ -3,7 +3,7 @@
 SQL migrations for the SQLite index. Applied in order at startup, before the server accepts a
 request.
 
-**Status: twenty-one migrations, all applied.** `0001_initial_schema.sql` creates the nine tables the
+**Status: twenty-four migrations, all applied.** `0001_initial_schema.sql` creates the nine tables the
 index is built on, `0002_device_pairing.sql` adds the two that device pairing needs — `device`
 and `pairing_attempt` — `0003_decode_byte_budget.sql` adds `media_file.pix_fmt` and
 `media_file.bits_per_raw_sample`, the two probe-reported fields the extraction pass's byte-aware
@@ -89,6 +89,12 @@ backfill: the next scan that finds the poster composes it.
 `0023_movie_poster.sql` gives `movie` the same nullable `poster_id`, the 2:3 portrait of the film's
 poster file, with a partial index in `0018`'s shape (#109,
 [ADR 0047](../../docs/decisions/0047-every-title-card-is-a-portrait-cover.md)) — no backfill.
+`0024_media_file_cover_stream.sql` adds `media_file.cover_stream_index`, the absolute ffprobe index
+of the cover art a file carries (an MP4 `covr` atom, read as an attached picture), which a scan maps
+by when a film with no poster file takes that picture as its portrait (#111, ADR 0047). It is the
+first migration to backfill by re-probe: it clears `probed_at` on every file a film plays from, and
+on no other, so the next scan probes each film's file once (`0010` had declined to do that for every
+row).
 `0001` reserved the pairing tables by name and said why they were not written
 yet: their shape depended on how pairing worked, which the contract settled first.
 

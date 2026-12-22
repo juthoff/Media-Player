@@ -63,6 +63,33 @@ func isCoverArt(s *probeStream) bool {
 		slices.Contains(coverArtCodecs, s.CodecName)
 }
 
+// coverPictureCodecs are the codecs of an attached picture this package will
+// decode into a portrait: the ones the poster path's decoder allow list
+// admits, and split from that list (stillImageDecoders) so the two cannot
+// drift apart. Narrower than coverArtCodecs, which only has to recognise
+// artwork, not read it.
+var coverPictureCodecs = strings.Split(stillImageDecoders, ",")
+
+// coverStreamIndex returns ffprobe's absolute index of the cover art among
+// streams, for Info.CoverStreamIndex: the first video stream, in stream
+// order, flagged attached_pic whose codec is one of coverPictureCodecs and
+// whose index ffprobe stated. Nil when there is none.
+//
+// A stream that is all of that but for its index is passed over rather than
+// ending the search: without a number there is nothing to map by, and a later
+// picture that has one is still the file's cover.
+func coverStreamIndex(streams []probeStream) *int {
+	for i := range streams {
+		s := &streams[i]
+		if s.CodecType == "video" && s.Disposition.AttachedPic == 1 &&
+			s.Index != nil && slices.Contains(coverPictureCodecs, s.CodecName) {
+			index := *s.Index
+			return &index
+		}
+	}
+	return nil
+}
+
 // isEncrypted reports whether a track announces itself as protected.
 //
 // Only the container tag is consulted. A codec_name of "none" is deliberately

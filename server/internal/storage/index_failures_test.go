@@ -473,6 +473,7 @@ func TestMediaFileRepositoryFailures(t *testing.T) {
 				   CASE WHEN overflow < 0 THEN abs(overflow) ELSE size_bytes END AS size_bytes,
 				   mtime_unix_nano, container, video_codec, audio_codec, duration_seconds,
 				   width, height, pix_fmt, bits_per_raw_sample, video_stream_index,
+				   cover_stream_index,
 				   bitrate_bps, faststart, playable, playability_reason, probed_at,
 				   created_at, updated_at, deleted_at, tag_title, tag_year, tag_genre,
 				   tag_description, tag_show, tag_season, tag_episode, tag_episode_id,
@@ -487,7 +488,7 @@ func TestMediaFileRepositoryFailures(t *testing.T) {
 			// column list would be asserting about a different query.
 			listing := `SELECT id, library_id, relative_path, size_bytes, mtime_unix_nano, ` +
 				`container, video_codec, audio_codec, duration_seconds, width, height, pix_fmt, ` +
-				`bits_per_raw_sample, video_stream_index, bitrate_bps, faststart, playable, ` +
+				`bits_per_raw_sample, video_stream_index, cover_stream_index, bitrate_bps, faststart, playable, ` +
 				`playability_reason, probed_at, created_at, updated_at, deleted_at, tag_title, ` +
 				`tag_year, tag_genre, tag_description, tag_show, tag_season, tag_episode, ` +
 				`tag_episode_id, tag_media_kind ` +

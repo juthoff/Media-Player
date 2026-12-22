@@ -845,6 +845,7 @@ func (p *Prober) Probe(ctx context.Context, rootPath, relPath string) (Info, err
 		// it rather than defaulting to a stream this package never confirmed.
 		info.VideoStreamIndex = video.Index
 	}
+	info.CoverStreamIndex = coverStreamIndex(output.Streams)
 	info.Playable, info.PlayabilityReason = verdict(isMP4, container, video, audio)
 	info.AudioTracks = audioTracks(output.Streams)
 	info.SubtitleTracks = subtitleTracks(output.Streams)
