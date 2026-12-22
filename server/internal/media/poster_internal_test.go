@@ -56,6 +56,31 @@
 //  12. the portrait drops the poster's colour profile last — checks: the filter
 //     graph ends with sidedata=mode=delete:type=ICC_PROFILE
 //
+// embeddedPortraitArgs, the argv of ComposeEmbeddedPortrait (#111: a film's
+// own cover art, an MP4 covr atom ffprobe reports as an attached picture,
+// composed into the portrait a poster file is):
+//
+//  13. the film is demuxed as an MP4 and its cover decoded as a still image,
+//     under the portrait run's bounds — checks: every flag portraitPosterArgs
+//     carries before -i is carried before embeddedPortraitArgs' own -i with
+//     the same value, except -format_whitelist, whose value is thumbnailArgs'
+//     (the MP4 family); -codec_whitelist is mjpeg,png
+//  14. one stream of one input goes to standard output as the portrait run's
+//     JPEG — checks: -i appears once and is followed by the operand passed in;
+//     -map appears once, after -i, carrying 0:<index> for the indexes 0, 2 and
+//     17; -frames:v carries 1; -f, -c:v, -pix_fmt and -q:v carry
+//     portraitPosterArgs' values; and the last argument is "-"
+//  15. no file is named — checks: every argument that begins with a slash is
+//     the operand
+//  16. the cover is cropped and scaled exactly as a poster file is — checks:
+//     the -vf value equals portraitPosterArgs' filter graph, and
+//     -filter_complex is absent
+//  17. nothing seeks into the film — checks: no argument is -ss
+//  18. the film's other streams are not analysed, and a poster file's run is
+//     as it was — checks: -nofind_stream_info appears once in
+//     embeddedPortraitArgs, before -i; posterArgs and portraitPosterArgs carry
+//     neither it nor -map
+//
 // Out of scope:
 //   - The rest of the filter graph and the encoder flags: what the cover looks
 //     like is poster_test.go's scenarios 8 and 9, and that no profile reaches
@@ -66,6 +91,10 @@
 //   - Whether the portrait graph is a -vf or a -filter_complex graph: one
 //     chain needs no -filter_complex, and scenario 8 holds the thread flags to
 //     posterArgs' whichever it is.
+//   - A negative stream index in embeddedPortraitArgs: ComposeEmbeddedPortrait
+//     refuses one before the argv is built, which poster_test.go asserts.
+//   - Where in the argv after -i the -map stands: ffmpeg reads it as an output
+//     option wherever it stands there, and scenario 14 holds it past -i.
 package media
 
 import (
@@ -74,6 +103,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // posterOperand is the operand the scenarios hand posterArgs: a descriptor
@@ -519,6 +549,221 @@ func TestPortraitPosterArgsFilterGraph(t *testing.T) {
 			t.Parallel()
 
 			tc.check(t, portraitGraph(t, portraitPosterArgs(posterOperand)))
+		})
+	}
+}
+
+// embeddedStreamIndex is the cover's stream index the embedded-portrait
+// scenarios hand embeddedPortraitArgs where the index is not what they vary:
+// the index an MP4's covr atom gets behind a feature and a sound track, and
+// not 0, so an argv that ignored its parameter and mapped 0:0 would show.
+const embeddedStreamIndex = 2
+
+// TestEmbeddedPortraitArgsInputOptions covers scenario 13 in the file header.
+func TestEmbeddedPortraitArgsInputOptions(t *testing.T) {
+	t.Parallel()
+
+	portrait := inputOptions(t, portraitPosterArgs(posterOperand))
+	embedded := inputOptions(t, embeddedPortraitArgs(embeddedStreamIndex, posterOperand))
+	// The frame run's demuxer list, read off its own argv so that this
+	// asserts the two cannot drift rather than restating the list.
+	frameDemuxers := flagValue(t, thumbnailArgs(time.Second, 0, posterOperand), "-format_whitelist")
+
+	t.Run("every input option of the portrait run is carried, the demuxer list excepted", func(t *testing.T) {
+		// Attributes checked: for every flag portraitPosterArgs carries before
+		// -i other than -format_whitelist, that embeddedPortraitArgs carries it
+		// before its own -i, with the same value.
+		t.Parallel()
+
+		for _, flag := range slices.Sorted(maps.Keys(portrait)) {
+			if flag == "-format_whitelist" {
+				continue
+			}
+			got, ok := embedded[flag]
+			if !ok {
+				t.Errorf("embeddedPortraitArgs() carries no %s before -i, which portraitPosterArgs does: the "+
+					"cover is bytes the file's writer chose, decoded on the same terms a poster file is", flag)
+				continue
+			}
+			if got != portrait[flag] {
+				t.Errorf("embeddedPortraitArgs() has %s %q before -i, want portraitPosterArgs' %q: a cover "+
+					"may be granted no more than a poster", flag, got, portrait[flag])
+			}
+		}
+	})
+
+	t.Run("the film is demuxed as an MP4, as a frame's run demuxes it", func(t *testing.T) {
+		// Attributes checked: the value of -format_whitelist before -i, against
+		// thumbnailArgs' own.
+		t.Parallel()
+
+		got, ok := embedded["-format_whitelist"]
+		if !ok {
+			t.Fatalf("embeddedPortraitArgs() carries no -format_whitelist before -i, want %q: past -i or "+
+				"absent, every demuxer libavformat has may read the film", frameDemuxers)
+		}
+		if got != frameDemuxers {
+			t.Errorf("-format_whitelist is %q, want thumbnailArgs' %q: the input is the film, not a still "+
+				"image, and the still-image demuxers would refuse every MP4", got, frameDemuxers)
+		}
+	})
+
+	t.Run("only the two still-image decoders may run", func(t *testing.T) {
+		// Attributes checked: the value of -codec_whitelist before -i.
+		t.Parallel()
+
+		if got := embedded["-codec_whitelist"]; got != "mjpeg,png" {
+			t.Errorf("-codec_whitelist is %q before -i, want \"mjpeg,png\": a covr atom holds a JPEG or a "+
+				"PNG, and an index naming the feature must find no H.264 decoder to run", got)
+		}
+	})
+}
+
+// TestEmbeddedPortraitArgsOutput covers scenarios 14 and 15 in the file
+// header.
+func TestEmbeddedPortraitArgsOutput(t *testing.T) {
+	t.Parallel()
+
+	for _, index := range []int{0, embeddedStreamIndex, 17} {
+		t.Run("the cover at stream "+strconv.Itoa(index)+" is the one stream mapped", func(t *testing.T) {
+			// Attributes checked: the number of -map arguments, the index of -map
+			// against the index of -i, and the argument following -map.
+			t.Parallel()
+
+			argv := embeddedPortraitArgs(index, posterOperand)
+			mapCount := 0
+			for _, arg := range argv {
+				if arg == "-map" {
+					mapCount++
+				}
+			}
+			if mapCount != 1 {
+				t.Errorf("embeddedPortraitArgs(%d) = %v carries %d -map arguments, want exactly one", index, argv, mapCount)
+			}
+			input, mapped := slices.Index(argv, "-i"), slices.Index(argv, "-map")
+			if mapped < input {
+				t.Errorf("-map is at %d and -i at %d, want it after the input: it selects a stream of the "+
+					"input, and before -i it is an error", mapped, input)
+			}
+			if got, want := flagValue(t, argv, "-map"), "0:"+strconv.Itoa(index); got != want {
+				t.Errorf("-map is %q, want %q: the absolute index ffprobe gave the attached picture, or "+
+					"ffmpeg picks the feature, the first video stream", got, want)
+			}
+		})
+	}
+
+	t.Run("one image of one input goes to standard output as the portrait run's JPEG", func(t *testing.T) {
+		// Attributes checked: the number of -i arguments and the one following
+		// it, the argument following -frames:v, the values of -f, -c:v, -pix_fmt
+		// and -q:v against portraitPosterArgs', and the last argument.
+		t.Parallel()
+
+		argv := embeddedPortraitArgs(embeddedStreamIndex, posterOperand)
+		inputs := 0
+		for _, arg := range argv {
+			if arg == "-i" {
+				inputs++
+			}
+		}
+		if inputs != 1 {
+			t.Errorf("embeddedPortraitArgs() = %v carries %d -i arguments, want exactly one: the film", argv, inputs)
+		}
+		if got := flagValue(t, argv, "-i"); got != posterOperand {
+			t.Errorf("-i is %q, want the operand passed in, %q", got, posterOperand)
+		}
+		if got := flagValue(t, argv, "-frames:v"); got != "1" {
+			t.Errorf("-frames:v is %q, want \"1\": a portrait is one image", got)
+		}
+		portrait := portraitPosterArgs(posterOperand)
+		for _, flag := range []string{"-f", "-c:v", "-pix_fmt", "-q:v"} {
+			if got, want := flagValue(t, argv, flag), flagValue(t, portrait, flag); got != want {
+				t.Errorf("%s is %q, want portraitPosterArgs' %q: a cover's portrait is served as a "+
+					"poster's is, as image/jpeg", flag, got, want)
+			}
+		}
+		if got := argv[len(argv)-1]; got != "-" {
+			t.Errorf("the last argument is %q, want \"-\": the portrait goes to standard output", got)
+		}
+	})
+
+	t.Run("no file is named", func(t *testing.T) {
+		// Attributes checked: every argument beginning with a slash, against the
+		// operand.
+		t.Parallel()
+
+		for _, arg := range embeddedPortraitArgs(embeddedStreamIndex, posterOperand) {
+			if strings.HasPrefix(arg, "/") && arg != posterOperand {
+				t.Errorf("embeddedPortraitArgs() carries %q, want no path but the operand", arg)
+			}
+		}
+	})
+}
+
+// TestEmbeddedPortraitArgsFilterGraph covers scenarios 16 and 17 in the file
+// header.
+func TestEmbeddedPortraitArgsFilterGraph(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the cover is cropped and scaled by the portrait run's own graph", func(t *testing.T) {
+		// Attributes checked: the -vf value against portraitPosterArgs' graph,
+		// and the absence of -filter_complex.
+		t.Parallel()
+
+		argv := embeddedPortraitArgs(embeddedStreamIndex, posterOperand)
+		if slices.Contains(argv, "-filter_complex") {
+			t.Errorf("embeddedPortraitArgs() = %v carries -filter_complex, want the one -vf chain", argv)
+		}
+		want := portraitGraph(t, portraitPosterArgs(posterOperand))
+		if got := flagValue(t, argv, "-vf"); got != want {
+			t.Errorf("-vf is %q, want portraitPosterArgs' graph %q: a film's cover and a poster file make "+
+				"the same 2:3 card, and only the poster self-check proves this graph runs", got, want)
+		}
+	})
+
+	t.Run("nothing seeks into the film", func(t *testing.T) {
+		// Attributes checked: that no argument is -ss.
+		t.Parallel()
+
+		if argv := embeddedPortraitArgs(embeddedStreamIndex, posterOperand); slices.Contains(argv, "-ss") {
+			t.Errorf("embeddedPortraitArgs() = %v carries -ss, want none: the cover is one packet with no "+
+				"place in the film's timeline, and a seek can step past it", argv)
+		}
+	})
+}
+
+// TestEmbeddedPortraitArgsStreamInfo covers scenario 18 in the file header.
+func TestEmbeddedPortraitArgsStreamInfo(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the film's other streams are not analysed", func(t *testing.T) {
+		// Attributes checked: how often -nofind_stream_info appears, and that
+		// it stands before -i.
+		t.Parallel()
+
+		argv := embeddedPortraitArgs(embeddedStreamIndex, posterOperand)
+		at, input := slices.Index(argv, "-nofind_stream_info"), slices.Index(argv, "-i")
+		if at < 0 || at > input || strings.Count(strings.Join(argv, " "), "-nofind_stream_info") != 1 {
+			t.Errorf("embeddedPortraitArgs() = %v, want -nofind_stream_info once and before -i: without it "+
+				"ffmpeg opens a decoder for the feature and the audio, the allow list refuses both, and "+
+				"every film's composition is logged as a problem", argv)
+		}
+	})
+
+	for name, argv := range map[string][]string{
+		"posterArgs":         posterArgs(posterOperand),
+		"portraitPosterArgs": portraitPosterArgs(posterOperand),
+	} {
+		t.Run("a poster file's run is as it was: "+name, func(t *testing.T) {
+			// Attributes checked: that neither -nofind_stream_info nor -map is
+			// among the arguments.
+			t.Parallel()
+
+			for _, flag := range []string{"-nofind_stream_info", "-map"} {
+				if slices.Contains(argv, flag) {
+					t.Errorf("%s() = %v carries %s, want none: a still has one stream, and its size is "+
+						"read by the analysis this skips", name, argv, flag)
+				}
+			}
 		})
 	}
 }

@@ -22,6 +22,12 @@ const (
 	// so that a poster's cover and its portrait never share an identifier.
 	PortraitPosterRecipe = "poster-portrait-v1"
 
+	// EmbeddedPortraitRecipe names the parameters of the portrait picture
+	// ComposeEmbeddedPortrait makes of the cover art a video file carries, on
+	// PosterRecipe's terms. A name of its own, so that the picture made of a
+	// film's own file never shares an identifier with that film's frame.
+	EmbeddedPortraitRecipe = "embedded-portrait-v1"
+
 	// MaxPosterBytes is the largest poster file ComposePoster and
 	// ComposePortraitPoster hand to ffmpeg.
 	//
@@ -95,8 +101,8 @@ var ErrPosterTooLarge = errors.New("media: the poster file exceeded the size lim
 // whatever picture it already has rather than dropping it.
 var ErrPosterUnavailable = errors.New("media: this ffmpeg cannot compose posters")
 
-// ComposesPosters reports whether ComposePoster and ComposePortraitPoster run
-// ffmpeg at all. False only where NewThumbnailer's poster self-check failed;
+// ComposesPosters reports whether ComposePoster, ComposePortraitPoster and
+// ComposeEmbeddedPortrait run ffmpeg at all. False only where NewThumbnailer's poster self-check failed;
 // they then return ErrPosterUnavailable without running anything (#87).
 func (t *Thumbnailer) ComposesPosters() bool { return !t.postersUnavailable }
 
@@ -147,7 +153,7 @@ func (t *Thumbnailer) ComposesPosters() bool { return !t.postersUnavailable }
 // it returns ErrPosterUnavailable rather than failing one poster at a time,
 // every scan (#87).
 func (t *Thumbnailer) ComposePoster(ctx context.Context, rootPath, relPath string) ([]byte, error) {
-	return t.composePoster(ctx, rootPath, relPath, posterArgs)
+	return t.composePoster(ctx, rootPath, relPath, MaxPosterBytes, posterArgs)
 }
 
 // ComposePortraitPoster decodes the still image at relPath under rootPath, a
@@ -159,17 +165,63 @@ func (t *Thumbnailer) ComposePoster(ctx context.Context, rootPath, relPath strin
 // portrait: the file is named, opened, bounded and decoded on the same terms,
 // and every error is one of ComposePoster's, meaning the same.
 func (t *Thumbnailer) ComposePortraitPoster(ctx context.Context, rootPath, relPath string) ([]byte, error) {
-	return t.composePoster(ctx, rootPath, relPath, portraitPosterArgs)
+	return t.composePoster(ctx, rootPath, relPath, MaxPosterBytes, portraitPosterArgs)
 }
 
-// composePoster is the body ComposePoster and ComposePortraitPoster share: it
-// opens the poster inside its root, refuses one over MaxPosterBytes, runs
-// ffmpeg with the argv args builds for the opened descriptor and returns the
-// JPEG it wrote. args is posterArgs or portraitPosterArgs, the one thing in
-// which the two pictures differ.
+// ComposeEmbeddedPortrait decodes the cover art the video file at relPath
+// under rootPath carries, and returns the 2:3 portrait picture
+// ComposePortraitPoster would make of it as JPEG bytes (#111, ADR 0047).
+// streamIndex is Info.CoverStreamIndex as the probe recorded it: the absolute
+// index of the attached picture, an MP4 or M4V covr atom.
+//
+// It is ComposePortraitPoster over another kind of file. The file is named,
+// opened and handed over as a descriptor on the same terms, and decoded by the
+// same unprivileged, memory-bounded child under the same timeout and output
+// cap. Three things differ:
+//
+//   - MaxPosterBytes is not applied. The file is the film, and ffmpeg reads
+//     its index and the one packet -map names, not the film.
+//   - The demuxer allow list is the MP4 family's, as Extract's is, so a file
+//     of any other container is refused whatever the probe recorded for it.
+//   - A negative streamIndex is refused before anything is opened or run, on
+//     Extract's rule for a number that has been through a database.
+//
+// The decoder allow list stays a poster's, a JPEG or a PNG. That is what makes
+// streamIndex safe to take from a stored row: an index that names the feature,
+// an audio track or no stream at all is refused by ffmpeg and costs the film
+// its portrait, and never decodes anything a poster could not.
+//
+// Every error is one of ComposePoster's, meaning the same, but for
+// ErrPosterTooLarge, which this never returns, and the plain error for a
+// negative index. ErrPosterUnavailable is among them: this runs the portrait's
+// filter graph, so a Thumbnailer whose poster self-check failed composes no
+// embedded portrait either. No error names the file.
+func (t *Thumbnailer) ComposeEmbeddedPortrait(
+	ctx context.Context,
+	rootPath, relPath string,
+	streamIndex int,
+) ([]byte, error) {
+	if streamIndex < 0 {
+		return nil, errors.New("media: a non-negative cover stream index is required")
+	}
+	return t.composePoster(ctx, rootPath, relPath, noSizeLimit,
+		func(operand string) []string { return embeddedPortraitArgs(streamIndex, operand) })
+}
+
+// noSizeLimit is the sizeLimit composePoster takes for a file it is to hand
+// to ffmpeg whatever its size: a video, of which only the cover is read.
+const noSizeLimit = 0
+
+// composePoster is the body ComposePoster, ComposePortraitPoster and
+// ComposeEmbeddedPortrait share: it opens the file inside its root, refuses
+// one over sizeLimit bytes unless that is noSizeLimit, runs ffmpeg with the
+// argv args builds for the opened descriptor and returns the JPEG it wrote.
+// args is posterArgs, portraitPosterArgs or a closure over
+// embeddedPortraitArgs: with sizeLimit, all in which the pictures differ.
 func (t *Thumbnailer) composePoster(
 	ctx context.Context,
 	rootPath, relPath string,
+	sizeLimit int64,
 	args func(operand string) []string,
 ) ([]byte, error) {
 	if t.postersUnavailable {
@@ -193,7 +245,7 @@ func (t *Thumbnailer) composePoster(
 
 	// The descriptor's own size, so the cap is on the file ffmpeg will read
 	// and not on whatever the name pointed at when the walk saw it.
-	if info.Size() > MaxPosterBytes {
+	if sizeLimit != noSizeLimit && info.Size() > sizeLimit {
 		return nil, ErrPosterTooLarge
 	}
 
@@ -265,7 +317,7 @@ func posterArgs(operand string) []string {
 		"[whole]scale=" + size + ":force_original_aspect_ratio=decrease:force_divisible_by=2[poster];" +
 		"[background][poster]overlay=(W-w)/2:(H-h)/2," +
 		dropColourProfile
-	return composeArgs(operand, "-filter_complex", graph)
+	return composeArgs(composeInput{demuxers: stillImageDemuxers}, operand, "-filter_complex", graph)
 }
 
 // portraitPosterArgs builds the argv every portrait composition runs: the one
@@ -281,17 +333,69 @@ func posterArgs(operand string) []string {
 // it looks means bumping PortraitPosterRecipe. It ends by dropping the colour
 // profile, as the cover's does.
 func portraitPosterArgs(operand string) []string {
-	graph := "crop=w='max(1,min(iw,ih*2/3))':h='max(1,min(ih,iw*3/2))':exact=1," +
-		"scale=" + strconv.Itoa(portraitWidth) + ":" + strconv.Itoa(portraitHeight) + "," +
-		dropColourProfile
-	return composeArgs(operand, "-vf", graph)
+	return composeArgs(composeInput{demuxers: stillImageDemuxers}, operand, "-vf", portraitFilterGraph())
 }
 
-// composeArgs is the argv a poster run shares, whichever picture it makes:
-// graphFlag is -filter_complex or -vf and graph the filter graph it takes.
-// The order is posterArgs' to explain.
-func composeArgs(operand, graphFlag, graph string) []string {
-	return []string{
+// portraitFilterGraph returns the filter graph of a portrait picture, which
+// portraitPosterArgs explains and embeddedPortraitArgs shares.
+func portraitFilterGraph() string {
+	return "crop=w='max(1,min(iw,ih*2/3))':h='max(1,min(ih,iw*3/2))':exact=1," +
+		"scale=" + strconv.Itoa(portraitWidth) + ":" + strconv.Itoa(portraitHeight) + "," +
+		dropColourProfile
+}
+
+// embeddedPortraitArgs builds the argv every embedded-portrait composition
+// runs: the one portraitPosterArgs builds, graph and bounds alike, over a
+// video file in place of a still. streamIndex is the attached picture's
+// absolute ffprobe index.
+//
+// Three things differ from a poster's argv, all in what is read:
+//
+//   - -format_whitelist is mp4FamilyDemuxers, thumbnailArgs' value and for its
+//     reason: the file is a video this server indexes, and nothing else is
+//     demuxed.
+//   - -map names the stream by its absolute index, as thumbnailArgs' does, in
+//     place of the first-video-stream rule ffmpeg would otherwise apply, which
+//     picks the feature.
+//   - -nofind_stream_info skips libavformat's stream analysis. That pass opens
+//     a decoder for every stream of the file, mapped or not, and the decoder
+//     allow list refuses the feature's and the audio's: the run still
+//     succeeds, but with an error line on stderr for each, which would be
+//     logged as a problem for every film. An MP4's index already names each
+//     stream's codec, and the cover's size comes from its own decode, so
+//     nothing the run needs is lost, and no decoder but the cover's is opened.
+//
+// -codec_whitelist stays stillImageDecoders. It is what bounds streamIndex: a
+// number that names anything but a JPEG or a PNG picture is refused when its
+// decoder is opened.
+func embeddedPortraitArgs(streamIndex int, operand string) []string {
+	input := composeInput{
+		demuxers:       mp4FamilyDemuxers,
+		skipStreamInfo: true,
+		stream:         &streamIndex,
+	}
+	return composeArgs(input, operand, "-vf", portraitFilterGraph())
+}
+
+// composeInput is what a composition's argv says about the file it reads, the
+// part in which a poster file and a video carrying a cover differ.
+type composeInput struct {
+	// demuxers is the -format_whitelist value.
+	demuxers string
+	// skipStreamInfo adds -nofind_stream_info, for embeddedPortraitArgs'
+	// reason.
+	skipStreamInfo bool
+	// stream is the absolute index -map names. Nil for a still, which has one
+	// stream and takes no -map.
+	stream *int
+}
+
+// composeArgs is the argv a composition shares, whichever picture it makes
+// and of whichever file: input says how the file is read, graphFlag is
+// -filter_complex or -vf and graph the filter graph it takes. The order is
+// posterArgs' to explain.
+func composeArgs(input composeInput, operand, graphFlag, graph string) []string {
+	argv := []string{
 		"-hide_banner",
 		"-v", "error",
 		"-nostdin",
@@ -301,12 +405,21 @@ func composeArgs(operand, graphFlag, graph string) []string {
 		// thread per core.
 		"-filter_complex_threads", "1",
 		"-protocol_whitelist", "file",
-		"-format_whitelist", stillImageDemuxers,
+		"-format_whitelist", input.demuxers,
 		"-codec_whitelist", stillImageDecoders,
 		"-threads", "1",
 		"-max_pixels", strconv.Itoa(maxDecodePixels),
 		"-max_alloc", strconv.Itoa(maxDecodeAlloc),
-		"-i", operand,
+	}
+	// An input option like the ones above, so it too stands before -i.
+	if input.skipStreamInfo {
+		argv = append(argv, "-nofind_stream_info")
+	}
+	argv = append(argv, "-i", operand)
+	if input.stream != nil {
+		argv = append(argv, "-map", "0:"+strconv.Itoa(*input.stream))
+	}
+	return append(argv,
 		"-frames:v", "1",
 		graphFlag, graph,
 		"-f", "image2",
@@ -314,5 +427,5 @@ func composeArgs(operand, graphFlag, graph string) []string {
 		"-pix_fmt", "yuvj420p",
 		"-q:v", strconv.Itoa(thumbnailQuality),
 		"-",
-	}
+	)
 }
