@@ -2299,7 +2299,7 @@ func TestPosterCoversMovie(t *testing.T) {
 				relPath = film
 			}
 
-			got, err := c.movie(ctx, relPath, tc.alone, tc.stored)
+			got, err := c.movie(ctx, library.MediaFile{RelativePath: relPath}, tc.alone, tc.stored)
 
 			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
 				t.Errorf("movie(%q, alone=%v) error = %v, want %v", relPath, tc.alone, err, tc.wantErr)
@@ -2341,7 +2341,7 @@ func TestPosterCoversMovieClaims(t *testing.T) {
 		{"Pair/A.mkv", false},
 		{"Pair/B.mkv", false},
 	} {
-		if _, err := c.movie(t.Context(), ask.relPath, ask.alone, nil); err != nil {
+		if _, err := c.movie(t.Context(), library.MediaFile{RelativePath: ask.relPath}, ask.alone, nil); err != nil {
 			t.Fatalf("movie(%q) = %v, want nil — with no cache cover keeps the poster before the image-id "+
 				"key is reached", ask.relPath, err)
 		}

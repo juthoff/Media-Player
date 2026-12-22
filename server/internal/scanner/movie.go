@@ -28,8 +28,8 @@ import (
 // and reported only when it does not. A path that is not relative is never
 // rescued — that refusal is about containment, not naming.
 //
-// A film's PosterID is the portrait of its poster file, if it has one: see
-// covers.movie and ADR 0047. Its ImageID is the frame whatever the poster.
+// A film's PosterID is the portrait of its poster file, if it has one, else of
+// the cover art its video carries (#111): see covers.movie and ADR 0047. Its ImageID is the frame whatever the poster.
 //
 // A film whose row would not change is not written. That is what keeps a rescan
 // of an untouched library from moving every updated_at in the table, and with it
@@ -99,7 +99,7 @@ func (rp *rootPass) reconcileMovies(ctx context.Context) ([]finding, error) {
 		// A folder's poster is a film's in a movie library alone: in a series
 		// root poster, folder and cover are the series' and the season's (#113).
 		alone := rp.lib.Type == library.TypeMovie && perFolder[path.Dir(relPath)] == 1
-		want.PosterID, err = rp.covers.movie(ctx, relPath, alone, have.PosterID)
+		want.PosterID, err = rp.covers.movie(ctx, file, alone, have.PosterID)
 		if err != nil {
 			return nil, err
 		}

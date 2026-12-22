@@ -155,9 +155,10 @@
 //     MediaFile.VideoStreamIndex, MediaFile.VideoCodec, MediaFile.Container,
 //     MediaFile.DurationSeconds, MediaFile.Width and MediaFile.Height for an
 //     audio-only file and for one whose only picture track is cover art; the
-//     base names ffmpeg was run for across a scan and a rescan; the cache
-//     directory's entries; every film's Movie.ImageID; the root's
-//     unmatched_file rows; and Status.State
+//     base names ffmpeg was run for across a scan and a rescan, and that the
+//     one run for the cover-art file is its embedded portrait's (#111) and no
+//     extraction; the cache directory's entries; every film's Movie.ImageID;
+//     the root's unmatched_file rows; and Status.State
 //  37. a frame for an unplaceable file under a skipped subtree survives every
 //     scan — checks: the root's unmatched_file rows, the presence of that
 //     file's cached frame after the first scan and after each of two further
@@ -366,6 +367,20 @@ type fakeFFmpeg struct {
 	// composition alone the fake should die of a signal in. See
 	// killedComposingPortrait.
 	portraitKilledDir string
+	// embeddedLog is the file the script appends one line to per
+	// embedded-portrait composition (#111), "<-map value> <base name>": the
+	// stream the run was told to decode and the video it read. It does not
+	// exist until the first such run. Every run is still in argvLog as well.
+	// See embeddedRuns.
+	embeddedLog string
+	// embeddedRefusedDir holds one marker file per base name whose
+	// embedded-portrait composition alone the fake should refuse. See
+	// refusesEmbedded.
+	embeddedRefusedDir string
+	// embeddedKilledDir holds one marker file per base name whose
+	// embedded-portrait composition alone the fake should die of a signal in.
+	// See killedComposingEmbedded.
+	embeddedKilledDir string
 }
 
 // portraitGraphMarker is the piece of the portrait's filter graph the fake
@@ -395,8 +410,15 @@ func newFFmpeg(t *testing.T) *fakeFFmpeg {
 
 		portraitRefusedDir: filepath.Join(dir, "refused-portrait"),
 		portraitKilledDir:  filepath.Join(dir, "killed-portrait"),
+
+		embeddedLog:        filepath.Join(dir, "embedded.log"),
+		embeddedRefusedDir: filepath.Join(dir, "refused-embedded"),
+		embeddedKilledDir:  filepath.Join(dir, "killed-embedded"),
 	}
-	for _, marker := range []string{fake.refusedDir, fake.portraitRefusedDir, fake.portraitKilledDir} {
+	for _, marker := range []string{
+		fake.refusedDir, fake.portraitRefusedDir, fake.portraitKilledDir,
+		fake.embeddedRefusedDir, fake.embeddedKilledDir,
+	} {
 		if err := os.Mkdir(marker, 0o755); err != nil {
 			t.Fatalf("staging the fake ffmpeg: %v", err)
 		}
@@ -416,8 +438,13 @@ func newFFmpeg(t *testing.T) *fakeFFmpeg {
 	// portrait is set when the argv carries the portrait's filter graph, so
 	// refusesPortrait and killedComposingPortrait reach that run alone.
 	script.WriteString("portrait=\n")
+	// mapped is the operand of -map, which a frame extraction and an
+	// embedded-portrait composition carry and a poster's composition does not:
+	// with portrait set it marks the embedded run (#111).
+	script.WriteString("mapped=\n")
 	script.WriteString("for arg in \"$@\"; do\n")
 	script.WriteString("\tif [ \"$previous\" = \"-i\" ]; then target=\"$arg\"; fi\n")
+	script.WriteString("\tif [ \"$previous\" = \"-map\" ]; then mapped=\"$arg\"; fi\n")
 	fmt.Fprintf(&script, "\tcase \"$arg\" in *%s*) portrait=1 ;; esac\n", portraitGraphMarker)
 	script.WriteString("\tprevious=\"$arg\"\n")
 	script.WriteString("done\n")
@@ -429,6 +456,11 @@ func newFFmpeg(t *testing.T) *fakeFFmpeg {
 		fixtureDescriptorPath, fixtureNameOffset, fixtureNameLength)
 	fmt.Fprintf(&script, "[ -n \"$name\" ] || name='%s'\n", unnamedFixture)
 	fmt.Fprintf(&script, "printf '%%s\\n' \"$name\" >> '%s'\n", fake.argvLog)
+	// The portrait's graph over a mapped stream is the embedded cover's run,
+	// logged with the stream it was told to decode before anything can refuse
+	// it, so a refused run is counted too.
+	fmt.Fprintf(&script, "if [ -n \"$portrait\" ] && [ -n \"$mapped\" ]; then printf '%%s %%s\\n' \"$mapped\" \"$name\" >> '%s'; fi\n",
+		fake.embeddedLog)
 	// Read after the name is resolved and logged, so a scenario using dawdles
 	// can still tell which file the slow invocation was about; mirrors
 	// fakeFFprobe's own "delay" file and dawdles method.
@@ -448,6 +480,17 @@ func newFFmpeg(t *testing.T) *fakeFFmpeg {
 	// A signal rather than an exit status: what internal/media reads as
 	// ErrExtractInterrupted, a failure that says nothing about the file.
 	fmt.Fprintf(&script, "if [ -n \"$portrait\" ] && [ -f '%s'/\"$name\" ]; then\n", fake.portraitKilledDir)
+	script.WriteString("\tkill -KILL $$\n")
+	script.WriteString("fi\n")
+	// The embedded cover's run alone, by the video's name: its frame
+	// extraction, which reads the same file, still succeeds.
+	fmt.Fprintf(&script, "if [ -n \"$portrait\" ] && [ -n \"$mapped\" ] && [ -f '%s'/\"$name\" ]; then\n",
+		fake.embeddedRefusedDir)
+	script.WriteString("\tprintf '%s: Output file does not contain any stream\\n' \"$target\" >&2\n")
+	script.WriteString("\texit 3\n")
+	script.WriteString("fi\n")
+	fmt.Fprintf(&script, "if [ -n \"$portrait\" ] && [ -n \"$mapped\" ] && [ -f '%s'/\"$name\" ]; then\n",
+		fake.embeddedKilledDir)
 	script.WriteString("\tkill -KILL $$\n")
 	script.WriteString("fi\n")
 	fmt.Fprintf(&script, "cat '%s'\n", fake.framePath)
@@ -507,6 +550,59 @@ func (f *fakeFFmpeg) killedComposingPortrait(t *testing.T, baseName string) {
 	t.Helper()
 
 	writeFile(t, filepath.Join(f.portraitKilledDir, baseName), []byte("killed\n"))
+}
+
+// refusesEmbedded makes the fake reject the embedded-portrait composition of
+// one video by base name (#111), as refuses rejects every run for it, while
+// the video's frame extraction still succeeds: a cover stream ffmpeg will not
+// decode.
+func (f *fakeFFmpeg) refusesEmbedded(t *testing.T, baseName string) {
+	t.Helper()
+
+	writeFile(t, filepath.Join(f.embeddedRefusedDir, baseName), []byte("refused\n"))
+}
+
+// killedComposingEmbedded makes the fake die of SIGKILL in the
+// embedded-portrait composition of one video by base name, while its frame
+// extraction still succeeds: a portrait that could not be judged this scan,
+// as killedComposingPortrait stages for a poster's.
+func (f *fakeFFmpeg) killedComposingEmbedded(t *testing.T, baseName string) {
+	t.Helper()
+
+	writeFile(t, filepath.Join(f.embeddedKilledDir, baseName), []byte("killed\n"))
+}
+
+// embeddedRun is one embedded-portrait composition the fake ran (#111).
+type embeddedRun struct {
+	// mapped is the operand the run's -map carried, "0:<stream index>".
+	mapped string
+	// name is the base name of the video the run read, from its descriptor.
+	name string
+}
+
+// embeddedRuns returns the embedded-portrait compositions the fake ran, in
+// the order it recorded them, and nil when it ran none. A run is one whose
+// argv carries both the portrait's graph (portraitGraphMarker) and a -map: a
+// frame extraction carries no portrait graph, and a poster's portrait no -map.
+func (f *fakeFFmpeg) embeddedRuns(t *testing.T) []embeddedRun {
+	t.Helper()
+
+	raw, err := os.ReadFile(f.embeddedLog)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("reading the fake ffmpeg's embedded-portrait log: %v", err)
+	}
+	var runs []embeddedRun
+	for line := range strings.Lines(string(raw)) {
+		mapped, name, ok := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+		if !ok {
+			t.Fatalf("the fake ffmpeg's embedded-portrait log holds %q, want \"<map> <name>\"", line)
+		}
+		runs = append(runs, embeddedRun{mapped: mapped, name: name})
+	}
+	return runs
 }
 
 // stopsRefusing lifts a refusal set by refuses, so that a scenario can say "the
@@ -3509,16 +3605,30 @@ func TestThumbnails(t *testing.T) {
 		// The claim. Not "ffmpeg refused them" and not "their frames were not
 		// cached" — ffmpeg was never started for them at all, which is the
 		// difference between a comparison and a process per file per scan.
-		if got := ffmpeg.extractedNames(t); !slices.Equal(got, []string{"Casablanca.mp4"}) {
-			t.Fatalf("ffmpeg was run for %v, want only Casablanca.mp4 — neither of the other two "+
-				"files carries a video stream the probe selected, so there is nothing to decode "+
-				"and no -map that could name one (#207)", got)
+		//
+		// One run for Bildplatte.mp4 is no frame extraction and is expected
+		// since #111: its cover art is what the film's portrait is composed
+		// from, by the stream the probe recorded for it, which is the cover's
+		// and not a feature's. It is told from an extraction by the fake, and
+		// accounted for here so that the claim stays what it was: no frame is
+		// grabbed from a file without a video stream.
+		cover := requireCoverStream(t, db, roots[0].ID, "Bildplatte.mp4")
+		checkEmbeddedRuns(t, "the first scan", ffmpeg.embeddedRuns(t),
+			embeddedRun{mapped: cover, name: "Bildplatte.mp4"})
+		if got := ffmpeg.extractedNames(t); !slices.Equal(got, []string{"Bildplatte.mp4", "Casablanca.mp4"}) {
+			t.Fatalf("ffmpeg was run for %v, want Casablanca.mp4 for its frame and Bildplatte.mp4 once "+
+				"for its cover's portrait — neither of the other two files carries a video stream the "+
+				"probe selected, so there is nothing to decode and no -map that could name one (#207)", got)
 		}
 
 		casablanca := derivedImageID(t, db, roots[0].ID, "Casablanca.mp4")
-		if got := cacheEntries(t, cacheDir); !slices.Equal(got, []string{casablanca + ".jpg"}) {
-			t.Errorf("the cache holds %v, want just %q — one frame for the file that has a picture "+
-				"and nothing for the two that do not", got, casablanca+".jpg")
+		portrait := embeddedPortraitID(t, db, roots[0].ID, "Bildplatte.mp4")
+		wantCache := []string{casablanca + ".jpg", portrait + ".jpg"}
+		slices.Sort(wantCache)
+		if got := cacheEntries(t, cacheDir); !slices.Equal(got, wantCache) {
+			t.Errorf("the cache holds %v, want %v — one frame for the file that has a picture, the "+
+				"portrait of the cover Bildplatte.mp4 carries, and no frame for the two that have "+
+				"no video stream", got, wantCache)
 		}
 		checkImageID(t, "Movie{Casablanca}", movieNamed(t, db, roots[0].ID, "Casablanca").ImageID,
 			casablanca)

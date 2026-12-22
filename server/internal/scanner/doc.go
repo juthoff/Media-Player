@@ -770,6 +770,18 @@
 // poster is composed into the portrait alone, which its row's PosterID names:
 // its ImageID stays its frame, so no 16:9 cover is made for it.
 //
+// A film no poster file reaches takes the cover art its own video carries
+// (#111, ADR 0047): the attached picture the probe recorded on its row as
+// CoverStreamIndex, an MP4 or M4V covr atom, composed into the same portrait
+// under media.EmbeddedPortraitRecipe and an identifier derived from the
+// video's path, size and modification time. So it is composed once, found
+// with one stat after that, and composed again only when the file changes; a
+// film without a cover costs nothing. A poster file that is there decides even
+// when it is refused, and the embedded cover is then not asked. A film in a
+// series root takes its embedded cover on the same terms; an episode's is
+// never read. A root with no poster file opens the cache all the same where
+// one of its films carries a cover.
+//
 // A poster the walk saw and no series, season or film of the scan asked for,
 // one in a folder that is no indexed season or numbered for a season the
 // series does not have, or a film's folder poster in a folder of several
@@ -777,9 +789,11 @@
 // matched no indexed title", at most twenty a root. A poster a nearer one took
 // precedence over is not named.
 //
-// A root with posters logs one line when its pass ends, "resolved posters":
+// A root with posters, or with a film whose embedded cover was asked about,
+// logs one line when its pass ends, "resolved posters":
 // how many it saw, how many covers were composed, found cached, refused or
-// kept, and how many series, season and movie rows a picture reached (#86). A poster
+// kept, how many series, season and movie rows a picture reached (#86), and
+// how many of those films took an embedded cover. A poster
 // that cannot be judged warns with its reason. A composed cover logs nothing
 // of its own, so that line is what tells a poster that was used from one the
 // scan never saw.
