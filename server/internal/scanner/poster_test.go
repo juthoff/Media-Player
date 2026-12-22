@@ -357,6 +357,22 @@
 //     Movie.PosterID of the one film, that nothing is cached under the folder
 //     poster's portrait, and the number of unattachedPosterMessage records
 //     naming that file
+//  61. a folder poster beside one film and a second video whose probe failed
+//     opaquely on its first scan, so it has no row yet, is neither's: a video
+//     the walk saw counts though the scan could build no title from it (#114)
+//     — checks: the films the root indexed, Movie.PosterID of the one film,
+//     and that nothing is cached under the folder poster's portrait
+//  62. the same folder scanned again once the second video probes: the folder
+//     poster is still neither's, and the first film's row is not rewritten,
+//     since it never took the poster in the scan its sibling was missing from
+//     (#114) — checks: the films the root indexed after each scan,
+//     Movie.PosterID of both films after the second, and the first film's
+//     PosterID and UpdatedAt across the two scans
+//  63. a folder poster beside one film and a second video ffprobe refused with
+//     an explanation is the film's: an explained refusal drops the video, so
+//     it is not in the folder for this rule (#114, guard: passes before and
+//     after the fix) — checks: the films the root indexed, and Movie.PosterID
+//     of the one film against the folder poster's recomputed portrait
 //
 // Out of scope:
 //   - That a truncated walk, or one that spent its pruned-byte budget, leaves
@@ -4288,5 +4304,136 @@ func TestMoviePosters(t *testing.T) {
 			t.Errorf("the scan logged %d %q records for %q, want 1 — no film looked for it:\n%s",
 				matching, unattachedPosterMessage, folderPoster, recorder.written())
 		}
+	})
+
+	// The folder the three #114 scenarios below share: two videos and a
+	// folder poster, Alpha always probing and Beta's probe the variable. The
+	// fake ffprobe refuses by base name, betaName.
+	const (
+		collectionAlpha  = "Collection/Alpha.mp4"
+		collectionBeta   = "Collection/Beta.mp4"
+		betaName         = "Beta.mp4"
+		collectionPoster = "Collection/poster.jpg"
+	)
+
+	t.Run("a folder poster beside a film and a video whose probe failed opaquely is neither's", func(t *testing.T) {
+		// Attributes checked: the films the root indexed, Movie.PosterID of
+		// the one film, and that nothing is cached under the folder poster's
+		// portrait.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		films := writeTree(t, collectionAlpha, collectionBeta)
+		writePosters(t, films, posterFile{collectionPoster, "Collection folder poster"})
+		// A refusal with no explanation keeps the file (keepFile): the walk saw
+		// it and it stays present, but with no row yet it becomes no title.
+		probe.refusesOpaquely(t, betaName)
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+
+		requireCompleted(t, "the scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+		if movies := moviesUnder(t, db, roots[0].ID); len(movies) != 1 {
+			t.Fatalf("the root indexed %d films, want 1 — %q must stay untitled this scan for the scenario "+
+				"to stage a folder whose second video is missing from the films: %v", len(movies), collectionBeta, movies)
+		}
+		checkNoPosterID(t, "Movie{Alpha}", movieNamed(t, db, roots[0].ID, "Alpha").PosterID,
+			"its folder still holds Beta.mp4, a video the walk saw and only this scan's probe could not "+
+				"read, so the folder's poster is not known to be this film's")
+		if portrait := portraitImageID(t, films, roots[0].ID, collectionPoster); cachedFrameExists(t, cacheDir, portrait) {
+			t.Errorf("a portrait is cached under %q, the poster no film may use — it was composed though "+
+				"nothing should have asked for it", portrait)
+		}
+	})
+
+	t.Run("a film keeps no folder poster and its row once a sibling whose probe failed is indexed", func(t *testing.T) {
+		// Attributes checked: the films the root indexed after each scan,
+		// Movie.PosterID of Alpha and Beta after the second scan, and Alpha's
+		// PosterID and UpdatedAt across the two scans.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		films := writeTree(t, collectionAlpha, collectionBeta)
+		writePosters(t, films, posterFile{collectionPoster, "Collection folder poster"})
+		probe.refusesOpaquely(t, betaName)
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the first scan", runScan(t, s, scanner.Request{}))
+		if movies := moviesUnder(t, db, roots[0].ID); len(movies) != 1 {
+			t.Fatalf("the first scan indexed %d films, want 1 — Beta.mp4's refused probe must keep it "+
+				"untitled: %v", len(movies), movies)
+		}
+		before := movieNamed(t, db, roots[0].ID, "Alpha")
+
+		probe.accepts(t, betaName)
+		// Timestamps are stored to the second; see thumbnail_test.go's rescan
+		// scenario.
+		time.Sleep(1100 * time.Millisecond)
+		requireCompleted(t, "the second scan", runScan(t, s, scanner.Request{}))
+
+		if movies := moviesUnder(t, db, roots[0].ID); len(movies) != 2 {
+			t.Fatalf("the second scan indexed %d films, want 2 — Beta.mp4 probes this time: %v",
+				len(movies), movies)
+		}
+		after := movieNamed(t, db, roots[0].ID, "Alpha")
+		for _, movie := range []struct {
+			// title is the film's title, for the failure message.
+			title string
+			// posterID is its PosterID after the second scan.
+			posterID *string
+		}{
+			{"Alpha", after.PosterID},
+			{"Beta", movieNamed(t, db, roots[0].ID, "Beta").PosterID},
+		} {
+			checkNoPosterID(t, "Movie{"+movie.title+"}", movie.posterID,
+				"the folder holds two films, so its poster is neither's")
+		}
+		if !equal(after.PosterID, before.PosterID) {
+			t.Errorf("Movie{Alpha}.PosterID went from %s to %s once Beta.mp4 was indexed, want it unchanged — "+
+				"the folder poster was never Alpha's, not even in the scan Beta's probe failed in",
+				show(before.PosterID), show(after.PosterID))
+		}
+		if !after.UpdatedAt.Equal(before.UpdatedAt) {
+			t.Errorf("Movie{Alpha}.UpdatedAt moved from %v to %v once Beta.mp4 was indexed, want it unchanged — "+
+				"a film whose row would not change is not written, and a sibling probing again changes "+
+				"nothing about Alpha", before.UpdatedAt, after.UpdatedAt)
+		}
+	})
+
+	t.Run("a folder poster beside a film and a video ffprobe refused with an explanation is the film's", func(t *testing.T) {
+		// Attributes checked: the films the root indexed, and Movie.PosterID
+		// of the one film against the folder poster's recomputed portrait.
+		//
+		// A guard rather than a reproduction: it passes before #114's fix as
+		// after it. An explained refusal drops the file (dropFile), so it is
+		// not present for this scan and the folder holds one film.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		films := writeTree(t, collectionAlpha, collectionBeta)
+		writePosters(t, films, posterFile{collectionPoster, "Collection folder poster"})
+		probe.refuses(t, betaName, "Invalid data found when processing input")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+
+		requireCompleted(t, "the scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+		if movies := moviesUnder(t, db, roots[0].ID); len(movies) != 1 {
+			t.Fatalf("the root indexed %d films, want 1 — %q must be refused for this scenario to stage "+
+				"a folder whose second video is not a title: %v", len(movies), collectionBeta, movies)
+		}
+		checkPosterID(t, "Movie{Alpha}", movieNamed(t, db, roots[0].ID, "Alpha").PosterID,
+			portraitImageID(t, films, roots[0].ID, collectionPoster),
+			"ffprobe explained why Beta.mp4 is no video, so it is not present and Alpha is the folder's one film")
 	})
 }
