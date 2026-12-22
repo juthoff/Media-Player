@@ -542,6 +542,17 @@
  *      reads 0 once its `src` is the next URL, as a browser's load resets it,
  *      so setting `src` before the replaced player's passive clean-ups ran
  *      (a layout effect) would record the hand-over at 0.
+ * 147. A player mounted on a shared element the viewer had muted at volume
+ *      0.4 draws that from its first render, before any media event, and not
+ *      the element's play state, position or length (#123): the button named
+ *      `Unmute` (one) and `Mute` (none), the Volume slider's `value` (`0`)
+ *      and `aria-valuetext` (`0%`), as the overlay draws a muted element, the
+ *      button named `Play`, the elapsed text (`0:00`) and the Seek slider's
+ *      `max` (`0`), with the element still playing at 1234.5 s of 5400 s.
+ * 148. The same for an unmuted element at 0.4: the button named `Mute` (one)
+ *      and `Unmute` (none), the Volume slider's `value` (`0.4`) and
+ *      `aria-valuetext` (`40%`), the elapsed text (`0:00`) and the Seek
+ *      slider's `max` (`0`).
  *
  * Since the first load plays, every test that fires `loadedmetadata` stubs
  * `play`, which jsdom does not implement.
@@ -555,6 +566,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { flush } from "../testing/async";
@@ -4842,5 +4854,80 @@ describe("Player on a shared video (#108)", () => {
     expect(unmountSamples).toEqual([sampleAt("unmount", stoppedAt)]);
     expect(video.getAttribute("src")).toBe(nextUrl);
     expect(video.currentTime, "the reload reset the position").toBe(0);
+  });
+
+  /** Props for {@link PresetSharedVideo}. */
+  interface PresetSharedVideoProps {
+    /** What the previous episode left on the shared element. */
+    values: MediaValues;
+    /** The player mounted on it. */
+    children: ReactNode;
+  }
+
+  /**
+   * Leaves `values` on the provider's element before its children first
+   * render, as the episode before them did, without firing a media event.
+   * Rendered above the player, so its render runs first.
+   *
+   * @param props - See {@link PresetSharedVideoProps}.
+   * @returns The children.
+   */
+  function PresetSharedVideo({
+    values,
+    children,
+  }: PresetSharedVideoProps): ReactElement {
+    stubMedia(useSharedVideo(), values);
+    return <>{children}</>;
+  }
+
+  /**
+   * Mounts a player under a provider whose element the previous episode left
+   * playing at 1234.5 s of 5400 s with `sound`.
+   *
+   * @param sound - The element's volume and mute.
+   * @returns The player's root.
+   */
+  function renderOnLeftElement(sound: { volume: number; muted: boolean }) {
+    const { container } = render(
+      <SharedVideoProvider>
+        <PresetSharedVideo
+          values={{
+            ...sound,
+            paused: false,
+            currentTime: 1234.5,
+            duration: 5400,
+          }}
+        >
+          <Player title="Episode 2" streamUrl="/stream/next.episode" />
+        </PresetSharedVideo>
+      </SharedVideoProvider>,
+    );
+    return playerRoot(container);
+  }
+
+  it("draws a shared element's mute and volume from its first render, not its position or length", () => {
+    // Asserts: the buttons named Unmute and Mute; the Volume slider's value and valuetext; Play; elapsed; Seek max.
+    const root = renderOnLeftElement({ volume: 0.4, muted: true });
+
+    expect(screen.getAllByRole("button", { name: "Unmute" })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Mute" })).toBeNull();
+    // The overlay draws a muted element's level at 0.
+    expect(slider("Volume").value).toBe("0");
+    expect(slider("Volume").getAttribute("aria-valuetext")).toBe("0%");
+    expect(button("Play")).toBeDefined();
+    expect(clock(root, "elapsed")).toBe("0:00");
+    expect(slider("Seek").max).toBe("0");
+  });
+
+  it("draws a shared unmuted element's volume from its first render, not its position or length", () => {
+    // Asserts: the buttons named Mute and Unmute; the Volume slider's value and valuetext; elapsed; Seek max.
+    const root = renderOnLeftElement({ volume: 0.4, muted: false });
+
+    expect(screen.getAllByRole("button", { name: "Mute" })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Unmute" })).toBeNull();
+    expect(slider("Volume").value).toBe("0.4");
+    expect(slider("Volume").getAttribute("aria-valuetext")).toBe("40%");
+    expect(clock(root, "elapsed")).toBe("0:00");
+    expect(slider("Seek").max).toBe("0");
   });
 });
