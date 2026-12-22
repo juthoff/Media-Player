@@ -27,12 +27,14 @@
 //  3. everything else is not a poster this server reads — checks: the ok
 //     result is false, and the zero posterKey, for any of the three at the
 //     root or three
-//     folders deep; a numbered poster inside a season folder or at the root;
-//     another image extension; another artwork name (fanart, banner,
-//     landscape); a numbered name with cover rather than poster;
-//     season-poster with no number; five digits; a separator between season
-//     and its digits; non-ASCII digits; a name with something before or after
-//     the expected one; an empty series folder name; and the empty path
+//     folders deep; another image extension; another artwork name (fanart,
+//     banner, landscape); a numbered name with cover rather than poster; a
+//     name with something before or after the expected one that does not end
+//     in -poster; an empty series folder name; and the empty path. A season's
+//     name ending in -poster that no season's poster can carry — inside a
+//     season folder, at the root, with no number, five digits, a separator
+//     before the digits, non-ASCII digits, staffel — is no season's and,
+//     since #113, a film's: scenario 18
 //  4. resolve answers without composing wherever it can — checks: the
 //     *string it returns and its error, for a nil covers (the stored value,
 //     a cover or nil), an empty covers (nil), a poster for another season or
@@ -114,8 +116,9 @@
 //     named)
 //  14. a poster's name folds by ASCII case only (#90) — checks: posterFor's
 //     ok and key for season-specials-poster spelled with U+0130, a dotted
-//     capital I that Unicode lowercases to i (not a poster), and in ASCII
-//     capitals (the specials' poster)
+//     capital I that Unicode lowercases to i (not the specials' poster: since
+//     #113 a film's, under the stem as written), and in ASCII capitals (the
+//     specials' poster)
 //
 // A movie library's posters (#109, ADR 0047): a film's portrait is composed
 // from <video stem>-poster beside it, else from poster, folder or cover in a
@@ -130,8 +133,7 @@
 //     at the root, a GIF, a text file, an empty stem, no extension, another
 //     artwork name, -cover in place of -poster, an empty folder name anywhere
 //     in the path (a folder poster at the root or below a real folder, a
-//     stem poster at the root or below a real folder), and a <stem>-poster in
-//     a series library
+//     stem poster at the root or below a real folder)
 //  16. covers.movie answers what a film's PosterID holds without composing
 //     wherever it can — checks: the *string it returns and its error, for a
 //     nil covers (the stored value), an empty covers (nil), a stem poster the
@@ -152,6 +154,22 @@
 //     records' file attributes, for a stem poster and a folder poster a lone
 //     film looked under, a stem poster of no film, a folder poster in a folder
 //     of two films, and a stem poster of one of those two
+//
+// A film in a series library (#113, amending ADR 0047): a file whose embedded
+// kind is Movie is routed as a film in a series root (#601), and takes the
+// <video name>-poster beside it, never a folder's poster.
+//  18. posterFor reads a series library's <stem>-poster as a film's after its
+//     series' and seasons' own names — checks: the ok result and
+//     posterKey.movieFile (the stem's relative path as written, the stem alone
+//     at the root) for <stem>-poster in a series folder, in a season folder,
+//     at the root and three folders deep, with -POSTER folded; the season's or
+//     series' key, not a film's, where the name is also theirs
+//     (Season01-poster and season-specials-poster in a series folder, poster
+//     in a series folder, folder in a season folder); the zero key for cover
+//     three folders deep (no film folder poster in a series library), an
+//     empty stem in a folder and at the root, an empty folder name and a GIF;
+//     and a film's key for a season-like name no season's poster can carry
+//     (scenario 3's former refusals)
 //
 // Out of scope:
 //   - Whether the folder a poster sits in is a season folder naming
@@ -198,7 +216,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
-// TestPosterFor covers scenarios 1 to 3, 7, 14 and 15. See the file header.
+// TestPosterFor covers scenarios 1 to 3, 7, 14, 15 and 18. See the file header.
 func TestPosterFor(t *testing.T) {
 	t.Parallel()
 
@@ -558,16 +576,100 @@ func TestPosterFor(t *testing.T) {
 			relPath: "Film//Film-poster.jpg",
 			kind:    library.TypeMovie,
 		},
+
+		// Scenario 18: a film's <video name>-poster in a series library
+		// (#113, amending ADR 0047). Before #113 the stem rule was the movie
+		// library's alone and every one of these was no poster, so a
+		// Movie-tagged file in a series root could never have one.
 		{
-			// A series library's answers are unchanged: the stem rule is the
-			// movie library's alone.
-			name:    "a <stem>-poster.jpg in a series library",
+			name:    "a <stem>-poster.jpg in a series folder is a film's",
 			relPath: "Dark/Dark-poster.jpg",
+			kind:    library.TypeSeries,
+			wantKey: posterKey{movieFile: "Dark/Dark"},
+			wantOK:  true,
+		},
+		{
+			name:    "a <stem>-poster.jpg in a season folder of a series library is a film's",
+			relPath: "Dark/Staffel 01/Dark-poster.jpg",
+			kind:    library.TypeSeries,
+			wantKey: posterKey{movieFile: "Dark/Staffel 01/Dark"},
+			wantOK:  true,
+		},
+		{
+			name:    "a <stem>-poster.jpg at a series library's root is a film's, the stem alone",
+			relPath: "Film-poster.jpg",
+			kind:    library.TypeSeries,
+			wantKey: posterKey{movieFile: "Film"},
+			wantOK:  true,
+		},
+		{
+			name:    "a <stem>-poster.png three folders deep in a series library is a film's",
+			relPath: "a/b/c/Film-poster.png",
+			kind:    library.TypeSeries,
+			wantKey: posterKey{movieFile: "a/b/c/Film"},
+			wantOK:  true,
+		},
+		{
+			name:    "-POSTER.JPG in upper case in a series library folds, the stem keeps its case",
+			relPath: "Dark/Staffel 01/Der Film-POSTER.JPG",
+			kind:    library.TypeSeries,
+			wantKey: posterKey{movieFile: "Dark/Staffel 01/Der Film"},
+			wantOK:  true,
+		},
+		{
+			// The series' and the seasons' names are asked first: a numbered
+			// poster stays its season's though season01 could be a film's stem.
+			name:    "Season01-poster.jpg in a series folder stays season 1's, not a film's",
+			relPath: "Dark/Season01-poster.jpg",
+			kind:    library.TypeSeries,
+			wantKey: posterKey{series: "Dark", number: 1},
+			wantOK:  true,
+		},
+		{
+			name:    "season-specials-poster.jpg in a series folder stays season 0's, not a film's",
+			relPath: "Dark/season-specials-poster.jpg",
+			kind:    library.TypeSeries,
+			wantKey: posterKey{series: "Dark", number: 0},
+			wantOK:  true,
+		},
+		{
+			name:    "poster.jpg in a series folder stays the series' own, not a film folder's",
+			relPath: "Dark/poster.jpg",
+			kind:    library.TypeSeries,
+			wantKey: posterKey{series: "Dark", whole: true},
+			wantOK:  true,
+		},
+		{
+			name:    "folder.jpg in a season folder stays the season's, not a film folder's",
+			relPath: "Dark/Staffel 01/folder.jpg",
+			kind:    library.TypeSeries,
+			wantKey: posterKey{series: "Dark", folder: "Staffel 01"},
+			wantOK:  true,
+		},
+		{
+			// No folder poster for a film in a series root.
+			name:    "cover.jpg three folders deep in a series library is no film folder's",
+			relPath: "a/b/c/cover.jpg",
 			kind:    library.TypeSeries,
 		},
 		{
-			name:    "a <stem>-poster.jpg in a season folder of a series library",
-			relPath: "Dark/Staffel 01/Dark-poster.jpg",
+			name:    "-poster.jpg with an empty stem in a series folder",
+			relPath: "Dark/-poster.jpg",
+			kind:    library.TypeSeries,
+		},
+		{
+			name:    "-poster.jpg with an empty stem at a series library's root",
+			relPath: "-poster.jpg",
+			kind:    library.TypeSeries,
+		},
+		{
+			name:    "a stem poster under an empty folder name in a series library",
+			relPath: "Dark//Film-poster.jpg",
+			kind:    library.TypeSeries,
+		},
+		{
+			name:    "a GIF <stem>-poster in a series library",
+			relPath: "Dark/Staffel 01/Film-poster.gif",
 			kind:    library.TypeSeries,
 		},
 
@@ -662,20 +764,28 @@ func TestPosterFor(t *testing.T) {
 			relPath: "Dark//folder.jpg",
 			kind:    library.TypeSeries,
 		},
+		// Scenario 18 again: a season's name where no season's poster can be
+		// is no season's, and since #113 its -poster suffix makes it a film's.
 		{
-			name:    "season01-poster.jpg inside a season folder",
+			name:    "season01-poster.jpg inside a season folder is no season's but a film's",
 			relPath: "Dark/Staffel 01/season01-poster.jpg",
 			kind:    library.TypeSeries,
+			wantKey: posterKey{movieFile: "Dark/Staffel 01/season01"},
+			wantOK:  true,
 		},
 		{
-			name:    "season01-poster.jpg at the library root",
+			name:    "season01-poster.jpg at the library root is no season's but a film's",
 			relPath: "season01-poster.jpg",
 			kind:    library.TypeSeries,
+			wantKey: posterKey{movieFile: "season01"},
+			wantOK:  true,
 		},
 		{
-			name:    "season-specials-poster.png at the library root",
+			name:    "season-specials-poster.png at the library root is no season's but a film's",
 			relPath: "season-specials-poster.png",
 			kind:    library.TypeSeries,
+			wantKey: posterKey{movieFile: "season-specials"},
+			wantOK:  true,
 		},
 		{
 			name:    "a GIF poster inside a season folder",
@@ -702,30 +812,42 @@ func TestPosterFor(t *testing.T) {
 			relPath: "Dark/fanart.jpg",
 			kind:    library.TypeSeries,
 		},
+		// Scenario 18 again: names numberedPosterSeason refuses that end in
+		// -poster are no season's, and since #113 a film's, by the stem.
 		{
-			name:    "season-poster.jpg with no number",
+			name:    "season-poster.jpg with no number is no season's but a film's",
 			relPath: "Dark/season-poster.jpg",
 			kind:    library.TypeSeries,
+			wantKey: posterKey{movieFile: "Dark/season"},
+			wantOK:  true,
 		},
 		{
-			name:    "five digits are one too many",
+			name:    "five digits are one too many for a season, so it is a film's",
 			relPath: "Dark/season12345-poster.jpg",
 			kind:    library.TypeSeries,
+			wantKey: posterKey{movieFile: "Dark/season12345"},
+			wantOK:  true,
 		},
 		{
-			name:    "five digits are one too many even when they are padding",
+			name:    "five digits are one too many for a season even when they are padding, so it is a film's",
 			relPath: "Dark/season00001-poster.jpg",
 			kind:    library.TypeSeries,
+			wantKey: posterKey{movieFile: "Dark/season00001"},
+			wantOK:  true,
 		},
 		{
-			name:    "a hyphen between season and its digits",
+			name:    "a hyphen between season and its digits is no season's but a film's",
 			relPath: "Dark/season-01-poster.jpg",
 			kind:    library.TypeSeries,
+			wantKey: posterKey{movieFile: "Dark/season-01"},
+			wantOK:  true,
 		},
 		{
-			name:    "a space between season and its digits",
+			name:    "a space between season and its digits is no season's but a film's",
 			relPath: "Dark/season 01-poster.jpg",
 			kind:    library.TypeSeries,
+			wantKey: posterKey{movieFile: "Dark/season 01"},
+			wantOK:  true,
 		},
 		{
 			name:    "no hyphen before poster",
@@ -733,14 +855,18 @@ func TestPosterFor(t *testing.T) {
 			kind:    library.TypeSeries,
 		},
 		{
-			name:    "Arabic-Indic digits, which are not ASCII digits",
+			name:    "Arabic-Indic digits, which are not ASCII digits, make no season's but a film's",
 			relPath: "Dark/season١-poster.jpg",
 			kind:    library.TypeSeries,
+			wantKey: posterKey{movieFile: "Dark/season١"},
+			wantOK:  true,
 		},
 		{
-			name:    "the German word for season is not part of this spelling",
+			name:    "the German word for season is not part of this spelling, so it is a film's",
 			relPath: "Dark/staffel01-poster.jpg",
 			kind:    library.TypeSeries,
+			wantKey: posterKey{movieFile: "Dark/staffel01"},
+			wantOK:  true,
 		},
 		{
 			name:    "something before poster in a season folder",
@@ -770,11 +896,14 @@ func TestPosterFor(t *testing.T) {
 		// Scenario 14: names fold by ASCII case only (#90). U+0130, a dotted
 		// capital I, lowercases to an ASCII i under Unicode rules, so a fold
 		// that is not ASCII-only would read this look-alike as the specials'
-		// poster.
+		// poster. Since #113 its -poster suffix makes it a film's, under the
+		// stem as written: still not the specials'.
 		{
-			name:    "a non-ASCII look-alike of season-specials-poster",
+			name:    "a non-ASCII look-alike of season-specials-poster is a film's, not the specials'",
 			relPath: "Dark/season-spec\u0130als-poster.jpg",
 			kind:    library.TypeSeries,
+			wantKey: posterKey{movieFile: "Dark/season-spec\u0130als"},
+			wantOK:  true,
 		},
 		{
 			name:    "an ASCII capital I in season-specials-poster still folds",

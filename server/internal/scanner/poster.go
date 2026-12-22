@@ -73,9 +73,10 @@ type posterKey struct {
 	// whole is true for the series' own poster, which is for no one season:
 	// folder is then empty and number 0 (ADR 0044).
 	whole bool
-	// movieFile is, in a movie library, the relative path without extension
-	// of the video a <name>-poster file names, as written (ADR 0047). Every
-	// other field is then zero.
+	// movieFile is the relative path without extension of the video a
+	// <name>-poster file names, as written (ADR 0047), in a movie library and,
+	// for a name the series and its seasons do not own, in a series one
+	// (#113). Every other field is then zero.
 	movieFile string
 	// movieFolder is, in a movie library, the relative path of the folder a
 	// poster, folder or cover file sits in, as written (ADR 0047). It is the
@@ -101,18 +102,21 @@ type walkedPoster struct {
 }
 
 // posterFor decides whether the file at relPath is a poster this server reads
-// and whose — a season's or a series' own (ADRs 0043 and 0044), or in a movie
-// library a film's (ADR 0047, moviePosterFor) — reporting false and the zero
-// key for anything else.
+// and whose — a season's or a series' own (ADRs 0043 and 0044), or a film's
+// (ADR 0047: moviePosterFor in a movie library, filmPosterFor in a series
+// one) — reporting false and the zero key for anything else.
 //
 // In a series library the layout is strictly series folder, season
 // folder, file, so position is half the test. A file named poster, folder or
 // cover exactly two folders deep is that season folder's poster, and exactly
 // one folder deep the series' own. season<NN>-poster.<ext> or
 // season-specials-poster.<ext> exactly one folder deep is the poster of season
-// NN, or of season 0, of that series. The same names anywhere else — at the
-// root, a level too deep, in a movie library — are not posters this server
-// reads, and the walk goes on reporting them. Names and extensions are
+// NN, or of season 0, of that series. poster, folder and cover anywhere else —
+// at the root, a level too deep — are not posters this server reads, and the
+// walk goes on reporting them. Any other name ending -poster, at any depth, is
+// read as the poster of the film it names (#113): a file tagged Movie is a
+// film in a series root too, and the series' and seasons' names above win
+// where a name is both. Names and extensions are
 // compared with their ASCII letters lowercased, and only those (#90): Unicode
 // case mapping would read a look-alike such as season-specİals-poster, whose
 // U+0130 lowercases to i, as one of the names ADR 0043 lists. The folder names
@@ -127,11 +131,48 @@ func posterFor(relPath string, kind library.Type) (posterKey, bool) {
 	}
 	switch kind {
 	case library.TypeSeries:
-		return seriesPosterFor(relPath, ext)
+		// The series' and the seasons' own names first: Show/Season01-poster
+		// is season 1's, whatever film may sit beside it.
+		if key, ok := seriesPosterFor(relPath, ext); ok {
+			return key, true
+		}
+		return filmPosterFor(relPath, ext)
 	case library.TypeMovie:
 		return moviePosterFor(relPath, ext)
 	}
 	return posterKey{}, false
+}
+
+// filmPosterFor reads relPath, whose extension ext is already known to be a
+// poster's, as the poster a film carries in its own name (ADR 0047):
+// <stem>-poster.<ext> at any depth is the poster of the video beside it whose
+// name without extension is stem, as written. The suffix compares with its
+// ASCII letters lowercased. It is the whole of what a film in a series root
+// may have (#113), and the nearer of a film's two posters in a movie library
+// (moviePosterFor).
+//
+// It judges the name alone, as the walk must, which runs before any probe
+// says which file is a film: in a series root every -poster name the series
+// and its seasons do not own is set aside as a film's, and one no film asks
+// for is named by reportUnmatched.
+func filmPosterFor(relPath, ext string) (posterKey, bool) {
+	// An empty folder name is no folder a film can sit in, as in
+	// seriesPosterFor.
+	if slices.Contains(strings.Split(relPath, "/"), "") {
+		return posterKey{}, false
+	}
+	dir, name := path.Split(relPath)
+	stem := strings.TrimSuffix(name, ext)
+	// hostname.Lower changes ASCII letters only, so stem and its lowered form
+	// have the same length and the cut below lands on the same byte in both.
+	if !strings.HasSuffix(hostname.Lower(stem), posterSuffix) {
+		return posterKey{}, false
+	}
+	film := stem[:len(stem)-len(posterSuffix)]
+	if film == "" {
+		return posterKey{}, false
+	}
+	return posterKey{movieFile: dir + film}, true
 }
 
 // moviePosterFor is posterFor in a movie library, for a path whose extension,
@@ -148,16 +189,11 @@ func moviePosterFor(relPath, ext string) (posterKey, bool) {
 		return posterKey{}, false
 	}
 	dir, name := path.Split(relPath)
-	stem := strings.TrimSuffix(name, ext)
-	lower := hostname.Lower(stem)
-	// hostname.Lower changes ASCII letters only, so stem and lower have the
-	// same length and the cut below lands on the same byte in both.
+	lower := hostname.Lower(strings.TrimSuffix(name, ext))
 	if strings.HasSuffix(lower, posterSuffix) {
-		film := stem[:len(stem)-len(posterSuffix)]
-		if film == "" {
-			return posterKey{}, false
-		}
-		return posterKey{movieFile: dir + film}, true
+		// A -poster name is a film's own or nothing: -poster.jpg, which names
+		// no film, is not then read as a folder's.
+		return filmPosterFor(relPath, ext)
 	}
 	if _, own := folderPosterRanks[lower]; own && dir != "" {
 		return posterKey{movieFolder: strings.TrimSuffix(dir, "/")}, true
@@ -433,8 +469,9 @@ const maxUnmatchedPosterLines = 20
 
 // reportUnmatched logs each poster the walk saw that no series, season or film
 // this scan wrote could have used (#86): a poster in a folder that is not an
-// indexed season, numbered for a season the series does not have, or a
-// folder poster in a movie folder that holds more than one film. Such a
+// indexed season, numbered for a season the series does not have, a
+// folder poster in a movie folder that holds more than one film, or a
+// <video name>-poster in a series root that no film asked for (#113). Such a
 // file is otherwise silent, and a series left without its cover cannot be told
 // from one that has no poster. A poster a nearer one took precedence over is
 // not among them: its series or season looked for it, which is what claim
@@ -658,7 +695,9 @@ func (c *covers) series(
 // The first of those that is there decides, as in resolve: a refused one
 // leaves the film with no portrait rather than falling back to the folder's.
 // One that could not be judged this scan keeps stored, and so does a nil
-// receiver. A film's poster is composed into the portrait alone: its ImageID
+// receiver. In a series root the caller never says alone (#113): a folder's
+// poster there is the series' or the season's, and a film has only the one
+// in its own name. A film's poster is composed into the portrait alone: its ImageID
 // stays its frame, so no 16:9 cover is made for it (moviePortrait).
 //
 // The error is library.ImageID's for a key it refuses, passed through bare.
@@ -666,7 +705,7 @@ func (c *covers) movie(ctx context.Context, relPath string, alone bool, stored *
 	if c == nil {
 		return stored, nil
 	}
-	// INVARIANT: built as moviePosterFor builds them, case as written, or no
+	// INVARIANT: built as filmPosterFor and moviePosterFor build them, case as written, or no
 	// poster is found; that never keys the root, so neither is it claimed here.
 	keys := []posterKey{{movieFile: strings.TrimSuffix(relPath, path.Ext(relPath))}}
 	if dir := path.Dir(relPath); alone && dir != "." {

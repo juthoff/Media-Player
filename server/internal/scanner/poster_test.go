@@ -39,10 +39,11 @@
 //     Season02-Poster.Jpeg, and the root's unmatched_file rows
 //  5. every image file that is not a season's, a series' or (since #109) a
 //     film's poster is still reported, and such a poster is not, under any of
-//     the names poster, folder and cover and, in a movie root, <stem>-poster —
-//     checks: every unmatched_file row of a series root and of a movie root by
-//     Path and Reason, Counts.Unmatched, and that a dot-named poster is in
-//     neither report
+//     the names poster, folder and cover and <stem>-poster, in a movie root
+//     and (since #113) in a series root, at any depth there — checks: every
+//     unmatched_file row of a series root and of a movie root by Path and
+//     Reason, Counts.Unmatched, and that a dot-named poster is in neither
+//     report
 //  6. a rescan of an untouched library composes no cover again and rewrites
 //     no season — checks: the lines the fake ffmpeg's log gained, every cache
 //     file's name, size and modification time, each season row by
@@ -374,6 +375,41 @@
 //     after the fix) — checks: the films the root indexed, and Movie.PosterID
 //     of the one film against the folder poster's recomputed portrait
 //
+// A film in a series root (#113, amending ADR 0047): a file whose embedded
+// kind is Movie (stik 9) is routed as a film in a series root (#601), and
+// takes the portrait of the <video name>-poster beside it, at any depth; the
+// series' and seasons' own names are read first, and a film there takes no
+// folder's poster. TestSeriesRootMoviePosters, with the fake ffprobe printing
+// each film's kind and title tags:
+//  64. a Movie-tagged film in a season folder takes the <video name>-poster
+//     beside it as its portrait and keeps its frame — checks: Movie.PosterID
+//     against the poster's recomputed portrait identifier, Movie.ImageID
+//     against the frame's (derivedImageID), and the root's unmatched_file rows
+//  65. beside the series' own poster and each season folder's, the series and
+//     seasons keep their pictures, the film with a <video name>-poster takes
+//     it, and a film alone in its season folder with no <video name>-poster
+//     takes no folder poster — checks: Series.ImageID and Series.PosterID
+//     against Show/poster.jpg's cover and portrait, Season.ImageID and
+//     Season.PosterID of seasons 1 and 2 against their folder posters', and
+//     Movie.PosterID of both films (the stem poster's portrait, and nil)
+//  66. a Movie-tagged Show/Season01.mp4 beside Show/Season01-poster.jpg: the
+//     poster stays season 1's and the film has none (guard: passes before and
+//     after #113) — checks: Season.ImageID and Season.PosterID of season 1
+//     against the numbered poster's cover and portrait, and Movie.PosterID
+//     (nil)
+//  67. a Movie-tagged film loose at the series root takes the
+//     <video name>-poster beside it — checks: Movie.PosterID against the
+//     poster's recomputed portrait identifier
+//  68. a <video name>-poster no film claims in a series root is logged as
+//     attached to nothing rather than reported — checks: the root's
+//     unmatched_file rows, the INFO records whose msg is
+//     unattachedPosterMessage naming it, by count, level, library and file,
+//     and that nothing is cached under its portrait identifier
+//  69. an unchanged rescan neither composes the film's poster again nor
+//     rewrites the film — checks: Movie.PosterID after the first scan (a
+//     precondition), the lines the fake ffmpeg's log gained, and
+//     Movie.PosterID, ImageID and UpdatedAt across the rescan
+//
 // Out of scope:
 //   - That a truncated walk, or one that spent its pruned-byte budget, leaves
 //     a stored season cover in place. Either walk takes a root far larger than
@@ -452,6 +488,12 @@
 //     Thumbnailer leaves is scenario 12's no-ffmpeg rule, not restated.
 //   - The startup warning itself, and that ComposePoster runs nothing for such
 //     a Thumbnailer: internal/media's poster_test.go.
+//   - For a film in a series root (scenarios 64 to 69), a refused, unreadable,
+//     changed or removed poster and a scan with no ffmpeg: the film looks its
+//     poster up through the same covers.movie a movie root's film does, whose
+//     rules scenarios 52 to 59 pin; #113 changes only which files are a
+//     film's poster, which poster_internal_test.go's scenario 18 tables at
+//     every depth.
 package scanner_test
 
 import (
@@ -893,7 +935,7 @@ func TestSeasonPosters(t *testing.T) {
 		checkNothingReported(t, db, roots[0].ID)
 	})
 
-	t.Run("every image file that is not a season's or a series' poster is still reported", func(t *testing.T) {
+	t.Run("every image file that is not a season's, a series' or a film's poster is still reported", func(t *testing.T) {
 		// Attributes checked: every unmatched_file row of the series root and of
 		// the movie root by Path and Reason, Counts.Unmatched, and that the
 		// dot-named poster is in neither report.
@@ -935,27 +977,38 @@ func TestSeasonPosters(t *testing.T) {
 			"Dark/poster.jpg",
 			"Dark/folder.jpg",
 		}
-		seriesImages := []string{
-			"Dark/fanart.jpg",                     // other artwork
-			"Dark/banner.jpg",                     // other artwork
-			"Dark/landscape.jpg",                  // other artwork
-			"Dark/poster.webp",                    // an extension a poster never has
-			"Dark/Staffel 01/fanart.jpg",          // other artwork in a season folder
-			"Dark/Staffel 01/season01-poster.jpg", // a numbered poster inside a season folder
-			"Dark/Staffel 01/Extras/poster.jpg",   // three folders deep
-			"Dark/Staffel 01/Extras/cover.jpg",    // three folders deep
-			"poster.jpg",                          // at the root
-			"folder.jpg",                          // at the root
-			"season01-poster.jpg",                 // a numbered poster at the root
-			"Dark/season01-poster.gif",            // an extension a poster never has
-			"Dark/season01-cover.jpg",             // a numbered name with cover
+		// seriesFilmPosters are the series root's images read rather than
+		// reported since #113: a <video name>-poster is a film's poster at
+		// any depth of a series root, whether or not a film is there to take
+		// it, so one nothing claims is logged, not reported — a numbered
+		// season's name where no season's poster can be among them.
+		seriesFilmPosters := []string{
+			"Dark/Nobody-poster.jpg",              // beside no video
+			"Dark/Staffel 01/Dark-poster.jpg",     // in a season folder
+			"Nobody-poster.jpg",                   // at the root
+			"Dark/Staffel 01/season01-poster.jpg", // a numbered name inside a season folder
+			"season01-poster.jpg",                 // a numbered name at the root
 			"Dark/season-poster.jpg",              // no number
 			"Dark/season12345-poster.jpg",         // five digits
+		}
+		seriesImages := []string{
+			"Dark/fanart.jpg",                   // other artwork
+			"Dark/banner.jpg",                   // other artwork
+			"Dark/landscape.jpg",                // other artwork
+			"Dark/poster.webp",                  // an extension a poster never has
+			"Dark/Staffel 01/fanart.jpg",        // other artwork in a season folder
+			"Dark/Staffel 01/Extras/poster.jpg", // three folders deep
+			"Dark/Staffel 01/Extras/cover.jpg",  // three folders deep
+			"poster.jpg",                        // at the root
+			"folder.jpg",                        // at the root
+			"Dark/season01-poster.gif",          // an extension a poster never has
+			"Dark/season01-cover.jpg",           // a numbered name with cover
+			"Dark/-poster.jpg",                  // an empty stem
 		}
 		for _, relPath := range append(slices.Clone(filmPosters), filmImages...) {
 			writeUnder(t, films, relPath, namedPosterJPEG(t, relPath, 20, 30))
 		}
-		for _, relPath := range append(slices.Clone(seasonPosters), seriesImages...) {
+		for _, relPath := range slices.Concat(seasonPosters, seriesFilmPosters, seriesImages) {
 			writeUnder(t, series, relPath, namedPosterJPEG(t, relPath, 20, 30))
 		}
 		// A client's resource fork, dropped in silence as every dot-named file is.
@@ -982,8 +1035,9 @@ func TestSeasonPosters(t *testing.T) {
 		}
 		if got, want := unmatchedPairs(unmatchedFor(t, db, roots[1].ID)), reported(seriesImages); !slices.Equal(got, want) {
 			t.Errorf("the series root reports %v, want %v — exactly the images that are not a "+
-				"season's or the series' poster: %v are read rather than reported, and a "+
-				"dot-named file is dropped in silence", got, want, seasonPosters)
+				"season's, the series' or a film's poster: %v and, since #113, %v are read rather "+
+				"than reported, and a dot-named file is dropped in silence", got, want, seasonPosters,
+				seriesFilmPosters)
 		}
 		if want := len(filmImages) + len(seriesImages); status.Counts == nil || status.Counts.Unmatched != want {
 			t.Errorf("Counts = %+v, want Unmatched %d", status.Counts, want)
@@ -4435,5 +4489,255 @@ func TestMoviePosters(t *testing.T) {
 		checkPosterID(t, "Movie{Alpha}", movieNamed(t, db, roots[0].ID, "Alpha").PosterID,
 			portraitImageID(t, films, roots[0].ID, collectionPoster),
 			"ffprobe explained why Beta.mp4 is no video, so it is not present and Alpha is the folder's one film")
+	})
+}
+
+// movieKindTags is the probe document for a file tagged with stik 9, Movie,
+// and the title title: a film wherever it sits, a series root included (#601).
+func movieKindTags(title string) string {
+	return tagged(fmt.Sprintf(`{"media_type":"9","title":%q}`, title))
+}
+
+// TestSeriesRootMoviePosters covers scenarios 64 to 69. See the file header.
+func TestSeriesRootMoviePosters(t *testing.T) {
+	t.Parallel()
+
+	// Every scenario but two indexes seasonFilm, a Movie-tagged file in a
+	// season folder of the series Show, beside seasonEpisode, a real episode
+	// of season 1, so the series and the season exist; seasonFilmPoster is the
+	// <video name>-poster beside the film.
+	const (
+		seasonEpisode    = "Show/Season 01/01 - Pilot.mp4"
+		seasonFilm       = "Show/Season 01/Film.mp4"
+		seasonFilmPoster = "Show/Season 01/Film-poster.jpg"
+		seasonFilmTitle  = "Ein Film"
+	)
+
+	t.Run("a Movie-tagged film in a season folder takes its <video name>-poster and keeps its frame", func(t *testing.T) {
+		// Attributes checked: Movie.PosterID against the stem poster's
+		// recomputed portrait identifier, Movie.ImageID against the frame's,
+		// and the root's unmatched_file rows.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		series := writeTree(t, seasonEpisode, seasonFilm)
+		probe.printsDocumentFor(t, "Film.mp4", movieKindTags(seasonFilmTitle))
+		writePosters(t, series, posterFile{seasonFilmPoster, "Show film stem poster"})
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+
+		requireCompleted(t, "the scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+		movie := movieNamed(t, db, roots[0].ID, seasonFilmTitle)
+		checkPosterID(t, "Movie{Ein Film}", movie.PosterID, portraitImageID(t, series, roots[0].ID, seasonFilmPoster),
+			"a film in a series root takes the <video name>-poster beside it, as a movie root's film does (#113)")
+		checkImageID(t, "Movie{Ein Film}", movie.ImageID, derivedImageID(t, db, roots[0].ID, seasonFilm))
+		checkNothingReported(t, db, roots[0].ID)
+	})
+
+	t.Run("the series and its seasons keep their posters, and a film takes no folder's poster", func(t *testing.T) {
+		// Attributes checked: Series.ImageID and Series.PosterID, Season.ImageID
+		// and Season.PosterID of seasons 1 and 2, each against its own
+		// poster's recomputed cover and portrait, and Movie.PosterID of both
+		// films.
+		t.Parallel()
+
+		const (
+			seriesPoster  = "Show/poster.jpg"
+			season1Poster = "Show/Season 01/poster.jpg"
+			season2Poster = "Show/Season 02/poster.jpg"
+			// shortFilm is alone among the films of its season folder and has
+			// no <video name>-poster: in a movie root it would take the
+			// folder's poster.jpg.
+			shortFilm      = "Show/Season 02/Kurzfilm.mp4"
+			shortFilmTitle = "Ein Kurzfilm"
+		)
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		series := writeTree(t, seasonEpisode, seasonFilm, "Show/Season 02/01 - Weiter.mp4", shortFilm)
+		probe.printsDocumentFor(t, "Film.mp4", movieKindTags(seasonFilmTitle))
+		probe.printsDocumentFor(t, "Kurzfilm.mp4", movieKindTags(shortFilmTitle))
+		writePosters(t, series,
+			posterFile{seriesPoster, "Show series poster"},
+			posterFile{season1Poster, "Show S1 poster"},
+			posterFile{season2Poster, "Show S2 poster"},
+			posterFile{seasonFilmPoster, "Show film stem poster"},
+		)
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+
+		requireCompleted(t, "the scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+		checkSeriesImage(t, "Series{Show}", seriesImageOf(t, db, roots[0].ID, "Show"),
+			posterImageID(t, series, roots[0].ID, seriesPoster), "the series' own poster stays the series'")
+		checkPosterID(t, "Series{Show}", seriesPosterOf(t, db, roots[0].ID, "Show"),
+			portraitImageID(t, series, roots[0].ID, seriesPoster), "the series' own poster stays the series'")
+		for _, season := range []struct {
+			// number is the season's number.
+			number int
+			// poster is the season folder's own poster.
+			poster string
+		}{{1, season1Poster}, {2, season2Poster}} {
+			subject := fmt.Sprintf("Season{%d}", season.number)
+			row := seasonNumbered(t, db, roots[0].ID, "Show", season.number)
+			checkSeasonCover(t, subject, row, posterImageID(t, series, roots[0].ID, season.poster))
+			checkPosterID(t, subject, row.PosterID, portraitImageID(t, series, roots[0].ID, season.poster),
+				"a season folder's poster stays the season's, a film beside it or not")
+		}
+		checkPosterID(t, "Movie{Ein Film}", movieNamed(t, db, roots[0].ID, seasonFilmTitle).PosterID,
+			portraitImageID(t, series, roots[0].ID, seasonFilmPoster),
+			"its <video name>-poster is the film's, and the season folder's poster.jpg is the season's (#113)")
+		checkNoPosterID(t, "Movie{Ein Kurzfilm}", movieNamed(t, db, roots[0].ID, shortFilmTitle).PosterID,
+			"a film in a series root takes no folder's poster: Season 02/poster.jpg is season 2's (#113)")
+	})
+
+	t.Run("a Movie-tagged Season01.mp4 does not take season 1's numbered poster", func(t *testing.T) {
+		// Attributes checked: Season.ImageID and Season.PosterID of season 1
+		// against the numbered poster's recomputed cover and portrait, and
+		// Movie.PosterID.
+		//
+		// A guard rather than a reproduction: it passes before #113 as after
+		// it. The series' and seasons' names are read first.
+		t.Parallel()
+
+		const (
+			numberedFilm   = "Show/Season01.mp4"
+			numberedPoster = "Show/Season01-poster.jpg"
+			numberedTitle  = "Staffelfilm"
+		)
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		series := writeTree(t, seasonEpisode, numberedFilm)
+		probe.printsDocumentFor(t, "Season01.mp4", movieKindTags(numberedTitle))
+		writePosters(t, series, posterFile{numberedPoster, "Show S1 numbered poster"})
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+
+		requireCompleted(t, "the scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+		season := seasonNumbered(t, db, roots[0].ID, "Show", 1)
+		checkSeasonCover(t, "Season{1}", season, posterImageID(t, series, roots[0].ID, numberedPoster))
+		checkPosterID(t, "Season{1}", season.PosterID, portraitImageID(t, series, roots[0].ID, numberedPoster),
+			"Season01-poster.jpg in the series folder is season 1's numbered poster")
+		checkNoPosterID(t, "Movie{Staffelfilm}", movieNamed(t, db, roots[0].ID, numberedTitle).PosterID,
+			"Season01-poster.jpg is season 1's, read before any film's <video name>-poster (#113)")
+	})
+
+	t.Run("a Movie-tagged film loose at the series root takes its <video name>-poster", func(t *testing.T) {
+		// Attributes checked: Movie.PosterID against the stem poster's
+		// recomputed portrait identifier.
+		t.Parallel()
+
+		const (
+			looseFilm   = "Film.mp4"
+			loosePoster = "Film-poster.jpg"
+		)
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		series := writeTree(t, seasonEpisode, looseFilm)
+		probe.printsDocumentFor(t, "Film.mp4", movieKindTags(seasonFilmTitle))
+		writePosters(t, series, posterFile{loosePoster, "Loose film stem poster"})
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+
+		requireCompleted(t, "the scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+		checkPosterID(t, "Movie{Ein Film}", movieNamed(t, db, roots[0].ID, seasonFilmTitle).PosterID,
+			portraitImageID(t, series, roots[0].ID, loosePoster),
+			"a <video name>-poster at the series root is the film's beside it (#113)")
+	})
+
+	t.Run("a <video name>-poster no film claims is logged as attached to nothing, not reported", func(t *testing.T) {
+		// Attributes checked: the root's unmatched_file rows, the
+		// unattachedPosterMessage records naming the poster, by count, level,
+		// library and file, and that nothing is cached under its portrait.
+		t.Parallel()
+
+		const strayPoster = "Show/Nobody-poster.jpg"
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		series := writeTree(t, seasonEpisode)
+		writePosters(t, series, posterFile{strayPoster, "Show stray stem poster"})
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s, recorder := recordingThumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the scan", runScan(t, s, scanner.Request{}))
+
+		checkNothingReported(t, db, roots[0].ID)
+		matching := 0
+		for _, record := range unattachedPosterRecords(t, recorder) {
+			if record["file"] != strayPoster {
+				continue
+			}
+			matching++
+			if record["level"] != "INFO" || record["library"] != "Serien" {
+				t.Errorf("the %q record for %q is at level %v naming library %v, want INFO and %q: %v",
+					unattachedPosterMessage, strayPoster, record["level"], record["library"], "Serien", record)
+			}
+		}
+		if matching != 1 {
+			t.Errorf("the scan logged %d %q records for %q, want 1 — a film's poster in a series root that no "+
+				"film looked for is logged, not reported (#113):\n%s", matching, unattachedPosterMessage,
+				strayPoster, recorder.written())
+		}
+		if portrait := portraitImageID(t, series, roots[0].ID, strayPoster); cachedFrameExists(t, cacheDir, portrait) {
+			t.Errorf("a portrait is cached under %q, the poster no film looked for — it was composed though "+
+				"nothing asked for it", portrait)
+		}
+	})
+
+	t.Run("an unchanged rescan neither composes the film's poster again nor rewrites the film", func(t *testing.T) {
+		// Attributes checked: Movie.PosterID after the first scan, the lines
+		// the fake ffmpeg's log gained on the rescan, and Movie.PosterID,
+		// ImageID and UpdatedAt across it.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		series := writeTree(t, seasonEpisode, seasonFilm)
+		probe.printsDocumentFor(t, "Film.mp4", movieKindTags(seasonFilmTitle))
+		writePosters(t, series, posterFile{seasonFilmPoster, "Show film stem poster"})
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the first scan", runScan(t, s, scanner.Request{}))
+		before := movieNamed(t, db, roots[0].ID, seasonFilmTitle)
+		requireMoviePortrait(t, "Movie{Ein Film}", before.PosterID,
+			portraitImageID(t, series, roots[0].ID, seasonFilmPoster))
+		firstExtractions := ffmpeg.extractions(t)
+
+		requireCompleted(t, "the rescan", runScan(t, s, scanner.Request{}))
+
+		if gained := extractionsAfter(t, ffmpeg, firstExtractions); len(gained) != 0 {
+			t.Errorf("the rescan ran ffmpeg for %v, want never — an unchanged poster's portrait is found in "+
+				"the cache with one stat", gained)
+		}
+		after := movieNamed(t, db, roots[0].ID, seasonFilmTitle)
+		if !equal(after.PosterID, before.PosterID) {
+			t.Errorf("Movie{Ein Film}.PosterID went from %s to %s across a rescan of an untouched library, want "+
+				"it unchanged", show(before.PosterID), show(after.PosterID))
+		}
+		if !equal(after.ImageID, before.ImageID) {
+			t.Errorf("Movie{Ein Film}.ImageID went from %s to %s across a rescan of an untouched library, want "+
+				"it unchanged", show(before.ImageID), show(after.ImageID))
+		}
+		if !after.UpdatedAt.Equal(before.UpdatedAt) {
+			t.Errorf("Movie{Ein Film}.UpdatedAt moved from %v to %v across a rescan of an untouched library, "+
+				"want it unchanged — a film whose row would not change is not written", before.UpdatedAt,
+				after.UpdatedAt)
+		}
 	})
 }
