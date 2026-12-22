@@ -55,6 +55,13 @@
  *     (`browse__summary` while titles match, `visually-hidden` otherwise)
  *     follow the query.
  *
+ * Every title is a portrait cover (#110, ADR 0047):
+ * 12. Results mixing movies and series are a portrait grid: the `Results`
+ *     list's `title-grid--portrait` class (present) and, per card in order,
+ *     its `title-card--portrait` class (present).
+ * 13. Loading with a query draws a portrait skeleton: the one
+ *     `.skeleton--grid`'s `skeleton--portrait` class (present).
+ *
  * Out of scope: the matching and ordering rules themselves
  * (`library/matchTitle.test.ts`), the card (`ui/TitleCard.test.tsx`) and the
  * notice (`ui/Notice.test.tsx`).
@@ -358,6 +365,30 @@ describe("SearchPage", () => {
     for (const item of items) {
       expect(item.querySelectorAll("article.title-card").length).toBe(1);
     }
+  });
+
+  it("lays matches of movies and series mixed out as portrait cards", async () => {
+    // Asserts: the Results list's title-grid--portrait class; per card, its title-card--portrait class.
+    renderSearch(listingClient(LIBRARY).client, "heat");
+
+    const list = await screen.findByRole("list", { name: "Results" });
+    expect(list.classList.contains("title-grid--portrait")).toBe(true);
+    expect(
+      gridItems(list).map((item) =>
+        item
+          .querySelector("article.title-card")
+          ?.classList.contains("title-card--portrait"),
+      ),
+    ).toEqual([true, true, true, true]);
+  });
+
+  it("draws a portrait skeleton while the library loads", () => {
+    // Asserts: the count of .skeleton--grid; its skeleton--portrait class.
+    const { container } = renderSearch(pendingClient(), "heat");
+
+    const skeletons = container.querySelectorAll(".skeleton--grid");
+    expect(skeletons.length).toBe(1);
+    expect(skeletons[0]?.classList.contains("skeleton--portrait")).toBe(true);
   });
 
   it("shows markup in a query as text", async () => {

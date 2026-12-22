@@ -7,7 +7,6 @@ import {
   boundImageUrl,
   continueCardItem,
   type ImageUrl,
-  listShape,
   titleCardItem,
 } from "../library/cards";
 import { LibraryGate } from "../library/LibraryGate";
@@ -111,9 +110,8 @@ function HomeContent(): ReactElement {
 }
 
 /**
- * The cards of one home row: its titles in progress, or its library titles in
- * the one shape the row's content gives them, portrait for a row of series
- * alone (ADR 0046).
+ * The cards of one home row: its titles in progress, or its library titles as
+ * portrait covers, whatever the row holds (ADR 0047).
  *
  * @param row - The row.
  * @param imageUrl - The client's URL builder for the cards' pictures.
@@ -123,6 +121,5 @@ function rowItems(row: HomeRow, imageUrl: ImageUrl): TitleRowItem[] {
   if (row.kind === "continue") {
     return row.items.map((item) => continueCardItem(item, imageUrl));
   }
-  const shape = listShape(row.titles);
-  return row.titles.map((title) => titleCardItem(title, imageUrl, shape));
+  return row.titles.map((title) => titleCardItem(title, imageUrl));
 }

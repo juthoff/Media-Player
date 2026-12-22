@@ -11,9 +11,11 @@ title. The keyboard drives all of it.
 
 | Path | |
 |---|---|
-| `Player.tsx` | `Player({ title, context?, streamUrl, onError?, onLoaded?, startAt?, resume?, subtitles?, audio?, onSample?, next?, onLeave?, fullscreenOnPlay?, reconnecting? })`: the full-viewport stage, a `<video>` without native controls on the signed URL and the `PlayerOverlay` over it, fed from the element's events; the controls, the keyboard shortcuts, auto-hide, full screen of the document element (Safari's own player on an iPhone; on a phone or tablet already entered by the tap that opened the title, else by the first play, and leaving it leaves the player), a click on the video (mouse: play/pause; touch: show or hide the controls), one polite announcer, media errors, playing a title as it opens (#53) and resuming at `startAt`; with `subtitles`, one `<track>` on the loaded Blob URL; with `audio`, the chosen `audioTracks` entry enabled, and the audio menu offered when the browser's list lines up; with `onSample`, the progress samples; with `next`, the Next episode link and the Up next card from `UP_NEXT_LEAD_SECONDS` (20) before the end, either of which replaces the player's history entry; Back and the last Escape hand the Back route to `onLeave`, or replace the entry with it without one; while the video waits for data, or with `reconnecting`, the overlay's buffering spinner, and `Buffering…` announced once a wait has lasted `BUFFERING_ANNOUNCE_MS` (2 s) (#61). It composes `useAudioSwitch`, `useFullscreen`, `useAutoHide`, `usePressIntent`, `usePlayerKeys`, `useProgressSampler` and `useStallWatch`, takes its element commands from `mediaControls` and its mirrored state from `mediaStateOf`, and re-exports the type `PlayerAudio`, defined in `useAudioSwitch.ts`. |
-| `Player.css` | The black stage filling the viewport, the letterboxed video, the idle cursor, and the subtitle-failure notice. |
-| `Player.test.tsx` | The `<video>` attributes, the title rendered as text, the URL never logged or stored, the error, seek and resume hooks, a stall handed to the latest `onError` as `stalled` after `STALL_RENEW_MS` (#56), the buffering spinner following `waiting` and the events that end a wait (a moved `timeupdate` and `loadstart` among them, #63), never shown for `stalled`, no stall handed on after a media error, shown while `reconnecting`, and `Buffering…` announced only for a wait that lasts and taken back when it ends, a media error ending a wait, a second `waiting` not restarting the delay, no timer left by an unmount mid-wait and another announcement kept (#61), a title playing as it opens and a refused autoplay kept quiet, with no full screen asked for, the subtitle `<track>` and menu, the audio menu against a stubbed `audioTracks`, the overlay fed from media events, every control, full screen in each kind of browser, entered by the first play and its end leaving the player on a phone or tablet, every shortcut and where it is ignored, auto-hide with fake timers, a mouse click on the video toggling play and a touch or pen tap only showing or hiding the controls, the announcer, when the panel exists, the progress samples, and the Next episode link, the Up next card's timing, countdown, hand-over, dismissal and announcement, the card hidden under the open panel and counting on, the overlay's Next episode handing over only inside the Up next window, and Escape peeling the panel, the card, full screen and the player one per press, and leaving through `onLeave` or, without it, by replacing the entry, as the next episode always does. |
+| `Player.tsx` | `Player({ title, context?, streamUrl, onError?, onLoaded?, startAt?, resume?, subtitles?, audio?, onSample?, next?, onLeave?, fullscreenOnPlay?, reconnecting? })`: the full-viewport stage, the `<video>` `useSharedVideo` hands it (attached while it is mounted, without native controls, on the signed URL) and the `PlayerOverlay` over it, fed from the element's events through `useMediaListeners`; the controls, the keyboard shortcuts, auto-hide, full screen of the document element (Safari's own player on an iPhone; on a phone or tablet already entered by the tap that opened the title, else by the first play, and leaving it leaves the player), a click on the video (mouse: play/pause; touch: show or hide the controls), one polite announcer, media errors, playing a title as it opens (#53) and resuming at `startAt`; with `subtitles`, one `<track>` on the loaded Blob URL; with `audio`, the chosen `audioTracks` entry enabled, and the audio menu offered when the browser's list lines up; with `onSample`, the progress samples; with `next`, the Next episode link and the Up next card from `UP_NEXT_LEAD_SECONDS` (20) before the end, either of which replaces the player's history entry; Back and the last Escape hand the Back route to `onLeave`, or replace the entry with it without one; while the video waits for data, or with `reconnecting`, the overlay's buffering spinner, and `Buffering…` announced once a wait has lasted `BUFFERING_ANNOUNCE_MS` (2 s) (#61). It composes `useAudioSwitch`, `useFullscreen`, `useAutoHide`, `usePressIntent`, `usePlayerKeys`, `useProgressSampler` and `useStallWatch`, takes its element commands from `mediaControls` and its mirrored state from `mediaStateOf`, and re-exports the type `PlayerAudio`, defined in `useAudioSwitch.ts`. |
+| `Player.css` | The black stage filling the viewport, the video's host and the letterboxed video, the idle cursor, and the subtitle-failure notice. |
+| `sharedVideo.tsx` | `SharedVideoProvider({ children })`, one `<video>` for every player mounted beneath it, which `App` keeps around the play route (#108); `useSharedVideo()`, the provider's element, or one of the component's own outside a provider; and `useMediaListeners(element, handlers)`, the media events of an element React did not render, bound in a layout effect to the latest handlers. |
+| `sharedVideo.test.tsx` | `useMediaListeners` handing the element to the latest handler and removing its listeners on unmount, and `useSharedVideo`'s element: one per component outside a provider, with the player's class and attributes and no `src`, and one for every component under a provider. |
+| `Player.test.tsx` | The `<video>` attributes, the title rendered as text, the URL never logged or stored, the error, seek and resume hooks, a stall handed to the latest `onError` as `stalled` after `STALL_RENEW_MS` (#56), the buffering spinner following `waiting` and the events that end a wait (a moved `timeupdate` and `loadstart` among them, #63), never shown for `stalled`, no stall handed on after a media error, shown while `reconnecting`, and `Buffering…` announced only for a wait that lasts and taken back when it ends, a media error ending a wait, a second `waiting` not restarting the delay, no timer left by an unmount mid-wait and another announcement kept (#61), a title playing as it opens and a refused autoplay kept quiet, with no full screen asked for, the subtitle `<track>` and menu, the audio menu against a stubbed `audioTracks`, the overlay fed from media events, every control, full screen in each kind of browser, entered by the first play and its end leaving the player on a phone or tablet, every shortcut and where it is ignored, auto-hide with fake timers, a mouse click on the video toggling play and a touch or pen tap only showing or hiding the controls, the announcer, when the panel exists, the progress samples, and the Next episode link, the Up next card's timing, countdown, hand-over, dismissal and announcement, the card hidden under the open panel and counting on, the overlay's Next episode handing over only inside the Up next window, and Escape peeling the panel, the card, full screen and the player one per press, and leaving through `onLeave` or, without it, by replacing the entry, as the next episode always does; and, under a `SharedVideoProvider`, the provider's element played on, detached with its `src` on unmount, and played again by the next player, and a player replaced in one commit sampling its own position before the next URL reloads the element (#108). |
 | `PlayerOverlay.tsx` | `PlayerOverlay(props)`: the stateless controls — Back (a click goes to `onBack` instead, given one), the title line (`Series · S2:E4 · Episode`), play or pause and the ten-second skips, the scrubber with its buffered range and time as text, elapsed and remaining, mute and volume, Next episode (given `nextHref`; a click goes to `onNext` instead, given one), full screen, and the Audio & subtitles panel; with `buffering`, a decorative spinner ring beside the controls, which stays when they fade (#61). |
 | `PlayerOverlay.css` | The gradient top and bottom bars, the centre buttons, the drawn track under an invisible range input, the panel card, the fade when idle, the buffering ring turning around the play button, still under reduced motion, and the narrow layout. |
 | `PlayerOverlay.test.tsx` | Every control's name, value, value text and callback, the heading's parts and isolation, the clamped widths, the panel's wiring, Next episode's click going to `onNext` given one and left to the link without, Back's to `onBack` likewise, a Cmd, Ctrl, Shift or Alt click on either left to the link regardless, the buffering spinner drawn beside the controls, hidden from assistive technology and in sight while they are hidden, and statelessness. |
@@ -176,7 +178,7 @@ episode ready ──context.seriesId──► useNextEpisode ──getSeries─�
 
 For an episode, the page looks up its series and offers the episode after it: as Next episode in
 the overlay, and as the Up next card near the end. The hand-over records the episode as finished
-before it routes on (from the overlay's link only within the Up next window), and `App` keys the player by its item, so the next episode mounts afresh.
+before it routes on (from the overlay's link only within the Up next window), and `App` keys the player by its item, so the next episode mounts afresh, on the same `<video>` (#108).
 
 ## Design
 
@@ -196,7 +198,7 @@ before it routes on (from the overlay's link only within the Up next window), an
   `usePressIntent` keeps that press and the bars' own, and decides both clicks.
   A press the browser cancels (a touch that became a pan) is forgotten on `pointercancel`, so it
   cannot leak into a later click that has no press of its own (#1390).
-  The handler sits on the `<video>`, whose siblings are the overlay and the Up next card, so a
+  The handler sits on the element holding the `<video>`, whose siblings are the overlay and the Up next card, so a
   click on a control never reaches it. The overlay's middle lets pointers through to the video;
   its top and bottom bars do not while shown, so they hand the presses and clicks on their empty
   part to `Player` (`onEmptyBarPointerDown`, `onEmptyBarClick`): a touch or pen tap on a bar's empty
@@ -301,14 +303,27 @@ before it routes on (from the overlay's link only within the Up next window), an
 - **Opening a title plays it** (#53). The first `loadedmetadata` of a player, a fresh open from
   Play, Resume, Start over or the next episode (`App` keys the player by its item), seeks to
   `startAt` and calls `play()`; a later one, a renewed URL, plays only with `resume`. A browser may
-  refuse autoplay without a user gesture (a direct link, a reload, the hand-over after the
-  countdown): the refusal is swallowed and logs nothing, and the video stays paused under its
+  refuse autoplay without a user gesture (a direct link, a reload): the refusal is swallowed and
+  logs nothing, and the video stays paused under its
   controls, which do not hide while paused, for the viewer to press Play. There is no muted
   fallback: a start without sound is a worse surprise than one press. The autoplay goes to the
   element, not through the controls' play, so it never asks for full screen, which a browser grants
   only to a press; on a phone or tablet the tap that opened the title has asked already (#57), and
   where it could not, the first pressed play still enters it (#30). How it
   behaves on each device is checked by eye.
+- **A run of episodes plays on one `<video>`** (#108). WebKit (Safari, iPhone, iPad) lets an
+  element play with sound without a press only once the viewer has started that very element; a
+  new one is locked again. The Up next hand-over, on the countdown or on Play now, plays the next
+  episode only after the route change, its load and its metadata, long after any press, so a
+  fresh element opened it paused. So the player does not render its `<video>`: `App` keeps one
+  `SharedVideoProvider` around the keyed `PlayerPage`, and each `Player` attaches the provider's
+  element while mounted and sets its `src`. Taking it out pauses it, so a finished episode never
+  plays on under the next one's loading; its `src` stays, so the `unmount` sample still reads where
+  it stopped. Leaving the play route drops the element. React wires media events only on elements
+  it renders, so `useMediaListeners` binds them; the subtitle `<track>` goes in through a portal,
+  and a press on the video bubbles to its host. Muting to get around the policy is not an option:
+  a start without sound is a worse surprise than one press. Between episodes the element is out of
+  the page, so on an iPhone Safari's own full-screen player still closes at the hand-over (#30).
 - **Renewal follows the element, not the clock.** Playback already in progress outlives the URL's
   `expiresAt` (the contract), so swapping `src` on a timer would interrupt a film for nothing. A
   media error triggers one renewal, which resumes playback only if the video was playing. Three
@@ -347,8 +362,9 @@ before it routes on (from the overlay's link only within the Up next window), an
   here by eye in Safari and Chrome.
 - **`PlayerView` is stateless** so the workshop shows every state from fixture data with no client
   and no request; `PlayerPage` is the thin container that adds `usePlayback`.
-- **`playsInline`** keeps iOS Safari from forcing fullscreen on play, and **`preload="metadata"`**
-  fetches duration and dimensions rather than starting to buffer the film.
+- **`playsinline`** keeps iOS Safari from forcing fullscreen on play, and **`preload="metadata"`**
+  fetches duration and dimensions rather than starting to buffer the film. Both are set as
+  attributes where the element is created (`sharedVideo.tsx`).
 - **The title is untrusted** — it comes from a filename — so it is rendered as React text, never as
   HTML.
 - **Track selection is the player's job alone**

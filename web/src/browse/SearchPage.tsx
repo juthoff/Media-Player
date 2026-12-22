@@ -79,7 +79,7 @@ export function SearchPage({ query }: SearchPageProps): ReactElement {
           <p>Type part of a title in the search box.</p>
         </Notice>
       ) : (
-        <LibraryGate skeleton={<GridSkeleton />}>
+        <LibraryGate skeleton={<GridSkeleton shape="portrait" />}>
           <SearchResults query={trimmed} results={results ?? []} />
         </LibraryGate>
       )}
@@ -143,9 +143,8 @@ function SearchResults({ query, results }: SearchResultsProps): ReactElement {
   }
 
   const imageUrl = boundImageUrl(client);
-  // Landscape cards whatever the results hold (ADR 0046): the list changes
-  // with every key, and a grid that turned portrait whenever it happened to
-  // hold series alone would reflow as the household types.
+  // Portrait covers, as every library card is (ADR 0047), which accepts that
+  // the grid reflows as the household types.
   return (
     <TitleGrid
       label="Results"

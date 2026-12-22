@@ -7,12 +7,12 @@
  * 1. A movie's card opens its detail and plays it: the whole item — `key`
  *    (`movie/<id>`), `title`, `href` and `infoHref` (the title route),
  *    `playHref` (the play route), `placeholderSeed` (the id), `year`,
- *    `durationSeconds`, `genres` and `imageUrl` (`imageUrl(imageId)`), and no
- *    other prop.
+ *    `durationSeconds`, `genres`, `imageUrl` (`imageUrl(imageId)`) and
+ *    `shape` (`portrait`), and no other prop.
  * 2. A series' card opens its detail, and so does its Play (a series plays
  *    from its detail): the whole item — `key` (`series/<id>`), `href`,
  *    `infoHref` and `playHref` (the series' title route), `year`, `genres`,
- *    `imageUrl`, and `durationSeconds` undefined.
+ *    `imageUrl`, `shape` (`portrait`), and `durationSeconds` undefined.
  * 3. A title without a frame gets no image URL and `imageUrl` is not asked:
  *    the item's `imageUrl` and the number of calls to the `imageUrl`
  *    function.
@@ -51,29 +51,20 @@
  *     listing carry them: `title`, `infoHref` (the movie's title route) and
  *     `imageUrl` (its own frame).
  *
- * A series' portrait picture (#86, `posterImageId`) and the card's shape:
- * 15. A movie's card is the same whatever shape is asked for: per shape
- *     (omitted, `landscape`, `portrait`), `imageUrl` (its `imageId`'s URL),
- *     `shape` (not `portrait`) and `imageAnchor` (undefined).
- * 16. A series with a portrait picture, asked for a portrait card, shows the
- *     picture whole: `imageUrl` (the `posterImageId`'s URL), `shape`
+ * Every library title is a portrait cover (#110, ADR 0047), on its portrait
+ * picture (`posterImageId`) where it has one:
+ * 15. A title with a portrait picture shows it whole on a portrait card: per
+ *     kind (movie, series), `imageUrl` (the `posterImageId`'s URL), `shape`
  *     (`portrait`) and `imageAnchor` (undefined).
- * 17. A series with a portrait picture on a landscape card shows the
- *     picture's top: per shape (omitted, `landscape`), `imageUrl` (the
- *     `posterImageId`'s URL), `shape` (not `portrait`) and `imageAnchor`
- *     (`top`).
- * 18. A series without a portrait picture keeps its `imageId`: per
- *     `posterImageId` (missing, null) and shape (`landscape`, `portrait`),
- *     `imageUrl` (the `imageId`'s URL), `shape` (`portrait` exactly when
- *     asked for) and `imageAnchor` (undefined).
- * 19. A portrait picture the client refuses (`..`) counts as none: per shape,
- *     `imageUrl` (the real client's URL of the `imageId`), `shape` (`portrait`
- *     exactly when asked for) and `imageAnchor` (undefined).
- * 20. A title in progress never takes a shape or an anchor: `shape` and
+ * 16. A title without a portrait picture shows its frame on a portrait card
+ *     all the same: per kind and per `posterImageId` (missing, null),
+ *     `imageUrl` (the `imageId`'s URL), `shape` (`portrait`) and
+ *     `imageAnchor` (undefined).
+ * 17. A portrait picture the client refuses (`..`) counts as none: per kind,
+ *     `imageUrl` (the real client's URL of the `imageId`), `shape`
+ *     (`portrait`) and `imageAnchor` (undefined).
+ * 18. A title in progress never takes a shape or an anchor: `shape` and
  *     `imageAnchor` of a movie's and an episode's item (undefined).
- * 21. `listShape` is portrait only for a list of series: its answer for an
- *     empty list, one movie, movies, movies and series mixed (`landscape`),
- *     one series and several series (`portrait`).
  *
  * Out of scope: how the card draws these props (`ui/TitleCard.test.tsx`).
  * Every function here is pure, so there are no side effects beyond the
@@ -85,14 +76,8 @@ import { describe, expect, it, vi } from "vitest";
 import { createApiClient } from "../api/client";
 import { routeHash } from "../route";
 import { fakeImageUrl } from "../testing/fixtures";
-import type { CardShape } from "../ui/TitleCard";
 import type { LibraryTitle } from "./buildRows";
-import {
-  boundImageUrl,
-  continueCardItem,
-  listShape,
-  titleCardItem,
-} from "./cards";
+import { boundImageUrl, continueCardItem, titleCardItem } from "./cards";
 
 /** A movie as `listMovies` lists it. */
 type MovieSummary = components["schemas"]["MovieSummary"];
@@ -128,22 +113,6 @@ const SERIES: SeriesSummary = {
   addedAt: "2026-08-01T09:00:00Z",
 };
 
-/** The same series with a portrait picture of its poster (#86). */
-const POSTERED_SERIES: SeriesSummary = {
-  ...SERIES,
-  posterImageId: "img-s-1-poster",
-};
-
-/** A second series, so a list can hold more than one. */
-const OTHER_SERIES: SeriesSummary = {
-  ...SERIES,
-  id: "s-2",
-  title: "Line of Duty",
-};
-
-/** A second movie, so a list can hold more than one. */
-const OTHER_MOVIE: MovieSummary = { ...MOVIE, id: "m-2", title: "Zulu" };
-
 /** A movie in progress, a quarter watched. */
 const MOVIE_IN_PROGRESS: ContinueWatchingItem = {
   itemType: "movie",
@@ -178,7 +147,7 @@ const SERIES_EPISODE_IN_PROGRESS: ContinueWatchingItem = {
 
 describe("titleCardItem", () => {
   it("links a movie's card to its detail and its Play to the player", () => {
-    // Asserts: the whole item — key, title, href, infoHref, playHref, placeholderSeed, year, durationSeconds, genres, imageUrl.
+    // Asserts: the whole item — key, title, href, infoHref, playHref, placeholderSeed, year, durationSeconds, genres, imageUrl, shape.
     const title: LibraryTitle = { type: "movie", summary: MOVIE };
 
     expect(titleCardItem(title, fakeImageUrl)).toEqual({
@@ -192,11 +161,12 @@ describe("titleCardItem", () => {
       durationSeconds: 6240,
       genres: ["Film noir", "Thriller"],
       imageUrl: "/img/img-m-1",
+      shape: "portrait",
     });
   });
 
   it("links a series' card, its More info and its Play to the series' detail", () => {
-    // Asserts: the whole item — key, title, href, infoHref, playHref, placeholderSeed, year, genres, imageUrl; durationSeconds undefined.
+    // Asserts: the whole item — key, title, href, infoHref, playHref, placeholderSeed, year, genres, imageUrl, shape; durationSeconds undefined.
     const title: LibraryTitle = { type: "series", summary: SERIES };
     const detail = routeHash({ page: "title", type: "series", id: "s-1" });
 
@@ -212,6 +182,7 @@ describe("titleCardItem", () => {
       year: 1987,
       genres: ["Crime"],
       imageUrl: "/img/img-s-1",
+      shape: "portrait",
     });
     expect(item.durationSeconds).toBeUndefined();
   });
@@ -454,133 +425,78 @@ describe("continueCardItem", () => {
   });
 });
 
+/** A library title's kind: `movie` or `series`. */
+type Kind = LibraryTitle["type"];
+
+/** Each kind's fixture frame id: the `imageId` of {@link MOVIE} and {@link SERIES}. */
+const FRAME: Record<Kind, string> = { movie: "img-m-1", series: "img-s-1" };
+
 /**
- * Builds a title's card, passing `shape` on only when it is given, so the
- * omitted argument is exercised as the default rather than as `undefined`.
+ * The fixture title of `kind`, {@link MOVIE} or {@link SERIES}, with its
+ * `posterImageId` set to `poster`, or left out when `poster` is undefined.
+ * The contract makes the field optional, never null; the type is widened here
+ * alone, since the card builder must read null as absent all the same.
  *
- * @param title - The title.
- * @param imageUrl - The URL builder.
- * @param shape - The shape asked for; omitted when undefined.
- * @returns The row item.
+ * @param kind - The title's kind.
+ * @param poster - Its `posterImageId`: an id, null, or undefined for none.
+ * @returns The library title.
  */
-function cardOf(
-  title: LibraryTitle,
-  imageUrl: (id: string) => string,
-  shape: CardShape | undefined,
-): ReturnType<typeof titleCardItem> {
-  return shape === undefined
-    ? titleCardItem(title, imageUrl)
-    : titleCardItem(title, imageUrl, shape);
+function titleWithPoster(
+  kind: Kind,
+  poster: string | null | undefined,
+): LibraryTitle {
+  const base = kind === "movie" ? MOVIE : SERIES;
+  const summary =
+    poster === undefined ? { ...base } : { ...base, posterImageId: poster };
+  return { type: kind, summary } as unknown as LibraryTitle;
 }
 
-/**
- * A series as a server may send it with `posterImageId` null. The contract
- * makes the field optional, never null; the type is widened here alone,
- * since the card builder must read null as absent all the same.
- */
-const NULL_POSTER_SERIES = {
-  ...SERIES,
-  posterImageId: null,
-} as unknown as SeriesSummary;
-
-/** A series with no `posterImageId` at all. */
-const UNPOSTERED_SERIES: SeriesSummary = { ...POSTERED_SERIES };
-delete UNPOSTERED_SERIES.posterImageId;
-
-describe("titleCardItem's shape (#86)", () => {
-  it.each<{ shape: CardShape | undefined }>([
-    { shape: undefined },
-    { shape: "landscape" },
-    { shape: "portrait" },
-  ])(
-    "draws a movie on its own frame, unshaped and unanchored, for shape $shape",
-    ({ shape }) => {
-      // Asserts: imageUrl (the imageId's), shape (not portrait), imageAnchor (undefined).
-      const item = cardOf(
-        { type: "movie", summary: MOVIE },
-        fakeImageUrl,
-        shape,
-      );
-
-      expect(item.imageUrl).toBe("/img/img-m-1");
-      expect(item.shape).not.toBe("portrait");
-      expect(item.imageAnchor).toBeUndefined();
-    },
-  );
-
-  it("draws a series with a portrait picture whole on a portrait card", () => {
-    // Asserts: imageUrl (the posterImageId's), shape (portrait), imageAnchor (undefined).
-    const item = titleCardItem(
-      { type: "series", summary: POSTERED_SERIES },
-      fakeImageUrl,
-      "portrait",
-    );
-
-    expect(item.imageUrl).toBe("/img/img-s-1-poster");
-    expect(item.shape).toBe("portrait");
-    expect(item.imageAnchor).toBeUndefined();
-  });
-
-  it.each<{ shape: CardShape | undefined }>([
-    { shape: undefined },
-    { shape: "landscape" },
-  ])(
-    "draws a series' portrait picture from its top on a landscape card, for shape $shape",
-    ({ shape }) => {
-      // Asserts: imageUrl (the posterImageId's), shape (not portrait), imageAnchor (top).
-      const item = cardOf(
-        { type: "series", summary: POSTERED_SERIES },
-        fakeImageUrl,
-        shape,
-      );
-
-      expect(item.imageUrl).toBe("/img/img-s-1-poster");
-      expect(item.shape).not.toBe("portrait");
-      expect(item.imageAnchor).toBe("top");
-    },
-  );
-
-  it.each<{ label: string; summary: SeriesSummary; shape: CardShape }>([
-    { label: "missing", summary: UNPOSTERED_SERIES, shape: "landscape" },
-    { label: "missing", summary: UNPOSTERED_SERIES, shape: "portrait" },
-    { label: "null", summary: NULL_POSTER_SERIES, shape: "landscape" },
-    { label: "null", summary: NULL_POSTER_SERIES, shape: "portrait" },
-  ])(
-    "keeps a series' imageId when its posterImageId is $label, on a $shape card",
-    ({ summary, shape }) => {
-      // Asserts: imageUrl (the imageId's), shape (portrait exactly when asked for), imageAnchor (undefined).
+describe("titleCardItem's portrait cover (#110, ADR 0047)", () => {
+  it.each<Kind>(["movie", "series"])(
+    "draws a %s with a portrait picture whole on a portrait card",
+    (kind) => {
+      // Asserts: imageUrl (the posterImageId's), shape (portrait), imageAnchor (undefined).
       const item = titleCardItem(
-        { type: "series", summary },
+        titleWithPoster(kind, `${FRAME[kind]}-poster`),
         fakeImageUrl,
-        shape,
       );
 
-      expect(item.imageUrl).toBe("/img/img-s-1");
-      expect(item.shape === "portrait").toBe(shape === "portrait");
+      expect(item.imageUrl).toBe(`/img/${FRAME[kind]}-poster`);
+      expect(item.shape).toBe("portrait");
       expect(item.imageAnchor).toBeUndefined();
     },
   );
 
-  it.each<{ shape: CardShape }>([
-    { shape: "landscape" },
-    { shape: "portrait" },
+  it.each<{ kind: Kind; label: string; poster: null | undefined }>([
+    { kind: "movie", label: "missing", poster: undefined },
+    { kind: "movie", label: "null", poster: null },
+    { kind: "series", label: "missing", poster: undefined },
+    { kind: "series", label: "null", poster: null },
   ])(
-    "treats a posterImageId the client refuses as none, on a $shape card",
-    ({ shape }) => {
-      // Asserts: imageUrl (the real client's URL of the imageId), shape (portrait exactly when asked for), imageAnchor (undefined).
+    "draws a $kind whose posterImageId is $label on its frame, on a portrait card all the same",
+    ({ kind, poster }) => {
+      // Asserts: imageUrl (the imageId's), shape (portrait), imageAnchor (undefined).
+      const item = titleCardItem(titleWithPoster(kind, poster), fakeImageUrl);
+
+      expect(item.imageUrl).toBe(`/img/${FRAME[kind]}`);
+      expect(item.shape).toBe("portrait");
+      expect(item.imageAnchor).toBeUndefined();
+    },
+  );
+
+  it.each<Kind>(["movie", "series"])(
+    "treats a %s's posterImageId the client refuses as none, still on a portrait card",
+    (kind) => {
+      // Asserts: imageUrl (the real client's URL of the imageId), shape (portrait), imageAnchor (undefined).
       const client = createApiClient({
         fetch: vi.fn<typeof fetch>(),
         getToken: () => null,
       });
 
-      const item = titleCardItem(
-        { type: "series", summary: { ...SERIES, posterImageId: ".." } },
-        client.imageUrl,
-        shape,
-      );
+      const item = titleCardItem(titleWithPoster(kind, ".."), client.imageUrl);
 
-      expect(item.imageUrl).toBe(client.imageUrl("img-s-1"));
-      expect(item.shape === "portrait").toBe(shape === "portrait");
+      expect(item.imageUrl).toBe(client.imageUrl(FRAME[kind]));
+      expect(item.shape).toBe("portrait");
       expect(item.imageAnchor).toBeUndefined();
     },
   );
@@ -593,50 +509,6 @@ describe("titleCardItem's shape (#86)", () => {
       expect(item.shape, progress.itemId).toBeUndefined();
       expect(item.imageAnchor, progress.itemId).toBeUndefined();
     }
-  });
-});
-
-describe("listShape (#86)", () => {
-  it.each<{ label: string; titles: LibraryTitle[]; shape: CardShape }>([
-    { label: "an empty list", titles: [], shape: "landscape" },
-    {
-      label: "one movie",
-      titles: [{ type: "movie", summary: MOVIE }],
-      shape: "landscape",
-    },
-    {
-      label: "movies",
-      titles: [
-        { type: "movie", summary: MOVIE },
-        { type: "movie", summary: OTHER_MOVIE },
-      ],
-      shape: "landscape",
-    },
-    {
-      label: "series and a movie",
-      titles: [
-        { type: "series", summary: POSTERED_SERIES },
-        { type: "series", summary: OTHER_SERIES },
-        { type: "movie", summary: MOVIE },
-      ],
-      shape: "landscape",
-    },
-    {
-      label: "one series",
-      titles: [{ type: "series", summary: POSTERED_SERIES }],
-      shape: "portrait",
-    },
-    {
-      label: "series only",
-      titles: [
-        { type: "series", summary: POSTERED_SERIES },
-        { type: "series", summary: OTHER_SERIES },
-      ],
-      shape: "portrait",
-    },
-  ])("answers $shape for $label", ({ titles, shape }) => {
-    // Asserts: listShape's answer.
-    expect(listShape(titles)).toBe(shape);
   });
 });
 

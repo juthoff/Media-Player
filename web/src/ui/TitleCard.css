@@ -1,7 +1,7 @@
 /*
  * The title card (ADR 0036). The card fills the width its row or grid cell
- * gives it; the frame is 16:9, or 2:3 on the portrait card of a series in a
- * list of series alone (ADR 0046). Hover (pointer devices, after a
+ * gives it; the frame is 16:9, or 2:3 on the portrait cover every library
+ * title has in a row or grid (ADR 0047). Hover (pointer devices, after a
  * short delay) or keyboard focus enlarges it in place and swaps the title
  * label for a details panel; reduced motion keeps the size but still shows
  * the panel. Tokens only; see README.md.
@@ -47,8 +47,8 @@
   text-decoration: none;
 }
 
-/* A series in a list of series alone: the shape of its poster, which the
-   frame then shows whole (ADR 0046). */
+/* A library title's cover: the shape of its poster, which the frame then
+   shows whole, or its 16:9 frame cropped to fill (ADR 0047). */
 .title-card--portrait .title-card__frame {
   aspect-ratio: 2 / 3;
 }
