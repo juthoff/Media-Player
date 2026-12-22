@@ -42,10 +42,10 @@ from outside the app must use.
 | `TitleRow.test.tsx` | The region and list, the cards in order with their props, the edge classes, roving focus with each key, which arrows show for each scroll position, and paging by one view with or without motion. |
 | `TitleRow.stories.tsx` | A short row, a long row, and a long row scrolled to the middle. |
 | `TitleRow.stories.test.tsx` | Renders every story and counts its cards. |
-| `Skeleton.tsx` | `BillboardSkeleton`, `RowSkeleton`, `GridSkeleton` and `DetailSkeleton` (#1311): shimmering shapes of the content a page is loading, decorative and hidden from assistive technology. `GridSkeleton` takes the `shape` of the cards to come, portrait for the Movies, Series and search grids. |
-| `Skeleton.css` | The shimmer (static under reduced motion) and each skeleton's layout, matching the billboard's text column, `TitleRow`'s cards across, the browse grid, landscape or portrait, and the detail. |
+| `Skeleton.tsx` | `BillboardSkeleton`, `RowSkeleton`, `GridSkeleton` and `DetailSkeleton` (#1311): shimmering shapes of the content a page is loading, decorative and hidden from assistive technology. `RowSkeleton` and `GridSkeleton` take the `shape` of the cards to come, portrait for home's library rows (#117) and for the Movies, Series and search grids. |
+| `Skeleton.css` | The shimmer (static under reduced motion) and each skeleton's layout, matching the billboard's text column, `TitleRow`'s cards across and the browse grid, each landscape or portrait, and the detail. |
 | `Skeleton.test.tsx` | Each skeleton's root, its shapes and their counts, and no text, role or focusable element. |
-| `Skeleton.stories.tsx` | One story per skeleton. |
+| `Skeleton.stories.tsx` | One story per skeleton, the row in both shapes. |
 | `Skeleton.stories.test.tsx` | Renders every story and checks its root. |
 | `Notice.tsx` | `Notice({ tone, title, children, action })` (#1311): a centred panel for an empty or failed page — an icon tinted by the tone, a headline, an explanation and at most one accent action; an `alert` when it is an error. |
 | `Notice.css` | The panel's layout below the top bar and the tone's colours. |

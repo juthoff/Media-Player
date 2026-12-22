@@ -10,6 +10,12 @@ const ROW_CARDS = 6;
 /** How many placeholder cards a {@link GridSkeleton} draws. */
 const GRID_CARDS = 12;
 
+/** Props for {@link RowSkeleton}. */
+export interface RowSkeletonProps {
+  /** The shape of the cards the row will hold; landscape unless said otherwise. */
+  shape?: CardShape | undefined;
+}
+
 /** Props for {@link GridSkeleton}. */
 export interface GridSkeletonProps {
   /** The shape of the cards the grid will hold; landscape unless said otherwise. */
@@ -63,18 +69,32 @@ export function BillboardSkeleton(): ReactElement {
 
 /**
  * A row's shape while the library loads (#1311): a heading bar and a line of
- * six 16:9 card shapes, laid out like `TitleRow`.
+ * six card shapes, laid out like `TitleRow`: 16:9 ones, or 2:3 ones, about a
+ * third more of them across, where the row's cards will be portrait covers
+ * (ADR 0047, #117).
  *
+ * @param props - The shape of the cards the row will hold; landscape unless
+ *   said otherwise.
  * @returns The skeleton.
  *
  * @example
  * ```tsx
  * <RowSkeleton />
+ * <RowSkeleton shape="portrait" />
  * ```
  */
-export function RowSkeleton(): ReactElement {
+export function RowSkeleton({
+  shape = "landscape",
+}: RowSkeletonProps): ReactElement {
   return (
-    <div className="skeleton skeleton--row" aria-hidden="true">
+    <div
+      className={
+        shape === "portrait"
+          ? "skeleton skeleton--row skeleton--portrait"
+          : "skeleton skeleton--row"
+      }
+      aria-hidden="true"
+    >
       <div className="skeleton__block skeleton__heading" />
       <div className="skeleton__row-track">
         {keys(ROW_CARDS).map((key) => (

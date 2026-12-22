@@ -1,6 +1,6 @@
 /**
- * Storybook stories for the loading skeletons: the billboard, a row, a grid
- * and a title's detail. `Skeleton.stories.test.tsx` renders each story.
+ * Storybook stories for the loading skeletons: the billboard, a row in
+ * either shape, a grid and a title's detail. `Skeleton.stories.test.tsx` renders each story.
  *
  * @example
  * ```sh
@@ -33,6 +33,9 @@ export const Billboard: Story = { render: () => <BillboardSkeleton /> };
 
 /** One row of six cards. */
 export const Row: Story = {};
+
+/** One row of portrait cards, as home draws its library rows while loading (#117). */
+export const PortraitRow: Story = { args: { shape: "portrait" } };
 
 /** A browse page's grid. */
 export const Grid: Story = { render: () => <GridSkeleton /> };

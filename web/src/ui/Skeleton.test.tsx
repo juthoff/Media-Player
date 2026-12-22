@@ -31,6 +31,11 @@
  *    `shape` omitted, `landscape` and `portrait`, the root's `skeleton--grid`
  *    class (present), its `skeleton--portrait` class (present only for
  *    `portrait`) and the number of `.skeleton__card` (12 each).
+ * 9. `RowSkeleton` takes the shape of the row it stands for (#117): for
+ *    `shape` omitted, `landscape` and `portrait`, the root's `skeleton` and
+ *    `skeleton--row` classes (present), its `skeleton--portrait` class
+ *    (present only for `portrait`), and the number of `.skeleton__heading`
+ *    (one each) and of `.skeleton__card` (six each).
  *
  * Out of scope: the shimmer itself and its reduced-motion variant (CSS,
  * checked by eye in Storybook).
@@ -174,6 +179,26 @@ describe("Skeleton", () => {
       expect(root.classList.contains("skeleton--grid")).toBe(true);
       expect(root.classList.contains("skeleton--portrait")).toBe(portrait);
       expect(count(root, "skeleton__card")).toBe(12);
+    },
+  );
+
+  it.each<{ shape: CardShape | undefined; portrait: boolean }>([
+    { shape: undefined, portrait: false },
+    { shape: "landscape", portrait: false },
+    { shape: "portrait", portrait: true },
+  ])(
+    "draws RowSkeleton with shape $shape as a heading and six cards, skeleton--portrait only when portrait is $portrait",
+    ({ shape, portrait }) => {
+      // Asserts: the root's skeleton, skeleton--row and skeleton--portrait classes; count of .skeleton__heading and of .skeleton__card.
+      const root = renderRoot(
+        shape === undefined ? <RowSkeleton /> : <RowSkeleton shape={shape} />,
+      );
+
+      expect(root.classList.contains("skeleton")).toBe(true);
+      expect(root.classList.contains("skeleton--row")).toBe(true);
+      expect(root.classList.contains("skeleton--portrait")).toBe(portrait);
+      expect(count(root, "skeleton__heading")).toBe(1);
+      expect(count(root, "skeleton__card")).toBe(6);
     },
   );
 

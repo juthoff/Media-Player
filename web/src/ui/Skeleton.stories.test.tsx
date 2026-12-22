@@ -10,6 +10,9 @@
  *    class, and its `aria-hidden` (`true`).
  * 3. Rendering any story persists nothing: per story, `localStorage.length`
  *    and `sessionStorage.length`.
+ * 4. `PortraitRow` draws the row skeleton in the portrait shape of the
+ *    library rows (#117): its root's `skeleton--row` and `skeleton--portrait`
+ *    classes (both present).
  *
  * Out of scope: the skeletons' shapes (`Skeleton.test.tsx`), the shimmer
  * (checked by eye), and the Storybook UI and its addons, which run in the
@@ -25,12 +28,13 @@ import * as stories from "./Skeleton.stories";
 const composed = composeStories(stories);
 
 /** The story names the module is specified to export, sorted. */
-const EXPECTED_STORIES = ["Billboard", "Detail", "Grid", "Row"];
+const EXPECTED_STORIES = ["Billboard", "Detail", "Grid", "PortraitRow", "Row"];
 
 /** The class each story's skeleton root is specified to carry. */
 const ROOT_CLASS: Record<string, string> = {
   Billboard: "skeleton--billboard",
   Row: "skeleton--row",
+  PortraitRow: "skeleton--row",
   Grid: "skeleton--grid",
   Detail: "skeleton--detail",
 };
@@ -44,7 +48,7 @@ afterEach(() => {
 });
 
 describe("Skeleton stories", () => {
-  it("declares exactly Billboard, Detail, Grid and Row", () => {
+  it("declares exactly Billboard, Detail, Grid, PortraitRow and Row", () => {
     // Asserts: the sorted names of the composed stories.
     expect(Object.keys(composed).sort()).toEqual(EXPECTED_STORIES);
   });
@@ -64,6 +68,19 @@ describe("Skeleton stories", () => {
 
       cleanup();
     }
+  });
+
+  it("draws PortraitRow as a portrait row skeleton", () => {
+    // Asserts: the PortraitRow story's root skeleton--row and skeleton--portrait classes.
+    const Story = (composed as Record<string, typeof composed.Row | undefined>)
+      .PortraitRow;
+    expect(Story, "PortraitRow story").toBeDefined();
+    if (Story === undefined) return;
+    const { container } = render(<Story />);
+
+    const root = container.querySelector(".skeleton");
+    expect(root?.classList.contains("skeleton--row")).toBe(true);
+    expect(root?.classList.contains("skeleton--portrait")).toBe(true);
   });
 
   it("persists nothing to web storage when any story renders", () => {
