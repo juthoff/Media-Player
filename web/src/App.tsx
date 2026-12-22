@@ -21,6 +21,7 @@ import { LibraryProvider } from "./library/LibraryProvider";
 import { PairingPage } from "./pairing/PairingPage";
 import { decideHomeScreenHint } from "./pairing/standalone";
 import { PlayerPage } from "./player/PlayerPage";
+import { SharedVideoProvider } from "./player/sharedVideo";
 import {
   type PageRoute,
   parseRoute,
@@ -490,16 +491,21 @@ export function App({ suggestHomeScreen }: AppProps = {}): ReactElement {
     };
     return (
       <main className="app-player">
-        {/* Keyed by the item, so a new title mounts a fresh page rather than
-            showing the previous title's player for one render. Player's Up
-            next hand-over relies on it: the unmount sends the closing sample. */}
-        <PlayerPage
-          key={`${item.type}/${item.id}`}
-          client={client}
-          item={item}
-          start={route.start}
-          onLeave={leavePlayer}
-        />
+        {/* Not keyed: one <video> for a run of episodes, so the next one
+            plays on the element the viewer already started, which WebKit
+            lets play without a press (#108). Leaving the player drops it. */}
+        <SharedVideoProvider>
+          {/* Keyed by the item, so a new title mounts a fresh page rather than
+              showing the previous title's player for one render. Player's Up
+              next hand-over relies on it: the unmount sends the closing sample. */}
+          <PlayerPage
+            key={`${item.type}/${item.id}`}
+            client={client}
+            item={item}
+            start={route.start}
+            onLeave={leavePlayer}
+          />
+        </SharedVideoProvider>
       </main>
     );
   }

@@ -309,6 +309,27 @@
  *     still leaves the player: the dialog named by the title, the errors
  *     reported to `window` (none) and the number of calls (one).
  *
+ * The next episode on the same video (#108): WebKit lets sound play only on
+ * an element a user's press has unlocked, element by element, so the Up next
+ * hand-over must keep the `<video>` the viewer started. `play()` is stubbed
+ * to that policy: it resolves on an element called during a test's press or
+ * unlocked by one, and rejects with a `NotAllowedError` everywhere else.
+ * Episode A is started by a press on the overlay's `Play`, then moved ten
+ * seconds from its end, where the Up next card is due:
+ * 59. `Play now` hands over to episode B on the very element A played on,
+ *     whose autoplay is let through: once B's metadata loads, whether each of
+ *     the `play()` calls that load made was accepted (one, accepted), and
+ *     that the page's `<video>` is A's element.
+ * 60. The countdown running out does the same, with `setInterval` faked and
+ *     `document.visibilityState` `visible`: after the countdown's
+ *     `NEXT_EPISODE_COUNTDOWN_SECONDS`, the same two attributes.
+ * 61. The hand-over still records A as finished, and B still resumes where it
+ *     was left: A's progress `PUT` bodies (one `completed` at A's position)
+ *     and B's video `currentTime` after `loadedmetadata` (its saved 600 s).
+ * 62. The video lives only as long as a run on the play route: after leaving
+ *     it for home (no `<video>` there) and opening the same play route
+ *     again, the page's `<video>` is not the first one.
+ *
  * At the root (`/`) nothing is probed: scenario 7 pins zero `fetch` calls
  * with no token and scenario 2 exactly the three listings with one.
  *
@@ -338,6 +359,7 @@ import {
 
 import { App } from "./App";
 import { HOME_SCREEN_HINT } from "./pairing/standalone";
+import { NEXT_EPISODE_COUNTDOWN_SECONDS } from "./player/NextEpisodeCard";
 import { deferred, flush, nth } from "./testing/async";
 import { byWholeText } from "./testing/dom";
 import { jsonResponse, urlOf } from "./testing/fixtures";
@@ -352,6 +374,12 @@ const DEVICE_TOKEN_KEY = "media-player.device-token";
 
 /** A movie as `getMovie` answers it. */
 type Movie = components["schemas"]["Movie"];
+
+/** An episode as `getEpisode` answers it. */
+type Episode = components["schemas"]["Episode"];
+
+/** A series as `getSeries` answers it. */
+type Series = components["schemas"]["Series"];
 
 /** A signed stream URL as `createStreamUrl` answers it. */
 type StreamUrl = components["schemas"]["StreamUrl"];
@@ -1761,6 +1789,408 @@ describe("App", () => {
       expect(dialog).toBeDefined();
       expect(reported).toEqual([]);
       expect(exit).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("the next episode on the same video (#108)", () => {
+    /** The hash that plays episode `e-11`, the run's first episode. */
+    const EPISODE_A_HASH = "#/play/episode/e-11";
+
+    /** An episode's probed media: {@link MOVIE}'s, 25 minutes long. */
+    const EPISODE_MEDIA: Movie["mediaInfo"] = {
+      ...MOVIE.mediaInfo,
+      durationSeconds: 1500,
+    };
+
+    /** S1:E1 of series `s-7`, as `getEpisode` answers it: never played. */
+    const EPISODE_A: Episode = {
+      id: "e-11",
+      seriesId: "s-7",
+      seasonId: "season-1",
+      seasonNumber: 1,
+      episodeNumber: 1,
+      title: "The Dead of Jericho",
+      seriesTitle: "Inspector Morse",
+      mediaInfo: EPISODE_MEDIA,
+      addedAt: "2026-08-01T09:00:00Z",
+      updatedAt: "2026-08-01T09:00:00Z",
+    };
+
+    /** S1:E2, the episode after {@link EPISODE_A}, left unfinished ten minutes in. */
+    const EPISODE_B: Episode = {
+      ...EPISODE_A,
+      id: "e-12",
+      episodeNumber: 2,
+      title: "The Silent World of Nicholas Quinn",
+      progress: {
+        itemType: "episode",
+        itemId: "e-12",
+        positionSeconds: 600,
+        durationSeconds: 1500,
+        completed: false,
+        updatedAt: "2026-08-14T20:15:00Z",
+      },
+    };
+
+    /** Series `s-7`: one season holding {@link EPISODE_A} and then {@link EPISODE_B}. */
+    const SERIES_S7: Series = {
+      id: "s-7",
+      libraryId: "lib-1",
+      title: "Inspector Morse",
+      seasonCount: 1,
+      episodeCount: 2,
+      seasons: [
+        {
+          id: "season-1",
+          seriesId: "s-7",
+          number: 1,
+          numberingMode: "season-relative",
+          episodeCount: 2,
+          episodes: [
+            {
+              id: "e-11",
+              seriesId: "s-7",
+              seasonId: "season-1",
+              seasonNumber: 1,
+              episodeNumber: 1,
+              title: EPISODE_A.title,
+            },
+            {
+              id: "e-12",
+              seriesId: "s-7",
+              seasonId: "season-1",
+              seasonNumber: 1,
+              episodeNumber: 2,
+              title: EPISODE_B.title,
+            },
+          ],
+        },
+      ],
+      addedAt: "2026-08-01T09:00:00Z",
+      updatedAt: "2026-08-01T09:00:00Z",
+    };
+
+    /** The stream URL the stubbed server answers for {@link EPISODE_A}. */
+    const STREAM_A: StreamUrl = {
+      url: "/stream/v1.app-test-e-11.sig",
+      expiresAt: "2026-08-14T22:15:00Z",
+    };
+
+    /** The stream URL the stubbed server answers for {@link EPISODE_B}. */
+    const STREAM_B: StreamUrl = {
+      url: "/stream/v1.app-test-e-12.sig",
+      expiresAt: "2026-08-14T22:15:00Z",
+    };
+
+    /** Where episode A plays when the Up next card is due: ten seconds from its end. */
+    const NEAR_END_SECONDS = 1490;
+
+    /**
+     * {@link fakeServer} that also answers the two episodes, their series,
+     * their stream URLs, and every progress update with a 200.
+     */
+    const episodeServer: typeof fetch = async (input, init) => {
+      const url = urlOf(input);
+      if (init?.method === "PUT" && url.includes("/api/v1/progress/")) {
+        return jsonResponse(200, {
+          itemType: "episode",
+          itemId: "e-11",
+          positionSeconds: NEAR_END_SECONDS,
+          durationSeconds: 1500,
+          completed: true,
+          updatedAt: "2026-08-14T20:15:00Z",
+        });
+      }
+      if (url.endsWith("/api/v1/episodes/e-11")) {
+        return jsonResponse(200, EPISODE_A);
+      }
+      if (url.endsWith("/api/v1/episodes/e-12")) {
+        return jsonResponse(200, EPISODE_B);
+      }
+      if (url.endsWith("/api/v1/series/s-7")) {
+        return jsonResponse(200, SERIES_S7);
+      }
+      if (url.endsWith("/api/v1/items/episode/e-11/stream-url")) {
+        return jsonResponse(200, STREAM_A);
+      }
+      if (url.endsWith("/api/v1/items/episode/e-12/stream-url")) {
+        return jsonResponse(200, STREAM_B);
+      }
+      return fakeServer(input, init);
+    };
+
+    /** One call to `play()` under {@link stubAutoplayPolicy}. */
+    interface PlayCall {
+      /** The element it was called on. */
+      element: HTMLMediaElement;
+      /** Whether the element was let play: false when it was refused. */
+      accepted: boolean;
+    }
+
+    /** What {@link stubAutoplayPolicy} gives the test. */
+    interface AutoplayPolicy {
+      /** Every call to `play()`, in order. */
+      calls: PlayCall[];
+      /** Clicks `target` as a user's press, inside which `play()` unlocks its element. */
+      press: (target: Element) => void;
+    }
+
+    /**
+     * Stands in for WebKit's autoplay policy, which lets sound play only on an
+     * element a user's press has unlocked: `play()` resolves on an element
+     * called during a {@link AutoplayPolicy.press} or unlocked by one before,
+     * and rejects with a `NotAllowedError` everywhere else. Unlocking is per
+     * element, so a fresh `<video>` mounted after the press starts locked.
+     * Also replaces `pause`, which jsdom does not implement.
+     *
+     * @returns The record of `play()` calls and the press.
+     */
+    function stubAutoplayPolicy(): AutoplayPolicy {
+      const unlocked = new WeakSet<HTMLMediaElement>();
+      const calls: PlayCall[] = [];
+      let pressing = false;
+      vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (
+        this: HTMLMediaElement,
+      ) {
+        if (pressing) {
+          unlocked.add(this);
+        }
+        const accepted = unlocked.has(this);
+        calls.push({ element: this, accepted });
+        return accepted
+          ? Promise.resolve()
+          : Promise.reject(
+              new DOMException(
+                "play() needs a user gesture on this element",
+                "NotAllowedError",
+              ),
+            );
+      });
+      vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(
+        () => undefined,
+      );
+      return {
+        calls,
+        press: (target) => {
+          pressing = true;
+          try {
+            fireEvent.click(target);
+          } finally {
+            pressing = false;
+          }
+        },
+      };
+    }
+
+    /** Media state a test sets on the `<video>`; each becomes a writable own property. */
+    interface MediaValues {
+      /** The position, in seconds. */
+      currentTime?: number;
+      /** The length, in seconds. */
+      duration?: number;
+      /** Whether playback is paused. */
+      paused?: boolean;
+    }
+
+    /**
+     * Gives `video` writable own properties for `values`: jsdom plays nothing,
+     * so the test says where playback is.
+     *
+     * @param video - The element under test.
+     * @param values - The properties to set.
+     */
+    function setMedia(video: HTMLVideoElement, values: MediaValues): void {
+      for (const [name, value] of Object.entries(values)) {
+        Object.defineProperty(video, name, {
+          value,
+          writable: true,
+          configurable: true,
+        });
+      }
+    }
+
+    /**
+     * Waits until the page's `<video>` plays `src`, then returns it.
+     *
+     * @param src - The stream URL it should carry.
+     * @returns The page's one `<video>`.
+     */
+    async function videoWithSrc(src: string): Promise<HTMLVideoElement> {
+      await waitFor(() =>
+        expect(document.querySelector("video")?.getAttribute("src")).toBe(src),
+      );
+      const video = document.querySelector("video");
+      if (video === null) {
+        throw new Error("expected a <video>");
+      }
+      return video;
+    }
+
+    /**
+     * Mounts the app paired on {@link EPISODE_A_HASH} and loads the episode's
+     * metadata once its next episode is offered; its autoplay is refused, as
+     * nothing has unlocked the element yet.
+     *
+     * @returns Episode A's `<video>`.
+     */
+    async function openEpisodeA(): Promise<HTMLVideoElement> {
+      renderPaired(EPISODE_A_HASH, episodeServer);
+      const video = await videoWithSrc(STREAM_A.url);
+      await screen.findByRole("link", { name: "Next episode" });
+      setMedia(video, { currentTime: 0, duration: 1500, paused: true });
+      fireEvent.loadedMetadata(video);
+      // Lets the refused autoplay's rejection be handled.
+      await flush();
+      return video;
+    }
+
+    /**
+     * Starts episode A the way a viewer does, by pressing the overlay's Play,
+     * which unlocks its element, and mirrors the playback that follows.
+     *
+     * @param policy - The stubbed autoplay policy.
+     * @param video - Episode A's `<video>`.
+     */
+    async function pressPlay(
+      policy: AutoplayPolicy,
+      video: HTMLVideoElement,
+    ): Promise<void> {
+      policy.press(screen.getByRole("button", { name: "Play" }));
+      // The press unlocked A's element, or the hand-over has nothing to keep.
+      expect(policy.calls.at(-1)).toEqual({ element: video, accepted: true });
+      setMedia(video, { paused: false });
+      fireEvent.play(video);
+      await flush();
+    }
+
+    /**
+     * Moves episode A into its Up next window, ten seconds from its end.
+     *
+     * @param video - Episode A's `<video>`.
+     */
+    function reachUpNext(video: HTMLVideoElement): void {
+      setMedia(video, { currentTime: NEAR_END_SECONDS });
+      fireEvent.timeUpdate(video);
+      expect(screen.getByRole("region", { name: "Up next" })).not.toBeNull();
+    }
+
+    /**
+     * Waits for episode B's `<video>`, then loads its metadata on a paused
+     * element at 0 s, as a fresh source starts.
+     *
+     * @param policy - The stubbed autoplay policy.
+     * @returns Episode B's `<video>` and the `play()` calls its load made.
+     */
+    async function loadEpisodeB(
+      policy: AutoplayPolicy,
+    ): Promise<{ video: HTMLVideoElement; plays: PlayCall[] }> {
+      const video = await videoWithSrc(STREAM_B.url);
+      setMedia(video, { currentTime: 0, duration: 1500, paused: true });
+      const before = policy.calls.length;
+      fireEvent.loadedMetadata(video);
+      // Lets a refused play's rejection be handled.
+      await flush();
+      return { video, plays: policy.calls.slice(before) };
+    }
+
+    /**
+     * The JSON bodies of the progress updates sent for one episode, in order.
+     *
+     * @param id - The episode's id.
+     * @returns Each `PUT` body, parsed.
+     */
+    function progressBodies(id: string): unknown[] {
+      return vi
+        .mocked(fetch)
+        .mock.calls.filter(
+          ([input, init]) =>
+            init?.method === "PUT" &&
+            urlOf(input).endsWith(`/api/v1/progress/episode/${id}`),
+        )
+        .map(([, init]): unknown => JSON.parse(init?.body as string));
+    }
+
+    it("plays the next episode on the same, already unlocked video when Play now is pressed", async () => {
+      // Asserts: whether episode B's play() was accepted; that the <video> is episode A's element.
+      const policy = stubAutoplayPolicy();
+      const first = await openEpisodeA();
+      await pressPlay(policy, first);
+      reachUpNext(first);
+
+      policy.press(screen.getByRole("link", { name: "Play now" }));
+      const { video, plays } = await loadEpisodeB(policy);
+
+      expect(
+        plays.map((call) => call.accepted),
+        "episode B's autoplay on loadedmetadata",
+      ).toEqual([true]);
+      expect(video, "episode B's <video> is episode A's").toBe(first);
+    });
+
+    it("plays the next episode on the same, already unlocked video when the countdown runs out", async () => {
+      // Asserts: whether episode B's play() was accepted; that the <video> is episode A's element.
+      Object.defineProperty(document, "visibilityState", {
+        value: "visible",
+        configurable: true,
+      });
+      onTestFinished(() => {
+        Reflect.deleteProperty(document, "visibilityState");
+      });
+      const policy = stubAutoplayPolicy();
+      const first = await openEpisodeA();
+      // The countdown and the progress sampler tick on intervals; faked from
+      // before either starts. waitFor still sees the DOM change through its
+      // MutationObserver.
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      await pressPlay(policy, first);
+      reachUpNext(first);
+
+      act(() => {
+        vi.advanceTimersByTime(NEXT_EPISODE_COUNTDOWN_SECONDS * 1000);
+      });
+      const { video, plays } = await loadEpisodeB(policy);
+
+      expect(
+        plays.map((call) => call.accepted),
+        "episode B's autoplay on loadedmetadata",
+      ).toEqual([true]);
+      expect(video, "episode B's <video> is episode A's").toBe(first);
+    });
+
+    it("records the episode handed over as finished and resumes the next one where it was left", async () => {
+      // Asserts: episode A's progress PUT bodies (one completed at its position); episode B's video currentTime after loadedmetadata.
+      const policy = stubAutoplayPolicy();
+      const first = await openEpisodeA();
+      await pressPlay(policy, first);
+      reachUpNext(first);
+
+      policy.press(screen.getByRole("link", { name: "Play now" }));
+      const { video } = await loadEpisodeB(policy);
+
+      const anyWrittenAt: unknown = expect.any(String);
+      expect(progressBodies("e-11")).toContainEqual({
+        positionSeconds: NEAR_END_SECONDS,
+        completed: true,
+        writtenAt: anyWrittenAt,
+      });
+      expect(video.currentTime).toBe(600);
+    });
+
+    it("gives a fresh video to a play route opened again after leaving the player for a page", async () => {
+      // Asserts: the number of <video> elements on home (zero); that the video on the play route opened again is not the first one.
+      renderPaired(PLAY_HASH);
+      const first = await videoWithSrc(STREAM.url);
+
+      navigate("#/");
+      await screen.findByRole("heading", { level: 1, name: "Home" });
+      expect(document.querySelectorAll("video").length).toBe(0);
+      navigate(PLAY_HASH);
+      const again = await videoWithSrc(STREAM.url);
+
+      expect(
+        again === first,
+        "the play route reuses the left player's <video>",
+      ).toBe(false);
     });
   });
 

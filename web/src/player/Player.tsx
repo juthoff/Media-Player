@@ -2,11 +2,12 @@ import "./Player.css";
 
 import {
   type ReactElement,
-  type SyntheticEvent,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 
 import { replaceRoute, routeHash } from "../route";
 import { isTouchDevice } from "../touchDevice";
@@ -20,6 +21,7 @@ import {
 } from "./NextEpisodeCard";
 import type { NextUp } from "./nextEpisode";
 import { PlayerOverlay } from "./PlayerOverlay";
+import { useMediaListeners, useSharedVideo } from "./sharedVideo";
 import {
   isSelectable,
   type SubtitleTrack,
@@ -179,7 +181,11 @@ export const UP_NEXT_LEAD_SECONDS = 20;
  * and renewing the URL is the caller's job (`usePlayback`); this component
  * makes no network call of its own. A title plays as it opens, from `startAt`,
  * once its metadata loads; a refused autoplay leaves it paused under its
- * controls (#53). It reports the element's errors through `onError` and,
+ * controls (#53). The `<video>` is handed to it (`useSharedVideo`) rather than
+ * rendered: under the app's play route every episode of a run plays on the one
+ * element the viewer started, which WebKit lets play without a press, so the
+ * Up next hand-over plays rather than opening paused (#108). It is attached
+ * while the player is mounted. It reports the element's errors through `onError` and,
  * given a `startAt` and `resume`, picks up where a failed URL left off.
  *
  * The `<video>` has no native controls: {@link PlayerOverlay} draws Back and
@@ -258,7 +264,17 @@ export function Player({
   fullscreenOnPlay,
   reconnecting = false,
 }: PlayerProps): ReactElement {
-  const video = useRef<WebkitVideo>(null);
+  // The element this player plays on (#108): under the app's play route the
+  // one every episode of a run shares, so the hand-over plays on the element
+  // the viewer already started. Set before the first effect, so every hook
+  // given the ref finds it from the start.
+  const element = useSharedVideo();
+  const video = useRef<WebkitVideo>(element);
+  // Where the element is attached while this player is mounted.
+  const host = useRef<HTMLDivElement>(null);
+  // Volume and mute live on the element, so they carry across a run (#108);
+  // this mirror starts at INITIAL_MEDIA and catches up on the new src's first
+  // event (`emptied`).
   const [media, setMedia] = useState<MediaState>(INITIAL_MEDIA);
   const [panelOpen, setPanelOpen] = useState(false);
   const [announcement, setAnnouncement] = useState("");
@@ -357,9 +373,7 @@ export function Player({
    */
   function togglePlay(): void {
     const firstPlay =
-      enterFullscreenOnPlay &&
-      !askedFullscreen.current &&
-      video.current?.paused === true;
+      enterFullscreenOnPlay && !askedFullscreen.current && element.paused;
     toggleMediaPlay();
     if (firstPlay) {
       askedFullscreen.current = true;
@@ -479,11 +493,7 @@ export function Player({
    * `history.back()`, or away from the next episode).
    */
   function leaveOnFullscreenExit(): void {
-    if (
-      enterFullscreenOnPlay &&
-      !routedAway.current &&
-      video.current?.ended !== true
-    ) {
+    if (enterFullscreenOnPlay && !routedAway.current && !element.ended) {
       leave();
     }
   }
@@ -544,38 +554,50 @@ export function Player({
   /**
    * Mirrors a pause and records the position.
    *
-   * @param event - The element's `pause` event.
+   * @param element - The `<video>`, on its `pause` event.
    */
-  function handlePause(event: SyntheticEvent<HTMLVideoElement>): void {
-    sync(event);
-    emitSample("pause", event.currentTarget);
+  function handlePause(element: HTMLVideoElement): void {
+    sync(element);
+    emitSample("pause", element);
   }
 
   /**
    * Mirrors the end of the title and records it as finished.
    *
-   * @param event - The element's `ended` event.
+   * @param element - The `<video>`, on its `ended` event.
    */
-  function handleEnded(event: SyntheticEvent<HTMLVideoElement>): void {
-    sync(event);
+  function handleEnded(element: HTMLVideoElement): void {
+    sync(element);
     setEnded(true);
-    emitSample("ended", event.currentTarget);
+    emitSample("ended", element);
   }
 
   /**
    * Mirrors a play, which leaves the end behind.
    *
-   * @param event - The element's `play` event.
+   * @param element - The `<video>`, on its `play` event.
    */
-  function handlePlay(event: SyntheticEvent<HTMLVideoElement>): void {
-    sync(event);
+  function handlePlay(element: HTMLVideoElement): void {
+    sync(element);
     setEnded(false);
+  }
+
+  /**
+   * Mirrors the end of a seek, which leaves the end behind when it seeks back
+   * from it, so the card must not count on; and records the position.
+   *
+   * @param element - The `<video>`, on its `seeked` event.
+   */
+  function handleSeeked(element: HTMLVideoElement): void {
+    setEnded(element.ended);
+    emitSample("seeked", element);
   }
 
   /**
    * Hands over to the next episode: records this one as finished, then
    * plays the next. The player is keyed by its item, so the route change
-   * mounts a fresh one. Called by the Up next card and, within the Up next
+   * mounts a fresh one, on the same `<video>` (#108), whose first metadata
+   * load plays the next episode. Called by the Up next card and, within the Up next
    * window only, by the overlay's Next episode.
    */
   function handOver(): void {
@@ -584,7 +606,7 @@ export function Player({
     }
     // Sets the recorder's finished mark first, so the `unmount` sample this
     // player sends as the route change replaces it carries `completed` too.
-    emitSample("ended", video.current);
+    emitSample("ended", element);
     routeAway(next.href);
   }
 
@@ -602,10 +624,10 @@ export function Player({
   /**
    * Mirrors the element's state after one of its events.
    *
-   * @param event - A media event.
+   * @param element - The `<video>` an event came from.
    */
-  function sync(event: SyntheticEvent<HTMLVideoElement>): void {
-    setMedia(mediaStateOf(event.currentTarget));
+  function sync(element: HTMLVideoElement): void {
+    setMedia(mediaStateOf(element));
   }
 
   // The chosen track's metadata, for the <track>'s srclang and label.
@@ -620,10 +642,9 @@ export function Player({
    * (a new `src` resets the list to the file's default), seeks and resumes
    * as asked, then reports the URL as loaded.
    *
-   * @param event - The element's `loadedmetadata` event.
+   * @param element - The `<video>`, on its `loadedmetadata` event.
    */
-  function handleLoadedMetadata(event: SyntheticEvent<HTMLVideoElement>): void {
-    const element = event.currentTarget;
+  function handleLoadedMetadata(element: HTMLVideoElement): void {
     audioSwitch.onLoadedMetadata(element);
     if (startAt > 0) {
       element.currentTime = startAt;
@@ -640,7 +661,7 @@ export function Player({
     }
     markLoaded();
     setLoaded(true);
-    sync(event);
+    sync(element);
     onLoaded?.();
   }
 
@@ -648,16 +669,63 @@ export function Player({
    * Reports a media error with what the caller needs to decide on a renewal.
    * That an error ends a wait for data too is `useStallWatch`'s to know.
    *
-   * @param event - The element's `error` event.
+   * @param element - The `<video>`, on its `error` event.
    */
-  function handleError(event: SyntheticEvent<HTMLVideoElement>): void {
-    const element = event.currentTarget;
-    sync(event);
+  function handleError(element: HTMLVideoElement): void {
+    sync(element);
     onError?.(element.currentTime, {
       code: element.error?.code,
       playing: !element.paused,
     });
   }
+
+  // The element's events, bound before the source below is set. The three
+  // that only mirror the element (`emptied` pauses it without a `pause`
+  // event) leave what they mean for a wait for data to `useStallWatch`, which
+  // listens on its own.
+  // INVARIANT: the last player's detach queues a `pause` (maybe a `timeupdate`)
+  // on the old src. In the app nothing hears it, but a player that replaces
+  // another in the same commit does; only `markLoaded` and `loaded`, set by this
+  // src's own `loadedmetadata`, keep it out of samples and the Up next window.
+  useMediaListeners(element, {
+    error: handleError,
+    loadedmetadata: handleLoadedMetadata,
+    play: handlePlay,
+    pause: handlePause,
+    ended: handleEnded,
+    waiting: sync,
+    playing: sync,
+    emptied: sync,
+    seeked: handleSeeked,
+    timeupdate: sync,
+    durationchange: sync,
+    progress: sync,
+    volumechange: sync,
+  });
+
+  // The element is in this player's page only while it is mounted. Taking it
+  // out pauses it, so a finished episode never plays on under the next one's
+  // loading. Its `src` stays, so the `unmount` sample still reads where it
+  // stopped; the next player's source replaces it.
+  useLayoutEffect(() => {
+    host.current?.append(element);
+    return () => element.remove();
+  }, [element]);
+
+  // A new URL, a renewal or the next episode, reloads the element; the same
+  // one left in place keeps it playing. A passive effect, not a layout one: a
+  // replaced player's passive clean-ups, among them `useProgressSampler`'s
+  // `unmount` sample, all run before any new passive effect, so the sample
+  // still reads the old title's position. A layout effect would reset the
+  // element first and record every hand-over or skip at 0.
+  useEffect(() => {
+    // INVARIANT: a new player needs a URL other than the one the last left
+    // (each item is signed its own, the page keyed by item); an equal one never
+    // fires `loadedmetadata` here, so the title would neither autoplay nor sample.
+    if (element.getAttribute("src") !== streamUrl) {
+      element.setAttribute("src", streamUrl);
+    }
+  }, [element, streamUrl]);
 
   return (
     <div
@@ -665,41 +733,19 @@ export function Player({
       onPointerMove={wake}
       onPointerDown={wake}
     >
-      {/* playsInline keeps iOS Safari from forcing fullscreen on play;
-          preload="metadata" fetches duration and dimensions, not the film. */}
-      <video
-        ref={video}
-        className="player__video"
-        src={streamUrl}
-        playsInline
-        preload="metadata"
+      {/* Holds the <video> (`useSharedVideo`), so a press on it bubbles here. */}
+      <div
+        ref={host}
+        className="player__video-host"
         onPointerDown={handleVideoPointerDown}
         onPointerCancel={forgetVideoPress}
         onClick={handleVideoClick}
-        onError={handleError}
-        onLoadedMetadata={handleLoadedMetadata}
-        onPlay={handlePlay}
-        onPause={handlePause}
-        onEnded={handleEnded}
-        // These three only mirror the element (`emptied` pauses it without a
-        // `pause` event); what they mean for a wait for data is
-        // `useStallWatch`'s to decide, on its own listeners.
-        onWaiting={sync}
-        onPlaying={sync}
-        onEmptied={sync}
-        onSeeked={(event) => {
-          // Seeking back from the end leaves it: the card must not count on.
-          setEnded(event.currentTarget.ended);
-          emitSample("seeked", event.currentTarget);
-        }}
-        onTimeUpdate={sync}
-        onDurationChange={sync}
-        onProgress={sync}
-        onVolumeChange={sync}
-      >
-        {/* Keyed on the Blob URL so a new choice mounts a fresh <track>: a
-            browser does not reliably reload one whose src changes. */}
-        {subtitles?.src != null && chosen !== undefined && (
+      />
+      {/* Keyed on the Blob URL so a new choice mounts a fresh <track>: a
+          browser does not reliably reload one whose src changes. */}
+      {subtitles?.src != null &&
+        chosen !== undefined &&
+        createPortal(
           <track
             key={subtitles.src}
             // Module-level so it runs once per mounted <track>: an inline ref
@@ -710,9 +756,9 @@ export function Player({
             srcLang={isNonEmpty(chosen.language) ? chosen.language : undefined}
             label={subtitleLabel(chosen)}
             default
-          />
+          />,
+          element,
         )}
-      </video>
       <PlayerOverlay
         heading={heading}
         playing={media.playing}

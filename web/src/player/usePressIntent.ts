@@ -12,9 +12,9 @@ interface VideoPress {
 export interface PressIntent {
   /**
    * Notes a press on the video before the stage's own `pointerdown` wakes the
-   * controls; the video's `onPointerDown`.
+   * controls; the `onPointerDown` of the video or of the element holding it.
    */
-  handleVideoPointerDown: (event: PointerEvent<HTMLVideoElement>) => void;
+  handleVideoPointerDown: (event: PointerEvent<HTMLElement>) => void;
   /** Forgets a press on the video the browser cancelled; its `onPointerCancel`. */
   forgetVideoPress: () => void;
   /**
@@ -92,9 +92,9 @@ export function usePressIntent(
    * controls, so the click after it knows the pointer type and whether they
    * were shown.
    *
-   * @param event - The video's `pointerdown`.
+   * @param event - The video's `pointerdown`, here or on the element holding it.
    */
-  function handleVideoPointerDown(event: PointerEvent<HTMLVideoElement>): void {
+  function handleVideoPointerDown(event: PointerEvent<HTMLElement>): void {
     press.current = { pointerType: event.pointerType, controlsShown: visible };
   }
 
