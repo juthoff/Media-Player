@@ -329,6 +329,20 @@
  * 62. The video lives only as long as a run on the play route: after leaving
  *     it for home (no `<video>` there) and opening the same play route
  *     again, the page's `<video>` is not the first one.
+ * 63. Leaving the play route lets go of the signed stream URL (#121): after
+ *     the route changes to home, the left `<video>`'s `src` attribute (none)
+ *     and each `load()` call's element and `src` at the call (that one, once,
+ *     none).
+ * 64. So does the pairing screen taking over mid-session (#121, #1330): on
+ *     the play route with the video holding its stream URL, loaded and
+ *     playing, the `load()` calls (none); once the progress a pause records
+ *     is answered with the server's own 401, the textbox `Device name`, the
+ *     left `<video>`'s `src` attribute (none) and each `load()` call's
+ *     element and `src` at the call (that one, once, none).
+ *
+ * jsdom implements no `load()`, which the play route's provider calls as it
+ * unmounts, so every test stands it in with `stubMediaLoad`
+ * (`testing/media.ts`); scenarios 63 and 64 read its record.
  *
  * At the root (`/`) nothing is probed: scenario 7 pins zero `fetch` calls
  * with no token and scenario 2 exactly the three listings with one.
@@ -349,6 +363,7 @@ import {
 import { type ReactElement, StrictMode } from "react";
 import {
   afterEach,
+  beforeEach,
   describe,
   expect,
   it,
@@ -364,6 +379,7 @@ import { deferred, flush, nth } from "./testing/async";
 import { byWholeText } from "./testing/dom";
 import { jsonResponse, urlOf } from "./testing/fixtures";
 import { stubElementFullscreen } from "./testing/fullscreen";
+import { type MediaLoad, stubMediaLoad } from "./testing/media";
 
 /**
  * The `localStorage` key the device token lives under. Spelled out rather
@@ -463,6 +479,17 @@ const STREAM_42: StreamUrl = {
   url: "/stream/v1.app-test-42.sig",
   expiresAt: "2026-08-14T22:15:00Z",
 };
+
+/**
+ * The `load()` the play route's `SharedVideoProvider` calls as it unmounts
+ * (#121), stood in for every test: jsdom implements none, and leaving the
+ * play route, the pairing screen taking over and `cleanup()` all unmount it.
+ */
+let loads: MediaLoad;
+
+beforeEach(() => {
+  loads = stubMediaLoad();
+});
 
 afterEach(() => {
   // Vitest globals are off, so Testing Library cannot register its auto-cleanup;
@@ -2191,6 +2218,53 @@ describe("App", () => {
         again === first,
         "the play route reuses the left player's <video>",
       ).toBe(false);
+    });
+
+    it("leaves the left video without its stream URL once the route moves to home", async () => {
+      // Asserts: the left <video>'s src attribute on home; each load() call's element and src at the call.
+      renderPaired(PLAY_HASH);
+      const left = await videoWithSrc(STREAM.url);
+
+      navigate("#/");
+      await screen.findByRole("heading", { level: 1, name: "Home" });
+
+      expect(left.hasAttribute("src"), "the left video's src attribute").toBe(
+        false,
+      );
+      expect(loads.calls).toEqual([{ element: left, src: null }]);
+    });
+
+    it("leaves the playing video without its stream URL when the server's 401 mid-session brings the pairing screen up", async () => {
+      // Asserts: the Device name textbox; the left <video>'s src attribute; each load() call's element and src at the call.
+      let refusing = false;
+      /** {@link libraryServer} until the test refuses, then the server's own 401 to everything. */
+      const server: typeof fetch = async (input, init) =>
+        refusing
+          ? jsonResponse(401, { code: "unauthorized", message: "bad token" })
+          : libraryServer(input, init);
+      // The first load plays (#53), and jsdom does not implement play().
+      vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+      renderPaired(PLAY_HASH, server);
+      const playing = await videoWithSrc(STREAM.url);
+      setMedia(playing, { currentTime: 30, duration: 5460.5, paused: false });
+      fireEvent.loadedMetadata(playing);
+      fireEvent.play(playing);
+      await flush();
+      expect(loads.calls, "load() calls while playing").toEqual([]);
+
+      // The progress the pause records is the request the server refuses.
+      refusing = true;
+      setMedia(playing, { paused: true });
+      fireEvent.pause(playing);
+
+      expect(
+        await screen.findByRole("textbox", { name: "Device name" }),
+      ).not.toBeNull();
+      expect(
+        playing.hasAttribute("src"),
+        "the left video's src attribute",
+      ).toBe(false);
+      expect(loads.calls).toEqual([{ element: playing, src: null }]);
     });
   });
 

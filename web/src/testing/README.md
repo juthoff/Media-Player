@@ -1,9 +1,9 @@
 # Test support
 
 The helpers several test files across `web/src` share: promises settled by hand, readers of the
-rendered document, stand-ins for what the server answers, and a library's listings with the
-clients that answer them. Only `*.test.ts(x)` files import them. The app never does, so none of
-this reaches the bundle.
+rendered document, stand-ins for what the server answers and for what jsdom leaves out (full
+screen, a media element's `load()`), and a library's listings with the clients that answer them.
+Only `*.test.ts(x)` files import them. The app never does, so none of this reaches the bundle.
 
 ## What's in here
 
@@ -19,6 +19,8 @@ this reaches the bundle.
 | `fullscreen.test.ts` | Each device's pointer, platform and touch points; full screen offered and out of it to start, the element a request was called on, one `fullscreenchange` per change and none for a quiet one; elements left without `requestFullscreen` on request; Safari's player on every video; every stand-in gone in the next test. |
 | `library.ts` | `movieSummary(id, title, genres?, imageId?)` and `seriesSummary(…)`: a title as a listing lists it, in `lib-1` or `lib-2`, added on 1 August 2026, with genres and a frame only when given. `listingClient({ movies, series, continueWatching, getMovie })`: a `fakeClient` whose three listings answer those items at once and whose frames are `data:` URLs, returned with its `listMovies` mock for a test to re-program; `getMovie` answers only when supplied. `pendingClient()`: a `fakeClient` whose three listings never answer. |
 | `library.test.ts` | Each summary whole and in key order, genres and frame left out when not given and an empty genre list kept; each listing's items and count, empty when not given; the returned `listMovies` being the client's own and re-programmable; the frame URL encoded; `getMovie` failing unless supplied; the pending listings outlasting a timer, and every other operation failing as `fakeClient`'s. |
+| `media.ts` | `stubMediaLoad()`: a `load()` on every media element, which jsdom does not implement and `../player/sharedVideo`'s provider calls as it unmounts (#121), recording each call's element and `src` attribute as a `LoadCall` and resetting the position to 0 as a browser does (a getter-only position left alone); returned as `{ calls, load }`, a `MediaLoad`, and put back once the test finishes. Called, from a `beforeEach` or in the test, by every suite whose provider unmounts, through `cleanup()` too, so the run prints no `Not implemented` notice. |
+| `media.test.ts` | Each call's element and `src` in order, its return value, the spy's count and contexts; the position reset, and a read-only one left without a throw; the stand-in in place when installed from a `beforeEach`, gone in the next test, and harmless after a suite's `vi.restoreAllMocks()`. |
 
 ## How it works
 
@@ -30,14 +32,25 @@ browse/BrowsePage.stories.test.tsx ──► testing/async.ts     flush
 browse/BrowsePage.test.tsx ──import──► testing/library.ts   movieSummary, seriesSummary
                                                             listingClient, pendingClient ──► api/fakeClient
 detail/TitleDetail.test.tsx ─import──► testing/fullscreen.ts stubDevice, stubElementFullscreen
+App.test.tsx ────────────────import──► testing/media.ts     stubMediaLoad, in a beforeEach
 ```
 
 Each line shows one importing test as an example; the other tests import the same way. A test
 imports a helper by its relative path (`../testing/async`), as it imports the code it covers.
 Vitest globals are off ([`../README.md`](../README.md)), so the helpers import what they need
 themselves: `flush` takes `act` from Testing Library, `watchSubmits` takes `onTestFinished` from
-Vitest to remove its listener, and `stubDevice`, `stubElementFullscreen` and `stubVideoFullscreen`
-to put back what they replaced, which is why each must be called while a test is running.
+Vitest to remove its listener, and `stubDevice`, `stubElementFullscreen`, `stubVideoFullscreen`
+and `stubMediaLoad` to put back what they replaced, which is why each must be called while a test
+is running (a `beforeEach` counts).
+
+jsdom answers `load()`, `play()` and `pause()` on a media element with a `Not implemented` notice
+on the console. `play()` and `pause()` are called only by what a test does, so the tests that need
+them spy on them themselves. `load()` is different: the provider around the play route calls it as
+it unmounts, which `cleanup()` does after every test, so `App.test.tsx`,
+`player/Player.test.tsx`'s shared-video block and `player/sharedVideo.test.tsx` stand it in with
+`stubMediaLoad`, and a test that asserts on the reload reads the record it returns. A call to it
+resets the element's position as a browser's does, so a player's `unmount` sample taken after the
+reload would read 0, which is what `Player.test.tsx` checks against.
 
 `flush` waits for a zero-delay timer inside `act`. It needs real timers: under
 `vi.useFakeTimers()` that timer never fires by itself.

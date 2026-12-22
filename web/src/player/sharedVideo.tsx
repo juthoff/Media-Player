@@ -3,6 +3,7 @@ import {
   type ReactElement,
   type ReactNode,
   useContext,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -43,7 +44,8 @@ export interface SharedVideoProviderProps {
  * change and the next episode's load, long after any press. On the element
  * the viewer already started, that player's `play()` is accepted, on the
  * countdown as on Play now. The app keeps one provider around the play route,
- * so a run of episodes shares it and leaving the player drops it.
+ * so a run of episodes shares it and leaving the player drops it, with its
+ * signed stream URL taken off first (#121, {@link ReleaseOnUnmount}).
  *
  * @param props - See {@link SharedVideoProviderProps}.
  * @returns The children, with the element provided.
@@ -62,8 +64,46 @@ export function SharedVideoProvider({
   return (
     <SharedVideoContext.Provider value={element}>
       {children}
+      {/* INVARIANT: after the children, never before. React runs a removed
+          tree's passive clean-ups in order, so this one's load() must come
+          after every player's unmount sample; see ReleaseOnUnmount. */}
+      <ReleaseOnUnmount element={element} />
     </SharedVideoContext.Provider>
   );
+}
+
+/** Props for {@link ReleaseOnUnmount}. */
+interface ReleaseOnUnmountProps {
+  /** The provider's element, released when this component unmounts. */
+  element: HTMLVideoElement;
+}
+
+/**
+ * Takes the signed stream URL off the provider's `<video>` once the provider
+ * is gone (#121): the URL is a short-lived credential, and a dropped element
+ * that still holds it may keep a buffering connection open until it is
+ * garbage-collected. Removing `src` and calling `load()` ends that at once.
+ *
+ * A component of its own, rendered as the provider's last child, because of
+ * when its clean-up runs. `load()` on an element without a source resets its
+ * position to 0, and every player's `unmount` progress sample
+ * (`useProgressSampler`) must read the real position first. React runs the
+ * passive clean-ups of a removed tree parent first, then the children in
+ * order: the provider's own clean-up would run before the players', this last
+ * sibling's runs after all of them, in the same pass, with no timer.
+ *
+ * @param props - See {@link ReleaseOnUnmountProps}.
+ * @returns Nothing visible.
+ */
+function ReleaseOnUnmount({ element }: ReleaseOnUnmountProps): null {
+  useEffect(
+    () => () => {
+      element.removeAttribute("src");
+      element.load();
+    },
+    [element],
+  );
+  return null;
 }
 
 /**
