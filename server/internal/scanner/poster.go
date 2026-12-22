@@ -790,8 +790,10 @@ func (c *covers) embedded(ctx context.Context, file library.MediaFile, stored *s
 	}
 	// The walk's own stat of the video, which the row was written from.
 	video := walkedPoster{
-		walkedFile: walkedFile{relPath: file.RelativePath, size: file.SizeBytes, modTime: file.ModTime},
-		statted:    true,
+		relPath: file.RelativePath,
+		size:    file.SizeBytes,
+		modTime: file.ModTime,
+		statted: true,
 	}
 	if !c.composable(ctx, video) {
 		if ctx.Err() == nil {
