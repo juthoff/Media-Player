@@ -1,13 +1,15 @@
 /**
- * A stand-in for `HTMLMediaElement.prototype.load`, which jsdom does not
- * implement: it prints `Not implemented: HTMLMediaElement's load() method`
- * for every call. `SharedVideoProvider` calls it as it unmounts, to drop the
- * signed stream URL its `<video>` still holds (#121), so every test that
- * unmounts one, through `cleanup()` too, needs it stubbed.
+ * Stand-ins for `HTMLMediaElement.prototype.load` and `pause`, which jsdom
+ * does not implement: it prints `Not implemented: HTMLMediaElement's load()
+ * method` (or `pause()`) for every call. `SharedVideoProvider` calls `load()`
+ * as it unmounts, to drop the signed stream URL its `<video>` still holds
+ * (#121), and a player beneath it calls `pause()` as it leaves, since the
+ * element stays in the page (#120), so every test that unmounts either,
+ * through `cleanup()` too, needs them stubbed.
  *
- * The stand-in is put back as it was once the current test finishes, pass
- * or fail, so {@link stubMediaLoad} must be called while a test is running,
- * a `beforeEach` included.
+ * Each stand-in is put back as it was once the current test finishes, pass
+ * or fail, so {@link stubMediaLoad} and {@link stubMediaPause} must be called
+ * while a test is running, a `beforeEach` included.
  *
  * Nothing in the app imports this file, so it never reaches the bundle.
  */
@@ -62,4 +64,35 @@ export function stubMediaLoad(): MediaLoad {
     load.mockRestore();
   });
   return { calls, load };
+}
+
+/**
+ * Stands in `pause()` on every media element for the current test: a call
+ * does nothing but count, with the element it was called on in the spy's
+ * `mock.contexts`. Unlike a browser's, it leaves `paused` as it is and fires
+ * no `pause` event: the tests that play set `paused` and fire the event
+ * themselves, and one fired here, as a player leaves, would add a `pause`
+ * progress sample nothing in the app hears.
+ *
+ * A test that needs its own `pause()` still spies on it after this one ran,
+ * a `beforeEach` included: `vi.spyOn` hands back this same spy, whose new
+ * implementation wins, and `vi.restoreAllMocks()` puts jsdom's own back.
+ *
+ * @returns The spy.
+ *
+ * @example
+ * ```ts
+ * const pause = stubMediaPause();
+ * video.pause();
+ * pause.mock.contexts; // [video]
+ * ```
+ */
+export function stubMediaPause(): MockInstance<() => void> {
+  const pause = vi
+    .spyOn(HTMLMediaElement.prototype, "pause")
+    .mockImplementation(() => undefined);
+  onTestFinished(() => {
+    pause.mockRestore();
+  });
+  return pause;
 }

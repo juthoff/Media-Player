@@ -1,12 +1,6 @@
 import "./Player.css";
 
-import {
-  type ReactElement,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type ReactElement, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { replaceRoute, routeHash } from "../route";
@@ -21,7 +15,11 @@ import {
 } from "./NextEpisodeCard";
 import type { NextUp } from "./nextEpisode";
 import { PlayerOverlay } from "./PlayerOverlay";
-import { useMediaListeners, useSharedVideo } from "./sharedVideo";
+import {
+  useMediaListeners,
+  useSharedVideo,
+  useVideoPlacement,
+} from "./sharedVideo";
 import {
   isSelectable,
   type SubtitleTrack,
@@ -184,8 +182,11 @@ export const UP_NEXT_LEAD_SECONDS = 20;
  * controls (#53). The `<video>` is handed to it (`useSharedVideo`) rather than
  * rendered: under the app's play route every episode of a run plays on the one
  * element the viewer started, which WebKit lets play without a press, so the
- * Up next hand-over plays rather than opening paused (#108). It is attached
- * while the player is mounted. It reports the element's errors through `onError` and,
+ * Up next hand-over plays rather than opening paused (#108). There the element
+ * stays in the provider's host beneath the stage for the whole run, never out
+ * of the page, so an iPhone's full-screen player survives the hand-over
+ * (#120); a player outside a provider attaches its own while it is mounted
+ * (`useVideoPlacement`). It reports the element's errors through `onError` and,
  * given a `startAt` and `resume`, picks up where a failed URL left off.
  *
  * The `<video>` has no native controls: {@link PlayerOverlay} draws Back and
@@ -269,7 +270,8 @@ export function Player({
   // the viewer already started. The same object on every render, so the hooks
   // and handlers below are handed it, or read it, directly.
   const element: WebkitVideo = useSharedVideo();
-  // Where the element is attached while this player is mounted.
+  // Where a player's own element is attached while it is mounted; under a
+  // provider it stays empty, as the press surface over the provider's host.
   const host = useRef<HTMLDivElement>(null);
   // Volume and mute live on the element, so they carry across a run (#108);
   // this mirror starts from them (#123) and takes everything else, the last
@@ -662,7 +664,8 @@ export function Player({
   // that only mirror the element (`emptied` pauses it without a `pause`
   // event) leave what they mean for a wait for data to `useStallWatch`, which
   // listens on its own.
-  // INVARIANT: the last player's detach queues a `pause` (maybe a `timeupdate`)
+  // INVARIANT: the last player's pause as it left (`useVideoPlacement`; for an
+  // element of its own, its detach) queues a `pause` (maybe a `timeupdate`)
   // on the old src. In the app nothing hears it, but a player that replaces
   // another in the same commit does; only `markLoaded` and `loaded`, set by this
   // src's own `loadedmetadata`, keep it out of samples and the Up next window.
@@ -682,14 +685,14 @@ export function Player({
     volumechange: sync,
   });
 
-  // The element is in this player's page only while it is mounted. Taking it
-  // out pauses it, so a finished episode never plays on under the next one's
-  // loading. Its `src` stays, so the `unmount` sample still reads where it
-  // stopped; the next player's source replaces it.
-  useLayoutEffect(() => {
-    host.current?.append(element);
-    return () => element.remove();
-  }, [element]);
+  // The element is on show only while this player is mounted
+  // (`useVideoPlacement`): under the app's provider it stays in the provider's
+  // host beneath this stage, never out of the page (#120), and this player
+  // shows that host; a player with an element of its own attaches it to
+  // `host`. Leaving pauses it either way, so a finished episode never plays on
+  // under the next one's loading. Its `src` stays, so the `unmount` sample
+  // still reads where it stopped; the next player's source replaces it.
+  const hosted = useVideoPlacement(element, host);
 
   // A new URL, a renewal or the next episode, reloads the element; the same
   // one left in place keeps it playing. A passive effect, not a layout one: a
@@ -708,11 +711,19 @@ export function Player({
 
   return (
     <div
-      className={visible ? "player" : "player player--idle"}
+      className={[
+        "player",
+        // Transparent over the provider's host, which holds the video (#120).
+        hosted && "player--hosted",
+        !visible && "player--idle",
+      ]
+        .filter(Boolean)
+        .join(" ")}
       onPointerMove={wake}
       onPointerDown={wake}
     >
-      {/* Holds the <video> (`useSharedVideo`), so a press on it bubbles here. */}
+      {/* Where a press on the video lands: it holds a player's own <video>,
+          and lies, empty, over the provider's host that holds a shared one. */}
       <div
         ref={host}
         className="player__video-host"

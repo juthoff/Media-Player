@@ -40,12 +40,46 @@
  *    the `load()` calls then (none; one), and both again after every timer
  *    has run (unchanged).
  *
- * Out of scope: how `Player` attaches the element and sets its `src`, and a
- * provider unmounting with a player beneath it (`Player.test.tsx`, "Player on
- * a shared video (#108)"), and the app's provider around its play route
- * (`App.test.tsx`).
+ * The provider keeps its element in the page for its whole life (#120): on
+ * an iPhone, Safari's own full-screen player belongs to the element and
+ * closes when it is detached, so it must stay put between two episodes:
+ * 9. The provider renders, before its children, a host of its own holding
+ *    its element, which a rerender of the children leaves in place and the
+ *    provider's unmount takes out of the page: the provider's first rendered
+ *    element (that host), its classes (`player__video-host`,
+ *    `player__video-host--shared`), the element's `parentElement` (that host)
+ *    and `isConnected` (true) after the first render and after a rerender
+ *    with other children, and `isConnected` after the unmount (false).
+ * 10. With no player beneath it, the provider parks that host: its class
+ *     `player__video-host--parked` (present).
+ *
+ * `useVideoPlacement` under a provider, through a component that places an
+ * element into a host of its own; `pause()`, which jsdom does not implement,
+ * is stood in by `stubMediaPause`:
+ * 11. An element that is not the provider's is placed as outside a provider:
+ *     the hook's return value (false), the element's `parentElement` (the
+ *     component's own host), the shared host's parked class (present) and
+ *     the provider's element still in it; after the component unmounts, the
+ *     element's `isConnected` (false), the parked class (present) and
+ *     `pause`'s call count (none).
+ * 12. The host is shown by a count of players, not a flag: with two mounted,
+ *     the hook's return values (true, true) and the parked class (absent);
+ *     after one leaves, the parked class (absent) and the elements `pause`
+ *     was called on (the provider's, once); after the other, the parked class
+ *     (present), `pause`'s contexts (that element, twice) and the element's
+ *     `parentElement` (the shared host).
+ * 13. Under `StrictMode`, whose mount runs the layout effect, its clean-up and
+ *     the effect again, a mounted player shows the host and its leaving parks
+ *     it: the parked class after the mount (absent) and after the unmount
+ *     (present), and the element's `parentElement` both times (the shared
+ *     host).
+ *
+ * Out of scope: how `Player` uses the element and sets its `src`, the host
+ * unparked while a player is mounted, and a provider unmounting with a player
+ * beneath it (`Player.test.tsx`, "Player on a shared video (#108)"), and the
+ * app's provider around its play route (`App.test.tsx`).
  */
-import type { ReactElement, ReactNode } from "react";
+import { type ReactElement, type ReactNode, StrictMode, useRef } from "react";
 
 import {
   act,
@@ -54,14 +88,23 @@ import {
   render,
   renderHook,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  type MockInstance,
+  vi,
+} from "vitest";
 
-import { stubMediaLoad } from "../testing/media";
+import { stubMediaLoad, stubMediaPause } from "../testing/media";
 import {
   type MediaHandlers,
   SharedVideoProvider,
   useMediaListeners,
   useSharedVideo,
+  useVideoPlacement,
 } from "./sharedVideo";
 
 /** The `pause` handler mock's type. */
@@ -274,5 +317,294 @@ describe("SharedVideoProvider unmount (#121)", () => {
 
     expect(element.hasAttribute("src"), "the src attribute later").toBe(false);
     expect(loads.calls, "load() calls later").toEqual([{ element, src: null }]);
+  });
+});
+
+describe("SharedVideoProvider's host (#120)", () => {
+  /**
+   * Hands the provider's element to the test.
+   *
+   * @param props - Where to put the element.
+   * @returns Nothing visible.
+   */
+  function Capture({
+    into,
+  }: {
+    into: { video: HTMLVideoElement | null };
+  }): null {
+    into.video = useSharedVideo();
+    return null;
+  }
+
+  /**
+   * Mounts a provider over a component reading its element and a paragraph
+   * standing in for the page beneath it.
+   *
+   * @returns The provider's element, the render's container, and its
+   *   `rerender` and `unmount`.
+   */
+  function renderProvider() {
+    const shared: { video: HTMLVideoElement | null } = { video: null };
+    const { container, rerender, unmount } = render(
+      <SharedVideoProvider>
+        <Capture into={shared} />
+        <p>Loading…</p>
+      </SharedVideoProvider>,
+    );
+    const element = shared.video;
+    if (element === null) {
+      throw new Error("expected the provider's element");
+    }
+    /** Renders the provider again over other children. */
+    function rerenderOtherChildren(): void {
+      rerender(
+        <SharedVideoProvider>
+          <Capture into={shared} />
+          <p>Something else</p>
+        </SharedVideoProvider>,
+      );
+    }
+    return { element, container, rerenderOtherChildren, unmount };
+  }
+
+  it("holds its element in a host of its own, rendered before its children, until it unmounts", () => {
+    // Asserts: the first rendered element and its classes; the element's parentElement and isConnected after the first render and a rerender; isConnected after the unmount.
+    // The unmount calls load() (#121).
+    stubMediaLoad();
+    const { element, container, rerenderOtherChildren, unmount } =
+      renderProvider();
+    const host = container.firstElementChild;
+
+    expect(element.isConnected, "the element after the first render").toBe(
+      true,
+    );
+    expect(element.parentElement, "the element's parent").toBe(host);
+    expect(
+      host?.classList.contains("player__video-host"),
+      "the host class",
+    ).toBe(true);
+    expect(
+      host?.classList.contains("player__video-host--shared"),
+      "the shared host class",
+    ).toBe(true);
+
+    rerenderOtherChildren();
+
+    expect(element.isConnected, "the element after a rerender").toBe(true);
+    expect(element.parentElement, "the element's parent after a rerender").toBe(
+      host,
+    );
+
+    unmount();
+
+    expect(element.isConnected, "the element after the unmount").toBe(false);
+  });
+
+  it("parks its host while no player is mounted beneath it", () => {
+    // Asserts: the host's class player__video-host--parked.
+    // cleanup() unmounts the provider, which calls load() (#121).
+    stubMediaLoad();
+    const { element } = renderProvider();
+
+    expect(
+      element.parentElement?.classList.contains("player__video-host--parked"),
+      "the host's parked class",
+    ).toBe(true);
+  });
+});
+
+describe("useVideoPlacement under a provider (#120)", () => {
+  /** The class the provider's host carries while no player is mounted. */
+  const PARKED = "player__video-host--parked";
+
+  /** What each {@link Placed} returned from the hook, last render last. */
+  let hosted: boolean[];
+
+  /** The `pause()` stand-in, whose `mock.contexts` the tests read. */
+  let pause: MockInstance<() => void>;
+
+  beforeEach(() => {
+    hosted = [];
+    // cleanup() unmounts the provider, which calls load() (#121), and a
+    // player on its element pauses it as it leaves (#120).
+    stubMediaLoad();
+    pause = stubMediaPause();
+  });
+
+  /** Props for {@link Placed}. */
+  interface PlacedProps {
+    /** An element to place instead of the one `useSharedVideo` returns. */
+    element?: HTMLVideoElement;
+  }
+
+  /**
+   * A player's placement alone: the element `useSharedVideo` returns, or the
+   * one given, placed with `useVideoPlacement` into a host of its own.
+   *
+   * @param props - See {@link PlacedProps}.
+   * @returns The component's own host, classed `own-host`.
+   */
+  function Placed({ element }: PlacedProps): ReactElement {
+    const shared = useSharedVideo();
+    const host = useRef<HTMLDivElement>(null);
+    hosted.push(useVideoPlacement(element ?? shared, host));
+    return <div ref={host} className="own-host" />;
+  }
+
+  /**
+   * Captures the provider's element.
+   *
+   * @param props - Where to put it.
+   * @returns Nothing visible.
+   */
+  function Capture({
+    into,
+  }: {
+    into: { video: HTMLVideoElement | null };
+  }): null {
+    into.video = useSharedVideo();
+    return null;
+  }
+
+  /**
+   * Returns the provider's own host, failing the test if there is not
+   * exactly one.
+   *
+   * @param container - The element `render` mounted into.
+   * @returns The `.player__video-host--shared` element.
+   */
+  function sharedHost(container: HTMLElement): HTMLElement {
+    const hosts = container.querySelectorAll<HTMLElement>(
+      ".player__video-host--shared",
+    );
+    expect(hosts.length, "the provider's hosts").toBe(1);
+    const host = hosts[0];
+    if (host === undefined) {
+      throw new Error("expected a .player__video-host--shared");
+    }
+    return host;
+  }
+
+  it("places an element that is not the provider's as outside one: in its own host, then out of the page, the host parked and nothing paused", () => {
+    // Asserts: the hook's return value; the given element's parentElement; the shared host's parked class and its element; after the component unmounts the given element's isConnected, the parked class and pause's call count.
+    const foreign = document.createElement("video");
+    const shared: { video: HTMLVideoElement | null } = { video: null };
+
+    const { container, rerender } = render(
+      <SharedVideoProvider>
+        <Capture into={shared} />
+        <Placed element={foreign} />
+      </SharedVideoProvider>,
+    );
+    const host = sharedHost(container);
+
+    expect(hosted.at(-1), "the hook's return value").toBe(false);
+    expect(foreign.parentElement, "the given element's parent").toBe(
+      container.querySelector(".own-host"),
+    );
+    expect(host.classList.contains(PARKED), "the shared host parked").toBe(
+      true,
+    );
+    expect(shared.video?.parentElement, "the provider's element's parent").toBe(
+      host,
+    );
+
+    rerender(
+      <SharedVideoProvider>
+        <Capture into={shared} />
+      </SharedVideoProvider>,
+    );
+
+    expect(foreign.isConnected, "the given element after the unmount").toBe(
+      false,
+    );
+    expect(host.classList.contains(PARKED), "the shared host parked").toBe(
+      true,
+    );
+    expect(pause).not.toHaveBeenCalled();
+  });
+
+  it("keeps the host shown while a second player is still mounted, and parks it once both have gone", () => {
+    // Asserts: the hook's return values; the shared host's parked class with two, one and no players; the elements pause was called on after each unmount; the element's parentElement throughout.
+    const shared: { video: HTMLVideoElement | null } = { video: null };
+
+    const { container, rerender } = render(
+      <SharedVideoProvider>
+        <Capture into={shared} />
+        <Placed key="a" />
+        <Placed key="b" />
+      </SharedVideoProvider>,
+    );
+    const host = sharedHost(container);
+    const element = shared.video;
+
+    expect(hosted, "the hook's return values").toEqual([true, true]);
+    expect(element?.parentElement, "the element's parent").toBe(host);
+    expect(host.classList.contains(PARKED), "parked with two players").toBe(
+      false,
+    );
+
+    rerender(
+      <SharedVideoProvider>
+        <Capture into={shared} />
+        <Placed key="b" />
+      </SharedVideoProvider>,
+    );
+
+    expect(host.classList.contains(PARKED), "parked with one player").toBe(
+      false,
+    );
+    expect(pause.mock.contexts, "paused by the one that left").toEqual([
+      element,
+    ]);
+
+    rerender(
+      <SharedVideoProvider>
+        <Capture into={shared} />
+      </SharedVideoProvider>,
+    );
+
+    expect(host.classList.contains(PARKED), "parked with none").toBe(true);
+    expect(pause.mock.contexts, "paused by each that left").toEqual([
+      element,
+      element,
+    ]);
+    expect(element?.parentElement, "the element's parent at the end").toBe(
+      host,
+    );
+  });
+
+  it("shows the host for a player mounted under StrictMode and parks it once the player leaves", () => {
+    // Asserts: the shared host's parked class after the mount and after the player's unmount; the element's parentElement then.
+    const shared: { video: HTMLVideoElement | null } = { video: null };
+
+    const { container, rerender } = render(
+      <StrictMode>
+        <SharedVideoProvider>
+          <Capture into={shared} />
+          <Placed />
+        </SharedVideoProvider>
+      </StrictMode>,
+    );
+    const host = sharedHost(container);
+
+    // StrictMode ran the layout effect, its clean-up and the effect again.
+    expect(host.classList.contains(PARKED), "parked with the player").toBe(
+      false,
+    );
+    expect(shared.video?.parentElement, "the element's parent").toBe(host);
+
+    rerender(
+      <StrictMode>
+        <SharedVideoProvider>
+          <Capture into={shared} />
+        </SharedVideoProvider>
+      </StrictMode>,
+    );
+
+    expect(host.classList.contains(PARKED), "parked once it left").toBe(true);
+    expect(shared.video?.parentElement, "the element's parent after").toBe(
+      host,
+    );
   });
 });

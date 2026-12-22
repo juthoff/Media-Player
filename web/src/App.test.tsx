@@ -22,9 +22,10 @@
  *    `Primary` and of any `<video>`, and the stored value under
  *    `DEVICE_TOKEN_KEY` (gone).
  * 5. A `hashchange` to another play route switches titles: the `status` role's
- *    text and the number of `<video>` elements right after the change, then
- *    the video's `src` and the level-2 heading's text once the second movie
- *    has loaded.
+ *    text, the number of `<video>` elements (one) and whether that is the
+ *    first title's (it is, kept in the page while the next loads, #120) right
+ *    after the change, then the video's `src` and the level-2 heading's text
+ *    once the second movie has loaded.
  * 6. Served under a Home Assistant Ingress prefix, every request and the
  *    stream URL take that prefix (#762, ADR 0032), the identity probe
  *    (#1583) included: that every `fetch` call's URL starts with the prefix,
@@ -339,10 +340,19 @@
  *     is answered with the server's own 401, the textbox `Device name`, the
  *     left `<video>`'s `src` attribute (none) and each `load()` call's
  *     element and `src` at the call (that one, once, none).
+ * 65. The element never leaves the page between two episodes (#120): on an
+ *     iPhone, Safari's own full-screen player belongs to it and closes when
+ *     it is detached. With episode B's stream URL held back, so its page
+ *     shows `Loading…`: A's `<video>`'s `isConnected` (true) and
+ *     `parentElement` (the one it had while A played) while B is loading and
+ *     once B's metadata loads, and that B's `<video>` is A's. Checked at each
+ *     step; that no commit takes it out and puts it back is
+ *     `player/Player.test.tsx`'s, which watches the document.
  *
  * jsdom implements no `load()`, which the play route's provider calls as it
- * unmounts, so every test stands it in with `stubMediaLoad`
- * (`testing/media.ts`); scenarios 63 and 64 read its record.
+ * unmounts, and no `pause()`, which its player calls as it leaves (#120), so
+ * every test stands them in with `stubMediaLoad` and `stubMediaPause`
+ * (`testing/media.ts`); scenarios 63 and 64 read the first's record.
  *
  * At the root (`/`) nothing is probed: scenario 7 pins zero `fetch` calls
  * with no token and scenario 2 exactly the three listings with one.
@@ -379,7 +389,7 @@ import { deferred, flush, nth } from "./testing/async";
 import { byWholeText } from "./testing/dom";
 import { jsonResponse, urlOf } from "./testing/fixtures";
 import { stubElementFullscreen } from "./testing/fullscreen";
-import { type MediaLoad, stubMediaLoad } from "./testing/media";
+import { type MediaLoad, stubMediaLoad, stubMediaPause } from "./testing/media";
 
 /**
  * The `localStorage` key the device token lives under. Spelled out rather
@@ -489,6 +499,8 @@ let loads: MediaLoad;
 
 beforeEach(() => {
   loads = stubMediaLoad();
+  // The player under that provider pauses the element as it leaves (#120).
+  stubMediaPause();
 });
 
 afterEach(() => {
@@ -880,7 +892,7 @@ describe("App", () => {
   );
 
   it("switches to the second movie, through Loading…, when the hash changes to its play route", async () => {
-    // Asserts: status text and video count right after the hashchange; video src and h2 text once loaded.
+    // Asserts: status text, video count and whether it is the first title's right after the hashchange; video src and h2 text once loaded.
     vi.stubGlobal("fetch", vi.fn<typeof fetch>(fakeServer));
     localStorage.setItem(DEVICE_TOKEN_KEY, SEEDED_TOKEN);
     window.location.hash = PLAY_HASH;
@@ -890,6 +902,7 @@ describe("App", () => {
         STREAM.url,
       ),
     );
+    const first = container.querySelector("video");
 
     act(() => {
       window.location.hash = SECOND_PLAY_HASH;
@@ -897,7 +910,11 @@ describe("App", () => {
     });
 
     expect(screen.getByRole("status").textContent).toBe("Loading…");
-    expect(container.querySelectorAll("video").length).toBe(0);
+    // The one <video> stays in the page while the next title loads (#120).
+    expect(container.querySelectorAll("video").length).toBe(1);
+    expect(container.querySelector("video"), "the first title's <video>").toBe(
+      first,
+    );
     await waitFor(() =>
       expect(container.querySelector("video")?.getAttribute("src")).toBe(
         SECOND_STREAM.url,
@@ -2058,10 +2075,13 @@ describe("App", () => {
      * metadata once its next episode is offered; its autoplay is refused, as
      * nothing has unlocked the element yet.
      *
+     * @param server - The stand-in server; {@link episodeServer} by default.
      * @returns Episode A's `<video>`.
      */
-    async function openEpisodeA(): Promise<HTMLVideoElement> {
-      renderPaired(EPISODE_A_HASH, episodeServer);
+    async function openEpisodeA(
+      server: typeof fetch = episodeServer,
+    ): Promise<HTMLVideoElement> {
+      renderPaired(EPISODE_A_HASH, server);
       const video = await videoWithSrc(STREAM_A.url);
       await screen.findByRole("link", { name: "Next episode" });
       setMedia(video, { currentTime: 0, duration: 1500, paused: true });
@@ -2201,6 +2221,37 @@ describe("App", () => {
         writtenAt: anyWrittenAt,
       });
       expect(video.currentTime).toBe(600);
+    });
+
+    it("keeps the video the viewer started in the page, under the same parent, while the next episode loads and once it plays", async () => {
+      // Asserts: episode A's <video>'s isConnected and parentElement while episode B shows Loading… and once B's metadata loads; that B's <video> is A's.
+      const policy = stubAutoplayPolicy();
+      const streamB = deferred<Response>();
+      /** {@link episodeServer}, holding episode B's stream URL back until the test answers it. */
+      const server: typeof fetch = (input, init) =>
+        urlOf(input).endsWith("/api/v1/items/episode/e-12/stream-url")
+          ? streamB.promise
+          : episodeServer(input, init);
+      const first = await openEpisodeA(server);
+      const parent = first.parentElement;
+      expect(parent, "the parent of episode A's <video>").not.toBeNull();
+      await pressPlay(policy, first);
+      reachUpNext(first);
+
+      policy.press(screen.getByRole("link", { name: "Play now" }));
+      expect(await screen.findByText("Loading…")).not.toBeNull();
+
+      expect(first.isConnected, "A's <video> while B loads").toBe(true);
+      expect(first.parentElement, "its parent while B loads").toBe(parent);
+
+      await act(async () => {
+        streamB.resolve(jsonResponse(200, STREAM_B));
+      });
+      const { video } = await loadEpisodeB(policy);
+
+      expect(video, "episode B's <video> is episode A's").toBe(first);
+      expect(first.isConnected, "A's <video> once B plays").toBe(true);
+      expect(first.parentElement, "its parent once B plays").toBe(parent);
     });
 
     it("gives a fresh video to a play route opened again after leaving the player for a page", async () => {

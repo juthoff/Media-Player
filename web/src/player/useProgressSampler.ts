@@ -124,8 +124,9 @@ export function useProgressSampler(
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pagehide", onPageHide);
-      // INVARIANT: the caller has detached the element by now (its layout
-      // clean-up runs first) but must leave `src` set, or this reads 0 (#108).
+      // INVARIANT: the caller has paused or detached the element by now (its
+      // layout clean-up runs first) but must leave `src` set, or this reads 0
+      // (#108).
       emitSample("unmount");
     };
   }, [emitSample]);

@@ -526,12 +526,16 @@
  * One `<video>` for a run of episodes (#108): WebKit unlocks sound per
  * element, so under a `SharedVideoProvider` every player plays on the
  * provider's element rather than one of its own:
- * 145. The player renders the provider's element, leaves it detached with
- *      its `src` when it unmounts, and the next player under that provider
- *      plays on it again: that the one `<video>` is the element
- *      `useSharedVideo` returns, its `isConnected` (false) and `src`
- *      attribute (the first URL) after the unmount, that the next player's
- *      one `<video>` is that element with the next URL as `src`, and the
+ * 145. The player plays on the provider's element, which stays in the
+ *      provider's host when the player unmounts (#120), parked, paused once
+ *      and with its `src`, and the next player under that provider plays on
+ *      it again: that the one `<video>` is the element `useSharedVideo`
+ *      returns; after the unmount its `isConnected` (true), its
+ *      `parentElement` (the `.player__video-host--shared`), that host's
+ *      class `player__video-host--parked` (present), the elements `pause`
+ *      was called on (that element, once) and its `src` attribute (the
+ *      first URL); that the next player's one `<video>` is that element with
+ *      the next URL as `src`, in the same host, no longer parked; and the
  *      elements `play` was called on after each player's first
  *      `loadedmetadata` (that element, then that element again).
  * 146. One player replaced by the next in a single commit, as the Up next
@@ -559,7 +563,9 @@
  * shared-video test by `stubMediaLoad` (`../testing/media.ts`), recording the
  * element and its `src` attribute at the call and resetting the position to
  * 0 as a browser's load does (scenario 145 pins the other half, a player
- * unmounted under a provider that stays keeping `src`):
+ * unmounted under a provider that stays keeping `src`). The `pause()` a
+ * player under a provider calls as it leaves (#120) is stood in the same way,
+ * by `stubMediaPause`, for every shared-video test:
  * 149. Unmounting the provider with a player on its element clears the URL
  *      and reloads the element once, after the URL is gone: the element's
  *      `src` attribute after the unmount (none), and each `load()` call's
@@ -574,6 +580,41 @@
  *      first player's `unmount` sample is taken (the first URL), after the
  *      swap (the next URL), and the number of `load()` calls (none).
  *
+ * The element never leaves the page while its provider lives (#120): on an
+ * iPhone, Safari's own full-screen player belongs to the element and closes
+ * when it is detached, so the provider holds it in a host of its own and a
+ * player only plays on it. "Never detached" is watched with a
+ * `MutationObserver` on the document (child lists, whole subtree), which sees
+ * a removal and re-insertion inside one commit that `isConnected` read
+ * afterwards would miss:
+ * 152. While a player is mounted, the element sits in the provider's host,
+ *      not in the player's stage, the host is not parked, the stage is marked
+ *      hosted and its own host is rendered empty: the element's
+ *      `parentElement` (the `.player__video-host--shared`), whether the
+ *      player's root contains it (no), that host's class
+ *      `player__video-host--parked` (absent), the root's class
+ *      `player--hosted` (present), and the child count of the root's own
+ *      `.player__video-host` (zero).
+ * 153. One player replaced by the next in a single commit, as the Up next
+ *      hand-over does, never takes the element out of the page: the nodes
+ *      the observer saw removed that are or hold the element (none), its
+ *      `isConnected` (true) and `parentElement` (the shared host) after the
+ *      swap, the host's parked class (absent), and the elements `pause` was
+ *      called on (that element, once, by the player that left).
+ * 154. The player's own, now empty, host is still the press surface: a mouse
+ *      click on it plays and a touch tap on it while playing hides the shown
+ *      controls: `play`'s call count after the click (one) and after the
+ *      tap (still one), and `player-overlay--hidden` after the tap
+ *      (present).
+ * 155. The subtitle `<track>` still lands inside the provider's element: the
+ *      `<track>` elements inside it (one) and its `src` (the Blob URL).
+ * 156. Outside a provider nothing changes: the player attaches its own
+ *      element to its own host while mounted and takes it out on unmount,
+ *      without pausing it itself: the element's `parentElement` (the root's
+ *      `.player__video-host`), the root's class `player--hosted` (absent),
+ *      and after the unmount the element's `isConnected` (false) and
+ *      `pause`'s call count (none).
+ *
  * Since the first load plays, every test that fires `loadedmetadata` stubs
  * `play`, which jsdom does not implement.
  */
@@ -587,7 +628,15 @@ import {
   within,
 } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { flush } from "../testing/async";
 import {
@@ -595,7 +644,11 @@ import {
   stubElementFullscreen,
   stubVideoFullscreen,
 } from "../testing/fullscreen";
-import { type MediaLoad, stubMediaLoad } from "../testing/media";
+import {
+  type MediaLoad,
+  stubMediaLoad,
+  stubMediaPause,
+} from "../testing/media";
 // Type-only, so this file still loads, and its other tests still run, before
 // that module exists.
 import type { NextUp } from "./nextEpisode";
@@ -4796,10 +4849,80 @@ describe("Player on a shared video (#108)", () => {
 
   beforeEach(() => {
     loads = stubMediaLoad();
+    // A player under a provider pauses the element as it leaves (#120); a
+    // test that counts those calls takes its own spy, which wins.
+    stubMediaPause();
   });
 
-  it("plays on the provider's element, leaves it detached with its src on unmount, and plays it again under the next player", () => {
-    // Asserts: the <video> is useSharedVideo's element; its isConnected and src after unmount; the next player's <video> and its src; the elements play was called on after each first loadedmetadata.
+  /** The class the provider's host carries while no player is mounted (#120). */
+  const PARKED = "player__video-host--parked";
+
+  /**
+   * Returns the provider's own host, failing the test if there is not exactly
+   * one.
+   *
+   * @param container - The element `render` mounted into.
+   * @returns The `.player__video-host--shared` element.
+   */
+  function sharedHost(container: HTMLElement): HTMLElement {
+    const hosts = container.querySelectorAll<HTMLElement>(
+      ".player__video-host--shared",
+    );
+    expect(hosts.length, "the provider's shared hosts").toBe(1);
+    const host = hosts[0];
+    if (host === undefined) {
+      throw new Error("expected a .player__video-host--shared");
+    }
+    return host;
+  }
+
+  /**
+   * Returns the player's own `.player__video-host`, the press surface,
+   * failing the test if there is none.
+   *
+   * @param root - The player's root.
+   * @returns The host inside the player's stage.
+   */
+  function ownHost(root: HTMLElement): HTMLElement {
+    const host = root.querySelector<HTMLElement>(".player__video-host");
+    if (host === null) {
+      throw new Error("expected a .player__video-host inside div.player");
+    }
+    return host;
+  }
+
+  /**
+   * Watches the whole document for removed nodes from now until the test
+   * finishes, so a node taken out and put back within one commit is seen.
+   *
+   * @returns A reader of every node removed so far, the records the observer
+   *   has not delivered yet included.
+   */
+  function watchRemovedNodes(): () => Node[] {
+    const removed: Node[] = [];
+    /**
+     * Notes the removed nodes of each record.
+     *
+     * @param records - The observer's mutation records.
+     */
+    const collect = (records: MutationRecord[]): void => {
+      for (const record of records) {
+        removed.push(...Array.from(record.removedNodes));
+      }
+    };
+    const observer = new MutationObserver(collect);
+    observer.observe(document, { childList: true, subtree: true });
+    onTestFinished(() => {
+      observer.disconnect();
+    });
+    return () => {
+      collect(observer.takeRecords());
+      return [...removed];
+    };
+  }
+
+  it("plays on the provider's element, which stays in the provider's host, parked, paused once and with its src, when the player unmounts, and plays it again under the next player", () => {
+    // Asserts: the <video> is useSharedVideo's element; after unmount its isConnected, parentElement, the host's parked class, the elements pause was called on, and src; the next player's <video>, its src, parent and the host's parked class; the elements play was called on after each first loadedmetadata.
     const playedOn: HTMLMediaElement[] = [];
     vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (
       this: HTMLMediaElement,
@@ -4807,6 +4930,9 @@ describe("Player on a shared video (#108)", () => {
       playedOn.push(this);
       return Promise.resolve();
     });
+    const pause = vi
+      .spyOn(HTMLMediaElement.prototype, "pause")
+      .mockImplementation(() => undefined);
     const shared: { video: HTMLVideoElement | null } = { video: null };
     /** Hands the provider's element to the test. */
     function CaptureSharedVideo(): null {
@@ -4832,7 +4958,13 @@ describe("Player on a shared video (#108)", () => {
         <CaptureSharedVideo />
       </SharedVideoProvider>,
     );
-    expect(video.isConnected).toBe(false);
+    expect(video.isConnected, "the element once its player left").toBe(true);
+    const host = sharedHost(container);
+    expect(video.parentElement, "the element's parent").toBe(host);
+    expect(host.classList.contains(PARKED), "the host parked").toBe(true);
+    expect(pause.mock.contexts, "the elements pause was called on").toEqual([
+      video,
+    ]);
     expect(video.getAttribute("src")).toBe(STREAM_URL);
 
     rerender(
@@ -4843,8 +4975,139 @@ describe("Player on a shared video (#108)", () => {
     );
     expect(onlyVideo(container), "the next player's <video>").toBe(video);
     expect(video.getAttribute("src")).toBe(nextUrl);
+    expect(video.parentElement, "the element's parent under the next").toBe(
+      host,
+    );
+    expect(host.classList.contains(PARKED), "the host parked").toBe(false);
     fireEvent.loadedMetadata(video);
     expect(playedOn).toEqual([video, video]);
+  });
+
+  it("leaves the element in the provider's host while mounted, unparked, its stage hosted and its own host empty", () => {
+    // Asserts: the element's parentElement and whether the root contains it; the host's parked class; the root's player--hosted class; the child count of the root's own .player__video-host.
+    stubPlayback();
+    const { container } = render(
+      <SharedVideoProvider>
+        <Player title="Episode 1" streamUrl={STREAM_URL} />
+      </SharedVideoProvider>,
+    );
+    const video = onlyVideo(container);
+    const root = playerRoot(container);
+
+    const host = sharedHost(container);
+    expect(video.parentElement, "the element's parent").toBe(host);
+    expect(root.contains(video), "the element inside the player's stage").toBe(
+      false,
+    );
+    expect(host.classList.contains(PARKED), "the host parked").toBe(false);
+    expect(root.classList.contains("player--hosted"), "the stage hosted").toBe(
+      true,
+    );
+    expect(ownHost(root).childElementCount, "the player's own host").toBe(0);
+  });
+
+  it("never takes the element out of the page when one player replaces the next in one commit, pausing it once and leaving the host unparked", () => {
+    // Asserts: the removed nodes that are or hold the element; its isConnected and parentElement after the swap; the host's parked class; the elements pause was called on.
+    const { pause } = stubPlayback();
+    const { container, rerender } = render(
+      <SharedVideoProvider>
+        <Player key="episode-1" title="Episode 1" streamUrl={STREAM_URL} />
+      </SharedVideoProvider>,
+    );
+    const video = onlyVideo(container);
+    const removed = watchRemovedNodes();
+
+    rerender(
+      <SharedVideoProvider>
+        <Player
+          key="episode-2"
+          title="Episode 2"
+          streamUrl="/stream/next.episode"
+        />
+      </SharedVideoProvider>,
+    );
+
+    expect(
+      removed().filter((node) => node === video || node.contains(video)),
+      "removed nodes that are or hold the element",
+    ).toEqual([]);
+    expect(video.isConnected, "the element after the swap").toBe(true);
+    const host = sharedHost(container);
+    expect(video.parentElement, "the element's parent").toBe(host);
+    expect(host.classList.contains(PARKED), "the host parked").toBe(false);
+    expect(pause.mock.contexts, "the elements pause was called on").toEqual([
+      video,
+    ]);
+  });
+
+  it("plays on a mouse click on the player's own host and hides the shown controls on a touch tap there", () => {
+    // Asserts: play's call count after the click and after the tap; player-overlay--hidden after the tap.
+    const { play } = stubPlayback();
+    const { container } = render(
+      <SharedVideoProvider>
+        <Player title="Episode 1" streamUrl={STREAM_URL} />
+      </SharedVideoProvider>,
+    );
+    const video = onlyVideo(container);
+    const root = playerRoot(container);
+    stubMedia(video, { currentTime: 0, duration: 5400, paused: true });
+    fireEvent.durationChange(video);
+    const surface = ownHost(root);
+
+    fireEvent.pointerDown(surface, { pointerType: "mouse" });
+    fireEvent.click(surface);
+    expect(play).toHaveBeenCalledTimes(1);
+
+    setPlaying(video, true);
+    expect(overlayHidden(root), "the controls before the tap").toBe(false);
+    fireEvent.pointerDown(surface, { pointerType: "touch" });
+    fireEvent.click(surface);
+    expect(overlayHidden(root), "the controls after the tap").toBe(true);
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it("puts the subtitle <track> inside the provider's element", () => {
+    // Asserts: the <track> elements inside the element and the src of the one.
+    stubPlayback();
+    const { container } = render(
+      <SharedVideoProvider>
+        <Player
+          title="Episode 1"
+          streamUrl={STREAM_URL}
+          subtitles={{
+            tracks: SUBTITLE_TRACKS,
+            selected: 0,
+            onSelect: vi.fn(),
+            src: SUBTITLE_SRC,
+            failed: false,
+          }}
+        />
+      </SharedVideoProvider>,
+    );
+
+    const tracks = onlyVideo(container).querySelectorAll("track");
+    expect(tracks).toHaveLength(1);
+    expect(tracks[0]?.getAttribute("src")).toBe(SUBTITLE_SRC);
+  });
+
+  it("outside a provider, attaches its own element to its own host and takes it out on unmount without pausing it itself", () => {
+    // Asserts: the element's parentElement; the root's player--hosted class; after unmount the element's isConnected and pause's call count.
+    const { pause } = stubPlayback();
+    const { container, unmount } = render(
+      <Player title="Film" streamUrl={STREAM_URL} />,
+    );
+    const video = onlyVideo(container);
+    const root = playerRoot(container);
+
+    expect(video.parentElement, "the element's parent").toBe(ownHost(root));
+    expect(root.classList.contains("player--hosted"), "the stage hosted").toBe(
+      false,
+    );
+
+    unmount();
+
+    expect(video.isConnected, "the element after the unmount").toBe(false);
+    expect(pause).not.toHaveBeenCalled();
   });
 
   it("records the replaced player's unmount sample at its own position before the next URL reloads the element", () => {
