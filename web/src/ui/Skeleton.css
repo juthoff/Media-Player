@@ -1,7 +1,7 @@
 /*
  * Loading skeletons (#1311): grey shapes where the content will be, swept by
  * a soft highlight. They share the real components' proportions — a 16:9
- * card or, in a grid of series, a 2:3 one (ADR 0046), the row's cards across, the billboard's text column — so nothing
+ * card or, in a row or grid of library titles, a 2:3 one (ADR 0047), the row's cards across, the billboard's text column — so nothing
  * jumps when the content arrives. Static under reduced motion. Tokens only;
  * see README.md.
  */
@@ -112,6 +112,19 @@
     calc(
       (100% - (var(--row-visible) - 1) * var(--space-2)) / var(--row-visible)
     );
+}
+
+/* A row of portrait cards (ADR 0047): about a third more across, as
+   TitleRow.css's portrait row fits, each the 2:3 card below. */
+.skeleton--row.skeleton--portrait {
+  --row-visible-portrait: calc(var(--row-visible) * 1.3);
+}
+
+.skeleton--row.skeleton--portrait .skeleton__card {
+  flex-basis: calc(
+    (100% - (var(--row-visible-portrait) - 1) * var(--space-2)) /
+      var(--row-visible-portrait)
+  );
 }
 
 /* A grid: the browse page's columns. */

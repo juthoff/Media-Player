@@ -49,8 +49,11 @@ export function HomePage(): ReactElement {
           <>
             <BillboardSkeleton />
             <div className="home__rows">
-              <RowSkeleton />
-              <RowSkeleton />
+              {/* Portrait, as every library row is (ADR 0047). Continue
+                  watching, the one landscape row, is there only for a
+                  household with something in progress. */}
+              <RowSkeleton shape="portrait" />
+              <RowSkeleton shape="portrait" />
             </div>
           </>
         }

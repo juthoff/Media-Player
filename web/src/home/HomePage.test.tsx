@@ -66,6 +66,10 @@
  * 13. Continue watching keeps its own cards: the `Continue watching`
  *     region's `title-row--portrait` class (absent) and its number of
  *     `.title-card--portrait` (zero).
+ * 14. The rows' skeletons take the portrait shape of the library rows they
+ *     stand for (#117): while the library loads, the number of
+ *     `.skeleton--row` elements (exactly two) and each one's
+ *     `skeleton--portrait` class (present).
  *
  * Out of scope: how rows are built (`library/buildRows.test.ts`), the
  * billboard itself (`Billboard.test.tsx`), the cards' props
@@ -333,6 +337,17 @@ describe("HomePage", () => {
     await waitFor(() =>
       expect(screen.getByRole("status").textContent).toBe(LOADING),
     );
+  });
+
+  it("draws exactly two row skeletons while the library loads, both portrait", () => {
+    // Asserts: count of .skeleton--row; each one's skeleton--portrait class.
+    const { container } = renderHome(pendingClient());
+
+    const rows = Array.from(container.querySelectorAll(".skeleton--row"));
+    expect(rows.length).toBe(2);
+    expect(
+      rows.map((row) => row.classList.contains("skeleton--portrait")),
+    ).toEqual([true, true]);
   });
 
   it("keeps its loading status mounted, emptied, once the library arrives", async () => {

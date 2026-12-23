@@ -25,7 +25,7 @@ watching, Recently added (#1313), the library's common genres, every movie and e
 
 ```
 <LibraryProvider> ──useLibrary()──► <HomePage/> ──► library/<LibraryGate skeleton/>
-                                      ├── loading ──► ui/<BillboardSkeleton/>, two <RowSkeleton/>s
+                                      ├── loading ──► ui/<BillboardSkeleton/>, two portrait <RowSkeleton/>s
                                       │               + "Loading the library…" in the gate's
                                       │                 persistent hidden status (#1321)
                                       ├── error ────► ui/<LoadFailure/> + Try again ──► retry()
