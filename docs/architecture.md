@@ -34,6 +34,8 @@ and composes each poster a second time into the 2:3 portrait a series' `posterIm
 ([0046](decisions/0046-a-series-card-is-portrait-and-shows-the-poster.md), #86),
 and a film's poster file into the same portrait, which a movie's `posterImageId` names
 ([0047](decisions/0047-every-title-card-is-a-portrait-cover.md), #109),
+or, for a film with no poster file, the cover art its MP4 or M4V carries, which the probe
+finds and records (#111),
 and converts each text subtitle track — embedded or a
 sidecar — to the WebVTT a scan caches beside it
 ([0019](decisions/0019-select-tracks-in-the-player-and-convert-subtitles-once-at-scan-time.md),

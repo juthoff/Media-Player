@@ -296,7 +296,8 @@ type covers struct {
 	claimed map[posterKey]struct{}
 	// cache is the thumbnail cache directory, opened and checked by
 	// tightenThumbnailDir, which every cover is looked up in and written
-	// through. Nil when there is no poster to compose, and when this scan
+	// through. Nil when there is no poster and no film's embedded cover to
+	// compose, and when this scan
 	// cannot compose any: cover then keeps what each poster's row holds.
 	// close closes it.
 	cache *os.Root
@@ -315,8 +316,9 @@ type covers struct {
 // coverTally is what one root's posters came to in one scan, as covers.close
 // reports it (#86): a series left on its episode frame is otherwise silent
 // about why. The four outcomes count posters, each once, since settle
-// remembers a poster's answer; series, seasons and movies count the rows a
-// picture reached.
+// remembers a poster's answer, and the embedded covers films were asked for,
+// each once, since a film asks once; series, seasons and movies count the
+// rows a picture reached.
 type coverTally struct {
 	// composed is the posters ffmpeg made a picture of this scan, the cover
 	// or the portrait.
@@ -333,8 +335,13 @@ type coverTally struct {
 	series int
 	// seasons is the season rows given a cover, their own or their series'.
 	seasons int
-	// movies is the film rows given a poster's portrait (ADR 0047).
+	// movies is the film rows given a portrait, a poster file's or their own
+	// embedded cover's (ADR 0047).
 	movies int
+	// embedded is how many of those took the cover art their video carries
+	// (#111). Such a cover is counted among the four outcomes as a poster is,
+	// though posters, the files the walk saw, does not include it.
+	embedded int
 }
 
 // openCovers gathers the posters the walk collected under one root,
@@ -355,7 +362,8 @@ type coverTally struct {
 // its episode frame, so a series does not go on naming the frame of an
 // episode that has left for as long as the server lacks ffmpeg (#374's rule).
 //
-// A root with no poster at all gets an empty covers, on the same terms.
+// A root with no poster at all, and no film carrying a cover of its own
+// (anyEmbeddedCover), gets an empty covers, on the same terms.
 //
 // A season folder the walk skipped — unreadable, or nested too deep — needs no
 // rule of its own here (#91): its files never reach rp.current, so the parse
@@ -372,7 +380,9 @@ func (rp *rootPass) openCovers(ctx context.Context) *covers {
 		}
 		return nil
 	}
-	if len(rp.walked.posters) == 0 {
+	// A film's embedded cover is composed through the same cache, so a root
+	// with no poster file still opens it where a film carries one (#111).
+	if len(rp.walked.posters) == 0 && !rp.anyEmbeddedCover() {
 		return &covers{rp: rp}
 	}
 
@@ -394,6 +404,17 @@ func (rp *rootPass) openCovers(ctx context.Context) *covers {
 		return &covers{posters: posters, rp: rp}
 	}
 	return &covers{posters: posters, settled: make(map[posterKey]settledCover), cache: cache, rp: rp}
+}
+
+// anyEmbeddedCover reports whether any film this scan routed carries cover art
+// covers.embedded could compose, read from the rows and costing no I/O.
+func (rp *rootPass) anyEmbeddedCover() bool {
+	for _, file := range rp.routes.movies {
+		if hasEmbeddedCover(file) {
+			return true
+		}
+	}
+	return false
 }
 
 // postersByKey returns the posters the walk saw, each under the season,
@@ -519,12 +540,14 @@ func (c *covers) claim(keys []posterKey) {
 }
 
 // close releases the cache directory openCovers opened, and logs what the
-// root's posters came to when it had any (#86). It accepts a nil receiver and
-// one with no directory.
+// root's posters came to when it had any (#86), or when a film's embedded
+// cover was asked about (#111). It accepts a nil receiver and one with no
+// directory.
 //
-// The line is the only place a scan says a poster was found and used: a
-// composed cover logs nothing of its own, and without it a series left on its
-// frame cannot be told from one whose poster was never seen.
+// The line is the only place a scan says a poster or an embedded cover was
+// found and used: a composed picture logs nothing of its own, and without it
+// a series left on its frame cannot be told from one whose poster was never
+// seen.
 func (c *covers) close() {
 	if c == nil {
 		return
@@ -532,7 +555,9 @@ func (c *covers) close() {
 	if c.cache != nil {
 		_ = c.cache.Close()
 	}
-	if len(c.posters) == 0 {
+	// A root with no poster file says nothing unless a film's embedded cover
+	// was asked about, which is all its tally can then hold.
+	if len(c.posters) == 0 && c.tally == (coverTally{}) {
 		return
 	}
 	// No context: close is deferred past the scan's own, which may be done.
@@ -545,7 +570,8 @@ func (c *covers) close() {
 		"kept", c.tally.kept,
 		"series", c.tally.series,
 		"seasons", c.tally.seasons,
-		"movies", c.tally.movies)
+		"movies", c.tally.movies,
+		"embedded", c.tally.embedded)
 }
 
 // resolve is what a season row's ImageID should hold: the cover of the poster
@@ -690,10 +716,12 @@ func (c *covers) series(
 // movie is what a film's row's PosterID should hold (ADR 0047): the portrait
 // of the <video name>-poster beside the video at relPath, else of the
 // poster, folder or cover in its folder where alone says the folder holds no
-// other film and is not the root, else nil.
+// other film and is not the root, else of the cover art the video itself
+// carries (embedded, #111), else nil. file is the film's video.
 //
-// The first of those that is there decides, as in resolve: a refused one
-// leaves the film with no portrait rather than falling back to the folder's.
+// The first poster file that is there decides, as in resolve: a refused one
+// leaves the film with no portrait rather than falling back to the folder's
+// or to the embedded cover, which is asked only when no poster file is there.
 // One that could not be judged this scan keeps stored, and so does a nil
 // receiver. In a series root the caller never says alone (#113): a folder's
 // poster there is the series' or the season's, and a film has only the one
@@ -701,10 +729,11 @@ func (c *covers) series(
 // stays its frame, so no 16:9 cover is made for it (moviePortrait).
 //
 // The error is library.ImageID's for a key it refuses, passed through bare.
-func (c *covers) movie(ctx context.Context, relPath string, alone bool, stored *string) (*string, error) {
+func (c *covers) movie(ctx context.Context, file library.MediaFile, alone bool, stored *string) (*string, error) {
 	if c == nil {
 		return stored, nil
 	}
+	relPath := file.RelativePath
 	// INVARIANT: built as filmPosterFor and moviePosterFor build them, case as written, or no
 	// poster is found; that never keys the root, so neither is it claimed here.
 	keys := []posterKey{{movieFile: strings.TrimSuffix(relPath, path.Ext(relPath))}}
@@ -712,8 +741,11 @@ func (c *covers) movie(ctx context.Context, relPath string, alone bool, stored *
 		keys = append(keys, posterKey{movieFolder: dir})
 	}
 	ids, outcome, found, err := c.first(ctx, keys)
-	if err != nil || !found {
+	if err != nil {
 		return nil, err
+	}
+	if !found {
+		return c.embedded(ctx, file, stored)
 	}
 	switch outcome {
 	case coverReady:
@@ -722,6 +754,76 @@ func (c *covers) movie(ctx context.Context, relPath string, alone bool, stored *
 	case coverRefused:
 		return nil, nil
 	default:
+		return stored, nil
+	}
+}
+
+// hasEmbeddedCover reports whether file carries cover art this server will
+// compose into a portrait: the probe recorded an attached picture for it, and
+// its container is one media.ComposeEmbeddedPortrait demuxes, the MP4 family.
+// A Matroska attachment is not read (ADR 0047).
+func hasEmbeddedCover(file library.MediaFile) bool {
+	return file.CoverStreamIndex != nil && media.ExtractableContainer(file.Container)
+}
+
+// embedded is what a film's row's PosterID should hold when no poster file
+// was found for it (#111, ADR 0047): the portrait of the cover art its own
+// video carries, else nil. file is the film's video and stored what its row
+// holds.
+//
+// It is moviePortrait with the video where the poster file was. The
+// identifier is derived from the video's own path, size and modification time
+// under media.EmbeddedPortraitRecipe, so an unchanged film is a cache hit that
+// costs one stat, a changed one gets a new identifier, and only a miss runs
+// ffmpeg. The stream is the one the probe recorded, read back from the file's
+// row, so a film with no cover costs nothing at all.
+//
+// A cover ffmpeg refuses leaves the film with no portrait, with picture's
+// warning, which names the video and this recipe, every scan for as long as
+// the file stays as it is. One that could not be judged this scan keeps
+// stored. Nothing is remembered in settled: a film asks once a scan.
+//
+// The error is library.ImageID's for a key it refuses, passed through bare.
+func (c *covers) embedded(ctx context.Context, file library.MediaFile, stored *string) (*string, error) {
+	if !hasEmbeddedCover(file) {
+		return nil, nil
+	}
+	// The walk's own stat of the video, which the row was written from.
+	video := walkedPoster{
+		relPath: file.RelativePath,
+		size:    file.SizeBytes,
+		modTime: file.ModTime,
+		statted: true,
+	}
+	if !c.composable(ctx, video) {
+		if ctx.Err() == nil {
+			c.tally.kept++
+		}
+		return stored, nil
+	}
+	stream := *file.CoverStreamIndex
+	thumbnailer := c.rp.scanner.thumbnailer
+	id, outcome, made, err := c.picture(ctx, video, media.EmbeddedPortraitRecipe,
+		func(ctx context.Context, rootPath, relPath string) ([]byte, error) {
+			return thumbnailer.ComposeEmbeddedPortrait(ctx, rootPath, relPath, stream)
+		})
+	if err != nil {
+		return nil, err
+	}
+	switch outcome {
+	case coverReady:
+		c.count(made)
+		c.tally.embedded++
+		c.tally.movies++
+		return &id, nil
+	case coverRefused:
+		c.tally.refused++
+		return nil, nil
+	default:
+		// A cancelled scan is not an answer, and is not counted as one.
+		if ctx.Err() == nil {
+			c.tally.kept++
+		}
 		return stored, nil
 	}
 }
@@ -896,6 +998,8 @@ func (c *covers) count(made bool) {
 // why not where it cannot: a cancelled scan, no cache directory (said once
 // for the root, since it is true of every poster in it, #86) or a poster the
 // walk could not stat. Each leaves the poster's row as it is: coverKept.
+// poster is a poster file, or a film's video standing in for one where its
+// embedded cover is asked for (covers.embedded).
 func (c *covers) composable(ctx context.Context, poster walkedPoster) bool {
 	rp := c.rp
 	if ctx.Err() != nil {
@@ -922,7 +1026,9 @@ func (c *covers) composable(ctx context.Context, poster walkedPoster) bool {
 // compose makes and recipe names, composing and caching it first if the cache
 // does not hold it. made reports whether ffmpeg ran for it. It is cover's
 // step for one of a poster's two pictures, and classifies a failure as cover
-// documents.
+// documents. covers.embedded hands it a film's video as poster: its warnings
+// then name the video under file and media.EmbeddedPortraitRecipe under
+// recipe, which is what tells them from a poster file's.
 func (c *covers) picture(
 	ctx context.Context,
 	poster walkedPoster,

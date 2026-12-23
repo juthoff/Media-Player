@@ -54,10 +54,23 @@ no poster reaches the film.
 
 **Art embedded in the video is the fallback.** Where a film has no sidecar poster, a scan extracts
 the cover its file carries: an MP4 or M4V `covr` atom, which `ffprobe` reports as a video stream
-with `disposition.attached_pic`, or a Matroska attachment named `cover.jpg` or `cover.png`. It goes
-through the same bounded ffmpeg run into the same portrait. Where both exist, the sidecar wins: it
-is what the household put beside the film, and the same precedence Kodi and Jellyfin give local
-images over embedded ones.
+with `disposition.attached_pic`. It goes through the same bounded ffmpeg run into the same
+portrait. Where both exist, the sidecar wins: it is what the household put beside the film, and
+the same precedence Kodi and Jellyfin give local images over embedded ones.
+
+As shipped for #111: the probe records the first attached picture that is a JPEG or a PNG as
+`media_file.cover_stream_index`, so a film without one costs no ffmpeg run to find that out. The
+portrait is cached under a recipe of its own and an identifier derived from the video's path, size
+and modification time, so it is composed once and again only when the file changes. The embedded
+cover is asked only when no poster file is found: a poster file that is there and refused leaves
+the film with no portrait, as it does without embedded art. A Movie-tagged film in a series root
+takes its embedded cover on the same terms; an episode's is not read. Migration `0024` clears
+`probed_at` on every film's file, so the first scan after it probes each film once to find its
+cover and composes one portrait per film that has one and no poster file.
+
+This decision first named a Matroska attachment, `cover.jpg` or `cover.png`, as a second source.
+That is dropped until the scanner indexes Matroska at all: it indexes `.mp4` and `.m4v` only, so
+no film could reach it, and an attachment is read by another ffmpeg path than an attached picture.
 
 **Every card is portrait.** The home rows and the Movies, Series and search grids draw every card
 as a portrait showing the title's `posterImageId`, whatever the list holds. A title without one
@@ -81,5 +94,9 @@ shows its frame cropped to fill the portrait card, so a row keeps one shape.
   unchanged. The first scan after this ships composes the portrait of every film poster.
 - A movie root's `poster.jpg` at the root itself, and a folder poster in a folder of several films,
   are still reported as unmatched.
+- A film with embedded art and no poster file costs one ffmpeg run over its video the first time,
+  which reads the file's index and the picture, not the film.
+- The scan after migration `0024` probes every film again, once. A film ffprobe now refuses loses
+  its title until a probe succeeds, as on a full scan.
 - Until the client part lands, `posterImageId` on a film is served and not yet shown.
 - Search results reflow as the household types, which 0046 avoided by keeping them landscape.

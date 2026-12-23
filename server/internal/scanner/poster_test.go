@@ -410,6 +410,88 @@
 //     precondition), the lines the fake ffmpeg's log gained, and
 //     Movie.PosterID, ImageID and UpdatedAt across the rescan
 //
+// A film's embedded cover (#111, ADR 0047): a film no poster file reaches
+// takes the portrait of the cover art its own video carries, the stream the
+// probe stored as MediaFile.CoverStreamIndex, composed by
+// media.Thumbnailer.ComposeEmbeddedPortrait and cached under an identifier
+// derived under media.EmbeddedPortraitRecipe from the video's path, size and
+// modification time. The fake ffprobe prints trailingCoverArtStream, the cover
+// at stream index 2, for the films that carry one, and the fake ffmpeg logs
+// each embedded run (a portrait graph over a -map) with the -map it got.
+// TestEmbeddedMoviePortraits, over movie roots:
+//  70. a film with an embedded cover in a root holding no poster file at all
+//     takes the cover's portrait and keeps its frame — checks:
+//     MediaFile.CoverStreamIndex (a precondition), Movie.PosterID against
+//     the identifier recomputed under media.EmbeddedPortraitRecipe from the
+//     video's stored path, size and modification time, Movie.ImageID against
+//     the frame's (derivedImageID), that the two differ, the bytes cached
+//     under the portrait, the embedded runs by -map and video (one, 0:2), and
+//     the root's unmatched_file rows
+//  71. that root's summary counts the embedded cover — checks: the number of
+//     posterSummaryMessage records, and the record's level, library, posters
+//     (0), embedded (1) and movies (1)
+//  72. a <stem>-poster beats the embedded cover — checks: Movie.PosterID
+//     against the stem poster's recomputed portrait identifier, the embedded
+//     runs (none), and that nothing is cached under the embedded identifier
+//  73. a refused stem poster leaves the film with no portrait and the embedded
+//     cover unasked — for a poster refused whole and one whose portrait run
+//     alone is refused — checks: Movie.PosterID (nil), the embedded runs
+//     (none), and that nothing is cached under the embedded identifier
+//  74. a folder poster beats the embedded cover of the one film in its folder
+//     — checks: Movie.PosterID against the folder poster's recomputed
+//     portrait identifier, and the embedded runs (none)
+//  75. two films in one folder with a folder poster that is neither's each
+//     take their own embedded cover — checks: Movie.PosterID of both against
+//     each video's recomputed embedded identifier, that the two differ, and
+//     the embedded runs (one per video, each 0:2)
+//  76. a film with no embedded cover and no poster has no portrait (guard:
+//     passes before and after #111) — checks: MediaFile.CoverStreamIndex
+//     (nil, a precondition), Movie.PosterID (nil), and the embedded runs
+//     (none)
+//  77. an unchanged rescan neither composes the embedded cover again nor
+//     rewrites the film — checks: Movie.PosterID after the first scan (a
+//     precondition), the lines the fake ffmpeg's log gained on the rescan,
+//     and Movie.PosterID, ImageID and UpdatedAt across it
+//  78. a film whose video changed gets a new embedded portrait and the old one
+//     is swept — checks: Movie.PosterID against the identifier recomputed from
+//     the rewritten video's row and against the first scan's, the embedded
+//     runs the rescan made (one, 0:2), and the presence of the new and the old
+//     portrait in the cache after that rescan
+//  79. an embedded cover ffmpeg refuses leaves the film with no portrait,
+//     warns naming the video, fails nothing, and is asked again on the next
+//     scan — checks: Status.State, Movie.PosterID (nil), Movie.ImageID against
+//     the frame's, the WARN records whose file attribute is the video's
+//     relative path, the root's unmatched_file rows, the embedded runs each
+//     of two scans made (one each), and that nothing is cached under the
+//     embedded identifier
+//  80. a poster file added beside a film showing its embedded cover takes
+//     over, and removing it gives the embedded cover back — checks:
+//     Movie.PosterID after each of three scans, and the embedded runs of the
+//     scan that finds the poster (none)
+//  81. a film whose embedded cover could not be judged keeps the portrait it
+//     has — for a scan with no ffmpeg, an embedded run killed by a signal, and
+//     a Thumbnailer whose ffmpeg cannot compose posters, each after the video
+//     changed so the cache cannot answer — checks: Status.State,
+//     Movie.PosterID against the first scan's, and that a file is still cached
+//     under it
+//  82. a film whose container is not of the MP4 family gets no embedded run
+//     though its probe reports a cover (guard: passes before and after #111)
+//     — checks: MediaFile.Container and CoverStreamIndex (preconditions),
+//     Movie.PosterID (nil), and the embedded runs (none)
+//
+// TestSeriesRootEmbeddedPortraits, over a series root:
+//  83. a Movie-tagged film in a season folder with no <video name>-poster takes
+//     its embedded cover, and the season keeps its folder's poster — checks:
+//     Movie.PosterID against the recomputed embedded identifier, the embedded
+//     runs (one, 0:2), and Season.ImageID and Season.PosterID against the
+//     folder poster's cover and portrait
+//  84. an episode whose probe reports a cover gets nothing from it (guard:
+//     passes before and after #111) — checks: MediaFile.CoverStreamIndex (a
+//     precondition), the embedded runs (none), Season.ImageID,
+//     Season.PosterID and Series.PosterID (nil), Series.ImageID against the
+//     episode's frame, and that nothing is cached under the identifier the
+//     embedded recipe would give the episode
+//
 // Out of scope:
 //   - That a truncated walk, or one that spent its pruned-byte budget, leaves
 //     a stored season cover in place. Either walk takes a root far larger than
@@ -494,6 +576,20 @@
 //     rules scenarios 52 to 59 pin; #113 changes only which files are a
 //     film's poster, which poster_internal_test.go's scenario 18 tables at
 //     every depth.
+//   - For a film's embedded cover (scenarios 70 to 84): a cancelled scan, a
+//     timeout and a cache write that fails during the embedded run, the other
+//     ways it is not judged. Scenario 81's signal ends in the same outcome as
+//     each, the stored portrait kept, as scenario 47's does for a poster's.
+//   - The wording of the warning for a refused embedded cover: scenario 79
+//     asserts a WARN record naming the video, not its msg, for the reason
+//     given above for a refused poster.
+//   - The summary's composed, cached and refused counts for an embedded
+//     cover: the spec adds embedded beside movies and says nothing of whether
+//     the other counts, which count poster files, take it in.
+//   - The argv of the embedded run beyond its -map, and what the portrait
+//     looks like: internal/media's poster_test.go and poster_internal_test.go.
+//   - A truncated walk with an embedded cover: covers.movie keeps stored under
+//     a nil covers before it asks anything, which poster_internal_test.go pins.
 package scanner_test
 
 import (
@@ -4738,6 +4834,747 @@ func TestSeriesRootMoviePosters(t *testing.T) {
 			t.Errorf("Movie{Ein Film}.UpdatedAt moved from %v to %v across a rescan of an untouched library, "+
 				"want it unchanged — a film whose row would not change is not written", before.UpdatedAt,
 				after.UpdatedAt)
+		}
+	})
+}
+
+// filmCoverDocument is the probe document of a playable MP4 that carries an
+// embedded cover: trailingCoverArtStream, at stream index 2 behind the feature
+// and its sound (#111).
+func filmCoverDocument() string {
+	return probeJSON(mp4Format(defaultDuration), h264Stream, aacStream, trailingCoverArtStream)
+}
+
+// movieKindTagsWithCover is movieKindTags for a file that also carries an
+// embedded cover, trailingCoverArtStream: a film in a series root with cover
+// art of its own (#113, #111).
+func movieKindTagsWithCover(title string) string {
+	return probeJSON(taggedMP4Format(fmt.Sprintf(`{"media_type":"9","title":%q}`, title)),
+		h264Stream, aacStream, trailingCoverArtStream)
+}
+
+// embeddedPortraitID recomputes the identifier of the portrait a scan should
+// compose from the cover embedded in the video at relPath (#111):
+// library.ImageID under media.EmbeddedPortraitRecipe, from the video's path
+// below the root and the size and modification time its media_file row holds,
+// as derivedImageID derives the frame's. It derives under testImageIDKey.
+func embeddedPortraitID(t *testing.T, db *storage.DB, libraryID, relPath string) string {
+	t.Helper()
+
+	file := mediaFileAt(t, db, libraryID, relPath)
+	id, err := library.ImageID(testImageIDKey, media.EmbeddedPortraitRecipe, libraryID, relPath,
+		file.SizeBytes, file.ModTime.UnixNano())
+	if err != nil {
+		t.Fatalf("library.ImageID(%q) = %v, want an identifier", relPath, err)
+	}
+	return id
+}
+
+// requireCoverStream fails the test now unless the index holds a cover stream
+// for the video at relPath, and returns the -map operand an embedded run of it
+// must carry, "0:<MediaFile.CoverStreamIndex>". Without one the fixture does
+// not stage the cover the scenario is about.
+func requireCoverStream(t *testing.T, db *storage.DB, libraryID, relPath string) string {
+	t.Helper()
+
+	file := mediaFileAt(t, db, libraryID, relPath)
+	if file.CoverStreamIndex == nil {
+		t.Fatalf("MediaFile{%s}.CoverStreamIndex is nil, want the cover the probe document carries — there "+
+			"is no embedded cover for the rest of this scenario to compose", relPath)
+	}
+	return fmt.Sprintf("0:%d", *file.CoverStreamIndex)
+}
+
+// checkEmbeddedRuns fails the test unless the fake ffmpeg ran exactly the
+// embedded-portrait compositions in want, in any order. got is
+// fakeFFmpeg.embeddedRuns or a slice of it.
+func checkEmbeddedRuns(t *testing.T, label string, got []embeddedRun, want ...embeddedRun) {
+	t.Helper()
+
+	render := func(runs []embeddedRun) []string {
+		out := make([]string, 0, len(runs))
+		for _, run := range runs {
+			out = append(out, run.mapped+" of "+run.name)
+		}
+		slices.Sort(out)
+		return out
+	}
+	if gotRuns, wantRuns := render(got), render(want); !slices.Equal(gotRuns, wantRuns) {
+		t.Errorf("%s composed embedded covers %q, want %q — a film's own cover is composed only when no "+
+			"poster file reaches it and the cache does not hold its portrait, from the stream the probe "+
+			"stored", label, gotRuns, wantRuns)
+	}
+}
+
+// embeddedRunsAfter returns the embedded-portrait compositions the fake ran
+// since a scenario took earlier, as extractionsAfter does for every run.
+func embeddedRunsAfter(t *testing.T, fake *fakeFFmpeg, earlier []embeddedRun) []embeddedRun {
+	t.Helper()
+
+	all := fake.embeddedRuns(t)
+	if len(all) < len(earlier) {
+		t.Fatalf("the fake ffmpeg's embedded-portrait log went from %d lines to %d; it only ever grows",
+			len(earlier), len(all))
+	}
+	return all[len(earlier):]
+}
+
+// warningsNaming returns every WARN record recorder holds whose file
+// attribute is file, decoded into maps in the order they were written.
+func warningsNaming(t *testing.T, recorder *logRecorder, file string) []map[string]any {
+	t.Helper()
+
+	var found []map[string]any
+	for line := range strings.Lines(recorder.written()) {
+		fields := map[string]any{}
+		if err := json.Unmarshal([]byte(line), &fields); err != nil {
+			t.Fatalf("decoding the log record %q: %v", line, err)
+		}
+		if fields["level"] == "WARN" && fields["file"] == file {
+			found = append(found, fields)
+		}
+	}
+	return found
+}
+
+// requireEmbeddedPortrait fails the test now unless a film names want, its
+// embedded cover's portrait: the precondition of every scenario about what a
+// later scan does to the portrait the first one gave.
+func requireEmbeddedPortrait(t *testing.T, subject string, got *string, want string) {
+	t.Helper()
+
+	if got == nil || *got != want {
+		t.Fatalf("after the first scan %s.PosterID = %s, want %q — the scan composed no portrait from the "+
+			"film's embedded cover, so there is nothing for the rest of this scenario to keep, move or clear",
+			subject, show(got), want)
+	}
+}
+
+// TestEmbeddedMoviePortraits covers scenarios 70 to 82. See the file header.
+func TestEmbeddedMoviePortraits(t *testing.T) {
+	t.Parallel()
+
+	// film is the video every scenario but two indexes, filmName its base
+	// name, which the fakes key on, and stemPoster and folderPoster the two
+	// poster files a scenario may put beside it.
+	const (
+		film         = "Film (2001)/Film (2001).mp4"
+		filmName     = "Film (2001).mp4"
+		stemPoster   = "Film (2001)/Film (2001)-poster.jpg"
+		folderPoster = "Film (2001)/poster.jpg"
+	)
+
+	t.Run("a film with an embedded cover in a root with no poster file takes the cover's portrait", func(t *testing.T) {
+		// Attributes checked: MediaFile.CoverStreamIndex (a precondition),
+		// Movie.PosterID against the recomputed embedded identifier,
+		// Movie.ImageID against the frame's, that they differ, the bytes cached
+		// under the portrait, the embedded runs, and the root's unmatched_file
+		// rows.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		films := writeTree(t, film)
+		probe.printsDocumentFor(t, filmName, filmCoverDocument())
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+
+		requireCompleted(t, "the scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+		mapped := requireCoverStream(t, db, roots[0].ID, film)
+		movie := movieNamed(t, db, roots[0].ID, "Film")
+		portrait := embeddedPortraitID(t, db, roots[0].ID, film)
+		checkPosterID(t, "Movie{Film}", movie.PosterID, portrait,
+			"no poster file reaches the film, so its own embedded cover is its portrait, named from the video's "+
+				"path, size and time under media.EmbeddedPortraitRecipe (#111)")
+		checkImageID(t, "Movie{Film}", movie.ImageID, derivedImageID(t, db, roots[0].ID, film))
+		if movie.ImageID != nil && movie.PosterID != nil && *movie.ImageID == *movie.PosterID {
+			t.Errorf("Movie{Film}.ImageID and PosterID are both %q, want the frame and the portrait: the "+
+				"embedded cover never stands in for the frame (ADR 0047)", *movie.PosterID)
+		}
+		if !cachedFrameExists(t, cacheDir, portrait) {
+			t.Errorf("nothing is cached under %q, the portrait the film should name — getImage would answer "+
+				"404 for its card", portrait)
+		} else if got := cachedFrame(t, cacheDir, portrait); !bytes.Equal(got, cannedJPEG) {
+			t.Errorf("the bytes cached under %q are %q, want the JPEG ffmpeg wrote, %q", portrait, got, cannedJPEG)
+		}
+		checkEmbeddedRuns(t, "the scan", ffmpeg.embeddedRuns(t), embeddedRun{mapped: mapped, name: filmName})
+		checkNothingReported(t, db, roots[0].ID)
+	})
+
+	t.Run("a root whose only portrait is an embedded cover logs a summary counting it", func(t *testing.T) {
+		// Attributes checked: the number of summary records, and the record's
+		// level, library, posters, embedded and movies.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		films := writeTree(t, film)
+		probe.printsDocumentFor(t, filmName, filmCoverDocument())
+		seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+		s, recorder := recordingThumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the scan", runScan(t, s, scanner.Request{}))
+
+		summaries := posterSummaries(t, recorder)
+		if len(summaries) != 1 {
+			t.Fatalf("the scan logged %d %q records, want 1 — a root with no poster file still says what "+
+				"became of the embedded cover it used:\n%s", len(summaries), posterSummaryMessage, recorder.written())
+		}
+		checkPosterSummary(t, "the scan", summaries[0], "Filme", map[string]int{
+			"posters": 0, "embedded": 1, "movies": 1,
+		})
+	})
+
+	t.Run("a stem poster beats the embedded cover", func(t *testing.T) {
+		// Attributes checked: Movie.PosterID against the stem poster's
+		// recomputed portrait identifier, the embedded runs, and that nothing
+		// is cached under the embedded identifier.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		films := writeTree(t, film)
+		probe.printsDocumentFor(t, filmName, filmCoverDocument())
+		writePosters(t, films, posterFile{stemPoster, "Film stem poster"})
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+
+		requireCompleted(t, "the scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+		requireCoverStream(t, db, roots[0].ID, film)
+		checkPosterID(t, "Movie{Film}", movieNamed(t, db, roots[0].ID, "Film").PosterID,
+			portraitImageID(t, films, roots[0].ID, stemPoster),
+			"a poster file the household put beside the film outranks the cover inside it")
+		checkEmbeddedRuns(t, "the scan", ffmpeg.embeddedRuns(t))
+		if embedded := embeddedPortraitID(t, db, roots[0].ID, film); cachedFrameExists(t, cacheDir, embedded) {
+			t.Errorf("a portrait is cached under %q, the embedded cover's — it was composed though the stem "+
+				"poster decided", embedded)
+		}
+	})
+
+	t.Run("a refused stem poster leaves the film with no portrait and the embedded cover unasked", func(t *testing.T) {
+		// stemName is the fixture name the refused stem poster carries.
+		const stemName = "Film stem poster refused"
+
+		tests := []struct {
+			// name is the subtest's title.
+			name string
+			// spoil writes the stem poster at path under root and makes the
+			// fake ffmpeg refuse it.
+			spoil func(t *testing.T, ffmpeg *fakeFFmpeg, root, path string)
+		}{
+			{
+				name: "a stem poster that is not an image",
+				spoil: func(t *testing.T, ffmpeg *fakeFFmpeg, root, path string) {
+					writeUnder(t, root, path, minimalMP4(t, stemName, defaultFiller))
+					ffmpeg.refuses(t, stemName)
+				},
+			},
+			{
+				name: "a stem poster whose portrait alone is refused",
+				spoil: func(t *testing.T, ffmpeg *fakeFFmpeg, root, path string) {
+					writeUnder(t, root, path, namedPosterJPEG(t, stemName, 20, 30))
+					ffmpeg.refusesPortrait(t, stemName)
+				},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: Movie.PosterID, the embedded runs, and
+				// that nothing is cached under the embedded identifier.
+				t.Parallel()
+
+				db := openIndex(t)
+				probe := newFFprobe(t)
+				ffmpeg := newFFmpeg(t)
+				cacheDir := newCacheDir(t)
+				films := writeTree(t, film)
+				probe.printsDocumentFor(t, filmName, filmCoverDocument())
+				tc.spoil(t, ffmpeg, films, stemPoster)
+				roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+
+				requireCompleted(t, "the scan",
+					runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+				requireCoverStream(t, db, roots[0].ID, film)
+				checkNoPosterID(t, "Movie{Film}", movieNamed(t, db, roots[0].ID, "Film").PosterID,
+					"a poster file that is there decides even when it is refused, and the embedded cover does "+
+						"not stand in for it")
+				checkEmbeddedRuns(t, "the scan", ffmpeg.embeddedRuns(t))
+				if embedded := embeddedPortraitID(t, db, roots[0].ID, film); cachedFrameExists(t, cacheDir, embedded) {
+					t.Errorf("a portrait is cached under %q, the embedded cover's — the refused stem poster "+
+						"decided, so nothing asks for it", embedded)
+				}
+			})
+		}
+	})
+
+	t.Run("a folder poster beats the embedded cover of the one film in its folder", func(t *testing.T) {
+		// Attributes checked: Movie.PosterID against the folder poster's
+		// recomputed portrait identifier, and the embedded runs.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		films := writeTree(t, film)
+		probe.printsDocumentFor(t, filmName, filmCoverDocument())
+		writePosters(t, films, posterFile{folderPoster, "Film folder poster"})
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+
+		requireCompleted(t, "the scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+		requireCoverStream(t, db, roots[0].ID, film)
+		checkPosterID(t, "Movie{Film}", movieNamed(t, db, roots[0].ID, "Film").PosterID,
+			portraitImageID(t, films, roots[0].ID, folderPoster),
+			"the film is alone in its folder, so the folder's poster.jpg is its poster, ahead of its own cover")
+		checkEmbeddedRuns(t, "the scan", ffmpeg.embeddedRuns(t))
+	})
+
+	t.Run("two films sharing a folder poster that is neither's each take their own embedded cover", func(t *testing.T) {
+		// Attributes checked: Movie.PosterID of both films against each
+		// video's recomputed embedded identifier, that they differ, and the
+		// embedded runs.
+		t.Parallel()
+
+		const (
+			alpha     = "Pair/Alpha.mp4"
+			beta      = "Pair/Beta.mp4"
+			pairCover = "Pair/poster.jpg"
+		)
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		films := writeTree(t, alpha, beta)
+		probe.printsDocumentFor(t, "Alpha.mp4", filmCoverDocument())
+		probe.printsDocumentFor(t, "Beta.mp4", filmCoverDocument())
+		writePosters(t, films, posterFile{pairCover, "Pair folder poster"})
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+
+		requireCompleted(t, "the scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+		var want []embeddedRun
+		ids := map[string]string{}
+		for _, member := range []struct {
+			// title is the film's title, relPath its video.
+			title, relPath string
+		}{{"Alpha", alpha}, {"Beta", beta}} {
+			want = append(want, embeddedRun{mapped: requireCoverStream(t, db, roots[0].ID, member.relPath),
+				name: filepath.Base(member.relPath)})
+			ids[member.title] = embeddedPortraitID(t, db, roots[0].ID, member.relPath)
+			checkPosterID(t, "Movie{"+member.title+"}", movieNamed(t, db, roots[0].ID, member.title).PosterID,
+				ids[member.title], "the folder holds two films, so its poster is neither's, and each falls back "+
+					"to the cover in its own video")
+		}
+		if ids["Alpha"] == ids["Beta"] {
+			t.Errorf("both films' embedded portraits are %q, want one each — the identifier is derived from "+
+				"each video's own path", ids["Alpha"])
+		}
+		checkEmbeddedRuns(t, "the scan", ffmpeg.embeddedRuns(t), want...)
+	})
+
+	t.Run("a film with no embedded cover and no poster has no portrait", func(t *testing.T) {
+		// Attributes checked: MediaFile.CoverStreamIndex (a precondition),
+		// Movie.PosterID, and the embedded runs.
+		//
+		// A guard rather than a reproduction: it passes before #111 as after
+		// it.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		films := writeTree(t, film)
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+
+		requireCompleted(t, "the scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+		if cover := mediaFileAt(t, db, roots[0].ID, film).CoverStreamIndex; cover != nil {
+			t.Fatalf("MediaFile{%s}.CoverStreamIndex = %d, want nil — the default document carries no cover",
+				film, *cover)
+		}
+		checkNoPosterID(t, "Movie{Film}", movieNamed(t, db, roots[0].ID, "Film").PosterID,
+			"neither a poster file nor an embedded cover reaches the film")
+		checkEmbeddedRuns(t, "the scan", ffmpeg.embeddedRuns(t))
+	})
+
+	t.Run("an unchanged rescan neither composes the embedded cover again nor rewrites the film", func(t *testing.T) {
+		// Attributes checked: Movie.PosterID after the first scan, the lines
+		// the fake ffmpeg's log gained on the rescan, and Movie.PosterID,
+		// ImageID and UpdatedAt across it.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		films := writeTree(t, film)
+		probe.printsDocumentFor(t, filmName, filmCoverDocument())
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the first scan", runScan(t, s, scanner.Request{}))
+		before := movieNamed(t, db, roots[0].ID, "Film")
+		requireEmbeddedPortrait(t, "Movie{Film}", before.PosterID, embeddedPortraitID(t, db, roots[0].ID, film))
+		firstExtractions := ffmpeg.extractions(t)
+
+		// Timestamps are stored to the second; see thumbnail_test.go's rescan
+		// scenario.
+		time.Sleep(1100 * time.Millisecond)
+		requireCompleted(t, "the rescan", runScan(t, s, scanner.Request{}))
+
+		if gained := extractionsAfter(t, ffmpeg, firstExtractions); len(gained) != 0 {
+			t.Errorf("the rescan ran ffmpeg for %v, want never — an unchanged video's embedded portrait is "+
+				"found in the cache with one stat", gained)
+		}
+		after := movieNamed(t, db, roots[0].ID, "Film")
+		if !equal(after.PosterID, before.PosterID) {
+			t.Errorf("Movie{Film}.PosterID went from %s to %s across a rescan of an untouched library, want it "+
+				"unchanged", show(before.PosterID), show(after.PosterID))
+		}
+		if !equal(after.ImageID, before.ImageID) {
+			t.Errorf("Movie{Film}.ImageID went from %s to %s across a rescan of an untouched library, want it "+
+				"unchanged", show(before.ImageID), show(after.ImageID))
+		}
+		if !after.UpdatedAt.Equal(before.UpdatedAt) {
+			t.Errorf("Movie{Film}.UpdatedAt moved from %v to %v across a rescan of an untouched library, want "+
+				"it unchanged — a film whose row would not change is not written", before.UpdatedAt, after.UpdatedAt)
+		}
+	})
+
+	t.Run("a film whose video changed gets a new embedded portrait and the old one is swept", func(t *testing.T) {
+		// Attributes checked: Movie.PosterID against the identifier recomputed
+		// from the rewritten video's row and against the first scan's, the
+		// embedded runs the rescan made, and the presence of the new and the
+		// old portrait in the cache after the rescan.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		films := writeTree(t, film)
+		probe.printsDocumentFor(t, filmName, filmCoverDocument())
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the first scan", runScan(t, s, scanner.Request{}))
+		old := embeddedPortraitID(t, db, roots[0].ID, film)
+		requireEmbeddedPortrait(t, "Movie{Film}", movieNamed(t, db, roots[0].ID, "Film").PosterID, old)
+		firstRuns := ffmpeg.embeddedRuns(t)
+
+		// Another size, and with it another time: a re-encode, which the
+		// rescan re-probes, and whose document still carries the cover.
+		writeMedia(t, films, film, 4*defaultFiller)
+		requireCompleted(t, "the rescan", runScan(t, s, scanner.Request{}))
+
+		mapped := requireCoverStream(t, db, roots[0].ID, film)
+		current := embeddedPortraitID(t, db, roots[0].ID, film)
+		if current == old {
+			t.Fatalf("the rewritten video derives %q, the first scan's identifier — the rewrite changed neither "+
+				"its size nor its time, so this scenario stages no change", old)
+		}
+		checkPosterID(t, "Movie{Film}", movieNamed(t, db, roots[0].ID, "Film").PosterID, current,
+			"the video changed, so its cover is composed again under the identifier its new size and time give")
+		checkEmbeddedRuns(t, "the rescan", embeddedRunsAfter(t, ffmpeg, firstRuns),
+			embeddedRun{mapped: mapped, name: filmName})
+		if !cachedFrameExists(t, cacheDir, current) {
+			t.Errorf("nothing is cached under %q, the portrait the film now names", current)
+		}
+		if cachedFrameExists(t, cacheDir, old) {
+			t.Errorf("the portrait of the video as it was, %q, is still cached after a clean scan of every root, "+
+				"want it swept — nothing names it any more", old)
+		}
+	})
+
+	t.Run("an embedded cover ffmpeg refuses leaves no portrait, warns, and is asked again next scan", func(t *testing.T) {
+		// Attributes checked: Status.State, Movie.PosterID, Movie.ImageID
+		// against the frame's, the WARN records naming the video, the root's
+		// unmatched_file rows, the embedded runs of each of two scans, and that
+		// nothing is cached under the embedded identifier.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		films := writeTree(t, film)
+		probe.printsDocumentFor(t, filmName, filmCoverDocument())
+		ffmpeg.refusesEmbedded(t, filmName)
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+		s, recorder := recordingThumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the first scan", runScan(t, s, scanner.Request{}))
+
+		mapped := requireCoverStream(t, db, roots[0].ID, film)
+		movie := movieNamed(t, db, roots[0].ID, "Film")
+		checkNoPosterID(t, "Movie{Film}", movie.PosterID,
+			"ffmpeg refused the cover, which is a fact about the file, so the film has no portrait")
+		checkImageID(t, "Movie{Film}", movie.ImageID, derivedImageID(t, db, roots[0].ID, film))
+		firstRuns := ffmpeg.embeddedRuns(t)
+		checkEmbeddedRuns(t, "the first scan", firstRuns, embeddedRun{mapped: mapped, name: filmName})
+		if warnings := warningsNaming(t, recorder, film); len(warnings) == 0 {
+			t.Errorf("the scan logged no WARN record whose file is %q, want one — a refused cover is otherwise "+
+				"silent, and the relative path is what says which film:\n%s", film, recorder.written())
+		}
+		checkNothingReported(t, db, roots[0].ID)
+
+		requireCompleted(t, "the second scan", runScan(t, s, scanner.Request{}))
+
+		checkEmbeddedRuns(t, "the second scan", embeddedRunsAfter(t, ffmpeg, firstRuns),
+			embeddedRun{mapped: mapped, name: filmName})
+		checkNoPosterID(t, "Movie{Film}", movieNamed(t, db, roots[0].ID, "Film").PosterID,
+			"ffmpeg refuses the cover still")
+		if embedded := embeddedPortraitID(t, db, roots[0].ID, film); cachedFrameExists(t, cacheDir, embedded) {
+			t.Errorf("a file is cached under %q, the refused cover's portrait — a refusal caches nothing", embedded)
+		}
+	})
+
+	t.Run("a poster file added beside a film takes over from its embedded cover, and removing it gives it back", func(t *testing.T) {
+		// Attributes checked: Movie.PosterID after each of three scans, and the
+		// embedded runs of the scan that finds the poster.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		films := writeTree(t, film)
+		probe.printsDocumentFor(t, filmName, filmCoverDocument())
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		requireCompleted(t, "the first scan", runScan(t, s, scanner.Request{}))
+		embedded := embeddedPortraitID(t, db, roots[0].ID, film)
+		requireEmbeddedPortrait(t, "Movie{Film}", movieNamed(t, db, roots[0].ID, "Film").PosterID, embedded)
+		firstRuns := ffmpeg.embeddedRuns(t)
+
+		writePosters(t, films, posterFile{stemPoster, "Film stem poster"})
+		requireCompleted(t, "the scan that finds the poster", runScan(t, s, scanner.Request{}))
+
+		checkPosterID(t, "Movie{Film}", movieNamed(t, db, roots[0].ID, "Film").PosterID,
+			portraitImageID(t, films, roots[0].ID, stemPoster),
+			"a poster file now stands beside the film, and it outranks the cover inside the video")
+		checkEmbeddedRuns(t, "the scan that finds the poster", embeddedRunsAfter(t, ffmpeg, firstRuns))
+
+		removeUnder(t, films, stemPoster)
+		requireCompleted(t, "the scan that finds the poster gone", runScan(t, s, scanner.Request{}))
+
+		checkPosterID(t, "Movie{Film}", movieNamed(t, db, roots[0].ID, "Film").PosterID, embedded,
+			"the poster file is gone, so the film falls back to its own embedded cover again")
+	})
+
+	t.Run("a film whose embedded cover could not be judged keeps the portrait it has", func(t *testing.T) {
+		tests := []struct {
+			// name is the subtest's title.
+			name string
+			// rescanner returns the Scanner of the scan that cannot judge the
+			// cover, staging whatever makes it so on ffmpeg, the fake the first
+			// scan composed with.
+			rescanner func(t *testing.T, db *storage.DB, probe *fakeFFprobe, ffmpeg *fakeFFmpeg, cacheDir string) *scanner.Scanner
+		}{
+			{
+				name: "a scan with no ffmpeg",
+				rescanner: func(t *testing.T, db *storage.DB, probe *fakeFFprobe, _ *fakeFFmpeg, _ string) *scanner.Scanner {
+					return newScanner(t, db, probe)
+				},
+			},
+			{
+				name: "an embedded run killed by a signal",
+				rescanner: func(t *testing.T, db *storage.DB, probe *fakeFFprobe, ffmpeg *fakeFFmpeg, cacheDir string) *scanner.Scanner {
+					ffmpeg.killedComposingEmbedded(t, filmName)
+					return thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+				},
+			},
+			{
+				name: "an ffmpeg that cannot compose posters",
+				rescanner: func(t *testing.T, db *storage.DB, probe *fakeFFprobe, _ *fakeFFmpeg, cacheDir string) *scanner.Scanner {
+					refusing := newPosterRefusingFFmpeg(t)
+					thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{
+						Binary: refusing.binary,
+						Logger: storagetest.DiscardLogger(),
+					})
+					if err != nil {
+						t.Fatalf("media.NewThumbnailer() over an ffmpeg that cannot compose posters = %v, want a "+
+							"Thumbnailer: it still grabs frames", err)
+					}
+					return scannerFrom(t, scanner.Options{
+						DB:           db,
+						Prober:       probe.prober(t),
+						Extensions:   indexedExtensions,
+						Logger:       storagetest.DiscardLogger(),
+						Thumbnailer:  thumbnailer,
+						ThumbnailDir: cacheDir,
+					})
+				},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: Status.State, Movie.PosterID against the
+				// first scan's, and that a file is still cached under it.
+				t.Parallel()
+
+				db := openIndex(t)
+				probe := newFFprobe(t)
+				ffmpeg := newFFmpeg(t)
+				cacheDir := newCacheDir(t)
+				films := writeTree(t, film)
+				probe.printsDocumentFor(t, filmName, filmCoverDocument())
+				roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+
+				requireCompleted(t, "the first scan",
+					runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+				before := movieNamed(t, db, roots[0].ID, "Film").PosterID
+				requireEmbeddedPortrait(t, "Movie{Film}", before, embeddedPortraitID(t, db, roots[0].ID, film))
+
+				// Rewritten so that the embedded identifier moves and the cache
+				// cannot answer for it: an unchanged video would be found cached
+				// and the rescan would pass whatever it did on a miss.
+				writeMedia(t, films, film, 4*defaultFiller)
+				requireCompleted(t, "the rescan",
+					runScan(t, tc.rescanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+				after := movieNamed(t, db, roots[0].ID, "Film").PosterID
+				if !equal(after, before) {
+					t.Errorf("Movie{Film}.PosterID = %s after the rescan, want %s, the first scan's — the cover "+
+						"could not be judged this scan, which says nothing about it, so the film keeps what it has",
+						show(after), show(before))
+				}
+				if !cachedFrameExists(t, cacheDir, *before) {
+					t.Errorf("the rescan's sweep took %q, the portrait the film still names — its card would "+
+						"answer 404", *before)
+				}
+			})
+		}
+	})
+
+	t.Run("a film whose container is not of the MP4 family gets no embedded run", func(t *testing.T) {
+		// Attributes checked: MediaFile.Container and CoverStreamIndex
+		// (preconditions), Movie.PosterID, and the embedded runs.
+		//
+		// A guard rather than a reproduction: it passes before #111 as after
+		// it.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		films := writeTree(t, film)
+		probe.printsDocumentFor(t, filmName,
+			probeJSON(matroskaFormat(defaultDuration), h264Stream, aacStream, trailingCoverArtStream))
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+
+		requireCompleted(t, "the scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+		requireCoverStream(t, db, roots[0].ID, film)
+		if container := mediaFileAt(t, db, roots[0].ID, film).Container; media.ExtractableContainer(container) {
+			t.Fatalf("MediaFile{%s}.Container = %s, which media.ExtractableContainer admits — the Matroska "+
+				"document must give the film a container outside the MP4 family for this scenario", film,
+				show(container))
+		}
+		checkNoPosterID(t, "Movie{Film}", movieNamed(t, db, roots[0].ID, "Film").PosterID,
+			"ffmpeg is never asked to demux a container outside the MP4 family, so there is no cover to compose")
+		checkEmbeddedRuns(t, "the scan", ffmpeg.embeddedRuns(t))
+	})
+}
+
+// TestSeriesRootEmbeddedPortraits covers scenarios 83 and 84. See the file
+// header.
+func TestSeriesRootEmbeddedPortraits(t *testing.T) {
+	t.Parallel()
+
+	// seasonEpisode is a real episode of season 1 of the series Show, so the
+	// series and the season exist; seasonFilm a Movie-tagged file beside it.
+	const (
+		seasonEpisode   = "Show/Season 01/01 - Pilot.mp4"
+		seasonFilm      = "Show/Season 01/Film.mp4"
+		seasonFilmTitle = "Ein Film"
+	)
+
+	t.Run("a Movie-tagged film with no <video name>-poster takes its embedded cover beside a season poster", func(t *testing.T) {
+		// Attributes checked: Movie.PosterID against the recomputed embedded
+		// identifier, the embedded runs, and Season.ImageID and Season.PosterID
+		// against the folder poster's cover and portrait.
+		t.Parallel()
+
+		const seasonPoster = "Show/Season 01/poster.jpg"
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		series := writeTree(t, seasonEpisode, seasonFilm)
+		probe.printsDocumentFor(t, "Film.mp4", movieKindTagsWithCover(seasonFilmTitle))
+		writePosters(t, series, posterFile{seasonPoster, "Show S1 poster"})
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+
+		requireCompleted(t, "the scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+		mapped := requireCoverStream(t, db, roots[0].ID, seasonFilm)
+		checkPosterID(t, "Movie{Ein Film}", movieNamed(t, db, roots[0].ID, seasonFilmTitle).PosterID,
+			embeddedPortraitID(t, db, roots[0].ID, seasonFilm),
+			"a film in a series root takes no folder's poster, so with no <video name>-poster its own embedded "+
+				"cover is its portrait (#113, #111)")
+		checkEmbeddedRuns(t, "the scan", ffmpeg.embeddedRuns(t), embeddedRun{mapped: mapped, name: "Film.mp4"})
+		season := seasonNumbered(t, db, roots[0].ID, "Show", 1)
+		checkSeasonCover(t, "Season{1}", season, posterImageID(t, series, roots[0].ID, seasonPoster))
+		checkPosterID(t, "Season{1}", season.PosterID, portraitImageID(t, series, roots[0].ID, seasonPoster),
+			"the season folder's poster stays the season's, whatever cover the film beside it carries")
+	})
+
+	t.Run("an episode whose probe reports a cover gets nothing from it", func(t *testing.T) {
+		// Attributes checked: MediaFile.CoverStreamIndex (a precondition), the
+		// embedded runs, Season.ImageID, Season.PosterID and Series.PosterID,
+		// Series.ImageID against the episode's frame, and that nothing is
+		// cached under the embedded identifier.
+		//
+		// A guard rather than a reproduction: it passes before #111 as after
+		// it.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		series := writeTree(t, seasonEpisode)
+		probe.printsDocumentFor(t, "01 - Pilot.mp4", filmCoverDocument())
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+
+		requireCompleted(t, "the scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+		requireCoverStream(t, db, roots[0].ID, seasonEpisode)
+		checkEmbeddedRuns(t, "the scan", ffmpeg.embeddedRuns(t))
+		season := seasonNumbered(t, db, roots[0].ID, "Show", 1)
+		checkNoSeasonCover(t, "Season{1}", season, "no poster file reaches the season, and an episode's "+
+			"embedded cover is not one")
+		checkNoPosterID(t, "Season{1}", season.PosterID, "an episode's embedded cover is no season's portrait")
+		checkNoPosterID(t, "Series{Show}", seriesPosterOf(t, db, roots[0].ID, "Show"),
+			"an episode's embedded cover is no series' portrait")
+		checkSeriesImage(t, "Series{Show}", seriesImageOf(t, db, roots[0].ID, "Show"),
+			derivedImageID(t, db, roots[0].ID, seasonEpisode), "a series with no poster carries its earliest "+
+				"episode's frame, whatever cover that episode embeds")
+		if embedded := embeddedPortraitID(t, db, roots[0].ID, seasonEpisode); cachedFrameExists(t, cacheDir, embedded) {
+			t.Errorf("a portrait is cached under %q, the episode's embedded cover's — an episode's cover is "+
+				"never composed", embedded)
 		}
 	})
 }
