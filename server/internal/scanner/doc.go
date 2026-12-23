@@ -735,6 +735,15 @@
 // and cannot compose them: a poster that is there keeps its row's image. See
 // covers in poster.go.
 //
+// A season only embedded tags name has no folder of its own on its row, and
+// takes the poster of the folder its episodes sit in all the same: a library
+// whose season folders are named "1 Season" is placed by its tags, and each
+// folder's cover.jpg is that season's. It does so only where every episode of
+// the season sits directly in that one folder, no other season claims it or
+// has an episode there, and the folder's name does not declare a season
+// itself. See
+// seasonPosterFolders.
+//
 // A series' own poster is read the same way (ADR 0044): poster.<ext>,
 // folder.<ext> or cover.<ext> directly in the series folder, in that order of
 // preference, which a season folder accepts too. Its cover is the series'

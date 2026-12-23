@@ -585,8 +585,11 @@ func (c *covers) close() {
 // poster that could not be read this scan keeps the stored value, on the rule
 // descriptions.resolve follows for an unreadable sidecar.
 //
-// A season with no folder — one only embedded tags name — is reached by a
-// numbered poster or the series' alone.
+// folder is the folder the season's poster is looked up under, which is
+// seasonPosterFolders' to say: the season's own folder, or for a season only
+// embedded tags name the one folder its episodes sit in. A season with
+// neither is handed "", and is reached by a numbered poster or the series'
+// alone.
 //
 // The error is library.ImageID's for a key it refuses, passed through bare.
 //
@@ -666,11 +669,15 @@ func (c *covers) first(ctx context.Context, keys []posterKey) (posterImages, cov
 // image came from (ADR 0046): storedPoster where the image is kept, and nil
 // where the series takes its frame, which has no portrait.
 //
+// posterFolders is seasonPosterFolders' answer for seasons, handed on to
+// seriesPosterKeys.
+//
 // The error is library.ImageID's for a key it refuses, passed through bare.
 func (c *covers) series(
 	ctx context.Context,
 	seriesFolder string,
 	seasons []naming.ParsedSeason,
+	posterFolders map[int]string,
 	frame, stored, storedPoster *string,
 ) (image, portrait *string, err error) {
 	kept := stored
@@ -680,7 +687,7 @@ func (c *covers) series(
 	if c == nil {
 		return kept, storedPoster, nil
 	}
-	keys := seriesPosterKeys(seriesFolder, seasons)
+	keys := seriesPosterKeys(seriesFolder, seasons, posterFolders)
 	ids, outcome, found, err := c.first(ctx, keys)
 	if err != nil {
 		return nil, nil, err
@@ -828,17 +835,103 @@ func (c *covers) embedded(ctx context.Context, file library.MediaFile, stored *s
 	}
 }
 
+// seasonPosterFolders returns, for each season of parsed by its number, the
+// name of the folder its folder poster is looked up under, or "" for a season
+// that has none.
+//
+// A season a folder claimed has that folder, parsed's FolderName for it. A
+// season only embedded tags name has no FolderName, and takes the folder its
+// episodes actually sit in: a library whose season folders are named
+// "1 Season" is placed by its tags, and the cover.jpg in each folder is that
+// season's all the same. It takes one only where the files leave no doubt
+// whose the folder is:
+//
+//   - every episode of the season sits directly in that one folder, itself
+//     directly in the series folder, which is the only depth posterFor reads a
+//     season folder's poster at;
+//   - no other season has an episode directly in it, and none claimed it as
+//     its FolderName, which a claimed folder whose every file lost its slot
+//     to a tagged one elsewhere would otherwise slip past;
+//   - its name does not read as a season folder (naming.IsSeasonFolder):
+//     "Season 01" holding files tagged season 2 declares itself season 1's,
+//     and its poster is not season 2's.
+//
+// A series keyed by show has no folder, and every season of it maps to "":
+// its key opens with a slash no episode path does. The season row's own
+// FolderName is not touched by any of this.
+func seasonPosterFolders(parsed naming.ParsedSeries) map[int]string {
+	// sole is the one folder every episode of a season sits in, or "" where
+	// they sit in more than one, seasonsIn how many seasons have an episode
+	// directly in each folder, and claimed every season's own FolderName. ""
+	// also stands for an episode that is not exactly one folder below the
+	// series folder.
+	sole := make(map[int]string, len(parsed.Seasons))
+	seasonsIn := map[string]int{}
+	claimed := make(map[string]struct{}, len(parsed.Seasons))
+	for _, season := range parsed.Seasons {
+		if season.FolderName != "" {
+			claimed[season.FolderName] = struct{}{}
+		}
+		own := map[string]struct{}{}
+		last := ""
+		for _, episode := range season.Episodes {
+			last = episodeFolder(parsed.FolderName, episode.Path)
+			own[last] = struct{}{}
+		}
+		if len(own) != 1 {
+			last = ""
+		}
+		sole[season.Number] = last
+		for folder := range own {
+			seasonsIn[folder]++
+		}
+	}
+
+	result := make(map[int]string, len(parsed.Seasons))
+	for _, season := range parsed.Seasons {
+		result[season.Number] = season.FolderName
+		folder := sole[season.Number]
+		_, taken := claimed[folder]
+		// seasonsIn counts this season too, so 1 is no other season having an
+		// episode there.
+		if season.FolderName == "" && folder != "" && seasonsIn[folder] == 1 && !taken && !naming.IsSeasonFolder(folder) {
+			result[season.Number] = folder
+		}
+	}
+	return result
+}
+
+// episodeFolder is the name of the folder the episode at episodePath sits in,
+// when that folder is directly below seriesFolder and the file directly in
+// it: F for seriesFolder/F/file. It is "" for a path of any other shape.
+// episodePath is relative to the library root, as naming.ParsedEpisode.Path
+// is.
+func episodeFolder(seriesFolder, episodePath string) string {
+	below, ok := strings.CutPrefix(episodePath, seriesFolder+"/")
+	if !ok {
+		return ""
+	}
+	folder, file, ok := strings.Cut(below, "/")
+	if !ok || file == "" || strings.Contains(file, "/") {
+		return ""
+	}
+	return folder
+}
+
 // seriesPosterKeys lists the keys a series' image is looked up under, in the
 // order covers.series tries them: the series' own poster, then each season's —
 // its folder's before its numbered one — the regular seasons in ascending
 // number and the specials (season 0) last, since a series is not its specials
-// (ADR 0045). seasons is naming.ParsedSeries.Seasons, ascending by number.
-func seriesPosterKeys(seriesFolder string, seasons []naming.ParsedSeason) []posterKey {
+// (ADR 0045). seasons is naming.ParsedSeries.Seasons, ascending by number, and
+// posterFolders seasonPosterFolders' answer for them: the folder each season's
+// poster is looked up under, which for a season only tags name is the one its
+// episodes sit in.
+func seriesPosterKeys(seriesFolder string, seasons []naming.ParsedSeason, posterFolders map[int]string) []posterKey {
 	keys := make([]posterKey, 0, 1+2*len(seasons))
 	keys = append(keys, posterKey{series: seriesFolder, whole: true})
 	add := func(season naming.ParsedSeason) {
-		if season.FolderName != "" {
-			keys = append(keys, posterKey{series: seriesFolder, folder: season.FolderName})
+		if folder := posterFolders[season.Number]; folder != "" {
+			keys = append(keys, posterKey{series: seriesFolder, folder: folder})
 		}
 		keys = append(keys, posterKey{series: seriesFolder, number: season.Number})
 	}

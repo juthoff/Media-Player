@@ -377,7 +377,11 @@ func (rp *rootPass) reconcileSeries(ctx context.Context) ([]finding, error) {
 			// first file stands in for it.
 			seriesDesc, reportPath = nil, rp.plan.shows[folder][0]
 		}
-		seriesID, changed, err := rp.upsertSeries(ctx, parsed, seriesDesc)
+		// Where each season's poster is looked for, settled once for the series
+		// and its seasons alike: a season only tags name takes the folder its
+		// episodes sit in.
+		posterFolders := seasonPosterFolders(parsed)
+		seriesID, changed, err := rp.upsertSeries(ctx, parsed, seriesDesc, posterFolders)
 		if err != nil {
 			return nil, err
 		}
@@ -415,10 +419,14 @@ func (rp *rootPass) reconcileSeries(ctx context.Context) ([]finding, error) {
 			// no descriptions at all rather than a key that can match nothing.
 			seasonKey := parsed.FolderName + "/" + season.FolderName
 			seasonDesc := rp.desc
+			// FolderName, not posterFolders: a season only tags name takes the
+			// poster of the folder its episodes sit in, but no season.nfo there
+			// is read for it yet.
 			if season.FolderName == "" {
 				seasonDesc = nil
 			}
-			seasonID, seasonChanged, err := rp.upsertSeason(ctx, seriesID, parsed.FolderName, season, seasonDesc, seasonKey)
+			seasonID, seasonChanged, err := rp.upsertSeason(ctx, seriesID, parsed.FolderName, season,
+				posterFolders[season.Number], seasonDesc, seasonKey)
 			if err != nil {
 				return nil, err
 			}
@@ -1169,10 +1177,15 @@ func (p *seriesPlan) holdsLookalikeOf(name string, withheld naming.RenderedSet) 
 // desc is a parameter and rp.desc is never read here: reconcileSeries hands in
 // rp.desc for a series with a folder and nil for one keyed by show, which has
 // no tvshow.nfo.
+//
+// posterFolders is seasonPosterFolders' answer for parsed, the folder each
+// season's poster is looked up under, which covers.series reads where the
+// series has no poster of its own.
 func (rp *rootPass) upsertSeries(
 	ctx context.Context,
 	parsed naming.ParsedSeries,
 	desc *descriptions,
+	posterFolders map[int]string,
 ) (string, bool, error) {
 	want := library.Series{
 		LibraryID:  rp.lib.ID,
@@ -1191,8 +1204,8 @@ func (rp *rootPass) upsertSeries(
 	// composed.
 	frame := seriesImage(parsed, rp.routes.episodes, rp.index, rp.images, have.ImageID)
 	var err error
-	want.ImageID, want.PosterID, err = rp.covers.series(ctx, parsed.FolderName, parsed.Seasons, frame,
-		have.ImageID, have.PosterID)
+	want.ImageID, want.PosterID, err = rp.covers.series(ctx, parsed.FolderName, parsed.Seasons, posterFolders,
+		frame, have.ImageID, have.PosterID)
 	if err != nil {
 		return "", false, err
 	}
@@ -1294,15 +1307,18 @@ func seriesShow(parsed naming.ParsedSeries, current map[string]library.MediaFile
 // rp.desc for a season with a folder and nil for one without, which has no
 // season.nfo.
 //
-// seriesFolder is the series folder's name as written, which with the season's
-// own folder and number is what rp.covers keys a poster by. The season's cover
-// is whatever covers.resolve says: this scan's, the stored one, or none (ADR
-// 0043).
+// seriesFolder is the series folder's name as written, which with posterFolder
+// and the season's number is what rp.covers keys a poster by. posterFolder is
+// seasonPosterFolders' answer for the season: its own folder, or, for a season
+// only tags name, the folder its episodes sit in, or "". The row's FolderName
+// stays parsed's either way. The season's cover is whatever covers.resolve
+// says: this scan's, the stored one, or none (ADR 0043).
 func (rp *rootPass) upsertSeason(
 	ctx context.Context,
 	seriesID string,
 	seriesFolder string,
 	parsed naming.ParsedSeason,
+	posterFolder string,
 	desc *descriptions,
 	descriptionKey string,
 ) (string, bool, error) {
@@ -1321,7 +1337,7 @@ func (rp *rootPass) upsertSeason(
 	// Always set, because SeasonRepo.Upsert overwrites image_id, a nil
 	// included: resolve hands back the stored value where it cannot judge.
 	var err error
-	want.ImageID, want.PosterID, err = rp.covers.resolve(ctx, seriesFolder, parsed.FolderName, parsed.Number,
+	want.ImageID, want.PosterID, err = rp.covers.resolve(ctx, seriesFolder, posterFolder, parsed.Number,
 		have.ImageID, have.PosterID)
 	if err != nil {
 		return "", false, err

@@ -492,6 +492,42 @@
 //     episode's frame, and that nothing is cached under the identifier the
 //     embedded recipe would give the episode
 //
+// A season placed by its episodes' embedded tags alone, in a folder naming
+// does not read as a season folder: "1 Season", number first, is no word-form
+// season folder, and the bare form is an opt-in (ADR 0020). The season row
+// keeps FolderName "", and the poster in the one folder all of its episodes
+// sit in is looked for as a season folder's is, ahead of the numbered one. A
+// folder that holds episodes of two seasons, or one of two folders a season's
+// episodes sit in, lends no poster; scenario 17 is the third bound, a folder
+// that is a season folder whose season the tags overrode.
+// TestTagPlacedSeasonPosters, with the fake ffprobe printing each episode's
+// season_number and episode_sort tags:
+//  85. a tag-placed season takes the poster in the one folder its episode
+//     sits in, for 1 Season and the padded 01 Season — checks: the series'
+//     seasons by Number and FolderName (a precondition), Season.ImageID and
+//     Season.PosterID against cover.jpg's recomputed cover and portrait
+//     identifiers, the unattachedPosterMessage records naming cover.jpg
+//     (none), and the root's unmatched_file rows
+//  86. two tag-placed seasons, each in a folder of its own with a cover.jpg,
+//     take their own folder's, and the series, with no poster of its own,
+//     takes season 1's (ADR 0045) — checks: the seasons by Number and
+//     FolderName (a precondition), Season.ImageID of seasons 1 and 2 against
+//     their folder posters' identifiers, and Series.ImageID as listed and by
+//     id against season 1's
+//  87. that folder's poster beats the series folder's numbered poster for the
+//     season — checks: Season.ImageID against 1 Season/cover.jpg's
+//     identifier, and that nothing is cached under season01-poster.jpg's
+//  88. a tag-placed season whose episodes sit in two folders takes neither
+//     folder's poster (guard: passes before and after the fix) — checks: the
+//     season by Number and FolderName (a precondition), Season.ImageID and
+//     Season.PosterID (nil), that nothing is cached under cover.jpg's
+//     identifier, and the unattachedPosterMessage records naming it (one)
+//  89. a folder holding episodes of two tag-placed seasons lends its poster to
+//     neither (guard: passes before and after the fix) — checks: the seasons
+//     by Number and FolderName (a precondition), Season.ImageID and
+//     Season.PosterID of both (nil), that nothing is cached under cover.jpg's
+//     identifier, and the unattachedPosterMessage records naming it (one)
+//
 // Out of scope:
 //   - That a truncated walk, or one that spent its pruned-byte budget, leaves
 //     a stored season cover in place. Either walk takes a root far larger than
@@ -590,6 +626,13 @@
 //     looks like: internal/media's poster_test.go and poster_internal_test.go.
 //   - A truncated walk with an embedded cover: covers.movie keeps stored under
 //     a nil covers before it asks anything, which poster_internal_test.go pins.
+//   - For a tag-placed season's folder poster (scenarios 85 to 89): an episode
+//     loose in the series folder or two folders deep, a folder that is another
+//     season's FolderName, and a series keyed by its show rather than a
+//     folder. Which folder a season is looked up under is seasonPosterFolders'
+//     rule, tabled in poster_internal_test.go; a refused, unreadable, changed
+//     or removed poster there goes through the same covers.resolve as a season
+//     folder's, whose rules scenarios 7 to 15 pin.
 package scanner_test
 
 import (
@@ -606,6 +649,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -5577,4 +5621,240 @@ func TestSeriesRootEmbeddedPortraits(t *testing.T) {
 				"never composed", embedded)
 		}
 	})
+}
+
+// unattachedRecordsFor counts the records recorder holds whose msg is
+// unattachedPosterMessage and whose file attribute is file.
+func unattachedRecordsFor(t *testing.T, recorder *logRecorder, file string) int {
+	t.Helper()
+
+	count := 0
+	for _, record := range unattachedPosterRecords(t, recorder) {
+		if record["file"] == file {
+			count++
+		}
+	}
+	return count
+}
+
+// requireFolderlessSeasons fails the test now unless the series in
+// seriesFolder holds exactly the seasons numbered in want, ascending, each
+// with no folder: the staging of every scenario of TestTagPlacedSeasonPosters,
+// where the episodes' tags alone place them.
+func requireFolderlessSeasons(t *testing.T, db *storage.DB, libraryID, seriesFolder string, want ...int) []library.Season {
+	t.Helper()
+
+	seasons := seasonsOf(t, db, seriesNamed(t, db, libraryID, seriesFolder).ID)
+	got := make([]int, 0, len(seasons))
+	folderless := true
+	for _, season := range seasons {
+		got = append(got, season.Number)
+		folderless = folderless && season.FolderName == ""
+	}
+	if !slices.Equal(got, want) || !folderless {
+		t.Fatalf("seasons = %+v, want seasons %v, each with no folder — the staging this scenario is "+
+			"about, a season only its episodes' tags place", seasons, want)
+	}
+	return seasons
+}
+
+// TestTagPlacedSeasonPosters covers scenarios 85 to 89. See the file header.
+func TestTagPlacedSeasonPosters(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a tag-placed season takes the poster in the one folder its episode sits in", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			// name is the subtest's title.
+			name string
+			// folder is the folder below Community the episode and its
+			// cover.jpg sit in, one naming does not read as a season folder.
+			folder string
+		}{
+			{name: "1 Season, the number first", folder: "1 Season"},
+			{name: "01 Season, the number padded", folder: "01 Season"},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the series' seasons by Number and
+				// FolderName (a precondition), Season.ImageID and
+				// Season.PosterID against cover.jpg's recomputed identifiers,
+				// the unattachedPosterMessage records naming cover.jpg, and the
+				// root's unmatched_file rows.
+				t.Parallel()
+
+				db := openIndex(t)
+				probe := newFFprobe(t)
+				ffmpeg := newFFmpeg(t)
+				cacheDir := newCacheDir(t)
+				poster := "Community/" + tc.folder + "/cover.jpg"
+				series := writeTree(t, "Community/"+tc.folder+"/01 - Pilot.mp4")
+				probe.printsDocumentFor(t, "01 - Pilot.mp4",
+					tagged(`{"title":"Pilot","season_number":"1","episode_sort":"1"}`))
+				writePosters(t, series, posterFile{poster, "Community S1 cover"})
+				roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+				s, recorder := recordingThumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+				requireCompleted(t, "the scan", runScan(t, s, scanner.Request{}))
+
+				season := requireFolderlessSeasons(t, db, roots[0].ID, "Community", 1)[0]
+				checkSeasonCover(t, "Season{1}", season, posterImageID(t, series, roots[0].ID, poster))
+				checkPosterID(t, "Season{1}", season.PosterID, portraitImageID(t, series, roots[0].ID, poster),
+					"the portrait of the poster in the one folder every episode of the season sits in")
+				if n := unattachedRecordsFor(t, recorder, poster); n != 0 {
+					t.Errorf("the scan logged %d %q records for %q, want none — season 1 looks for the poster "+
+						"in the folder its episode sits in", n, unattachedPosterMessage, poster)
+				}
+				checkNothingReported(t, db, roots[0].ID)
+			})
+		}
+	})
+
+	t.Run("two tag-placed seasons take their own folder's poster and the series the first", func(t *testing.T) {
+		// Attributes checked: the seasons by Number and FolderName (a
+		// precondition), Season.ImageID of seasons 1 and 2 against their
+		// folder posters' identifiers, and Series.ImageID as listed and by id.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		const (
+			first  = "Community/1 Season/cover.jpg"
+			second = "Community/2 Season/cover.jpg"
+		)
+		series := writeTree(t, "Community/1 Season/01 - Pilot.mp4", "Community/2 Season/01 - Anthropology.mp4")
+		probe.printsDocumentFor(t, "01 - Pilot.mp4",
+			tagged(`{"title":"Pilot","season_number":"1","episode_sort":"1"}`))
+		probe.printsDocumentFor(t, "01 - Anthropology.mp4",
+			tagged(`{"title":"Anthropology 101","season_number":"2","episode_sort":"1"}`))
+		writePosters(t, series,
+			posterFile{first, "Community S1 cover"},
+			posterFile{second, "Community S2 cover"},
+		)
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+
+		requireCompleted(t, "the scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+		seasons := requireFolderlessSeasons(t, db, roots[0].ID, "Community", 1, 2)
+		firstCover := posterImageID(t, series, roots[0].ID, first)
+		checkSeasonCover(t, "Season{1}", seasons[0], firstCover)
+		checkSeasonCover(t, "Season{2}", seasons[1], posterImageID(t, series, roots[0].ID, second))
+		checkSeriesImage(t, "Series{Community}", seriesImageOf(t, db, roots[0].ID, "Community"), firstCover,
+			"with no poster of its own the series takes the cover of its first season that has a poster "+
+				"(ADR 0045), and season 1's is in the folder its episode sits in")
+	})
+
+	t.Run("that folder's poster beats the numbered one beside it", func(t *testing.T) {
+		// Attributes checked: Season.ImageID against the folder poster's
+		// identifier, and that nothing is cached under the numbered poster's.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		const (
+			own      = "Community/1 Season/cover.jpg"
+			numbered = "Community/season01-poster.jpg"
+		)
+		series := writeTree(t, "Community/1 Season/01 - Pilot.mp4")
+		probe.printsDocumentFor(t, "01 - Pilot.mp4",
+			tagged(`{"title":"Pilot","season_number":"1","episode_sort":"1"}`))
+		writePosters(t, series,
+			posterFile{numbered, "Community S1 numbered poster"},
+			posterFile{own, "Community S1 cover"},
+		)
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+
+		requireCompleted(t, "the scan",
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{}))
+
+		season := requireFolderlessSeasons(t, db, roots[0].ID, "Community", 1)[0]
+		checkSeasonCover(t, "Season{1}", season, posterImageID(t, series, roots[0].ID, own))
+		if id := posterImageID(t, series, roots[0].ID, numbered); cachedFrameExists(t, cacheDir, id) {
+			t.Errorf("something is cached under %q, the numbered poster's cover — the poster in the folder "+
+				"the season's episodes sit in is the nearer and is asked first (ADR 0043)", id)
+		}
+	})
+
+	tests := []struct {
+		// name is the subtest's title.
+		name string
+		// episodes maps each episode's path below the root to the season and
+		// episode its tags carry.
+		episodes map[string][2]int
+		// poster is the cover.jpg no season may take.
+		poster string
+		// seasons are the season numbers the scan must index.
+		seasons []int
+		// why is what the failure says of the poster.
+		why string
+	}{
+		{
+			name: "a tag-placed season whose episodes sit in two folders takes neither folder's poster",
+			episodes: map[string][2]int{
+				"Community/A/01 - Pilot.mp4":       {1, 1},
+				"Community/B/02 - Spanish 101.mp4": {1, 2},
+			},
+			poster:  "Community/A/cover.jpg",
+			seasons: []int{1},
+			why:     "the season's episodes sit in two folders, so neither folder is the season's",
+		},
+		{
+			name: "a folder holding episodes of two tag-placed seasons lends its poster to neither",
+			episodes: map[string][2]int{
+				"Community/Mixed/01 - Pilot.mp4":        {1, 1},
+				"Community/Mixed/02 - Anthropology.mp4": {2, 1},
+			},
+			poster:  "Community/Mixed/cover.jpg",
+			seasons: []int{1, 2},
+			why:     "the folder holds episodes of two seasons, so it is neither's",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the seasons by Number and FolderName (a
+			// precondition), Season.ImageID and Season.PosterID of each (nil),
+			// that nothing is cached under the poster's cover identifier, and
+			// the unattachedPosterMessage records naming it (one).
+			//
+			// A guard rather than a reproduction: it passes before the fix as
+			// after it.
+			t.Parallel()
+
+			db := openIndex(t)
+			probe := newFFprobe(t)
+			ffmpeg := newFFmpeg(t)
+			cacheDir := newCacheDir(t)
+			paths := slices.Sorted(maps.Keys(tc.episodes))
+			series := writeTree(t, paths...)
+			for _, relPath := range paths {
+				placed := tc.episodes[relPath]
+				probe.printsDocumentFor(t, path.Base(relPath), tagged(fmt.Sprintf(
+					`{"title":"Folge","season_number":"%d","episode_sort":"%d"}`, placed[0], placed[1])))
+			}
+			writePosters(t, series, posterFile{tc.poster, "Community stray cover"})
+			roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+			s, recorder := recordingThumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+			requireCompleted(t, "the scan", runScan(t, s, scanner.Request{}))
+
+			for _, season := range requireFolderlessSeasons(t, db, roots[0].ID, "Community", tc.seasons...) {
+				subject := fmt.Sprintf("Season{%d}", season.Number)
+				checkNoSeasonCover(t, subject, season, tc.why)
+				checkNoPosterID(t, subject, season.PosterID, tc.why)
+			}
+			if id := posterImageID(t, series, roots[0].ID, tc.poster); cachedFrameExists(t, cacheDir, id) {
+				t.Errorf("something is cached under %q, the cover of %s — %s", id, tc.poster, tc.why)
+			}
+			if n := unattachedRecordsFor(t, recorder, tc.poster); n != 1 {
+				t.Errorf("the scan logged %d %q records for %q, want 1 — no season looks for it:\n%s", n,
+					unattachedPosterMessage, tc.poster, recorder.written())
+			}
+		})
+	}
 }
