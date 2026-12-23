@@ -760,7 +760,13 @@
 // unreadable one or one whose first probe failed without saying why, counts as
 // a film of its folder too (#114), so a film does not take the folder's poster
 // for the one scan its sibling is missing from.
-// The nearer, the stem's, decides as a season's folder poster does. A film's
+// The nearer, the stem's, decides as a season's folder poster does. A film in
+// a series root, a file tagged Movie, has the first of the two alone (#113):
+// poster, folder and cover there are the series' and the season's, and so is
+// season<NN>-poster in the series folder, whatever film sits beside it. Since
+// the walk runs before any probe says which file is a film, every other
+// -poster image in a series root is set aside as a film's, and one no film
+// asks for is named in the log rather than reported as an unmatched file. A film's
 // poster is composed into the portrait alone, which its row's PosterID names:
 // its ImageID stays its frame, so no 16:9 cover is made for it.
 //

@@ -36,7 +36,12 @@ unmatched. A video the scan found in the folder and could not yet make a title o
 file or one whose first probe failed for a reason that says nothing about it, counts as a film
 there (#114), so a film does not take the folder's poster for one scan and lose it on the next. The nearer file decides, as in 0043. A `<video name>-poster` that is there decides even
 when it is refused, and the folder's is not then tried. A film tagged Movie inside a series root
-gets no poster.
+reads `<video name>-poster` beside it and nothing else (amended for #113; it first got no poster):
+`poster`, `folder` and `cover` there are the series' and the season's, and a name that is both,
+`season01-poster` in the series folder, stays the season's. A scan cannot tell which file is a
+film until it has probed it, so every other `-poster` image in a series root is set aside as a
+film's, and one no film asks for is named in the log as unmatched instead of being reported as an
+unmatched file.
 
 **A film's poster becomes the portrait alone.** It is composed by 0046's recipe, cached under its
 identifier and named by a new `movie.poster_id` column, which the sweep and the owner lookup read

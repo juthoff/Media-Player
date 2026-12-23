@@ -96,7 +96,10 @@ func (rp *rootPass) reconcileMovies(ctx context.Context) ([]finding, error) {
 		// The poster's portrait, by covers.movie's rules; the frame above stays
 		// the film's ImageID whatever it finds.
 		var err error
-		want.PosterID, err = rp.covers.movie(ctx, relPath, perFolder[path.Dir(relPath)] == 1, have.PosterID)
+		// A folder's poster is a film's in a movie library alone: in a series
+		// root poster, folder and cover are the series' and the season's (#113).
+		alone := rp.lib.Type == library.TypeMovie && perFolder[path.Dir(relPath)] == 1
+		want.PosterID, err = rp.covers.movie(ctx, relPath, alone, have.PosterID)
 		if err != nil {
 			return nil, err
 		}
