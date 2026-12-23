@@ -74,10 +74,31 @@
  *     (present), and the element's `parentElement` both times (the shared
  *     host).
  *
+ * The play route lets go of the signed stream URL as soon as it shows its
+ * error alert (#129), not only when the provider unmounts: the page's error
+ * branch calls `useReleaseSharedVideo`, which releases the provider's element
+ * in a passive effect as it mounts. `load()` is stood in by `stubMediaLoad`
+ * as above:
+ * 14. Under a provider whose element holds a stream URL, mounting a component
+ *     that calls the hook clears the URL and reloads the element once, after
+ *     the URL is gone: the element's `src` attribute after the mount (none),
+ *     and each `load()` call's element and `src` then (one, that element,
+ *     none).
+ * 15. Under a provider whose element holds no URL, the hook leaves the
+ *     element alone: the `load()` calls after the mount (none).
+ * 16. Outside a provider the hook does nothing: no throw on the mount, and
+ *     the `load()` calls after it (none).
+ * 17. Once the hook has released the element, the provider's own unmount
+ *     (#121) does not reload it again: the `load()` calls after the
+ *     provider's unmount (still the one, with `src` none) and the element's
+ *     `src` attribute (none).
+ *
  * Out of scope: how `Player` uses the element and sets its `src`, the host
  * unparked while a player is mounted, and a provider unmounting with a player
  * beneath it (`Player.test.tsx`, "Player on a shared video (#108)"), and the
- * app's provider around its play route (`App.test.tsx`).
+ * app's provider around its play route (`App.test.tsx`), and the play
+ * route's error branch calling the hook (`PlayerPage.test.tsx`, "PlayerPage
+ * on a shared video (#129)").
  */
 import { type ReactElement, type ReactNode, StrictMode, useRef } from "react";
 
@@ -103,6 +124,7 @@ import {
   type MediaHandlers,
   SharedVideoProvider,
   useMediaListeners,
+  useReleaseSharedVideo,
   useSharedVideo,
   useVideoPlacement,
 } from "./sharedVideo";
@@ -317,6 +339,110 @@ describe("SharedVideoProvider unmount (#121)", () => {
 
     expect(element.hasAttribute("src"), "the src attribute later").toBe(false);
     expect(loads.calls, "load() calls later").toEqual([{ element, src: null }]);
+  });
+});
+
+describe("useReleaseSharedVideo (#129)", () => {
+  /** A fixture stream URL a player left on the element; never a real one. */
+  const LEFT_URL = "/stream/a.token";
+
+  /**
+   * A component of the play route's error branch: it only calls the hook.
+   *
+   * @returns Nothing visible.
+   */
+  function Release(): null {
+    useReleaseSharedVideo();
+    return null;
+  }
+
+  /**
+   * Hands the provider's element to the test.
+   *
+   * @param props - Where to put the element.
+   * @returns Nothing visible.
+   */
+  function Capture({
+    into,
+  }: {
+    into: { video: HTMLVideoElement | null };
+  }): null {
+    into.video = useSharedVideo();
+    return null;
+  }
+
+  /**
+   * Mounts a provider over a component reading its element, leaves
+   * {@link LEFT_URL} on that element as a player would, then mounts
+   * {@link Release} beside it.
+   *
+   * @returns The provider's element and the `unmount` of the render.
+   */
+  function renderReleaseAfterUrl() {
+    const shared: { video: HTMLVideoElement | null } = { video: null };
+    const { rerender, unmount } = render(
+      <SharedVideoProvider>
+        <Capture into={shared} />
+      </SharedVideoProvider>,
+    );
+    const element = shared.video;
+    if (element === null) {
+      throw new Error("expected the provider's element");
+    }
+    element.setAttribute("src", LEFT_URL);
+    rerender(
+      <SharedVideoProvider>
+        <Capture into={shared} />
+        <Release />
+      </SharedVideoProvider>,
+    );
+    return { element, unmount };
+  }
+
+  it("clears the provider's stream URL and reloads its element once, after the URL is gone, as it mounts", () => {
+    // Asserts: the element's src attribute after the mount; each load() call's element and src at the call.
+    const loads = stubMediaLoad();
+
+    const { element } = renderReleaseAfterUrl();
+
+    expect(element.hasAttribute("src"), "the src attribute").toBe(false);
+    expect(loads.calls).toEqual([{ element, src: null }]);
+  });
+
+  it("leaves a provider's element that holds no stream URL alone", () => {
+    // Asserts: the load() calls after the mount.
+    // cleanup() unmounts the provider, which may call load() (#121); the
+    // calls are read before that.
+    const loads = stubMediaLoad();
+
+    render(
+      <SharedVideoProvider>
+        <Release />
+      </SharedVideoProvider>,
+    );
+
+    expect(loads.calls).toEqual([]);
+  });
+
+  it("does nothing outside a provider", () => {
+    // Asserts: no throw on the mount; the load() calls after it.
+    const loads = stubMediaLoad();
+
+    expect(() => renderHook(() => useReleaseSharedVideo())).not.toThrow();
+    expect(loads.calls).toEqual([]);
+  });
+
+  it("leaves the provider's own unmount nothing to reload once it has released the element", () => {
+    // Asserts: each load() call's element and src after the provider's unmount; the element's src attribute then.
+    const loads = stubMediaLoad();
+    const { element, unmount } = renderReleaseAfterUrl();
+
+    unmount();
+
+    expect(loads.calls, "load() calls in all").toEqual([
+      { element, src: null },
+    ]);
+    expect(element.hasAttribute("src"), "the src attribute").toBe(false);
   });
 });
 

@@ -5,6 +5,7 @@ import type { PlayStart } from "../route";
 import type { AudioTrack } from "./audioChoice";
 import type { NextUp } from "./nextEpisode";
 import { Player, type PlayerAudio, type PlayerSubtitles } from "./Player";
+import { useReleaseSharedVideo } from "./sharedVideo";
 import type { SubtitleTrack } from "./subtitleChoice";
 import { useAudio } from "./useAudio";
 import { useNextEpisode } from "./useNextEpisode";
@@ -40,6 +41,26 @@ const NO_TRACKS: readonly SubtitleTrack[] = [];
 
 /** The audio track list while no title is loaded; one shared array, as {@link NO_TRACKS}. */
 const NO_AUDIO_TRACKS: readonly AudioTrack[] = [];
+
+/** Props for {@link PlaybackAlert}. */
+interface PlaybackAlertProps {
+  /** Why playback stopped; selects the fixed text. */
+  kind: PlaybackErrorKind;
+}
+
+/**
+ * The alert a title that cannot be played ends in. Showing it takes the
+ * signed stream URL off the shared `<video>` (#129): no player is mounted any
+ * more, so nothing needs the URL, whether it was this title's or, after a
+ * hand-over that failed, the previous episode's.
+ *
+ * @param props - See {@link PlaybackAlertProps}.
+ * @returns The alert.
+ */
+function PlaybackAlert({ kind }: PlaybackAlertProps): ReactElement {
+  useReleaseSharedVideo();
+  return <p role="alert">{ERROR_MESSAGES[kind]}</p>;
+}
 
 /** Props for {@link PlayerView}. */
 export interface PlayerViewProps {
@@ -91,7 +112,7 @@ export function PlayerView({
     case "loading":
       return <p role="status">Loading…</p>;
     case "error":
-      return <p role="alert">{ERROR_MESSAGES[state.kind]}</p>;
+      return <PlaybackAlert kind={state.kind} />;
     case "ready":
     case "renewing": {
       const ready = state.status === "ready";

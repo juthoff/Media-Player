@@ -104,6 +104,38 @@
  *     `.player-overlay__buffering` elements in each state, and the text of one
  *     of the `status` roles while renewing.
  *
+ * The error alert lets go of the stream URL at once (#129). Rendered inside a
+ * `SharedVideoProvider`, as the app's play route is, the page plays on the
+ * provider's element, which stays in the page while the alert shows; the
+ * signed URL on it must go as soon as the alert does, not only when the
+ * provider unmounts (#121). `load()` and `pause()`, which jsdom does not
+ * implement, are stood in by `stubMediaLoad` and `stubMediaPause`
+ * (`../testing/media.ts`); the first records each call's element and its
+ * `src` at the call, and resets the position to 0 as a browser's load does.
+ * A decode error is an `error` event on an element whose `error` is stubbed
+ * as `{ code: 3 }` (`MEDIA_ERR_DECODE`), as jsdom has no `MediaError`:
+ * 28. A decode error once playback was showing ends in the alert with the
+ *     element released: the `alert` role's text, the provider's element's
+ *     `src` attribute (none), and each `load()` call's element and `src`
+ *     (one, that element, none).
+ * 29. A failed renewal ends the same way: after a network error
+ *     (`{ code: 2 }`) starts a renewal whose `createStreamUrl` rejects, the
+ *     `alert` role's text, `createStreamUrl`'s call count (two), the `src`
+ *     attribute (none) and the `load()` calls (one, that element, none).
+ * 30. The `unmount` progress sample the error's unmount of the player sends
+ *     still records where playback was, before the release resets it: at
+ *     123 s of 5400 s, each `upsertProgress` call's `positionSeconds` (one,
+ *     123, not 0) and `keepalive` (true), the `load()` calls (one, `src`
+ *     none), and the progress call's order against `load()`'s (earlier).
+ * 31. A hand-over to the next episode that loads never clears or reloads the
+ *     element: with the page keyed by item, as the app does, from episode A
+ *     playing to episode B ready, the `load()` calls (none), the element's
+ *     `src` (B's URL) and the absence of an `alert`.
+ * 32. A hand-over to the next episode that fails releases the previous
+ *     episode's URL at once: with B's `createStreamUrl` rejecting, the
+ *     `alert` role's text, the element's `src` attribute (none) and the
+ *     `load()` calls (one, that element, none).
+ *
  * Since the first load plays, every test that fires `loadedmetadata` stubs
  * `play`, which jsdom does not implement.
  *
@@ -122,16 +154,22 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { type ApiClient, createApiClient } from "../api/client";
 import { DEVICE_TOKEN_KEY } from "../api/deviceToken";
 import { fakeClient } from "../api/fakeClient";
 import { apiError, jsonResponse, urlOf } from "../testing/fixtures";
+import {
+  type MediaLoad,
+  stubMediaLoad,
+  stubMediaPause,
+} from "../testing/media";
 // Type-only, so this file still loads, and its other tests still run, before
 // that module exists.
 import type { NextUp } from "./nextEpisode";
 import { PlayerPage, PlayerView } from "./PlayerPage";
+import { SharedVideoProvider } from "./sharedVideo";
 import type {
   PlaybackContext,
   PlaybackErrorKind,
@@ -1501,5 +1539,243 @@ describe("PlayerPage next episode", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(nextEpisodeHref()).toBeNull();
     expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
+  });
+});
+
+/** A progress record as `upsertProgress` answers it. */
+type Progress = components["schemas"]["Progress"];
+
+/** S1:E2 of series `s-7`, the episode after {@link EPISODE}. */
+const NEXT_EPISODE: Episode = {
+  ...EPISODE,
+  id: "e-12",
+  episodeNumber: 2,
+  title: "The Silent World of Nicholas Quinn",
+};
+
+/** The item of {@link NEXT_EPISODE}. */
+const NEXT_EPISODE_ITEM: PlaybackItem = { type: "episode", id: "e-12" };
+
+/** `MediaError.MEDIA_ERR_NETWORK`: a failed fetch, which a renewal may fix. */
+const MEDIA_ERR_NETWORK = 2;
+
+/** `MediaError.MEDIA_ERR_DECODE`: a broken file, which no renewal can fix. */
+const MEDIA_ERR_DECODE = 3;
+
+describe("PlayerPage on a shared video (#129)", () => {
+  /**
+   * The `load()` stand-in: the release under test calls it, and `cleanup()`
+   * unmounts the provider, which calls it too (#121), after every assertion.
+   */
+  let loads: MediaLoad;
+
+  beforeEach(() => {
+    loads = stubMediaLoad();
+    // The player pauses the provider's element as it leaves (#120).
+    stubMediaPause();
+  });
+
+  /**
+   * Renders the page for `item` under a provider, keyed by the item as the
+   * app's play route does.
+   *
+   * @param client - The API client.
+   * @param item - The title to play.
+   * @returns The `render` result and a `showItem` that renders the page for
+   *   another item under the same provider.
+   */
+  function renderShared(client: ApiClient, item: PlaybackItem) {
+    /**
+     * The play route's tree for one item.
+     *
+     * @param shown - The title to play.
+     * @returns The provider around the keyed page.
+     */
+    const tree = (shown: PlaybackItem) => (
+      <SharedVideoProvider>
+        <PlayerPage
+          key={`${shown.type}/${shown.id}`}
+          client={client}
+          item={shown}
+        />
+      </SharedVideoProvider>
+    );
+    const rendered = render(tree(item));
+    /**
+     * Hands the play route over to `next`, as Up next does.
+     *
+     * @param next - The next title.
+     */
+    const showItem = (next: PlaybackItem): void => {
+      rendered.rerender(tree(next));
+    };
+    return { ...rendered, showItem };
+  }
+
+  /**
+   * Fails the element with `code`, as a browser does: jsdom has no
+   * `MediaError`, so `error` is stubbed as an own property first.
+   *
+   * @param video - The element.
+   * @param code - The `MediaError` code.
+   */
+  function failMedia(video: HTMLVideoElement, code: number): void {
+    Object.defineProperty(video, "error", {
+      value: { code },
+      configurable: true,
+    });
+    act(() => {
+      fireEvent.error(video);
+    });
+  }
+
+  it("takes the stream URL off the element at once when a decode error shows the alert", async () => {
+    // Asserts: the alert's text; the element's src attribute; each load() call's element and src at the call.
+    const { client } = resolvingClient();
+    const { container } = renderShared(client, ITEM);
+    await waitFor(() => expect(videoSrc(container)).toBe(FIRST_URL));
+    const video = onlyVideo(container);
+    stubVideo(video, { currentTime: 42 });
+
+    failMedia(video, MEDIA_ERR_DECODE);
+
+    expect(screen.getByRole("alert").textContent).toBe(ERROR_MESSAGES.failed);
+    expect(video.hasAttribute("src"), "the src attribute").toBe(false);
+    expect(loads.calls).toEqual([{ element: video, src: null }]);
+  });
+
+  it("takes the stream URL off the element at once when a renewal fails", async () => {
+    // Asserts: the alert's text; createStreamUrl's call count; the element's src attribute; each load() call's element and src.
+    const createStreamUrl = vi
+      .fn<ApiClient["createStreamUrl"]>()
+      .mockResolvedValueOnce(stream(FIRST_URL))
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const client = fakeClient({
+      getMovie: vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE),
+      createStreamUrl,
+    });
+    const { container } = renderShared(client, ITEM);
+    await waitFor(() => expect(videoSrc(container)).toBe(FIRST_URL));
+    const video = onlyVideo(container);
+    stubVideo(video, { currentTime: 42 });
+
+    failMedia(video, MEDIA_ERR_NETWORK);
+
+    expect(
+      (await screen.findByRole("alert")).textContent,
+      "the alert after the failed renewal",
+    ).toBe(ERROR_MESSAGES.failed);
+    expect(createStreamUrl).toHaveBeenCalledTimes(2);
+    expect(video.hasAttribute("src"), "the src attribute").toBe(false);
+    expect(loads.calls).toEqual([{ element: video, src: null }]);
+  });
+
+  it("records the unmount sample at the real position before the release resets it", async () => {
+    // Asserts: each upsertProgress call's positionSeconds and keepalive; each load() call's element and src; the progress call's order against load()'s.
+    stubPlay();
+    const upsertProgress = vi
+      .fn<ApiClient["upsertProgress"]>()
+      .mockResolvedValue({
+        itemType: "movie",
+        itemId: "42",
+        positionSeconds: 123,
+        durationSeconds: 5460.5,
+        completed: false,
+        updatedAt: "2026-08-14T20:15:00Z",
+      } satisfies Progress);
+    const client = fakeClient({
+      getMovie: vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE),
+      createStreamUrl: vi
+        .fn<ApiClient["createStreamUrl"]>()
+        .mockResolvedValue(stream(FIRST_URL)),
+      upsertProgress,
+    });
+    const { container } = renderShared(client, ITEM);
+    await waitFor(() => expect(videoSrc(container)).toBe(FIRST_URL));
+    const video = onlyVideo(container);
+    stubVideo(video, { currentTime: 0, duration: 5400 });
+    fireEvent.loadedMetadata(video);
+    // Writable, so the load() stand-in's reset to 0 lands.
+    stubVideo(video, { currentTime: 123 });
+
+    failMedia(video, MEDIA_ERR_DECODE);
+
+    expect(
+      upsertProgress.mock.calls.map(([, , update, options]) => ({
+        positionSeconds: update.positionSeconds,
+        keepalive: options?.keepalive,
+      })),
+      "the progress updates sent",
+    ).toEqual([{ positionSeconds: 123, keepalive: true }]);
+    expect(loads.calls).toEqual([{ element: video, src: null }]);
+    const putOrder = upsertProgress.mock.invocationCallOrder[0] ?? Infinity;
+    const loadOrder = loads.load.mock.invocationCallOrder[0] ?? -Infinity;
+    expect(
+      putOrder,
+      "the unmount sample's call order against load()'s",
+    ).toBeLessThan(loadOrder);
+  });
+
+  /**
+   * A client for a run of two episodes: {@link EPISODE} streams
+   * {@link FIRST_URL}, {@link NEXT_EPISODE} {@link SECOND_URL} or, given
+   * `failNext`, a rejection.
+   *
+   * @param failNext - Whether the next episode's stream request rejects.
+   * @returns The client.
+   */
+  function episodesClient(failNext: boolean): ApiClient {
+    return fakeClient({
+      getEpisode: vi.fn<ApiClient["getEpisode"]>((id) =>
+        Promise.resolve(id === NEXT_EPISODE.id ? NEXT_EPISODE : EPISODE),
+      ),
+      createStreamUrl: vi.fn<ApiClient["createStreamUrl"]>((_type, id) => {
+        if (id !== NEXT_EPISODE.id) {
+          return Promise.resolve(stream(FIRST_URL));
+        }
+        return failNext
+          ? Promise.reject(new TypeError("Failed to fetch"))
+          : Promise.resolve(stream(SECOND_URL));
+      }),
+      getSeries: vi.fn<ApiClient["getSeries"]>().mockResolvedValue(SERIES),
+      imageUrl: (id) => `/img/${id}`,
+    });
+  }
+
+  it("neither clears nor reloads the element when the hand-over's next episode loads", async () => {
+    // Asserts: the load() calls across the hand-over; the element's src once the next episode is ready; no alert.
+    const { container, showItem } = renderShared(
+      episodesClient(false),
+      EPISODE_ITEM,
+    );
+    await waitFor(() => expect(videoSrc(container)).toBe(FIRST_URL));
+    const video = onlyVideo(container);
+
+    showItem(NEXT_EPISODE_ITEM);
+    await waitFor(() => expect(videoSrc(container)).toBe(SECOND_URL));
+    await settle();
+
+    expect(loads.calls, "load() calls across the hand-over").toEqual([]);
+    expect(video.getAttribute("src"), "the src attribute").toBe(SECOND_URL);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("takes the previous episode's stream URL off the element at once when the hand-over's next episode fails", async () => {
+    // Asserts: the alert's text; the element's src attribute; each load() call's element and src.
+    const { container, showItem } = renderShared(
+      episodesClient(true),
+      EPISODE_ITEM,
+    );
+    await waitFor(() => expect(videoSrc(container)).toBe(FIRST_URL));
+    const video = onlyVideo(container);
+
+    showItem(NEXT_EPISODE_ITEM);
+
+    expect(
+      (await screen.findByRole("alert")).textContent,
+      "the alert for the next episode",
+    ).toBe(ERROR_MESSAGES.failed);
+    expect(video.hasAttribute("src"), "the src attribute").toBe(false);
+    expect(loads.calls).toEqual([{ element: video, src: null }]);
   });
 });
