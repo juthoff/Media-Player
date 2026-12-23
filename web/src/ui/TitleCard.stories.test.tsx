@@ -26,9 +26,8 @@
  *    class.
  * 10. Rendering any story persists nothing: per story, `localStorage.length`
  *     and `sessionStorage.length`.
- * 11. `Portrait` is a portrait card and `PosterInLandscape` a landscape one
- *     anchored to the top (ADR 0046): the article's `title-card--portrait`
- *     and `title-card--anchor-top` classes.
+ * 11. `Portrait` is a portrait card (ADR 0046): the article's
+ *     `title-card--portrait` class.
  * 12. `MoviePoster` and `MovieFrameInPortrait` are portrait cards (#110, ADR
  *     0047), a movie on its poster and a movie on its frame: per story, the
  *     story's presence among the composed stories and the article's
@@ -58,7 +57,6 @@ const EXPECTED_STORIES = [
   "MovieFrameInPortrait",
   "MoviePoster",
   "Portrait",
-  "PosterInLandscape",
   "WithImage",
   "WithProgress",
   "WithoutImage",
@@ -99,16 +97,10 @@ describe("TitleCard stories", () => {
     expect(Object.keys(composed).sort()).toEqual(EXPECTED_STORIES);
   });
 
-  it("renders Portrait as a portrait card and PosterInLandscape anchored to the top", () => {
-    // Asserts: each story's shape and anchor classes on the article.
+  it("renders Portrait as a portrait card", () => {
+    // Asserts: the article's title-card--portrait class.
     const portrait = onlyCard(render(<composed.Portrait />).container);
     expect(portrait.classList.contains("title-card--portrait")).toBe(true);
-    expect(portrait.classList.contains("title-card--anchor-top")).toBe(false);
-    cleanup();
-
-    const cropped = onlyCard(render(<composed.PosterInLandscape />).container);
-    expect(cropped.classList.contains("title-card--portrait")).toBe(false);
-    expect(cropped.classList.contains("title-card--anchor-top")).toBe(true);
   });
 
   it.each(["MoviePoster", "MovieFrameInPortrait"])(

@@ -53,12 +53,6 @@ export interface TitleCardProps {
   edge?: "start" | "end" | undefined;
   /** The card's shape; landscape unless said otherwise. */
   shape?: CardShape | undefined;
-  /**
-   * Which part of the picture stays in view where the frame crops it: `top`
-   * for a portrait poster in a landscape card, whose upper part says more
-   * than its middle. Without it, the centre.
-   */
-  imageAnchor?: "top" | undefined;
 }
 
 /**
@@ -111,7 +105,6 @@ export function TitleCard({
   tabIndex = 0,
   edge,
   shape = "landscape",
-  imageAnchor,
 }: TitleCardProps): ReactElement {
   const watched = watchedPercent(progress);
   const runtime = formatRuntime(durationSeconds);
@@ -124,7 +117,6 @@ export function TitleCard({
         expanded && "title-card--expanded",
         edge !== undefined && `title-card--edge-${edge}`,
         shape === "portrait" && "title-card--portrait",
-        imageAnchor !== undefined && `title-card--anchor-${imageAnchor}`,
       ]
         .filter(Boolean)
         .join(" ")}

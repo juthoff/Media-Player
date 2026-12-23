@@ -130,13 +130,3 @@ export const MovieFrameInPortrait: Story = {
     shape: "portrait",
   },
 };
-
-/** A series' poster in a landscape card, cropped to fill it from the top. */
-export const PosterInLandscape: Story = {
-  args: {
-    title: "Inspector Morse",
-    imageUrl: fixtureFrame(20, 200),
-    placeholderSeed: "s-1",
-    imageAnchor: "top",
-  },
-};
