@@ -171,6 +171,23 @@
 //     and a film's key for a season-like name no season's poster can carry
 //     (scenario 3's former refusals)
 //
+// A season placed by its episodes' tags alone has no folder, and its folder
+// poster is looked for in the one folder its episodes sit in.
+//  19. seasonPosterFolders names, for every season of a parsed series, the
+//     folder its folder poster is looked up under — checks: the whole
+//     map[int]string it returns, for a season with a folder (that folder), a
+//     folderless season whose episodes all sit in one folder naming does not
+//     read as a season folder (1 Season and the padded 01 Season, alone and
+//     beside a season with a folder, and the specials' 0 Season), and "" for a
+//     folderless season with no episode, whose episodes sit in two folders,
+//     in a folder shared by two seasons (both seasons ""), in a folder that is
+//     another season's FolderName (sharing it with that season's episode, and
+//     alone in it while that season's episode sits elsewhere), in a word-form
+//     season folder (Season 01, its episode tagged season 2), loose in the
+//     series folder, two folders deep, outside the series folder, behind a
+//     doubled slash, at a path ending in a slash, and in a series keyed by its
+//     show; and an empty map for a series with no season
+//
 // Out of scope:
 //   - Whether the folder a poster sits in is a season folder naming
 //     understands. posterFor is handed a path, not the parsed series; which
@@ -213,6 +230,7 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
+	"github.com/juthoff/Media-Player/server/internal/naming"
 	"github.com/juthoff/Media-Player/server/internal/storage/storagetest"
 )
 
@@ -1407,7 +1425,7 @@ func TestPosterCoversSeries(t *testing.T) {
 				cancel()
 			}
 
-			got, _, err := c.series(ctx, "Dark", nil, tc.frame, tc.stored, nil)
+			got, _, err := c.series(ctx, "Dark", nil, nil, tc.frame, tc.stored, nil)
 
 			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
 				t.Errorf("series() error = %v, want %v", err, tc.wantErr)
@@ -1690,7 +1708,7 @@ func TestPosterCoversLog(t *testing.T) {
 				name:    "asked for by its series",
 				posters: map[posterKey]walkedPoster{{series: "Dark", whole: true}: unstatted("Dark/poster.jpg")},
 				ask: func(ctx context.Context, c *covers) error {
-					_, _, err := c.series(ctx, "Dark", nil, &frame, nil, nil)
+					_, _, err := c.series(ctx, "Dark", nil, nil, &frame, nil, nil)
 					return err
 				},
 				wantFile: "Dark/poster.jpg",
@@ -1763,7 +1781,7 @@ func TestPosterCoversLog(t *testing.T) {
 			{series: "Babylon Berlin", whole: true}: statted("Babylon Berlin/poster.jpg"),
 		}, false)
 		for _, series := range []string{"Dark", "Babylon Berlin"} {
-			if _, _, err := c.series(t.Context(), series, nil, &frame, nil, nil); err != nil {
+			if _, _, err := c.series(t.Context(), series, nil, nil, &frame, nil, nil); err != nil {
 				t.Fatalf("series(%q) = %v, want nil — with no cache cover keeps the poster before the "+
 					"image-id key is reached", series, err)
 			}
@@ -1801,7 +1819,7 @@ func TestPosterCoversLog(t *testing.T) {
 		c, logged := recordingCovers(t, map[posterKey]walkedPoster{
 			{series: "Babylon Berlin", whole: true}: statted("Babylon Berlin/poster.jpg"),
 		}, true)
-		if _, _, err := c.series(t.Context(), "Dark", nil, &frame, nil, nil); err != nil {
+		if _, _, err := c.series(t.Context(), "Dark", nil, nil, &frame, nil, nil); err != nil {
 			t.Fatalf("series(%q) = %v, want nil — another series' poster is not asked for", "Dark", err)
 		}
 
@@ -2411,5 +2429,202 @@ func TestPosterRefused(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// episodesAt returns one parsed episode of season number at each of paths,
+// numbered from 1 in the order given: the shape of a season whose episodes
+// only their tags place, which is all seasonPosterFolders reads of them.
+func episodesAt(number int, paths ...string) []naming.ParsedEpisode {
+	episodes := make([]naming.ParsedEpisode, 0, len(paths))
+	for i, relPath := range paths {
+		episodes = append(episodes, naming.ParsedEpisode{
+			Path:          relPath,
+			SeasonNumber:  number,
+			EpisodeNumber: i + 1,
+		})
+	}
+	return episodes
+}
+
+// TestSeasonPosterFolders covers scenario 19. See the file header.
+func TestSeasonPosterFolders(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's title.
+		name string
+		// parsed is the series as naming.ParseSeries would hand it over.
+		parsed naming.ParsedSeries
+		// want is the folder each season's folder poster is looked up under,
+		// by season number.
+		want map[int]string
+	}{
+		{
+			name: "a season with a folder keeps it",
+			parsed: naming.ParsedSeries{FolderName: "Dark", Seasons: []naming.ParsedSeason{
+				{Number: 1, FolderName: "Staffel 01", Episodes: episodesAt(1, "Dark/Staffel 01/01 - Geheimnisse.mp4")},
+			}},
+			want: map[int]string{1: "Staffel 01"},
+		},
+		{
+			name: "a folderless season whose episodes all sit in one folder that is no season folder",
+			parsed: naming.ParsedSeries{FolderName: "Community", Seasons: []naming.ParsedSeason{
+				{Number: 1, Episodes: episodesAt(1,
+					"Community/1 Season/01 - Pilot.mp4",
+					"Community/1 Season/02 - Spanish 101.mp4",
+				)},
+			}},
+			want: map[int]string{1: "1 Season"},
+		},
+		{
+			name: "the same with the number padded",
+			parsed: naming.ParsedSeries{FolderName: "Community", Seasons: []naming.ParsedSeason{
+				{Number: 1, Episodes: episodesAt(1, "Community/01 Season/01 - Pilot.mp4")},
+			}},
+			want: map[int]string{1: "01 Season"},
+		},
+		{
+			name: "a folderless season beside a season with a folder",
+			parsed: naming.ParsedSeries{FolderName: "Community", Seasons: []naming.ParsedSeason{
+				{Number: 1, FolderName: "Season 01", Episodes: episodesAt(1, "Community/Season 01/01 - Pilot.mp4")},
+				{Number: 2, Episodes: episodesAt(2, "Community/2 Season/01 - Anthropology.mp4")},
+			}},
+			want: map[int]string{1: "Season 01", 2: "2 Season"},
+		},
+		{
+			name: "a folderless season whose episodes sit in two folders",
+			parsed: naming.ParsedSeries{FolderName: "Community", Seasons: []naming.ParsedSeason{
+				{Number: 1, Episodes: episodesAt(1,
+					"Community/A/01 - Pilot.mp4",
+					"Community/B/02 - Spanish 101.mp4",
+				)},
+			}},
+			want: map[int]string{1: ""},
+		},
+		{
+			name: "a folder shared by two folderless seasons is neither's",
+			parsed: naming.ParsedSeries{FolderName: "Community", Seasons: []naming.ParsedSeason{
+				{Number: 1, Episodes: episodesAt(1, "Community/Mixed/01 - Pilot.mp4")},
+				{Number: 2, Episodes: episodesAt(2, "Community/Mixed/02 - Anthropology.mp4")},
+			}},
+			want: map[int]string{1: "", 2: ""},
+		},
+		{
+			// A bare-form folder under the opt-in (ADR 0020), so that the
+			// folder reads as no word-form season folder and only its being
+			// season 4's keeps it from season 2.
+			name: "a folder that is another season's FolderName",
+			parsed: naming.ParsedSeries{FolderName: "Monk", Seasons: []naming.ParsedSeason{
+				{Number: 2, Episodes: episodesAt(2, "Monk/04 - The Final Case/02 - Mr. Monk.mp4")},
+				{Number: 4, FolderName: "04 - The Final Case", Episodes: episodesAt(4,
+					"Monk/04 - The Final Case/01 - Mr. Monk and the End.mp4",
+				)},
+			}},
+			want: map[int]string{2: "", 4: "04 - The Final Case"},
+		},
+		{
+			// Season 4's one episode lost its slot in the folder to a tagged
+			// file elsewhere, so only season 7 has an episode directly in it:
+			// the claim alone keeps the folder from season 7.
+			name: "a folder another season claimed but holds no episode of",
+			parsed: naming.ParsedSeries{FolderName: "Dark", Seasons: []naming.ParsedSeason{
+				{Number: 4, FolderName: "04 - The Final Case", Episodes: episodesAt(4,
+					"Dark/Other/01 - The End.mp4",
+				)},
+				{Number: 7, Episodes: episodesAt(7, "Dark/04 - The Final Case/01 - The Start.mp4")},
+			}},
+			want: map[int]string{4: "04 - The Final Case", 7: ""},
+		},
+		{
+			name: "a folderless season with no episode",
+			parsed: naming.ParsedSeries{FolderName: "Community", Seasons: []naming.ParsedSeason{
+				{Number: 1},
+			}},
+			want: map[int]string{1: ""},
+		},
+		{
+			name: "a folderless specials season in a folder that is no season folder",
+			parsed: naming.ParsedSeries{FolderName: "Community", Seasons: []naming.ParsedSeason{
+				{Number: 0, Episodes: episodesAt(0, "Community/0 Season/01 - Christmas.mp4")},
+			}},
+			want: map[int]string{0: "0 Season"},
+		},
+		{
+			name: "an episode behind a doubled slash",
+			parsed: naming.ParsedSeries{FolderName: "Dark", Seasons: []naming.ParsedSeason{
+				{Number: 1, Episodes: episodesAt(1, "Dark//x/file.mp4")},
+			}},
+			want: map[int]string{1: ""},
+		},
+		{
+			name: "an episode path that ends in a slash",
+			parsed: naming.ParsedSeries{FolderName: "Dark", Seasons: []naming.ParsedSeason{
+				{Number: 1, Episodes: episodesAt(1, "Dark/1 Season/")},
+			}},
+			want: map[int]string{1: ""},
+		},
+		{
+			// Scenario 17 of poster_test.go through a scan: the episode's tags
+			// overrode the folder's season, and the folder is still a season
+			// folder, so it lends season 2 no poster.
+			name: "a word-form season folder whose season the tags overrode",
+			parsed: naming.ParsedSeries{FolderName: "Dark", Seasons: []naming.ParsedSeason{
+				{Number: 2, Episodes: episodesAt(2, "Dark/Season 01/05 - Pilot.mp4")},
+			}},
+			want: map[int]string{2: ""},
+		},
+		{
+			name: "an episode loose in the series folder",
+			parsed: naming.ParsedSeries{FolderName: "Community", Seasons: []naming.ParsedSeason{
+				{Number: 1, Episodes: episodesAt(1, "Community/01 - Pilot.mp4")},
+			}},
+			want: map[int]string{1: ""},
+		},
+		{
+			name: "an episode two folders below the series folder",
+			parsed: naming.ParsedSeries{FolderName: "Community", Seasons: []naming.ParsedSeason{
+				{Number: 1, Episodes: episodesAt(1, "Community/1 Season/Disc 1/01 - Pilot.mp4")},
+			}},
+			want: map[int]string{1: ""},
+		},
+		{
+			name: "an episode outside the series folder",
+			parsed: naming.ParsedSeries{FolderName: "Community", Seasons: []naming.ParsedSeason{
+				{Number: 1, Episodes: episodesAt(1, "Greendale/1 Season/01 - Pilot.mp4")},
+			}},
+			want: map[int]string{1: ""},
+		},
+		{
+			// The paths of a show-keyed series are rooted anywhere (ParseShow),
+			// here below a folder named as the show: a rule reading the key's
+			// show as a series folder would reach 1 Season.
+			name: "a series keyed by its show",
+			parsed: naming.ParsedSeries{FolderName: naming.ShowKey("Community"), Seasons: []naming.ParsedSeason{
+				{Number: 1, Episodes: episodesAt(1, "Community/1 Season/01 - Pilot.mp4")},
+			}},
+			want: map[int]string{1: ""},
+		},
+		{
+			name:   "a series with no season",
+			parsed: naming.ParsedSeries{FolderName: "Community"},
+			want:   map[int]string{},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the map seasonPosterFolders returns, entry by
+			// entry, one per season.
+			t.Parallel()
+
+			got := seasonPosterFolders(tc.parsed)
+			if !maps.Equal(got, tc.want) || len(got) != len(tc.parsed.Seasons) {
+				t.Errorf("seasonPosterFolders(%q) = %#v, want %#v — a season with no folder of its own is "+
+					"looked up under the one folder all its episodes sit in, where that folder is no "+
+					"season folder and no other season's, and under none otherwise",
+					tc.parsed.FolderName, got, tc.want)
+			}
+		})
 	}
 }

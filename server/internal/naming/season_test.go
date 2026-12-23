@@ -110,6 +110,13 @@
 //     ParsedEpisode.Title, ParsedEpisode.EpisodeNumber
 //  9. a whole series comes back as a tree keyed by path — checks: every field of
 //     ParsedSeries, ParsedSeason and ParsedEpisode, plus Unmatched
+//  10. IsSeasonFolder says whether a folder name reads as a word-form season
+//     folder, as ParseSeries reads one — checks: its answer, true for Season
+//     01, a German folder with a title, the word in capitals and the German
+//     word padded to three digits (Staffel 001), false for
+//     the number first (1 Season, 01 Season), a word that is no season word,
+//     the empty name, and the bare form (04 - The Final Case), which only the
+//     per-library opt-in reads as a season (ADR 0020)
 //
 // Out of scope:
 //   - The numbering rules, the anchor chain, duplicates and ordering, which are
@@ -2230,4 +2237,49 @@ func TestParseSeriesTree(t *testing.T) {
 		Path:   "Kommissar Beck (1997)/Extras/Trailer.mp4",
 		Reason: naming.ReasonNoSeasonFolder,
 	}})
+}
+
+// TestIsSeasonFolder checks the predicate the scanner asks of a folder before
+// it lends that folder's poster to a season only embedded tags placed: true
+// exactly for the word-form names TestParseSeriesSeasonFolders reads as a
+// season, and false for everything else, the bare form included.
+func TestIsSeasonFolder(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's title.
+		name string
+		// folder is the directory name asked about.
+		folder string
+		// want is whether it reads as a word-form season folder.
+		want bool
+	}{
+		{name: "the English spelling", folder: "Season 01", want: true},
+		{name: "the German spelling with a title", folder: "Staffel 2 - Rückkehr", want: true},
+		{name: "the English spelling in capitals", folder: "SEASON 1", want: true},
+		{name: "the German spelling padded to three digits", folder: "Staffel 001", want: true},
+		{name: "the number first", folder: "1 Season", want: false},
+		{name: "the number first, padded", folder: "01 Season", want: false},
+		{name: "a word that is no season word", folder: "Extras", want: false},
+		{name: "the empty name", folder: "", want: false},
+		{
+			// ParseSeries reads this as season 4 only for a library that opted
+			// in (ADR 0020); the predicate is the word form alone.
+			name:   "the bare form, a number and a title",
+			folder: "04 - The Final Case",
+			want:   false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: IsSeasonFolder's answer.
+			t.Parallel()
+
+			if got := naming.IsSeasonFolder(tc.folder); got != tc.want {
+				t.Errorf("naming.IsSeasonFolder(%q) = %v, want %v — a word-form season folder is a "+
+					"season word followed by its number, and nothing else is", tc.folder, got, tc.want)
+			}
+		})
+	}
 }

@@ -130,6 +130,20 @@ func parseSeasonFolder(name string) (int, *string, bool) {
 	return number, &title, true
 }
 
+// IsSeasonFolder reports whether name reads as a word-form season folder,
+// "Season 01" or "Staffel 2 - Rückkehr": exactly the names parseSeasonFolder
+// accepts. The bare form, "04 - The Final Case", is not one, opted into or
+// not.
+//
+// It is for a caller that holds a folder ParseSeries gave no season and must
+// know whether the name still declares one (the scanner's
+// seasonPosterFolders): a folder that says it is season 1 is not the folder
+// of the season 2 its files' tags place them in.
+func IsSeasonFolder(name string) bool {
+	_, _, ok := parseSeasonFolder(name)
+	return ok
+}
+
 // parseBareSeasonFolder reads a season number and title out of a directory
 // name that has no season word in front of its digits — "04 - The Final Case"
 // — the second shape a season folder may take, and only for a caller that

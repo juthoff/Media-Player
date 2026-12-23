@@ -13,7 +13,13 @@ file's name, and `getImage` still serves only JPEGs this server made. Superseded
 becomes the series' image, a season without a poster of its own takes it, and a season's folder
 accepts `folder` and `cover` beside `poster`. Extended by
 [0046](0046-a-series-card-is-portrait-and-shows-the-poster.md): a poster is also composed into a
-2:3 portrait with nothing around it, stored beside the cover.
+2:3 portrait with nothing around it, stored beside the cover. Clarified 2026-12-23: "a season's
+folder" includes the folder of a season only embedded tags name
+([0021](0021-embedded-tags-take-precedence.md)), such as `1 Season`, which the parser does not
+read as a season folder. That season takes the poster in the one folder all of its episodes sit
+in, directly below the series' folder, unless another season claims that folder or has an episode there, or the folder's
+name declares a season itself (`Season 01` holding files tagged season 2). The season row still
+records no folder.
 
 ## Context
 
