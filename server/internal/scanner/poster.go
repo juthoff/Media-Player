@@ -39,17 +39,17 @@ const (
 	// numberedPosterPrefix opens the name of a season's poster in the series
 	// folder.
 	numberedPosterPrefix = "season"
-	// numberedPosterSuffix closes it.
-	numberedPosterSuffix = "-" + posterBase
+	// posterSuffix closes the base name of a poster that says in its own name
+	// whose it is, lowercased: a season's in the series folder,
+	// season<NN>-poster (ADR 0043), and a film's beside it,
+	// <video name>-poster (ADR 0047).
+	posterSuffix = "-" + posterBase
 	// specialsPosterName is the whole base name of the specials' poster, which
 	// is season 0's.
-	specialsPosterName = numberedPosterPrefix + "-specials" + numberedPosterSuffix
+	specialsPosterName = numberedPosterPrefix + "-specials" + posterSuffix
 	// maxPosterSeasonDigits bounds the digits a numbered poster's name may
 	// carry, so the number always fits an int and season12345 is no season.
 	maxPosterSeasonDigits = 4
-	// moviePosterSuffix closes the base name of a film's own poster beside it,
-	// <video name>-poster, lowercased (ADR 0047).
-	moviePosterSuffix = "-" + posterBase
 )
 
 // posterExtensions are the extensions a poster may carry, lowercased: the two
@@ -152,8 +152,8 @@ func moviePosterFor(relPath, ext string) (posterKey, bool) {
 	lower := hostname.Lower(stem)
 	// hostname.Lower changes ASCII letters only, so stem and lower have the
 	// same length and the cut below lands on the same byte in both.
-	if strings.HasSuffix(lower, moviePosterSuffix) {
-		film := stem[:len(stem)-len(moviePosterSuffix)]
+	if strings.HasSuffix(lower, posterSuffix) {
+		film := stem[:len(stem)-len(posterSuffix)]
 		if film == "" {
 			return posterKey{}, false
 		}
@@ -213,7 +213,7 @@ func numberedPosterSeason(base string) (int, bool) {
 	if !ok {
 		return 0, false
 	}
-	digits, ok = strings.CutSuffix(digits, numberedPosterSuffix)
+	digits, ok = strings.CutSuffix(digits, posterSuffix)
 	if !ok || digits == "" || len(digits) > maxPosterSeasonDigits {
 		return 0, false
 	}
@@ -543,28 +543,42 @@ func (c *covers) resolve(
 	if folder != "" {
 		keys = append([]posterKey{{series: series, folder: folder}}, keys...)
 	}
+	ids, outcome, found, err := c.first(ctx, keys)
+	if err != nil || !found {
+		return nil, nil, err
+	}
+	switch outcome {
+	case coverReady:
+		c.tally.seasons++
+		return &ids.cover, ids.portraitFor(storedPoster), nil
+	case coverRefused:
+		return nil, nil, nil
+	default:
+		// coverKept, and anything not listed: keeping is the answer that
+		// loses nothing.
+		return stored, storedPoster, nil
+	}
+}
+
+// first is the step resolve, series and movie share: it records that keys
+// were looked under (claim), then returns what the first of them the walk saw
+// a poster under comes to (settle). It reports false when none of them holds
+// a poster. The first that is there decides, whatever its outcome: the keys
+// after it are not settled, so a refused poster never passes the question on.
+//
+// The error is settle's, passed through bare.
+func (c *covers) first(ctx context.Context, keys []posterKey) (posterImages, coverOutcome, bool, error) {
 	c.claim(keys)
 	for _, key := range keys {
 		ids, outcome, found, err := c.settle(ctx, key)
 		if err != nil {
-			return nil, nil, err
+			return posterImages{}, coverKept, false, err
 		}
-		if !found {
-			continue
-		}
-		switch outcome {
-		case coverReady:
-			c.tally.seasons++
-			return &ids.cover, ids.portraitFor(storedPoster), nil
-		case coverRefused:
-			return nil, nil, nil
-		default:
-			// coverKept, and anything not listed: keeping is the answer that
-			// loses nothing.
-			return stored, storedPoster, nil
+		if found {
+			return ids, outcome, true, nil
 		}
 	}
-	return nil, nil, nil
+	return posterImages{}, coverKept, false, nil
 }
 
 // series is what a series row's ImageID should hold (ADR 0044): the cover of
@@ -604,15 +618,11 @@ func (c *covers) series(
 		return kept, storedPoster, nil
 	}
 	keys := seriesPosterKeys(seriesFolder, seasons)
-	c.claim(keys)
-	for _, key := range keys {
-		ids, outcome, found, err := c.settle(ctx, key)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !found {
-			continue
-		}
+	ids, outcome, found, err := c.first(ctx, keys)
+	if err != nil {
+		return nil, nil, err
+	}
+	if found {
 		switch outcome {
 		case coverReady:
 			c.tally.series++
@@ -662,26 +672,19 @@ func (c *covers) movie(ctx context.Context, relPath string, alone bool, stored *
 	if dir := path.Dir(relPath); alone && dir != "." {
 		keys = append(keys, posterKey{movieFolder: dir})
 	}
-	c.claim(keys)
-	for _, key := range keys {
-		ids, outcome, found, err := c.settle(ctx, key)
-		if err != nil {
-			return nil, err
-		}
-		if !found {
-			continue
-		}
-		switch outcome {
-		case coverReady:
-			c.tally.movies++
-			return &ids.portrait, nil
-		case coverRefused:
-			return nil, nil
-		default:
-			return stored, nil
-		}
+	ids, outcome, found, err := c.first(ctx, keys)
+	if err != nil || !found {
+		return nil, err
 	}
-	return nil, nil
+	switch outcome {
+	case coverReady:
+		c.tally.movies++
+		return &ids.portrait, nil
+	case coverRefused:
+		return nil, nil
+	default:
+		return stored, nil
+	}
 }
 
 // seriesPosterKeys lists the keys a series' image is looked up under, in the
@@ -816,11 +819,7 @@ func (c *covers) cover(ctx context.Context, poster walkedPoster) (posterImages, 
 	}
 	// Counted per poster, as coverTally says: composed when ffmpeg made
 	// either picture.
-	if coverMade || portraitMade {
-		c.tally.composed++
-	} else {
-		c.tally.cached++
-	}
+	c.count(coverMade || portraitMade)
 	// portrait is empty unless its outcome is coverReady.
 	return posterImages{cover: cover, portrait: portrait, portraitKept: portraitOutcome == coverKept},
 		coverReady, nil
@@ -840,12 +839,18 @@ func (c *covers) moviePortrait(ctx context.Context, poster walkedPoster) (poster
 	if err != nil || outcome != coverReady {
 		return posterImages{}, outcome, err
 	}
+	c.count(made)
+	return posterImages{portrait: portrait}, coverReady, nil
+}
+
+// count tallies one poster whose pictures are ready: composed where made says
+// ffmpeg ran for any of them this scan, cached where the cache held them all.
+func (c *covers) count(made bool) {
 	if made {
 		c.tally.composed++
 	} else {
 		c.tally.cached++
 	}
-	return posterImages{portrait: portrait}, coverReady, nil
 }
 
 // composable reports whether this scan can compose poster at all, logging
