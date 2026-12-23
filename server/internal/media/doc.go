@@ -243,6 +243,21 @@
 // PortraitPosterRecipe. Everything said of ComposePoster below holds for it;
 // only the filter graph differs.
 //
+// ComposeEmbeddedPortrait is the fourth (#111, ADR 0047): the same portrait,
+// made of the cover art a video file carries instead of a poster file beside
+// it. A probe records where that picture is, Info.CoverStreamIndex, the first
+// attached picture that is a JPEG or a PNG, which is how an MP4 or M4V covr
+// atom reads; a caller passes the number back, and the argv
+// (embeddedPortraitArgs) maps it. It reads a video, so it demuxes the MP4
+// family as Extract does and applies no MaxPosterBytes, and it skips ffmpeg's
+// stream analysis, which would open a decoder for the feature and the audio.
+// The decoder allow list is still a poster's, so an index that names anything
+// but a JPEG or PNG picture is refused. It carries EmbeddedPortraitRecipe, and
+// has no startup check of its own: the demuxer, the two decoders and the graph
+// are each proven by a check that already runs, and it composes nothing where
+// the poster check failed. What follows is said of a poster file; of it, the
+// guards hold for an embedded cover and the demuxer list and size cap do not.
+//
 // It is the same run in every respect that guards one: the poster is opened
 // inside the library root and handed over as a descriptor, the child is the
 // unprivileged, memory-bounded one, the output is capped and checked for the

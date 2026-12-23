@@ -149,6 +149,67 @@
 //     NewThumbnailer's error (nil), ComposesPosters (true), and that no WARN
 //     record's msg contains "poster"
 //
+// Thumbnailer.ComposeEmbeddedPortrait and EmbeddedPortraitRecipe: a film's own
+// cover art, an MP4 covr atom ffprobe reports as a video stream with the
+// attached_pic disposition (Info.CoverStreamIndex), composed into the same
+// 480x720 portrait a poster file is (#111). The input is the film itself, so
+// no MaxPosterBytes applies; everything else around the run is
+// ComposePortraitPoster's, and scenarios 30 to 37 ask scenarios 15 to 20 and 25
+// of it where they apply:
+//
+//  29. an embedded portrait's recipe is its own — checks: EmbeddedPortraitRecipe
+//     is not empty, and differs from PosterRecipe, PortraitPosterRecipe and
+//     ThumbnailRecipe
+//  30. the film is handed to ffmpeg by descriptor, its cover stream mapped —
+//     checks: the recorded argv's -format_whitelist equals the frame run's
+//     (ThumbnailArgsForTest), -codec_whitelist is mjpeg,png, -i is /dev/fd/3
+//     and -map is 0:2; no argument names the root or the film; the recorded
+//     environment is empty
+//  31. how a finished run is read — checks: a non-zero exit is an
+//     *ExtractError carrying that status; a clean exit with nothing, or with a
+//     PNG, on stdout is ErrNoFrame; output past the image cap is
+//     ErrExtractTooLarge; no bytes come back with any of them
+//  32. a film larger than MaxPosterBytes is still handed to ffmpeg — checks,
+//     for a sparse film of MaxPosterBytes+1 bytes and of one gibibyte: no
+//     error, the fake's JPEG returned byte for byte, and a recorded argv
+//  33. a path ComposeEmbeddedPortrait cannot vouch for is refused before
+//     ffmpeg runs — checks: an error, no bytes and no recorded argv for a
+//     relative root, a path climbing out, an absolute path and an empty one;
+//     and errors.Is(err, fs.ErrNotExist) for a missing film, naming neither the
+//     root nor the film
+//  34. a negative stream index is refused before anything is opened or run —
+//     checks: an error, no bytes and no recorded argv for a film that is
+//     there; and, for a film that is not, an error that does not unwrap to
+//     fs.ErrNotExist (the index was refused before the open)
+//  35. a cancelled caller is reported as cancelled — checks:
+//     errors.Is(err, context.Canceled)
+//  36. no error names the film — checks, for every failure in 31, 34 and 35:
+//     no layer of the error contains the root or the file name
+//  37. the poster self-check decides for the embedded portrait too — checks:
+//     after a self-check whose portrait graph was refused, errors.Is(err,
+//     ErrPosterUnavailable), no bytes, and no line added to the fake's
+//     invocation log; after one that passed, no error, the fake's JPEG, and
+//     exactly one line added, carrying -map 0:2
+//  38. a real ffmpeg makes a 480x720 JPEG of a film's embedded cover —
+//     checks, for embeddedCoverSource's JPEG cover and for a PNG cover, at the
+//     index Probe records as Info.CoverStreamIndex: the JPEG start-of-image
+//     marker, that jpeg.Decode reads it, its bounds, and that no WARN record
+//     was logged by the composition
+//  39. the portrait is the cover's picture, not a frame of the film — checks:
+//     for a solid colourA cover over a solid colourB feature, the portrait's
+//     colour at each of portraitSamples is colourA
+//  40. a colour profile in the cover does not reach the portrait — checks, for
+//     a JPEG cover with an APP2 ICC_PROFILE segment and a PNG cover with an
+//     iCCP chunk: that ffprobe reports the cover file carrying a profile, that
+//     the film's bytes contain the cover file's whole (the copy kept the
+//     profile), that a portrait comes back, and that it contains neither
+//     ICC_PROFILE nor iccMarker
+//  41. a stream the decoder allow list does not admit is refused — checks, for
+//     Info.VideoStreamIndex (the H.264 feature): an *ExtractError or
+//     ErrNoFrame, and no bytes
+//  42. an index past the film's last stream is refused — checks: an
+//     *ExtractError or ErrNoFrame, and no bytes
+//
 // Out of scope:
 //   - The filter graph's arithmetic beyond scenario 9's colour bands: asserting
 //     on pixels past "which band is where" would be asserting on ffmpeg's
@@ -181,6 +242,14 @@
 //   - A poster self-check that cannot be staged or that times out: the spec
 //     names the refused-graph case only, and the staging and deadline
 //     machinery is runDescriptorSelfCheck's, covered in selfcheck_test.go.
+//   - A self-check run of the embedded argv: none is planned, since its
+//     demuxer, its two decoders and its graph are each proven by an existing
+//     check, and one would need a binary MP4 fixture.
+//   - The entries that are not regular files, for ComposeEmbeddedPortrait:
+//     openInRoot is shared with Extract and ComposePortraitPoster, whose
+//     poster_unix_test.go and thumbnail_unix_test.go scenarios cover it.
+//   - Which of *ExtractError and ErrNoFrame a real ffmpeg gives in scenarios
+//     41 and 42, on scenario 10's reasoning.
 package media_test
 
 import (
@@ -202,6 +271,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -2101,5 +2171,770 @@ func TestIntegrationNewThumbnailerComposesPosters(t *testing.T) {
 		if msg, _ := warning[slog.MessageKey].(string); strings.Contains(msg, "poster") {
 			t.Errorf("NewThumbnailer() warned %v, want no poster warning for a working ffmpeg", warning)
 		}
+	}
+}
+
+// filmName is the name the embedded-portrait scenarios give their film,
+// distinctive enough that a substring match on it cannot pass by accident.
+const filmName = "Der Schuh des Manitu.m4v"
+
+// embeddedCoverIndex is the cover's stream index the fake-ffmpeg scenarios
+// hand ComposeEmbeddedPortrait: where an MP4's covr atom lands behind a
+// feature and a sound track, and not 0, so a -map that ignored the parameter
+// and named the first stream would show.
+const embeddedCoverIndex = 2
+
+// argumentAfter returns the argument following the first occurrence of flag
+// in argv, and false when flag is absent or last.
+func argumentAfter(argv []string, flag string) (string, bool) {
+	at := slices.Index(argv, flag)
+	if at < 0 || at == len(argv)-1 {
+		return "", false
+	}
+	return argv[at+1], true
+}
+
+// TestEmbeddedPortraitRecipe covers scenario 29 in the file header.
+func TestEmbeddedPortraitRecipe(t *testing.T) {
+	// Attributes checked: EmbeddedPortraitRecipe's value against "",
+	// PosterRecipe, PortraitPosterRecipe and ThumbnailRecipe.
+	t.Parallel()
+
+	if media.EmbeddedPortraitRecipe == "" {
+		t.Error("EmbeddedPortraitRecipe is empty, want a version string an embedded portrait's id folds in")
+	}
+	for name, other := range map[string]string{
+		"PosterRecipe":         media.PosterRecipe,
+		"PortraitPosterRecipe": media.PortraitPosterRecipe,
+		"ThumbnailRecipe":      media.ThumbnailRecipe,
+	} {
+		if media.EmbeddedPortraitRecipe == other {
+			t.Errorf("EmbeddedPortraitRecipe = %s = %q, want them to differ: a film's frame and its cover's "+
+				"portrait are derived from the same file, so a shared recipe would give them one id and one "+
+				"cached file", name, other)
+		}
+	}
+}
+
+// TestComposeEmbeddedPortraitArguments covers scenario 30 in the file header.
+func TestComposeEmbeddedPortraitArguments(t *testing.T) {
+	// Attributes checked: the values following -format_whitelist,
+	// -codec_whitelist, -i and -map in the recorded argv, that no argument
+	// contains the root or the film's name, and the recorded environment.
+	t.Parallel()
+
+	frameDemuxers, ok := argumentAfter(media.ThumbnailArgsForTest(time.Second, 0), "-format_whitelist")
+	if !ok {
+		t.Fatal("ThumbnailArgsForTest() carries no -format_whitelist to compare the embedded run's with")
+	}
+
+	fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
+	root, rel := mediaFile(t, filmName, notMP4)
+
+	// The return value is scenario 31's.
+	_, _ = fake.thumbnailer.ComposeEmbeddedPortrait(t.Context(), root, rel, embeddedCoverIndex)
+
+	got := fake.arguments(t)
+	if got == nil {
+		t.Fatal("ffmpeg never ran, want it started for a film inside the root")
+	}
+	for _, want := range []struct {
+		// flag is the argument whose value is asserted.
+		flag string
+		// value is what has to follow it.
+		value string
+		// why is what goes wrong when it does not.
+		why string
+	}{
+		{
+			flag:  "-format_whitelist",
+			value: frameDemuxers,
+			why:   "the input is the film, which a frame's run demuxes as an MP4; the still-image demuxers refuse it",
+		},
+		{
+			flag:  "-codec_whitelist",
+			value: "mjpeg,png",
+			why:   "only the two still-image decoders may run over the cover a writer on the share chose",
+		},
+		{
+			flag:  "-i",
+			value: "/dev/fd/3",
+			why:   "ffmpeg reads the descriptor this package opened inside the root, never a name",
+		},
+		{
+			flag:  "-map",
+			value: "0:" + strconv.Itoa(embeddedCoverIndex),
+			why:   "the cover is the stream ffprobe numbered, not the first video stream, which is the feature",
+		},
+	} {
+		value, ok := argumentAfter(got, want.flag)
+		if !ok {
+			t.Errorf("ffmpeg ran with %v, want %s %s: %s", got, want.flag, want.value, want.why)
+			continue
+		}
+		if value != want.value {
+			t.Errorf("%s is %q, want %q: %s", want.flag, value, want.value, want.why)
+		}
+	}
+	for _, arg := range got {
+		if strings.Contains(arg, root) || strings.Contains(arg, "Manitu") {
+			t.Errorf("ffmpeg's argv carries %q, want no argument naming the root %q or the film", arg, root)
+		}
+	}
+	if env := fake.environment(t); len(env) != 0 {
+		t.Errorf("ffmpeg ran with the environment %v, want none", env)
+	}
+}
+
+// TestComposeEmbeddedPortraitOutcome covers scenario 31 in the file header.
+func TestComposeEmbeddedPortraitOutcome(t *testing.T) {
+	t.Parallel()
+
+	pngSignature := string([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'})
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// opts is the fake ffmpeg's canned run.
+		opts fakeOptions
+		// check asserts on the error ComposeEmbeddedPortrait returned.
+		check func(t *testing.T, err error)
+	}{
+		{
+			name: "a non-zero exit is ffmpeg refusing the cover",
+			opts: fakeOptions{exit: 4},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				extractErr, ok := errors.AsType[*media.ExtractError](err)
+				if !ok {
+					t.Fatalf("ComposeEmbeddedPortrait() = %v, want a *media.ExtractError", err)
+				}
+				if extractErr.ExitCode != 4 {
+					t.Errorf("ExtractError.ExitCode = %d, want 4", extractErr.ExitCode)
+				}
+			},
+		},
+		{
+			name: "a clean exit that printed nothing is no portrait",
+			opts: fakeOptions{stdout: ""},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				if !errors.Is(err, media.ErrNoFrame) {
+					t.Errorf("ComposeEmbeddedPortrait() = %v, want it to unwrap to ErrNoFrame — an empty "+
+						"cached portrait is never regenerated", err)
+				}
+			},
+		},
+		{
+			name: "a clean exit that printed a PNG is no portrait either",
+			opts: fakeOptions{stdout: pngSignature + "IHDR-and-the-rest-of-a-png"},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				if !errors.Is(err, media.ErrNoFrame) {
+					t.Errorf("ComposeEmbeddedPortrait() = %v, want it to unwrap to ErrNoFrame — getImage "+
+						"serves every cached image as image/jpeg", err)
+				}
+			},
+		},
+		{
+			name: "output past the image cap is refused",
+			opts: fakeOptions{bulkKiB: 3 * 1024},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				if !errors.Is(err, media.ErrExtractTooLarge) {
+					t.Errorf("ComposeEmbeddedPortrait() = %v for three mebibytes of output, want it to "+
+						"unwrap to ErrExtractTooLarge: a 480x720 JPEG is tens of kilobytes", err)
+				}
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: whatever tc.check names on the error, and that
+			// no bytes came back with it.
+			t.Parallel()
+
+			fake := newFakeExtract(t, tc.opts)
+			root, rel := mediaFile(t, filmName, notMP4)
+
+			portrait, err := fake.thumbnailer.ComposeEmbeddedPortrait(t.Context(), root, rel, embeddedCoverIndex)
+			tc.check(t, err)
+			if portrait != nil {
+				t.Errorf("ComposeEmbeddedPortrait() returned %d bytes alongside the error, want none", len(portrait))
+			}
+		})
+	}
+}
+
+// TestComposeEmbeddedPortraitNoSizeCap covers scenario 32 in the file header.
+func TestComposeEmbeddedPortraitNoSizeCap(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// size is the film's length in bytes, made sparse with Truncate.
+		size int64
+	}{
+		{name: "one byte past MaxPosterBytes", size: media.MaxPosterBytes + 1},
+		{name: "a gibibyte, the size of a film", size: 1 << 30},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the error, the bytes returned against the
+			// fake's, and whether the fake recorded an argv.
+			t.Parallel()
+
+			fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
+			root, rel := mediaFile(t, filmName, notMP4)
+			if err := os.Truncate(filepath.Join(root, rel), tc.size); err != nil {
+				t.Fatalf("sizing the film fixture to %d bytes: %v", tc.size, err)
+			}
+
+			portrait, err := fake.thumbnailer.ComposeEmbeddedPortrait(t.Context(), root, rel, embeddedCoverIndex)
+			if err != nil {
+				t.Errorf("ComposeEmbeddedPortrait() of a %d-byte film = %v, want the fake's JPEG: the input is "+
+					"the film itself, which MaxPosterBytes was never meant to bound", tc.size, err)
+			}
+			if !bytes.Equal(portrait, []byte(cannedJPEG)) {
+				t.Errorf("ComposeEmbeddedPortrait() returned %q, want the fake's JPEG %q", portrait, cannedJPEG)
+			}
+			if fake.arguments(t) == nil {
+				t.Error("ffmpeg never ran for the film, want it started")
+			}
+		})
+	}
+}
+
+// TestComposeEmbeddedPortraitPath covers scenario 33 in the file header.
+func TestComposeEmbeddedPortraitPath(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a path that is not inside an absolute root is refused before ffmpeg runs", func(t *testing.T) {
+		t.Parallel()
+
+		root := t.TempDir()
+		writeFile(t, filepath.Join(root, filmName), notMP4)
+
+		tests := []struct {
+			// name is the subtest's plain-English scenario.
+			name string
+			// rootPath and relPath are what ComposeEmbeddedPortrait is called with.
+			rootPath, relPath string
+		}{
+			{name: "a relative library root", rootPath: filepath.Join("library", "Filme"), relPath: filmName},
+			{name: "a path climbing out of the root", rootPath: root, relPath: "../" + filmName},
+			{name: "a path that is absolute rather than relative", rootPath: root, relPath: filepath.Join(root, filmName)},
+			{name: "no path at all, which names the root itself", rootPath: root, relPath: ""},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: that an error came back with no bytes, and
+				// that the fake recorded no argv.
+				t.Parallel()
+
+				fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
+				portrait, err := fake.thumbnailer.ComposeEmbeddedPortrait(t.Context(), tc.rootPath, tc.relPath, embeddedCoverIndex)
+				if err == nil {
+					t.Fatal("ComposeEmbeddedPortrait() = nil, want an error for a path outside an absolute library root")
+				}
+				if portrait != nil {
+					t.Errorf("ComposeEmbeddedPortrait() returned %d bytes alongside the error, want none", len(portrait))
+				}
+				if args := fake.arguments(t); args != nil {
+					t.Errorf("ffmpeg ran with %v, want it never started", args)
+				}
+			})
+		}
+	})
+
+	t.Run("a film that is not there is reported without naming it", func(t *testing.T) {
+		// Attributes checked: errors.Is(err, fs.ErrNotExist), and that the text
+		// names neither the root nor the film.
+		t.Parallel()
+
+		fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
+		root := t.TempDir()
+
+		_, err := fake.thumbnailer.ComposeEmbeddedPortrait(t.Context(), root, "Komödie/"+filmName, embeddedCoverIndex)
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("ComposeEmbeddedPortrait() = %v, want it to unwrap to fs.ErrNotExist", err)
+		}
+		requireNoPath(t, err, root, "Komödie")
+	})
+}
+
+// TestComposeEmbeddedPortraitNegativeIndex covers scenario 34 in the file
+// header.
+func TestComposeEmbeddedPortraitNegativeIndex(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a film that is there is refused without running ffmpeg", func(t *testing.T) {
+		// Attributes checked: that an error came back with no bytes, and that
+		// the fake recorded no argv.
+		t.Parallel()
+
+		fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
+		root, rel := mediaFile(t, filmName, notMP4)
+
+		portrait, err := fake.thumbnailer.ComposeEmbeddedPortrait(t.Context(), root, rel, -1)
+		if err == nil {
+			t.Error("ComposeEmbeddedPortrait() with stream index -1 = nil, want an error: no stream has a " +
+				"negative index, so a corrupt row would otherwise be retried every scan")
+		}
+		if portrait != nil {
+			t.Errorf("ComposeEmbeddedPortrait() returned %d bytes alongside the error, want none", len(portrait))
+		}
+		if args := fake.arguments(t); args != nil {
+			t.Errorf("ffmpeg ran with %v, want it never started for a stream index no -map can resolve", args)
+		}
+	})
+
+	t.Run("the index is refused before the film is opened", func(t *testing.T) {
+		// Attributes checked: that an error came back, and that it does not
+		// unwrap to fs.ErrNotExist.
+		t.Parallel()
+
+		fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
+		root := t.TempDir()
+
+		_, err := fake.thumbnailer.ComposeEmbeddedPortrait(t.Context(), root, filmName, -1)
+		if err == nil {
+			t.Fatal("ComposeEmbeddedPortrait() with stream index -1 = nil, want an error")
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("ComposeEmbeddedPortrait() with stream index -1 of a missing film = %v, want the index "+
+				"refused before the film is opened, as Extract refuses it", err)
+		}
+	})
+}
+
+// TestComposeEmbeddedPortraitCancelled covers scenario 35 in the file header.
+func TestComposeEmbeddedPortraitCancelled(t *testing.T) {
+	// Attributes checked: errors.Is(err, context.Canceled).
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
+	root, rel := mediaFile(t, filmName, notMP4)
+
+	if _, err := fake.thumbnailer.ComposeEmbeddedPortrait(ctx, root, rel, embeddedCoverIndex); !errors.Is(err, context.Canceled) {
+		t.Errorf("ComposeEmbeddedPortrait() = %v, want it to unwrap to context.Canceled", err)
+	}
+}
+
+// TestComposeEmbeddedPortraitErrorsNameNoFile covers scenario 36 in the file
+// header.
+func TestComposeEmbeddedPortraitErrorsNameNoFile(t *testing.T) {
+	t.Parallel()
+
+	// A name nothing else could produce, so a substring match cannot pass by
+	// accident.
+	const name = "Geheimnisvoller-Film-7f3a.m4v"
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// opts is the fake ffmpeg's canned run; its stderr is set below.
+		opts fakeOptions
+		// index is the stream index ComposeEmbeddedPortrait is called with.
+		index int
+		// cancelled cancels the context before the call.
+		cancelled bool
+	}{
+		{name: "ffmpeg refused the cover", opts: fakeOptions{exit: 1}, index: embeddedCoverIndex},
+		{name: "ffmpeg wrote no image", opts: fakeOptions{stdout: ""}, index: embeddedCoverIndex},
+		{name: "ffmpeg wrote more than the cap allows", opts: fakeOptions{bulkKiB: 3 * 1024}, index: embeddedCoverIndex},
+		{name: "the stream index is negative", opts: fakeOptions{stdout: cannedJPEG}, index: -1},
+		{name: "the caller cancelled", opts: fakeOptions{stdout: cannedJPEG}, index: embeddedCoverIndex, cancelled: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: that an error came back, and that no layer of
+			// it contains the root or the file name.
+			t.Parallel()
+
+			root, rel := mediaFile(t, name, notMP4)
+			opts := tc.opts
+			opts.stderr = filepath.Join(root, rel) + ": Invalid data found when processing input\n"
+			fake := newFakeExtract(t, opts)
+
+			ctx := t.Context()
+			if tc.cancelled {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+
+			_, err := fake.thumbnailer.ComposeEmbeddedPortrait(ctx, root, rel, tc.index)
+			if err == nil {
+				t.Fatal("ComposeEmbeddedPortrait() = nil, want an error for this scenario to be about anything")
+			}
+			requireNoPath(t, err, root, name)
+		})
+	}
+}
+
+// TestComposeEmbeddedPortraitPosterSelfCheck covers scenario 37 in the file
+// header.
+//
+// Built with media.NewThumbnailer, never NewThumbnailerForTest: the check is
+// what SkipArgvSelfCheck skips.
+func TestComposeEmbeddedPortraitPosterSelfCheck(t *testing.T) {
+	t.Parallel()
+
+	t.Run("after a failed poster self-check nothing is composed or run", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			// name is the subtest's plain-English scenario.
+			name string
+			// cover and portrait are the fake's answers to the two graphs.
+			cover, portrait string
+		}{
+			{
+				name:     "the portrait's graph, the one the embedded run carries, is refused",
+				cover:    acceptPosterRun,
+				portrait: refusePosterRun("Failed to configure input pad on Parsed_crop_0"),
+			},
+			{
+				name:     "the cover's graph is refused",
+				cover:    refusePosterRun("No such filter: boxblur"),
+				portrait: acceptPosterRun,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: ComposesPosters as a precondition,
+				// ComposeEmbeddedPortrait's error and bytes, and the fake's
+				// invocation log across the composition.
+				t.Parallel()
+
+				fake := stagePosterCheckFFmpeg(t, tc.cover, tc.portrait)
+				thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{Binary: fake.binary, Logger: discardLogger()})
+				if err != nil {
+					t.Fatalf("NewThumbnailer() = %v, want a Thumbnailer", err)
+				}
+				if thumbnailer.ComposesPosters() {
+					t.Fatal("ComposesPosters() = true, want false: the fake refused a poster graph at startup")
+				}
+
+				ran := len(fake.invocations(t))
+				root, rel := mediaFile(t, filmName, notMP4)
+				portrait, err := thumbnailer.ComposeEmbeddedPortrait(t.Context(), root, rel, embeddedCoverIndex)
+				if !errors.Is(err, media.ErrPosterUnavailable) {
+					t.Errorf("ComposeEmbeddedPortrait() = %v, want it to unwrap to ErrPosterUnavailable: the "+
+						"embedded run carries the portrait graph the startup check found this ffmpeg cannot run", err)
+				}
+				if portrait != nil {
+					t.Errorf("ComposeEmbeddedPortrait() returned %d bytes alongside the error, want none", len(portrait))
+				}
+				if got := fake.invocations(t); len(got) != ran {
+					t.Errorf("ffmpeg ran %d more times for the composition, want none: %q", len(got)-ran, got[ran:])
+				}
+			})
+		}
+	})
+
+	t.Run("after a passing poster self-check the cover is composed", func(t *testing.T) {
+		// Attributes checked: ComposeEmbeddedPortrait's error and bytes, and the
+		// number of lines it adds to the fake's invocation log and the -map
+		// the added line carries.
+		t.Parallel()
+
+		fake := stagePosterCheckFFmpeg(t, acceptPosterRun, acceptPosterRun)
+		thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{Binary: fake.binary, Logger: discardLogger()})
+		if err != nil {
+			t.Fatalf("NewThumbnailer() = %v, want nil: the fake runs every argv it is given", err)
+		}
+
+		ran := len(fake.invocations(t))
+		root, rel := mediaFile(t, filmName, notMP4)
+		portrait, err := thumbnailer.ComposeEmbeddedPortrait(t.Context(), root, rel, embeddedCoverIndex)
+		if err != nil {
+			t.Errorf("ComposeEmbeddedPortrait() = %v, want the fake's JPEG", err)
+		}
+		if !bytes.HasPrefix(portrait, []byte{0xFF, 0xD8, 0xFF}) {
+			t.Errorf("ComposeEmbeddedPortrait() returned %q, want the fake's JPEG", portrait)
+		}
+		got := fake.invocations(t)[ran:]
+		if len(got) != 1 {
+			t.Fatalf("the composition ran ffmpeg %d times, want once: %q", len(got), got)
+		}
+		if want := "-map 0:" + strconv.Itoa(embeddedCoverIndex); !strings.Contains(got[0], want) {
+			t.Errorf("the composition ran ffmpeg as %q, want it carrying %q", got[0], want)
+		}
+	})
+}
+
+// requireEmbeddedCover probes the film at root/rel with a real ffprobe and
+// returns what Probe recorded. It skips the calling test unless a control
+// ffprobe run finds exactly one attached picture beside one other video
+// stream in the film, on TestIntegrationEmbeddedCoverStream's terms, and fails
+// it when Probe then records no cover or no feature index.
+func requireEmbeddedCover(t *testing.T, root, rel string) media.Info {
+	t.Helper()
+
+	prober := requireTools(t)
+	attached, other := 0, 0
+	for _, stream := range videoStreams(t, prober.Binary(), filepath.Join(root, rel)) {
+		if stream.Disposition.AttachedPic == 1 {
+			attached++
+		} else {
+			other++
+		}
+	}
+	if attached != 1 || other != 1 {
+		t.Skipf("skipping: this ffmpeg muxed %d attached pictures and %d other video streams into the "+
+			"film, want one of each — without an attached cover there is nothing to compose", attached, other)
+	}
+
+	info, err := prober.Probe(t.Context(), root, rel)
+	if err != nil {
+		t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
+	}
+	if info.CoverStreamIndex == nil || info.VideoStreamIndex == nil {
+		t.Fatalf("Probe() recorded the cover at %s and the feature at %s, want both: the control run found "+
+			"one of each", show(info.CoverStreamIndex), show(info.VideoStreamIndex))
+	}
+	return info
+}
+
+// composeEmbeddedPortrait composes the cover Probe records for the film at
+// root/rel with a real ffmpeg and returns the portrait's bytes and its
+// decoded image. It fails the test unless the result is a 480x720 JPEG, and
+// reports an error, without stopping, for any WARN record the composition
+// logged: ComposeEmbeddedPortrait logs whatever ffmpeg wrote to standard
+// error, so a WARN on success is a line per film per scan in the journal.
+func composeEmbeddedPortrait(t *testing.T, root, rel string) ([]byte, image.Image) {
+	t.Helper()
+
+	info := requireEmbeddedCover(t, root, rel)
+
+	logger, records := recordingJSONLogger()
+	thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{Logger: logger})
+	if err != nil {
+		t.Fatalf("NewThumbnailer() = %v, want a Thumbnailer: ffmpeg was found on PATH a moment ago", err)
+	}
+	constructed := len(warnRecords(records(t)))
+
+	portrait, err := thumbnailer.ComposeEmbeddedPortrait(t.Context(), root, rel, *info.CoverStreamIndex)
+	if err != nil {
+		t.Fatalf("ComposeEmbeddedPortrait() of stream %d = %v, want a portrait: the film carries a cover; "+
+			"the log says %v", *info.CoverStreamIndex, err, records(t))
+	}
+	if warnings := warnRecords(records(t))[constructed:]; len(warnings) != 0 {
+		t.Errorf("ComposeEmbeddedPortrait() succeeded and logged %v, want no WARN record: a composition that "+
+			"worked has nothing to warn about, and one line per film per scan buries every real warning", warnings)
+	}
+	if want := []byte{0xFF, 0xD8, 0xFF}; !bytes.HasPrefix(portrait, want) {
+		t.Fatalf("ComposeEmbeddedPortrait() returned %d bytes beginning %x, want the JPEG start-of-image "+
+			"marker %x", len(portrait), portrait[:min(len(portrait), 4)], want)
+	}
+	img, err := jpeg.Decode(bytes.NewReader(portrait))
+	if err != nil {
+		t.Fatalf("decoding the portrait: %v — getImage would serve this as image/jpeg", err)
+	}
+	if got := img.Bounds().Size(); got.X != portraitWidth || got.Y != portraitHeight {
+		t.Fatalf("the portrait is %dx%d, want %dx%d: a cover's portrait fills the same 2:3 card a poster's does",
+			got.X, got.Y, portraitWidth, portraitHeight)
+	}
+	return portrait, img
+}
+
+// stillFile writes data as name into a fresh temporary directory and returns
+// its path, for a cover embeddedCoverFilm muxes into a film.
+func stillFile(t *testing.T, name string, data []byte) string {
+	t.Helper()
+
+	root, rel := mediaFile(t, name, data)
+	return filepath.Join(root, rel)
+}
+
+// TestIntegrationComposeEmbeddedPortrait covers scenario 38 in the file
+// header.
+func TestIntegrationComposeEmbeddedPortrait(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// film encodes the film and returns it in encode's two parts.
+		film func(t *testing.T) (root, rel string)
+	}{
+		{
+			name: "a JPEG cover, as embeddedCoverSource attaches it",
+			film: func(t *testing.T) (string, string) {
+				requireEncoder(t, "mjpeg")
+				return embeddedCoverSource(t)
+			},
+		},
+		{
+			name: "a PNG cover",
+			film: func(t *testing.T) (string, string) {
+				cover := stillFile(t, "cover.png", encodePNG(t, gradient(64, 96)))
+				return embeddedCoverFilm(t, cover, videoSource)
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the start-of-image marker, that jpeg.Decode
+			// reads the portrait, its width and height, and the WARN records the
+			// composition logged (in composeEmbeddedPortrait).
+			t.Parallel()
+
+			requireTools(t)
+			requireEncoder(t, "libx264")
+			root, rel := tc.film(t)
+
+			composeEmbeddedPortrait(t, root, rel)
+		})
+	}
+}
+
+// TestIntegrationComposeEmbeddedPortraitIsTheCover covers scenario 39 in the
+// file header.
+func TestIntegrationComposeEmbeddedPortraitIsTheCover(t *testing.T) {
+	// Attributes checked: the colour of the portrait at each of
+	// portraitSamples.
+	t.Parallel()
+
+	requireTools(t)
+	requireEncoder(t, "libx264")
+
+	// A solid colourA cover over a solid colourB feature: a portrait of any
+	// frame of the film is colourB throughout, and of the cover colourA.
+	cover := stillFile(t, "cover.jpg", encodeJPEG(t, paint(64, 96, func(_, _ int) color.RGBA { return colourA })))
+	feature := []string{"-f", "lavfi", "-i", fmt.Sprintf("color=c=0x%02X%02X%02X:size=320x240:rate=15:duration=1",
+		colourB.R, colourB.G, colourB.B)}
+	root, rel := embeddedCoverFilm(t, cover, feature)
+
+	_, img := composeEmbeddedPortrait(t, root, rel)
+	for _, at := range portraitSamples {
+		if got := img.At(at.X, at.Y); !near(got, colourA) {
+			t.Errorf("the portrait at %v is %s, want the cover's %s: the feature is %s, so this is a frame "+
+				"of the film rather than its cover art", at, rgb(got), rgb(colourA), rgb(colourB))
+		}
+	}
+}
+
+// TestIntegrationComposeEmbeddedPortraitDropsColourProfile covers scenario 40
+// in the file header.
+func TestIntegrationComposeEmbeddedPortraitDropsColourProfile(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// cover is the still's name, which tells the muxer its format.
+		cover string
+		// data builds the still's bytes, profile included.
+		data func(t *testing.T) []byte
+	}{
+		{
+			name:  "a JPEG cover carrying an APP2 ICC_PROFILE segment",
+			cover: "cover.jpg",
+			data: func(t *testing.T) []byte {
+				return withAPP2Profile(t, encodeJPEG(t, gradient(64, 96)), iccProfile())
+			},
+		},
+		{
+			name:  "a PNG cover carrying an iCCP chunk",
+			cover: "cover.png",
+			data: func(t *testing.T) []byte {
+				return withICCPChunk(t, encodePNG(t, gradient(64, 96)), iccProfile())
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: ffprobe's side-data types for the cover file,
+			// whether the film's bytes contain iccMarker, that a portrait came
+			// back, and whether it contains the bytes ICC_PROFILE or iccMarker.
+			t.Parallel()
+
+			requireTools(t)
+			requireEncoder(t, "libx264")
+
+			still := tc.data(t)
+			cover := stillFile(t, tc.cover, still)
+			if got := probeSideData(t, cover); !strings.Contains(got, "ICC profile") {
+				t.Fatalf("ffprobe reports the cover's side data as %q, want an ICC profile among it", got)
+			}
+			root, rel := embeddedCoverFilm(t, cover, videoSource)
+			film, err := os.ReadFile(filepath.Join(root, rel))
+			if err != nil {
+				t.Fatalf("reading the film back: %v", err)
+			}
+			// The whole still rather than iccMarker: an iCCP chunk carries its
+			// profile compressed, so the marker is in the film only as the
+			// cover's own bytes are.
+			if !bytes.Contains(film, still) {
+				t.Fatal("the film carries no verbatim copy of the cover, want the stream copy to have kept " +
+					"its bytes, profile included: without it there is nothing for the graph to drop")
+			}
+
+			portrait, _ := composeEmbeddedPortrait(t, root, rel)
+			for _, leak := range []string{"ICC_PROFILE", iccMarker} {
+				if bytes.Contains(portrait, []byte(leak)) {
+					t.Errorf("the portrait contains %q, want none of the cover's profile in it: bytes the "+
+						"file's writer chose, in a file getImage serves without a credential", leak)
+				}
+			}
+		})
+	}
+}
+
+// TestIntegrationComposeEmbeddedPortraitRefusesOtherStreams covers scenarios
+// 41 and 42 in the file header.
+func TestIntegrationComposeEmbeddedPortraitRefusesOtherStreams(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's plain-English scenario.
+		name string
+		// index picks the stream to map out of what Probe recorded.
+		index func(info media.Info) int
+	}{
+		{
+			// Scenario 41: the H.264 decoder is not on the allow list.
+			name:  "the feature's own stream",
+			index: func(info media.Info) int { return *info.VideoStreamIndex },
+		},
+		{
+			// Scenario 42: the film has three streams.
+			name:  "an index past the film's last stream",
+			index: func(media.Info) int { return 99 },
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: that the error is an *ExtractError or
+			// ErrNoFrame, and that no bytes came back.
+			t.Parallel()
+
+			requireTools(t)
+			requireEncoder(t, "libx264")
+			requireEncoder(t, "mjpeg")
+			root, rel := embeddedCoverSource(t)
+			info := requireEmbeddedCover(t, root, rel)
+
+			thumbnailer, log := requireRecordingThumbnailer(t)
+			index := tc.index(info)
+			portrait, err := thumbnailer.ComposeEmbeddedPortrait(t.Context(), root, rel, index)
+			t.Logf("ComposeEmbeddedPortrait(stream %d) = %v; ffmpeg reported: %s", index, err, log())
+			requireRefusal(t, "ComposeEmbeddedPortrait()", portrait, err)
+		})
 	}
 }

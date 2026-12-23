@@ -1704,10 +1704,23 @@ func embeddedCoverSource(t *testing.T) (root, rel string) {
 	// see coverArtAheadOfFeatureSource.
 	coverRoot, coverRel := encode(t, "cover.jpg", "-f", "lavfi", "-i", "color=c=red:size=64x96", "-frames:v", "1")
 
-	args := append([]string{}, videoSource...)
+	return embeddedCoverFilm(t, filepath.Join(coverRoot, coverRel), videoSource)
+}
+
+// embeddedCoverFilm is embeddedCoverSource's second pass on its own: it muxes
+// the still at coverPath, a JPEG or a PNG file, as the attached cover of an
+// MP4 whose H.264 feature is encoded from featureSource (lavfi input
+// arguments, one second long, as videoSource is) beside an AAC track, and
+// returns the film in encode's two parts. The cover is stream-copied, so its
+// bytes reach the covr atom as they stand in coverPath, an embedded colour
+// profile included.
+func embeddedCoverFilm(t *testing.T, coverPath string, featureSource []string) (root, rel string) {
+	t.Helper()
+
+	args := append([]string{}, featureSource...)
 	args = append(args, audioSource...)
 	args = append(args,
-		"-i", filepath.Join(coverRoot, coverRel),
+		"-i", coverPath,
 		"-map", "0:v", "-map", "1:a", "-map", "2:v",
 		"-c:v:0", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
 		"-c:a", "aac",
