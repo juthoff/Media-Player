@@ -46,13 +46,8 @@ import (
 func (rp *rootPass) reconcileMovies(ctx context.Context) ([]finding, error) {
 	var findings []finding
 
-	// How many films each folder holds, for the folder poster only a folder's
-	// one film takes (ADR 0047). Every routed file counts, the ones whose name
-	// yields no film included: the household put them there as films.
-	perFolder := make(map[string]int, len(rp.routes.movies))
-	for relPath := range rp.routes.movies {
-		perFolder[path.Dir(relPath)]++
-	}
+	// For the folder poster only a folder's one film takes (ADR 0047).
+	perFolder := rp.filmsPerFolder()
 
 	for _, relPath := range slices.Sorted(maps.Keys(rp.routes.movies)) {
 		file := rp.routes.movies[relPath]
@@ -115,6 +110,47 @@ func (rp *rootPass) reconcileMovies(ctx context.Context) ([]finding, error) {
 		}
 	}
 	return findings, nil
+}
+
+// filmsPerFolder counts the films each folder holds, keyed by the folder's
+// relative path as path.Dir gives it, for the folder poster only a folder's
+// one film takes (ADR 0047).
+//
+// Every file routed as a film counts, the ones whose name yields no film
+// included: the household put them there as films. So does every video that
+// is on the mount this scan and that the scan could build no title from
+// (#114): one the walk could not stat, or one with no row yet whose probe
+// failed for a reason that says nothing about the file. Such a file is in
+// rp.present and not in rp.current, and may well be a film the next scan
+// indexes. Left out, its sibling would count as the folder's one film, take
+// the folder's poster for this scan and lose it on the next. Counted, the
+// poster stays nobody's until the scan can say what the folder holds.
+//
+// A file the scan did route elsewhere, an episode or one its kind tag skips,
+// is in rp.current and is no film of the folder, as before. One of those the
+// walk could not stat this scan is not in rp.current, but its stored row
+// still says where it goes: it counts only if that row routes it as a film,
+// or the unreadable scan would take the poster off its sibling and the next
+// one give it back. Neither does a file ffprobe refused with an explanation
+// count, which is not in rp.present: that is a fact about the file, and it
+// stays true on the next scan.
+func (rp *rootPass) filmsPerFolder() map[string]int {
+	perFolder := make(map[string]int, len(rp.routes.movies))
+	for relPath := range rp.routes.movies {
+		perFolder[path.Dir(relPath)]++
+	}
+	for relPath := range rp.present {
+		if _, titled := rp.current[relPath]; titled {
+			continue
+		}
+		if stored, known := rp.index.byPath[relPath]; known {
+			if route, _, _ := routeOf(stored, rp.lib.Type); route != routeMovie {
+				continue
+			}
+		}
+		perFolder[path.Dir(relPath)]++
+	}
+	return perFolder
 }
 
 // movieUnchanged reports whether a stored film already says what the scan would

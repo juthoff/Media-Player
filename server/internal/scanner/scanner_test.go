@@ -889,6 +889,17 @@ func (f *fakeFFprobe) refusesOpaquely(t *testing.T, baseName string) {
 	writeFile(t, filepath.Join(f.dir, "refused", baseName), []byte{})
 }
 
+// accepts undoes refuses or refusesOpaquely for one file by base name, so the
+// fake answers it with its document again. A scenario calls it between two
+// scans when a probe that failed once is to succeed the next time.
+func (f *fakeFFprobe) accepts(t *testing.T, baseName string) {
+	t.Helper()
+
+	if err := os.Remove(filepath.Join(f.dir, "refused", baseName)); err != nil {
+		t.Fatalf("letting the fake ffprobe answer %s again: %v", baseName, err)
+	}
+}
+
 // afterProbing makes the fake run a shell script when it is asked about one
 // file, after it has logged its argv and before it answers.
 //

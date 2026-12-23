@@ -32,7 +32,9 @@ below the root, ranked as 0044 ranks them. Each is a `.jpg`, `.jpeg` or `.png`. 
 `-poster` and the folder names compare with their ASCII letters lowercased, as the series names
 do; the video name in `<video name>-poster` is matched as written, as the file system names it. A folder's poster belongs to the folder's
 film only when the folder holds one: in a folder of several films it is no film's, and is named as
-unmatched. The nearer file decides, as in 0043. A `<video name>-poster` that is there decides even
+unmatched. A video the scan found in the folder and could not yet make a title of, an unreadable
+file or one whose first probe failed for a reason that says nothing about it, counts as a film
+there (#114), so a film does not take the folder's poster for one scan and lose it on the next. The nearer file decides, as in 0043. A `<video name>-poster` that is there decides even
 when it is refused, and the folder's is not then tried. A film tagged Movie inside a series root
 gets no poster.
 

@@ -756,6 +756,10 @@
 // In a movie library the walk sets aside a film's poster (ADR 0047):
 // <video name>-poster.<ext> beside the video, and poster, folder or cover
 // .<ext> in a folder below the root, which only that folder's one film takes.
+// A video that is on the mount and that the scan could build no title from, an
+// unreadable one or one whose first probe failed without saying why, counts as
+// a film of its folder too (#114), so a film does not take the folder's poster
+// for the one scan its sibling is missing from.
 // The nearer, the stem's, decides as a season's folder poster does. A film's
 // poster is composed into the portrait alone, which its row's PosterID names:
 // its ImageID stays its frame, so no 16:9 cover is made for it.
