@@ -1890,6 +1890,7 @@ func mediaFileFrom(libraryID string, found walkedFile, info media.Info, at time.
 		PixFmt:            info.PixFmt,
 		BitsPerRawSample:  info.BitsPerRawSample,
 		VideoStreamIndex:  info.VideoStreamIndex,
+		CoverStreamIndex:  info.CoverStreamIndex,
 		BitrateBps:        info.BitrateBps,
 		Faststart:         info.Faststart,
 		Playable:          info.Playable,

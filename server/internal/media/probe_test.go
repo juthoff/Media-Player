@@ -96,6 +96,15 @@
 //     characters or nothing at all, a channel count of zero, a track with no
 //     index, tracks out of index order, cover art and data tracks, and a file
 //     with no sound
+//  11. the embedded cover is the first attached JPEG or PNG picture, recorded
+//     by its own absolute index beside the feature's (#111) — checks:
+//     Info.CoverStreamIndex, Info.VideoStreamIndex and Info.Playable over a
+//     table covering an MJPEG cover after the feature and one ahead of it, a
+//     PNG cover, two covers of which the second is marked default, no cover
+//     at all, an MJPEG still flagged only with still_image, a PNG flagged with
+//     nothing, an attached picture of another codec (bmp), an attached picture
+//     whose index ffprobe omitted, a file whose only picture track is its
+//     cover, and a cover in a container that does not play
 //
 // Out of scope:
 //   - The box walk behind Info.Faststart, which faststart_test.go drives with
@@ -261,6 +270,41 @@ const (
 	// unavailableFormat is what ffprobe prints when it could not work a value
 	// out. It is text where a number belongs, and must not fail a probe.
 	unavailableFormat = `{"format_name":"mov,mp4,m4a,3gp,3g2,mj2","duration":"N/A","bit_rate":"N/A"}`
+)
+
+// The picture tracks scenario 11 tells an embedded cover apart by (#111). Each
+// sits behind h264Stream and aacStream at the index ffmpeg's mp4 muxer gives an
+// attached picture — after every other track — unless its name says otherwise,
+// so the cover's index and the feature's are always different numbers.
+const (
+	// trailingCoverArtStream is an iTunes-style JPEG cover, flagged as an
+	// attached picture, at index 2.
+	trailingCoverArtStream = `{"index":2,"codec_type":"video","codec_name":"mjpeg","codec_tag_string":"[0][0][0][0]",` +
+		`"width":600,"height":900,"pix_fmt":"yuvj420p",` +
+		`"disposition":{"default":0,"attached_pic":1,"still_image":0}}`
+	// trailingPNGCoverStream is the same cover as a PNG.
+	trailingPNGCoverStream = `{"index":2,"codec_type":"video","codec_name":"png","codec_tag_string":"[0][0][0][0]",` +
+		`"width":600,"height":900,"disposition":{"default":0,"attached_pic":1,"still_image":0}}`
+	// defaultSecondCoverStream is a second attached picture at index 3 that the
+	// muxer marked default — the flag selectStream would prefer, and the one
+	// the first-in-stream-order rule has to ignore.
+	defaultSecondCoverStream = `{"index":3,"codec_type":"video","codec_name":"png","codec_tag_string":"[0][0][0][0]",` +
+		`"width":300,"height":450,"disposition":{"default":1,"attached_pic":1,"still_image":0}}`
+	// stillMJPEGStream is a JPEG still flagged with still_image and not with
+	// attached_pic: artwork to isCoverArt, but not a cover the muxer attached.
+	stillMJPEGStream = `{"index":2,"codec_type":"video","codec_name":"mjpeg","codec_tag_string":"[0][0][0][0]",` +
+		`"width":600,"height":900,"disposition":{"default":0,"attached_pic":0,"still_image":1}}`
+	// trailingPNGArtStream is a PNG flagged with nothing at all, which isCoverArt
+	// still reads as artwork by its codec.
+	trailingPNGArtStream = `{"index":2,"codec_type":"video","codec_name":"png","codec_tag_string":"png ",` +
+		`"width":600,"height":900,"disposition":{"default":0,"attached_pic":0,"still_image":0}}`
+	// bmpCoverStream is an attached picture in a codec a poster is not cut from.
+	bmpCoverStream = `{"index":2,"codec_type":"video","codec_name":"bmp","codec_tag_string":"[0][0][0][0]",` +
+		`"width":600,"height":900,"disposition":{"default":0,"attached_pic":1,"still_image":0}}`
+	// indexlessCoverStream is a JPEG attached picture whose document names no
+	// index, the shape probeStream.Index carries forward as nil.
+	indexlessCoverStream = `{"codec_type":"video","codec_name":"mjpeg","codec_tag_string":"[0][0][0][0]",` +
+		`"width":600,"height":900,"disposition":{"default":0,"attached_pic":1,"still_image":0}}`
 )
 
 // probeCanned runs one canned document against a file of the given name whose
@@ -458,7 +502,10 @@ func TestProbeInfo(t *testing.T) {
 			document: probeJSON(mp4Format, formattedCoverArtStream, aacStream),
 			want: media.Info{
 				Container: new("mp4"), AudioCodec: new("aac"),
-				DurationSeconds: new(1.0), BitrateBps: new(int64(222536)),
+				// The artwork is still the file's cover (#111): that index names
+				// the picture a poster is cut from, never a stream to decode.
+				CoverStreamIndex: new(0),
+				DurationSeconds:  new(1.0), BitrateBps: new(int64(222536)),
 				PlayabilityReason: new("no video stream"),
 				AudioTracks:       []media.AudioTrack{aacTrack(1)},
 			},
@@ -742,8 +789,8 @@ func TestProbeStreamSelection(t *testing.T) {
 			want: media.Info{
 				Container: new("mp4"), VideoCodec: new("h264"), AudioCodec: new("aac"),
 				DurationSeconds: new(1.0), Width: new(320), Height: new(240),
-				VideoStreamIndex: new(0),
-				BitrateBps:       new(int64(222536)), Playable: true,
+				VideoStreamIndex: new(0), CoverStreamIndex: new(0),
+				BitrateBps: new(int64(222536)), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -763,8 +810,8 @@ func TestProbeStreamSelection(t *testing.T) {
 			document: probeJSON(mp4Format, coverArtStream, aacStream),
 			want: media.Info{
 				Container: new("mp4"), AudioCodec: new("aac"), DurationSeconds: new(1.0),
-				BitrateBps: new(int64(222536)),
-				Playable:   false, PlayabilityReason: new("no video stream"),
+				BitrateBps: new(int64(222536)), CoverStreamIndex: new(0),
+				Playable: false, PlayabilityReason: new("no video stream"),
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
@@ -856,8 +903,8 @@ func TestProbeStreamSelection(t *testing.T) {
 			want: media.Info{
 				Container: new("mp4"), VideoCodec: new("h264"), AudioCodec: new("aac"),
 				DurationSeconds: new(1.0), Width: new(320), Height: new(240),
-				VideoStreamIndex: new(1),
-				BitrateBps:       new(int64(222536)), Playable: true,
+				VideoStreamIndex: new(1), CoverStreamIndex: new(0),
+				BitrateBps: new(int64(222536)), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(2)},
 			},
 		},
@@ -913,6 +960,114 @@ func TestProbeStreamSelection(t *testing.T) {
 				t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
 			}
 			checkInfo(t, got, tc.want)
+		})
+	}
+}
+
+// TestProbeCoverStream covers which stream is recorded as the file's embedded
+// cover. See scenario 11 in the file header.
+func TestProbeCoverStream(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		document string
+		// wantCover is Info.CoverStreamIndex: the picture a poster is cut from.
+		wantCover *int
+		// wantVideo is Info.VideoStreamIndex, which the cover never displaces.
+		wantVideo *int
+		// wantPlayable is Info.Playable, which the cover never decides.
+		wantPlayable bool
+	}{
+		{
+			name:      "a JPEG cover after the feature is recorded by its own index",
+			document:  probeJSON(mp4Format, h264Stream, aacStream, trailingCoverArtStream),
+			wantCover: new(2), wantVideo: new(0), wantPlayable: true,
+		},
+		{
+			// The order an older muxer wrote, and the one where a rule that took
+			// "the first video stream" for either answer would get both wrong.
+			name:      "a JPEG cover ahead of the feature is recorded at index 0 and the feature at 1",
+			document:  probeJSON(mp4Format, coverArtStream, featureAfterArtStream, trailingAACStream),
+			wantCover: new(0), wantVideo: new(1), wantPlayable: true,
+		},
+		{
+			name:      "a PNG cover is recorded by its index",
+			document:  probeJSON(mp4Format, h264Stream, aacStream, trailingPNGCoverStream),
+			wantCover: new(2), wantVideo: new(0), wantPlayable: true,
+		},
+		{
+			// First in stream order, not selectStream's default-first rule: the
+			// default flag says which track to play, and nothing plays a cover.
+			name: "of two covers the first in stream order is recorded, though the second is marked default",
+			document: probeJSON(mp4Format, h264Stream, aacStream, trailingCoverArtStream,
+				defaultSecondCoverStream),
+			wantCover: new(2), wantVideo: new(0), wantPlayable: true,
+		},
+		{
+			name:      "a file with no attached picture records no cover",
+			document:  minimalMP4JSON,
+			wantCover: nil, wantVideo: new(0), wantPlayable: true,
+		},
+		{
+			// still_image is a frame count, not a statement that the muxer
+			// attached the picture as the file's artwork.
+			name:      "a JPEG still flagged only with still_image is not a cover",
+			document:  probeJSON(mp4Format, h264Stream, aacStream, stillMJPEGStream),
+			wantCover: nil, wantVideo: new(0), wantPlayable: true,
+		},
+		{
+			name:      "a PNG flagged with nothing is not a cover, though it is artwork",
+			document:  probeJSON(mp4Format, h264Stream, aacStream, trailingPNGArtStream),
+			wantCover: nil, wantVideo: new(0), wantPlayable: true,
+		},
+		{
+			name:      "an attached picture in a codec other than JPEG or PNG is not a cover",
+			document:  probeJSON(mp4Format, h264Stream, aacStream, bmpCoverStream),
+			wantCover: nil, wantVideo: new(0), wantPlayable: true,
+		},
+		{
+			// The same refusal VideoStreamIndex makes: a stream with no number
+			// is one no -map can name, so it is never guessed at.
+			name:      "an attached picture whose index ffprobe omitted is not a cover",
+			document:  probeJSON(mp4Format, h264Stream, aacStream, indexlessCoverStream),
+			wantCover: nil, wantVideo: new(0), wantPlayable: true,
+		},
+		{
+			// The audio file with a poster in it: no feature to decode, and still
+			// a picture to show.
+			name:      "a file whose only picture track is its cover records the cover and no video stream",
+			document:  probeJSON(mp4Format, coverArtStream, aacStream),
+			wantCover: new(0), wantVideo: nil, wantPlayable: false,
+		},
+		{
+			name:      "a cover is recorded in a container that does not play",
+			document:  probeJSON(mkvFormat, h264Stream, aacStream, trailingCoverArtStream),
+			wantCover: new(2), wantVideo: new(0), wantPlayable: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: Info.CoverStreamIndex, Info.VideoStreamIndex
+			// and Info.Playable.
+			t.Parallel()
+
+			got, err := probeCanned(t, "Manitu.mp4", tc.document)
+			if err != nil {
+				t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
+			}
+			if !equal(got.CoverStreamIndex, tc.wantCover) {
+				t.Errorf("Info.CoverStreamIndex = %s, want %s", show(got.CoverStreamIndex), show(tc.wantCover))
+			}
+			if !equal(got.VideoStreamIndex, tc.wantVideo) {
+				t.Errorf("Info.VideoStreamIndex = %s, want %s — recording a cover must not move the "+
+					"feature's index", show(got.VideoStreamIndex), show(tc.wantVideo))
+			}
+			if got.Playable != tc.wantPlayable {
+				t.Errorf("Info.Playable = %t (%s), want %t — a cover has no say in the verdict",
+					got.Playable, show(got.PlayabilityReason), tc.wantPlayable)
+			}
 		})
 	}
 }
@@ -1276,7 +1431,7 @@ func TestProbeTracks(t *testing.T) {
 			name:     "cover art and data tracks are neither audio nor subtitles",
 			document: probeJSON(mp4Format, coverArtStream, h264Stream, aacStream, dataStream),
 			want: media.Info{
-				AudioCodec: new("aac"), Playable: true,
+				AudioCodec: new("aac"), Playable: true, CoverStreamIndex: new(0),
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},

@@ -38,6 +38,16 @@
 //  5. a full scan re-probes every file without re-minting anything — checks:
 //     the number of probes, FilesUpdated and FilesAdded, and every
 //     MediaFile.ID and Movie.ID against the first run's
+//  6. a file's embedded cover is stored by the stream index its probe gave it
+//     and survives an untouched rescan (#111) — checks: the number of probes
+//     each run made, and MediaFile.CoverStreamIndex and VideoStreamIndex for a
+//     film with a cover behind its feature, an audio file whose only picture
+//     is its cover, and a film with none, after both runs
+//  7. a film whose probe stamp was cleared, as 0024 leaves every film, is
+//     probed once on the next scan and then left alone (#111) — checks: which
+//     files the second and third runs probed, their counters,
+//     MediaFile.ID, ProbedAt and CoverStreamIndex of the cleared film, and the
+//     CoverStreamIndex of a sibling whose stamp was kept
 //
 // Out of scope:
 //   - Removals, renames and everything else a second scan reconciles, which
@@ -712,6 +722,133 @@ func TestScan(t *testing.T) {
 					"against it points at the old identifier", filmsBefore[i].Title,
 					filmsAfter[i].ID, filmsBefore[i].ID)
 			}
+		}
+	})
+
+	t.Run("a file's embedded cover is stored by its stream index and survives an untouched rescan", func(t *testing.T) {
+		// Attributes checked: the probes each run made, and
+		// MediaFile.CoverStreamIndex and VideoStreamIndex of three files after
+		// both runs.
+		t.Parallel()
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		films := writeTree(t, "Casablanca.mp4", "Hörspiel.mp4", "Metropolis.mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+		s := newScanner(t, db, fake)
+
+		fake.printsDocumentFor(t, "Casablanca.mp4",
+			probeJSON(mp4Format(defaultDuration), h264Stream, aacStream, trailingCoverArtStream))
+		fake.printsDocumentFor(t, "Hörspiel.mp4",
+			probeJSON(mp4Format(defaultDuration), soleAACStream, coverArtStream))
+
+		// Each index is the one its own document gave the cover, and the
+		// feature's beside it is a different number, so a row that stored one
+		// in the other's column shows.
+		want := []struct {
+			file         string
+			cover, video *int
+		}{
+			{file: "Casablanca.mp4", cover: new(2), video: new(0)},
+			{file: "Hörspiel.mp4", cover: new(1), video: nil},
+			{file: "Metropolis.mp4", cover: nil, video: new(0)},
+		}
+		check := func(when string) {
+			t.Helper()
+			for _, w := range want {
+				row := mediaFileAt(t, db, roots[0].ID, w.file)
+				if !equal(row.CoverStreamIndex, w.cover) {
+					t.Errorf("after %s, MediaFile{%s}.CoverStreamIndex = %s, want %s", when, w.file,
+						show(row.CoverStreamIndex), show(w.cover))
+				}
+				if !equal(row.VideoStreamIndex, w.video) {
+					t.Errorf("after %s, MediaFile{%s}.VideoStreamIndex = %s, want %s", when, w.file,
+						show(row.VideoStreamIndex), show(w.video))
+				}
+			}
+		}
+
+		runScan(t, s, scanner.Request{})
+		firstProbes := fake.probes(t)
+		if len(firstProbes) != 3 {
+			t.Fatalf("the first scan probed %d files, want 3", len(firstProbes))
+		}
+		check("the first scan")
+
+		// Stored so that reading it costs no fork once the file is indexed.
+		runScan(t, s, scanner.Request{})
+		if gained := probesAfter(t, fake, firstProbes); len(gained) != 0 {
+			t.Errorf("the rescan probed %v, want nothing", gained)
+		}
+		check("an untouched rescan")
+	})
+
+	t.Run("a film whose probe stamp was cleared is probed once more and then left alone", func(t *testing.T) {
+		// Attributes checked: the probes the second and third runs made and their
+		// counters; the cleared film's MediaFile.ID, ProbedAt and
+		// CoverStreamIndex; and the CoverStreamIndex of a sibling whose stamp was
+		// kept.
+		t.Parallel()
+
+		db, indexPath := openIndexAt(t)
+		fake := newFFprobe(t)
+		films := writeTree(t, "Casablanca.mp4", "Metropolis.mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+		s := newScanner(t, db, fake)
+
+		// Indexed by a build that recorded no cover: the documents carry none.
+		runScan(t, s, scanner.Request{})
+		firstProbes := fake.probes(t)
+		before := mediaFileAt(t, db, roots[0].ID, "Casablanca.mp4")
+		if before.CoverStreamIndex != nil || before.ProbedAt == nil {
+			t.Fatalf("after the first scan Casablanca has CoverStreamIndex %s and ProbedAt %v, want "+
+				"nil and a stamp", show(before.CoverStreamIndex), before.ProbedAt)
+		}
+
+		// Both files carry a cover from now on, so a probe of either would show
+		// in its row; only Casablanca's stamp is cleared, as 0024 clears every
+		// film's.
+		cover := probeJSON(mp4Format(defaultDuration), h264Stream, aacStream, trailingCoverArtStream)
+		fake.printsDocument(t, cover)
+		clearProbeStamp(t, indexPath, before.ID)
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("the rescan ended %q (%s), want %q", status.State, status.Error, scanner.StateCompleted)
+		}
+		// The re-probe is counted: the first scan after the upgrade reports
+		// every film it re-probed as updated.
+		checkCounts(t, status.Counts, counts{seen: 2, updated: 1})
+		secondProbes := fake.probes(t)
+		reprobed := probesAfter(t, fake, firstProbes)
+		if len(reprobed) != 1 || filepath.Base(reprobed[0]) != "Casablanca.mp4" {
+			t.Fatalf("the rescan probed %v, want only Casablanca.mp4, whose stamp was cleared", reprobed)
+		}
+
+		after := mediaFileAt(t, db, roots[0].ID, "Casablanca.mp4")
+		if after.ID != before.ID {
+			t.Errorf("the re-probed file is now %q, was %q — the position recorded against its "+
+				"film would be orphaned", after.ID, before.ID)
+		}
+		if after.ProbedAt == nil {
+			t.Error("MediaFile{Casablanca.mp4}.ProbedAt is nil after the re-probe — every later scan " +
+				"would probe it again")
+		}
+		if !equal(after.CoverStreamIndex, new(2)) {
+			t.Errorf("MediaFile{Casablanca.mp4}.CoverStreamIndex = %s, want 2, the index the "+
+				"re-probe's document gives the cover", show(after.CoverStreamIndex))
+		}
+		if sibling := mediaFileAt(t, db, roots[0].ID, "Metropolis.mp4"); sibling.CoverStreamIndex != nil {
+			t.Errorf("MediaFile{Metropolis.mp4}.CoverStreamIndex = %d, want nil — its stamp was kept, "+
+				"so nothing probed it again", *sibling.CoverStreamIndex)
+		}
+
+		// Once, not once per scan: the stamp the re-probe wrote is what the next
+		// scan compares against.
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 2})
+		if gained := probesAfter(t, fake, secondProbes); len(gained) != 0 {
+			t.Errorf("the scan after the re-probe probed %v, want nothing", gained)
 		}
 	})
 }

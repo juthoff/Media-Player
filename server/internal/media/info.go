@@ -71,6 +71,20 @@ type Info struct {
 	// ffprobe could produce that names no index for it at all — probeStream.Index
 	// carries that absence forward rather than defaulting to a stream number.
 	VideoStreamIndex *int
+	// CoverStreamIndex is ffprobe's absolute index for the cover art the file
+	// carries: the first stream, in stream order, that is a video stream with
+	// the attached_pic disposition, a JPEG or PNG picture (coverPictureCodecs)
+	// and a stated index. That is how an MP4 or M4V covr atom reads, and it is
+	// the number the extraction of that picture maps by (#111, ADR 0047).
+	//
+	// Nil when no stream is all of that. Narrower than isCoverArt on purpose:
+	// that test keeps anything that might be artwork from being taken for the
+	// feature, while this one names a picture to decode, so a stream flagged
+	// only still_image, an unflagged PNG track and an attached picture in a
+	// format the poster path does not decode are not it. Independent of
+	// VideoStreamIndex and of Playable: a file whose only video stream is its
+	// cover has this set and that nil.
+	CoverStreamIndex *int
 	// BitrateBps is the overall bitrate the container reports. Nil when it
 	// reports none: this is not synthesised from size and duration, because the
 	// contract makes the field nullable precisely so that a file with nothing to

@@ -59,7 +59,10 @@ func IndexedContainers() []string {
 // The schema keeps the two separable — a row with a location and no probe is
 // legal — though the scanner does not currently write one: it probes a new or
 // changed file before writing its row at all, so a file it could not inspect has
-// no row rather than a half-filled one.
+// no row rather than a half-filled one. A migration may clear ProbedAt on rows
+// that were probed, to have the next scan probe them again for a column it
+// added, as 0024 does for every film's file: such a row keeps what the last
+// probe found until the next one replaces it.
 type MediaFile struct {
 	// ID is the opaque identifier movie and episode rows reference. It is
 	// minted once per (LibraryID, RelativePath) and survives a re-probe.
@@ -114,6 +117,14 @@ type MediaFile struct {
 	// at all, since there is then no number to map by even though a stream
 	// was chosen.
 	VideoStreamIndex *int
+	// CoverStreamIndex is ffprobe's absolute index for the cover art the file
+	// carries, as the last probe found it: the first video stream with the
+	// attached_pic disposition whose picture is a JPEG or a PNG, which is how
+	// an MP4's covr atom reads. It is the number the scan maps by when it
+	// takes that picture as a film's portrait (#111, ADR 0047). Nil when the
+	// file carries no such stream, and on a row not probed since the column
+	// was added. Independent of VideoStreamIndex, which never names cover art.
+	CoverStreamIndex *int
 	// BitrateBps is the overall bitrate, when the file reports one.
 	BitrateBps *int64
 	// Faststart records whether the moov atom precedes the media data, which
@@ -172,7 +183,8 @@ type MediaFile struct {
 	// builds from a probe; MediaFileRepo.GetWithTracks sets it on what it
 	// returns.
 	TracksProbed bool
-	// ProbedAt is when ffprobe last inspected this file. Nil means never.
+	// ProbedAt is when ffprobe last inspected this file. Nil means never, or
+	// that a migration asked for the file to be probed again (0024).
 	ProbedAt *time.Time
 	// CreatedAt is when the file first entered the index.
 	CreatedAt time.Time

@@ -175,6 +175,12 @@
 //     MemoryLimit stays zero: the trampoline under another uid is the
 //     add-on's to prove, since a go test binary sits in a root-only build
 //     directory nobody cannot exec
+//  24. a cover a real mp4 muxer embedded is recorded by the index a real
+//     ffprobe gives it (#111) — checks: that a control ffprobe run lists
+//     exactly one video stream with attached_pic set, in mjpeg, and one
+//     without; Info.CoverStreamIndex against the attached one's index;
+//     Info.VideoStreamIndex against the other's; and Info.Playable. Its canned
+//     twin is probe_test.go's scenario 11
 //
 // Out of scope:
 //   - Encrypted media. `-encryption_scheme` exists on the mp4 muxer, but what
@@ -1284,10 +1290,13 @@ type controlStream struct {
 	// Width and Height are the coded frame size, and are what name a track once
 	// two of them differ in shape.
 	Width, Height int
-	// Disposition carries the only flag these scenarios read.
+	// Disposition carries the only flags these scenarios read.
 	Disposition struct {
 		// Default marks the track a player would pick.
 		Default int `json:"default"`
+		// AttachedPic marks the picture the muxer attached as the file's
+		// cover, which scenario 24 reads the expected index off.
+		AttachedPic int `json:"attached_pic"`
 	} `json:"disposition"`
 }
 
@@ -1666,6 +1675,99 @@ func TestIntegrationLowercaseMapSelectsCoverArt(t *testing.T) {
 		t.Errorf("naming the feature track by its own absolute index decoded %dx%d, want %dx%d — "+
 			"a decoder that returned the same frame regardless of -map would make the assertion "+
 			"above meaningless", otherConfig.Width, otherConfig.Height, streams[1].Width, streams[1].Height)
+	}
+}
+
+// embeddedCoverSource encodes a real MP4 carrying an H.264 feature, an AAC
+// track and a 64x96 JPEG cover attached the way iTunes attaches one, and
+// returns it in the two parts encode returns. A build that cannot produce
+// either pass skips the calling test, on encode's own terms.
+//
+// The mp4 muxer needs no flag beyond the disposition to write the cover: a
+// video stream marked -disposition:v:1 attached_pic, carrying one JPEG or PNG
+// packet, is written as the covr atom under moov/udta/meta/ilst rather than as
+// a track, and the mov demuxer reads that atom back as a video stream with
+// attached_pic set, numbered after every real track. That is why the cover is
+// stream-copied from a still encoded in a pass of its own rather than encoded
+// in this one: copy keeps it the single packet the muxer requires, where an
+// encode from a lavfi source would hand it a stream of frames. -shortest is
+// left out deliberately, unlike h264AAC: both lavfi sources already last one
+// second, and the cover's one packet is no duration for it to cut to.
+//
+// The expected index is read off a control run rather than assumed, so a
+// muxer that someday numbers the cover differently changes the fixture, not
+// the claim.
+func embeddedCoverSource(t *testing.T) (root, rel string) {
+	t.Helper()
+
+	// color= is unbounded, so -frames:v 1 is what makes image2 write one file;
+	// see coverArtAheadOfFeatureSource.
+	coverRoot, coverRel := encode(t, "cover.jpg", "-f", "lavfi", "-i", "color=c=red:size=64x96", "-frames:v", "1")
+
+	args := append([]string{}, videoSource...)
+	args = append(args, audioSource...)
+	args = append(args,
+		"-i", filepath.Join(coverRoot, coverRel),
+		"-map", "0:v", "-map", "1:a", "-map", "2:v",
+		"-c:v:0", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+		"-c:a", "aac",
+		"-c:v:1", "copy", "-disposition:v:1", "attached_pic",
+	)
+	return encode(t, "Mit Titelbild.mp4", args...)
+}
+
+// TestIntegrationEmbeddedCoverStream covers the embedded cover's index as a
+// real muxer writes it and a real ffprobe reads it. See scenario 24 in the
+// file header.
+func TestIntegrationEmbeddedCoverStream(t *testing.T) {
+	// Attributes checked: the control run's video streams, their attached_pic
+	// flags and the cover's codec; Info.CoverStreamIndex, Info.VideoStreamIndex
+	// and Info.Playable.
+	t.Parallel()
+
+	prober := requireTools(t)
+	requireEncoder(t, "libx264")
+	requireEncoder(t, "mjpeg")
+
+	root, rel := embeddedCoverSource(t)
+
+	// The fixture is a precondition: a build whose muxer dropped the
+	// disposition would leave two plain video tracks, and a probe recording no
+	// cover for that file would be right.
+	var cover, feature []controlStream
+	for _, stream := range videoStreams(t, prober.Binary(), filepath.Join(root, rel)) {
+		if stream.Disposition.AttachedPic == 1 {
+			cover = append(cover, stream)
+		} else {
+			feature = append(feature, stream)
+		}
+	}
+	if len(cover) != 1 || len(feature) != 1 {
+		t.Skipf("skipping: this ffmpeg muxed %d attached pictures and %d other video streams, want "+
+			"one of each — without an attached cover there is nothing for the probe to record",
+			len(cover), len(feature))
+	}
+	if cover[0].CodecName != "mjpeg" {
+		t.Fatalf("the control run reads the attached picture as %q, want mjpeg: the cover was "+
+			"stream-copied from a JPEG", cover[0].CodecName)
+	}
+
+	info, err := prober.Probe(t.Context(), root, rel)
+	if err != nil {
+		t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
+	}
+	if info.CoverStreamIndex == nil || *info.CoverStreamIndex != cover[0].Index {
+		t.Errorf("Info.CoverStreamIndex = %s, want %d — the index a real ffprobe gives the "+
+			"attached picture is the only number a later extraction can -map it by",
+			show(info.CoverStreamIndex), cover[0].Index)
+	}
+	if info.VideoStreamIndex == nil || *info.VideoStreamIndex != feature[0].Index {
+		t.Errorf("Info.VideoStreamIndex = %s, want %d — the cover must not displace the feature",
+			show(info.VideoStreamIndex), feature[0].Index)
+	}
+	if !info.Playable {
+		t.Errorf("Info.Playable = false (%s), want true: an H.264/AAC MP4 plays with or without "+
+			"a cover", show(info.PlayabilityReason))
 	}
 }
 

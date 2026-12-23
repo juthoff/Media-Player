@@ -91,6 +91,13 @@
 //     ListIncludingTombstoned each read back; that the ImageID written beside
 //     it reads back unchanged; and that a sibling film never given a poster
 //     reads nil
+//  272. a file's embedded cover stream round-trips, changes and clears (#111)
+//     — checks, after a probe write with a cover at index 2, one with it at
+//     index 0 and one with none: MediaFile.CoverStreamIndex on the value
+//     UpsertMany returns and on the row Get, GetWithTracks, ListByLibrary and
+//     MediaFileByLocation each read back; that the VideoStreamIndex written
+//     beside it reads back unchanged; and that a sibling file only the walk
+//     has seen reads nil
 //  9. two files claiming the same episode slot collide — checks: that the
 //     second write returns ErrConflict rather than overwriting the first
 //  46. a batch of episodes commits around the one that collides — checks: the
@@ -1945,6 +1952,120 @@ func TestRepositories(t *testing.T) {
 					if other, ok := rows[sibling.ID]; ok && other.PosterID != nil {
 						t.Errorf("Movies().%s() reads PosterID %q for Metropolis, which was never given one; "+
 							"want nil", read, *other.PosterID)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("a file's embedded cover stream round-trips, changes and clears", func(t *testing.T) {
+		// Attributes checked: MediaFile.CoverStreamIndex on every write's return
+		// value and on every read path, the VideoStreamIndex beside it, and the
+		// CoverStreamIndex of a sibling file never probed.
+		t.Parallel()
+
+		// One index for the whole sequence: the subject is what each write does
+		// to the row the one before it left, and the last write is the ON
+		// CONFLICT update that has to clear the column rather than keep it.
+		db := openIndex(t)
+		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		file := seedFile(t, db, root.ID, "Casablanca (1942).mp4")
+		sibling := seedFile(t, db, root.ID, "Metropolis (1927).mp4")
+
+		// The feature's index is held at 1 throughout, a number no write below
+		// gives the cover, so a column transposed with video_stream_index — the
+		// one same-typed neighbour it is documented beside — shows.
+		const feature = 1
+
+		writes := []struct {
+			// name is the claim the write makes.
+			name string
+			// cover is the CoverStreamIndex the file is probed with, and every
+			// read must then return; nil is a file whose probe found no cover.
+			cover *int
+		}{
+			{"a file probed with a cover at index 2 reads it back", new(2)},
+			// Zero is the commonest index there is, and the value a column that
+			// read NULL as 0, or 0 as NULL, would get wrong.
+			{"the same file re-probed with its cover at index 0 reads 0, not nothing", new(0)},
+			{"the same file re-probed with no cover reads none", nil},
+		}
+
+		for _, w := range writes {
+			t.Run(w.name, func(t *testing.T) {
+				// Attributes checked: CoverStreamIndex and VideoStreamIndex from
+				// UpsertMany and from every read, for Casablanca and its sibling.
+				probed := file
+				probed.ID = ""
+				probed.Container = new("mp4")
+				probed.VideoStreamIndex = new(feature)
+				probed.CoverStreamIndex = w.cover
+				probed.ProbedAt = new(time.Date(2024, 4, 2, 9, 30, 0, 0, time.UTC))
+
+				written, err := storagetest.UpsertMediaFile(t.Context(), db, probed)
+				if err != nil {
+					t.Fatalf("UpsertMany() with CoverStreamIndex %v = %v, want nil", deref(w.cover), err)
+				}
+				if written.ID != file.ID {
+					t.Fatalf("the re-probe minted %q for the file indexed as %q", written.ID, file.ID)
+				}
+				if deref(written.CoverStreamIndex) != deref(w.cover) {
+					t.Errorf("UpsertMany() returned CoverStreamIndex %v, want %v",
+						deref(written.CoverStreamIndex), deref(w.cover))
+				}
+
+				// Every reader of the row: the stream route reads Get, the
+				// scanner ListByLibrary, and GetWithTracks is the one that loads
+				// tracks beside it.
+				plain, err := db.MediaFiles().Get(t.Context(), file.ID)
+				if err != nil {
+					t.Fatalf("MediaFiles().Get() = %v, want nil", err)
+				}
+				withTracks, err := db.MediaFiles().GetWithTracks(t.Context(), file.ID)
+				if err != nil {
+					t.Fatalf("MediaFiles().GetWithTracks() = %v, want nil", err)
+				}
+				byLocation, err := storagetest.MediaFileByLocation(t.Context(), db, root.ID, file.RelativePath)
+				if err != nil {
+					t.Fatalf("MediaFileByLocation() = %v, want nil", err)
+				}
+				listed, err := db.MediaFiles().ListByLibrary(t.Context(), root.ID)
+				if err != nil {
+					t.Fatalf("MediaFiles().ListByLibrary() = %v, want nil", err)
+				}
+				byID := indexRows(listed, func(f library.MediaFile) string { return f.ID })
+				reads := map[string]library.MediaFile{
+					"Get":                 plain,
+					"GetWithTracks":       withTracks,
+					"MediaFileByLocation": byLocation,
+					"ListByLibrary":       byID[file.ID],
+				}
+				for read, got := range reads {
+					if deref(got.CoverStreamIndex) != deref(w.cover) {
+						t.Errorf("%s reads Casablanca's CoverStreamIndex as %v, want %v", read,
+							deref(got.CoverStreamIndex), deref(w.cover))
+					}
+					if deref(got.VideoStreamIndex) != feature {
+						t.Errorf("%s reads Casablanca's VideoStreamIndex as %v, want %d: the cover is its "+
+							"own column, written beside the feature's and never in its place", read,
+							deref(got.VideoStreamIndex), feature)
+					}
+				}
+
+				// A file only the walk has seen has no cover to name, and that
+				// has to read as nil rather than as stream zero.
+				other, ok := byID[sibling.ID]
+				if !ok {
+					t.Fatalf("ListByLibrary() does not return Metropolis (%q)", sibling.ID)
+				}
+				unprobed, err := db.MediaFiles().Get(t.Context(), sibling.ID)
+				if err != nil {
+					t.Fatalf("MediaFiles().Get() for Metropolis = %v, want nil", err)
+				}
+				for read, got := range map[string]library.MediaFile{"Get": unprobed, "ListByLibrary": other} {
+					if got.CoverStreamIndex != nil {
+						t.Errorf("%s reads CoverStreamIndex %d for Metropolis, which nothing has probed; "+
+							"want nil", read, *got.CoverStreamIndex)
 					}
 				}
 			})
