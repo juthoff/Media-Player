@@ -4,7 +4,7 @@
 # context is the flat folder `make image-context` assembles in bin/image/ from this file plus both
 # cross-compiled binaries. COPY --chmod needs BuildKit, and a two-platform build needs buildx. The
 # base is pinned by digest so a rebuild of the same commit gets the same image.
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 # BuildKit sets TARGETARCH per platform (arm64, amd64); it picks the binary below. Declared without
 # a default so a build outside BuildKit fails at the COPY instead of shipping the wrong architecture.
